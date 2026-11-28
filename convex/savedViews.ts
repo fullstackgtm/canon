@@ -11,7 +11,7 @@ import { ConvexError, v, type Infer } from "convex/values";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireUser } from "./lib";
-import { normalizeViewSpec, viewSpecProblem } from "./lib/objects/views";
+import { normalizeViewSpec, omitUnavailableFilters, viewSpecProblem } from "./lib/objects/views";
 import { listViewDef, type ListFilter } from "./lib/objects/listSpec";
 import { isLedgerObjectName, type ResolvedObjectDef } from "./lib/objects/registry";
 import { loadOrgObject } from "./lib/objects/orgDefs";
@@ -107,7 +107,7 @@ export const list = query({
     const byId = new Map([...own, ...shared].map((view) => [view._id, view]));
     return [...byId.values()]
       .map((view) => {
-        const filter = view.spec.filter.filter((f) => !ownFields?.has(f.field) && (args.object !== "contact" || !hidesRelatedFilter(access, withheld, f.field)));
+        const filter = omitUnavailableFilters(view.spec.filter, (f) => !ownFields?.has(f.field) && (args.object !== "contact" || !hidesRelatedFilter(access, withheld, f.field)));
         const omitSort = !!view.spec.sort && ownFields?.has(view.spec.sort.field);
         const omittedClauses = view.spec.filter.length - filter.length + Number(omitSort);
         const spec = { ...view.spec, filter };

@@ -17,7 +17,7 @@ import { moduleActivitySelects } from "./moduleDocs.ts";
 import { all } from "./db.ts";
 import { HttpError } from "./errors.ts";
 import { ident } from "./projection.ts";
-import { activitySource, objectSource, scopeSql, Sql, type ObjectSource } from "./projectionQuery.ts";
+import { activitySource, objectSource, filtersSql, scopeSql, Sql, type ObjectSource } from "./projectionQuery.ts";
 import { SHARDS, throughOf } from "./projector.ts";
 import type { Workspace } from "./workspace.ts";
 
@@ -45,6 +45,7 @@ async function aggregateIn(c: DuckDBConnection, object: string, req: ActivityAgg
   const through = await throughOf(c);
   const sql = new Sql();
   let base = await objectSource(c, object);
+  let companyFilters: CompiledAggregate["filters"] | undefined;
   if (req.company !== undefined) {
     if (object !== "contact" || !base) throw new HttpError(400, "company predicate requires the contact register");
     const account = await objectSource(c, "account");
@@ -54,6 +55,7 @@ async function aggregateIn(c: DuckDBConnection, object: string, req: ActivityAgg
     ].filter((f) => f === "accountFit" || f === "accountIcpIds");
     try {
       const q = compileListRequest(base.def, { company: req.company, filter: req.filter }, account!.def);
+      companyFilters = q.filters;
       // Aggregate keys and measures can use derived cells even without a contact filter.
       const used = compileListRequest(base.def, { company: { ...req.company, filter: undefined }, filter: uses.map((field) => ({ field, op: "notEmpty" })) }, account!.def);
       base = await objectSource(c, object, { ...q.company!, required: q.company!.required || used.company!.required }, sql);
@@ -74,7 +76,8 @@ async function aggregateIn(c: DuckDBConnection, object: string, req: ActivityAgg
   }
   let q;
   try {
-    q = compileAggregateRequest(object, def, { ...req, company: undefined }, (o) => sources.get(o)?.def);
+    q = compileAggregateRequest(object, def, { ...req, company: undefined, filter: companyFilters ? undefined : req.filter }, (o) => sources.get(o)?.def);
+    if (companyFilters) q.filters = companyFilters;
   } catch (e) {
     if (e instanceof ListRequestError) throw new HttpError(400, e.message);
     throw e;
@@ -117,7 +120,7 @@ export async function aggregateCompiled(
     if (m.col) inner.push(`${m.weight ? `${base.colSql(m.col)} * ${base.colSql(m.weight)}` : base.colSql(m.col)} AS ${ident(`m${i}`)}`);
   });
   // A report counts only the records its caller may see (CP14): the scope a list of the object applies.
-  const where = [base.live, ...q.filters.map((f) => base.filterOf(sql, f)), ...(q.scope ? [scopeSql(sql, q.scope, base.colSql)] : [])].join(" AND ");
+  const where = [base.live, filtersSql(q.filters, (f) => base.filterOf(sql, f)), ...(q.scope ? [scopeSql(sql, q.scope, base.colSql)] : [])].join(" AND ");
   const keyCols = q.groups.map((g, i) => (g.via ? `${ident(`r${i}`)}.v` : `b.${ident(`k${i}`)}`) + ` AS ${ident(`k${i}`)}`);
   const measureCols = q.measures.map((m, i) => (m.col ? `b.${ident(`m${i}`)} AS ${ident(`m${i}`)}` : null)).filter(Boolean);
   const rowsSql = `SELECT ${["1 AS one", ...keyCols, ...measureCols].join(", ")} FROM (SELECT ${["1 AS one", ...inner].join(", ")} FROM ${base.from} WHERE ${where}) b${joins.join("")}`;

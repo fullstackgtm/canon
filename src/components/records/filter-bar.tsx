@@ -3,7 +3,7 @@
 import type { ViewFilter } from "../../../modules/kernel/reportValidators";
 import { useState } from "react";
 import { Plus, X } from "lucide-react";
-import { OPS_OF, type ListColumn } from "../../../convex/lib/objects/listSpec";
+import { FILTERS_MAX, OPS_OF, type ListColumn } from "../../../convex/lib/objects/listSpec";
 import type { FilterOp } from "../../../modules/kernel/reportLanguage";
 import { DAY_OPS } from "../../../convex/lib/objects/views";
 import type { FieldDescription, TeamMember } from "./fields";
@@ -132,7 +132,8 @@ function ValueInput({ filter, column, field, team, day, onChange }: {
 }
 
 /** The filter rows of a list view. Every change hands back the whole list. */
-export function FilterBar({ filters, columns, dayColumns, fields, fieldGroups, team, canAdd, resetKey, onChange }: {
+export function FilterBar({ filters, columns, dayColumns, fields, fieldGroups, team, canAdd, resetKey, allowLogic = false, onChange }: {
+  allowLogic?: boolean;
   filters: ViewFilter[];
   /** Changes when the filters are replaced from outside (a saved view opened). */
   resetKey: number;
@@ -161,22 +162,70 @@ export function FilterBar({ filters, columns, dayColumns, fields, fieldGroups, t
     return OPS_OF[kind];
   };
   const set = (i: number, next: ViewFilter) => onChange(filters.map((f, j) => (j === i ? next : f)));
+  const groupOf = (f: ViewFilter) => f.anyGroup === undefined ? f.orGroup : f.anyGroup + FILTERS_MAX;
+  const groups = [...new Set(filters.flatMap((f) => {
+    const group = groupOf(f);
+    return group === undefined ? [] : [group];
+  }))];
+  const groupId = (group: number) => group > FILTERS_MAX ? group - FILTERS_MAX : Math.abs(group);
+  const groupLabel = (group: number) => `Group ${groupId(group)}`;
+  const canMatchAny = (field: string) => !fieldGroups?.has(field) && field !== "accountFit" && field !== "accountIcpIds";
+  const moveTo = (filter: ViewFilter, group?: number): ViewFilter => {
+    const { anyGroup: _any, orGroup: _or, ...clause } = filter;
+    return group === undefined ? clause : group > FILTERS_MAX ? { ...clause, anyGroup: groupId(group) } : { ...clause, orGroup: group };
+  };
+  const first = choices.find((c) => c.field === "recordTitle") ?? choices[0];
+  const addFilter = (group?: number, base = filters) => {
+    if (!first) return;
+    onChange([...base, moveTo({ field: first.field, op: first.kind === "text" ? "contains" : opsFor(first.field, first.kind)[0] }, group)]);
+  };
+  const addAlternative = () => {
+    const base = groups.length ? filters : filters.map((f) => moveTo(f, 1));
+    const used = new Set(base.flatMap((f) => {
+      const group = groupOf(f);
+      return group === undefined ? [] : [groupId(group)];
+    }));
+    const group = Array.from({ length: FILTERS_MAX }, (_, i) => i + 1).find((g) => !used.has(g));
+    if (group !== undefined) addFilter(group, base);
+  };
   return (
     <div className="flex flex-col gap-2">
+      {filters.length > 0 && <p className="text-xs text-muted-foreground">{groups.length ? "Match each required condition and group, plus at least one alternative group if present." : "Match all conditions (AND)."}</p>}
+      {allowLogic && groups.map((group) => {
+        const id = groupId(group);
+        return (
+          <div key={group} className="flex flex-wrap items-center gap-2 text-xs">
+            <span>{groupLabel(group)}</span>
+            <SelectField aria-label={`${groupLabel(group)} logic`} value={group > FILTERS_MAX ? "any" : group < 0 ? "and" : "or"}
+              options={[
+                { value: "and", label: "Required · all conditions (AND)" },
+                { value: "any", label: "Required · any condition (OR)", disabled: filters.some((f) => groupOf(f) === group && !canMatchAny(f.field)) },
+                { value: "or", label: "Alternative · all conditions (AND)" },
+              ]}
+              onValueChange={(v) => onChange(filters.map((f) => groupOf(f) === group
+                ? moveTo(f, v === "and" ? -id : v === "any" ? FILTERS_MAX + id : id)
+                : f))} />
+          </div>
+        );
+      })}
       {filters.map((filter, i) => {
         const column = columns.get(filter.field);
         if (!column) return null;
         const field = fields.find((f) => f.apiName === filter.field);
         return (
           <div key={i} className="flex flex-wrap items-center gap-2">
+            {allowLogic && groups.length > 0 && <SelectField aria-label="Filter logic group" value={String(groupOf(filter) ?? "required")}
+              options={[{ value: "required", label: "Required (AND)" }, ...groups.map((g) => ({ value: String(g), label: groupLabel(g), disabled: g > FILTERS_MAX && !canMatchAny(filter.field) }))]}
+              onValueChange={(v) => set(i, moveTo(filter, v === "required" ? undefined : Number(v)))} />}
             <SelectField
               aria-label="Filter field"
               value={filter.field}
               onValueChange={(v) => {
                 const col = columns.get(v)!;
-                set(i, { field: col.field, op: opsFor(col.field, col.kind)[0] });
+                const { value: _value, ...clause } = filter;
+                set(i, { ...clause, field: col.field, op: opsFor(col.field, col.kind)[0] });
               }}
-              options={fieldOptions}
+              options={filter.anyGroup === undefined ? fieldOptions : fieldOptions.filter((option) => canMatchAny(option.value))}
             />
             <SelectField
               aria-label="Filter operator"
@@ -184,7 +233,8 @@ export function FilterBar({ filters, columns, dayColumns, fields, fieldGroups, t
               onValueChange={(v) => {
                 const op = v as FilterOp;
                 const keep = !NO_VALUE.includes(op) && LIST_OPS.includes(op) === LIST_OPS.includes(filter.op);
-                set(i, { field: filter.field, op, ...(keep && filter.value !== undefined ? { value: filter.value } : {}) });
+                const { value, ...clause } = filter;
+                set(i, { ...clause, op, ...(keep && value !== undefined ? { value } : {}) });
               }}
               options={opsFor(column.field, column.kind).map((op) => ({ value: op, label: (dayColumns.has(column.field) && DAY_LABEL[op]) || OP_LABEL[op] }))}
             />
@@ -219,14 +269,19 @@ export function FilterBar({ filters, columns, dayColumns, fields, fieldGroups, t
         type="button"
         disabled={!canAdd}
         title={canAdd ? undefined : "This view has as many filters as a list can take"}
-        onClick={() => {
-          const first = choices.find((c) => c.field === "recordTitle") ?? choices[0];
-          if (first) onChange([...filters, { field: first.field, op: first.kind === "text" ? "contains" : opsFor(first.field, first.kind)[0] }]);
-        }}
+        onClick={() => addFilter()}
         className="inline-flex w-fit items-center gap-1 border border-dashed border-border px-2 py-1 text-xs font-medium text-muted-foreground hover:text-foreground disabled:opacity-40"
       >
-        <Plus className="h-3 w-3" /> Add filter
+        <Plus className="h-3 w-3" /> {groups.length ? "Add required filter" : "Add filter"}
       </button>
+      {allowLogic && groups.map((group) => <button key={group} type="button" disabled={!canAdd || !first} onClick={() => addFilter(group)}
+        className="inline-flex w-fit items-center gap-1 border border-dashed border-border px-2 py-1 text-xs disabled:opacity-40">
+        <Plus className="h-3 w-3" /> {`Add ${group > FILTERS_MAX ? "OR" : "AND"} condition to group ${groupId(group)}`}
+      </button>)}
+      {allowLogic && <button type="button" disabled={!canAdd || !first || !filters.length} onClick={addAlternative}
+        className="inline-flex w-fit items-center gap-1 border border-dashed border-border px-2 py-1 text-xs disabled:opacity-40">
+        <Plus className="h-3 w-3" /> Add OR group
+      </button>}
     </div>
   );
 }

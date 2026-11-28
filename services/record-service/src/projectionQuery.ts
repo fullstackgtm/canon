@@ -12,7 +12,7 @@
 //   build's columns with another build's table.
 import type { DuckDBConnection, DuckDBValue } from "@duckdb/node-api";
 import {
-  cellOf, compileListRequest, compileSearch, encodeCursor, fieldColumn, isRegisterObject, ListRequestError, rankSearchHits, registerColumn, registerCustomKey, registerListDef,
+  cellOf, compileListRequest, compileSearch, encodeCursor, fieldColumn, filterGroups, isRegisterObject, ListRequestError, rankSearchHits, registerColumn, registerCustomKey, registerListDef,
   registerListRow, SEARCH_DETAIL, type CompiledCompany, type CompiledFilter, type CompiledList, type CompiledScope, type ListColumn, type ListRequest, type ListResponse, type ListRow,
   type RegisterListResponse, type RegisterObject, type Scalar, type SearchHit, type SearchRequest, type SearchResponse,
 } from "./core/objects/listSpec.ts";
@@ -46,6 +46,14 @@ export class Sql {
 /** The SQL a list column reads: a `p_<object>` column unless a register list says otherwise. */
 export type ColumnSql = (col: ListColumn) => string;
 const projectedColumn: ColumnSql = (col) => ident(col.column);
+
+export function filtersSql(filters: readonly CompiledFilter[], render: (f: CompiledFilter) => string): string {
+  const { required, alternatives } = filterGroups(filters);
+  const and = (group: readonly CompiledFilter[]) => group.map((f) => `(${render(f)})`).join(" AND ");
+  const terms = required.map((f) => `(${render(f)})`);
+  for (const set of alternatives) terms.push(`(${set.map((term) => `(${and(term)})`).join(" OR ")})`);
+  return terms.join(" AND ") || "TRUE";
+}
 
 export function filterSql(sql: Sql, f: CompiledFilter, colSql: ColumnSql = projectedColumn): string {
   const c = colSql(f.col);
@@ -176,8 +184,9 @@ async function listIn(c: DuckDBConnection, object: string, req: ListRequest): Pr
   /** The query's FROM and WHERE, with or without the keyset predicate; each call binds its own parameters. */
   const scope = (withKeyset: boolean) => {
     const sql = new Sql();
-    const keyFilters = q.filters.filter((f) => f.col.column === "id");
-    const where = [`status = ${sql.param(q.deleted ? "deleted" : "active")}`, ...q.filters.filter((f) => f.col.column !== "id").map((f) => filterSql(sql, f))];
+    const isKey = (f: CompiledFilter) => f.col.column === "id" && f.orGroup === undefined && f.anyGroup === undefined;
+    const keyFilters = q.filters.filter(isKey);
+    const where = [`status = ${sql.param(q.deleted ? "deleted" : "active")}`, filtersSql(q.filters.filter((f) => !isKey(f)), (f) => filterSql(sql, f))];
     if (q.scope) where.push(scopeSql(sql, q.scope));
     const keyset = withKeyset ? keysetSql(sql, q) : null;
     if (keyset) where.push(keyset);
@@ -245,7 +254,9 @@ function customSql(key: string, col: ListColumn): string {
 /** A register list's rows and column SQL: custom fields from `custom`, a contact's account fit, formula and rollup fields computed. */
 function registerSource(object: RegisterObject, def: ResolvedObjectDef, defs: (object: string) => ResolvedObjectDef | undefined, company?: CompiledCompany | null, sql = new Sql()) {
   const computedIds = new Set(def.fields.filter((f) => f.type === "formula").map((f) => f.fieldId as string));
+  const companyColumns = new Set(company?.groups?.map((g) => g.column));
   const colSql: ColumnSql = (col) => {
+    if (companyColumns.has(col.column)) return ident(col.column);
     if (col.fieldId !== null && computedIds.has(col.fieldId)) return ident(col.column);
     const key = registerCustomKey(col);
     if (key) return customSql(key, col);
@@ -273,18 +284,22 @@ function registerSource(object: RegisterObject, def: ResolvedObjectDef, defs: (o
   };
   // A contact's account fit and ICPs are its account's, read with it (1.15.0); a deleted account leaves them empty.
   let accountRows = "accounts";
+  let groupColumns = "";
   if (company) {
     const accountDef = registerListDef("account", defs("account") ?? resolveObjectDef(STANDARD_OBJECTS.account));
     const source = registerSource("account", accountDef, defs);
-    const where = ["deletedAt IS NULL", ...company.filters.map((f) => source.filterOf(sql, f))];
+    const where = ["deletedAt IS NULL", filtersSql(company.filters, (f) => source.filterOf(sql, f))];
     if (company.scope) where.push(scopeSql(sql, company.scope, source.colSql));
-    accountRows = `(SELECT * FROM ${source.from} WHERE ${where.join(" AND ")})`;
+    const groups = (company.groups ?? []).map(({ column, filters }) =>
+      `, (${filters.map((f) => `(${source.filterOf(sql, f)})`).join(" AND ") || "TRUE"}) AS ${ident(column)}`);
+    groupColumns = (company.groups ?? []).map(({ column }) => `, a.${ident(column)}`).join("");
+    accountRows = `(SELECT *${groups.join("")} FROM ${source.from} WHERE ${where.join(" AND ")})`;
   }
   const fit = !company || company.fields.includes("fit") ? "a.fit" : "CAST(NULL AS DOUBLE)";
   const icps = !company || company.fields.includes("icpIds") ? "a.icpIds" : "CAST(NULL AS VARCHAR[])";
   const rows0 = object === "account"
     ? "accounts"
-    : `(SELECT c.*, ${fit} AS accountFit, ${icps} AS accountIcpIds FROM contacts c ${company?.required ? "INNER" : "LEFT"} JOIN ${accountRows} a ON a.id = c.accountId AND a.deletedAt IS NULL)`;
+    : `(SELECT c.*, ${fit} AS accountFit, ${icps} AS accountIcpIds${groupColumns} FROM contacts c ${company?.required ? "INNER" : "LEFT"} JOIN ${accountRows} a ON a.id = c.accountId AND a.deletedAt IS NULL)`;
   // Formula and rollup fields (CP7c) are computed over the register rows, so they filter and sort like the row's own columns.
   const computed = computedColumns(def, defs, "t", colSql);
   const from = computed.cols.length ? `(SELECT t.*${computed.select} FROM ${rows0} t${computed.joins}) ${object}s` : `${rows0} ${object}s`;
@@ -302,7 +317,7 @@ async function listRegisterIn(
   const scope = (withKeyset: boolean) => {
     const sql = new Sql(sourceSql);
     // The recycle bin leaves out rows merged into another (1.23.0): they come back by undoing the merge, not by a restore.
-    const where = [q.deleted ? "deletedAt IS NOT NULL AND mergedInto IS NULL" : "deletedAt IS NULL", ...q.filters.map((f) => filterOf(sql, f))];
+    const where = [q.deleted ? "deletedAt IS NOT NULL AND mergedInto IS NULL" : "deletedAt IS NULL", filtersSql(q.filters, (f) => filterOf(sql, f))];
     if (q.scope) where.push(scopeSql(sql, q.scope, colSql));
     const keyset = withKeyset ? keysetSql(sql, q, colSql) : null;
     if (keyset) where.push(keyset);

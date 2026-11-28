@@ -6,7 +6,7 @@
  * Pure: no database access, no Node-only imports. The UI and tests share it.
  */
 import { shardOf } from "./write.ts";
-import { ListRequestError, listColumns, type ListFilter, type ListSort, type ProjectedThrough, type Scalar } from "./listSpec.ts";
+import { FILTERS_MAX, ListRequestError, listColumns, type ListFilter, type ListSort, type ProjectedThrough, type Scalar } from "./listSpec.ts";
 import { bucketEnd, groupKeyKind, type AggregateRequest, type AggregateResponse } from "./reportSpec.ts";
 import { REPORT_BUCKETS, type ReportBucket } from "../../../modules/kernel/reportLanguage.ts";
 import type { ResolvedObjectDef } from "./registry.ts";
@@ -26,6 +26,12 @@ export const BULK_MAX = 25;
 export type ViewGroup = { field: string; bucket?: ReportBucket };
 
 /** A saved view's spec (validators.ts viewSpec). `groupBy` is a board's picklist from before `group` existed. */
+export function omitUnavailableFilters<F extends ListFilter>(filters: readonly F[], available: (f: F) => boolean): F[] {
+  const groupKey = (f: F) => f.anyGroup !== undefined ? `any:${f.anyGroup}` : f.orGroup;
+  const omittedGroups = new Set(filters.filter((f) => groupKey(f) !== undefined && !available(f)).map(groupKey));
+  return filters.filter((f) => !omittedGroups.has(groupKey(f)) && available(f));
+}
+
 export type ViewSpecShape = { filter: readonly ListFilter[]; sort?: ListSort; columns: readonly string[]; layout: "table" | "board" | "calendar"; groupBy?: string; group?: ViewGroup; calendar?: { field: string } };
 
 /** The grouping a view shows: its `group`, or an older board's `groupBy`. A table saved with a board's `groupBy` stays ungrouped. */
@@ -288,11 +294,20 @@ export function dayColumnsOf(def: ResolvedObjectDef, related: PeopleFilterDefs =
  * "is 2026-10-07" matches that whole day and "on or before" includes it. A
  * malformed day passes through, and the list refuses it.
  */
-export function expandDayFilters<F extends { field: string; op: string; value?: unknown }>(
+type DayFilter = { field: string; op: string; value?: unknown; orGroup?: number; anyGroup?: number };
+
+export function expandDayFilters<F extends DayFilter>(
   filters: readonly F[],
   dayColumns: ReadonlySet<string>,
   localMidnight: (y: number, m: number, d: number) => number = (y, m, d) => new Date(y, m - 1, d).getTime(),
 ): F[] {
+  const terms = new Map<number, Set<number>>();
+  for (const { anyGroup, orGroup } of filters) {
+    if (anyGroup === undefined || orGroup === undefined) continue;
+    const ids = terms.get(anyGroup) ?? new Set<number>();
+    ids.add(orGroup);
+    terms.set(anyGroup, ids);
+  }
   return filters.flatMap((f): F[] => {
     const day = dayColumns.has(f.field) && typeof f.value === "string" ? DAY.exec(f.value) : null;
     if (!day) return [f];
@@ -301,7 +316,17 @@ export function expandDayFilters<F extends { field: string; op: string; value?: 
     // The next midnight, not start + 24h: a day across a DST change is 23 or 25 hours.
     const end = localMidnight(y, m, d + 1);
     switch (f.op) {
-      case "eq": return [{ ...f, op: "gte", value: start }, { ...f, op: "lt", value: end }];
+      case "eq": {
+        if (f.anyGroup !== undefined && f.orGroup === undefined) {
+          const used = terms.get(f.anyGroup) ?? new Set<number>();
+          const orGroup = Array.from({ length: FILTERS_MAX }, (_, i) => i + 1).find((id) => !used.has(id));
+          if (orGroup === undefined) throw new ListRequestError(`at most ${FILTERS_MAX} filters`);
+          used.add(orGroup);
+          terms.set(f.anyGroup, used);
+          f = { ...f, orGroup };
+        }
+        return [{ ...f, op: "gte", value: start }, { ...f, op: "lt", value: end }];
+      }
       case "gt": return [{ ...f, op: "gte", value: end }];
       case "gte": return [{ ...f, op: "gte", value: start }];
       case "lt": return [{ ...f, op: "lt", value: start }];
@@ -316,12 +341,25 @@ export function expandDayFilters<F extends { field: string; op: string; value?: 
  * day it names, op kept (`gte` midnight is "on or after" that day, `lt` midnight
  * "before" it), so a stored filter loads into the filter bar as dates.
  */
-export function collapseDayFilters<F extends { field: string; op: string; value?: unknown }>(filters: readonly F[], dayColumns: ReadonlySet<string>): F[] {
-  return filters.map((f) => {
-    if (!dayColumns.has(f.field) || typeof f.value !== "number" || (f.op !== "gte" && f.op !== "lt")) return f;
+export function collapseDayFilters<F extends DayFilter>(filters: readonly F[], dayColumns: ReadonlySet<string>): F[] {
+  const consumed = new Set<F>();
+  return filters.flatMap((f): F[] => {
+    if (consumed.has(f)) return [];
+    if (!dayColumns.has(f.field) || typeof f.value !== "number" || (f.op !== "gte" && f.op !== "lt")) return [f];
     const at = new Date(f.value);
-    if (at.getHours() || at.getMinutes() || at.getSeconds() || at.getMilliseconds()) return f;
+    if (at.getHours() || at.getMinutes() || at.getSeconds() || at.getMilliseconds()) return [f];
     const pad = (n: number) => String(n).padStart(2, "0");
-    return { ...f, value: `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}` };
+    const value = `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+    if (f.op === "gte" && f.anyGroup !== undefined && f.orGroup !== undefined) {
+      const term = filters.filter((other) => other.anyGroup === f.anyGroup && other.orGroup === f.orGroup);
+      const end = new Date(at.getFullYear(), at.getMonth(), at.getDate() + 1).getTime();
+      const upper = term.find((other) => other.field === f.field && other.op === "lt" && other.value === end);
+      if (term.length === 2 && upper && filters.indexOf(f) < filters.indexOf(upper)) {
+        consumed.add(upper);
+        const { orGroup: _term, ...clause } = f;
+        return [{ ...clause, op: "eq", value } as F];
+      }
+    }
+    return [{ ...f, value }];
   });
 }

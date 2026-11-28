@@ -11,7 +11,7 @@ import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { indexObjectDef, type ObjectDef } from "../../../convex/lib/objects/registry";
 import { FILTERS_MAX, listColumns, type ListRow, type ListSort, type Scalar } from "../../../convex/lib/objects/listSpec";
-import { BOARD_FIELD_TYPES, BULK_MAX, collapseDayFilters, dayColumnsOf, expandDayFilters, runBulk, viewGroupOf, type ViewGroup } from "../../../convex/lib/objects/views";
+import { BOARD_FIELD_TYPES, BULK_MAX, collapseDayFilters, dayColumnsOf, expandDayFilters, omitUnavailableFilters, runBulk, viewGroupOf, type ViewGroup } from "../../../convex/lib/objects/views";
 import { PEOPLE_FILTER_RELATIONS, relatedPeopleField, type PeopleFilterDefs } from "../../../convex/lib/objects/peopleFilters";
 import { groupKeyKind } from "../../../convex/lib/objects/reportSpec";
 import { REPORT_BUCKETS } from "../../../modules/kernel/reportLanguage";
@@ -66,9 +66,9 @@ function defaultSpec(desc: ObjectDescription): Spec {
 
 const OPEN_LEADS: ViewFilter = { field: "convertedAt", op: "empty" };
 const CONVERTED_LEADS: ViewFilter = { field: "convertedAt", op: "notEmpty" };
-/** Which of a lead list's three views a filter list is: Open, Converted, or All (no filter on `convertedAt`). */
+const isLeadStatusFilter = (f: ViewFilter) => f.field === "convertedAt" && f.orGroup === undefined && f.anyGroup === undefined;
 const leadView = (filter: readonly ViewFilter[]): "open" | "converted" | "all" =>
-  filter.some((f) => f.field === "convertedAt" && f.op === "empty") ? "open" : filter.some((f) => f.field === "convertedAt" && f.op === "notEmpty") ? "converted" : "all";
+  filter.some((f) => isLeadStatusFilter(f) && f.op === "empty") ? "open" : filter.some((f) => isLeadStatusFilter(f) && f.op === "notEmpty") ? "converted" : "all";
 
 function CreateDialog({ desc, team, open, onClose, onCreated }: {
   desc: ObjectDescription;
@@ -251,14 +251,14 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
   }, [columns, desc.fields, relatedDefs, company, opportunity]);
   const dayColumns = useMemo(() => dayColumnsOf(def, relatedDefs), [def, relatedDefs]);
   const listModules = useQuery(api.modules.contributions, object === "contact" ? { page: "people" } : "skip");
-  const context = object === "contact" ? peopleFilterContext({ ...url, filterPresent: search.has(PEOPLE_FILTER_PARAM), returnPresent }) : { kind: "core" as const };
+  const context = peopleFilterContext({ ...url, filterPresent: search.has(PEOPLE_FILTER_PARAM), returnPresent });
   const incoming = useMemo(() => {
     if (context.kind === "core" || relatedPending) return null;
     try {
       const value = jsonQueryValue({ [PEOPLE_FILTER_PARAM]: url.filter }, PEOPLE_FILTER_PARAM);
-      return { filter: parsePeopleFilter(value, def, new Set(filterColumns.keys()), relatedDefs), problem: null };
+      return { filter: parsePeopleFilter(value, def, new Set(filterColumns.keys()), relatedDefs, dayColumns), problem: null };
     } catch (e) { return { filter: null, problem: getErrorMessage(e) }; }
-  }, [context.kind, url.filter, def, filterColumns, relatedDefs, relatedPending]);
+  }, [context.kind, url.filter, def, filterColumns, relatedDefs, dayColumns, relatedPending]);
   const moduleReturn = useMemo(() => {
     if (context.kind === "core" || !returnPresent) return null;
     if (listModules === undefined) return { target: null, problem: null };
@@ -338,7 +338,7 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
   };
 
   // A filter on a field that is gone (archived since the view was saved) is left out, not sent.
-  const filter = useMemo(() => spec.filter.filter((f) => isComplete(f) && filterColumns.has(f.field)), [spec.filter, filterColumns]);
+  const filter = useMemo(() => omitUnavailableFilters(spec.filter, (f) => filterColumns.has(f.field)).filter(isComplete), [spec.filter, filterColumns]);
   // What the list request carries: day-picked timestamp filters widened to whole days.
   const listFilter = useMemo(() => expandDayFilters(filter, dayColumns), [filter, dayColumns]);
   const handoffProblem = useMemo(() => {
@@ -669,7 +669,7 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
                 type="button"
                 role="radio"
                 aria-checked={leadView(spec.filter) === key}
-                onClick={() => edit({ filter: [...spec.filter.filter((f) => f.field !== "convertedAt"), ...(key === "open" ? [OPEN_LEADS] : key === "converted" ? [CONVERTED_LEADS] : [])] })}
+                onClick={() => edit({ filter: [...spec.filter.filter((f) => !isLeadStatusFilter(f)), ...(key === "open" ? [OPEN_LEADS] : key === "converted" ? [CONVERTED_LEADS] : [])] })}
                 className={cn("px-2 py-1 text-xs", leadView(spec.filter) === key && "bg-primary text-primary-foreground")}
               >
                 {text}
@@ -742,7 +742,7 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
         {contextProblem && <p role="alert" className="mb-2 text-sm text-destructive">Could not open this filter. {contextProblem}</p>}
         {context.kind === "filter" && handoffProblem && !contextProblem && <p role="alert" className="mb-2 text-sm text-destructive">{handoffProblem}</p>}
         {!!activeView?.omittedClauses && <p role="status" className="mb-2 text-sm text-muted-foreground">Some saved filters or sorting were left out because your role does not see those fields. Saving this view keeps these omissions.</p>}
-        <FilterBar filters={spec.filter} columns={filterColumns} dayColumns={dayColumns} canAdd={filterRoom >= 2} resetKey={specLoads} fields={filterFields} fieldGroups={fieldGroups} team={team} onChange={(next) => edit({ filter: next })} />
+        <FilterBar allowLogic={object !== "contact" || !returnPresent} filters={spec.filter} columns={filterColumns} dayColumns={dayColumns} canAdd={filterRoom >= 2 && spec.filter.length < FILTERS_MAX} resetKey={specLoads} fields={filterFields} fieldGroups={fieldGroups} team={team} onChange={(next) => edit({ filter: next })} />
       </div></div>}
     >
 

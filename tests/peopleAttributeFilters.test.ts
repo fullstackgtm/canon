@@ -36,6 +36,7 @@ test("People views accept related columns and filters but keep sorts and groups 
   assert.ok(viewSpecProblem(contact, { ...spec, sort: { field: "company.employees", dir: "desc" } }, new Set(), related));
   for (const invalid of [
     [{ field: "company.employees", op: "gte", value: "50" }],
+    [{ field: "company.employees", op: "gte", value: 50, orGroup: 0 }],
     [{ field: "deal.custom.removed", op: "empty" }],
     Array.from({ length: FILTERS_MAX + 1 }, () => filter[1]),
   ] satisfies ListFilter[][]) {
@@ -91,6 +92,32 @@ test("the fake intersects company filters and visibility, deal membership, and P
   assert.deepEqual(groups.groups.map((g) => [g.keys, g.values]), [[["Buyer"], [2]]]);
   assert.equal((await client.listRegister("ws", "contact", { filter: [{ field: "deal.amount", op: "gt", value: 1_000_000 }] })).total, 0);
 
+  const grouped: ListFilter[] = [
+    { ...filter[0] },
+    { ...filter[1], orGroup: 1 },
+    { ...filter[2], orGroup: 1 },
+    { ...filter[3], orGroup: 1 },
+    { field: "recordTitle", op: "eq", value: "Person 7", orGroup: 2 },
+  ];
+  const alternatives = await client.listRegister("ws", "contact", { filter: grouped, sort: { field: "id", dir: "asc" } });
+  assert.deepEqual(alternatives.rows.map((r) => r.id), ["p0", "p2", "p6", "p7"]);
+  assert.deepEqual((await client.aggregate("ws", "contact", { filter: grouped, measures: [{ fn: "count" }] })).total, [4]);
+  const required = grouped.map((f) => f.orGroup === 1 ? { ...f, orGroup: -1 } : f);
+  assert.equal((await client.listRegister("ws", "contact", { filter: required })).total, 0);
+
+  // Person 1 belongs to the cheap and the early deal, but neither deal satisfies both clauses.
+  const onDifferentDeals: ListFilter[] = [
+    { field: "deal.stage", op: "eq", value: "proposal", orGroup: -1 },
+    { field: "deal.amount", op: "lt", value: 1_000_000, orGroup: -2 },
+  ];
+  const separate = await client.listRegister("ws", "contact", { filter: onDifferentDeals });
+  assert.deepEqual(separate.rows.map((r) => r.id), ["p1"]);
+  const together = onDifferentDeals.map((f) => ({ ...f, orGroup: -1 }));
+  assert.equal((await client.listRegister("ws", "contact", { filter: together })).total, 0);
+  const ungrouped = together.map(({ orGroup: _, ...f }) => f);
+  assert.equal((await client.listRegister("ws", "contact", { filter: ungrouped })).total, 0);
+  assert.deepEqual((await client.aggregate("ws", "contact", { filter: onDifferentDeals, measures: [{ fn: "count" }] })).total, [1]);
+
   for (const [object, apiName] of [["account", "custom.tier"], ["deal", "amount"], ["contact", "accountId"]]) {
     const restricted = accessOf({ userId: "u", role: "rep", rules: [{ object, fields: [{ apiName, level: "hidden" }] }] });
     const hidden = peopleFilterClient(scopedRecordClient(base, [restricted], async () => null, async () => defs), [restricted], async () => []);
@@ -113,4 +140,7 @@ test("an older HTTP service cannot silently omit a company filter on list or agg
   const req = { filter: [filter[1]] };
   await assert.rejects(client.listRegister("ws", "contact", req), /1\.51\.0/);
   await assert.rejects(client.aggregate("ws", "contact", { ...req, measures: [{ fn: "count" }] }), /1\.51\.0/);
+  const grouped = { filter: [{ ...filter[0], orGroup: 1 }] };
+  await assert.rejects(base.listRegister("ws", "contact", grouped), /1\.55\.0/);
+  await assert.rejects(base.aggregate("ws", "contact", { ...grouped, measures: [{ fn: "count" }] }), /1\.55\.0/);
 });

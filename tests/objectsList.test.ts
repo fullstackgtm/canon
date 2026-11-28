@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { compileAggregateRequest } from "../convex/lib/objects/reportSpec.ts";
+import { aggregateRowsInMemory, compileAggregateRequest } from "../convex/lib/objects/reportSpec.ts";
 import { foldAll, type EntryBody, type LedgerEntry } from "../convex/lib/objects/fold.ts";
 import { compileListRequest, decodeCursor, ListRequestError, listRowOf, listRowsInMemory, searchRowsInMemory, type ListRequest, type ListRow } from "../convex/lib/objects/listSpec.ts";
 import { plainObjectDef, resolveObjectDef, STANDARD_OBJECTS, type FieldId, type OrgObjectExtension } from "../convex/lib/objects/registry.ts";
@@ -61,6 +61,29 @@ test("filters by type: ranges, multi-select membership, empty, and id lookups", 
   assert.deepEqual(list({ filter: [{ field: "id", op: "in", value: ["l-c", "l-a", "nope"] }], sort: { field: "id", dir: "asc" } }), ["l-a", "l-c"]);
   assert.deepEqual(list({ filter: [{ field: "custom.tier", op: "neq", value: "gold" }], sort: { field: "id", dir: "asc" } }), ["l-c", "l-g"]);
   assert.deepEqual(list({ filter: [{ field: "recordTitle", op: "startsWith", value: "L-A" }] }), ["l-a"]);
+});
+
+test("OR groups combine AND conditions without widening required constraints or cursors", () => {
+  const filter = [
+    { field: "custom.tier", op: "eq" as const, value: "gold", orGroup: 1 },
+    { field: "custom.score", op: "gte" as const, value: 30, orGroup: 1 },
+    { field: "id", op: "eq" as const, value: "l-c", orGroup: 2 },
+    { field: "custom.tags", op: "notEmpty" as const },
+  ];
+  const req = { filter, sort: { field: "id", dir: "asc" as const }, limit: 1 };
+  const first = listRowsInMemory(lead, leads, req, through);
+  assert.deepEqual(ids(first.rows), ["l-a"]);
+  assert.equal(first.total, 2);
+  const second = listRowsInMemory(lead, leads, { ...req, cursor: first.nextCursor! }, through);
+  assert.deepEqual(ids(second.rows), ["l-c"]);
+  assert.equal(second.nextCursor, null);
+  assert.throws(() => compileListRequest(lead, { ...req, filter: filter.map((f) => ({ ...f, orGroup: undefined })), cursor: first.nextCursor! }), ListRequestError);
+  assert.deepEqual(ids(listRowsInMemory(lead, leads, { ...req, scope: { field: "id", owners: ["l-a"], unowned: false } }, through).rows), ["l-a"]);
+  const aggregate = compileAggregateRequest("lead", lead, { filter, measures: [{ fn: "count" }] }, () => undefined);
+  assert.deepEqual(aggregateRowsInMemory(aggregate, leads, () => new Map(), through).total, [2]);
+  const requiredFirst = filter.map((f) => f.orGroup === 1 ? { ...f, orGroup: -1 } : f);
+  assert.deepEqual(ids(listRowsInMemory(lead, leads, { ...req, filter: requiredFirst }, through).rows), []);
+  for (const orGroup of [0, -21, 1.5, 21, NaN]) assert.throws(() => compileListRequest(lead, { filter: [{ ...filter[0], orGroup }] }), ListRequestError);
 });
 
 test("rejects what the service rejects", () => {

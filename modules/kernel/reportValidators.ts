@@ -10,6 +10,8 @@ const filterScalar = v.union(v.string(), v.number(), v.boolean());
 
 export const listFilter = v.object({
   field: v.string(),
+  orGroup: v.optional(v.number()),
+  anyGroup: v.optional(v.number()),
   op: v.union(...FILTER_OPS.map((op) => v.literal(op))),
   value: v.optional(v.union(filterScalar, v.array(filterScalar))),
 });

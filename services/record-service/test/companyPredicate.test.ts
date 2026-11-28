@@ -81,6 +81,17 @@ describe("contact company predicate", () => {
     assert.equal((await post({ company: { ...company, scope: { ...company.scope, unowned: true } }, filter: [{ field: "accountFit", op: "gte", value: 80 }] })).total, 4);
     assert.equal((await post({ company: { ...company, scope: { ...company.scope, owners: [] } }, sort: { field: "accountFit", dir: "asc" } })).total, 0);
   });
+  it("requires a visible company only in the OR branch that tests it", async () => {
+    const body = {
+      company: { ...company, filter: [{ field: "fit", op: "gte", value: 80, orGroup: 1 }] },
+      filter: [{ field: "recordTitle", op: "eq", value: "Person 1-0", orGroup: 2 }],
+    };
+    const listed = await post(body);
+    assert.deepEqual(listed.rows.map((r: { title: string }) => r.title).sort(), ["Person 0-0", "Person 0-1", "Person 1-0"]);
+    const report = await post({ ...body, measures: [{ fn: "count" }] }, "register/contact/aggregate");
+    assert.deepEqual(report.total, [3]);
+  });
+
   it("validates company fields and scopes and scopes aggregate groups", async () => {
     assert.equal((await post({ company: { ...company, filter: [{ field: "name", op: "eq", value: "peer" }] } })).total, 0);
     for (const request of [

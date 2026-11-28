@@ -33,6 +33,28 @@ test("aggregate ordering falls back to key order on older or unavailable service
   assert.deepEqual(requests, [request, request, ordered]);
 });
 
+test("grouped filters require a compatible service for lists and aggregates", async () => {
+  let version = "1.54.0";
+  const requests: unknown[] = [];
+  const http = createHttpRecordClient({ baseUrl: "https://rs.test", token: "fixture", fetchImpl: async (input, init) => {
+    if (String(input).endsWith("/healthz")) return Response.json({ version });
+    requests.push(JSON.parse(String(init?.body)));
+    return Response.json({});
+  } });
+  const filter = [{ field: "recordTitle", op: "eq" as const, value: "Beta", anyGroup: 1 }];
+  const list = { filter };
+  const report = { filter, measures: [{ fn: "count" as const }] };
+  await assert.rejects(http.listObjects("ws", "deal", list), /1\.55\.0/);
+  await assert.rejects(http.listRegister("ws", "contact", list), /1\.55\.0/);
+  await assert.rejects(http.aggregate("ws", "contact", report), /1\.55\.0/);
+  assert.deepEqual(requests, []);
+  version = "1.55.0";
+  await http.listObjects("ws", "deal", list);
+  await http.listRegister("ws", "contact", list);
+  await http.aggregate("ws", "contact", report);
+  assert.deepEqual(requests, [list, list, report]);
+});
+
 test("a fenced module report requires the service's matching readiness receipt, while legacy reports remain compatible", async () => {
   const projection = { packageId: "package", epoch: 2, generation: 3, collections: ["visits"] };
   const result = { groups: [], subtotals: [], total: [0], rows: 0, truncated: false, projectedThrough: {} };
