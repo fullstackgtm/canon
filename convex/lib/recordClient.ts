@@ -670,7 +670,8 @@ export function createFakeRecordClient(opts: {
       return { hits: rankSearchHits(found, s), projectedThrough: throughAll(source.heads) };
     },
     async listRegister(ws, object, req) {
-      const def = registerListDef(object, resolveObjectDef(STANDARD_OBJECTS[object]));
+      const storedDef = objects ? (await objects.rows(ws, [object])).defs.find((d) => d.apiName === object) : undefined;
+      const def = registerListDef(object, storedDef ? indexObjectDef(storedDef) : resolveObjectDef(STANDARD_OBJECTS[object]));
       const rows = await registerRows(ws, object, def);
       const companyDefs = req.company && objects ? await objects.rows(ws, ["account"]) : undefined;
       const storedAccountDef = companyDefs?.defs.find((d) => d.apiName === "account");

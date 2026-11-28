@@ -5,7 +5,7 @@ import { FILTERS_MAX, IN_VALUES_MAX, registerListDef, type ListFilter, type List
 import { validateViewListRequest } from "../convex/lib/objects/peopleFilters.ts";
 import { plainObjectDef, resolveObjectDef, STANDARD_OBJECTS, type FieldId } from "../convex/lib/objects/registry.ts";
 import { viewSpecProblem } from "../convex/lib/objects/views.ts";
-import { peopleFilterClient } from "../convex/lib/peopleFilterClient.ts";
+import { peopleColumnRows, peopleFilterClient } from "../convex/lib/peopleFilterClient.ts";
 import { createFakeRecordClient, createHttpRecordClient, createMemoryRecordStore } from "../convex/lib/recordClient.ts";
 import { scopedRecordClient } from "../convex/lib/scopedRecordClient.ts";
 import { parsePeopleFilter } from "../src/lib/people-list.ts";
@@ -23,9 +23,14 @@ const filter: ListFilter[] = [
   { field: "deal.amount", op: "gte", value: 1_000_000 },
 ];
 
-test("People view and URL filters validate related fields while view columns, sorts and groups stay on People", () => {
+test("People views accept related columns and filters but keep sorts and groups on People", () => {
   const spec = { layout: "table" as const, columns: ["title"], group: { field: "title" }, filter };
   assert.equal(viewSpecProblem(contact, spec, new Set(), related), null);
+  assert.equal(viewSpecProblem(contact, { ...spec, filter: [], columns: ["company.employees", "deal.amount", "company.custom.tier"] }, new Set(), related), null);
+  for (const name of ["company.removed", "deal.removed", "company.id", "company.recordTitle"]) {
+    assert.ok(viewSpecProblem(contact, { ...spec, columns: [name] }, new Set(), related));
+  }
+  assert.ok(viewSpecProblem(contact, { ...spec, columns: ["company.employees"] }));
   assert.deepEqual(parsePeopleFilter(JSON.parse(JSON.stringify(filter)), contact, undefined, related), filter);
   assert.equal(viewSpecProblem(contact, { ...spec, filter: [{ field: "deal.createdAt", op: "eq", value: "2026-11-28" }] }, new Set(), related), null);
   assert.ok(viewSpecProblem(contact, { ...spec, sort: { field: "company.employees", dir: "desc" } }, new Set(), related));
@@ -62,6 +67,17 @@ test("the fake intersects company filters and visibility, deal membership, and P
   const scoped = scopedRecordClient(base, [own], async () => ({ field: "id", owners: ["good", "cheap", "early"], unowned: false }), async () => defs);
   const client = peopleFilterClient(scoped, [own], async (streams) => streams.flatMap((id) =>
     id === "good" ? ["p0", "p2", "p3", "p4", "p5", "p6", "p7", "p9"] : id === "hidden" ? ["p8"] : ["p1"]));
+  const contacts = await scoped.listRegister("ws", "contact", {});
+  const hydrated = await peopleColumnRows(scoped, "ws", contacts.rows, ["company", "deal"], async (id) => id === "p0" ? ["good", "cheap", "hidden", "good"] : []);
+  assert.equal(hydrated.length, contacts.rows.length);
+  assert.equal(hydrated.find((r) => r.id === "p0")?.related?.company?.[0].values.employees, 100);
+  assert.equal(hydrated.find((r) => r.id === "p0")?.related?.company?.[0].values["custom.tier"], "gold");
+  assert.deepEqual(hydrated.find((r) => r.id === "p0")?.related?.deal?.map((r) => r.values.amount), [1_000_000, 5]);
+  assert.deepEqual(hydrated.find((r) => r.id === "p4")?.related?.company, []);
+  assert.deepEqual(hydrated.find((r) => r.id === "p7")?.related?.company, []);
+  const withheld = accessOf({ userId: "u", role: "rep", rules: [{ object: "account", fields: [{ apiName: "employees", level: "hidden" }] }] });
+  const masked = await peopleColumnRows(scopedRecordClient(base, [withheld], async () => null, async () => defs), "ws", contacts.rows, ["company"], async () => { throw new Error("Unrequested deals"); });
+  assert.equal(masked.find((r) => r.id === "p0")?.related?.company?.[0].values.employees, undefined);
   const req = { filter, company: { fields: ["fit", "icpIds"] as const, filter: [{ field: "employees", op: "gte" as const, value: 50 }] } };
   const page = await client.listRegister("ws", "contact", { ...req, limit: 1 });
   assert.equal(page.total, 2);
@@ -79,6 +95,7 @@ test("the fake intersects company filters and visibility, deal membership, and P
     const restricted = accessOf({ userId: "u", role: "rep", rules: [{ object, fields: [{ apiName, level: "hidden" }] }] });
     const hidden = peopleFilterClient(scopedRecordClient(base, [restricted], async () => null, async () => defs), [restricted], async () => []);
     await assert.rejects(hidden.listRegister("ws", "contact", req), /hidden for your role/);
+    if (object === "contact") await assert.rejects(peopleColumnRows(hidden, "ws", contacts.rows, ["company"], async () => []), /hidden for your role/);
   }
   const broad = peopleFilterClient(scoped, [own], async () => Array.from({ length: IN_VALUES_MAX + 1 }, (_, i) => `p${i}`));
   await assert.rejects(broad.listRegister("ws", "contact", req), /Narrow the opportunity filters/);

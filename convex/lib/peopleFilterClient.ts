@@ -1,10 +1,31 @@
 import { ConvexError } from "convex/values";
 import { may, type Access } from "./access.ts";
-import { IN_VALUES_MAX, LIST_LIMIT_MAX, ListRequestError, SCOPE_IDS_MAX, type CompanyPredicate, type ListFilter } from "./objects/listSpec.ts";
+import { IN_VALUES_MAX, LIST_LIMIT_MAX, ListRequestError, SCOPE_IDS_MAX, type CompanyPredicate, type ListFilter, type ListRow, type RegisterListRow } from "./objects/listSpec.ts";
 import { relatedPeopleField, splitPeopleFilters } from "./objects/peopleFilters.ts";
 import { atLeastVersion, type RecordClient } from "./recordClient.ts";
 
 export const PEOPLE_FILTER_DEAL_BATCH = 20;
+
+/** Hydrate only the requested relationships, through the caller's scoped client. */
+export async function peopleColumnRows(client: RecordClient, ws: string, rows: readonly RegisterListRow[], relations: readonly ("company" | "deal")[], dealsOf: (id: string) => Promise<string[]>): Promise<ListRow[]> {
+  if (!relations.length || !rows.length) return [...rows];
+  const related = new Map(rows.map((r) => [r.id, {} as NonNullable<ListRow["related"]>]));
+  for (const relation of new Set(relations)) {
+    if (relation === "company") await client.checkReadFields?.("contact", ["accountId"]);
+    const idsByRow = new Map<string, string[]>();
+    for (const row of rows) idsByRow.set(row.id, relation === "company" ? (row.accountId ? [row.accountId] : []) : await dealsOf(row.id));
+    const ids = [...new Set([...idsByRow.values()].flat())];
+    const found = new Map<string, ListRow>();
+    const batch = Math.min(IN_VALUES_MAX, LIST_LIMIT_MAX);
+    for (let i = 0; i < ids.length; i += batch) {
+      const req = { filter: [{ field: "id", op: "in" as const, value: ids.slice(i, i + batch) }], limit: batch };
+      const page = relation === "company" ? await client.listRegister(ws, "account", req) : await client.listObjects(ws, "deal", req);
+      for (const row of page.rows) found.set(row.id, row);
+    }
+    for (const row of rows) related.get(row.id)![relation] = [...new Set(idsByRow.get(row.id))].flatMap((id) => found.get(id) ?? []);
+  }
+  return rows.map((row) => ({ ...row, related: related.get(row.id)! }));
+}
 
 /** Resolve relationship predicates before the contact list or aggregate applies its own scope, count and cursor. */
 export function peopleFilterClient(client: RecordClient, accesses: readonly Access[], members: (streams: string[]) => Promise<string[]>): RecordClient {

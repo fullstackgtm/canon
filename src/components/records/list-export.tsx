@@ -24,12 +24,12 @@ export function ExportView({ desc, query, columns, team, className }: { desc: Ob
   async function run() {
     setBusy(true);
     try {
-      const { object, filter, sort, deleted } = query;
+      const { object, filter, sort, deleted, related } = query;
       const rows: ListRow[] = [];
       let cursor: string | undefined;
       let total = 0;
       do {
-        const page = await list({ object, filter, ...(sort ? { sort } : {}), ...(deleted ? { deleted } : {}), limit: Math.min(LIST_LIMIT_MAX, EXPORT_ROWS_MAX - rows.length), ...(cursor ? { cursor } : {}) });
+        const page = await list({ object, filter, ...(related?.length ? { related } : {}), ...(sort ? { sort } : {}), ...(deleted ? { deleted } : {}), limit: Math.min(LIST_LIMIT_MAX, EXPORT_ROWS_MAX - rows.length), ...(cursor ? { cursor } : {}) });
         rows.push(...page.rows);
         total = page.total;
         cursor = page.nextCursor ?? undefined;
@@ -38,7 +38,9 @@ export function ExportView({ desc, query, columns, team, className }: { desc: Ob
       const fields = desc.fields as unknown as ExportField[];
       const titles: Record<string, string> = {};
       for (const f of fields.filter((x) => x.type === "lookup" && x.lookupTo && columns.includes(x.apiName))) {
-        const ids = [...new Set(rows.flatMap((r) => (typeof r.values[f.fieldId] === "string" && r.values[f.fieldId] ? [r.values[f.fieldId] as string] : [])))].filter((id) => !(id in titles));
+        const relation = f.apiName.startsWith("company.") ? "company" : f.apiName.startsWith("deal.") ? "deal" : null;
+        const targets = relation ? rows.flatMap((r) => r.related?.[relation] ?? []) : rows;
+        const ids = [...new Set(targets.flatMap((r) => (typeof r.values[f.fieldId] === "string" && r.values[f.fieldId] ? [r.values[f.fieldId] as string] : [])))].filter((id) => !(id in titles));
         for (let i = 0; i < ids.length; i += LOOKUP_BATCH) {
           const batch = ids.slice(i, i + LOOKUP_BATCH);
           const page = await list({ object: f.lookupTo as ListQuery["object"], filter: [{ field: "id", op: "in", value: batch }], limit: batch.length });

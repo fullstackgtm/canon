@@ -22,6 +22,7 @@ import { scheduleModuleFeed } from "./lib/modules/jobs";
 import { wakesHeld } from "./lib/heldWakes";
 import { automationRefPrefix, type AutomationMark } from "./lib/automations";
 import { callerClient, requireCaller } from "./records";
+import { peopleColumnRows } from "./lib/peopleFilterClient";
 import { isRegisterObject, ListRequestError, listRowOf, type ListResponse, type ListRow, type ProjectedThrough, type SearchResponse } from "./lib/objects/listSpec";
 import { AGENT_SOURCES } from "./lib/canon/gate";
 import { BULK_MAX, GROUP_SUM_FIELD, groupsOf, type GroupsResponse } from "./lib/objects/views";
@@ -1003,14 +1004,21 @@ export const list = action({
     limit: v.optional(v.number()),
     cursor: v.optional(v.string()),
     deleted: v.optional(v.boolean()),
+    related: v.optional(v.array(v.union(v.literal("company"), v.literal("deal")))),
   },
-  handler: async (ctx, { object, ...req }): Promise<ListResponse> => {
+  handler: async (ctx, { object, related, ...req }): Promise<ListResponse> => {
     const caller = await requireCaller(ctx, { read: true });
     requireListed(object);
     if (isCustomObjectName(object) && (await ctx.runQuery(internal.objects.archivedObjects, { orgId: caller.orgId as Id<"organizations"> })).includes(object)) throw new ConvexError(`Unknown object ${object}`);
     // Only the records the caller's role sees (CP14): the caller's client puts the scope on the request, so totals and cursors count those alone.
     const client = callerClient(ctx, caller);
     // Accounts and contacts list from the register, worked or not; `p_account`/`p_contact` hold worked ones only.
+    if (object === "contact" && related?.length) return asListError(async () => {
+      const page = await client.listRegister(caller.orgId, object, { ...req, limit: Math.min(req.limit ?? 50, 50) });
+      const rows = await peopleColumnRows(client, caller.orgId, page.rows, related, async (contactId) =>
+        (await ctx.runQuery(internal.dealCommittee.dealsOfContact, { orgId: caller.orgId as Id<"organizations">, contactId, access: caller.access })).map((d) => d.streamId));
+      return { ...page, rows };
+    });
     if (isRegisterObject(object)) return asListError(() => client.listRegister(caller.orgId, object, req));
     return asListError(() => client.listObjects(caller.orgId, object, req));
   },

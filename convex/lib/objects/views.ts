@@ -11,7 +11,7 @@ import { bucketEnd, groupKeyKind, type AggregateRequest, type AggregateResponse 
 import { REPORT_BUCKETS, type ReportBucket } from "../../../modules/kernel/reportLanguage.ts";
 import type { ResolvedObjectDef } from "./registry.ts";
 import { calendarKind, daysFilter } from "./calendar.ts";
-import { PEOPLE_FILTER_RELATIONS, validateViewListRequest, type PeopleFilterDefs } from "./peopleFilters.ts";
+import { PEOPLE_FILTER_RELATIONS, relatedPeopleField, validateViewListRequest, type PeopleFilterDefs } from "./peopleFilters.ts";
 
 export const VIEW_COLUMNS_MAX = 40;
 
@@ -157,7 +157,12 @@ export function viewSpecProblem(def: ResolvedObjectDef, spec: ViewSpecShape, dis
   }
   const columns = listColumns(def);
   if (spec.columns.length > VIEW_COLUMNS_MAX) return `A view shows at most ${VIEW_COLUMNS_MAX} columns`;
-  const unknown = spec.columns.find((c) => !columns.has(c) && !displayColumns.has(c));
+  const unknown = spec.columns.find((c) => {
+    if (columns.has(c) || displayColumns.has(c)) return false;
+    const field = def.apiName === "contact" ? relatedPeopleField(c) : null;
+    const target = field && related[field.relation.object];
+    return !target || !field || !target.byApiName.has(field.field) || !listColumns(target).has(field.field);
+  });
   if (unknown !== undefined) return `unknown column ${unknown}`;
   if (spec.layout === "board") {
     const field = group ? def.byApiName.get(group.field) : undefined;

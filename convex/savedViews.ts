@@ -61,11 +61,12 @@ function hidesRelatedFilter(access: Access, withheld: Map<string, Set<string>>, 
 /** The spec as it is stored: checked, and with its grouping in `group` only (views.ts normalizeViewSpec). */
 async function checkedViewSpec(ctx: QueryCtx, user: Doc<"users">, object: string, spec: ViewSpec): Promise<ViewSpec> {
   const orgId = user.orgId;
-  const related = object === "contact" ? await peopleFilterDefs(ctx, orgId, spec.filter) : {};
+  const named = [...spec.filter, ...spec.columns.map((field) => ({ field, op: "empty" as const }))];
+  const related = object === "contact" ? await peopleFilterDefs(ctx, orgId, named) : {};
   if (Object.keys(related).length) {
     const access = await accessFor(ctx, user);
     const withheld = await metadataFields(ctx, orgId, access);
-    if (spec.filter.some((f) => hidesRelatedFilter(access, withheld, f.field))) throw new ConvexError("A related filter field is unavailable for your role");
+    if (named.some((f) => hidesRelatedFilter(access, withheld, f.field))) throw new ConvexError("A related filter field is unavailable for your role");
   }
   const problem = viewSpecProblem(await listedDef(ctx, orgId, object), spec, await displayColumnsOf(ctx, orgId, object), related);
   if (problem) throw new ConvexError(problem);

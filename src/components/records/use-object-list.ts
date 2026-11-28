@@ -34,7 +34,7 @@ const STALE_RETRIES = 10;
  */
 const BACKGROUND_REFRESH_MS = 30_000;
 
-export type ListQuery = { object: ListedObject; filter: ViewFilter[]; sort?: ListSort; deleted?: boolean; limit?: number };
+export type ListQuery = { related?: ("company" | "deal")[]; object: ListedObject; filter: ViewFilter[]; sort?: ListSort; deleted?: boolean; limit?: number };
 
 /**
  * One list view's rows. Membership, order and the total come from the
@@ -73,8 +73,8 @@ export function useObjectList(
   currentKey.current = key;
 
   const fetchFirst = useCallback(async (q: ListQuery) => {
-    const { object, filter, sort, deleted, limit } = q;
-    return list({ object, filter, ...(sort ? { sort } : {}), ...(deleted ? { deleted } : {}), limit: limit ?? PAGE });
+    const { object, filter, sort, deleted, limit, related } = q;
+    return list({ object, filter, ...(related?.length ? { related } : {}), ...(sort ? { sort } : {}), ...(deleted ? { deleted } : {}), limit: limit ?? PAGE });
   }, [list]);
 
   const reload = useCallback(async (saves: readonly Save[] = []) => {
@@ -136,7 +136,7 @@ export function useObjectList(
     const epoch = rowsEpoch.current;
     setLoadingMore(true);
     try {
-      const page = await list({ object: q.object, filter: q.filter, ...(q.sort ? { sort: q.sort } : {}), ...(q.deleted ? { deleted: true } : {}), limit: PAGE, cursor });
+      const page = await list({ object: q.object, filter: q.filter, ...(q.related?.length ? { related: q.related } : {}), ...(q.sort ? { sort: q.sort } : {}), ...(q.deleted ? { deleted: true } : {}), limit: PAGE, cursor });
       if (mine !== generation.current || epoch !== rowsEpoch.current) return;
       setRows((current) => [...(current ?? []), ...page.rows]);
       setCursor(page.nextCursor);
