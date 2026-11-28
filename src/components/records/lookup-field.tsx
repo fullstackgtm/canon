@@ -99,13 +99,15 @@ export function LookupLink({ object, id, title: known, className = "px-2 py-1 re
 }
 
 /** Titles of the records that `fields` (lookups) point at in `rows`, one list call per target object. */
-export function useLookupTitles(fields: readonly FieldDescription[], rows: ReadonlyArray<{ values: Record<string, unknown> }> | undefined | null): Record<string, string> {
+export function useLookupTitles(fields: readonly FieldDescription[], rows: ReadonlyArray<{ values: Record<string, unknown>; related?: Partial<Record<"company" | "deal", { values: Record<string, unknown> }[]>> }> | undefined | null): Record<string, string> {
   const list = useAction(api.objects.list);
   const [titles, setTitles] = useState<Record<string, string>>({});
   const wanted = new Map<string, Set<string>>();
   for (const f of fields) {
     if (!("lookupTo" in f)) continue;
-    for (const row of rows ?? []) {
+    const relation = f.apiName.startsWith("company.") ? "company" : f.apiName.startsWith("deal.") ? "deal" : null;
+    const targets = relation ? (rows ?? []).flatMap((r) => r.related?.[relation] ?? []) : rows ?? [];
+    for (const row of targets) {
       const id = row.values[f.fieldId];
       if (typeof id === "string" && id) wanted.set(f.lookupTo, (wanted.get(f.lookupTo) ?? new Set()).add(id));
     }

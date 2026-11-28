@@ -28,11 +28,12 @@ const keyId = (key: Scalar | null) => JSON.stringify(key);
 export type RowContext = { lookupTitles: Record<string, string>; aiAnswers: ReturnType<typeof useContactAnswers> };
 
 function GroupSection({
-  object, def, group, groupKey, label, count, sum, filter, sort, watch, onStale, saves, columnCount, open, onToggle, lookupFields, aiFields, renderRow,
+  object, def, group, groupKey, label, count, sum, filter, related, sort, watch, onStale, saves, columnCount, open, onToggle, lookupFields, aiFields, renderRow,
 }: {
   object: ListedObject;
   def: ResolvedObjectDef;
   group: ViewGroup;
+  related?: ("company" | "deal")[];
   groupKey: Scalar | null;
   label: string;
   count: number;
@@ -50,7 +51,7 @@ function GroupSection({
   renderRow: (row: ListRow, at: RowContext) => ReactNode;
 }) {
   // A closed group reads nothing; an open one lists its records with the group's own predicate added to the view's filters.
-  const query = open ? { object, filter: [...filter, ...groupFilter(def, group, groupKey)], ...(sort ? { sort } : {}), limit: GROUP_ROWS } : null;
+  const query = open ? { object, related, filter: [...filter, ...groupFilter(def, group, groupKey)], ...(sort ? { sort } : {}), limit: GROUP_ROWS } : null;
   const { rows, total, hasMore, loadMore, loadingMore, reload, error } = useObjectList(query, { watch, onStale });
   const lookupTitles = useLookupTitles(lookupFields, rows);
   const aiAnswers = useContactAnswers(rows?.map((r) => r.id), aiFields);
@@ -92,11 +93,12 @@ function GroupSection({
  * scoped client, so neither shows a record the caller cannot see.
  */
 export function GroupedRows({
-  object, def, group, field, label, filter, sort, watch, onStale, team, saves, columnCount, header, lookupFields, aiFields, renderRow,
+  object, def, group, field, label, filter, related, sort, watch, onStale, team, saves, columnCount, header, lookupFields, aiFields, renderRow,
 }: {
   object: ListedObject;
   def: ResolvedObjectDef;
   group: ViewGroup;
+  related?: ("company" | "deal")[];
   /** The grouping field's description, when it is a field (not a system column). */
   field?: FieldDescription;
   label: string;
@@ -144,6 +146,7 @@ export function GroupedRows({
             const open = toggled.get(id) ?? i < GROUPS_OPEN;
             return (
               <GroupSection
+                related={related}
                 key={id}
                 object={object}
                 def={def}

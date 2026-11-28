@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
+import * as React from "react";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { anyApi, getFunctionName } from "convex/server";
@@ -16,7 +17,15 @@ const require = createRequire(import.meta.url);
 const empty = () => null;
 let search = new URLSearchParams();
 let hiddenObject = "";
+let openMenus = false;
+let showRelatedRows = false;
+let requestedRelations: unknown;
+const person = { id: "p1", object: "contact", title: "Ada", version: 1, status: "active", createdAt: 0, updatedAt: 0, deletedAt: null, values: {} };
 const stubs: Record<string, unknown> = {
+  react: { ...React, useState: (initial: unknown) => {
+    const [state, setState] = React.useState(openMenus && initial === false ? true : initial);
+    return [showRelatedRows && state && typeof state === "object" && "columns" in state ? { ...state, columns: ["company.employees", "deal.amount", "company.updatedAt", "deal.createdAt", "deal.updatedAt"] } : state, setState];
+  } },
   "next/link": { default: empty },
   "next/navigation": { useSearchParams: () => search },
   "../../../convex/_generated/api": { api: anyApi },
@@ -47,7 +56,7 @@ const stubs: Record<string, unknown> = {
     createElement("div", { "aria-label": label, "data-value": value }, options.map((o) =>
       createElement("span", { key: o.value, "data-group": o.group, "data-value": o.value }, o.label))) },
   "@/components/research/ai-cell": { useContactAiFields: () => [], useContactAnswers: () => ({}), AiCell: empty },
-  "./fields": { isEditable: () => false },
+  "./fields": { isEditable: () => false, formatValue: (_field: unknown, value: unknown) => value == null ? "" : String(value) },
   "./board-view": { BoardView: empty },
   "./calendar-view": { CalendarView: empty },
   "./board-move": {},
@@ -56,12 +65,18 @@ const stubs: Record<string, unknown> = {
   "./csv-import": { CsvImport: empty },
   "./custom-csv-import": { CustomCsvImport: empty },
   "./list-export": { ExportView: empty },
-  "./use-object-list": { useObjectList: () => ({ rows: [], total: 0 }) },
+  "./use-object-list": { useObjectList: (query: { related?: unknown } | null) => {
+    requestedRelations = query?.related;
+    return { rows: showRelatedRows ? [{ ...person, related: {
+      company: [{ ...person, updatedAt: 1700000000000, values: { employees: 500 } }],
+      deal: [{ ...person, createdAt: 1710000000000, updatedAt: 1720000000000, values: { amount: 100 } }, { ...person, createdAt: 1730000000000, updatedAt: 1740000000000, values: { amount: 200 } }],
+    } }] : [], total: showRelatedRows ? 1 : 0 };
+  } },
   "./deal-create": { DealCreateDialog: empty },
   "./lookup-field": { useLookupTitles: () => ({}) },
   "./money": { useWorkspaceMoney: () => ({ currency: "USD" }) },
-  "./record-context": { useRecordInspection: () => ({}), useRecordsSaved: empty, RecordQuickView: empty },
-  "./record-target": {},
+  "./record-context": { useRecordInspection: () => ({}), useRecordsSaved: empty, RecordQuickView: empty, RecordLink: ({ children }: { children: ReactNode }) => createElement("a", null, children) },
+  "./record-target": { recordHref: () => "/" },
   "./convert-lead": { ConvertLeadDialog: empty },
   "./merge-dialog": { MergeDialog: empty },
 };
@@ -91,6 +106,35 @@ stubs["./filter-bar"] = {
     ] }),
 };
 const { ObjectListView } = loadComponent("list-view") as { ObjectListView: (props: { object: string }) => ReactNode };
+
+test("People offers filterable company and opportunity fields as columns, except unreadable relations", () => {
+  openMenus = true;
+  search = new URLSearchParams();
+  try {
+    for (const hidden of ["", "account", "deal"]) {
+      hiddenObject = hidden;
+      const html = renderToStaticMarkup(createElement(ObjectListView, { object: "contact" }));
+      assert.equal(/<input type="checkbox"\/>Company › Employees/.test(html), hidden !== "account");
+      assert.equal(/<input type="checkbox"\/>Opportunity › Amount/.test(html), hidden !== "deal");
+    }
+  } finally { openMenus = false; hiddenObject = ""; }
+});
+
+test("selected related columns request their rows and render company and multiple opportunity values", () => {
+  search = new URLSearchParams();
+  showRelatedRows = true;
+  try {
+    const html = renderToStaticMarkup(createElement(ObjectListView, { object: "contact" }));
+    assert.deepEqual(Array.from(requestedRelations as string[]), ["company", "deal"]);
+    assert.match(html, />Company › Employees<\/th>/);
+    assert.match(html, />500<\/td>/);
+    assert.match(html, />100; 200<\/td>/);
+    for (const timestamps of [[1700000000000], [1710000000000, 1730000000000], [1720000000000, 1740000000000]]) {
+      const expected = timestamps.map((ms) => new Date(ms).toLocaleString()).join("; ");
+      assert.ok(html.includes(`>${expected}</td>`), `Related timestamp cell missing: ${expected}`);
+    }
+  } finally { showRelatedRows = false; }
+});
 
 test("the People FilterBar renders related field groups and typed value controls", () => {
   const cases = [

@@ -54,6 +54,7 @@ export type ListRow = {
   updatedAt: number;
   deletedAt: number | null;
   values: Record<string, FieldValue>;
+  related?: Partial<Record<"company" | "deal", ListRow[]>>;
 };
 
 /** Per shard, the last ledger `seq` the rows reflect. A client re-queries until it passes its own save's (shard, seq). */

@@ -5,7 +5,7 @@ export const EXPORT_ROWS_MAX = 10_000;
 
 type Option = { value: string; label: string };
 export type ExportField = { fieldId: string; apiName: string; label: string; type: string; options?: readonly Option[]; lookupTo?: string };
-export type ExportRow = { id: string; title: string; createdAt: number; updatedAt: number; values: Record<string, unknown> };
+export type ExportRow = { id: string; title: string; createdAt: number; updatedAt: number; values: Record<string, unknown>; related?: Partial<Record<"company" | "deal", ExportRow[]>> };
 type Cell = string | number | null;
 type Column = { header: string; read: (row: ExportRow) => Cell };
 
@@ -24,6 +24,16 @@ function columnsOf(fields: readonly ExportField[], titleLabel: string, shown: re
   const currency = shown.includes("currency") ? undefined : own;
   const out: Column[] = [{ header: "ID", read: (r) => r.id }, { header: titleLabel, read: (r) => r.title }];
   for (const name of shown) {
+    const relation = name.startsWith("company.") ? "company" : name.startsWith("deal.") ? "deal" : null;
+    if (relation) {
+      const prefix = `${relation}.`;
+      const targetFields = fields.filter((f) => f.apiName.startsWith(prefix)).map((f) => ({ ...f, apiName: f.apiName.slice(prefix.length) }));
+      const targetName = name.slice(prefix.length);
+      const targetColumns = columnsOf(targetFields, "Name", [targetName], users, titles, workspaceCurrency).slice(2);
+      const systemTimestamp = targetName === "createdAt" || targetName === "updatedAt";
+      out.push(...targetColumns.map((c) => ({ header: systemTimestamp ? `${relation === "company" ? "Company" : "Opportunity"} › ${c.header}` : c.header, read: (r: ExportRow) => (r.related?.[relation] ?? []).map(c.read).filter((v) => v !== null).join("; ") })));
+      continue;
+    }
     if (name === "createdAt" || name === "updatedAt") {
       out.push({ header: name === "createdAt" ? "Created" : "Last modified", read: (r) => iso(r[name]) });
       continue;

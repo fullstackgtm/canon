@@ -346,7 +346,7 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
     catch (e) { return getErrorMessage(e); }
   }, [listFilter, def, filterColumns, relatedDefs]);
   const hasRelatedFilters = listFilter.some((f) => relatedPeopleField(f.field));
-  const fieldByName = (name: string) => desc.fields.find((f) => f.apiName === name);
+  const fieldByName = (name: string) => filterFields.find((f) => f.apiName === name);
   // Fields a board makes columns of (views.ts BOARD_FIELD_TYPES), picklists first so a board opens on one as it always has.
   const boardFields = desc.fields
     .filter((f) => BOARD_FIELD_TYPES.includes(f.type) && !f.hidden && groupKeyKind(def, f.apiName) !== null)
@@ -379,7 +379,8 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
   const filterRoom = FILTERS_MAX - listFilter.length - (spec.layout === "board" ? 1 : spec.layout === "calendar" ? 2 : tableGroup ? (groupKind === "value" ? 1 : 2) : 0);
   const contextWaiting = (relatedPending && spec.filter.some((f) => relatedPeopleField(f.field))) || (context.kind === "filter" && (contextProblem !== null || handoffProblem !== null || contextPending || loadedFilterKey !== incomingKey));
   const grouped = Boolean(tableGroup) && !contextWaiting;
-  const allQuery = contextWaiting ? null : { object, filter: listFilter, ...(spec.sort && columns.has(spec.sort.field) ? { sort: spec.sort } : {}), ...(bin ? { deleted: true } : {}) };
+  const selectedRelations = [...new Set(spec.columns.flatMap((c) => filterColumns.has(c) ? relatedPeopleField(c)?.relation.prefix ?? [] : []))];
+  const allQuery = contextWaiting ? null : { object, filter: listFilter, ...(selectedRelations.length ? { related: selectedRelations } : {}), ...(spec.sort && columns.has(spec.sort.field) ? { sort: spec.sort } : {}), ...(bin ? { deleted: true } : {}) };
   const listQuery = board || grouped || calendar ? null : allQuery;
   // What decides membership and order, as use-object-list watches it.
   const watch = useMemo(() => {
@@ -403,17 +404,18 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
   const contactAiFields = useContactAiFields();
   const aiByColumn = useMemo(() => new Map(object === "contact" ? contactAiFields.map((f) => [`custom.${f.slug}`, f]) : []), [object, contactAiFields]);
 
-  const labelOf = (name: string) => (aiByColumn.has(name) ? aiByColumn.get(name)!.label : name === "recordTitle" ? desc.fields.find((f) => f.fieldId === desc.titleFieldId)?.label ?? "Name" : fieldByName(name)?.label ?? (name === "createdAt" ? "Created" : name === "updatedAt" ? "Last modified" : name));
-  const shownColumns = spec.columns.filter((c) => (columns.has(c) || aiByColumn.has(c)) && c !== "recordTitle" && c !== "id");
+  const labelOf = (name: string) => (aiByColumn.has(name) ? aiByColumn.get(name)!.label : name === "recordTitle" ? desc.fields.find((f) => f.fieldId === desc.titleFieldId)?.label ?? "Name" : (fieldGroups.has(name) ? `${fieldGroups.get(name)} › ${fieldByName(name)?.label}` : fieldByName(name)?.label) ?? (name === "createdAt" ? "Created" : name === "updatedAt" ? "Last modified" : name));
+  const shownColumns = spec.columns.filter((c) => (filterColumns.has(c) || aiByColumn.has(c)) && c !== "recordTitle" && c !== "id");
   // Hidden fields stay off the chooser (a view that already shows one keeps it); an AI field is offered once.
-  const columnChoices = [...new Set([...columns.keys(), ...aiByColumn.keys()])].filter((c) => c !== "id" && c !== "recordTitle" && (!fieldByName(c)?.hidden || shownColumns.includes(c))).map((name) => ({ name, label: labelOf(name) }));
+  const columnChoices = [...new Set([...filterColumns.keys(), ...aiByColumn.keys()])].filter((c) => c !== "id" && c !== "recordTitle" && (!fieldByName(c)?.hidden || shownColumns.includes(c))).map((name) => ({ name, label: labelOf(name) }));
   const shownAiFields = shownColumns.flatMap((c) => aiByColumn.get(c) ?? []);
   const aiAnswers = useContactAnswers(rows?.map((r) => r.id), shownAiFields);
   const editable = desc.fields.filter((f) => isEditable(f) && !desc.readOnlyFields.includes(f.apiName));
 
-  const lookupFields = desc.fields.filter((f) => f.type === "lookup" && shownColumns.includes(f.apiName));
+  const lookupFields = filterFields.filter((f) => f.type === "lookup" && shownColumns.includes(f.apiName));
   const lookupTitles = useLookupTitles(lookupFields, rows);
   const chipsOf = (row: ListRow, name: string) => {
+    if (relatedPeopleField(name)) return null;
     const f = fieldByName(name);
     if (!f) return null;
     const value = row.values[f.fieldId] as CellValue;
@@ -428,6 +430,14 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
     if (name === "createdAt") return new Date(row.createdAt).toLocaleString();
     if (name === "updatedAt") return new Date(row.updatedAt).toLocaleString();
     const f = fieldByName(name);
+    const related = relatedPeopleField(name);
+    if (related) return (row.related?.[related.relation.prefix] ?? []).map((r) => {
+      if (related.field === "createdAt" || related.field === "updatedAt") return new Date(r[related.field]).toLocaleString();
+      if (!f) return "";
+      const value = r.values[f.fieldId];
+      if (f.type === "lookup" && typeof value === "string") return titles[value] ?? value;
+      return formatValue(f, value as CellValue, team, related.relation.object === "deal" && typeof r.values.currency === "string" ? { ...money, currency: r.values.currency } : money);
+    }).filter(Boolean).join("; ");
     const value = f ? row.values[f.fieldId] : null;
     if (f?.type === "lookup" && typeof value === "string") return titles[value] ?? value;
     return f ? formatValue(f, value as CellValue, team, moneyOf(row)) : "";
@@ -606,7 +616,7 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
         ...(desc.canCreate && !bin ? [{ id: `${object}-new`, label: `New ${desc.label.toLowerCase()}`, onClick: () => setCreating(true), primary: true }] : []),
       ]}
       secondaryActions={<>
-        {!board && !calendar && allQuery && <ExportView desc={desc} query={allQuery} columns={shownColumns.filter((c) => !aiByColumn.has(c))} team={team} className="view-action" />}
+        {!board && !calendar && allQuery && <ExportView desc={{ ...desc, fields: filterFields.map((f) => ({ ...f, label: fieldGroups.has(f.apiName) ? `${fieldGroups.get(f.apiName)} › ${f.label}` : f.label })) }} query={allQuery} columns={shownColumns.filter((c) => !aiByColumn.has(c))} team={team} className="view-action" />}
         {(object === "account" || object === "contact" || (object === "deal" && desc.canCreate)) && !bin && <CsvImport object={object} label={desc.pluralLabel.toLowerCase()} className="view-action" />}
         {(["task", "note", "call", "meeting"].includes(object)) && desc.canCreate && !bin && <CsvImport object="activity" kind={object} label="activities" className="view-action" />}
         {(object === "lead" || object === "product") && desc.canCreate && !bin && <CsvImport object={object} label={desc.pluralLabel.toLowerCase()} className="view-action" />}
@@ -777,6 +787,7 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
           field={fieldByName(tableGroup.field)}
           label={labelOf(tableGroup.field)}
           filter={listFilter}
+          related={selectedRelations}
           sort={spec.sort && columns.has(spec.sort.field) ? spec.sort : undefined}
           watch={watch}
           onStale={() => setBoardSaves((cur) => ({ n: cur.n + 1, saves: [] }))}
