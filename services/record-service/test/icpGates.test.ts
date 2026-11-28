@@ -22,6 +22,43 @@ const ACCOUNTS = [
 ];
 
 describe("ICP gates (contract 1.14.0)", () => {
+  it("keeps scoring, audit and replay semantics for mixed bulk account changes", async () => {
+    const { app, client } = await startApp({ dataDir: tempDir("rs-bulk-gates-") });
+    const ws = client.ws("bulk");
+    try {
+      await ws.post("provision");
+      await ws.post("accounts/upsert", { records: ACCOUNTS.slice(0, 3), source: "seed", idempotencyKey: "seed" });
+      await ws.post("rescore", { icp: {}, gates: [SAAS] });
+      await app.registry.with("bulk", (w) => w.write((c) => c.run(`UPDATE accounts SET fit = 7, icpIds = ['stale']
+        WHERE domain IN ('saas.example.com', 'nosize.example.com')`)));
+      const before = (await ws.get("changes?after=0")).json.lastSeq;
+      const body = { records: [
+        { domain: "saas.example.com", name: "Saas", ownerId: "rep" },
+        { domain: "mixed.example.com", name: "Mixed", country: "United States" },
+        { ...ACCOUNTS[0], domain: "new.example.com", name: "New" },
+      ], source: "bulk", idempotencyKey: "bulk" };
+      const applied = await ws.post("accounts/upsert", body);
+      assert.equal(applied.status, 200);
+      assert.equal(applied.json.created, 1);
+      const rows = (await ws.post("accounts/list", { limit: 10 })).json.rows;
+      assert.ok(rows.filter((r: any) => r.domain !== "nosize.example.com").every((r: any) => r.fit === 100 && r.icpIds.join() === "saas"));
+      const untouched = rows.find((r: any) => r.domain === "nosize.example.com");
+      assert.deepEqual([untouched.fit, untouched.icpIds], [7, ["stale"]]);
+      const first = rows.find((r: any) => r.domain === "saas.example.com");
+      assert.equal(first.ownerId, "rep");
+      assert.equal(first.version, 2);
+      const history = (await ws.post("accounts/get", { id: first.id })).json.history;
+      assert.deepEqual(history.map((h: any) => [h.field, h.newValue]), [["ownerId", "rep"]]);
+      const changes = (await ws.get(`changes?after=${before}`)).json;
+      assert.equal(changes.changes.length, 3);
+      assert.deepEqual(changes.changes.find((c: any) => c.id === first.id).values, { ownerId: "rep" });
+      assert.deepEqual((await ws.post("accounts/upsert", body)).json, applied.json);
+      assert.equal((await ws.get(`changes?after=${changes.lastSeq}`)).json.changes.length, 0);
+    } finally {
+      await app.shutdown();
+    }
+  });
+
   it("scores each account inside the ICPs it passes as a whole, and 0 outside them", async () => {
     const dataDir = tempDir("rs-gates-");
     let { app, client } = await startApp({ dataDir });
