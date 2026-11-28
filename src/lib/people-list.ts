@@ -1,5 +1,6 @@
 import { validateViewListRequest, type PeopleFilterDefs } from "../../convex/lib/objects/peopleFilters.ts";
-import { FILTERS_MAX } from "../../convex/lib/objects/listSpec.ts";
+import { expandDayFilters } from "../../convex/lib/objects/views.ts";
+import { FILTERS_MAX, isFilterGroupId } from "../../convex/lib/objects/listSpec.ts";
 import { FILTER_OPS, type FilterOp } from "../../modules/kernel/reportLanguage.ts";
 import type { ResolvedObjectDef } from "../../convex/lib/objects/registry.ts";
 import type { ViewFilter } from "../../modules/kernel/reportValidators.ts";
@@ -18,19 +19,21 @@ export function jsonQueryValue(query: Readonly<Record<string, string>>, param: s
   try { return JSON.parse(raw); } catch { throw new Error(`The ${param} parameter is not valid JSON. Reopen the filter builder.`); }
 }
 
-export function parsePeopleFilter(value: unknown, def: ResolvedObjectDef, available?: ReadonlySet<string>, related?: PeopleFilterDefs): ViewFilter[] {
-  if (!Array.isArray(value)) throw new Error("A People filter must be a list.");
-  if (value.length > FILTERS_MAX) throw new Error(`A People query accepts at most ${FILTERS_MAX} filters.`);
+export function parsePeopleFilter(value: unknown, def: ResolvedObjectDef, available?: ReadonlySet<string>, related?: PeopleFilterDefs, dayColumns?: ReadonlySet<string>): ViewFilter[] {
+  if (!Array.isArray(value)) throw new Error("A record filter must be a list.");
+  if (value.length > FILTERS_MAX) throw new Error(`A record list accepts at most ${FILTERS_MAX} filters.`);
   const filters: ViewFilter[] = value.map((item: unknown) => {
     if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("Each filter must name a field and operator.");
     const f = item as Record<string, unknown>;
-    if (Object.keys(f).some((k) => !["field", "op", "value"].includes(k)) || typeof f.field !== "string" || !(FILTER_OPS as readonly unknown[]).includes(f.op)) throw new Error("Each filter must name a field and a supported operator.");
+    if (Object.keys(f).some((k) => !["field", "op", "value", "orGroup", "anyGroup"].includes(k)) || typeof f.field !== "string" || !(FILTER_OPS as readonly unknown[]).includes(f.op)) throw new Error("Each filter must name a field and a supported operator.");
     const scalar = (v: unknown): v is string | number | boolean => typeof v === "string" || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v));
     if (f.value !== undefined && !scalar(f.value) && !(Array.isArray(f.value) && f.value.every(scalar))) throw new Error("A filter value must be a scalar or list of scalars.");
-    return { field: f.field, op: f.op as FilterOp, ...(f.value === undefined ? {} : { value: f.value as ViewFilter["value"] }) };
+    if (f.orGroup !== undefined && !isFilterGroupId(f.orGroup)) throw new Error("Invalid filter group.");
+    if (f.anyGroup !== undefined && !isFilterGroupId(f.anyGroup)) throw new Error("Invalid OR group.");
+    return { field: f.field, op: f.op as FilterOp, ...(f.anyGroup === undefined ? {} : { anyGroup: f.anyGroup }), ...(f.orGroup === undefined ? {} : { orGroup: f.orGroup }), ...(f.value === undefined ? {} : { value: f.value as ViewFilter["value"] }) };
   });
-  if (available && filters.some((f) => !available.has(f.field))) throw new Error("The filter names a field that is unavailable in the People list.");
-  validateViewListRequest(def, { filter: filters }, related);
+  if (available && filters.some((f) => !available.has(f.field))) throw new Error("The filter names a field that is unavailable in this list.");
+  validateViewListRequest(def, { filter: dayColumns ? expandDayFilters(filters, dayColumns) : filters }, related);
   return filters;
 }
 

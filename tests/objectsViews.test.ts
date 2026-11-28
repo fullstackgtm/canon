@@ -137,6 +137,20 @@ test("a contact view may show AI field columns, but only ones it is told about, 
   assert.match(viewSpecProblem(contact, { ...spec, filter: [{ field: "custom.tier", op: "eq", value: "x" }] }, new Set(["custom.tier"]))!, /unknown field/);
 });
 
+test("a calendar day in an OR group stays one term through link round trips", () => {
+  const days = new Set(["createdAt"]);
+  const filters: { field: string; op: string; value: string; anyGroup: number; orGroup?: number }[] = [
+    { field: "createdAt", op: "eq", value: "2026-10-07", anyGroup: 2 },
+    { field: "recordTitle", op: "contains", value: "Taylor", anyGroup: 2 },
+  ];
+  const expanded = expandDayFilters(filters, days);
+  assert.equal(expanded.length, 3);
+  assert.equal(expanded[0].orGroup, expanded[1].orGroup);
+  assert.ok(expanded[0].orGroup);
+  assert.equal(expanded[2].orGroup, undefined);
+  assert.deepEqual(collapseDayFilters(expanded, days), filters);
+});
+
 test("expandDayFilters turns a saved day into that whole day in the viewer's time zone", () => {
   const days = new Set(["createdAt"]);
   const at = (y: number, m: number, d: number) => Date.UTC(y, m - 1, d);

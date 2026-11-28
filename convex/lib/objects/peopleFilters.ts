@@ -22,6 +22,9 @@ export function splitPeopleFilters(filters: readonly ListFilter[]) {
     if (related && (!related.field || related.field === "id" || related.field === "recordTitle")) {
       throw new ListRequestError(`unknown field ${filter.field}`);
     }
+    if (related && filter.anyGroup !== undefined) {
+      throw new ListRequestError(`${related.relation.label} fields in OR groups must be in an alternative with AND conditions`);
+    }
     if (related) parts[related.relation.object].push({ ...filter, field: related.field });
     else parts.contact.push(filter);
   }

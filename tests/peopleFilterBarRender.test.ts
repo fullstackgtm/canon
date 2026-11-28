@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import * as React from "react";
-import { createElement, type ReactNode } from "react";
+import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { anyApi, getFunctionName } from "convex/server";
 import ts from "typescript";
@@ -12,6 +12,8 @@ import { accessOf } from "../convex/lib/access.ts";
 import { describeObject } from "../convex/lib/objects/describe.ts";
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
 import * as peopleList from "../src/lib/people-list.ts";
+import { listColumns, registerListDef } from "../convex/lib/objects/listSpec.ts";
+import type { ViewFilter } from "../modules/kernel/reportValidators.ts";
 
 const require = createRequire(import.meta.url);
 const empty = () => null;
@@ -106,6 +108,72 @@ stubs["./filter-bar"] = {
     ] }),
 };
 const { ObjectListView } = loadComponent("list-view") as { ObjectListView: (props: { object: string }) => ReactNode };
+
+test("filter controls build OR alternatives, preserve groups on edits, and allow required conditions", () => {
+  const renderReact = stubs.react;
+  stubs.react = { ...React, useState: () => [0, () => {}] };
+  const { FilterBar } = loadComponent("filter-bar") as { FilterBar: typeof import("../src/components/records/filter-bar").FilterBar };
+  stubs.react = renderReact;
+  const def = registerListDef("contact", resolveObjectDef(STANDARD_OBJECTS.contact));
+  let filters: ViewFilter[] = [{ field: "recordTitle", op: "contains", value: "Alpha" }];
+  const elements = (node: ReactNode): ReactElement<Record<string, unknown>>[] => {
+    if (Array.isArray(node)) return node.flatMap(elements);
+    if (!isValidElement<Record<string, unknown>>(node)) return [];
+    return [node, ...elements(node.props.children as ReactNode)];
+  };
+  const props: Omit<Parameters<typeof FilterBar>[0], "filters"> = {
+    columns: listColumns(def),
+    fields: [],
+    fieldGroups: new Map(),
+    team: [],
+    dayColumns: new Set(),
+    canAdd: true,
+    resetKey: 0,
+    allowLogic: true,
+    onChange: (next) => { filters = next; },
+  };
+  const draw = () => elements(FilterBar({ ...props, filters }));
+  const click = (text: string) => {
+    const button = draw().find((e) => e.type === "button" && JSON.stringify(e.props.children).includes(text));
+    assert.ok(button, text);
+    (button.props.onClick as () => void)();
+  };
+  click("Add OR group");
+  assert.deepEqual(Array.from(filters, (f) => f.orGroup), [1, 2]);
+  const operator = draw().find((e) => e.props["aria-label"] === "Filter operator")!;
+  (operator.props.onValueChange as (v: string) => void)("startsWith");
+  assert.equal(filters[0].orGroup, 1);
+  assert.equal(filters[0].value, "Alpha");
+  click("Add AND condition to group 2");
+  assert.deepEqual(Array.from(filters, (f) => f.orGroup), [1, 2, 2]);
+  const select = (label: string, value: string) => {
+    const control = draw().find((e) => e.props["aria-label"] === label);
+    assert.ok(control, label);
+    (control.props.onValueChange as (v: string) => void)(value);
+  };
+  select("Group 2 logic", "and");
+  assert.deepEqual(Array.from(filters, (f) => f.orGroup), [1, -2, -2]);
+  click("Add OR group");
+  assert.deepEqual(Array.from(filters, (f) => f.orGroup), [1, -2, -2, 3]);
+  select("Filter logic group", "required");
+  assert.deepEqual(peopleList.parsePeopleFilter(JSON.parse(JSON.stringify(filters.map((f) => ({ ...f, value: "Alpha" })))), def).map((f) => f.orGroup), [undefined, -2, -2, 3]);
+  select("Group 2 logic", "or");
+  assert.deepEqual(Array.from(filters, (f) => f.orGroup), [undefined, 2, 2, 3]);
+  select("Group 2 logic", "any");
+  click("Add OR condition to group 2");
+  assert.deepEqual(Array.from(filters, (f) => f.anyGroup), [undefined, 2, 2, undefined, 2]);
+  const linked = peopleList.parsePeopleFilter(JSON.parse(JSON.stringify(filters.map((f) => ({ ...f, value: "Alpha" })))), def);
+  assert.deepEqual(linked.map((f) => f.anyGroup), [undefined, 2, 2, undefined, 2]);
+});
+
+test("the Companies list offers an enabled OR group control after a filter is added", () => {
+  search = new URLSearchParams();
+  hiddenObject = "";
+  const html = renderToStaticMarkup(createElement(ObjectListView, { object: "account" }));
+  const addGroup = html.match(/<button\b[^>]*>(?:(?!<\/button>)[\s\S])*Add OR group<\/button>/);
+  assert.ok(addGroup, "the Companies filter bar should offer an OR group");
+  assert.doesNotMatch(addGroup[0], /\bdisabled=/);
+});
 
 test("People offers filterable company and opportunity fields as columns, except unreadable relations", () => {
   openMenus = true;

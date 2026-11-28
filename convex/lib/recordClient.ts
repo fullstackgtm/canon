@@ -704,16 +704,19 @@ export function createFakeRecordClient(opts: {
       const def = defOf(object);
       if (!def) return { groups: [], subtotals: [], total: req.measures.map((m) => (m.fn === "count" ? 0 : null)), rows: 0, truncated: false, projectedThrough: throughAll(source.heads) };
       let rows = await rowsOf(object);
+      let companyFilters: ReturnType<typeof compileListRequest>["filters"] | undefined;
       if (req.company) {
         if (object !== "contact" || req.groupBy?.some((g) => g.via)) throw new ListRequestError("company predicates require contact register aggregates without related keys");
         const accountDef = defOf("account")!;
         const companies = { def: accountDef, rows: await rowsOf("account") };
         const q = compileListRequest(def, { company: req.company, filter: req.filter }, accountDef);
+        companyFilters = q.filters;
         const uses = [...(req.groupBy ?? []).map((g) => g.field), ...req.measures.flatMap((m) => [m.field, m.weight])].filter((f) => f === "accountFit" || f === "accountIcpIds");
         const used = compileListRequest(def, { company: { ...req.company, filter: undefined }, filter: uses.map((field) => ({ field: field!, op: "notEmpty" })) }, accountDef);
         rows = companyRowsInMemory(rows, { ...q.company!, required: q.company!.required || used.company!.required }, companies);
       }
-      const q = compileAggregateRequest(object, def, { ...req, company: undefined }, defOf);
+      const q = compileAggregateRequest(object, def, { ...req, company: undefined, filter: companyFilters ? undefined : req.filter }, defOf);
+      if (companyFilters) q.filters = companyFilters;
       const related = new Map<string, Map<string, ListRow>>();
       for (const g of q.groups) if (g.via && !related.has(g.object)) related.set(g.object, new Map((await rowsOf(g.object)).map((r) => [r.id, r])));
       return aggregateRowsInMemory(q, rows, (o) => related.get(o) ?? new Map(), throughAll(source.heads));
@@ -847,6 +850,11 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
       return null;
     }
   };
+  const hasFilterGroups = (req: Pick<ListRequest, "filter" | "company">) =>
+    req.filter?.some((f) => f.orGroup !== undefined || f.anyGroup !== undefined) || req.company?.filter?.some((f) => f.orGroup !== undefined || f.anyGroup !== undefined);
+  const checkFilterGroups = (version: string | null) => {
+    if (!atLeastVersion(version, "1.55.0")) throw new ListRequestError("Filter groups need record service 1.55.0 or newer.");
+  };
   const groupOrderFor = (order: ActivityAggregateRequest["groupOrder"], version: string | null) =>
     atLeastVersion(version, "1.54.0") ? order : undefined;
   return {
@@ -883,9 +891,15 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
       }
       return out;
     },
-    listObjects: (ws, object, req) => projection<ListResponse>(`/p/${encodeURIComponent(object)}/list`, ws, req),
+    listObjects: async (ws, object, req) => {
+      if (hasFilterGroups(req)) checkFilterGroups(await contractVersion());
+      return projection<ListResponse>(`/p/${encodeURIComponent(object)}/list`, ws, req);
+    },
     searchObjects: (ws, req) => projection<SearchResponse>("/p/search", ws, req),
-    listRegister: (ws, object, req) => projection<RegisterListResponse>(`/register/${object}/list`, ws, req),
+    listRegister: async (ws, object, req) => {
+      if (hasFilterGroups(req)) checkFilterGroups(await contractVersion());
+      return projection<RegisterListResponse>(`/register/${object}/list`, ws, req);
+    },
     moduleSync: async (ws, { module, ...body }) => (await call<ModuleSyncResponse>(`${w(ws)}/modules/${encodeURIComponent(module)}/sync`, ws, body))!,
     // A field's label (up to 200 characters in a manifest) names it for people; the service reads at most 80 of it.
     moduleAggregate: async (ws, { module, groupOrder, ...body }) => {
@@ -896,7 +910,9 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
       return out;
     },
     aggregate: async (ws, object, req) => {
-      const version = req.groupOrder || req.moduleActivities?.length ? await contractVersion() : null;
+      const groups = hasFilterGroups(req);
+      const version = groups || req.groupOrder || req.moduleActivities?.length ? await contractVersion() : null;
+      if (groups) checkFilterGroups(version);
       if (req.moduleActivities?.length && (object !== ACTIVITY_OBJECT || !atLeastVersion(version, "1.44.0"))) throw new Error("Module activity reports need record service 1.44.0 or newer.");
       const out = await projection<AggregateResponse & Partial<ActivityAggregateReceipt>>(isRegisterObject(object) ? `/register/${object}/aggregate` : `/p/${encodeURIComponent(object)}/aggregate`, ws, { ...req, groupOrder: groupOrderFor(req.groupOrder, version) });
       if (req.moduleActivities?.length && canonicalJson(req.moduleActivities) !== canonicalJson(out.moduleActivities ?? null)) throw new Error("Module activity reports need the complete record service 1.44.0 source receipt.");

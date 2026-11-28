@@ -1,6 +1,6 @@
 import { ConvexError } from "convex/values";
 import { may, type Access } from "./access.ts";
-import { IN_VALUES_MAX, LIST_LIMIT_MAX, ListRequestError, SCOPE_IDS_MAX, type CompanyPredicate, type ListFilter, type ListRow, type RegisterListRow } from "./objects/listSpec.ts";
+import { IN_VALUES_MAX, isFilterGroupId, LIST_LIMIT_MAX, ListRequestError, SCOPE_IDS_MAX, type CompanyPredicate, type ListFilter, type ListRow, type RegisterListRow } from "./objects/listSpec.ts";
 import { relatedPeopleField, splitPeopleFilters } from "./objects/peopleFilters.ts";
 import { atLeastVersion, type RecordClient } from "./recordClient.ts";
 
@@ -43,13 +43,21 @@ export function peopleFilterClient(client: RecordClient, accesses: readonly Acce
       }
     }
 
-    if (deal.length) {
-      if (!accesses.every((a) => may(a, "deal", "read"))) throw new ConvexError("Opportunity filters require access to opportunities");
+    if (deal.length && !accesses.every((a) => may(a, "deal", "read"))) throw new ConvexError("Opportunity filters require access to opportunities");
+    // Each group asks whether one visible deal matches all its clauses. Different groups may match different deals.
+    const dealGroups = new Map<number | undefined, ListFilter[]>();
+    for (const { orGroup, ...clause } of deal) {
+      if (orGroup !== undefined && !isFilterGroupId(orGroup)) throw new ListRequestError("Invalid opportunity filter group");
+      const clauses = dealGroups.get(orGroup) ?? [];
+      clauses.push(clause);
+      dealGroups.set(orGroup, clauses);
+    }
+    for (const [orGroup, clauses] of dealGroups) {
       const ids = new Set<string>();
       let cursor: string | null = null;
       let scanned = 0;
       do {
-        const page = await client.listObjects(ws, "deal", { filter: deal, limit: LIST_LIMIT_MAX, ...(cursor ? { cursor } : {}) });
+        const page = await client.listObjects(ws, "deal", { filter: clauses, limit: LIST_LIMIT_MAX, ...(cursor ? { cursor } : {}) });
         scanned += page.rows.length;
         if (page.total > SCOPE_IDS_MAX || scanned > SCOPE_IDS_MAX) {
           throw new ConvexError(`The filter matches more than ${SCOPE_IDS_MAX} opportunities. Narrow the opportunity filters.`);
@@ -64,7 +72,7 @@ export function peopleFilterClient(client: RecordClient, accesses: readonly Acce
         cursor = page.nextCursor;
       } while (cursor);
       // Register ids are nonempty. An empty match set must still add a predicate.
-      contact.push(ids.size ? { field: "id", op: "in", value: [...ids].sort() } : { field: "id", op: "eq", value: "" });
+      contact.push({ field: "id", ...(ids.size ? { op: "in", value: [...ids].sort() } : { op: "eq", value: "" }), ...(orGroup !== undefined && orGroup > 0 ? { orGroup } : {}) });
     }
 
     return {

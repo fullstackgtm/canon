@@ -312,6 +312,29 @@ test("adding a company clause only narrows the scoped People result", () => {
   }, settings);
 });
 
+test("required OR groups intersect and AND alternatives match one complete branch", () => {
+  const def = registerListDef("account", resolveObjectDef(STANDARD_OBJECTS.account));
+  hegel.test((tc) => {
+    const sizes = tc.draw(gs.arrays(amount, { maxSize: 12 }));
+    const [first, second, third] = tc.draw(gs.arrays(amount, { minSize: 3, maxSize: 3 }));
+    const rows = sizes.map((employees, i) => registerListRow("account", def, { id: String(i), employees, country: i % 2 ? "US" : "GB" }));
+    const filter = [
+      { field: "employees", op: "gte", value: first, anyGroup: 1 },
+      { field: "country", op: "eq", value: "US", anyGroup: 1 },
+      { field: "employees", op: "lte", value: second, anyGroup: 2 },
+      { field: "country", op: "eq", value: "GB", anyGroup: 2 },
+      { field: "employees", op: "gte", value: third, orGroup: 1 },
+      { field: "country", op: "eq", value: "US", orGroup: 1 },
+      { field: "country", op: "eq", value: "GB", orGroup: 2 },
+    ] as const;
+    const expected = sizes.flatMap((n, i) => (i % 2 ? n <= second && n >= third : n >= first) ? [String(i)] : []);
+    const list = listRowsInMemory(def, rows, { filter }, {});
+    const aggregate = compileAggregateRequest("account", def, { filter, measures: [{ fn: "count" }] }, () => undefined);
+    assert.deepEqual(list.rows.map((r) => r.id).sort(), expected.sort());
+    assert.deepEqual(aggregateRowsInMemory(aggregate, rows, () => new Map(), {}).total, [expected.length]);
+  }, settings);
+});
+
 test("workspace domains: companyDomain is idempotent and never returns free mail", async () => {
   const { companyDomain, FREE_MAIL } = await import("../convex/lib/workspaceDomain.ts");
   const part = gs.text({ alphabet: "abcdefghijklmnopqrstuvwxyz0123456789-.", minSize: 0, maxSize: 20 });

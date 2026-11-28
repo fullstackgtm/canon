@@ -24,7 +24,42 @@ export const SEARCH_LIMIT_MAX = 50;
 export const SEARCH_LIMIT_DEFAULT = 20;
 export const TEXT_VALUE_MAX = 512;
 
-export type ListFilter = { field: string; op: FilterOp; value?: unknown };
+/**
+ * All ungrouped clauses and anyGroups must match, plus one positive orGroup
+ * if present. Negative orGroup IDs label required AND clauses.
+ * Within an anyGroup, a positive orGroup joins clauses into one AND term.
+ */
+type FilterMembership = { orGroup?: number; anyGroup?: number };
+export type ListFilter = FilterMembership & { field: string; op: FilterOp; value?: unknown };
+
+export function isFilterGroupId(id: unknown): id is number {
+  return typeof id === "number" && Number.isInteger(id) && id !== 0 && Math.abs(id) <= FILTERS_MAX;
+}
+
+export function filterGroups<F extends FilterMembership>(filters: readonly F[]): { required: F[]; alternatives: F[][][] } {
+  const required: F[] = [];
+  const sets = new Map<number, Map<number, F[]>>();
+  for (const [index, f] of filters.entries()) {
+    if (f.anyGroup === undefined && (f.orGroup === undefined || f.orGroup < 0)) {
+      required.push(f);
+      continue;
+    }
+    const id = f.anyGroup ?? 0;
+    const terms = sets.get(id) ?? new Map<number, F[]>();
+    sets.set(id, terms);
+    const key = f.orGroup ?? -(index + 1);
+    const term = terms.get(key) ?? [];
+    term.push(f);
+    terms.set(key, term);
+  }
+  return { required, alternatives: [...sets.values()].map((terms) => [...terms.values()]) };
+}
+
+export function listFilterPredicate(filters: readonly CompiledFilter[]): (row: ListRow) => boolean {
+  const { required, alternatives } = filterGroups(filters);
+  return (row) => required.every((f) => matchesFilter(row, f)) &&
+    alternatives.every((terms) => terms.some((term) => term.every((f) => matchesFilter(row, f))));
+}
 export type ListSort = { field: string; dir: "asc" | "desc" };
 /**
  * Record visibility (CP14, contract 1.29.0): only records whose `field` (the
@@ -41,7 +76,7 @@ export const SCOPE_IDS_MAX = 5000;
  * Missing fields are unreadable; filter narrows companies in addition to scope.
  */
 export type CompanyPredicate = { scope?: OwnerScope; filter?: readonly ListFilter[]; fields: readonly ("fit" | "icpIds")[] };
-export type CompiledCompany = { scope: CompiledScope | null; filters: CompiledFilter[]; fields: readonly ("fit" | "icpIds")[]; required: boolean };
+export type CompiledCompany = { scope: CompiledScope | null; filters: CompiledFilter[]; groups?: { column: string; filters: CompiledFilter[] }[]; fields: readonly ("fit" | "icpIds")[]; required: boolean };
 export type ListRequest = { company?: CompanyPredicate; filter?: readonly ListFilter[]; sort?: ListSort; limit?: number; cursor?: string; deleted?: boolean; scope?: OwnerScope };
 
 /** One projected record as a list returns it. `values` is keyed by fieldId, like a Convex hot row. */
@@ -140,10 +175,10 @@ export function listColumns(def: ResolvedObjectDef): ReadonlyMap<string, ListCol
 /** A filter or cursor value after validation: text, a number, a `YYYY-MM-DD` date, or a boolean. */
 export type Scalar = string | number | boolean;
 
-export type CompiledFilter =
+export type CompiledFilter = FilterMembership & (
   | { col: ListColumn; op: "empty" | "notEmpty" }
   | { col: ListColumn; op: "eq" | "neq" | "gt" | "gte" | "lt" | "lte" | "contains" | "startsWith"; value: Scalar }
-  | { col: ListColumn; op: "in" | "hasAny" | "hasAll"; values: Scalar[] };
+  | { col: ListColumn; op: "in" | "hasAny" | "hasAll"; values: Scalar[] });
 
 /** Where the previous page ended. `nulls` is the null-phase bit: the sort column's null rows come after all others. */
 export type ListCursor = { key: string; nulls: boolean; value: Scalar | null; id: string; total: number };
@@ -297,7 +332,19 @@ export function compileListRequest(def: ResolvedObjectDef, req: ListRequest, com
   if (!Number.isInteger(limit) || limit < 1 || limit > LIST_LIMIT_MAX) throw new ListRequestError(`limit must be 1 to ${LIST_LIMIT_MAX}`);
   const raw = req.filter ?? [];
   if (raw.length > FILTERS_MAX) throw new ListRequestError(`at most ${FILTERS_MAX} filters`);
-  const filters = raw.map((f) => compileFilter(columns, f));
+  const filters = raw.map((f) => {
+    if (f.orGroup !== undefined && !isFilterGroupId(f.orGroup)) {
+      throw new ListRequestError(`orGroup must be a nonzero integer with magnitude at most ${FILTERS_MAX}`);
+    }
+    if (f.anyGroup !== undefined && (!isFilterGroupId(f.anyGroup) || f.anyGroup < 0 || (f.orGroup ?? 0) < 0)) {
+      throw new ListRequestError("Invalid OR group or term");
+    }
+    return {
+      ...compileFilter(columns, f),
+      ...(f.orGroup !== undefined && f.orGroup > 0 ? { orGroup: f.orGroup } : {}),
+      ...(f.anyGroup === undefined ? {} : { anyGroup: f.anyGroup }),
+    };
+  });
   const scope = compileScope(columns, req.scope);
   const sortReq = req.sort ?? { field: "updatedAt", dir: "desc" as const };
   const sortCol = columns.get(sortReq.field);
@@ -315,15 +362,32 @@ export function compileListRequest(def: ResolvedObjectDef, req: ListRequest, com
     for (const f of derived) {
       if (!fields.includes(f === "accountFit" ? "fit" : "icpIds")) throw new ListRequestError("unreadable company field");
     }
-    company = { scope: accountQuery.scope, filters: accountQuery.filters, fields, required: p.filter !== undefined || derived.length > 0 };
+    const account = filterGroups(accountQuery.filters);
+    const fromCompany = (field: string) => field === "accountFit" || field === "accountIcpIds";
+    if (accountQuery.filters.some((f) => f.anyGroup !== undefined) || filters.some((f) => f.anyGroup !== undefined && fromCompany(f.col.field))) {
+      throw new ListRequestError("Company fields in OR groups must be in an alternative with AND conditions");
+    }
+    // Only the branch using a company field requires a visible company.
+    const grouped = new Map((account.alternatives[0] ?? []).map((clauses) => [clauses[0].orGroup!, clauses]));
+    for (const f of filters) {
+      if (f.anyGroup === undefined && f.orGroup !== undefined && fromCompany(f.col.field) && !grouped.has(f.orGroup)) grouped.set(f.orGroup, []);
+    }
+    const groups = [...grouped].map(([orGroup, clauses]) => {
+      const column = `__company_filter_${orGroup}`;
+      filters.push({ col: { field: column, fieldId: column as FieldId, column, kind: "checkbox" }, op: "eq", value: true, orGroup });
+      return { column, filters: clauses };
+    });
+    const { required } = filterGroups(filters);
+    const needsCompany = fromCompany(sortCol.field) || required.some((f) => fromCompany(f.col.field));
+    company = { scope: accountQuery.scope, filters: account.required, fields, required: p.filter?.length === 0 || account.required.length > 0 || needsCompany, ...(groups.length ? { groups } : {}) };
   }
   const deleted = req.deleted === true;
   const key = hashKey(JSON.stringify([
     def.apiName, deleted, sortCol.field, sortReq.dir,
-    filters.map((f) => [f.col.field, f.op, "value" in f ? f.value : "values" in f ? f.values : null]),
+    filters.map((f) => [f.col.field, f.op, "value" in f ? f.value : "values" in f ? f.values : null, ...(f.anyGroup !== undefined ? [f.orGroup ?? null, f.anyGroup] : f.orGroup === undefined ? [] : [f.orGroup])]),
     // A cursor is bound to the scope it was read under, so it cannot page past what another caller may see.
     ...(scope ? [[scope.col.field, scope.owners, scope.unowned]] : []),
-    ...(company ? [["company", company.scope, company.filters, company.fields, company.required]] : []),
+    ...(company ? [["company", company.scope, company.filters, company.fields, company.required, ...(company.groups ? [company.groups] : [])]] : []),
   ]));
   let cursor: ListCursor | null = null;
   if (req.cursor) {
@@ -420,18 +484,21 @@ export type CompanyRows = { def: ResolvedObjectDef; rows: readonly ListRow[] };
 export function companyRowsInMemory<R extends ListRow & { accountId?: string }>(rows: readonly R[], predicate: CompiledCompany | null, companies?: CompanyRows): R[] {
   if (!predicate) return [...rows];
   if (!companies) throw new ListRequestError("company predicate requires an account source");
-  const visible = new Map(companies.rows.filter((r) => r.status === "active" && matchesScope(r, predicate.scope) && predicate.filters.every((f) => matchesFilter(r, f))).map((r) => [r.id, r]));
+  const matches = listFilterPredicate(predicate.filters);
+  const visible = new Map(companies.rows.filter((r) => r.status === "active" && matchesScope(r, predicate.scope) && matches(r)).map((r) => [r.id, r]));
   return rows.flatMap((r) => {
     const account = visible.get(r.accountId ?? "");
     if (!account && predicate.required) return [];
-    return [{ ...r, values: { ...r.values, accountFit: account && predicate.fields.includes("fit") ? account.values.fit ?? null : null, accountIcpIds: account && predicate.fields.includes("icpIds") ? account.values.icpIds ?? null : null } }];
+    const groups = Object.fromEntries((predicate.groups ?? []).map(({ column, filters }) => [column, !!account && filters.every((f) => matchesFilter(account, f))]));
+    return [{ ...r, values: { ...r.values, ...groups, accountFit: account && predicate.fields.includes("fit") ? account.values.fit ?? null : null, accountIcpIds: account && predicate.fields.includes("icpIds") ? account.values.icpIds ?? null : null } }];
   });
 }
 
 export function listRowsInMemory(def: ResolvedObjectDef, rows: readonly ListRow[], req: ListRequest, projectedThrough: ProjectedThrough, companies?: CompanyRows): ListResponse {
   const q = compileListRequest(def, req, companies?.def);
   rows = companyRowsInMemory(rows, q.company, companies);
-  const matched = rows.filter((r) => r.object === def.apiName && statusListed(r.status, q.deleted) && matchesScope(r, q.scope) && q.filters.every((f) => matchesFilter(r, f)));
+  const matches = listFilterPredicate(q.filters);
+  const matched = rows.filter((r) => r.object === def.apiName && statusListed(r.status, q.deleted) && matchesScope(r, q.scope) && matches(r));
   const keyed = matched.map((row) => ({ row, cell: cellOf(row, q.sort.col), id: row.id }));
   keyed.sort((a, b) => compareForSort(q.sort, a, b));
   const cursor = q.cursor;

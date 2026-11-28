@@ -12,7 +12,7 @@
  * Pure: no database access, no Node-only imports. The record service imports
  * a generated copy (scripts/sync-object-core.ts).
  */
-import { cellOf, compileListRequest, listColumns, ListRequestError, matchesFilter, matchesScope, type CompanyPredicate, type CompiledFilter, type CompiledScope, type ListColumn, type ListFilter, type ListRow, type OwnerScope, type ProjectedThrough, type Scalar } from "./listSpec.ts";
+import { cellOf, compileListRequest, listColumns, ListRequestError, listFilterPredicate, matchesScope, type CompanyPredicate, type CompiledFilter, type CompiledScope, type ListColumn, type ListFilter, type ListRow, type OwnerScope, type ProjectedThrough, type Scalar } from "./listSpec.ts";
 import { resolveObjectDef, type FieldDef, type ResolvedObjectDef } from "./registry.ts";
 import { ACTIVITY_OBJECT, MEASURE_FNS, REPORT_BUCKETS, type MeasureFn, type ReportBucket } from "../../../modules/kernel/reportLanguage.ts";
 
@@ -229,7 +229,8 @@ function valueOf(acc: Acc, fn: MeasureFn, index: number): number | null {
 export function aggregateRowsInMemory(
   q: CompiledAggregate, rows: readonly (ListRow & { accountId?: string })[], related: (object: string) => ReadonlyMap<string, ListRow>, projectedThrough: ProjectedThrough,
 ): AggregateResponse {
-  const matched = rows.filter((r) => r.object === q.object && r.status === "active" && matchesScope(r, q.scope) && q.filters.every((f) => matchesFilter(r, f)));
+  const matches = listFilterPredicate(q.filters);
+  const matched = rows.filter((r) => r.object === q.object && r.status === "active" && matchesScope(r, q.scope) && matches(r));
   const leaves = new Map<string, Acc>();
   const subtotals = new Map<string, Acc>();
   const total = newAcc([], q.measures.length);
