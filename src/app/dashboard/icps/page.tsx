@@ -1,5 +1,6 @@
 "use client";
 
+import { SuggestedIcp } from "@/components/icps/suggested-icp";
 import { useObjectLabels } from "@/components/records/object-labels";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
@@ -136,7 +137,9 @@ export default function IcpsPage() {
       {tree?.moduleOwned && <p className="mb-4 text-sm text-muted-foreground">ICPs are managed in the ICPs module. This compatibility page is read-only.</p>}
       {tree === undefined ? (
         <LoadingRows />
-      ) : tree === null ? null : rows.length === 0 ? (
+      ) : tree === null ? null : rows.length === 0 && tree.canEdit ? (
+        <SuggestedIcp className="max-w-2xl" onAccepted={(id) => setUrl({ sel: id, icp: "" })} />
+      ) : rows.length === 0 ? (
         <EmptyState
           icon={Target}
           title="No ICPs yet"

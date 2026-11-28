@@ -11,6 +11,7 @@ import { downloadCsv } from "@/components/records/audience-actions";
 import { toast } from "@/lib/toast";
 import { useUrlState } from "@/lib/url-state";
 import { cn, getErrorMessage } from "@/lib/utils";
+import { SuggestedIcp } from "@/components/icps/suggested-icp";
 import { AudienceRelated } from "@/components/records/audience-related";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { SelectField } from "@/components/ui/select";
@@ -46,6 +47,7 @@ export default function AudiencesPage() {
       description={`A saved set of contacts for outbound. Build one from a contacts view, export it as CSV, or push it to a ${SEQUENCER_NAMES} campaign. Custom fields travel with each contact. Your audiences are yours until you share them with the team; admins and managers see everyone's.`}
       actions={[{ id: "audiences-build", label: "Build from contacts", href: "/dashboard/records/contact", icon: <Send className="size-3.5" />, primary: true }]}
     >
+      <SuggestedIcp className="mb-6" />
       {audiences === undefined ? (
         <LoadingRows />
       ) : audiences.length === 0 ? (

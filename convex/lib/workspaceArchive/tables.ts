@@ -197,6 +197,7 @@ export const ARCHIVE_TABLES = {
   fitReconciliations: data("by_orgId"),
   icps: data("by_orgId"),
   icpNodes: data("by_orgId"),
+  icpSuggestions: local("a suggestion for a workspace with no ICP; the next page open derives one again"),
   scorecardConfigs: data("by_orgId"),
   scorecardResults: data("by_orgId"),
   accountEnrichments: data("by_orgId"),

@@ -142,6 +142,7 @@ import type * as icpActions from "../icpActions.js";
 import type * as icpChallenge from "../icpChallenge.js";
 import type * as icpChallengeActions from "../icpChallengeActions.js";
 import type * as icpFills from "../icpFills.js";
+import type * as icpSuggestions from "../icpSuggestions.js";
 import type * as icpTree from "../icpTree.js";
 import type * as icpVersions from "../icpVersions.js";
 import type * as icpWinners from "../icpWinners.js";
@@ -560,6 +561,7 @@ import type * as lib_workspaceArchive_importRows from "../lib/workspaceArchive/i
 import type * as lib_workspaceArchive_register from "../lib/workspaceArchive/register.js";
 import type * as lib_workspaceArchive_rows from "../lib/workspaceArchive/rows.js";
 import type * as lib_workspaceArchive_tables from "../lib/workspaceArchive/tables.js";
+import type * as lib_workspaceDomain from "../lib/workspaceDomain.js";
 import type * as linkedin from "../linkedin.js";
 import type * as linkedinActions from "../linkedinActions.js";
 import type * as linkedinCadences from "../linkedinCadences.js";
@@ -808,6 +810,7 @@ declare const fullApi: ApiFromModules<{
   icpChallenge: typeof icpChallenge;
   icpChallengeActions: typeof icpChallengeActions;
   icpFills: typeof icpFills;
+  icpSuggestions: typeof icpSuggestions;
   icpTree: typeof icpTree;
   icpVersions: typeof icpVersions;
   icpWinners: typeof icpWinners;
@@ -1226,6 +1229,7 @@ declare const fullApi: ApiFromModules<{
   "lib/workspaceArchive/register": typeof lib_workspaceArchive_register;
   "lib/workspaceArchive/rows": typeof lib_workspaceArchive_rows;
   "lib/workspaceArchive/tables": typeof lib_workspaceArchive_tables;
+  "lib/workspaceDomain": typeof lib_workspaceDomain;
   linkedin: typeof linkedin;
   linkedinActions: typeof linkedinActions;
   linkedinCadences: typeof linkedinCadences;
