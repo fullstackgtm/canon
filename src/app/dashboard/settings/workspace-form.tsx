@@ -107,11 +107,13 @@ export function WorkspaceForm() {
   const hubspot = integrationWorkspace?.hubspot;
   const salesforce = integrationWorkspace?.salesforce;
   const updateSettings = useMutation(api.organizations.updateSettings);
+  const workspaceDomain = useQuery(api.organizations.domain);
 
   // The saved values, and the form's: null until the workspace has loaded, so nothing can be saved from defaults.
   const saved = useMemo(() => (org ? {
     name: org.name,
     industry: org.industry ?? "",
+    domain: org.domain ?? "",
     fiscalYearStartMonth: org.fiscalYearStartMonth || 1,
     defaultCurrency: org.defaultCurrency,
     currencyDecimals: moneyDecimals(org.currencyDecimals),
@@ -125,8 +127,8 @@ export function WorkspaceForm() {
   useEffect(() => setDraft(saved), [saved]);
   const set = <K extends keyof Draft>(key: K) => (value: Draft[K]) => setDraft((d) => (d ? { ...d, [key]: value } : d));
   const dirty = Boolean(draft && saved && (Object.keys(draft) as Array<keyof Draft>).some((k) => draft[k] !== saved[k]));
-  const { name, industry, fiscalYearStartMonth, defaultCurrency, currencyDecimals, timezone, syncSchedule, hierarchySource } = draft ?? saved ?? {
-    name: "", industry: "", fiscalYearStartMonth: 1, defaultCurrency: "USD", currencyDecimals: 2, timezone: "", syncSchedule: "daily" as SyncSchedule, hierarchySource: "hubspot" as HierarchySource,
+  const { name, industry, domain, fiscalYearStartMonth, defaultCurrency, currencyDecimals, timezone, syncSchedule, hierarchySource } = draft ?? saved ?? {
+    name: "", industry: "", domain: "", fiscalYearStartMonth: 1, defaultCurrency: "USD", currencyDecimals: 2, timezone: "", syncSchedule: "daily" as SyncSchedule, hierarchySource: "hubspot" as HierarchySource,
   };
   const timezones = useMemo(() => timezoneOptions(timezone), [timezone]);
 
@@ -145,7 +147,9 @@ export function WorkspaceForm() {
 
     setSaving(true);
     try {
-      await updateSettings(draft);
+      // Send the domain only when edited, so a stale form never clears one saved since it loaded.
+      const { domain: draftDomain, ...rest } = draft;
+      await updateSettings(draftDomain === saved?.domain ? rest : draft);
       toast.success("Settings saved");
     } catch (error: any) {
       toast.error(error?.data ?? error?.message ?? "Failed to save settings");
@@ -200,6 +204,23 @@ export function WorkspaceForm() {
                 disabled={!canEdit}
                 className={TEXT_FIELD}
               />
+            </label>
+
+            <label className={FIELD}>
+              Company domain
+              <input
+                value={domain}
+                onChange={(event) => set("domain")(event.target.value)}
+                disabled={!canEdit}
+                placeholder={workspaceDomain && !workspaceDomain.stored ? workspaceDomain.domain : "acme.com"}
+                aria-describedby="workspace-domain-hint"
+                className={TEXT_FIELD}
+              />
+              <span id="workspace-domain-hint" className="text-xs font-normal text-muted-foreground">
+                {workspaceDomain && !workspaceDomain.stored
+                  ? `Using ${workspaceDomain.domain} from your ${workspaceDomain.source === "research" ? "signup research" : "work email"} until you set one. Suggested ICPs and audiences will start from it.`
+                  : "Suggested ICPs and audiences will start from it."}
+              </span>
             </label>
 
             <label className={FIELD}>

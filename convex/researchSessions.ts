@@ -1,5 +1,6 @@
 import { requireAuthBroker } from "./cliAuth";
 import { applyStartingPlan } from "./moduleDefaults";
+import { companyDomain } from "./lib/workspaceDomain";
 import { mayDecide, requireDecider } from "./recipes";
 import { rateLimitHit } from "./lib/rateLimit.ts";
 import { ConvexError, v } from "convex/values";
@@ -315,6 +316,8 @@ export async function claimForUser(ctx: MutationCtx, user: Doc<"users">, token: 
     await ctx.db.patch(org._id, { startingPlan: plan });
     await applyStartingPlan(ctx, user);
   }
+  const researchDomain = org && org.createdAt >= session.createdAt && !org.domain ? companyDomain(session.domain) : null;
+  if (org && researchDomain) await ctx.db.patch(org._id, { domain: researchDomain, domainSource: "research" });
   if (org && org.createdAt >= session.createdAt && !org.signupInvestigation) {
     await ctx.db.patch(org._id, { signupInvestigation: { state: "pending", sessionId: session._id } });
   }

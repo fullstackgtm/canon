@@ -6,6 +6,7 @@ import { internal } from "./_generated/api";
 import { getCurrentUser, requireUser } from "./lib";
 import { seedEnablements } from "./lib/recipes";
 import { seedDefaultModules } from "./moduleDefaults";
+import { companyDomain, resolveWorkspaceDomain } from "./lib/workspaceDomain";
 
 function organizationReadinessFromRow(org: any) {
   const configured = Boolean(org.name && org.fiscalYearStartMonth && org.defaultCurrency && org.timezone);
@@ -89,10 +90,29 @@ export const current = query({
   },
 });
 
+/** The workspace's company domain and where it came from (null when nothing names one). */
+export const domain = query({
+  args: {},
+  handler: async (ctx) => {
+    const user = await getCurrentUser(ctx);
+    if (!user) return null;
+    const org = await ctx.db.get(user.orgId);
+    if (!org) return null;
+    const session = org.domain ? null : await ctx.db
+      .query("researchSessions")
+      .withIndex("by_claimedByOrgId", (q) => q.eq("claimedByOrgId", user.orgId))
+      .order("desc")
+      .first();
+    return resolveWorkspaceDomain({ stored: org, researchDomain: session?.domain, email: user.email });
+  },
+});
+
 export const updateSettings = mutation({
   args: {
     name: v.optional(v.string()),
     industry: v.optional(v.string()),
+    /** The company domain; "" clears it. */
+    domain: v.optional(v.string()),
     fiscalYearStartMonth: v.optional(v.number()),
     defaultCurrency: v.optional(v.string()),
     /** The places money shows with: 0 to 4. */
@@ -108,7 +128,19 @@ export const updateSettings = mutation({
     const org = await ctx.db.get(user.orgId);
     if (!org) throw new ConvexError("Organization not found");
 
-    const updates: Record<string, string | number> = { updatedAt: Date.now() };
+    const updates: Record<string, string | number | undefined> = { updatedAt: Date.now() };
+
+    if (args.domain !== undefined && args.domain.trim() !== (org.domain ?? "")) {
+      if (!args.domain.trim()) {
+        updates.domain = undefined;
+        updates.domainSource = undefined;
+      } else {
+        const domain = companyDomain(args.domain);
+        if (!domain) throw new ConvexError(`"${args.domain.trim()}" is not a company domain. Enter one like acme.com.`);
+        updates.domain = domain;
+        updates.domainSource = "manual";
+      }
+    }
 
     if (args.name !== undefined) {
       const name = args.name.trim();

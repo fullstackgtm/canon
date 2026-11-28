@@ -311,3 +311,16 @@ test("adding a company clause only narrows the scoped People result", () => {
     assert.deepEqual(narrowed.rows.map((r) => r.id).sort(), sizes.flatMap((employees, i) => i % 2 === 0 && employees >= minimum ? [`p${i}`] : []).sort());
   }, settings);
 });
+
+test("workspace domains: companyDomain is idempotent and never returns free mail", async () => {
+  const { companyDomain, FREE_MAIL } = await import("../convex/lib/workspaceDomain.ts");
+  const part = gs.text({ alphabet: "abcdefghijklmnopqrstuvwxyz0123456789-.", minSize: 0, maxSize: 20 });
+  hegel.test((tc) => {
+    const raw = `${tc.draw(gs.sampledFrom(["", "https://", "http://www.", "WWW.", "www.www.", "https://www.www."]))}${tc.draw(part)}${tc.draw(gs.sampledFrom(["", ".com", ".io/path", ":8080"]))}`;
+    const once = companyDomain(raw);
+    if (once === null) return;
+    assert.equal(companyDomain(once), once);
+    assert.ok(!FREE_MAIL.has(once));
+    assert.equal(once, once.toLowerCase());
+  }, settings);
+});
