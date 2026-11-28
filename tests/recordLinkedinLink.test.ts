@@ -13,7 +13,7 @@ import { formatMoney } from "../modules/kernel/text.ts";
 const require = createRequire(import.meta.url);
 const source = readFileSync(new URL("../src/components/records/fields.tsx", import.meta.url), "utf8");
 const { outputText } = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS } });
-const exports: { InlineField?: ComponentType<Record<string, unknown>>; FieldInput?: ComponentType<Record<string, unknown>> } = {};
+const exports: { InlineField?: ComponentType<Record<string, unknown>>; FieldInput?: ComponentType<Record<string, unknown>>; linkedinLink?: (field: { apiName: string }, value: unknown, label?: string) => React.ReactNode } = {};
 runInNewContext(outputText, { exports, URL, require: (id: string) => {
   if (id === "@/lib/utils") return { cn: (...values: unknown[]) => values.filter(Boolean).join(" ") };
   if (id === "./record-context") return { useRecordDraft: (_key: string, initial: unknown) => require("react").useState(initial) };
@@ -32,6 +32,24 @@ function render(value: unknown, readOnly = false, apiName = "linkedinUrl", type 
     value, version: 1, readOnly, onSave: async () => true,
   }));
 }
+
+test("list LinkedIn values render as safe external links instead of plain text", () => {
+  const field = { apiName: "linkedinUrl", type: "text" };
+  const list = readFileSync(new URL("../src/components/records/list-view.tsx", import.meta.url), "utf8");
+  const expression = list.match(/return (optionChips\(f, value\)[^;]+);/)![1];
+  for (const url of ["https://www.linkedin.com/in/example", "http://linkedin.com/company/example"]) {
+    const cell = runInNewContext(expression, { ...exports, f: field, value: url });
+    const html = renderToStaticMarkup(cell ?? url);
+    assert.match(html, /<a\b/);
+    assert.ok(html.includes(`href="${url}"`));
+    assert.ok(html.includes(`>${url}</a>`));
+    assert.match(html, /target="_blank" rel="noopener noreferrer"/);
+  }
+  for (const value of [null, undefined, "", "not a url", "javascript:alert(1)", "data:text/html,test"]) {
+    assert.equal(exports.linkedinLink!(field, value), null);
+  }
+  assert.equal(exports.linkedinLink!({ apiName: "title" }, "https://example.com"), null);
+});
 
 test("LinkedIn fields offer a safe external target without replacing inline editing", () => {
   const url = "https://www.linkedin.com/in/example";

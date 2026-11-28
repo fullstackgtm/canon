@@ -1,0 +1,17 @@
+CREATE EXTENSION pg_trgm;
+CREATE TABLE accounts (id text PRIMARY KEY, domain text UNIQUE, name text, industry text, country text, employees integer, "ownerId" text, fit integer DEFAULT 0, payload jsonb) WITH (fillfactor=50);
+CREATE TABLE contacts (id text PRIMARY KEY, "accountId" text, email text, "fullName" text, title text, payload jsonb);
+CREATE TABLE deals (id text PRIMARY KEY, "companyId" text, stage text, "ownerId" text, amount bigint, probability double precision, "closeDate" date, "isClosed" boolean, "isWon" boolean, payload jsonb);
+CREATE TABLE activities (payload jsonb);
+CREATE INDEX ON accounts (industry,country,employees DESC,domain);
+CREATE INDEX ON accounts (industry,country,employees);
+CREATE INDEX ON accounts (fit);
+CREATE INDEX ON contacts ("accountId");
+CREATE INDEX ON deals ("companyId");
+CREATE INDEX ON deals ("isClosed",stage,"ownerId");
+CREATE INDEX ON deals ("isWon","closeDate");
+CREATE INDEX ON accounts USING gin (name gin_trgm_ops);
+CREATE INDEX ON contacts USING gin ("fullName" gin_trgm_ops);
+CREATE INDEX ON contacts USING gin (email gin_trgm_ops);
+CREATE INDEX ON contacts (title,"accountId");
+CREATE FUNCTION size_band(n integer) RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT CASE WHEN n<=10 THEN '1-10' WHEN n<=50 THEN '11-50' WHEN n<=200 THEN '51-200' WHEN n<=500 THEN '201-500' WHEN n<=1000 THEN '501-1000' WHEN n<=5000 THEN '1001-5000' WHEN n<=10000 THEN '5001-10000' ELSE '10001+' END $$;

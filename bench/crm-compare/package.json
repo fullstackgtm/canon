@@ -1,0 +1,8 @@
+{
+  "name": "canon-crm-compare",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "postgres": "3.4.7"
+  }
+}
