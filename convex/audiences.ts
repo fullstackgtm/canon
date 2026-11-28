@@ -33,6 +33,7 @@ import { SEQUENCER_IDS, SEQUENCERS, type SequencerId } from "./lib/outbound/sequ
 import { scheduleAudienceIcpGaps } from "./icpFills";
 import { audienceUses, inForceUses } from "./lib/audienceUses";
 import { readIcps } from "./lib/icpsInterface";
+import { suggestAudiences } from "./lib/outbound/audienceSuggestions";
 
 const NAME_MAX = 80;
 /** Audiences a rep may keep, and audiences a workspace may share: `list` shows them all. */
@@ -94,6 +95,17 @@ export const list = query({
         shared: isShared(a), mine: a.createdBy === user._id, ownerName: owners.get(a.createdBy) ?? "Former member", canEdit: canChange(user, a),
       }))
       .sort((a, b) => a.name.localeCompare(b.name));
+  },
+});
+
+/** Ready-made audiences from the workspace's active ICPs that the caller has not saved yet (lib/outbound/audienceSuggestions.ts). */
+export const suggestions = query({
+  args: {},
+  handler: async (ctx) => {
+    const user = await getCurrentUser(ctx);
+    if (!user) return [];
+    const [icps, mine] = await Promise.all([readIcps(ctx, user.orgId), ownAudiences(ctx, user).take(AUDIENCES_MAX)]);
+    return suggestAudiences(icps, mine.filter((a) => !a.related?.length).map((a) => a.filter));
   },
 });
 

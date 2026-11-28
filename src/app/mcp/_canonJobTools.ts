@@ -179,6 +179,8 @@ export const canonJobTools: CanonTool[] = [
       list: q(api.audiences.list),
       create: m(api.audiences.create, "{ name, filter: [{ field, op, value? }], viewId?, related?: [{ path: \"company\", filter } | { path: \"company.deals\", has: \"some\" | \"none\", filter }] }: deal conditions count Canon company links and CRM-synced deals within caller access; some requires a match and none requires no match"),
       create_from_icp: m(api.audiences.createFromIcp, "{ icpId }: a private audience of the people at the ICP's accounts"),
+      suggestions: q(api.audiences.suggestions, "{} -> [{ id, icpId, name, why, filter }]: ready-made audiences from active ICPs that you have not saved; save one with create { name, filter }"),
+      preview_definition: a(api.audienceActions.previewDefinition, "{ filter } -> { total, withEmail, limit (the audience size limit), sample: [{ id, fullName, title, company }] }: an unsaved definition's size as you see it; saves nothing"),
       update: m(api.audiences.update, "{ audienceId, name?, filter?: [{ field, op, value? }], shared?, related?: [{ path: \"company\", filter } | { path: \"company.deals\", has: \"some\" | \"none\", filter }] }: deal conditions count Canon company links and CRM-synced deals within caller access; some requires a match and none requires no match"),
       history: q(api.audiences.history, "{ audienceId }"),
       used_in: q(api.audiences.usedIn, "{ audienceId }: in-force uses and bounded history"),
