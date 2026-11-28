@@ -36,6 +36,9 @@ export const ALLOWLIST: Record<string, string[]> = {
   "A CLI token's own write (its checkpoint, artifact or run record); returns its id or revision": [
     "acquisitionCheckpointActions.upsert", "cliArtifactActions.upsert", "cliArtifacts.saveDraft", "cliRunsActions.recordRun",
   ],
+  "Workspace settings: `domain` is the workspace's own company domain, not a record's; workspace.edit gates the write and it returns only the workspace id": [
+    "organizations.updateSettings",
+  ],
   "Aggregate counts or metadata with no record identity": [
     "activity.feed", "audiences.history", "canonGate.settings", "cliRuns.listRuns",
     "linkedinCadences.list", "marketSize.facets", "salesforceSync.getState", "usage.summary",

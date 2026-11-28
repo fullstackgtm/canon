@@ -53,6 +53,9 @@ export default defineSchema({
     // When Clerk deleted the organization (convex/clerkOrgDeletion.ts): its members are off and its data is kept.
     clerkDeletedAt: v.optional(v.number()),
     industry: v.optional(v.string()),
+    // The workspace's own company domain (convex/lib/workspaceDomain.ts): typed in Settings or saved from signup research.
+    domain: v.optional(v.string()),
+    domainSource: v.optional(v.union(v.literal("manual"), v.literal("research"), v.literal("email"))),
     fiscalYearStartMonth: v.number(),
     defaultCurrency: v.string(),
     // The places money shows with (0 to 4); absent: 2.
