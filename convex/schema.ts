@@ -3034,6 +3034,22 @@ export default defineSchema({
     updatedAt: v.number(),
   }).index("by_orgId", ["orgId"]),
 
+  // A suggested ICP for a workspace with none (convex/icpSuggestions.ts): derived from the workspace's domain in
+  // the background, and only an ICP once someone accepts it. The latest row per workspace is the one shown.
+  icpSuggestions: defineTable({
+    orgId: v.id("organizations"),
+    domain: v.string(),
+    status: v.union(v.literal("running"), v.literal("ready"), v.literal("failed"), v.literal("accepted"), v.literal("dismissed")),
+    name: v.optional(v.string()),
+    summary: v.optional(v.string()),
+    spec: v.optional(icpSpecValidator),
+    error: v.optional(v.string()),
+    icpId: v.optional(v.id("icps")),
+    requestedBy: v.id("users"),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_orgId", ["orgId"]),
+
   // Segments and personas under a saved ICP (convex/icpTree.ts, docs/icp-tree.md). A segment narrows its parent's
   // accounts, a persona is the people to reach at them. Each stores its query line (modules/kernel/icpQuery.ts); they are counted,
   // not scored: fit and icpIds stay the ICP's own.

@@ -255,8 +255,10 @@ export async function upsertAccounts(ws: Workspace, body: UpsertAccountsBody): P
     const stage = (rows: Row[]) => JSON.stringify(rows.map((r) => ({ ...r, fieldUpdatedAt: JSON.stringify(r.fieldUpdatedAt) })));
     if (updRows.length) {
       await c.run(`CREATE OR REPLACE TEMP TABLE stage_accounts AS SELECT * FROM (SELECT unnest(from_json($j, '[${ACCOUNT_SHAPE}]'), recursive := true))`, { j: stage(updRows) });
-      await c.run(`UPDATE accounts SET sfId = s.sfId, domain = s.domain, name = s.name, industry = s.industry, employees = s.employees,
-          country = s.country, linkedinUrl = s.linkedinUrl, status = s.status, ownerId = s.ownerId, segmentIds = coalesce(s.segmentIds, []::VARCHAR[]),
+      const changedFields = new Set(updRows.flatMap((r) => [...touched.get(r.id)!]));
+      const assignments = ["sfId", "domain", ...ACCOUNT_FIELDS].filter((f) => changedFields.has(f))
+        .map((f) => `${f} = ${f === "segmentIds" ? "coalesce(s.segmentIds, []::VARCHAR[])" : `s.${f}`}`);
+      await c.run(`UPDATE accounts SET ${assignments.join(", ")},
           fieldUpdatedAt = s.fieldUpdatedAt::JSON, source = $src, updatedAt = $now, version = accounts.version + 1
         FROM stage_accounts s WHERE accounts.id = s.id`, { src: body.source, now });
       await c.run(`DROP TABLE stage_accounts`);
@@ -302,11 +304,11 @@ const buyerHas = (icp: string, kinds: string, cond: string) => `EXISTS (SELECT 1
  * 1.30.0): no exclude word in their title, and a title word, or a level of the gate's with its department or a
  * topic word when it names any. Over the accounts `where` selects (alias `a`), or all.
  */
-const gateBuyers = (where: string) => `
+const gateBuyers = (where: string, source = "accounts") => `
   SELECT DISTINCT ct.accountId, b.icp FROM (
     SELECT accountId, lower(title) AS t, ${classifyTitleSql(SENIORITY, "lower(title)")} AS lvl, ${classifyTitleSql(DEPARTMENT, "lower(title)")} AS dept
     FROM contacts WHERE deletedAt IS NULL AND coalesce(accountId, '') <> '' AND coalesce(title, '') <> ''
-      ${where ? `AND accountId IN (SELECT a.id FROM accounts a ${where})` : ""}
+      ${where || source !== "accounts" ? `AND accountId IN (SELECT a.id FROM ${source} a ${where})` : ""}
   ) ct CROSS JOIN (SELECT DISTINCT icp FROM icp_gate_buyer) b
   WHERE NOT ${buyerHas("b.icp", "'exclude'", "contains(ct.t, x.v)")}
     AND (${buyerHas("b.icp", "'title'", "contains(ct.t, x.v)")}
@@ -320,12 +322,12 @@ const gateBuyers = (where: string) => `
  * matches, every custom criterion matches, and (1.30.0) when the gate names a
  * buyer, one of its contacts is one. Fit is its rank inside that gate.
  */
-const gatePasses = (where: string, buyers: boolean) => `
+const gatePasses = (where: string, buyers: boolean, source = "accounts") => `
   SELECT a3.id, g.icp, round(100 * (g.base + coalesce(gi.w, 0) + coalesce(gc.w, 0) + coalesce(ge.w, 0)) / g.max) AS fit
-  FROM accounts a3 CROSS JOIN icp_gate g
+  FROM ${source} a3 CROSS JOIN icp_gate g
   LEFT JOIN icp_gate_industry gi ON gi.icp = g.icp AND gi.k = ${industryKeySql("a3.industry")}
   LEFT JOIN icp_gate_country gc ON gc.icp = g.icp AND gc.k = lower(a3.country)
-  LEFT JOIN (SELECT a4.id, b.icp, max(b.w) AS w FROM accounts a4 JOIN icp_gate_employees b ON a4.employees BETWEEN b.lo AND b.hi
+  LEFT JOIN (SELECT a4.id, b.icp, max(b.w) AS w FROM ${source} a4 JOIN icp_gate_employees b ON a4.employees BETWEEN b.lo AND b.hi
     ${where.replaceAll("a.id", "a4.id")} GROUP BY a4.id, b.icp) ge ON ge.id = a3.id AND ge.icp = g.icp
   WHERE (NOT g.needIndustry OR gi.k IS NOT NULL)
     AND (NOT g.needCountry OR gc.k IS NOT NULL)
@@ -334,7 +336,7 @@ const gatePasses = (where: string, buyers: boolean) => `
       AND x.k = CASE x.dim WHEN 'industry' THEN ${industryKeySql("a3.industry")} ELSE lower(a3.country) END)
     AND NOT EXISTS (SELECT 1 FROM icp_gate_custom cu WHERE cu.icp = g.icp AND NOT coalesce(${CUSTOM_MATCH("a3")}, false))
     ${buyers ? `AND (NOT EXISTS (SELECT 1 FROM icp_gate_buyer gb0 WHERE gb0.icp = g.icp)
-      OR EXISTS (SELECT 1 FROM (${gateBuyers(where)}) gb WHERE gb.accountId = a3.id AND gb.icp = g.icp))` : ""}
+      OR EXISTS (SELECT 1 FROM (${gateBuyers(where, source)}) gb WHERE gb.accountId = a3.id AND gb.icp = g.icp))` : ""}
     ${where ? `AND ${where.replace(/^WHERE /, "").replaceAll("a.id", "a3.id")}` : ""}`;
 
 /**
@@ -356,17 +358,18 @@ export async function refitAccountsOfContacts(c: DuckDBConnection, contactIds: r
 }
 
 export function refitSql(where = "", opts: { buyers?: boolean } = {}): string {
-  return `UPDATE accounts SET fit = f.fit, icpIds = f.icpIds FROM (
+  const source = where ? "refit_scope" : "accounts";
+  const head = where ? `WITH refit_scope AS MATERIALIZED (SELECT a.id, a.industry, a.country, a.employees, a.custom FROM accounts a ${where}) ` : "";
+  return `${head}UPDATE accounts SET fit = f.fit, icpIds = f.icpIds FROM (
     SELECT a.id,
       CASE WHEN EXISTS (SELECT 1 FROM icp_gate) THEN coalesce(p.fit, 0) ELSE ${LEGACY_FIT} END AS fit,
       coalesce(p.icpIds, []::VARCHAR[]) AS icpIds
-    FROM accounts a
+    FROM ${source} a
     LEFT JOIN icp_industry i ON i.k = ${industryKeySql("a.industry")}
     LEFT JOIN icp_country co ON co.k = lower(a.country)
-    LEFT JOIN (SELECT a2.id, sum(b.w) AS w FROM accounts a2 JOIN icp_employees b ON a2.employees BETWEEN b.lo AND b.hi
-      ${where.replaceAll("a.id", "a2.id")} GROUP BY a2.id) e ON e.id = a.id
-    LEFT JOIN (SELECT id, max(fit) AS fit, list(icp ORDER BY icp) AS icpIds FROM (${gatePasses(where, opts.buyers ?? true)}) GROUP BY id) p ON p.id = a.id
-    ${where}
+    LEFT JOIN (SELECT a2.id, sum(b.w) AS w FROM ${source} a2 JOIN icp_employees b ON a2.employees BETWEEN b.lo AND b.hi
+      GROUP BY a2.id) e ON e.id = a.id
+    LEFT JOIN (SELECT id, max(fit) AS fit, list(icp ORDER BY icp) AS icpIds FROM (${gatePasses("", opts.buyers ?? true, source)}) GROUP BY id) p ON p.id = a.id
   ) f WHERE accounts.id = f.id AND (accounts.fit IS DISTINCT FROM f.fit OR coalesce(accounts.icpIds, []::VARCHAR[]) IS DISTINCT FROM f.icpIds)`;
 }
 

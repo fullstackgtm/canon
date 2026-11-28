@@ -34,6 +34,7 @@ function render(canEdit: boolean) {
     "@/components/crm/add-records-dialog": { AddRecordsDialog: empty },
     "@/components/crm/icp-fields": { label: "" },
     "@/components/icps/icp-map": { IcpMap: empty },
+    "@/components/icps/suggested-icp": { SuggestedIcp: empty },
     "@/components/icps/icp-sentence": { IcpSentence: empty },
     "@/components/icps/icp-viewer": { IcpViewer: empty },
     "@/components/icps/winners-check": { WinnersCheck: empty },
