@@ -15,7 +15,7 @@ import { RecordLink, RecordQuickView } from "@/components/records/record-context
 import { useLookupTitles } from "@/components/records/lookup-field";
 import { DEAL_FILTER_DEFAULTS, DEAL_STATUSES, isDefaultDealFilter, matchesDealStatus } from "@/lib/deal-filter";
 import { toast } from "@/lib/toast";
-import { useUrlState } from "@/lib/url-state";
+import { useListFilters } from "@/lib/list-filters";
 import { cn, formatCurrency } from "@/lib/utils";
 import { SelectField } from "@/components/ui/select";
 import { ReportChart, stackedSeries, type SeriesStyle } from "@/components/reports/report-chart";
@@ -67,7 +67,7 @@ function nextPeriod(start: string, months: number): string {
   return `${Math.floor(at / 12)}-${String((at % 12) + 1).padStart(2, "0")}-01`;
 }
 const periodLabel = (start: string, grain: string) => (grain === "year" ? start.slice(0, 4) : bucketLabel(start, grain === "quarter" ? "quarter" : "month"));
-/** The close-date range a person last chose here, kept in their browser per workspace member. */
+/** Legacy preference, used until a member saves filters in the combined view. */
 const rangeKey = (userId: string) => `canon.deals.closeRange:${userId}`;
 /** The chart's Split by a person last picked here, kept in their browser per workspace member. */
 const splitKey = (userId: string) => `canon.deals.split:${userId}`;
@@ -136,7 +136,10 @@ export default function DealsPage() {
 
 function DealsView() {
   const plural = useObjectLabels()("deal")!.pluralLabel;
-  const [state, setState] = useUrlState(LIST_DEFAULTS);
+  const me = useQuery(api.users.me);
+  const [state, setState] = useListFilters("deals", me?._id, LIST_DEFAULTS, {
+    urlOnly: ["split"], previousKey: me?._id ? rangeKey(me._id) : undefined,
+  });
   const fiscalStart = useQuery(api.organizations.context)?.organization?.fiscalYearStartMonth ?? 1;
   const [exportOpen, setExportOpen] = useState(false);
   const [shown, setShown] = useState(PAGE);
@@ -186,32 +189,6 @@ function DealsView() {
   };
   const pipelineOf = (d: NonNullable<typeof deals>[number]) => (pipelines && d.stage ? stageOf(pipelines, d.stage)?.pipeline.name : undefined) ?? "No pipeline";
   const owners = useMemo(() => [...new Map((deals ?? []).map((d) => [d.primaryRepId ?? "", d.primaryRepName])).entries()].sort((a, b) => a[1].localeCompare(b[1])), [deals]);
-  // The close-date range persists per person: opened with no from/to, the page takes the range they last chose.
-  const me = useQuery(api.users.me);
-  const restore = useRef<{ checked: boolean; pending: { from: string; to: string } | null }>({ checked: false, pending: null });
-  useEffect(() => {
-    if (!me?._id) return;
-    const key = rangeKey(me._id);
-    if (!restore.current.checked) {
-      restore.current.checked = true;
-      if (!state.from && !state.to) {
-        let saved: { from?: string; to?: string; range?: string } | null = null;
-        try { saved = JSON.parse(window.localStorage.getItem(key) ?? "null"); } catch { saved = null; }
-        if (saved && (saved.from || saved.to)) {
-          restore.current.pending = { from: saved.from ?? "", to: saved.to ?? "" };
-          setState({ from: saved.from ?? "", to: saved.to ?? "", range: saved.range ?? "" });
-          return;
-        }
-      }
-    }
-    // Until the restored range reaches the URL, the empty one isn't the person's choice.
-    const pending = restore.current.pending;
-    if (pending) { if (pending.from !== state.from || pending.to !== state.to) return; restore.current.pending = null; }
-    try {
-      if (state.from || state.to) window.localStorage.setItem(key, JSON.stringify({ from: state.from, to: state.to, range: state.range }));
-      else window.localStorage.removeItem(key);
-    } catch { /* a full or blocked storage keeps nothing */ }
-  }, [me?._id, state.from, state.to, state.range, setState]);
   // Split by persists per person too: no `split` in the URL reads the one they last picked, else stage.
   const [savedSplit, setSavedSplit] = useState<string | null>(null);
   useEffect(() => {
@@ -395,7 +372,7 @@ function DealsView() {
         )}
       </span>
       {canCreate && <CsvImport object="deal" label="deals" className="view-action" />}
-    </>} filterReset={{ onClick: () => setState({ ...DEAL_FILTER_DEFAULTS, owner: "", type: "", pipeline: "", stage: "", group: "", from: "", to: "", range: "", grain: "" }), disabled: isDefaultDealFilter(state) && !state.owner && !state.type && !state.pipeline && !state.stage && !state.group && !state.from && !state.to && !state.grain }} controls={<div className="flex flex-col gap-2">
+    </>} filterReset={{ onClick: () => setState({ ...DEAL_FILTER_DEFAULTS, sort: LIST_DEFAULTS.sort, owner: "", type: "", pipeline: "", stage: "", group: "", from: "", to: "", range: "", grain: "" }), disabled: isDefaultDealFilter(state) && state.sort === LIST_DEFAULTS.sort && !state.owner && !state.type && !state.pipeline && !state.stage && !state.group && !state.from && !state.to && !state.grain }} controls={<div className="flex flex-col gap-2">
         {/* Status and search share a row with the bar's trailing actions (Board, Archived, Clear filters); the filters sit below. */}
         <div className="flex items-center gap-2">
           <div role="radiogroup" aria-label="Deal status" className="flex h-8 border border-border text-xs">

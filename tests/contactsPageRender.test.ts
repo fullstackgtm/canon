@@ -23,7 +23,7 @@ const stubs: Record<string, unknown> = {
     useQuery: (ref: unknown) => ref === "describe" ? { canCreate: false } : { contactsSampled: 25, contactsNote: legacyNote },
   },
   "../../../../convex/_generated/api": {
-    api: { objects: { describe: "describe" }, records: {}, usage: {}, researchSessions: {} },
+    api: { objects: { describe: "describe" }, records: {}, usage: {}, researchSessions: {}, users: {} },
   },
   "@/components/dashboard": {
     ViewFrame: ({ title, actions, controls, children }: { title: string; actions: { id: string; label: string; onClick: () => void }[]; controls: ReactNode; children: ReactNode }) => createElement("div", null, createElement("h1", null, title), actions.map((action) => createElement("button", { key: action.id, onClick: action.onClick }, action.label)), controls, children),
@@ -32,7 +32,10 @@ const stubs: Record<string, unknown> = {
     EmptyState: empty,
     LoadingRows: () => createElement("div", { "data-loading": true }),
   },
-  "@/lib/url-state": { useUrlState: () => [{ q: "" }, empty] },
+  "@/lib/list-filters": {
+    useListFilters: (_list: string, _member: string | undefined, defaults: unknown) => [defaults, empty],
+    useDebouncedFilter: (value: string) => value,
+  },
   "@/lib/toast": { toast: { error: empty } },
   "@/lib/utils": { getErrorMessage: String },
   "@/components/ui/select": { SelectField: ({ options, value, disabled, "aria-label": label }: { options: { value: string; label: ReactNode }[]; value: string; disabled?: boolean; "aria-label"?: string }) => createElement("button", { type: "button", role: "combobox", "aria-label": label, disabled }, options.find((o) => o.value === value)?.label) },

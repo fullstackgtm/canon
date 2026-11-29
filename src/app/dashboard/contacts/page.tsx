@@ -10,7 +10,7 @@ import { Users } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { ContactRow } from "../../../../convex/lib/recordContract";
 import { EmptyState, LoadingRows, ViewFrame, ReadFailure, SelectionBar } from "@/components/dashboard";
-import { useUrlState } from "@/lib/url-state";
+import { useDebouncedFilter, useListFilters } from "@/lib/list-filters";
 import { toast } from "@/lib/toast";
 import { getErrorMessage } from "@/lib/utils";
 import type { RevealOutcome } from "@/lib/bulkReveal";
@@ -26,6 +26,9 @@ import { RecordLink, RecordQuickView, useRecordsSaved } from "@/components/recor
 import { refreshLimit, refreshRows } from "@/components/records/live-rows";
 import { SelectField } from "@/components/ui/select";
 
+const DEFAULT_FILTERS = { q: "", sort: "", descending: "", field: "", query: "", missing: "" };
+const FILTER_OPTIONS = { storageOnly: ["sort", "descending", "field", "query", "missing"] } as const;
+
 export default function ContactsPage() {
   return (
     <Suspense fallback={<div className="p-4 sm:p-8"><LoadingRows /></div>}>
@@ -36,7 +39,9 @@ export default function ContactsPage() {
 
 function ContactsView() {
   const plural = useObjectLabels()("contact")!.pluralLabel;
-  const [state, setState] = useUrlState({ q: "" });
+  const me = useQuery(api.users.me);
+  const [state, setState] = useListFilters("contacts", me?._id, DEFAULT_FILTERS, FILTER_OPTIONS);
+  const q = useDebouncedFilter(state.q);
   const listContacts = useAction(api.records.listContacts);
   const findEmail = useAction(api.records.findEmail);
   const [finding, setFinding] = useState<Record<string, boolean>>({});
@@ -44,7 +49,7 @@ function ContactsView() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulkOpen, setBulkOpen] = useState(false);
   const [fieldOpen, setFieldOpen] = useState(false);
-  const [controls, setControls] = useState<ContactTableControls>({ sort: "", descending: false, field: "", query: "", missing: false });
+  const controls: ContactTableControls = { ...state, descending: state.descending === "true", missing: state.missing === "true" };
 
   // One lookup, shared by the row button and the bulk run: updates the row and returns what happened.
   async function lookUp(c: { id: string; accountId: string }): Promise<RevealOutcome> {
@@ -76,7 +81,6 @@ function ContactsView() {
   const [read, setRead] = useState<{ kind: "loading" } | { kind: "ready" } | { kind: "failed"; message: string }>({ kind: "loading" });
   const [loadingMore, setLoadingMore] = useState(false);
   const [cursor, setCursor] = useState<string | null>(null);
-  const [qDraft, setQDraft] = useState(state.q ?? "");
   const requestId = useRef(0);
   const cancelRequests = useCallback(() => { requestId.current++; }, []);
   const fillTick = useFillTick();
@@ -106,12 +110,12 @@ function ContactsView() {
   const loadedFor = useRef<string | null>(null);
   const load = useCallback(async (refresh: boolean) => {
     const id = ++requestId.current;
-    const inPlace = refresh && loadedFor.current === state.q;
+    const inPlace = refresh && loadedFor.current === q;
     setRead({ kind: "loading" });
     try {
-      const page = await listContacts({ q: state.q || undefined, limit: inPlace ? refreshLimit(loaded.current?.length ?? 0) : 50 });
+      const page = await listContacts({ q: q || undefined, limit: inPlace ? refreshLimit(loaded.current?.length ?? 0) : 50 });
       if (id !== requestId.current) return;
-      loadedFor.current = state.q;
+      loadedFor.current = q;
       const next = inPlace
         ? refreshRows(loaded.current, page.rows, { current: cursorRef.current, fresh: page.nextCursor })
         : { rows: page.rows, cursor: page.nextCursor };
@@ -123,7 +127,7 @@ function ContactsView() {
     } catch (cause) {
       if (id === requestId.current) setRead({ kind: "failed", message: getErrorMessage(cause) });
     }
-  }, [listContacts, state.q]);
+  }, [listContacts, q]);
 
   useEffect(() => {
     void load(false);
@@ -145,19 +149,12 @@ function ContactsView() {
     if (!first) void load(true);
   }, [progress, load]);
 
-  useEffect(() => {
-    const handle = setTimeout(() => {
-      if ((state.q ?? "") !== qDraft) setState({ q: qDraft });
-    }, 300);
-    return () => clearTimeout(handle);
-  }, [qDraft, state.q, setState]);
-
   async function loadMore() {
     if (!cursor || loadingMore) return;
     const id = requestId.current;
     setLoadingMore(true);
     try {
-      const page = await listContacts({ q: state.q || undefined, limit: 50, cursor });
+      const page = await listContacts({ q: q || undefined, limit: 50, cursor });
       if (id !== requestId.current) return;
       setRows((current) => [...(current ?? []), ...page.rows]);
       setNames((current) => ({ ...current, ...page.accountNames }));
@@ -172,24 +169,24 @@ function ContactsView() {
       { id: "people-refresh", label: "Refresh", onClick: () => void load(true), disabled: read.kind === "loading" },
       { id: "people-ai-field", label: "Add AI column / tag", onClick: () => setFieldOpen(true) },
       { id: "people-add", label: "Add records", onClick: () => setAdding(true), primary: true },
-    ]} secondaryActions={<CsvImport object="contact" label={plural.toLowerCase()} className="view-action" />} filterReset={{ onClick: () => { setQDraft(""); setState({ q: "" }); setControls({ sort: "", descending: false, field: "", query: "", missing: false }); }, disabled: !state.q && !controls.field && !controls.sort }} controls={<div><input
+    ]} secondaryActions={<CsvImport object="contact" label={plural.toLowerCase()} className="view-action" />} filterReset={{ onClick: () => setState(DEFAULT_FILTERS), disabled: !state.q && !controls.field && !controls.sort }} controls={<div><input
         aria-label="Search contacts"
-        value={qDraft}
-        onChange={(event) => setQDraft(event.target.value)}
+        value={state.q}
+        onChange={(event) => setState({ q: event.target.value })}
         placeholder="Search name, title or email"
         className="mb-4 w-full max-w-md border border-border bg-background px-2 py-1.5 text-sm"
       />
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <label>Sort loaded contacts
-          <SelectField aria-label="Sort loaded contacts" value={controls.sort} onValueChange={(sort) => setControls({ ...controls, sort })} className="ml-2"
+          <SelectField aria-label="Sort loaded contacts" value={controls.sort} onValueChange={(sort) => setState({ sort })} className="ml-2"
             options={[{ value: "", label: "Default order" }, ...columns.map((column) => ({ value: column.key, label: column.label }))]} />
         </label>
-        <button disabled={!controls.sort} onClick={() => setControls({ ...controls, descending: !controls.descending })} className="border border-border px-2 py-1.5 disabled:opacity-50">{controls.descending ? "Descending" : "Ascending"}</button>
-        <SelectField aria-label="Filter loaded contacts by" value={controls.field} onValueChange={(field) => setControls({ ...controls, field, query: "", missing: false })}
+        <button disabled={!controls.sort} onClick={() => setState({ descending: controls.descending ? "" : "true" })} className="border border-border px-2 py-1.5 disabled:opacity-50">{controls.descending ? "Descending" : "Ascending"}</button>
+        <SelectField aria-label="Filter loaded contacts by" value={controls.field} onValueChange={(field) => setState({ field, query: "", missing: "" })}
           options={[{ value: "", label: "No column filter" }, ...columns.map((column) => ({ value: column.key, label: column.label }))]} />
         {controls.field && <>
-          <input aria-label="Column contains" placeholder="Contains…" value={controls.query} disabled={controls.missing} onChange={(e) => setControls({ ...controls, query: e.target.value })} className="border border-border bg-background px-2 py-1.5 disabled:opacity-50" />
-          <label className="flex items-center gap-1"><input type="checkbox" checked={controls.missing} onChange={(e) => setControls({ ...controls, missing: e.target.checked })} />No value</label>
+          <input aria-label="Column contains" placeholder="Contains…" value={controls.query} disabled={controls.missing} onChange={(e) => setState({ query: e.target.value })} className="border border-border bg-background px-2 py-1.5 disabled:opacity-50" />
+          <label className="flex items-center gap-1"><input type="checkbox" checked={controls.missing} onChange={(e) => setState({ missing: e.target.checked ? "true" : "" })} />No value</label>
         </>}
         <span className="ml-auto"><ArchivedLink object="contact" /></span>
       </div></div>}>

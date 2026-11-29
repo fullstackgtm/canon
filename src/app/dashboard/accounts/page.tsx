@@ -11,7 +11,7 @@ import { api } from "../../../../convex/_generated/api";
 import type { AccountRow, AccountStatus } from "../../../../convex/lib/recordContract";
 import { explainFit, explainGates } from "../../../../convex/lib/fitExplain";
 import { ViewFrame, ReadFailure, EmptyState, LoadingRows } from "@/components/dashboard";
-import { useUrlState } from "@/lib/url-state";
+import { useDebouncedFilter, useListFilters } from "@/lib/list-filters";
 import { GrowthBadge, HeatBadge } from "@/components/crm/signals-ui";
 import { heatChunks, signalDomain } from "../../../../convex/lib/signals/heat";
 import { ResearchClaimFallback } from "@/components/crm/research-claim-fallback";
@@ -68,7 +68,9 @@ export default function AccountsPage() {
 
 function AccountsView() {
   const plural = useObjectLabels()("account")!.pluralLabel;
-  const [state, setState] = useUrlState(DEFAULTS);
+  const me = useQuery(api.users.me);
+  const [state, setState] = useListFilters("accounts", me?._id, DEFAULTS, { urlOnly: ["fill"] });
+  const q = useDebouncedFilter(state.q);
   // Raw presence distinguishes an explicit empty key from ordinary Add records.
   const fillIcp = useSearchParams().get("fill") ?? undefined;
   const list = useAction(api.records.list);
@@ -79,7 +81,6 @@ function AccountsView() {
   const icpResult = useQueries(ICP_QUERIES).icps as FunctionReturnType<typeof api.icpsInterface.list> | undefined | Error;
   const icps = (icpResult instanceof Error ? null : icpResult)?.icps ?? [];
   const icpName = (id: string) => icps.find((i) => i.key === id)?.name ?? "an ICP";
-  const me = useQuery(api.users.me);
   const team = useQuery(api.users.list);
 
   const [rows, setRows] = useState<AccountRow[] | null>(null);
@@ -90,7 +91,6 @@ function AccountsView() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(true);
-  const [qDraft, setQDraft] = useState(state.q ?? "");
   const requestId = useRef(0);
   const cancelRequests = useCallback(() => { requestId.current++; }, []);
   // Heat for every row loaded, in chunks the query accepts. Loading more rows adds chunks; earlier ones keep their subscriptions.
@@ -139,7 +139,7 @@ function AccountsView() {
         ...(state.segment ? { segmentId: state.segment } : {}),
         ...(state.status ? { status: state.status as AccountStatus } : {}),
         ...(state.icp ? { icpId: state.icp } : {}),
-        ...(state.q ? { q: state.q } : {}),
+        ...(q ? { q } : {}),
         ...(state.minFit ? { minFit: Number(state.minFit) / 100 } : {}),
       },
       sort: { field: (state.sort || "fit") as SortField, dir: (state.dir === "asc" ? "asc" : "desc") as "asc" | "desc" },
@@ -147,7 +147,7 @@ function AccountsView() {
       ...(after ? { cursor: after } : {}),
       ...(state.line ? { lines: state.line.split(";").map((l) => l.trim()).filter(Boolean) } : {}),
     }),
-    [pathFilterKey, state.segment, state.status, state.icp, state.q, state.minFit, state.sort, state.dir, state.line],
+    [pathFilterKey, state.segment, state.status, state.icp, q, state.minFit, state.sort, state.dir, state.line],
   );
 
   const importStatus = session?.importStatus;
@@ -195,13 +195,6 @@ function AccountsView() {
     seenProgress.current = progress;
     if (!first) load(true);
   }, [progress, load]);
-
-  useEffect(() => {
-    const handle = setTimeout(() => {
-      if ((state.q ?? "") !== qDraft) setState({ q: qDraft });
-    }, 300);
-    return () => clearTimeout(handle);
-  }, [qDraft, state.q, setState]);
 
   async function loadMore() {
     if (!cursor) return;
@@ -270,7 +263,7 @@ function AccountsView() {
     <ViewFrame title={plural} actions={[
       { id: "accounts-refresh", label: "Refresh", icon: <RefreshCw className="size-3.5" />, onClick: () => load(true), disabled: pending },
       { id: "accounts-add", label: "Add records", onClick: () => setAdding(true), primary: true },
-    ]} secondaryActions={<CsvImport object="account" label={plural.toLowerCase()} className="view-action" />} filterReset={{ onClick: () => { setQDraft(""); setState({ ...DEFAULTS }); setSelected(new Set()); }, disabled: !state.q && !state.segment && !state.status && !state.icp && !state.minFit && !state.line && state.pv === DEFAULT_PV }} controls={<div className="flex items-start gap-2">
+    ]} secondaryActions={<CsvImport object="account" label={plural.toLowerCase()} className="view-action" />} filterReset={{ onClick: () => { setState(DEFAULTS); setSelected(new Set()); }, disabled: !state.q && !state.segment && !state.status && !state.icp && !state.minFit && !state.line && state.pv === DEFAULT_PV && state.sort === DEFAULTS.sort && state.dir === DEFAULTS.dir }} controls={<div className="flex items-start gap-2">
         {/* The filters wrap on their own; Archived and Clear filters stay at the first row's trailing end. */}
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
 
@@ -318,8 +311,8 @@ function AccountsView() {
           <input
             aria-label="Search accounts"
             type="search"
-            value={qDraft}
-            onChange={(event) => setQDraft(event.target.value)}
+            value={state.q}
+            onChange={(event) => setState({ q: event.target.value })}
             placeholder="Search name or domain"
             className="h-8 w-56 border border-border bg-background px-2.5 text-xs text-foreground outline-none placeholder:text-muted-foreground hover:border-foreground/30 focus:border-primary"
           />
