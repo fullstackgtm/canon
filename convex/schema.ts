@@ -5362,6 +5362,13 @@ export default defineSchema({
   linkedinNetworkEdges: defineTable({ orgId: v.id("organizations"), userId: v.id("users"), memberIdentifier: v.string(), publicIdentifier: v.string(), reportedAt: v.number(), headline: v.optional(v.string()), seenRun: v.optional(v.string()) })
     .index("by_orgId_userId_publicIdentifier", ["orgId", "userId", "publicIdentifier"]),
 
+  // Network counts summary for the Map my network panel, refreshed in bounded batches (status must not scan every edge).
+  linkedinNetworkCounts: defineTable({
+    orgId: v.id("organizations"), userId: v.id("users"),
+    stored: v.number(), missing: v.number(), stale: v.number(), countedAt: v.number(),
+    scan: v.optional(v.object({ after: v.string(), stored: v.number(), missing: v.number(), stale: v.number(), startedAt: v.number() })),
+  }).index("by_orgId_userId", ["orgId", "userId"]),
+
   linkedinNetworkMaps: defineTable({
     orgId: v.id("organizations"), userId: v.id("users"), accountId: v.id("linkedinAccounts"),
     phase: v.union(v.literal("relations"), v.literal("cleanup"), v.literal("enrich"), v.literal("done"), v.literal("cancelled"), v.literal("failed")),

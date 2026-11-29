@@ -78,7 +78,7 @@ for (const [surface, pattern] of [
     assert.deepEqual([...navigation.matchAll(/href="([^"]+)"/g)].map((match) => match[1]), [
       "/dashboard/accounts", "/dashboard/contacts", "/dashboard/icps", "/dashboard/audiences",
       "/dashboard/tasks", "/dashboard/facts",
-      "/dashboard/deals", "/dashboard/dashboards", "/dashboard/linkedin", "/dashboard/m/dialer/dialer", "/dashboard/runs", "/dashboard/agents",
+      "/dashboard/deals", "/dashboard/linkedin", "/dashboard/m/dialer/dialer", "/dashboard/runs", "/dashboard/agents", "/dashboard/dashboards",
       "/dashboard/settings", "/dashboard/customization", "/dashboard/automations", "/dashboard/integrations", "/dashboard/canon-fields", "/dashboard/account-hierarchy", "/dashboard/fields", "/dashboard/cli-auth",
     ]);
     assert.match(sidebar, /href="\/dashboard\/contacts"/);

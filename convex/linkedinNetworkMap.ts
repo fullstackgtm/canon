@@ -18,18 +18,55 @@ async function mine(ctx: QueryCtx) {
   const job = await ctx.db.query("linkedinNetworkMaps").withIndex("by_orgId_userId", q => q.eq("orgId", user.orgId).eq("userId", user._id)).unique();
   return { user, account, job };
 }
+// Profiles carry full job histories; 100 per page keeps a page far under the 16 MiB read limit.
+const COUNT_PAGE = 100;
+const COUNT_FRESH_MS = 5 * 60_000;
+const SCAN_LEASE_MS = 2 * 60_000;
+async function countRow(ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">) {
+  return ctx.db.query("linkedinNetworkCounts").withIndex("by_orgId_userId", q => q.eq("orgId", orgId).eq("userId", userId)).unique();
+}
+// Reads only the stored summary and the member's own profile, so status stays bounded for any network size.
 async function counts(ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">, connectionCount: number, memberIdentifier?: string) {
-  let stored = 0, missing = 0, stale = 0;
-  for await (const e of ctx.db.query("linkedinNetworkEdges").withIndex("by_orgId_userId_publicIdentifier", q => q.eq("orgId", orgId).eq("userId", userId))) {
-    stored++;
-    const p = await ctx.db.query("linkedinNetworkProfiles").withIndex("by_orgId_publicIdentifier", q => q.eq("orgId", orgId).eq("publicIdentifier", e.publicIdentifier)).unique();
-    if (!p?.jobs.length) missing++;
-    if (needsNetworkHistory(p, e.headline, false, Date.now())) stale++;
-  }
+  const row = await countRow(ctx, orgId, userId);
+  const stored = row?.stored ?? 0, missing = row?.missing ?? 0, stale = row?.stale ?? 0;
   const own = memberIdentifier ? await ctx.db.query("linkedinNetworkProfiles").withIndex("by_orgId_publicIdentifier", q => q.eq("orgId", orgId).eq("publicIdentifier", publicIdentifier(memberIdentifier) ?? "")).unique() : null;
   const ownMissing = memberIdentifier && needsNetworkHistory(own, undefined, false, Date.now()) ? 1 : 0;
-  return { stored, missing, estimate: networkEstimate(stored, stale, connectionCount) + ownMissing };
+  return { stored, missing, estimate: networkEstimate(stored, stale, connectionCount) + ownMissing, counting: !row || !!row.scan, countedAt: row?.countedAt ?? null };
 }
+// changedAt: when a mapping run last changed edges or histories. A scan that started before it may have
+// missed rows behind its cursor, so it is restarted rather than published.
+async function beginRecount(ctx: MutationCtx, orgId: Id<"organizations">, userId: Id<"users">, changedAt: number) {
+  const row = await countRow(ctx, orgId, userId), now = Date.now();
+  if (row?.scan && row.scan.startedAt > now - SCAN_LEASE_MS && row.scan.startedAt >= changedAt) return;
+  const force = changedAt > (row?.countedAt ?? 0);
+  if (!force && row && !row.scan && row.countedAt > now - COUNT_FRESH_MS) return;
+  const scan = { after: "", stored: 0, missing: 0, stale: 0, startedAt: now };
+  if (row) await ctx.db.patch(row._id, { scan }); else await ctx.db.insert("linkedinNetworkCounts", { orgId, userId, stored: 0, missing: 0, stale: 0, countedAt: 0, scan });
+  await ctx.scheduler.runAfter(0, internal.linkedinNetworkMap.recountPage, { orgId, userId, startedAt: now });
+}
+/** Refreshes the caller's network counts in the background when they are missing or older than a few minutes. */
+export const recount = mutation({ args: {}, handler: async ctx => {
+  const { user, job } = await mine(ctx);
+  await beginRecount(ctx, user.orgId, user._id, job && !active(job) ? job.updatedAt : 0);
+} });
+export const recountPage = internalMutation({ args: { orgId: v.id("organizations"), userId: v.id("users"), startedAt: v.number() }, handler: async (ctx, a) => {
+  const row = await countRow(ctx, a.orgId, a.userId);
+  if (!row?.scan || row.scan.startedAt !== a.startedAt) return;
+  const scan = { ...row.scan }, now = Date.now();
+  const edges = await ctx.db.query("linkedinNetworkEdges").withIndex("by_orgId_userId_publicIdentifier", q => q.eq("orgId", a.orgId).eq("userId", a.userId).gt("publicIdentifier", scan.after)).take(COUNT_PAGE);
+  for (const e of edges) {
+    const p = await ctx.db.query("linkedinNetworkProfiles").withIndex("by_orgId_publicIdentifier", q => q.eq("orgId", a.orgId).eq("publicIdentifier", e.publicIdentifier)).unique();
+    scan.stored++;
+    if (!p?.jobs.length) scan.missing++;
+    if (needsNetworkHistory(p, e.headline, false, now)) scan.stale++;
+  }
+  if (edges.length < COUNT_PAGE) {
+    await ctx.db.patch(row._id, { stored: scan.stored, missing: scan.missing, stale: scan.stale, countedAt: now, scan: undefined });
+    return;
+  }
+  await ctx.db.patch(row._id, { scan: { ...scan, after: edges.at(-1)!.publicIdentifier } });
+  await ctx.scheduler.runAfter(0, internal.linkedinNetworkMap.recountPage, a);
+} });
 export const status = query({ args: {}, handler: async ctx => {
   const { user, account, job } = await mine(ctx);
   const c = await counts(ctx, user.orgId, user._id, account?.connectionCount ?? 0, account?.publicIdentifier);
@@ -43,6 +80,7 @@ export const start = mutation({ args: { confirmedCap: v.number() }, handler: asy
   if (!account || account.status !== "ok" || !publicIdentifier(account.publicIdentifier ?? "")) throw new ConvexError("Connect your LinkedIn account first");
   if (job && active(job)) return job._id;
   const c = await counts(ctx, user.orgId, user._id, account.connectionCount ?? 0, account.publicIdentifier);
+  if (c.counting) throw new ConvexError("Canon is still counting your network. Try again in a moment.");
   if (confirmedCap !== c.estimate || !Number.isSafeInteger(confirmedCap)) throw new ConvexError("The estimate changed. Review it and confirm again.");
   const row = { orgId: user.orgId, userId: user._id, accountId: account._id, phase: "relations" as const, run: crypto.randomUUID(), refresh: false, cap: confirmedCap, reserved: 0, spent: 0, total: 0, done: 0, failed: 0, after: "", startedAt: Date.now(), updatedAt: Date.now(), nextRefreshAt: Date.now() + NETWORK_STALE_MS, cancel: false };
   let id;

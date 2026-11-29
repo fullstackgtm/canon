@@ -57,6 +57,8 @@ test("a member cannot see another member's network counts or mapping job", async
   const { loaded, ctx, db } = harness();
   await db.insert("linkedinNetworkEdges", { orgId: "org", userId: "other", publicIdentifier: "private" });
   await db.insert("linkedinNetworkMaps", { orgId: "org", userId: "other", phase: "enrich", spent: 500 });
+  await loaded.recount.handler(ctx, {});
+  await loaded.recountPage.handler(ctx, { orgId: "org", userId: "member", startedAt: ((await db.query("linkedinNetworkCounts").collect())[0] as any).scan.startedAt });
   const s = await loaded.status.handler(ctx, {});
   assert.equal(s.stored, 0);
   assert.equal(s.job.spent, 0);
@@ -91,4 +93,27 @@ test("the confirmed estimate includes the member's missing history", async () =>
   assert.equal((await loaded.status.handler(ctx, {})).estimate, 3);
   await db.insert("linkedinNetworkProfiles", { orgId: "org", publicIdentifier: "me", jobs: [{}], fetchedAt: Date.now() });
   assert.equal((await loaded.status.handler(ctx, {})).estimate, 2);
+});
+
+test("counts come from a bounded background recount, never a full scan in status", async () => {
+  const { loaded, ctx, db } = harness();
+  for (let i = 0; i < 1200; i++) await db.insert("linkedinNetworkEdges", { orgId: "org", userId: "member", publicIdentifier: `p${String(i).padStart(4, "0")}` });
+  await db.insert("linkedinNetworkProfiles", { orgId: "org", publicIdentifier: "p0000", jobs: [{}], fetchedAt: Date.now() });
+  await db.patch("map", { phase: "done" });
+  assert.equal((await loaded.status.handler(ctx, {})).counting, true);
+  await assert.rejects(loaded.start.handler(ctx, { confirmedCap: 3 }), /still counting/);
+  await loaded.recount.handler(ctx, {});
+  const startedAt = ((await db.query("linkedinNetworkCounts").collect())[0] as any).scan.startedAt;
+  let pages = 0;
+  while (((await db.query("linkedinNetworkCounts").collect())[0] as any).scan) { await loaded.recountPage.handler(ctx, { orgId: "org", userId: "member", startedAt }); pages++; }
+  assert.equal(pages, 13);
+  const s = await loaded.status.handler(ctx, {});
+  assert.deepEqual([s.counting, s.stored, s.missing], [false, 1200, 1199]);
+  assert.equal(s.estimate, 1199 + 1);
+  // A run that changed data after an in-flight scan started restarts that scan instead of publishing it.
+  await db.patch((await db.query("linkedinNetworkCounts").collect() as any)[0]._id, { scan: { after: "", stored: 0, missing: 0, stale: 0, startedAt: Date.now() - 1000 } });
+  await db.patch("map", { updatedAt: Date.now() });
+  await loaded.recount.handler(ctx, {});
+  const restarted = ((await db.query("linkedinNetworkCounts").collect())[0] as any).scan.startedAt;
+  assert.ok(restarted > startedAt);
 });
