@@ -1,3 +1,4 @@
+import { warmPaths } from "../convex/lib/linkedin/warmPaths.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as hegel from "@hegeldev/hegel";
@@ -373,5 +374,26 @@ test("audience suggestions: never a saved filter, never twice, always scoped to 
       assert.deepEqual(s.filter[0], { field: "accountIcpIds", op: "hasAny", value: [s.icpId] });
     }
     for (const key of active) assert.ok(out.filter((s) => s.icpId === key).length <= PER_ICP_MAX);
+  }, settings);
+});
+
+test("warm paths require both overlaps, bound scores by both hops and ignore input order", () => {
+  hegel.test(tc => {
+    const duration = tc.draw(gs.integers({ minValue: 0, maxValue: 100 }));
+    const secondDuration = tc.draw(gs.integers({ minValue: 0, maxValue: 100 }));
+    const job = (cid: string, months: number) => ({ cid, co: cid, t: "Engineer", start: 24000, end: 24000 + months });
+    const profiles = [
+      { publicIdentifier: "member", jobs: [job("A", duration)] },
+      { publicIdentifier: "via", jobs: [job("A", 100), job("B", secondDuration)] },
+      { publicIdentifier: "target", jobs: [job("B", 100)] },
+    ];
+    const members = [{ publicIdentifier: "member", name: "Member", connections: ["via"] }];
+    const paths = warmPaths(profiles, members, "target", 24100);
+    assert.equal(paths.length, duration >= 3 && secondDuration >= 3 ? 1 : 0);
+    for (const path of paths) {
+      assert.ok(path.score <= path.first.score && path.score <= path.second.score);
+      assert.ok(path.first.months >= 3 && path.second.months >= 3);
+    }
+    assert.deepEqual(paths, warmPaths(profiles.toReversed().map(p => ({ ...p, jobs: p.jobs.toReversed() })), members, "target", 24100));
   }, settings);
 });

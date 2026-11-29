@@ -22,7 +22,7 @@ const input = "border border-border bg-background px-2 py-1 text-sm";
 const heading = "mb-2 text-xs font-medium text-muted-foreground";
 
 const SECTION_LABEL: Record<PageComponent, string> = {
-  highlights: "Highlights", path: "Path", quickLinks: "Related links", relatedList: "Related list",
+  warmPaths: "Warm paths", highlights: "Highlights", path: "Path", quickLinks: "Related links", relatedList: "Related list",
   fieldSection: "Field section", relatedRecord: "Related record", actionBar: "Action bar", richText: "Rich text", activity: "Activity",
   form: "Form", board: "Board", detail: "Detail",
   table: "Table", list: "List", metric: "Metric", chart: "Chart",

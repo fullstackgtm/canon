@@ -421,6 +421,96 @@ describe("one register of accounts and contacts", () => {
     assert.deepEqual(bounded.map((h) => h.id), [zenith], "one per object, the title that starts with the query first");
   });
 
+  it("fills search limits with prefix hits before ranked substring fallbacks", async () => {
+    const w = "r-search-bounds";
+    const ids = (await upsert(w, [
+      { domain: "prefix-old.example", name: "Nova Older", ownerId: "rep-a" },
+      { domain: "prefix-new.example", name: "Nova Newer", ownerId: "rep-b" },
+      { domain: "nova-domain.example", name: "Domain only", ownerId: "rep-b" },
+      { domain: "interior.example", name: "Supernova", ownerId: "rep-a" },
+    ], "seed")).json.ids;
+    await sql(w, `UPDATE accounts SET updatedAt = CASE name WHEN 'Nova Older' THEN 100 WHEN 'Nova Newer' THEN 200 WHEN 'Domain only' THEN 500 ELSE 400 END`);
+    const people = await ws(w).post("contacts/upsert", { records: ids.map((accountId: string, i: number) => ({ accountId,
+      fullName: ["Nova Older", "Nova Newer", "Domain only", "Supernova"][i],
+      email: `person@${["prefix-old.example", "prefix-new.example", "nova-domain.example", "interior.example"][i]}`,
+    })), source: "seed", idempotencyKey: "people" });
+    assert.equal(people.status, 200);
+    await sql(w, `UPDATE contacts SET updatedAt = a.updatedAt, ownerId = a.ownerId FROM accounts a WHERE a.id = contacts.accountId`);
+    const search = async (object: string, q: string, perObject: number, scopes?: Record<string, unknown>) => {
+      const result = await ws(w).post("p/search", { q, objects: [object], limit: 50, perObject, ...(scopes ? { scopes } : {}) });
+      assert.equal(result.status, 200);
+      return result.json.hits.map((h: { id: string }) => h.id);
+    };
+    for (const [object, records] of [["account", ids], ["contact", people.json.ids]] as const) {
+      for (const [limit, indices] of [[1, [1]], [3, [1, 0, 2]], [4, [1, 0, 2, 3]]] as const) {
+        assert.deepEqual(await search(object, "NOVA", limit), indices.map((i) => records[i]));
+      }
+      assert.deepEqual(await search(object, "ova", 3), [records[2], records[3], records[1]]);
+      assert.deepEqual(await search(object, "nova", 2, { [object]: { field: "ownerId", owners: ["rep-a"], unowned: false } }), [records[0], records[3]]);
+      assert.deepEqual(await search(object, "never-present", 3), []);
+    }
+    await sql(w, `UPDATE accounts SET deletedAt = 1 WHERE name IN ('Nova Older', 'Nova Newer')`);
+    await sql(w, `UPDATE contacts SET deletedAt = 1 WHERE fullName IN ('Nova Older', 'Nova Newer')`);
+    for (const [object, records] of [["account", ids], ["contact", people.json.ids]] as const) {
+      assert.deepEqual(await search(object, "nova", 1), [records[2]], "inactive prefixes cannot prove a prefix-only result is sufficient");
+    }
+  });
+
+  it("matches the baseline search when the best rows follow the sample and tie at the cutoff", async () => {
+    const w = "r-search-adversarial";
+    assert.equal((await ws(w).post("provision")).status, 200);
+    await ctx.app.registry.with(w, (workspace) => workspace.write(async (c) => {
+      // The first 4096 rows fill the sample; its inactive rows must not qualify.
+      await c.run(`INSERT INTO accounts (id, domain, name, source, updatedAt, deletedAt)
+        SELECT 'acc_' || lpad(i::VARCHAR, 20, '0'), 'early-' || i || '.example', 'Nova Zulu stale ' || i,
+          'fixture', CASE WHEN i IN (10, 11) THEN 9999 ELSE 1 END, CASE WHEN i IN (10, 11) THEN i ELSE NULL END
+        FROM range(4096) t(i)`);
+      await c.run(`INSERT INTO contacts (id, accountId, fullName, email, source, updatedAt, deletedAt)
+        SELECT 'con_' || lpad(i::VARCHAR, 20, '0'), 'acc_00000000000000000000', 'Nova Zulu stale ' || i,
+          'early-' || i || '@adversarial.example', 'fixture', CASE WHEN i IN (10, 11) THEN 9999 ELSE 1 END,
+          CASE WHEN i IN (10, 11) THEN i ELSE NULL END FROM range(4096) t(i)`);
+      for (const [i, label] of [[9003, "Middle"], [9001, "Zulu"], [9002, "Alpha"]] as const) {
+        await c.run(`INSERT INTO accounts (id, domain, name, source, updatedAt)
+          VALUES ('acc_' || lpad('${i}', 20, '0'), 'best-${i}.example', 'Nova Alpha best ${label}', 'fixture', 1000)`);
+        await c.run(`INSERT INTO contacts (id, accountId, fullName, email, source, updatedAt)
+          VALUES ('con_' || lpad('${i}', 20, '0'), 'acc_00000000000000000000', 'Nova Alpha best ${label}',
+            'best-${i}@adversarial.example', 'fixture', 1000)`);
+      }
+    }));
+    for (const [table, title] of [["accounts", "name"], ["contacts", "fullName"]]) {
+      const [sample] = await sql(w, `SELECT count(*) AS n, count(*) FILTER (WHERE deletedAt IS NOT NULL) AS inactive,
+        count(*) FILTER (WHERE starts_with(${title}, 'Nova Alpha')) AS best
+        FROM (SELECT ${title}, deletedAt FROM ${table} LIMIT 4096) sampled`);
+      assert.deepEqual([sample.n, sample.inactive, sample.best], [4096, 2, 0]);
+    }
+    const baseline: Record<string, string> = {
+      account: `SELECT 'account' AS object, id, name AS title, updatedAt AS updated_at, domain,
+        NULL::VARCHAR AS email, NULL::VARCHAR AS company FROM accounts WHERE deletedAt IS NULL
+        AND (contains(lower(name), 'nova') OR contains(lower(domain), 'nova'))
+        ORDER BY starts_with(lower(name), 'nova') DESC, updatedAt DESC, id LIMIT 2`,
+      contact: `SELECT 'contact' AS object, p.id, p.fullName AS title, p.updatedAt AS updated_at,
+        NULL::VARCHAR AS domain, nullif(p.email, '') AS email, a.name AS company
+        FROM contacts p LEFT JOIN accounts a ON a.id = p.accountId WHERE p.deletedAt IS NULL
+        AND (contains(lower(p.fullName), 'nova') OR contains(lower(p.email), 'nova')
+          OR contains(array_to_string(coalesce(p.additionalEmails, []::VARCHAR[]), ' '), 'nova'))
+        ORDER BY starts_with(lower(p.fullName), 'nova') DESC, p.updatedAt DESC, p.id LIMIT 2`,
+    };
+    for (const objects of [["account"], ["contact"], ["account", "contact"]]) {
+      const expected = (await sql(w, `SELECT * FROM (${objects.map((o) => `(${baseline[o]})`).join(" UNION ALL ")}) hits
+        ORDER BY starts_with(lower(title), 'nova') DESC, updated_at DESC, id LIMIT 3`)).map((r) => ({
+        object: r.object, id: r.id, title: r.title, updatedAt: Number(r.updated_at),
+        detail: r.object === "account" ? { domain: r.domain } : { email: r.email, company: r.company },
+      }));
+      const result = await ws(w).post("p/search", { q: "nova", objects, perObject: 2, limit: 3 });
+      assert.equal(result.status, 200);
+      assert.deepEqual(result.json.hits, expected);
+      const prefix = objects[0] === "account" ? "acc" : "con";
+      assert.deepEqual(result.json.hits.map((h: { id: string }) => h.id), objects.length === 1
+        ? [9001, 9002].map((i) => `${prefix}_${String(i).padStart(20, "0")}`)
+        : ["acc_00000000000000009001", "acc_00000000000000009002", "con_00000000000000009001"]);
+    }
+  });
+
   it("links a ledger contact to the account its email's domain names, whichever arrives first, never by a personal domain (1.16.0)", async () => {
     const w = "r21";
     const [acme] = (await upsert(w, [{ domain: "acme.example", name: "Acme", industry: "Software" }], "u21")).json.ids;

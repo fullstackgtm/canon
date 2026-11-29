@@ -229,7 +229,7 @@ test("an edit that would break the recipe or leave its page is refused, and desc
     ["timeline", "Timeline", "logActivity", ""],
     ["history", "History", "", ""],
   ]);
-  assert.deepEqual(contact.addable, ["fields", "table", "list", "metric", "chart", "form", "board", "detail", "highlights", "path", "quickLinks", "relatedList", "fieldSection", "relatedRecord", "actionBar", "richText", "activity"]);
+  assert.deepEqual(contact.addable, ["fields", "table", "list", "metric", "chart", "form", "board", "detail", "highlights", "path", "quickLinks", "relatedList", "fieldSection", "relatedRecord", "actionBar", "richText", "activity", "warmPaths"]);
   assert.deepEqual(layoutOf(RECIPES.velocity, "deal").sections.find((s) => s.component === "fanOut"), {
     ref: { component: "fanOut", nth: 0 }, component: "fanOut", title: "Get a reply", collapsed: false, when: { stage: ["in"] }, addable: [],
     actions: [

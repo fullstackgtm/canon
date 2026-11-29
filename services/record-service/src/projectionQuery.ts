@@ -389,6 +389,14 @@ export async function searchProjected(w: Workspace | null, req: SearchRequest): 
         hits.push(hit);
       }
     };
+    // A bounded raw-row sample can prove enough prefixes; otherwise use the original single scan.
+    const canProbe = !Object.keys(s.scopes).length && !s.company;
+    const recentTop = (updated: string, id: string, limit: number) => `ORDER BY ${updated} DESC, ${id} LIMIT ${limit}`;
+    const ranked = async (title: string, match: string, params: Record<string, DuckDBValue>, sample: string, query: (predicate: string, prefixOnly: boolean) => string) => {
+      const prefix = `starts_with(lower(${title}), $q)`;
+      const enough = canProbe && (await all(c, sample, { q: s.q })).length === s.perObject;
+      return all(c, query(enough ? prefix : match, enough), params);
+    };
     // Accounts and contacts come from the register, worked or not; `p_account`/`p_contact` hold worked ones only.
     // Edge streams are not records anyone searches for.
     for (const [object, build] of [...(await buildsOf(c))].filter(([o]) => want(o) && !isRegisterObject(o) && o !== ASSOCIATION_OBJECT)) {
@@ -403,8 +411,11 @@ export async function searchProjected(w: Workspace | null, req: SearchRequest): 
     if (want("account")) {
       const params: Record<string, DuckDBValue> = { q: s.q };
       const scope = scoped("account", "ownerId", params);
-      add("account", await all(c, `SELECT id, name AS title, updatedAt AS updated_at, domain FROM accounts
-        WHERE deletedAt IS NULL AND (contains(lower(name), $q) OR contains(lower(domain), $q))${scope} ${top("name", "updatedAt")}`, params), SEARCH_DETAIL.account);
+      const sample = `SELECT 1 FROM (SELECT name, deletedAt FROM accounts LIMIT 4096) sampled
+        WHERE deletedAt IS NULL AND starts_with(lower(name), $q) LIMIT ${s.perObject}`;
+      add("account", await ranked("name", "contains(lower(name), $q) OR contains(lower(domain), $q)", params, sample, (predicate, prefixOnly) =>
+        `SELECT id, name AS title, updatedAt AS updated_at, domain FROM accounts
+          WHERE deletedAt IS NULL${scope} AND (${predicate}) ${prefixOnly ? recentTop("updatedAt", "id", s.perObject) : top("name", "updatedAt")}`), SEARCH_DETAIL.account);
     }
     if (want("contact")) {
       const params: Record<string, DuckDBValue> = { q: s.q };
@@ -414,10 +425,18 @@ export async function searchProjected(w: Workspace | null, req: SearchRequest): 
       Object.assign(params, sql.params);
       const companyName = !s.company || s.company.name ? "a.name" : "CAST(NULL AS VARCHAR)";
       const companyLive = s.company ? " AND a.deletedAt IS NULL" : "";
-      add("contact", await all(c, `SELECT p.id, p.fullName AS title, p.updatedAt AS updated_at, nullif(p.email, '') AS email, ${companyName} AS company
-        FROM contacts p LEFT JOIN accounts a ON a.id = p.accountId${companyLive}${companyScope}
-        WHERE p.deletedAt IS NULL AND (contains(lower(p.fullName), $q) OR contains(lower(p.email), $q)
-          OR contains(array_to_string(coalesce(p.additionalEmails, []::VARCHAR[]), ' '), $q))${scope} ${top("p.fullName", "p.updatedAt", "p.id")}`, params), SEARCH_DETAIL.contact);
+      const match = `contains(lower(p.fullName), $q) OR contains(lower(p.email), $q)
+        OR contains(array_to_string(coalesce(p.additionalEmails, []::VARCHAR[]), ' '), $q)`;
+      const sample = `SELECT 1 FROM (SELECT fullName, deletedAt FROM contacts LIMIT 4096) p
+        WHERE p.deletedAt IS NULL AND starts_with(lower(p.fullName), $q) LIMIT ${s.perObject}`;
+      add("contact", await ranked("p.fullName", match, params, sample, (predicate, prefixOnly) => {
+        const order = prefixOnly ? recentTop("p.updatedAt", "p.id", s.perObject) : top("p.fullName", "p.updatedAt", "p.id");
+        return `SELECT p.id, p.fullName AS title, p.updatedAt AS updated_at, nullif(p.email, '') AS email, ${companyName} AS company
+          FROM (SELECT p.id, p.fullName, p.updatedAt, p.email, p.accountId FROM contacts p
+            WHERE p.deletedAt IS NULL${scope} AND (${predicate}) ${order}) p
+          LEFT JOIN accounts a ON a.id = p.accountId${companyLive}${companyScope}
+          ${order}`;
+      }), SEARCH_DETAIL.contact);
     }
     return { hits: rankSearchHits(hits, s), projectedThrough: through };
   });

@@ -34,7 +34,7 @@ export const RECIPE_FORMAT = "4";
  * grammar fails tests/recipeFormat.test.ts until this is updated, and a change that refuses a recipe the old grammar
  * read also bumps RECIPE_FORMAT and adds a changelog entry, so a published recipe fails with one clear line.
  */
-export const RECIPE_GRAMMAR_SHA256 = "34d378ba2bf9cf87bb031ba3dbdb451e27f9560a18376cdc0fe8bf2bad357545";
+export const RECIPE_GRAMMAR_SHA256 = "5a935080ec2bcbc2e1624d9ae04bb8837367589f5e925b5239e39b12baed341e";
 
 export const RECIPE_IDS = ["canon-base", "fsgtm-enterprise-deal", "canon-ledger", "canon-plain-html"] as const;
 /** A first-party recipe, in this repo. An installed package's id is namespaced instead: `@fsgtm/velocity-deal`. */

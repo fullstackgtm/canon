@@ -18,6 +18,7 @@ import { splitRecordActions } from "../../../recipes/recordActionBar";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { RecordSummary } from "./record-summary";
 import { RecordText } from "./record-text";
+import { WarmPathsBlock } from "./warm-paths-block";
 import { RecordActivity } from "./record-activity";
 import { recordHref } from "./record-target";
 import { SelectField } from "@/components/ui/select";
@@ -390,6 +391,7 @@ export function useRecordBlockRenderers({ data, page, context, save, actions }: 
     reveal();
   };
   return {
+    warmPaths: (section: SectionOf<"warmPaths">) => data?.object === "contact" && fold(section.title, section.collapsed, <WarmPathsBlock key={`${data.id}:${data.version}`} contactId={data.id} title={section.title} />),
     highlights: (section: SectionOf<"highlights">) => data && fold(section.title, section.collapsed, <Highlights data={data} section={section} actions={actions(placedRecordActions(section), "highlights")} />),
     path: (section: SectionOf<"path">) => data && <RecordPath data={data} section={section} context={context} save={save} />,
     quickLinks: (section: SectionOf<"quickLinks">) => data && fold(section.title, section.collapsed, <QuickLinks source={data} section={section} relations={relations} jump={jump} />),

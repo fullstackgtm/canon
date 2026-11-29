@@ -150,9 +150,9 @@ export async function canon(
             .sort((a: any, b: any) => a.id.localeCompare(b.id)),
           changes: r.history.slice(0, 50).map((h: any) => h.newValue),
         };
-      } else if (q === "Q3") {
+      } else if (q === "Q3" || q === "Q3b") {
         const r = await get("p/search", {
-          q: "nova",
+          q: q === "Q3b" ? "ova" : "nova",
           objects: ["account", "contact"],
           limit: 25,
           perObject: 25,
