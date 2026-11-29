@@ -45,3 +45,20 @@ test("a deal whose people already have a company proposes linking that company f
   });
   assert.deepEqual(people.map((p) => [p.kind, p.matchId, p.evidence]), [["contact", "con_b", "Works at Acme"]]);
 });
+
+test("a deal's person with no work address is proposed under the company of their thread, so accepting adds them", () => {
+  const thread: GapSource = {
+    kind: "call", id: "m1", title: "AC Pools kickoff", at: 2, contactIds: [],
+    people: [{ email: "dana@acpools.com", name: "Dana Ruiz" }, { email: "lindsey@gmail.com", name: "Lindsey Kaiser" }],
+  };
+  const dm: GapSource = { kind: "linkedin", id: "c2", title: "Lee Park", at: 1, contactIds: [], people: [{ name: "Lee Park", linkedinUrl: "https://linkedin.com/in/lee" }] };
+  const plan = (companyId: string | null) => planGaps({
+    deal: { name: "AC Pools Services", companyId, companyName: companyId ? "AC Pools" : null },
+    people: [], companies: new Map(), namedLike: [], knownDomains: new Map(), knownEmails: new Map(),
+    companyPeople: [], sources: [thread, dm], ourSide: () => false,
+  });
+  const people = plan(null).filter((p) => p.kind === "contact").map((p) => [p.values.name, p.values.domain ?? null]);
+  assert.deepEqual(people, [["Dana Ruiz", "acpools.com"], ["Lindsey Kaiser", "acpools.com"], ["Lee Park", "acpools.com"]]);
+  // A deal with a company: its people join it on accept, nothing to prepare.
+  assert.deepEqual(plan("acc_1").map((p) => [p.values.name, p.values.domain ?? null]), [["Dana Ruiz", "acpools.com"], ["Lindsey Kaiser", null], ["Lee Park", null]]);
+});

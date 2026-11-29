@@ -401,7 +401,10 @@ export const create = action({
     const candidates = new Set([...picks, ...companyByDomain.values(), ...visibleMeeting]);
     // A deal's person with no company of their own joins the deal's company, or the one accepted with them.
     if (gapDeal?.companyId) candidates.add(gapDeal.companyId);
-    const fallback = candidates.size === 1 ? [...candidates][0] : undefined;
+    let fallback = candidates.size === 1 ? [...candidates][0] : undefined;
+    // A deal with no company yet: its person joins the company proposed for the deal, created with them.
+    const dealCompanyDomain = gap && !fallback && !candidates.size && picked.some((x) => x.kind === "contact" && !x.values.domain && !x.matchId)
+      ? await ctx.runQuery(internal.dealGaps.companyDomainOf, { orgId, streamId: gap }) : null;
     for (const s of picked.filter((x) => x.kind === "contact")) {
       // Someone the meeting named has no address: matched by nothing, created under their company.
       const email = s.values.email;
@@ -419,6 +422,7 @@ export const create = action({
       const typed = s.values.domain ? null : companyDomainOf(given ?? null);
       if (given && !s.values.domain && !typed) throw new ConvexError(`"${given}" is not a website domain, such as acme.com`);
       const domain = s.values.domain ? corrected.get(s.values.domain) ?? s.values.domain : typed ?? undefined;
+      if (!domain && !fallback && dealCompanyDomain) fallback = await companyFor(dealCompanyDomain, nameFromDomain(dealCompanyDomain), `${s._id}:company`);
       const accountId = domain ? await companyFor(domain, accountNames.get(domain) ?? s.values.companyName ?? nameFromDomain(domain), `${s._id}:company`) : fallback;
       if (!accountId) {
         skipped.push(s.values.name ?? email ?? "someone");
