@@ -83,6 +83,8 @@ export function conversationSuggestions(a: {
   domainKnown: boolean;
   hasDeal: boolean;
   read: ReadForSuggestions;
+  /** A LinkedIn person's employer, named in the conversation and placed through public sources. */
+  employer?: { companyName: string; companyDomain: string; quote: string; sourceUrl: string; at: number } | null;
 }): PlannedSuggestion[] {
   const out: PlannedSuggestion[] = [];
   if (a.channel === "email" && a.email) {
@@ -98,8 +100,12 @@ export function conversationSuggestions(a: {
     const title = a.read.titles[a.unknown.key];
     out.push({
       kind: "contact", key: `linkedin:${a.unknown.key.replace("linkedin.com/in/", "")}`,
-      values: { name: a.unknown.name, linkedinUrl: `https://www.${a.unknown.key}`, ...(title ? { title: title.value } : {}) },
-      ...(title ? { evidence: title.evidence } : {}),
+      values: {
+        name: a.unknown.name, linkedinUrl: `https://www.${a.unknown.key}`, ...(title ? { title: title.value } : {}),
+        ...(a.employer ? { domain: a.employer.companyDomain, companyName: a.employer.companyName } : {}),
+      },
+      ...(title ? { evidence: title.evidence } : a.read.mentioned?.company ? { evidence: a.read.mentioned.company.evidence } : {}),
+      ...(a.employer ? { research: { status: "found" as const, at: a.employer.at, quote: a.employer.quote, sourceUrl: a.employer.sourceUrl } } : {}),
     });
   }
   const o = a.read.opportunity;

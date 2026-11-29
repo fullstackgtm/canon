@@ -148,7 +148,9 @@ export const forIdentify = internalQuery({
   args: { orgId: v.id("organizations"), userId: v.id("users"), id: v.id("callSuggestions") },
   handler: async (ctx, args) => {
     const s = await ctx.db.get(args.id);
-    if (!s || s.orgId !== args.orgId || s.userId !== args.userId || s.status !== "pending" || s.kind !== "contact" || !s.values.email) return null;
+    if (!s || s.orgId !== args.orgId || s.userId !== args.userId || s.status !== "pending" || s.kind !== "contact") return null;
+    // Someone from LinkedIn has no address to research: what they said about where they work is the lead.
+    if (!s.values.email) return s.values.name && s.evidence ? { employer: { name: s.values.name, said: s.evidence } } : null;
     const call = s.callId ? await ctx.db.get(s.callId) : null;
     const metadata = (call?.sourceMetadata ?? {}) as Record<string, unknown>;
     const participants = Array.isArray(call?.participants) ? (call.participants as Array<Record<string, unknown>>) : [];
@@ -189,6 +191,38 @@ export const setIdentity = internalMutation({
         ...(i.linkedinUrl ? { linkedinUrl: i.linkedinUrl } : {}),
       },
       research: { status: "found", at, quote: i.quote, sourceUrl: i.sourceUrl },
+    });
+  },
+});
+
+/** A member's pending LinkedIn people with no company and no research yet, for backfillEmployers. */
+export const employerless = internalQuery({
+  args: { orgId: v.id("organizations"), userId: v.id("users"), limit: v.number() },
+  handler: async (ctx, args) => {
+    const out: Id<"callSuggestions">[] = [];
+    for await (const s of ctx.db.query("callSuggestions").withIndex("by_orgId_and_userId_and_status", (q) => q.eq("orgId", args.orgId).eq("userId", args.userId).eq("status", "pending"))) {
+      if (s.kind === "contact" && !s.values.email && !s.values.domain && !s.research && s.evidence) out.push(s._id);
+      if (out.length >= args.limit) break;
+    }
+    return out;
+  },
+});
+
+/** A LinkedIn person's employer, placed through public sources from what they said: their company, added with them. */
+export const setEmployer = internalMutation({
+  args: { orgId: v.id("organizations"), id: v.id("callSuggestions"), company: v.union(v.null(), v.object({ companyName: v.string(), companyDomain: v.string(), quote: v.string(), sourceUrl: v.string() })) },
+  handler: async (ctx, args) => {
+    const s = await ctx.db.get(args.id);
+    if (!s || s.orgId !== args.orgId || s.status !== "pending") return;
+    const at = Date.now();
+    const c = args.company;
+    if (!c) {
+      await ctx.db.patch(s._id, { research: { status: "not_found", at } });
+      return;
+    }
+    await ctx.db.patch(s._id, {
+      values: { ...s.values, domain: c.companyDomain, companyName: c.companyName },
+      research: { status: "found", at, quote: c.quote, sourceUrl: c.sourceUrl },
     });
   },
 });

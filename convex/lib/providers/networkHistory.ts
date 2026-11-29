@@ -4,8 +4,8 @@ import { TregRefusal } from "../treg";
 import { tregFor } from "./treg";
 import { meter } from "./meter";
 
-export async function fetchNetworkHistory(ctx: ActionCtx, orgId: string, identifier: string, key: string, onCost?: (costMicro: number) => void) {
-  let costMicro = 0;
+export async function fetchNetworkHistory(ctx: ActionCtx, orgId: string, identifier: string, key: string, onCost?: (costMicro: number) => void, onConfirmedEmpty?: () => void) {
+  let costMicro = 0, empty = 0;
   for (const source of ["blitz", "fetchin"] as const) {
     const endpoint = source === "blitz" ? "blitzapi.people.enrich" : "fetchinio.linkedin.user.profile";
     try {
@@ -21,9 +21,12 @@ export async function fetchNetworkHistory(ctx: ActionCtx, orgId: string, identif
       });
       const jobs = response.status >= 200 && response.status < 300 ? providerJobs(response.body, source) : [];
       if (jobs.length) return { jobs, source, costMicro };
+      if (response.status >= 200 && response.status < 300) empty++;
     } catch (error) {
       if (error instanceof TregRefusal || source === "fetchin") throw error;
     }
   }
+  // Only both providers answering successfully with no jobs is a real "no history"; anything else is a failed lookup.
+  if (empty === 2) onConfirmedEmpty?.();
   return null;
 }

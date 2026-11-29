@@ -48,6 +48,8 @@ export type ConversationFactsContext = {
   askOpportunity?: boolean;
   /** Ask which outside company and people the conversation names (Granola often lists no attendees). */
   askMentions?: boolean;
+  /** Ask for the company a new person says they work at (a LinkedIn conversation has no work address to go by). */
+  askEmployer?: { name: string } | null;
 };
 
 /** One message of an email thread or LinkedIn conversation. */
@@ -179,6 +181,8 @@ export function conversationFactsPrompt(c: ConversationFactsContext, define: Cal
       : "- companyNames: an empty list.",
     c.askMentions
       ? `- otherCompany: ${define.otherCompany}\n- mentionedPeople: ${define.mentionedPeople}`
+      : c.askEmployer
+      ? `- otherCompany: the company ${c.askEmployer.name} works at, as the ${w.it} states it; searchHint from what they say about it (null if it is never said).\n- mentionedPeople: an empty list.`
       : "- otherCompany: null.\n- mentionedPeople: an empty list.",
     c.askOpportunity
       ? `- opportunity: ${define.opportunity}`
@@ -294,8 +298,8 @@ export function groundedSuggestionRead(raw: unknown, c: ConversationFactsContext
   const oc = rec(r.otherCompany);
   const companyName = str(oc.name)?.slice(0, COMPANY_NAME_MAX);
   const companyEvidence = str(oc.evidence);
-  if (c.askMentions && companyName && quoted(companyEvidence) && fold(companyEvidence).includes(fold(companyName))) {
-    const people = (Array.isArray(r.mentionedPeople) ? r.mentionedPeople.map(rec) : []).flatMap((pp) => {
+  if ((c.askMentions || c.askEmployer) && companyName && quoted(companyEvidence) && fold(companyEvidence).includes(fold(companyName))) {
+    const people = (c.askMentions && Array.isArray(r.mentionedPeople) ? r.mentionedPeople.map(rec) : []).flatMap((pp) => {
       const personName = str(pp.name)?.slice(0, 80);
       const why = str(pp.evidence);
       return personName && quoted(why) && fold(why).includes(fold(personName.split(" ")[0]!)) ? [{ name: personName, evidence: why }] : [];

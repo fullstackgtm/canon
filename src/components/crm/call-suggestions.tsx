@@ -385,12 +385,12 @@ const hostOf = (url: string) => {
 };
 
 /** A person on personal email with no company yet: research who they are, on the caller's ChatGPT plan. */
-function PersonResearch({ id, notFound, onFound }: { id: string; notFound: boolean; onFound: () => void }) {
+function PersonResearch({ id, notFound, onFound, linkedin = false }: { id: string; notFound: boolean; onFound: () => void; linkedin?: boolean }) {
   const identify = useAction(api.callSuggestionActions.identify);
   const [busy, setBusy] = useState(false);
   return (
     <p className="mt-1 text-xs text-muted-foreground">
-      {notFound ? "Couldn't tell who this is from public sources. " : "Personal email, no company yet. "}
+      {notFound ? (linkedin ? "Couldn't place their company from public sources. " : "Couldn't tell who this is from public sources. ") : linkedin ? "" : "Personal email, no company yet. "}
       <button type="button" disabled={busy} className="underline underline-offset-2 disabled:opacity-50"
         onClick={() => {
           setBusy(true);
@@ -399,12 +399,12 @@ function PersonResearch({ id, notFound, onFound }: { id: string; notFound: boole
               if (r.found) {
                 onFound();
                 void toast.success(`Found them at ${r.companyName}`);
-              } else void toast.error("Couldn't tell who this is from public sources");
+              } else void toast.error(linkedin ? "Couldn't place their company from public sources" : "Couldn't tell who this is from public sources");
             })
             .catch((cause) => void toast.error(getErrorMessage(cause)))
             .finally(() => setBusy(false));
         }}>
-        {busy ? "Searching…" : notFound ? "Try again" : "Find who this is"}
+        {busy ? "Searching…" : notFound ? "Try again" : linkedin ? "Find their company" : "Find who this is"}
       </button>
     </p>
   );
