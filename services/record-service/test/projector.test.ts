@@ -389,6 +389,80 @@ describe("object-layer projector", () => {
   });
 });
 
+describe("relationship lookup indexes", () => {
+  it("keeps scoped totals and cursors correct through relationship edits and a legacy-file reopen", async () => {
+    const ledger = new FakeLedger();
+    const sourceUrl = await ledger.listen();
+    let ctx = await startApp({ projector: { sourceUrl, pollMs: 0 } });
+    const ws = "lookup-perf";
+    const filter = (company: string) => [{ field: "companyId", op: "eq", value: company }];
+    const body = { filter: filter("a"), scope: { field: "ownerId", owners: ["u1"], unowned: false }, sort: { field: "updatedAt", dir: "desc" }, limit: 1 };
+    const list = (request: unknown) => ctx.client.ws(ws).post("p/deal/list", request);
+    const nudge = () => ctx.client.ws(ws).post("projector/nudge", { wait: true });
+    try {
+      for (const [i, companyId, ownerId] of [[1, "a", "u1"], [2, "a", "u1"], [3, "a", "u2"], [4, "b", "u1"]] as const) {
+        ledger.set(ws, "deal", `d${i}`, { name: `Deal ${i}`, companyId, ownerId }, 1000 + i);
+      }
+      assert.equal((await nudge()).status, 200);
+      const first = await list(body);
+      assert.deepEqual([first.json.total, first.json.rows.map((r: { id: string }) => r.id)], [2, ["d2"]]);
+      const second = await list({ ...body, cursor: first.json.nextCursor });
+      assert.deepEqual([second.json.total, second.json.rows.map((r: { id: string }) => r.id), second.json.nextCursor], [2, ["d1"], null]);
+      assert.equal((await list({ ...body, filter: filter("b"), cursor: first.json.nextCursor })).status, 400);
+      const both = await list({ ...body, filter: [{ field: "companyId", op: "in", value: ["a", "b"] }], limit: 10 });
+      assert.deepEqual([both.json.total, both.json.rows.map((r: { id: string }) => r.id)], [3, ["d4", "d2", "d1"]]);
+      const grouped = await list({ ...body, filter: [
+        { field: "companyId", op: "eq", value: "a", orGroup: 1 },
+        { field: "companyId", op: "eq", value: "b", orGroup: 2 },
+      ], limit: 10 });
+      assert.deepEqual([grouped.json.total, grouped.json.rows.map((r: { id: string }) => r.id)], [3, ["d4", "d2", "d1"]]);
+      const requiredGroup = await list({ ...body, filter: [
+        ...filter("a"),
+        { field: "name", op: "eq", value: "Deal 1", orGroup: 1 },
+        { field: "name", op: "eq", value: "Deal 2", orGroup: 2 },
+      ] });
+      assert.deepEqual([requiredGroup.json.total, requiredGroup.json.rows.map((r: { id: string }) => r.id)], [2, ["d2"]]);
+      const byId = { field: "id", op: "eq", value: "d2" };
+      for (const filters of [[...filter("a"), byId], [byId, ...filter("a")]]) {
+        const combined = await list({ ...body, filter: filters });
+        assert.deepEqual([combined.json.total, combined.json.rows.map((r: { id: string }) => r.id)], [1, ["d2"]]);
+      }
+      ledger.set(ws, "deal", "d2", { companyId: "b" }, 2000);
+      ledger.append(ws, "deal", "d1", { kind: "lifecycle", op: "delete" }, 2001);
+      assert.equal((await nudge()).status, 200);
+      assert.equal((await list(body)).json.total, 0);
+      const deleted = await list({ ...body, deleted: true });
+      assert.deepEqual([deleted.json.total, deleted.json.rows.map((r: { id: string }) => r.id)], [1, ["d1"]]);
+      const moved = await list({ ...body, filter: filter("b"), limit: 10 });
+      assert.deepEqual(moved.json.rows.map((r: { id: string }) => r.id), ["d2", "d4"]);
+      const lookupIndexes = () => ctx.app.registry.with(ws, (w) => w.read((c) => all(c,
+        "SELECT index_name FROM duckdb_indexes() WHERE table_name = 'p_deal__b1' AND expressions = '[c_companyId]'")));
+      assert.equal((await lookupIndexes()).length, 1);
+      // An existing file predating the indexes must acquire them without a ledger rebuild.
+      await ctx.app.registry.with(ws, (w) => w.write(async (c) => {
+        const rows = await all(c, "SELECT index_name FROM duckdb_indexes() WHERE table_name = 'p_deal__b1' AND expressions = '[c_companyId]'");
+        for (const row of rows) await c.run(`DROP INDEX "${String(row.index_name).replaceAll('"', '""')}"`);
+      }, "exclusive"));
+      const cfg = ctx.cfg;
+      await ctx.app.shutdown();
+      ctx = await startApp(cfg);
+      assert.equal((await list(body)).json.total, 0);
+      assert.equal((await lookupIndexes()).length, 1);
+      assert.deepEqual((await list({ ...body, filter: filter("b"), limit: 10 })).json.rows, moved.json.rows);
+      for (let i = 0; i < 300; i++) ledger.set(ws, "deal", `many-${i}`, { name: `Many ${i}`, companyId: "large", ownerId: i % 2 ? "u1" : "u2" }, 3000 + i);
+      assert.equal((await nudge()).status, 200);
+      const largeRequest = { ...body, filter: filter("large"), limit: 2 };
+      const large = await list(largeRequest);
+      assert.deepEqual([large.json.total, large.json.rows.map((r: { id: string }) => r.id)], [150, ["many-299", "many-297"]]);
+      const later = await list({ ...largeRequest, cursor: large.json.nextCursor });
+      assert.deepEqual([later.json.total, later.json.rows.map((r: { id: string }) => r.id)], [150, ["many-295", "many-293"]]);
+    } finally {
+      await ctx.app.shutdown();
+      await ledger.close();
+    }
+  });
+});
+
 describe("projector shutdown", () => {
   it("refuses nudges and returns within its deadline while a catch-up is running", async () => {
     const ledger = new FakeLedger();

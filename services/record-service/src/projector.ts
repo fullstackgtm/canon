@@ -452,7 +452,7 @@ export class Projector {
 
     if (object === ASSOCIATION_OBJECT) {
       await w.write(async (c) => {
-        for (const stmt of indexBuildTables(object, b)) await c.run(stmt.replace("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS "));
+        for (const stmt of indexBuildTables(def, b)) await c.run(stmt.replace("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS "));
       }, "exclusive");
       let after = "";
       for (;;) {
@@ -467,7 +467,7 @@ export class Projector {
 
     const previous = (await loadBuilds(w)).get(object);
     await w.write(async (c) => {
-      if (object !== ASSOCIATION_OBJECT) for (const stmt of indexBuildTables(object, b)) await c.run(stmt);
+      if (object !== ASSOCIATION_OBJECT) for (const stmt of indexBuildTables(def, b)) await c.run(stmt);
       await c.run(`CREATE OR REPLACE VIEW ${ident(viewName(object))} AS SELECT * FROM ${ident(rowTable(object, b))}`);
       await c.run(`UPDATE projection_builds SET status = 'done', def = $d, finished_at = $t WHERE object = $o AND build_id = $b`, { o: object, b, d: storedDef(def), t: Date.now() });
       if (previous) {
