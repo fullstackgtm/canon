@@ -137,6 +137,8 @@ crons.interval("purge expired idempotency keys", { hours: 1 }, internal.apiIdemp
 // Self-hosted sign-in sessions past their expiry (convex/memberCredentials.ts).
 crons.interval("purge expired local sessions", { hours: 6 }, internal.memberCredentials.purgeExpiredLocalSessions, {});
 
+crons.interval("refresh mapped LinkedIn networks", { hours: 24 }, internal.linkedinNetworkMap.refresh, {});
+
 export default process.env.CANONCRM_LOCAL_STACK === "true" &&
   process.env.CANONCRM_LOCAL_CRONS !== "true"
   ? cronJobs()

@@ -54,6 +54,7 @@ export function LinkedinControls() {
 
   return (
     <div data-testid="linkedin-card">
+      {account && <NetworkMapping />}
       {!mine?.configured ? (
         <p className="text-sm text-muted-foreground">LinkedIn isn&apos;t set up on this deployment yet.</p>
       ) : !account ? (
@@ -211,4 +212,39 @@ export function AccountSettings({ account, isAdmin }: { account: Account; isAdmi
 /** "Read my messages" for the linked LinkedIn account (shared with Gmail: intake-settings.tsx). */
 export function IntakeSettings({ account }: { account: Account }) {
   return <ReadMyMessages accountId={account._id} intake={account.intake} channel="linkedin" subject={account.profileName} />;
+}
+
+function NetworkMapping() {
+  const status = useQuery(api.linkedinNetworkMap.status);
+  const start = useMutation(api.linkedinNetworkMap.start);
+  const cancel = useMutation(api.linkedinNetworkMap.cancel);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  if (!status) return null;
+  const job = status.job;
+  const running = job && ["relations", "cleanup", "enrich"].includes(job.phase);
+  async function run(work: () => Promise<unknown>) {
+    setBusy(true);
+    try { await work(); setConfirming(false); }
+    catch (error) { void toast.error(getErrorMessage(error)); }
+    finally { setBusy(false); }
+  }
+  return <section className="space-y-2 rounded-lg border border-border p-3" aria-label="Map my network">
+    <h3 className="text-sm font-medium">Map my network</h3>
+    <p className="text-sm text-muted-foreground">{status.stored.toLocaleString()} connections stored · {status.missing.toLocaleString()} missing job history</p>
+    <p className="text-sm">Estimated maximum: {status.estimate.toLocaleString()} workspace credits, including your own history, stale histories and connections still to pull.</p>
+    {!status.estimate && <p className="text-xs text-muted-foreground">Pull connections first, then confirm a new estimate to fill their histories.</p>}
+    {!status.paidAllowed && <p className="text-xs text-muted-foreground">Paid enrichment is off here. Connections can be pulled; enrichment spends 0 credits.</p>}
+    {job && <div role="status" className="text-sm">
+      {job.phase} · {job.done} histories attempted · {job.total} connections · {job.spent} credits spent · {job.failed} failed
+      {job.message && <p>{job.message}</p>}
+    </div>}
+    {running ? <button type="button" disabled={busy || job.cancelling} onClick={() => void run(() => cancel({}))} className="rounded-md border px-3 py-1 text-sm disabled:opacity-50">{job.cancelling ? "Cancelling…" : "Cancel mapping"}</button>
+      : confirming ? <div className="space-y-2">
+        <p className="text-sm">Spend up to {status.estimate} credits? Canon uses a primary history provider, then a fallback for empty or failed results. Monthly refresh checks changed headlines after 30 days, up to this same cap. Cancel mapping to stop it.</p>
+        <button type="button" disabled={busy} onClick={() => void run(() => start({ confirmedCap: status.estimate }))} className="rounded-md bg-primary px-3 py-1 text-sm text-primary-foreground disabled:opacity-50">Confirm mapping</button>{" "}
+        <button type="button" onClick={() => setConfirming(false)} className="text-sm underline">Back</button>
+      </div> : <button type="button" disabled={busy || !status.connected} onClick={() => setConfirming(true)} className="rounded-md border px-3 py-1 text-sm disabled:opacity-50">Map my network</button>}
+    {job && !running && job.phase !== "cancelled" && <button type="button" disabled={busy} onClick={() => void run(() => cancel({}))} className="block text-sm underline">Stop monthly refresh</button>}
+  </section>;
 }

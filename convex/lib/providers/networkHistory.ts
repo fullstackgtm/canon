@@ -4,7 +4,7 @@ import { TregRefusal } from "../treg";
 import { tregFor } from "./treg";
 import { meter } from "./meter";
 
-export async function fetchNetworkHistory(ctx: ActionCtx, orgId: string, identifier: string, key: string) {
+export async function fetchNetworkHistory(ctx: ActionCtx, orgId: string, identifier: string, key: string, onCost?: (costMicro: number) => void) {
   let costMicro = 0;
   for (const source of ["blitz", "fetchin"] as const) {
     const endpoint = source === "blitz" ? "blitzapi.people.enrich" : "fetchinio.linkedin.user.profile";
@@ -15,6 +15,7 @@ export async function fetchNetworkHistory(ctx: ActionCtx, orgId: string, identif
         baseUrl: process.env.TREG_BASE_URL, idempotencyKey: `${key}:${source}`,
         onResponse: async r => {
           costMicro += r.costMicro ?? 0;
+          onCost?.(costMicro);
           await meter(ctx, { orgId, provider: "treg", capability: "person.enrich", feature: "warm_paths", endpoint, callId: r.callId, costMicro: r.costMicro ?? 0, outcome: r.status >= 200 && r.status < 300 ? "hit" : "miss" });
         },
       });

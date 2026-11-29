@@ -261,7 +261,7 @@ export const CENSUS: readonly Mechanism[] = [
       { table: "linkedinEnrollments", index: "by_orgId_and_contactId", open: (r) => !["done", "withdrawn", "stopped", "failed", "replied"].includes(r.state as string), checklist: { history: "left out with its cadence" } },
     ],
     here: [any("linkedinAccounts")],
-    runs: ["internal.linkedinWorker.tick", "internal.linkedinFeeds.refreshSenders", "internal.linkedinActions.ensureWebhooksDaily", "registerLinkedinRoutes"],
+    runs: ["internal.linkedinNetworkMap.refresh", "internal.linkedinWorker.tick", "internal.linkedinFeeds.refreshSenders", "internal.linkedinActions.ensureWebhooksDaily", "registerLinkedinRoutes"],
   },
   {
     key: "dialer", does: "place, record and transcribe calls",
