@@ -32,6 +32,7 @@ const SAMPLE_ARGS: Record<string, Record<string, unknown>> = {
   canon_list_records: { object: "account" },
   canon_search_records: { q: "acme" },
   canon_get_record: { streamId: "s1" },
+  canon_linkedin_network: { action: "summary", args: {} },
 };
 
 // The action twins of reads a narrowed role cannot be judged by in a query (CP14) read only.

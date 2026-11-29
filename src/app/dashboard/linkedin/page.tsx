@@ -17,6 +17,8 @@ import { cn, getErrorMessage } from "@/lib/utils";
 import { AccountSettings, IntakeSettings } from "../integrations/linkedin-card";
 import { SelectField } from "@/components/ui/select";
 import { SegmentBreakdown } from "./segment-breakdown";
+import { LinkedInTabs } from "./linkedin-tabs";
+import { IntegrationGate, useIntegrationAvailable } from "@/components/integration-gate";
 import { ACTIVE_WITHIN_DAYS_CHOICES } from "../../../../convex/lib/linkedin/activity";
 
 const btn = "inline-flex items-center gap-1 border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
@@ -41,8 +43,9 @@ async function attempt(work: () => Promise<unknown>, done?: string) {
 }
 
 export default function LinkedinPage() {
-  const mine = useQuery(api.linkedin.mine);
-  const cadences = useQuery(api.linkedinCadences.list);
+  const available = useIntegrationAvailable("unipile");
+  const mine = useQuery(api.linkedin.mine, available ? {} : "skip");
+  const cadences = useQuery(api.linkedinCadences.list, available ? {} : "skip");
   const [open, setOpen] = useState<Id<"linkedinCadences"> | "new" | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const account = mine?.account ?? null;
@@ -55,43 +58,46 @@ export default function LinkedinPage() {
         { id: "linkedin-new-cadence", label: "New cadence", onClick: () => setOpen("new"), primary: true },
       ] : []}
     >
-      {mine === undefined || cadences === undefined ? (
-        <LoadingRows />
-      ) : !account ? (
-        <EmptyState
-          icon={Linkedin}
-          title="Connect your LinkedIn account first"
-          description="Cadences send from your own account. Connect it in Integrations and review its limits."
-          action={{ label: "Connect LinkedIn", href: "/dashboard/integrations/linkedin" }}
-        />
-      ) : (
-        <>
-          <SenderStrip account={account} showSummary={cadences.filter((c) => c.status === "active").length > 1} />
-          <CadenceActivity cadences={cadences} />
-          <CadenceTable cadences={cadences} current={open} onSelect={setOpen} />
-          <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
-            <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
-              <DialogTitle>LinkedIn settings</DialogTitle>
-              <DialogDescription>Manage your account&apos;s limits and sending hours across all cadences.</DialogDescription>
-              <AccountSettings account={account} isAdmin={Boolean(mine?.isAdmin)} />
-              <IntakeSettings account={account} />
-            </DialogContent>
-          </Dialog>
-          <Dialog open={open !== null} onOpenChange={(o) => { if (!o) setOpen(null); }}>
-            <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-6xl">
-              {open === "new" ? (
-                <>
-                  <DialogTitle>New cadence</DialogTitle>
-                  <DialogDescription className="sr-only">Name the cadence and write its invite and follow-ups.</DialogDescription>
-                  <NewCadence accountId={account._id} noteLimit={account.noteLimit} onCreated={(id) => setOpen(id)} />
-                </>
-              ) : open ? (
-                <CadenceDetail key={open} id={open} />
-              ) : null}
-            </DialogContent>
-          </Dialog>
-        </>
-      )}
+      <LinkedInTabs current="cadences" />
+      <IntegrationGate feature="unipile" note>
+        {mine === undefined || cadences === undefined ? (
+          <LoadingRows />
+        ) : !account ? (
+          <EmptyState
+            icon={Linkedin}
+            title="Connect your LinkedIn account first"
+            description="Cadences send from your own account. Connect it in Integrations and review its limits."
+            action={{ label: "Connect LinkedIn", href: "/dashboard/integrations/linkedin" }}
+          />
+        ) : (
+          <>
+            <SenderStrip account={account} showSummary={cadences.filter((c) => c.status === "active").length > 1} />
+            <CadenceActivity cadences={cadences} />
+            <CadenceTable cadences={cadences} current={open} onSelect={setOpen} />
+            <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
+              <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+                <DialogTitle>LinkedIn settings</DialogTitle>
+                <DialogDescription>Manage your account&apos;s limits and sending hours across all cadences.</DialogDescription>
+                <AccountSettings account={account} isAdmin={Boolean(mine?.isAdmin)} />
+                <IntakeSettings account={account} />
+              </DialogContent>
+            </Dialog>
+            <Dialog open={open !== null} onOpenChange={(o) => { if (!o) setOpen(null); }}>
+              <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-6xl">
+                {open === "new" ? (
+                  <>
+                    <DialogTitle>New cadence</DialogTitle>
+                    <DialogDescription className="sr-only">Name the cadence and write its invite and follow-ups.</DialogDescription>
+                    <NewCadence accountId={account._id} noteLimit={account.noteLimit} onCreated={(id) => setOpen(id)} />
+                  </>
+                ) : open ? (
+                  <CadenceDetail key={open} id={open} />
+                ) : null}
+              </DialogContent>
+            </Dialog>
+          </>
+        )}
+      </IntegrationGate>
     </ViewFrame>
   );
 }
