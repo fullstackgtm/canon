@@ -40,3 +40,21 @@ test("CRM comparison data is seeded and tiny reference answers include joins and
   );
   assert.deepEqual(r, reference(100));
 });
+
+test("Q3b counts interior hits independently and its term is never a generated word prefix", () => {
+  const n = 1000;
+  let matches = 0;
+  for (let i = 0; i < n; i++) {
+    const a = account(i);
+    const people = contacts(i);
+    const texts = [a.name, ...people.map((c) => `${c.fullName} ${c.email}`)];
+    for (const text of texts) {
+      const lower = text.toLowerCase();
+      assert.ok(!lower.split(/[^a-z]+/).some((word) => word.startsWith("ova")));
+      assert.equal(lower.includes("ova"), lower.includes("nova"));
+      if (lower.includes("ova")) matches++;
+    }
+  }
+  assert.ok(matches > 25);
+  assert.equal(reference(n).Q3b, Math.min(25, matches));
+});

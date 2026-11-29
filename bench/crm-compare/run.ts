@@ -138,7 +138,7 @@ function report() {
     metadata.limits,
     metadata.activities,
     "",
-    "Client time includes request, response and JSON parsing. Server time is the sum of Canon Server-Timing durations, or clock_timestamp around SQL in a shared RPC function. SQL server time excludes transaction commit and HTTP overhead. Multi-call Canon queries include all calls. PostgREST uses the same functions and database as direct SQL. Q3 accepts any 25 unique matching hits and checks each against the generator, because search ranking is not specified. Q9 returns an exact count. W1 is one 10k-row bulk operation, half changed and half new. W2 uses 32 clients, retains all raw timings and verifies every final edited record.",
+    "Client time includes request, response and JSON parsing. Server time is the sum of Canon Server-Timing durations, or clock_timestamp around SQL in a shared RPC function. SQL server time excludes transaction commit and HTTP overhead. Multi-call Canon queries include all calls. PostgREST uses the same functions and database as direct SQL. Q3 and Q3b accept any 25 unique matching hits and check each against the generator, because search ranking is not specified. Q9 returns an exact count. W1 is one 10k-row bulk operation, half changed and half new. W2 uses 32 clients, retains all raw timings and verifies every final edited record.",
     "",
     "| Query | System | Client p50 ms | Client p95 ms | Server p50 ms | Server p95 ms | First client / server ms | Correct? | Writes/s |",
     "|---|---|---:|---:|---:|---:|---|---|---:|",
@@ -207,17 +207,19 @@ try {
   console.error("computing reference");
   const expected = reference(n, seed);
   const validate = (q: string, answer: any) => {
-    if (q !== "Q3") {
+    if (q !== "Q3" && q !== "Q3b") {
       assert.deepEqual(answer, expected[q as keyof typeof expected]);
       return;
     }
-    assert.equal(answer.length, expected.Q3);
+    const term = q === "Q3b" ? "ova" : "nova";
+    assert.equal(answer.length, q === "Q3b" ? expected.Q3b : expected.Q3);
     const ids = new Set<string>();
     for (const hit of answer) {
       assert.ok(!ids.has(hit.id));
       ids.add(hit.id);
       const title = hit.title;
-      assert.ok(title.toLowerCase().includes("nova"));
+      assert.ok(title.toLowerCase().includes(term));
+      if (q === "Q3b") assert.ok(!title.toLowerCase().split(/[^a-z]+/).some((word: string) => word.startsWith(term)));
       const i = Number(/(\d{9})/.exec(title)?.[1]);
       assert.ok(i >= 0 && i < n);
       if (hit.object === "account") {
@@ -253,7 +255,7 @@ try {
     metadata.versions[s.name] = s.version;
     assert.equal(await s.count(), n);
   }
-  for (const q of ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8", "Q9"]) {
+  for (const q of ["Q1", "Q2", "Q3", "Q3b", "Q4", "Q5", "Q6", "Q7", "Q8", "Q9"]) {
     console.error(`measuring ${q}`);
     const active = new Map<System, Result>();
     for (const s of systems) {

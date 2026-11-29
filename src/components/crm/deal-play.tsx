@@ -129,7 +129,7 @@ function EditText({ value, placeholder, multiline, disabled, onSave, className }
 }
 
 /** The sections drawn by the record page, including the pipeline stage rail. */
-export type RecordRenderers = Pick<Renderers, RecordComponent | import("../../../recipes/data").DataComponent | "header">;
+export type RecordRenderers = Pick<Renderers, Extract<RecordComponent | import("../../../recipes/data").DataComponent | "header", keyof Renderers>>;
 
 /** `page` is the workspace recipe's `deal.page` slot. Every section, the play's and the record's, shows in its order. */
 export function DealPlay({ streamId, amount, currency, team, page, record }: { streamId: string; amount: number | null; currency: string | null; team: Team | undefined; page: PageSpec; record: RecordRenderers }) {

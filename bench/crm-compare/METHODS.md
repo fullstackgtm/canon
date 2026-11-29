@@ -76,3 +76,15 @@ at 90.4% of one core and autovacuum at 10.3%, while the Canon process was idle.
 At that snapshot Postgres reported 48,000,001 updates, 45,737,261 HOT updates
 and 1,940,240 dead tuples. This is a progress observation, not a CPU profile
 or proof of a limiter for every query.
+
+### Interior-substring search control
+
+Q3b searches `ova` through the same APIs and SQL shape as Q3's `nova`.
+`ova` occurs inside the generated `Nova …` full names and starts no generated
+word. It has the same matching set as Q3 at seed 42, without giving Canon's
+title-prefix ranking a shortcut. Its reference count is calculated independently,
+and each returned hit is verified against the generator. Three characters retain
+a usable trigram for Postgres's existing pg_trgm indexes. Q3 and Q3b must be
+reported together; Q3 alone does not characterize arbitrary-substring performance.
+The Q3 SQL, PostgreSQL schema/indexes/settings, generated data and other workloads
+are unchanged.

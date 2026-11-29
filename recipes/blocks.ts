@@ -186,6 +186,7 @@ export const RECORD_PROPS = /* @__PURE__ */ (() => {
   return {
     highlights: z.strictObject({ fields: z.array(fieldName).max(7).optional(), actions: z.array(highlightAction).max(5).optional() }),
     path: z.strictObject({ field: fieldName.optional(), change: z.boolean().optional() }),
+    warmPaths: z.strictObject({}),
     quickLinks: z.strictObject({ relationships: z.array(relationshipName).max(30).optional() }),
     relatedList: z.strictObject({
       relationship: relationshipName,
@@ -216,12 +217,13 @@ export type RecordBlock = keyof typeof RECORD_PROPS;
 export type RecordProps<K extends RecordBlock = RecordBlock> = z.infer<typeof RECORD_PROPS[K]>;
 export const isRecordBlock = (id: string): id is RecordBlock => Object.hasOwn(RECORD_PROPS, id);
 
-function recordBlock<K extends RecordBlock>(id: K, rank: number, title: string, purpose: string) {
-  return { ...block(id, "record", { deal: rank, account: rank, contact: rank, custom: rank }, title, purpose), settings: RECORD_PROPS[id] };
+function recordBlock<K extends RecordBlock, const O extends Partial<Record<PageKind, number>> = { deal: number; account: number; contact: number; custom: number }>(id: K, rank: number, title: string, purpose: string, objects?: O) {
+  return { ...block(id, "record", (objects ?? { deal: rank, account: rank, contact: rank, custom: rank }) as O, title, purpose), settings: RECORD_PROPS[id] };
 }
 
 /** Object ranks preserve the existing add-menu and grammar order, independently of catalog order. */
 export const BLOCKS = {
+  warmPaths: /* @__PURE__ */ recordBlock("warmPaths", 49, "Warm paths", "Shared employment introductions through your team.", { contact: 49 }),
   highlights: /* @__PURE__ */ recordBlock("highlights", 40, "Highlights", "Record title, key fields and permitted record actions."),
   path: /* @__PURE__ */ recordBlock("path", 41, "Path", "Ordered picklist steps and an optional Change stage control."),
   quickLinks: /* @__PURE__ */ recordBlock("quickLinks", 42, "Related links", "Jump to related lists, with viewer-scoped counts."),

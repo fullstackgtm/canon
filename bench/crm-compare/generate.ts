@@ -174,7 +174,8 @@ export function reference(n: number, seed = 42) {
   let q4 = 0,
     q8 = 0,
     q9 = 0,
-    q3 = 0;
+    q3 = 0,
+    q3b = 0;
   for (const dim of ["industry", "country", "sizeBand", "ownerId"])
     facets[dim] = {};
   for (let i = 0; i < n; i++) {
@@ -197,6 +198,10 @@ export function reference(n: number, seed = 42) {
     if (a.name.toLowerCase().includes("nova")) q3++;
     q3 += contacts(i, seed).filter((c) =>
       (c.fullName + " " + c.email).toLowerCase().includes("nova"),
+    ).length;
+    if (a.name.toLowerCase().includes("ova")) q3b++;
+    q3b += contacts(i, seed).filter((c) =>
+      (c.fullName + " " + c.email).toLowerCase().includes("ova"),
     ).length;
     if (i < Math.floor(n / 4)) {
       const d = deal(i, seed);
@@ -230,6 +235,7 @@ export function reference(n: number, seed = 42) {
       changes: Array.from({ length: 50 }, (_, i) => `change-${49 - i}`),
     },
     Q3: Math.min(25, q3),
+    Q3b: Math.min(25, q3b),
     Q4: q4,
     Q5: facets,
     Q6: q6,

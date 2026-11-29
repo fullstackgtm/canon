@@ -27,7 +27,7 @@ const props = {
   actionBar: { actions: ["kernel.archive", "kernel.restore"] },
   richText: { markdown: "### Next steps\n\n- **Review** the [account](https://example.com) with *Sales*." },
   activity: { composer: ["note", "task", "call"], filter: { kinds: ["task", "call"], range: "all", mine: true }, group: "upcomingOverdue", limit: 3 },
-} satisfies Record<RecordBlock, RecordProps>;
+} satisfies Record<Exclude<RecordBlock, "warmPaths">, RecordProps>;
 
 function edited(markdown: string, op: LayoutOp) {
   const result = apply(markdown, op);
@@ -213,4 +213,16 @@ test("rich text rejects unsafe links and oversized input", () => {
 test("action bar splits visible controls after the sixth button in recipe order", () => {
   assert.deepEqual(splitRecordActions([1, 2, 3, 4, 5, 6, 7, 8]), { buttons: [1, 2, 3, 4, 5, 6], overflow: [7, 8] });
   assert.deepEqual(splitRecordActions([1]), { buttons: [1], overflow: [] });
+});
+
+
+test("warm paths are a contact-only block in customization", () => {
+  assert.deepEqual(parseRecordProps("warmPaths", {}, "contact"), {});
+  for (const object of ["deal", "account", "custom"] as const) {
+    assert.throws(() => edited(base, { op: "addSection", component: "warmPaths", props: {}, object, title: "Warm paths", before: null }));
+  }
+  const markdown = edited(base, { op: "addSection", component: "warmPaths", props: {}, object: "contact", title: "Introductions", before: null });
+  const layout = describeLayout(markdown, "contact");
+  assert.ok(!("error" in layout));
+  assert.ok(layout.sections.some(section => section.component === "warmPaths" && section.title === "Introductions"));
 });

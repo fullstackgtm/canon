@@ -1,3 +1,4 @@
+import { networkProfile } from "./lib/linkedin/networkValidators";
 import { authTables } from "@convex-dev/auth/server";
 import { defineSchema, defineTable } from "convex/server";
 import { sourceFactsFields, sourceMatch, sourceSeed } from "./lib/tam/marketSourcesValidator";
@@ -5355,6 +5356,11 @@ export default defineSchema({
     .index("by_userId", ["userId"])
     .index("by_unipileAccountId", ["unipileAccountId"])
     .index("by_status", ["status"]),
+
+  linkedinNetworkProfiles: defineTable({ orgId: v.id("organizations"), ...networkProfile, fetchedAt: v.number() })
+    .index("by_orgId_publicIdentifier", ["orgId", "publicIdentifier"]),
+  linkedinNetworkEdges: defineTable({ orgId: v.id("organizations"), userId: v.id("users"), memberIdentifier: v.string(), publicIdentifier: v.string(), reportedAt: v.number() })
+    .index("by_orgId_userId_publicIdentifier", ["orgId", "userId", "publicIdentifier"]),
 
   // A LinkedIn cadence: one invite, then up to five messages, sent from one
   // connected account (docs/linkedin-cadences.md, convex/lib/linkedin/cadence.ts).

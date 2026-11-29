@@ -314,6 +314,8 @@ export const ARCHIVE_TABLES = {
   linkedinCadences: data("by_orgId"),
   linkedinEnrollments: data("by_orgId_and_contactId"),
   linkedinActivity: local("a cache of posts a sender saw"),
+  linkedinNetworkProfiles: local("third-party job histories fetched for warm paths, kept per org"),
+  linkedinNetworkEdges: local("members' LinkedIn connections, re-pulled from Unipile"),
   linkedinSends: local("sending caps and acceptance per connected sender, which stays"),
   conversations: data("by_orgId"),
   conversationMessages: data("by_orgId_and_externalMessageId"),

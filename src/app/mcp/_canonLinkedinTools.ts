@@ -18,4 +18,12 @@ export const canonLinkedinTools: CanonTool[] = [
       segments: a(api.linkedinCadences.segments, "{ cadenceId, by: \"title\" | \"company\" | \"seniority\" | \"tenure\" (time in current role) | \"activity\" (recent LinkedIn posts or comments) } -> { rows: [{ segment, people, invited, accepted, connected, replied, acceptRate, responseRate }], truncated } | null (null: the caller may not see who is in it)"),
     },
   ),
+  groupTool(
+    "canon_linkedin_warm_paths",
+    "Warm paths to a person (docs/module-plans/linkedin-warm-paths.md): an org member worked with X, and X worked with this person, each a shared job at the same LinkedIn company with at least 3 overlapping months. Built from the org's stored LinkedIn network; strongest path first.",
+    {
+      forContact: a(api.linkedinWarmPaths.forContact, "{ contactId } -> { identifier, stored (the person's job history is stored), paths: [{ score, member, via, name, first: hop, second: hop }] } (each hop: the shared company, overlap months and both titles)"),
+      fetchHistory: a(api.linkedinWarmPaths.fetchHistory, "{ contactId } -> { message }. Fetches the person's job history from a paid provider and charges credits; needs edit access to the person."),
+    },
+  ),
 ];
