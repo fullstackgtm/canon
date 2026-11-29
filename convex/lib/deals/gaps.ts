@@ -133,6 +133,16 @@ export function planGaps(a: {
       seen.add(p.key);
       out.push(p);
     };
+    // A person with no work address (LinkedIn, personal email) is prepared under a company so accepting adds them:
+    // the other side's company in the same thread, else the deal's leading company proposal. A deal with a company
+    // needs none: they join it (callSuggestions.create).
+    const proposedCompanies = out.filter((p) => p.kind === "account" && p.values.domain);
+    const companyOf = (s: GapSource): { domain: string; companyName: string } | undefined => {
+      if (a.deal.companyId) return undefined;
+      const domains = s.people.flatMap((p) => (p.email && !a.ourSide(p.email) ? [domainOfEmail(p.email)] : [])).filter((d) => !FREE_EMAIL_DOMAINS.has(d));
+      const pick = proposedCompanies.find((c) => domains.includes(c.values.domain!)) ?? proposedCompanies[0];
+      return pick ? { domain: pick.values.domain!, companyName: pick.values.name ?? nameFromDomain(pick.values.domain!) } : undefined;
+    };
     // The people of the deal's sources first: they are the ones in the conversation.
     for (const s of a.sources) {
       for (const p of s.people) {
@@ -143,10 +153,11 @@ export function planGaps(a: {
         const source = { kind: s.kind, id: s.id };
         if (known) add({ kind: "contact", key: `match:${known.id}`, matchId: known.id, values: { name: known.name, email }, via: s.kind, evidence, source });
         else if (p.name && (email || p.linkedinUrl)) {
-          const domain = email ? domainOfEmail(email) : undefined;
+          const own = email ? domainOfEmail(email) : undefined;
+          const company = own && !FREE_EMAIL_DOMAINS.has(own) ? { domain: own } : companyOf(s);
           add({
             kind: "contact", key: email ? `email:${email}` : `linkedin:${p.linkedinUrl}`, via: s.kind, evidence, source,
-            values: { name: p.name, ...(email ? { email } : {}), ...(p.linkedinUrl ? { linkedinUrl: p.linkedinUrl } : {}), ...(domain && !FREE_EMAIL_DOMAINS.has(domain) ? { domain } : {}) },
+            values: { name: p.name, ...(email ? { email } : {}), ...(p.linkedinUrl ? { linkedinUrl: p.linkedinUrl } : {}), ...company },
           });
         }
       }
