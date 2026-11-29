@@ -108,6 +108,24 @@ test("a LinkedIn thread grounds titles by profile and suggests an unknown counte
   }]);
 });
 
+test("a LinkedIn person is suggested with the employer they name, once research places it", () => {
+  const unknown = unknownCounterpart("linkedin", { name: "Robin Vale", profileUrl: "https://www.linkedin.com/in/rv/" })!;
+  const context: ConversationFactsContext = {
+    source: { kind: "linkedin", id: "conversations:rv" }, title: "Robin Vale", day: "2026-11-29", summary: null,
+    text: threadText([{ at: 0, from: "Robin Vale", direction: "them", text: "I just took over sales at Brightwell" }]),
+    deal: null, people: [], newPeople: [{ email: unknown.key, name: unknown.name }], askEmployer: { name: "Robin Vale" },
+  };
+  const read = groundedSuggestionRead({ titles: [], otherCompany: { name: "Brightwell", searchHint: "data", evidence: "I just took over sales at Brightwell" }, mentionedPeople: [{ name: "Robin Vale", evidence: "I just took over sales at Brightwell" }] }, context);
+  assert.deepEqual(read.mentioned, { company: { name: "Brightwell", searchHint: "data", evidence: "I just took over sales at Brightwell" }, people: [] });
+  const [person] = conversationSuggestions({
+    conversationId: "conversations:rv", channel: "linkedin", unknown, email: null, domainKnown: false, hasDeal: true, read,
+    employer: { companyName: "Brightwell Labs", companyDomain: "brightwell.example", quote: "Brightwell Labs", sourceUrl: "https://brightwell.example/", at: 1 },
+  });
+  assert.equal(person!.values.domain, "brightwell.example");
+  assert.equal(person!.values.companyName, "Brightwell Labs");
+  assert.equal(person!.evidence, "I just took over sales at Brightwell");
+});
+
 test("an email counterpart not in the CRM suggests them and their company; a known one suggests nothing", () => {
   const read = { companyNames: { "acme.example": "Acme" }, titles: {}, opportunity: null };
   const unknown = unknownCounterpart("email", { name: "Sam Lee", email: "Sam@Acme.example" });

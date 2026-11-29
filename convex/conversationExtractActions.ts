@@ -17,6 +17,7 @@ import { resolveLlm } from "./lib/llmResolver";
 import { clientFor, principalClient } from "./records";
 import { CONVERSATION_FACTS_SCHEMA, conversationFactsPrompt, groundedFacts, groundedSuggestionRead, threadText, type ConversationFactsContext } from "./lib/conversations/facts";
 import { contactBySlug } from "./lib/conversations/intake";
+import { mentionResearcher } from "./callSuggestionActions";
 import { conversationSuggestions, personKey, slugOfCounterpart, unknownCounterpart } from "./lib/conversations/extract";
 import type { ContactRow } from "./lib/recordContract";
 import { classifyConversation, gateSuggestions, jevClassifier } from "./lib/conversations/classify";
@@ -92,6 +93,7 @@ export const extract = internalAction({
       newDomains: unknown?.domain && !domainKnown ? [unknown.domain] : [],
       askOpportunity: !deal,
       askMentions: false,
+      askEmployer: c.channel === "linkedin" && unknown?.name ? { name: unknown.name } : null,
     };
     const model = llm.model ?? DEFAULT_MODELS[llm.provider];
     let raw: unknown;
@@ -111,10 +113,16 @@ export const extract = internalAction({
       ...(c.firstPass ? { fromUs: c.messages.filter((m) => m.direction === "us").length, fromThem: c.messages.filter((m) => m.direction === "them").length } : {}),
       customer: related.customer, openDeal: Boolean(deal),
     }, jevKey ? jevClassifier(jevKey) : null);
+    const read = groundedSuggestionRead(raw, context);
+    // A LinkedIn person has no work address: the company they say they work at, placed through public sources, is
+    // their company, so accepting them needs nothing more.
+    const named = context.askEmployer ? read.mentioned?.company : null;
+    const company = named ? await mentionResearcher(llm, c.orgId).company(named.name, named.searchHint, named.evidence) : null;
     const planned = gateSuggestions(classification, conversationSuggestions({
       conversationId: args.conversationId, channel: c.channel, unknown,
       email: c.channel === "email" ? c.counterpart.email?.toLowerCase() ?? null : null,
-      domainKnown, hasDeal: Boolean(deal), read: groundedSuggestionRead(raw, context),
+      domainKnown, hasDeal: Boolean(deal), read,
+      employer: company ? { ...company, at: Date.now() } : null,
     }));
     const suggested = planned.length ? await ctx.runMutation(internal.callSuggestions.record, {
       orgId: c.orgId, userId: c.ownerUserId, conversationId: args.conversationId, suggestions: planned, reason: "suggested",

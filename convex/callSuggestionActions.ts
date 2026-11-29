@@ -8,7 +8,7 @@
  * when its quote names the person word for word.
  */
 import { ConvexError, v } from "convex/values";
-import { action, type ActionCtx } from "./_generated/server";
+import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { DEFAULT_MODELS, chatgptWebSearch, forcedToolCall, type LlmCallOptions } from "../engine/src/llm.ts";
@@ -35,9 +35,9 @@ export type WhoIs = (person: WhoIsPerson, meeting: WhoIsMeeting) => Promise<Iden
 /** Search and read for one question: ChatGPT search's results (LinkedIn titles as snippets, up to two readable pages each), Google through treg when nothing came back. */
 type Gather = (queries: readonly string[], signal: AbortSignal, seed?: WhoIsPage | null) => Promise<WhoIsPage[]>;
 
-function gatherer(llm: LlmCallOptions, model: string, ws: string): Gather {
+function gatherer(llm: LlmCallOptions, model: string, ws: string, paid = true): Gather {
   const tregToken = process.env.TREG_TOKEN;
-  const google = tregToken && paidCallsAllowed()
+  const google = paid && tregToken && paidCallsAllowed()
     ? async (q: string) => serpRows((await tregCall({
         token: tregToken, endpoint: "treg.google.serp.organic", body: { q }, meta: { customer: ws, feature: "meeting_people" },
         maxCostUsd: GOOGLE_MAX_USD, baseUrl: process.env.TREG_BASE_URL, timeoutMs: 20_000,
@@ -122,9 +122,9 @@ export type MentionResearch = {
   person: (name: string, company: CompanyIdentity, said: string) => Promise<NamedPerson | null>;
 };
 
-export function mentionResearcher(llm: LlmCallOptions, ws: string): MentionResearch {
+export function mentionResearcher(llm: LlmCallOptions, ws: string, paid = true): MentionResearch {
   const model = llm.model ?? DEFAULT_MODELS[llm.provider];
-  const gather = gatherer(llm, model, ws);
+  const gather = gatherer(llm, model, ws, paid);
   return {
     company: (name, hint, said) => underDeadline("what-is", async (signal) => {
       const pages = await gather(companyQueries(name, hint), signal);
@@ -155,8 +155,47 @@ export const identify = action({
     if (!target) throw new ConvexError("This suggestion is gone or already handled");
     const llm = await resolveLlm(ctx, userId);
     if (!llm) throw new ConvexError("Connect ChatGPT in Integrations, ChatGPT to research people");
+    if ("employer" in target && target.employer) {
+      const company = await employerOf(llm, caller.orgId, target.employer);
+      await ctx.runMutation(internal.callSuggestions.setEmployer, { orgId, id: args.id, company });
+      return company ? { found: true, companyName: company.companyName } : { found: false };
+    }
     const identity = await whoIsResearcher(llm, caller.orgId)(target.person, target.meeting);
     await ctx.runMutation(internal.callSuggestions.setIdentity, { orgId, id: args.id, identity });
     return identity ? { found: true, companyName: identity.companyName } : { found: false };
+  },
+});
+
+/** The company a person said they work at ("I just took over sales at Acme"), named in their own words and placed through public sources. */
+async function employerOf(llm: LlmCallOptions, ws: string, p: { name: string; said: string }, paid = true) {
+  const model = llm.model ?? DEFAULT_MODELS[llm.provider];
+  const raw = await forcedToolCall(
+    `Here is what ${p.name} said in a conversation. List the company they work for, run, or represent (not tools or vendors they merely use), at most one. An empty list if none is said.\n\n${p.said}`,
+    "companies", WHO_IS_HINT_SCHEMA, model, llm,
+  ).catch(() => null);
+  // Only a name the quote itself says: the model may not invent one.
+  const name = hintsOf(raw).find((c) => p.said.toLowerCase().includes(c.toLowerCase()));
+  return name ? await mentionResearcher(llm, ws, paid).company(name, "", p.said) : null;
+}
+
+/**
+ * Place the employers of a member's pending LinkedIn people that have none (suggested before employer research ran
+ * at intake), on their ChatGPT plan and never a paid search. Run once by hand; at most `limit` people a run.
+ */
+export const backfillEmployers = internalAction({
+  args: { orgId: v.id("organizations"), userId: v.id("users"), limit: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<{ checked: number; found: number }> => {
+    const llm = await resolveLlm(ctx, args.userId);
+    if (!llm) throw new ConvexError("The member has no ChatGPT plan connected");
+    const ids: Id<"callSuggestions">[] = await ctx.runQuery(internal.callSuggestions.employerless, { orgId: args.orgId, userId: args.userId, limit: Math.min(args.limit ?? 50, 200) });
+    let found = 0;
+    for (const id of ids) {
+      const target = await ctx.runQuery(internal.callSuggestions.forIdentify, { orgId: args.orgId, userId: args.userId, id });
+      if (!target || !("employer" in target) || !target.employer) continue;
+      const company = await employerOf(llm, args.orgId, target.employer, false);
+      await ctx.runMutation(internal.callSuggestions.setEmployer, { orgId: args.orgId, id, company });
+      if (company) found++;
+    }
+    return { checked: ids.length, found };
   },
 });
