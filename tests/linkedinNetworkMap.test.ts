@@ -51,6 +51,8 @@ test("refresh needs both stale history and a changed known headline; estimates i
   assert.equal(needsNetworkHistory(p, undefined, true, NETWORK_STALE_MS + 1), false);
   assert.equal(needsNetworkHistory(p, "CEO", true, 1), false);
   assert.equal(networkEstimate(100, 20, 120), 40);
+  assert.equal(needsNetworkHistory({ jobs: [], fetchedAt: 10 }, undefined, false, 20), false);
+  assert.equal(needsNetworkHistory({ jobs: [], fetchedAt: 0 }, undefined, false, NETWORK_STALE_MS + 1), true);
 });
 
 test("a member cannot see another member's network counts or mapping job", async () => {

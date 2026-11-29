@@ -12,7 +12,9 @@ export const saveProfile = internalMutation({
     const id = publicIdentifier(profile.publicIdentifier);
     if (!id) throw new ConvexError("Invalid LinkedIn identifier");
     const old = await ctx.db.query("linkedinNetworkProfiles").withIndex("by_orgId_publicIdentifier", q => q.eq("orgId", orgId).eq("publicIdentifier", id)).unique();
-    const row = { ...(old?.name ? { name: old.name } : {}), ...(old?.headline ? { headline: old.headline } : {}), ...profile, publicIdentifier: id, orgId, fetchedAt: Date.now() };
+    // An empty result never erases a stored history; it only marks the profile as checked.
+    const kept = !profile.jobs.length && old?.jobs.length ? { jobs: old.jobs, source: old.source } : {};
+    const row = { ...(old?.name ? { name: old.name } : {}), ...(old?.headline ? { headline: old.headline } : {}), ...profile, ...kept, publicIdentifier: id, orgId, fetchedAt: Date.now() };
     if (old) await ctx.db.replace("linkedinNetworkProfiles", old._id, row);
     else await ctx.db.insert("linkedinNetworkProfiles", row);
   },

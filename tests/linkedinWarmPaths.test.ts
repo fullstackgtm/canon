@@ -86,3 +86,15 @@ test("provider registry history fallback meters both responses and uses stable i
   assert.equal(result.source, "fetchin");
   assert.equal(result.jobs.length, 1);
 });
+
+test("an empty history result marks the profile checked without erasing stored jobs", async () => {
+  const { loadConvex, memoryDb } = await import("./convexHandlers.ts");
+  const loaded = loadConvex(["linkedinNetwork.ts"], {})["linkedinNetwork.ts"];
+  const job = { companyId: "1", companyName: "Acme", title: "AE", start: "2020-01" };
+  const db = memoryDb({ linkedinNetworkProfiles: [{ _id: "p", orgId: "org", publicIdentifier: "x", jobs: [job], source: "import", fetchedAt: 1 }] });
+  const tableFirst = { ...db, replace: (_table: string, id: string, doc: Record<string, unknown>) => db.replace(id, doc) };
+  await loaded.saveProfile.handler({ db: tableFirst }, { orgId: "org", profile: { publicIdentifier: "x", jobs: [], source: "fetchin" } });
+  const row = await db.get("p") as any;
+  assert.deepEqual([row.jobs, row.source], [[job], "import"]);
+  assert.ok(row.fetchedAt > 1);
+});
