@@ -249,7 +249,7 @@ async function lookupMatches(client: RecordClient, ws: string, object: PartyObje
 }
 
 /** The register companies the Company cells may name: by domain, and by exact name. */
-async function lookupCompanies(client: RecordClient, ws: string, cells: readonly string[]): Promise<RegisterCompany[]> {
+export async function lookupCompanies(client: RecordClient, ws: string, cells: readonly string[]): Promise<RegisterCompany[]> {
   const out = new Map<string, RegisterCompany>();
   const domains = [...new Set(cells.flatMap((c) => cellDomain(c) ?? []))];
   for (const [field, values] of [["domain", domains], ["name", cells]] as const) {
@@ -478,7 +478,7 @@ async function createCompanies(ctx: ActionCtx, client: RecordClient, a: { orgId:
 }
 
 /** Wait until the record service has projected the org's ledger, so the register lists what was just written. */
-async function settle(ctx: ActionCtx, client: RecordClient, orgId: Id<"organizations">) {
+export async function settle(ctx: ActionCtx, client: RecordClient, orgId: Id<"organizations">) {
   if (client.mode === "http") await client.nudgeProjector(orgId, await ctx.runQuery(internal.ledgerFeed.shardHeadsOf, { orgId }), process.env.CONVEX_SITE_URL, { wait: true });
 }
 

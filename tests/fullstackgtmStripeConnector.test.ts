@@ -331,3 +331,16 @@ test("stripe snapshot merges with a CRM snapshot by account domain", async () =>
   const dealForGlobex = merged.deals.find((deal) => deal.id === "stripe:sub_1");
   assert.equal(dealForGlobex?.accountId, "hubspot:1001");
 });
+
+test("bookingDeal names the deal by customer, books MRR in cents and skips free-mail domains", async () => {
+  const { bookingDeal, bookingCompany } = await import("../engine/src/revenueContracts.ts");
+  const base = { customerName: "Acme", customerDomain: "acme.io", startDate: "2026-03-01", currency: "usd", mrr: 2500.5, arr: 30006, billingInterval: "month" };
+  const out = bookingDeal(base);
+  assert.ok(out.ok);
+  assert.deepEqual(out.deal, { name: "Acme · Stripe monthly subscription", closeDate: "2026-03-01", currency: "USD", amountCents: 250050, mrrCents: 250050, arrCents: 3000600 });
+  assert.equal(bookingDeal({ ...base, billingInterval: "3 month" }).ok && (bookingDeal({ ...base, billingInterval: "3 month" }) as { deal: { name: string } }).deal.name, "Acme · Stripe every 3 months subscription");
+  assert.equal((bookingDeal({ ...base, endDate: "2027-03-01" }) as { deal: { contractLengthMonths?: number } }).deal.contractLengthMonths, 12);
+  assert.deepEqual(bookingDeal({ ...base, startDate: undefined }), { ok: false, reason: "The subscription has no start date" });
+  assert.deepEqual(bookingCompany({ customerName: "Jo", customerDomain: "gmail.com" }), { name: "Jo" });
+  assert.deepEqual(bookingCompany({ customerDomain: "acme.io" }), { name: "acme.io", domain: "acme.io" });
+});

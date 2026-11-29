@@ -163,8 +163,11 @@ export {
 } from "./connectors/stripe.ts";
 export {
   bookableContracts,
+  bookingCompany,
+  bookingDeal,
   buildRevenueContracts,
   monthlyAmount,
+  type BookingDeal,
   type RevenueContract,
   type RevenueImport,
   type StripeRevenueInvoice,

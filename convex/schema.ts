@@ -2128,6 +2128,13 @@ export default defineSchema({
     firstInvoiceAt: v.optional(v.string()),
     lastInvoiceAt: v.optional(v.string()),
     importedAt: v.number(),
+    // The closed-won deal and register company a person approved for this contract (stripeActions.approveBookings).
+    // Absent = not booked yet: it waits on the Stripe import page for review.
+    dealId: v.optional(v.id("deals")),
+    // The deal's record stream, which the record page opens.
+    dealStreamId: v.optional(v.string()),
+    companyId: v.optional(v.string()),
+    bookedAt: v.optional(v.number()),
   })
     .index("by_orgId_and_stripeSubscriptionId", ["orgId", "stripeSubscriptionId"])
     .index("by_orgId_and_customerDomain", ["orgId", "customerDomain"]),

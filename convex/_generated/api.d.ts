@@ -665,6 +665,7 @@ import type * as stageHistory from "../stageHistory.js";
 import type * as staging from "../staging.js";
 import type * as stripe from "../stripe.js";
 import type * as stripeActions from "../stripeActions.js";
+import type * as stripeBookings from "../stripeBookings.js";
 import type * as suppressions from "../suppressions.js";
 import type * as tam from "../tam.js";
 import type * as tamFetch from "../tamFetch.js";
@@ -1348,6 +1349,7 @@ declare const fullApi: ApiFromModules<{
   staging: typeof staging;
   stripe: typeof stripe;
   stripeActions: typeof stripeActions;
+  stripeBookings: typeof stripeBookings;
   suppressions: typeof suppressions;
   tam: typeof tam;
   tamFetch: typeof tamFetch;
