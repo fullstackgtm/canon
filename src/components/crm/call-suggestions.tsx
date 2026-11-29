@@ -99,8 +99,9 @@ function CallSuggestionsEnabled({ kind: initialKind, className }: { kind?: Kind;
   }), [all, kind, source]);
   // Anything can be ticked to dismiss; accepting skips deals for those who may not create them.
   const visibleIds = useMemo(() => groups.flatMap((g) => g.suggestions.map((s) => s.id)), [groups]);
-  // What is ticked and still pending in this filter: a ticked row the filter hides is not acted on.
-  const live = new Set<string>(visibleIds);
+  // What is ticked and on screen: a ticked row the filter or "Show more" hides is not acted on.
+  const onScreen = visibleIds.slice(0, shown);
+  const live = new Set<string>(onScreen);
   const selected = [...picked].filter((id) => live.has(id));
   if (!data || !all.length) return null;
 
@@ -108,20 +109,29 @@ function CallSuggestionsEnabled({ kind: initialKind, className }: { kind?: Kind;
   const count = (k: Kind) => all.reduce((n, g) => n + g.suggestions.filter((s) => s.kind === k).length, 0);
   const bySource = (src: Source) => all.filter((g) => sourceOf(g) === src).reduce((n, g) => n + g.suggestions.length, 0);
   // Render up to `shown` suggestions; a long conversation is cut and continues on "Show more".
-  const page: Group[] = [];
+  const page: { group: Group; displayed: Group["suggestions"] }[] = [];
   let budget = shown;
   for (const g of groups) {
     if (budget <= 0) break;
-    page.push(g.suggestions.length > budget ? { ...g, suggestions: g.suggestions.slice(0, budget) } : g);
+    page.push({ group: g, displayed: g.suggestions.slice(0, budget) });
     budget -= g.suggestions.length;
   }
   const rows = groups.reduce((n, g) => n + g.suggestions.length, 0);
-  const allPicked = visibleIds.length > 0 && selected.length === visibleIds.length;
+  const allPicked = onScreen.length > 0 && selected.length === onScreen.length;
 
   const toggle = (id: string) => setPicked((p) => {
     const next = new Set(p);
     if (next.has(id)) next.delete(id);
     else next.add(id);
+    return next;
+  });
+  const toggleGroup = (suggestions: Group["suggestions"]) => setPicked((p) => {
+    const clear = suggestions.every((s) => p.has(s.id));
+    const next = new Set(p);
+    for (const { id } of suggestions) {
+      if (clear) next.delete(id);
+      else next.add(id);
+    }
     return next;
   });
   const dealEdit = (g: Group): DealEdit => {
@@ -216,9 +226,9 @@ function CallSuggestionsEnabled({ kind: initialKind, className }: { kind?: Kind;
           </div>
           <div className="flex flex-wrap items-center gap-2 border-b border-border bg-muted/30 px-4 py-2 text-sm" data-testid="call-suggestions-bulk">
             <label className="flex items-center gap-2">
-              <input type="checkbox" checked={allPicked} disabled={Boolean(busy) || !visibleIds.length} aria-label="Select all in this filter"
-                onChange={() => setPicked((p) => (allPicked ? new Set([...p].filter((id) => !live.has(id))) : new Set([...p, ...visibleIds])))} />
-              {selected.length ? `${selected.length} selected` : `Select all ${visibleIds.length}`}
+              <input type="checkbox" checked={allPicked} disabled={Boolean(busy) || !onScreen.length} aria-label="Select all in this filter"
+                onChange={() => setPicked((p) => (allPicked ? new Set([...p].filter((id) => !live.has(id))) : new Set([...p, ...onScreen])))} />
+              {selected.length ? `${selected.length} selected` : `Select all ${onScreen.length}`}
             </label>
             <span className="flex-1" />
             {busy && <span className="flex items-center gap-1 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" /> {busy}</span>}
@@ -231,8 +241,9 @@ function CallSuggestionsEnabled({ kind: initialKind, className }: { kind?: Kind;
               <X className="h-4 w-4" /> Dismiss selected
             </button>
           </div>
-          {page.length ? page.map((g) => (
-            <MeetingSuggestions key={g.key} group={g} canCreateDeals={canCreateDeals} busy={Boolean(busy)} picked={picked} toggle={toggle}
+          {page.length ? page.map(({ group: g, displayed }) => (
+            <MeetingSuggestions key={g.key} group={g} displayed={displayed} canCreateDeals={canCreateDeals} busy={Boolean(busy)} picked={picked} toggle={toggle}
+              toggleGroup={() => toggleGroup(displayed)}
               websites={websites} setWebsite={(id, d) => setWebsites((w) => ({ ...w, [id]: d }))}
               deal={dealEdit(g)} setDeal={(d) => setDeals((all) => ({ ...all, [g.key]: d }))}
               onFound={(id) => setPicked((p) => new Set(p).add(id))} />
@@ -250,14 +261,18 @@ function CallSuggestionsEnabled({ kind: initialKind, className }: { kind?: Kind;
 
 const SOURCE_LABEL: Record<Source, string> = { email: "Email", linkedin: "LinkedIn", call: "Call", deal: "Deal" };
 
-function MeetingSuggestions({ group, canCreateDeals, busy, picked, toggle, websites, setWebsite, deal, setDeal, onFound }: {
-  group: Group; canCreateDeals: boolean; busy: boolean; picked: Set<string>; toggle: (id: string) => void;
+function MeetingSuggestions({ group, displayed, canCreateDeals, busy, picked, toggle, toggleGroup, websites, setWebsite, deal, setDeal, onFound }: {
+  group: Group; displayed: Group["suggestions"]; canCreateDeals: boolean; busy: boolean; picked: Set<string>;
+  toggle: (id: string) => void; toggleGroup: () => void;
   websites: Record<string, string>; setWebsite: (id: string, domain: string) => void;
   deal: DealEdit; setDeal: (d: DealEdit) => void; onFound: (id: string) => void;
 }) {
   // A company only named in the meeting (no attendee address behind it): research's match is a best guess to confirm.
   const named = (s: Group["suggestions"][number]) => s.kind === "account" && Boolean(s.evidence);
   const src = sourceOf(group);
+  // Only rows on screen: "select all" never picks recommendations hidden behind "Show more".
+  const groupSize = displayed.length;
+  const pickedCount = displayed.filter((s) => picked.has(s.id)).length;
   const thread = group.dealStreamId
     ? <Link href={recordHref("deal", group.dealStreamId)} className="text-xs text-primary hover:underline">Open deal</Link>
     : group.conversationId
@@ -272,8 +287,16 @@ function MeetingSuggestions({ group, canCreateDeals, busy, picked, toggle, websi
         </p>
         <span className="flex shrink-0 items-baseline gap-2 text-xs text-muted-foreground">{thread}{day(group.at)}</span>
       </div>
+      {group.dealStreamId && groupSize > 1 && (
+        <label className="mt-2 flex items-center gap-2 text-sm">
+          <input type="checkbox" aria-label={`Select all within deal (${groupSize}): ${group.title}`}
+            checked={pickedCount === groupSize} disabled={busy} onChange={toggleGroup}
+            ref={(input) => { if (input) input.indeterminate = pickedCount > 0 && pickedCount < groupSize; }} />
+          Select all within deal ({groupSize})
+        </label>
+      )}
       <ul className="mt-2 space-y-2 text-sm">
-        {group.suggestions.map((s) => (
+        {displayed.map((s) => (
           <li key={s.id} className="flex items-start gap-2">
             <input
               type="checkbox"
