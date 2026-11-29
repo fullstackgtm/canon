@@ -37,7 +37,10 @@ function renderAccounts(query = "") {
       SelectionBar: empty,
       LoadingRows: empty,
     },
-    "@/lib/url-state": { useUrlState: (defaults: Record<string, string>) => [parseUrlState(new URLSearchParams(currentQuery), defaults), (patch: Record<string, string>) => { currentQuery = serializeUrlState(currentQuery, defaults, patch); }] },
+    "@/lib/list-filters": {
+      useListFilters: (_list: string, _member: string | undefined, defaults: Record<string, string>) => [parseUrlState(new URLSearchParams(currentQuery), defaults), (patch: Record<string, string>) => { currentQuery = serializeUrlState(currentQuery, defaults, patch); }],
+      useDebouncedFilter: (value: string) => value,
+    },
     "@/components/crm/signals-ui": {
       SignalsStatus: () => { signalStatusMounts++; return createElement("div", null, "Signal management"); },
       HeatBadge: empty,
