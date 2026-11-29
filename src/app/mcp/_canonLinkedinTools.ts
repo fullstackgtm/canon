@@ -24,6 +24,7 @@ export const canonLinkedinTools: CanonTool[] = [
     {
       networkStatus: q(api.linkedinNetworkMap.status, "{} -> own network counts, credit estimate and live mapping progress"),
       mapNetwork: m(api.linkedinNetworkMap.start, "{ confirmedCap: number }. Confirm the current estimate in workspace credits; pull your connections and enrich under this cap. Enables monthly changed-headline refresh under the same cap."),
+      recountNetwork: m(api.linkedinNetworkMap.recount, "{}. Refresh your stored network counts in the background; networkStatus shows counting until done."),
       cancelNetwork: m(api.linkedinNetworkMap.cancel, "{}. Cancel your network mapping and monthly refresh; the in-flight call settles first."),
       forContact: a(api.linkedinWarmPaths.forContact, "{ contactId } -> { identifier, stored (the person's job history is stored), paths: [{ score, member, via, name, first: hop, second: hop }] } (each hop: the shared company, overlap months and both titles)"),
       fetchHistory: a(api.linkedinWarmPaths.fetchHistory, "{ contactId } -> { message }. Fetches the person's job history from a paid provider and charges credits; needs edit access to the person."),

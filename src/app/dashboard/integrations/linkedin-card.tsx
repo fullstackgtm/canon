@@ -218,6 +218,17 @@ function NetworkMapping() {
   const status = useQuery(api.linkedinNetworkMap.status);
   const start = useMutation(api.linkedinNetworkMap.start);
   const cancel = useMutation(api.linkedinNetworkMap.cancel);
+  const recount = useMutation(api.linkedinNetworkMap.recount);
+  const phase = status?.job?.phase;
+  const counting = status?.counting;
+  // Retries while counting, so a failed batch is restarted once its two-minute lease lapses.
+  useEffect(() => {
+    const kick = () => void recount({}).catch(() => undefined);
+    kick();
+    if (!counting) return;
+    const timer = setInterval(kick, 60_000);
+    return () => clearInterval(timer);
+  }, [recount, phase, counting]);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   if (!status) return null;
@@ -231,6 +242,7 @@ function NetworkMapping() {
   }
   return <section className="space-y-2 rounded-lg border border-border p-3" aria-label="Map my network">
     <h3 className="text-sm font-medium">Map my network</h3>
+    {status.counting && <p className="text-xs text-muted-foreground">Counting your stored network…</p>}
     <p className="text-sm text-muted-foreground">{status.stored.toLocaleString()} connections stored · {status.missing.toLocaleString()} missing job history</p>
     <p className="text-sm">Estimated maximum: {status.estimate.toLocaleString()} workspace credits, including your own history, stale histories and connections still to pull.</p>
     {!status.estimate && <p className="text-xs text-muted-foreground">Pull connections first, then confirm a new estimate to fill their histories.</p>}
@@ -244,7 +256,7 @@ function NetworkMapping() {
         <p className="text-sm">Spend up to {status.estimate} credits? Canon uses a primary history provider, then a fallback for empty or failed results. Monthly refresh checks changed headlines after 30 days, up to this same cap. Cancel mapping to stop it.</p>
         <button type="button" disabled={busy} onClick={() => void run(() => start({ confirmedCap: status.estimate }))} className="rounded-md bg-primary px-3 py-1 text-sm text-primary-foreground disabled:opacity-50">Confirm mapping</button>{" "}
         <button type="button" onClick={() => setConfirming(false)} className="text-sm underline">Back</button>
-      </div> : <button type="button" disabled={busy || !status.connected} onClick={() => setConfirming(true)} className="rounded-md border px-3 py-1 text-sm disabled:opacity-50">Map my network</button>}
+      </div> : <button type="button" disabled={busy || !status.connected || status.counting} onClick={() => setConfirming(true)} className="rounded-md border px-3 py-1 text-sm disabled:opacity-50">Map my network</button>}
     {job && !running && job.phase !== "cancelled" && <button type="button" disabled={busy} onClick={() => void run(() => cancel({}))} className="block text-sm underline">Stop monthly refresh</button>}
   </section>;
 }

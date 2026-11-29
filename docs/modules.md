@@ -3514,8 +3514,9 @@ section, its position, the id workspace.nav hides it by, and its URL. `icps`, `a
   When Reports is off or uninstalled, the old pages render Canon's components over the adopted rows, with legacy
   object names at the read boundary. New saves retain Reports ownership for a later reinstall. A refused report
   remains reachable at its old URL. `nav.section` must be the place's section.
-- Entries without a place go after the placed ones in their section. A section that only modules fill shows where the
-  sections' order puts it. A module whose only entries are links has no `nav` and no pages.
+- Entries without a place go after the placed ones in their section, except that Reports stays last in Activity.
+  A section that only modules fill shows where the sections' order puts it. A module whose only entries are links
+  has no `nav` and no pages.
 
 ```json
 "nav": { "label": "LinkedIn", "icon": "linkedin", "section": "Activity", "landing": "inbox", "slot": "linkedin" }

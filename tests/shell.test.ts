@@ -26,7 +26,7 @@ const SIDEBAR = visibleSections([], [WORK, REPORTS, DIALER]);
 const SIDEBAR_HREFS = [
   "/dashboard/accounts", "/dashboard/contacts", "/dashboard/icps", "/dashboard/audiences",
   "/dashboard/tasks", "/dashboard/facts",
-  "/dashboard/deals", "/dashboard/m/reports/pacing", "/dashboard/linkedin", "/dashboard/m/dialer/dialer", "/dashboard/runs", "/dashboard/agents",
+  "/dashboard/deals", "/dashboard/linkedin", "/dashboard/m/dialer/dialer", "/dashboard/runs", "/dashboard/agents", "/dashboard/m/reports/pacing",
   "/dashboard/settings", "/dashboard/customization", "/dashboard/automations", "/dashboard/integrations", "/dashboard/canon-fields", "/dashboard/account-hierarchy", "/dashboard/fields", "/dashboard/cli-auth",
 ];
 
@@ -38,7 +38,7 @@ test("the sidebar groups and orders CRM, Work, Activity and Admin destinations, 
   assert.deepEqual(SIDEBAR.map((s) => [s.label, s.items.map((i) => i.label)]), [
     ["CRM", ["Accounts", "People", "ICPs", "Audiences"]],
     ["Work", ["My work", "Review"]],
-    ["Activity", ["Opportunities", "Reports", "LinkedIn", "Dialer", "Runs", "Agents"]],
+    ["Activity", ["Opportunities", "LinkedIn", "Dialer", "Runs", "Agents", "Reports"]],
     ["Admin", ["Settings", "Customization", "Automations", "Integrations", "Canon fields", "Account hierarchy", "AI fields", "CLI Pairing"]],
   ]);
   assert.equal(NAV_SECTIONS[0].items.find((i) => i.href === "/dashboard/contacts")?.label, "People");
@@ -47,7 +47,7 @@ test("the sidebar groups and orders CRM, Work, Activity and Admin destinations, 
 });
 
 test("workspace.nav hides pages by id, drops an emptied section, keeps Settings, Customization, Automations, Canon fields and Account hierarchy, and lands on a visible page", () => {
-  assert.deepEqual(SIDEBAR.flatMap((s) => s.items.flatMap((i) => (i.id ? [i.id] : []))), [...NAV_PAGES]);
+  assert.deepEqual(SIDEBAR.flatMap((s) => s.items.flatMap((i) => (i.id ? [i.id] : []))).sort(), [...NAV_PAGES].sort());
   const all = [...NAV_PAGES];
   const left = withoutHidden(SIDEBAR, all);
   assert.deepEqual(left.map((s) => [s.label, s.items.map((i) => i.label)]), [["Admin", ["Settings", "Customization", "Automations", "Canon fields", "Account hierarchy"]]]);
@@ -64,7 +64,7 @@ test("a module's entry takes its page's place and id in the nav, and the page's 
   const linkedin: NavModule = { slug: "linkedin", nav: { label: "LinkedIn", icon: "linkedin", section: "Activity", href: "/dashboard/m/linkedin/inbox", id: "linkedin", legacy: "/dashboard/linkedin" } };
   const activity = (sections: ReturnType<typeof withModules>) => sections.find((s) => s.label === "Activity")!.items.map((i) => [i.label, i.id ?? null]);
   assert.deepEqual(activity(withModules(withoutLinkedIn, [linkedin])), [
-    ["Opportunities", "deals"], ["Reports", "reports"], ["LinkedIn", "linkedin"], ["Runs", "runs"], ["Agents", "agents"],
+    ["Opportunities", "deals"], ["LinkedIn", "linkedin"], ["Runs", "runs"], ["Agents", "agents"], ["Reports", "reports"],
   ]);
   assert.deepEqual(activity(withModules(NAV_SECTIONS, [linkedin])), activity(NAV_SECTIONS), "a place Canon's page still holds stays Canon's, with no second entry");
   assert.equal(withoutHidden(withModules(withoutLinkedIn, [linkedin]), ["linkedin"]).flatMap((s) => s.items).some((i) => i.label === "LinkedIn"), false);
@@ -142,6 +142,19 @@ test("parse(serialize(x)) round-trips", () => {
   assert.deepEqual(parseUrlState(new URLSearchParams(qs), defaults), { q: "a b&c", sort: "name", page: "3" });
 });
 
+
+test("Reports is last in Activity with or without module takeover", () => {
+  const activityModule: NavModule = { slug: "activity-extra", nav: { label: "Extra activity", icon: "radio", section: "Activity", href: "/dashboard/m/activity-extra/home" } };
+  for (const [modules, href] of [
+    [[], "/dashboard/dashboards"],
+    [[DIALER, activityModule], "/dashboard/dashboards"],
+    [[REPORTS, DIALER, activityModule], "/dashboard/m/reports/pacing"],
+  ] as const) {
+    const activity = visibleSections([], modules).find((s) => s.label === "Activity")!;
+    assert.equal(activity.items.at(-1)?.id, "reports");
+    assert.deepEqual(activity.items.filter((i) => i.id === "reports").map((i) => i.href), [href]);
+  }
+});
 
 test("Reports takes its slot once, carries legacy queries, and leaves Canon pages when off", () => {
   const reports = { ...REPORTS, moduleId: "@canon/reports" };

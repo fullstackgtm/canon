@@ -47,10 +47,10 @@ export const NAV_SECTIONS: readonly NavSection[] = [
     label: "Activity",
     items: [
       { id: "deals", label: "Opportunities", href: "/dashboard/deals", icon: TrendingUp, object: "deal" },
-      { id: "reports", label: "Reports", href: "/dashboard/dashboards", icon: ChartColumn },
       { id: "linkedin", label: "LinkedIn", href: "/dashboard/linkedin", icon: Linkedin },
       { id: "runs", label: "Runs", href: "/dashboard/runs", icon: Radio },
       { id: "agents", label: "Agents", href: "/dashboard/agents", icon: Bot },
+      { id: "reports", label: "Reports", href: "/dashboard/dashboards", icon: ChartColumn },
     ],
   },
   {
@@ -112,19 +112,20 @@ export const MODULE_ICONS: Record<NavIcon, LucideIcon> = {
 
 const slotOrder = (id: string | undefined) => (id ? (NAV_PAGES as readonly string[]).indexOf(id) : -1);
 
-/** The section's items with `item` in its place: before the first page that comes after it in NAV_PAGES, else last. */
+/** Insert by NAV_PAGES order, or append unslotted entries, keeping Reports last in Activity. */
 function placed(items: readonly NavItem[], item: NavItem): NavItem[] {
+  if (item.id === "reports") return [...items, item];
   const at = slotOrder(item.id);
-  const before = at < 0 ? -1 : items.findIndex((i) => slotOrder(i.id) > at);
+  const before = items.findIndex((i) => i.id === "reports" || (at >= 0 && slotOrder(i.id) > at));
   return before < 0 ? [...items, item] : [...items.slice(0, before), item, ...items.slice(before)];
 }
 
 /**
  * The sections with each module on in the workspace (docs/modules.md, "Places in the nav"): an entry that takes a
- * place, or shows Canon's page there, sits where that page sits; other entries go after them. A place Canon's own page
- * still holds stays Canon's, and the module's entry for it doesn't show. A place two modules take keeps the first, and
- * the second entry goes in as a module's own. A section only modules fill shows where the
- * sections' order puts it.
+ * place, or shows Canon's page there, sits where that page sits; other entries follow slotted pages, except Reports
+ * stays last in Activity. A place Canon's own page still holds stays Canon's, and the module's entry for it doesn't show.
+ * A place two modules take keeps the first, and the second entry goes in as a module's own. A section only modules fill
+ * shows where the sections' order puts it.
  */
 export function withModules(sections: readonly NavSection[], modules: readonly NavModule[]): readonly NavSection[] {
   if (!modules.length) return sections;
