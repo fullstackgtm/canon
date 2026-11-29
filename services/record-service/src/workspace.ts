@@ -3,6 +3,7 @@
 import { DuckDBInstance, type DuckDBConnection } from "@duckdb/node-api";
 import { migrate, one, reseatSequences } from "./db.ts";
 import { metrics } from "./metrics.ts";
+import { ensureLookupIndexes } from "./projection.ts";
 
 export type WorkspaceOptions = { memoryLimit: string; threads: number; readPool: number; maxGroup: number; lockWaitMs: number };
 
@@ -58,6 +59,7 @@ export class Workspace {
     }
     const writer = await instance.connect();
     await migrate(writer);
+    if (await ensureLookupIndexes(writer)) await writer.run("CHECKPOINT");
     await reseatSequences(writer);
     const readers: DuckDBConnection[] = [];
     for (let i = 0; i < opts.readPool; i++) readers.push(await instance.connect());

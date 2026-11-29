@@ -2,7 +2,7 @@
 // DuckDB"): p_<object>__b<build> holds one row per record with one column per
 // field, s_<object>__b<build> its fold state, and the view p_<object> points
 // at the current build.
-import { dateValue, LIST, listValue, VARCHAR, type DuckDBAppender } from "@duckdb/node-api";
+import { dateValue, LIST, listValue, VARCHAR, type DuckDBAppender, type DuckDBConnection } from "@duckdb/node-api";
 import type { FoldState } from "./core/objects/fold.ts";
 import { fieldColumn, listRowOf } from "./core/objects/listSpec.ts";
 import type { FieldId, FieldType, FieldValue, ObjectDef, ResolvedObjectDef } from "./core/objects/registry.ts";
@@ -62,11 +62,38 @@ export function createBuildTables(def: ObjectDef, build: number): string[] {
   ];
 }
 
-export function indexBuildTables(object: string, build: number): string[] {
+export function indexBuildTables(def: ObjectDef, build: number): string[] {
+  const object = def.apiName;
   return [
     `CREATE INDEX ${ident(`${rowTable(object, build)}_id`)} ON ${ident(rowTable(object, build))}(id)`,
     `CREATE INDEX ${ident(`${stateTable(object, build)}_id`)} ON ${ident(stateTable(object, build))}(id)`,
+    ...lookupIndexes(def, build).map((index) => index.sql),
   ];
+}
+
+function lookupIndexes(def: ObjectDef, build: number): { name: string; sql: string }[] {
+  const table = rowTable(def.apiName, build);
+  return columnsOf(def).filter((c) => c.type === "lookup").map((c) => {
+    const name = `${table}_lookup_${c.name}`;
+    return { name, sql: `CREATE INDEX ${ident(name)} ON ${ident(table)}(${ident(c.name)})` };
+  });
+}
+
+/** Add native relationship indexes to existing builds before the workspace accepts requests. */
+export async function ensureLookupIndexes(c: DuckDBConnection): Promise<boolean> {
+  const names = new Set((await c.runAndReadAll("SELECT index_name FROM duckdb_indexes()")).getRowObjectsJS().map((r) => String(r.index_name)));
+  let changed = false;
+  const rows = (await c.runAndReadAll("SELECT build_id, def FROM projection_builds WHERE status = 'done'")).getRowObjectsJS();
+  for (const row of rows) {
+    const def = JSON.parse(String(row.def)) as ObjectDef;
+    for (const index of lookupIndexes(def, Number(row.build_id))) {
+      if (names.has(index.name)) continue;
+      await c.run(index.sql);
+      names.add(index.name);
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 const VARCHAR_LIST = LIST(VARCHAR);

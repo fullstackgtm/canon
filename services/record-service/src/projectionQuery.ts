@@ -5,7 +5,7 @@
 // - Keyset pagination on (sort column, id) with a null-phase bit: rows whose
 //   sort cell is empty come after all others, in id order.
 // - The total is counted on page 1 and carried in the cursor.
-// - A filter on `id` becomes a MATERIALIZED CTE, so DuckDB looks the keys up
+// - Required ids and small lookup matches become a MATERIALIZED CTE, so DuckDB looks the keys up
 //   instead of rewriting the query into a full scan (scale-spike/cp0).
 // - A request reads the build definitions, the cursors and the rows in one
 //   snapshot, so a rebuild that swaps a view mid-request cannot pair one
@@ -181,25 +181,42 @@ async function listIn(c: DuckDBConnection, object: string, req: ListRequest): Pr
   const { withComputed, cols } = projectedComputed(build, builds);
   const view = ident(viewName(object));
   const s = ident(q.sort.col.column);
-  /** The query's FROM and WHERE, with or without the keyset predicate; each call binds its own parameters. */
-  const scope = (withKeyset: boolean) => {
-    const sql = new Sql();
-    const isKey = (f: CompiledFilter) => f.col.column === "id" && f.orGroup === undefined && f.anyGroup === undefined;
-    const keyFilters = q.filters.filter(isKey);
-    const where = [`status = ${sql.param(q.deleted ? "deleted" : "active")}`, filtersSql(q.filters.filter((f) => !isKey(f)), (f) => filterSql(sql, f))];
+  const isRequired = (f: CompiledFilter) => f.orGroup === undefined && f.anyGroup === undefined;
+  const idFilters = q.filters.filter((f) => isRequired(f) && f.col.column === "id");
+  const lookupFilter = !idFilters.length && !q.cursor ? q.filters.find((f) => isRequired(f) && (f.op === "eq" || f.op === "in") &&
+    f.col.fieldId !== null && build.def.byFieldId.get(f.col.fieldId)?.type === "lookup") : undefined;
+  let keyFilters = idFilters;
+  let total = q.cursor?.total;
+  const predicates = (sql: Sql, filters: CompiledFilter[], withKeyset: boolean) => {
+    const where = [`status = ${sql.param(q.deleted ? "deleted" : "active")}`, filtersSql(filters, (f) => filterSql(sql, f))];
     if (q.scope) where.push(scopeSql(sql, q.scope));
     const keyset = withKeyset ? keysetSql(sql, q) : null;
     if (keyset) where.push(keyset);
+    return where.join(" AND ");
+  };
+  if (lookupFilter) {
+    const sql = new Sql();
+    const visible = predicates(sql, q.filters.filter((f) => f !== lookupFilter), false);
+    const lookup = filterSql(sql, lookupFilter);
+    // The raw count keeps status and visibility out of the index scan without adding a query.
+    const [count] = await all(c, `SELECT count(*) AS lookup_rows, count(*) FILTER (WHERE ${visible}) AS n
+      FROM ${withComputed(view)} WHERE ${lookup}`, sql.params);
+    total = Number(count.n);
+    // Keep the lookup as the scan's only predicate; broad pages retain the streaming plan.
+    if (Number(count.lookup_rows) <= 128) keyFilters = [lookupFilter];
+  }
+  /** The query's FROM and WHERE, with or without the keyset predicate; each call binds its own parameters. */
+  const scope = (withKeyset: boolean) => {
+    const sql = new Sql();
+    const where = predicates(sql, q.filters.filter((f) => !keyFilters.includes(f)), withKeyset);
     const cte = keyFilters.length ? `WITH keyed AS MATERIALIZED (SELECT * FROM ${view} WHERE ${keyFilters.map((f) => filterSql(sql, f)).join(" AND ")}) ` : "";
-    return { sql, head: cte, from: withComputed(keyFilters.length ? "keyed" : view), where: where.join(" AND ") };
+    return { sql, head: cte, from: withComputed(keyFilters.length ? "keyed" : view), where };
   };
   const page = scope(true);
   const rows = await all(c,
     `${page.head}SELECT ${selectList(cols)} FROM ${page.from} WHERE ${page.where} ORDER BY ${s} ${q.sort.dir.toUpperCase()} NULLS LAST, id LIMIT ${q.limit + 1}`,
     page.sql.params);
-  let total: number;
-  if (q.cursor) total = q.cursor.total;
-  else {
+  if (total === undefined) {
     const count = scope(false);
     total = Number((await all(c, `${count.head}SELECT count(*) AS n FROM ${count.from} WHERE ${count.where}`, count.sql.params))[0].n);
   }
