@@ -30,6 +30,7 @@ const stubs: Record<string, unknown> = {
   "./lib/outbound/sequencers": {},
   "./icpFills": { scheduleAudienceIcpGaps: async () => {} },
   "./lib/icpsInterface": loadConvex(["lib/icpsInterface.ts"])["lib/icpsInterface.ts"],
+  "./lib/outbound/audienceSuggestions": loadConvex(["lib/outbound/audienceSuggestions.ts"])["lib/outbound/audienceSuggestions.ts"],
 };
 const exports: Record<string, { handler: (ctx: any, args: any) => Promise<any> }> = {};
 const { outputText } = ts.transpileModule(readFileSync(new URL("../convex/audiences.ts", import.meta.url), "utf8"), {

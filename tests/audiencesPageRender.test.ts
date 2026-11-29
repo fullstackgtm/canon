@@ -30,6 +30,7 @@ function render(summary?: { total: number; withEmail: number; customVariables: s
     "@/components/dashboard": { ViewFrame: ({ children }: { children?: ReactNode }) => children, EmptyState: empty, LoadingRows: () => createElement("div", null, "Loading rows") },
     "@/components/records/audience-related": { AudienceRelated: empty },
     "@/components/icps/suggested-icp": { SuggestedIcp: empty },
+    "@/components/records/suggested-audiences": { SuggestedAudiences: empty },
     "@/components/records/audience-actions": { downloadCsv: empty },
     "@/lib/toast": { toast: { error: empty } },
     "@/lib/url-state": { useUrlState: () => [{ audience: "" }, empty] },

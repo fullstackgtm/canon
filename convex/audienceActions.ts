@@ -195,6 +195,39 @@ export const exportCsv = action({
   },
 });
 
+export const PREVIEW_SAMPLE = 5;
+
+/**
+ * What an unsaved audience definition holds, as the caller sees it: its size, how many have an email, and a few
+ * people. Two bounded reads (a page of PREVIEW_SAMPLE, and the email-filtered count), never the whole membership:
+ * the Audiences page asks for one per suggestion card.
+ */
+export const previewDefinition = action({
+  args: { filter: v.array(listFilter) },
+  handler: async (ctx, args): Promise<{ total: number; withEmail: number; limit: number; sample: Array<{ id: string; fullName: string; title: string | null; company: string | null }> }> => {
+    const caller = await requireMember(ctx, { read: true });
+    // Always as the person: a preview never reads past what their role shows them.
+    if (!caller.access) throw new ConvexError("Not authenticated");
+    const client = callerClient(ctx, { orgId: caller.orgId as string, access: caller.access });
+    const ws = caller.orgId as string;
+    const [page, emails] = await Promise.all([
+      client.listRegister(ws, "contact", { filter: args.filter, limit: PREVIEW_SAMPLE }),
+      client.listRegister(ws, "contact", { filter: [...args.filter, { field: "email", op: "notEmpty" }], limit: 1 }),
+    ]);
+    const names = await accountNamesByList(client, ws, [...new Set(page.rows.map((r) => r.accountId).filter((id): id is string => typeof id === "string"))]);
+    return {
+      total: page.total,
+      withEmail: emails.total,
+      limit: AUDIENCE_MAX,
+      sample: page.rows.map((r) => ({
+        id: r.id, fullName: r.title,
+        title: typeof r.values.title === "string" && r.values.title ? r.values.title : null,
+        company: (r.accountId && names[r.accountId]) || null,
+      })),
+    };
+  },
+});
+
 /** The contacts a list view's filter matches, as CSV. Nothing is recorded: an audience is what keeps a history. */
 export const exportViewCsv = action({
   args: { filter: v.array(listFilter), related: v.optional(v.array(relatedCondition)) },

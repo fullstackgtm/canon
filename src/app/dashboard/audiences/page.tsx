@@ -11,6 +11,7 @@ import { downloadCsv } from "@/components/records/audience-actions";
 import { toast } from "@/lib/toast";
 import { useUrlState } from "@/lib/url-state";
 import { cn, getErrorMessage } from "@/lib/utils";
+import { SuggestedAudiences } from "@/components/records/suggested-audiences";
 import { SuggestedIcp } from "@/components/icps/suggested-icp";
 import { AudienceRelated } from "@/components/records/audience-related";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -48,6 +49,7 @@ export default function AudiencesPage() {
       actions={[{ id: "audiences-build", label: "Build from contacts", href: "/dashboard/records/contact", icon: <Send className="size-3.5" />, primary: true }]}
     >
       <SuggestedIcp className="mb-6" />
+      <SuggestedAudiences className="mb-6" onSaved={(id) => setUrl({ audience: id })} />
       {audiences === undefined ? (
         <LoadingRows />
       ) : audiences.length === 0 ? (

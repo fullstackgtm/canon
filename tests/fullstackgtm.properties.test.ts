@@ -347,3 +347,31 @@ test("workspace domains: companyDomain is idempotent and never returns free mail
     assert.equal(once, once.toLowerCase());
   }, settings);
 });
+
+test("audience suggestions: never a saved filter, never twice, always scoped to an active ICP, within the caps", async () => {
+  const { suggestAudiences, filterKey, SUGGESTIONS_MAX, PER_ICP_MAX } = await import("../convex/lib/outbound/audienceSuggestions.ts");
+  const word = gs.text({ alphabet: "abcdeSV ", minSize: 0, maxSize: 6 });
+  hegel.test((tc) => {
+    const icps = tc.draw(gs.arrays(gs.record({
+      key: gs.integers({ minValue: 0, maxValue: 5 }), active: gs.booleans(), titles: gs.arrays(word, { maxSize: 6 }), departments: gs.arrays(word, { maxSize: 3 }),
+    }), { maxSize: 5 }))
+      .filter((icp, i, all) => all.findIndex((o) => o.key === icp.key) === i)
+      .map(({ key, active, titles, departments }) => ({
+        key: `i${key}`, name: `ICP ${key}`, active,
+        spec: { market: { industries: [], employeeBands: [], countries: [] }, persona: { levels: [], departments, titles, countries: [] }, exclude: { industries: [], countries: [], titles: [] } },
+      }));
+    const first = suggestAudiences(icps, []);
+    const saved = first.filter(() => tc.draw(gs.booleans())).map((s) => [...s.filter].reverse());
+    const out = suggestAudiences(icps, saved);
+    const savedKeys = new Set(saved.map(filterKey));
+    const active = new Set(icps.filter((i) => i.active).map((i) => i.key));
+    assert.ok(out.length <= SUGGESTIONS_MAX);
+    assert.equal(new Set(out.map((s) => filterKey(s.filter))).size, out.length);
+    for (const s of out) {
+      assert.ok(!savedKeys.has(filterKey(s.filter)));
+      assert.ok(active.has(s.icpId));
+      assert.deepEqual(s.filter[0], { field: "accountIcpIds", op: "hasAny", value: [s.icpId] });
+    }
+    for (const key of active) assert.ok(out.filter((s) => s.icpId === key).length <= PER_ICP_MAX);
+  }, settings);
+});
