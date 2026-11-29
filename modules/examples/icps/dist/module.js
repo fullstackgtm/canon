@@ -405,6 +405,12 @@ function industryLabel(key) {
 }
 var sqlLit = (s) => `'${s.replace(/'/g, "''")}'`;
 var MAP_SQL = `MAP {${[...BY_NORM].map(([n, k]) => `${sqlLit(n)}: ${sqlLit(k)}`).join(", ")}}`;
+var NORMS_BY_KEY = /* @__PURE__ */ new Map();
+for (const [name, key] of BY_NORM) {
+  const names = NORMS_BY_KEY.get(key) ?? [];
+  names.push(name);
+  NORMS_BY_KEY.set(key, names);
+}
 var SOURCE_NAMES = /* @__PURE__ */ new Map();
 for (const [key, label] of CANONICAL) SOURCE_NAMES.set(key, [key, label.toLowerCase()]);
 for (const [name, key] of EARLIER_NAMES) SOURCE_NAMES.get(key).push(name);
