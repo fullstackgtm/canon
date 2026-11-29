@@ -1,5 +1,5 @@
 import { canReserveNetwork, needsNetworkHistory, NETWORK_STALE_MS } from "../convex/lib/linkedin/networkMap.ts";
-import { warmPaths } from "../convex/lib/linkedin/warmPaths.ts";
+import { companySize, warmPaths } from "../convex/lib/linkedin/warmPaths.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as hegel from "@hegeldev/hegel";
@@ -382,6 +382,10 @@ test("warm paths require both overlaps, bound scores by both hops and ignore inp
   hegel.test(tc => {
     const duration = tc.draw(gs.integers({ minValue: 0, maxValue: 100 }));
     const secondDuration = tc.draw(gs.integers({ minValue: 0, maxValue: 100 }));
+    const headcounts = new Map([
+      ["A", tc.draw(gs.integers({ minValue: 1, maxValue: 1000000 }))],
+      ["B", tc.draw(gs.integers({ minValue: 1, maxValue: 1000000 }))],
+    ]);
     const job = (cid: string, months: number) => ({ cid, co: cid, t: "Engineer", start: 24000, end: 24000 + months });
     const profiles = [
       { publicIdentifier: "member", jobs: [job("A", duration)] },
@@ -389,13 +393,22 @@ test("warm paths require both overlaps, bound scores by both hops and ignore inp
       { publicIdentifier: "target", jobs: [job("B", 100)] },
     ];
     const members = [{ publicIdentifier: "member", name: "Member", connections: ["via"] }];
-    const paths = warmPaths(profiles, members, "target", 24100);
+    const paths = warmPaths(profiles, members, "target", 24100, headcounts);
     assert.equal(paths.length, duration >= 3 && secondDuration >= 3 ? 1 : 0);
     for (const path of paths) {
       assert.ok(path.score <= path.first.score && path.score <= path.second.score);
       assert.ok(path.first.months >= 3 && path.second.months >= 3);
     }
-    assert.deepEqual(paths, warmPaths(profiles.toReversed().map(p => ({ ...p, jobs: p.jobs.toReversed() })), members, "target", 24100));
+    assert.deepEqual(paths, warmPaths(profiles.toReversed().map(p => ({ ...p, jobs: p.jobs.toReversed() })), members, "target", 24100, headcounts));
+  }, settings);
+});
+
+test("company size stays positive and falls as headcount rises", () => {
+  hegel.test(tc => {
+    const headcount = tc.draw(gs.integers({ minValue: 1, maxValue: 1000000 }));
+    const bigger = tc.draw(gs.integers({ minValue: headcount, maxValue: 1000000 }));
+    const size = companySize(headcount, 2), smallerWeight = companySize(bigger, 2);
+    assert.ok(smallerWeight > 0 && smallerWeight <= size && size <= 1);
   }, settings);
 });
 

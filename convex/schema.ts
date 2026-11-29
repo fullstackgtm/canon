@@ -5354,24 +5354,53 @@ export default defineSchema({
   })
     .index("by_orgId", ["orgId"])
     .index("by_userId", ["userId"])
+    .index("by_userId_and_orgId", ["userId", "orgId"])
     .index("by_unipileAccountId", ["unipileAccountId"])
     .index("by_status", ["status"]),
+
+  linkedinNetworkColleagueIndexes: defineTable({
+    orgId: v.id("organizations"),
+    published: v.number(),
+    building: v.optional(v.number()),
+    dirty: v.boolean(),
+    heartbeatAt: v.optional(v.number()),
+  }).index("by_orgId", ["orgId"]),
+
+  linkedinNetworkColleagues: defineTable({
+    orgId: v.id("organizations"), generation: v.number(), userId: v.id("users"),
+    publicIdentifier: v.string(), memberIdentifier: v.string(), name: v.string(),
+    companyId: v.string(), company: v.string(), months: v.number(), score: v.number(),
+  })
+    .index("by_orgId_generation_score", ["orgId", "generation", "score"])
+    .index("by_orgId_generation_userId_score", ["orgId", "generation", "userId", "score"]),
 
   linkedinNetworkProfiles: defineTable({ orgId: v.id("organizations"), ...networkProfile, fetchedAt: v.number() })
     .index("by_orgId_publicIdentifier", ["orgId", "publicIdentifier"]),
   linkedinNetworkEdges: defineTable({ orgId: v.id("organizations"), userId: v.id("users"), memberIdentifier: v.string(), publicIdentifier: v.string(), reportedAt: v.number(), headline: v.optional(v.string()), seenRun: v.optional(v.string()) })
     .index("by_orgId_userId_publicIdentifier", ["orgId", "userId", "publicIdentifier"]),
+  linkedinNetworkCompanies: defineTable({
+    orgId: v.id("organizations"), companyId: v.string(), headcount: v.union(v.number(), v.null()),
+    source: v.union(v.literal("blitz"), v.literal("fetchin"), v.literal("empty")), fetchedAt: v.number(),
+  }).index("by_orgId_companyId", ["orgId", "companyId"]),
+  linkedinNetworkCompanyCandidates: defineTable({
+    orgId: v.id("organizations"), userId: v.id("users"), purpose: v.union(v.literal("estimate"), v.literal("map")), companyId: v.string(),
+  }).index("by_orgId_userId_purpose_companyId", ["orgId", "userId", "purpose", "companyId"]),
 
   // Network counts summary for the Map my network panel, refreshed in bounded batches (status must not scan every edge).
   linkedinNetworkCounts: defineTable({
     orgId: v.id("organizations"), userId: v.id("users"),
-    stored: v.number(), missing: v.number(), stale: v.number(), countedAt: v.number(),
-    scan: v.optional(v.object({ after: v.string(), stored: v.number(), missing: v.number(), stale: v.number(), startedAt: v.number() })),
+    stored: v.number(), missing: v.number(), stale: v.number(), countedAt: v.number(), missingCompanies: v.optional(v.number()),
+    scan: v.optional(v.object({
+      after: v.string(), stored: v.number(), missing: v.number(), stale: v.number(), startedAt: v.number(),
+      missingCompanies: v.optional(v.number()), clearedCompanies: v.optional(v.boolean()), updatedAt: v.optional(v.number()),
+    })),
   }).index("by_orgId_userId", ["orgId", "userId"]),
 
   linkedinNetworkMaps: defineTable({
     orgId: v.id("organizations"), userId: v.id("users"), accountId: v.id("linkedinAccounts"),
-    phase: v.union(v.literal("relations"), v.literal("cleanup"), v.literal("enrich"), v.literal("done"), v.literal("cancelled"), v.literal("failed")),
+    phase: v.union(v.literal("relations"), v.literal("cleanup"), v.literal("enrich"), v.literal("companies"), v.literal("done"), v.literal("cancelled"), v.literal("failed")),
+    companyScan: v.optional(v.union(v.literal("clear"), v.literal("discover"))),
+    mappedAt: v.optional(v.number()),
     run: v.string(), refresh: v.boolean(), ownDone: v.optional(v.boolean()), cap: v.number(), reserved: v.number(), spent: v.number(),
     total: v.number(), done: v.number(), failed: v.number(), cursor: v.optional(v.string()), after: v.string(),
     startedAt: v.number(), updatedAt: v.number(), nextRefreshAt: v.number(), message: v.optional(v.string()),

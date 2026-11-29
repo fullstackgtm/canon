@@ -21,10 +21,16 @@ export const forContact = action({
     const prospect = await ctx.runQuery(internal.linkedinNetwork.profile, { orgId, publicIdentifier: identifier });
     if (!prospect?.jobs.length) return { identifier, stored: false, paths: [] };
     const profiles: Doc<"linkedinNetworkProfiles">[] = [], edges: Doc<"linkedinNetworkEdges">[] = [];
+    const headcounts = new Map<string, number>();
     let cursor: string | null = null;
     do {
       const page: PaginationResult<Doc<"linkedinNetworkProfiles">> = await ctx.runQuery(internal.linkedinNetwork.profilesPage, { orgId, paginationOpts: { numItems: 100, cursor } });
       profiles.push(...page.page); cursor = page.isDone ? null : page.continueCursor;
+    } while (cursor);
+    do {
+      const page: PaginationResult<Doc<"linkedinNetworkCompanies">> = await ctx.runQuery(internal.linkedinNetworkMap.companiesPage, { orgId, paginationOpts: { numItems: 500, cursor } });
+      for (const company of page.page) if (company.headcount !== null) headcounts.set(company.companyId, company.headcount);
+      cursor = page.isDone ? null : page.continueCursor;
     } while (cursor);
     cursor = null;
     do {
@@ -37,7 +43,7 @@ export const forContact = action({
       const owned = edges.filter(e => e.userId === userId);
       if (name && owned.length) members.push({ publicIdentifier: owned[0].memberIdentifier, name, connections: owned.map(e => e.publicIdentifier) });
     }
-    return { identifier, stored: profiles.some(p => p.publicIdentifier === identifier && p.jobs.length > 0), paths: warmPaths(profiles, members, identifier, monthNow(Date.now())).slice(0, 20) };
+    return { identifier, stored: profiles.some(p => p.publicIdentifier === identifier && p.jobs.length > 0), paths: warmPaths(profiles, members, identifier, monthNow(Date.now()), headcounts).slice(0, 20) };
   },
 });
 export const fetchHistory = action({

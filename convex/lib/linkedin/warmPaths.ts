@@ -16,7 +16,12 @@ export function publicIdentifier(value: string): string | null {
   } catch { return null; }
 }
 const employer = (name: string) => Boolean(name.trim()) && !/^(various companies|self[ -]employed|freelance|freelancer|independent)$/i.test(name.trim());
-function hops(a: NetworkProfile, b: NetworkProfile, sizes: Map<string, number>, now: number): Hop[] {
+export function companySize(headcount: number | undefined, storedPeople: number): number {
+  return headcount !== undefined && Number.isFinite(headcount) && headcount > 0
+    ? Math.min(1, Math.sqrt(50 / headcount))
+    : 1 / Math.sqrt(storedPeople);
+}
+export function hops(a: NetworkProfile, b: NetworkProfile, sizes: ReadonlyMap<string, number>, now: number, headcounts?: ReadonlyMap<string, number>): Hop[] {
   const result: Hop[] = [];
   for (const x of a.jobs) for (const y of b.jobs) {
     if (!x.cid || x.cid !== y.cid || x.start === null || y.start === null || !employer(x.co) || !employer(y.co)) continue;
@@ -26,11 +31,11 @@ function hops(a: NetworkProfile, b: NetworkProfile, sizes: Map<string, number>, 
     const age = Math.max(0, now - end);
     const recency = 1 - Math.min(1, Math.max(0, age - 36) / 144) * 0.5;
     result.push({ cid: x.cid, company: [x.co, y.co].sort()[0], months, start, end, titles: [x.t, y.t],
-      score: Math.min(months, 36) / 36 / Math.sqrt(sizes.get(x.cid) ?? 1) * recency });
+      score: Math.min(months, 36) / 36 * companySize(headcounts?.get(x.cid), sizes.get(x.cid) ?? 1) * recency });
   }
   return result.sort((x, y) => y.score - x.score || JSON.stringify(x).localeCompare(JSON.stringify(y)));
 }
-export function warmPaths(profiles: NetworkProfile[], members: { publicIdentifier: string; name: string; connections: string[] }[], prospectId: string, now: number): WarmPath[] {
+export function warmPaths(profiles: NetworkProfile[], members: { publicIdentifier: string; name: string; connections: string[] }[], prospectId: string, now: number, headcounts?: ReadonlyMap<string, number>): WarmPath[] {
   const byId = new Map(profiles.map((p) => [p.publicIdentifier, p]));
   const prospect = byId.get(prospectId);
   if (!prospect) return [];
@@ -43,7 +48,7 @@ export function warmPaths(profiles: NetworkProfile[], members: { publicIdentifie
     for (const id of new Set(member.connections)) {
       const via = byId.get(id);
       if (!via || id === prospectId || id === me.publicIdentifier) continue;
-      const first = hops(me, via, sizes, now)[0], second = hops(via, prospect, sizes, now)[0];
+      const first = hops(me, via, sizes, now, headcounts)[0], second = hops(via, prospect, sizes, now, headcounts)[0];
       if (!first || !second) continue;
       const path = { member: member.name, via: id, name: via.name ?? id, first, second, score: Math.min(first.score, second.score) };
       const old = best.get(id);

@@ -15,6 +15,9 @@ test("a shared job on each hop produces an introduction with its evidence", () =
   assert.equal(path.first.months, 10);
   assert.equal(path.second.months, 20);
   assert.equal(path.score, Math.min(path.first.score, path.second.score));
+  const [withHeadcount] = warmPaths(profiles, [{ publicIdentifier: "me", name: "Member", connections: ["x"] }], "y", 24080, new Map([["A", 50]]));
+  assert.ok(withHeadcount.first.score > path.first.score);
+  assert.equal(withHeadcount.second.score, path.second.score);
   assert.deepEqual(warmPaths(profiles, [{ publicIdentifier: "me", name: "Member", connections: [] }], "y", 24080), []);
   assert.deepEqual(warmPaths(profiles.map(p => ({ ...p, jobs: p.jobs.map(j => ({ ...j, co: "Various Companies" })) })), [{ publicIdentifier: "me", name: "Member", connections: ["x"] }], "y", 24080), []);
 });
@@ -29,7 +32,7 @@ test("org imports are idempotent, cannot assign an outside member and never retu
     "lib.ts": real => ({ ...real, userBelongsToOrg: async (_ctx: unknown, user: { orgId: string }, orgId: string) => user.orgId === orgId }),
   })["linkedinNetwork.ts"];
   const db = memoryDb({ users: [{ _id: "member", orgId: "one", name: "Member" }], linkedinNetworkProfiles: [{ _id: "other", orgId: "two", publicIdentifier: "via", jobs: [] }] });
-  const ctx = { db: { ...db, get: (_table: string, id: string) => db.get(id), replace: (_table: string, id: string, value: Record<string, unknown>) => db.replace(id, value) } };
+  const ctx = { db: { ...db, get: (_table: string, id: string) => db.get(id), replace: (_table: string, id: string, value: Record<string, unknown>) => db.replace(id, value) }, scheduler: { runAfter: async () => "scheduled" } };
   const input = { orgId: "one", userId: "member", memberIdentifier: "me", profiles: [{ publicIdentifier: "via", source: "import", exp: [{ cid: "1", co: "A", t: "CEO", s: { year: 2020, month: 1 }, e: null }] }], edges: ["via"], reportedAt: 1 };
   await loaded.importBatch.handler(ctx, input);
   await loaded.importBatch.handler(ctx, input);
@@ -97,4 +100,45 @@ test("an empty history result marks the profile checked without erasing stored j
   const row = await db.get("p") as any;
   assert.deepEqual([row.jobs, row.source], [[job], "import"]);
   assert.ok(row.fetchedAt > 1);
+});
+
+test("company enrichment meters both providers and caches only two successful empty answers", async () => {
+  const { loadConvex } = await import("./convexHandlers.ts");
+  const requests: { endpoint: string; body?: unknown; query?: unknown; idempotencyKey: string; maxCostUsd: number }[] = [];
+  const costs: number[] = [];
+  const responses: { status: number; body: unknown }[] = [];
+  const env = { CANONCRM_LOCAL_STACK: "true", CI: "false" };
+  const loaded = loadConvex(["lib/providers/networkCompany.ts"], {
+    "lib/treg.ts": real => ({ ...real, paidCallsAllowed: () => true }),
+    "lib/providers/treg.ts": real => ({ ...real, tregFor: async (capability: string, opts: typeof requests[number] & { onResponse: (r: unknown) => Promise<void> }) => {
+      assert.equal(capability, "company.enrich");
+      requests.push(opts);
+      const response = responses.shift()!;
+      await opts.onResponse({ status: response.status, callId: String(requests.length), costMicro: 1000 });
+      return response;
+    } }),
+    "lib/providers/meter.ts": real => ({ ...real, meter: async () => {} }),
+  }, { process: { env } })["lib/providers/networkCompany.ts"] as unknown as { fetchNetworkCompany: (ctx: unknown, orgId: string, id: string, key: string, onCost: (cost: number) => void) => Promise<object | null> };
+  const run = () => loaded.fetchNetworkCompany({}, "org", "1035", "daily", cost => costs.push(cost));
+  await assert.rejects(run, { code: "paid_calls_off" });
+  env.CANONCRM_LOCAL_STACK = "false";
+  env.CI = "true";
+  await assert.rejects(run, { code: "paid_calls_off" });
+  assert.equal(requests.length, 0);
+  env.CI = "false";
+  responses.push({ status: 200, body: { found: false } }, { status: 200, body: { companyId: "1035", employeeCount: 8000 } });
+  assert.deepEqual({ ...await run() }, { headcount: 8000, source: "fetchin" });
+  const url = "https://www.linkedin.com/company/1035/";
+  assert.deepEqual(requests.map(({ endpoint, maxCostUsd, idempotencyKey }) => [endpoint, maxCostUsd, idempotencyKey]), [
+    ["blitzapi.companies.enrich", 0.001, "daily:blitz"], ["fetchinio.linkedin.company.profile", 0.0015, "daily:fetchin"],
+  ]);
+  assert.deepEqual({ ...requests[0].body as object }, { company_linkedin_url: url });
+  assert.deepEqual({ ...requests[1].query as object }, { companyUrlOrUrn: url });
+  assert.deepEqual(costs, [1000, 2000]);
+  responses.push({ status: 200, body: { found: true, company: { employees_on_linkedin: 25 } } });
+  assert.deepEqual({ ...await run() }, { headcount: 25, source: "blitz" });
+  responses.push({ status: 503, body: null }, { status: 200, body: null });
+  assert.equal(await run(), null);
+  responses.push({ status: 200, body: { found: false } }, { status: 200, body: {} });
+  assert.deepEqual({ ...await run() }, { headcount: null, source: "empty" });
 });

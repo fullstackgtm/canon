@@ -1,4 +1,8 @@
 export const NETWORK_STALE_MS = 30 * 24 * 60 * 60 * 1000;
+export const COMPANY_STALE_MS = 180 * 24 * 60 * 60 * 1000;
+export function needsNetworkCompany(company: { fetchedAt: number } | null, now: number): boolean {
+  return !company || company.fetchedAt <= now - COMPANY_STALE_MS;
+}
 // A recent profile counts as fetched even with no jobs: both providers already came back empty for it.
 export function needsNetworkHistory(profile: { jobs: unknown[]; fetchedAt: number; headline?: string } | null, headline: string | undefined, refresh: boolean, now: number): boolean {
   const stale = !profile || profile.fetchedAt < now - NETWORK_STALE_MS;

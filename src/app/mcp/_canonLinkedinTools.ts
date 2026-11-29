@@ -19,10 +19,19 @@ export const canonLinkedinTools: CanonTool[] = [
     },
   ),
   groupTool(
+    "canon_linkedin_network",
+    "The workspace's LinkedIn colleagues, ranked by shared-job strength. Each person is a connection of the listed member and worked with them at the same company for at least three months.",
+    {
+      summary: q(api.linkedinNetworkColleagues.summary, "{} -> { totalMembers, mappedMembers: [{ userId, name }], generation, indexing }"),
+      list: q(api.linkedinNetworkColleagues.list, "{ generation (from summary), memberId?, paginationOpts: { numItems: 1..6, cursor: string | null } } -> { page, isDone, continueCursor }; advance with continueCursor even if a filtered page is empty"),
+    },
+  ),
+  groupTool(
     "canon_linkedin_warm_paths",
     "Warm paths to a person (docs/module-plans/linkedin-warm-paths.md): an org member worked with X, and X worked with this person, each a shared job at the same LinkedIn company with at least 3 overlapping months. Built from the org's stored LinkedIn network; strongest path first.",
     {
       networkStatus: q(api.linkedinNetworkMap.status, "{} -> own network counts, credit estimate and live mapping progress"),
+      indexNetwork: m(api.linkedinNetworkColleagues.ensureIndexed, "{}. Build the colleague index for existing networks if absent. Uses stored data only."),
       mapNetwork: m(api.linkedinNetworkMap.start, "{ confirmedCap: number }. Confirm the current estimate in workspace credits; pull your connections and enrich under this cap. Enables monthly changed-headline refresh under the same cap."),
       recountNetwork: m(api.linkedinNetworkMap.recount, "{}. Refresh your stored network counts in the background; networkStatus shows counting until done."),
       cancelNetwork: m(api.linkedinNetworkMap.cancel, "{}. Cancel your network mapping and monthly refresh; the in-flight call settles first."),

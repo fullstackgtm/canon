@@ -4,6 +4,7 @@ import { internalMutation, internalQuery } from "./_generated/server";
 import { userBelongsToOrg } from "./lib";
 import { importProfile, networkProfile } from "./lib/linkedin/networkValidators";
 import { publicIdentifier } from "./lib/linkedin/warmPaths";
+import { queueColleagueRefresh } from "./linkedinNetworkColleagues";
 
 export const saveProfile = internalMutation({
   args: { orgId: v.id("organizations"), profile: v.object(networkProfile) },
@@ -42,6 +43,7 @@ export const importBatch = internalMutation({
       const row = { orgId: args.orgId, userId: args.userId, memberIdentifier, publicIdentifier: id, reportedAt: args.reportedAt };
       if (old) await ctx.db.replace("linkedinNetworkEdges", old._id, row); else await ctx.db.insert("linkedinNetworkEdges", row);
     }
+    await queueColleagueRefresh(ctx, args.orgId);
     return { profiles: args.profiles.length, edges: args.edges.length };
   },
 });

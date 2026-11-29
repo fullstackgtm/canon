@@ -54,6 +54,8 @@ function pageHarness(statuses: string[]) {
     // The canvas is visual; these tests read the list view it switches with.
     "@/components/flow/flow-canvas": { FlowSwitch: ({ list }: { list: ReactNode }) => list, FlowCanvas: () => null, FlowRows: () => null },
     "@/components/ui/select": { SelectField: ({ options, value, disabled, "aria-label": label }: { options: { value: string; label: ReactNode }[]; value: string; disabled?: boolean; "aria-label"?: string }) => createElement("button", { type: "button", role: "combobox", "aria-label": label, disabled }, options.find((o) => o.value === value)?.label) },
+    "@/components/integration-gate": { IntegrationGate: childrenOnly, useIntegrationAvailable: () => true },
+    "./linkedin-tabs": { LinkedInTabs: empty },
     "./segment-breakdown": { SegmentBreakdown: () => null },
     "./cadence-insights": { CadenceActivity: ({ cadences }: { cadences: unknown[] }) => createElement("section", { "aria-label": "Activity across cadences", "data-cadences": cadences.length }), pct: (n: number | null) => n === null ? "–" : `${n}%` },
     "../integrations/linkedin-card": { AccountSettings: (props: unknown) => { settingsProps = props; return createElement("form", { "aria-label": "Account settings" }); }, IntakeSettings: () => null },
