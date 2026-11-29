@@ -6,7 +6,7 @@
  */
 import { api } from "../../../convex/_generated/api.js";
 import type { CanonTool } from "./_canonTools.ts";
-import { a, groupTool, q } from "./_canonJobTools.ts";
+import { a, groupTool, m, q } from "./_canonJobTools.ts";
 
 export const canonLinkedinTools: CanonTool[] = [
   groupTool(
@@ -22,6 +22,9 @@ export const canonLinkedinTools: CanonTool[] = [
     "canon_linkedin_warm_paths",
     "Warm paths to a person (docs/module-plans/linkedin-warm-paths.md): an org member worked with X, and X worked with this person, each a shared job at the same LinkedIn company with at least 3 overlapping months. Built from the org's stored LinkedIn network; strongest path first.",
     {
+      networkStatus: q(api.linkedinNetworkMap.status, "{} -> own network counts, credit estimate and live mapping progress"),
+      mapNetwork: m(api.linkedinNetworkMap.start, "{ confirmedCap: number }. Confirm the current estimate in workspace credits; pull your connections and enrich under this cap. Enables monthly changed-headline refresh under the same cap."),
+      cancelNetwork: m(api.linkedinNetworkMap.cancel, "{}. Cancel your network mapping and monthly refresh; the in-flight call settles first."),
       forContact: a(api.linkedinWarmPaths.forContact, "{ contactId } -> { identifier, stored (the person's job history is stored), paths: [{ score, member, via, name, first: hop, second: hop }] } (each hop: the shared company, overlap months and both titles)"),
       fetchHistory: a(api.linkedinWarmPaths.fetchHistory, "{ contactId } -> { message }. Fetches the person's job history from a paid provider and charges credits; needs edit access to the person."),
     },

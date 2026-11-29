@@ -5359,8 +5359,17 @@ export default defineSchema({
 
   linkedinNetworkProfiles: defineTable({ orgId: v.id("organizations"), ...networkProfile, fetchedAt: v.number() })
     .index("by_orgId_publicIdentifier", ["orgId", "publicIdentifier"]),
-  linkedinNetworkEdges: defineTable({ orgId: v.id("organizations"), userId: v.id("users"), memberIdentifier: v.string(), publicIdentifier: v.string(), reportedAt: v.number() })
+  linkedinNetworkEdges: defineTable({ orgId: v.id("organizations"), userId: v.id("users"), memberIdentifier: v.string(), publicIdentifier: v.string(), reportedAt: v.number(), headline: v.optional(v.string()), seenRun: v.optional(v.string()) })
     .index("by_orgId_userId_publicIdentifier", ["orgId", "userId", "publicIdentifier"]),
+
+  linkedinNetworkMaps: defineTable({
+    orgId: v.id("organizations"), userId: v.id("users"), accountId: v.id("linkedinAccounts"),
+    phase: v.union(v.literal("relations"), v.literal("cleanup"), v.literal("enrich"), v.literal("done"), v.literal("cancelled"), v.literal("failed")),
+    run: v.string(), refresh: v.boolean(), ownDone: v.optional(v.boolean()), cap: v.number(), reserved: v.number(), spent: v.number(),
+    total: v.number(), done: v.number(), failed: v.number(), cursor: v.optional(v.string()), after: v.string(),
+    startedAt: v.number(), updatedAt: v.number(), nextRefreshAt: v.number(), message: v.optional(v.string()),
+    lease: v.optional(v.string()), leaseUntil: v.optional(v.number()), cancel: v.boolean(),
+  }).index("by_orgId_userId", ["orgId", "userId"]).index("by_nextRefreshAt", ["nextRefreshAt"]),
 
   // A LinkedIn cadence: one invite, then up to five messages, sent from one
   // connected account (docs/linkedin-cadences.md, convex/lib/linkedin/cadence.ts).

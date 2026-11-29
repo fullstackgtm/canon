@@ -1,3 +1,4 @@
+import { canReserveNetwork, needsNetworkHistory, NETWORK_STALE_MS } from "../convex/lib/linkedin/networkMap.ts";
 import { warmPaths } from "../convex/lib/linkedin/warmPaths.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -395,5 +396,17 @@ test("warm paths require both overlaps, bound scores by both hops and ignore inp
       assert.ok(path.first.months >= 3 && path.second.months >= 3);
     }
     assert.deepEqual(paths, warmPaths(profiles.toReversed().map(p => ({ ...p, jobs: p.jobs.toReversed() })), members, "target", 24100));
+  }, settings);
+});
+
+test("network mapping reservations cannot exceed the confirmed cap and unchanged headlines never refresh", () => {
+  hegel.test(tc => {
+    const cap = tc.draw(gs.integers({ minValue: 0, maxValue: 10000 }));
+    let reserved = 0;
+    const attempts = tc.draw(gs.integers({ minValue: 0, maxValue: 11000 }));
+    for (let i = 0; i < attempts; i++) if (canReserveNetwork(cap, reserved)) reserved++;
+    assert.ok(reserved <= cap);
+    const headline = tc.draw(label);
+    assert.equal(needsNetworkHistory({ jobs: [{}], fetchedAt: 0, headline }, headline, true, NETWORK_STALE_MS * 2), false);
   }, settings);
 });

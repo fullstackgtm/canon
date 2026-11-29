@@ -127,7 +127,7 @@ export function profileOf(raw: unknown): Profile | null {
 }
 
 /** `connectedAt` is when LinkedIn made the connection (the acceptance), when Unipile says. */
-export type Relation = { memberId: string | null; publicIdentifier: string | null; connectedAt: number | null };
+export type Relation = { memberId: string | null; publicIdentifier: string | null; connectedAt: number | null; headline?: string };
 
 /** A Unipile timestamp (ms, seconds or ISO text) as ms, or null. */
 export function timeOf(raw: unknown): number | null {
@@ -147,8 +147,8 @@ async function listOrEmpty(get: () => Promise<{ items?: unknown[] }>): Promise<u
 }
 
 function relationOf(raw: unknown): Relation | null {
-  const r = raw as { member_id?: unknown; public_identifier?: unknown; created_at?: unknown };
-  const out = { memberId: str(r?.member_id), publicIdentifier: str(r?.public_identifier), connectedAt: timeOf(r?.created_at) };
+  const r = raw as { member_id?: unknown; public_identifier?: unknown; created_at?: unknown; headline?: unknown };
+  const out = { memberId: str(r?.member_id), publicIdentifier: str(r?.public_identifier), connectedAt: timeOf(r?.created_at), ...(str(r?.headline) ? { headline: str(r.headline)! } : {}) };
   return out.memberId || out.publicIdentifier ? out : null;
 }
 
@@ -400,7 +400,7 @@ export function createUnipileClient(config: UnipileConfig) {
 
     /** The sender's connections, one page. Unipile doesn't document the order, so callers read a few pages. */
     async relations(accountId: string, cursor?: string): Promise<{ items: Relation[]; cursor: string | null }> {
-      const out = await call<{ items?: unknown[]; cursor?: unknown }>("GET", `/users/relations?account_id=${encodeURIComponent(accountId)}&limit=500${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
+      const out = await call<{ items?: unknown[]; cursor?: unknown }>("GET", `/users/relations?account_id=${encodeURIComponent(accountId)}&limit=1000${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
       return { items: (out.items ?? []).flatMap((r) => { const x = relationOf(r); return x ? [x] : []; }), cursor: str(out.cursor) };
     },
 

@@ -33,3 +33,11 @@ export function linkedinClientOrThrow(capability: Extract<ProviderCapability, `l
   if (!r.client) throw new ConvexError(r.reason);
   return r;
 }
+
+/** The local stack's stand-in for Unipile relations (no network, $0): three made-up connections after a short delay. */
+export function localRelationsClient(): UnipileClient {
+  return createUnipileClient({ apiKey: "local-fixture", dsn: "fixture.invalid", fetchImpl: async () => {
+    await new Promise(resolve => setTimeout(resolve, 3000));
+    return new Response(JSON.stringify({ items: [1, 2, 3].map(i => ({ public_identifier: `local-colleague-${i}`, headline: `Engineer ${i}` })) }), { status: 200 });
+  } });
+}
