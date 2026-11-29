@@ -390,6 +390,13 @@ export function industryNormSql(col: string): string {
 
 const MAP_SQL = `MAP {${[...BY_NORM].map(([n, k]) => `${sqlLit(n)}: ${sqlLit(k)}`).join(", ")}}`;
 
+const NORMS_BY_KEY = new Map<IndustryKey, string[]>();
+for (const [name, key] of BY_NORM) {
+  const names = NORMS_BY_KEY.get(key) ?? [];
+  names.push(name);
+  NORMS_BY_KEY.set(key, names);
+}
+
 /** SQL for industryKey(col), and NULL for an empty value. */
 export function industryKeySql(col: string): string {
   return `CASE WHEN ${col} IS NULL OR trim(${col}) = '' THEN NULL ELSE coalesce(${MAP_SQL}[${industryNormSql(col)}], '${UNMAPPED_PREFIX}' || lower(trim(${col}))) END`;
@@ -401,6 +408,13 @@ export function industryKeySql(col: string): string {
  */
 export function industryFilterKeys(values: readonly string[]): string[] {
   return [...new Set(values.map((v) => (v === "__none__" || v.startsWith(UNMAPPED_PREFIX) ? v : industryKey(v))))];
+}
+
+/** Match canonical filter keys without mapping every row through the full industry dictionary. */
+export function industryFilterSql(col: string, keys: readonly IndustryKey[]): string {
+  if (keys.some((key) => key.startsWith(UNMAPPED_PREFIX))) return `${industryKeySql(col)} IN (${keys.map(sqlLit).join(",")})`;
+  const names = [...new Set(keys.flatMap((key) => NORMS_BY_KEY.get(key) ?? []))];
+  return names.length ? `${industryNormSql(col)} IN (${names.map(sqlLit).join(",")})` : "FALSE";
 }
 
 const SOURCE_NAMES = new Map<IndustryKey, string[]>();

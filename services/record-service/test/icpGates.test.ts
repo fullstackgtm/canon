@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { startApp, tempDir } from "./helpers.ts";
+import { all, lit } from "../src/db.ts";
+import { industryFilterKeys, industryKeySql } from "../src/core/kernel/industries.ts";
 
 const gate = (id: string, over: Record<string, unknown> = {}) => ({
   id, base: 10, max: 75, industries: {}, countries: {}, employees: [], excludeIndustries: [], excludeCountries: [], custom: [], ...over,
@@ -133,6 +135,37 @@ describe("ICP gates (contract 1.14.0)", () => {
 });
 
 describe("canonical industries (contract 1.17.0)", () => {
+  it("keeps canonical industry list results equal to the original key predicate", async () => {
+    const { app, client } = await startApp({ dataDir: tempDir("rs-ind-filter-") });
+    const ws = client.ws("ind-filter");
+    const values = [undefined, "", "  ", "Software", "SOFTWARE DEVELOPMENT", "computer_software", "Computer / Software",
+      "software\tdevelopment", "software and and development", "software\u00a0development", "Quantum Widgets", "QUANTUM WIDGETS",
+      "__none__", "~literal", "Banking", "Financial Services", "Fintech"];
+    try {
+      await ws.post("provision");
+      assert.equal((await ws.post("accounts/upsert", { source: "t", idempotencyKey: "seed", records: values.map((industry, i) => ({
+        domain: `industry-${i}.example.com`, name: `Company ${String(i).padStart(2, "0")}`,
+        ...(industry === undefined ? {} : { industry }), ownerId: i % 2 ? "rep-b" : "rep-a",
+      })) })).status, 200);
+      for (const industry of [["Software"], ["computer_software"], ["Fintech"], ["Quantum Widgets"], ["~software"],
+        ["~software\u00a0development"], ["~~literal"], ["~__none__"], ["__none__"], ["Software", "Quantum Widgets", "__none__"]]) {
+        for (const ownerId of [undefined, "rep-a"]) {
+          const keys = industryFilterKeys(industry), named = keys.filter((k) => k !== "__none__");
+          const terms = named.length ? [`${industryKeySql("industry")} IN (${named.map(lit).join(",")})`] : [];
+          if (keys.includes("__none__")) terms.push("industry IS NULL OR trim(industry) = ''");
+          const expected = await app.registry.with("ind-filter", (w) => w.read((c) => all(c,
+            `SELECT id FROM accounts WHERE deletedAt IS NULL AND (${terms.join(" OR ")})${ownerId ? ` AND ownerId = ${lit(ownerId)}` : ""} ORDER BY name, id`)));
+          const result = await ws.post("accounts/list", { filter: { industry, ...(ownerId ? { ownerId } : {}) }, sort: { field: "name", dir: "asc" }, limit: 100 });
+          assert.equal(result.status, 200);
+          assert.deepEqual(result.json.rows.map((r: any) => r.id), expected.map((r) => r.id));
+          assert.equal(result.json.total, expected.length);
+        }
+      }
+    } finally {
+      await app.shutdown();
+    }
+  });
+
   it("groups, filters and gates every source's spelling of an industry as one, and keeps unmapped values apart", async () => {
     const { app, client } = await startApp({ dataDir: tempDir("rs-ind-") });
     const ws = client.ws("ind");

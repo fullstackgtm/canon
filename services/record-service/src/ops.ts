@@ -6,7 +6,7 @@ import type {
 } from "./contract.ts";
 import { all, compact, lit, one, type Params } from "./db.ts";
 import { NONE, REGION_OF_COUNTRY, SIZE_BANDS } from "./core/kernel/dimensions.ts";
-import { industryFilterKeys, industryKey, industryKeySql } from "./core/kernel/industries.ts";
+import { industryFilterKeys, industryFilterSql, industryKey, industryKeySql } from "./core/kernel/industries.ts";
 import { HttpError } from "./errors.ts";
 import { accountSql } from "./icpTree.ts";
 import { LEDGER_OWNED } from "./register.ts";
@@ -82,7 +82,7 @@ export function whereFor(f: AccountFilter = {}): { sql: string; params: Params }
     // Canonical industries (1.17.0): any source's spelling of a value matches the same accounts.
     const keys = industryFilterKeys(f.industry);
     const named = keys.filter((k) => k !== NONE);
-    const ors = named.length ? [`${INDUSTRY_KEY} IN (${named.map(lit).join(",")})`] : [];
+    const ors = named.length ? [industryFilterSql("industry", named)] : [];
     if (keys.includes(NONE)) ors.push(`industry IS NULL OR trim(industry) = ''`);
     parts.push(`(${ors.join(" OR ")})`);
   }
