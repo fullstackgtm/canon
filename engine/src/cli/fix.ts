@@ -294,7 +294,7 @@ export async function fixCommand(args: string[]) {
   const claimed = await store.claimApply(plan.id, { provider, source: "fix" });
   const { claimId } = claimed;
   const claimedVerification = verifyApprovalDigests(
-    claimed.stored.plan.operations,
+    claimed.stored.plan,
     claimed.stored.approvedOperationIds,
     claimed.stored.valueOverrides,
     claimed.stored.approvalDigests,

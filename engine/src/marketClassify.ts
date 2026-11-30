@@ -203,7 +203,7 @@ export async function classifyMarket(
       const seen = new Set(readings.map((reading) => reading.claimId));
       const problems = claimIds.filter((claimId) => !seen.has(claimId)).map((claimId) => `missing reading for ${claimId}`);
       const candidate = readings.map((reading) => toObservation(reading, vendorId));
-      const failures = verifyEvidenceSpans(candidate, textByHash);
+      const failures = verifyEvidenceSpans(candidate, { entries: vendorEntries, textByHash });
       return { readings, problems, failures };
     };
 

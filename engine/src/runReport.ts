@@ -7,6 +7,7 @@
  * it never throws and never changes the CLI's exit code or output. Reporting is
  * pure added value for users who granted it.
  */
+import { postBrokerJson } from "./brokerHttp.ts";
 import { getCredential } from "./credentials.ts";
 import type { ProgressListener, ProgressSnapshot } from "./progress.ts";
 
@@ -195,29 +196,24 @@ function sendHeartbeat(
   inflightHeartbeat = controller;
   const timer = setTimeout(() => controller.abort(), HEARTBEAT_TIMEOUT_MS);
   (timer as { unref?: () => void }).unref?.();
-  void fetchImpl(`${broker.baseUrl}/api/cli/run`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${broker.accessToken}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      command: context.command,
-      clientRunId: context.clientRunId,
-      status: "in_progress",
-      startedAt: context.startedAt,
-      finishedAt: at,
-      durationMs: at - context.startedAt,
-      progress: {
-        // Stage names + counts only — never CRM field values.
-        stage: snapshot.stage,
-        stageIndex: snapshot.stageIndex,
-        stageCount: snapshot.stageCount,
-        itemsDone: snapshot.itemsDone,
-        itemsTotal: snapshot.itemsTotal,
-        note: snapshot.note,
-        heartbeatAt: at,
-      },
-    }),
-    signal: controller.signal,
-  })
+  void postBrokerJson(broker, "/api/cli/run", {
+    command: context.command,
+    clientRunId: context.clientRunId,
+    status: "in_progress",
+    startedAt: context.startedAt,
+    finishedAt: at,
+    durationMs: at - context.startedAt,
+    progress: {
+      // Stage names + counts only — never CRM field values.
+      stage: snapshot.stage,
+      stageIndex: snapshot.stageIndex,
+      stageCount: snapshot.stageCount,
+      itemsDone: snapshot.itemsDone,
+      itemsTotal: snapshot.itemsTotal,
+      note: snapshot.note,
+      heartbeatAt: at,
+    },
+  }, controller.signal, fetchImpl)
     .catch(() => {
       // fire-and-forget
     })
@@ -258,24 +254,19 @@ export async function flushRunReport(
 
   const finishedAt = Date.now();
   try {
-    await fetch(`${broker.baseUrl.replace(/\/+$/, "")}/api/cli/run`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${broker.accessToken}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        command: identity.command,
-        clientRunId: identity.clientRunId,
-        status,
-        startedAt,
-        finishedAt,
-        durationMs: finishedAt - startedAt,
-        counts,
-        findings: findings?.length ? findings : undefined,
-        crm,
-        events: events.length ? events : undefined,
-        error,
-      }),
-      signal: AbortSignal.timeout(4000),
-    });
+    await postBrokerJson({ baseUrl: broker.baseUrl, accessToken: broker.accessToken }, "/api/cli/run", {
+      command: identity.command,
+      clientRunId: identity.clientRunId,
+      status,
+      startedAt,
+      finishedAt,
+      durationMs: finishedAt - startedAt,
+      counts,
+      findings: findings?.length ? findings : undefined,
+      crm,
+      events: events.length ? events : undefined,
+      error,
+    }, AbortSignal.timeout(4000));
   } catch {
     // Observability is best-effort; never affect the CLI outcome.
   }

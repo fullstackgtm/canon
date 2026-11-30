@@ -2,6 +2,7 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { postBrokerJson } from "../brokerHttp.ts";
 import { auditSnapshot, defaultPolicy } from "../audit.ts";
 import { loadConfig, mergePolicy, resolveConfiguredRules, rulePackageTrustFromCli } from "../config.ts";
 import { getCredential, resolveHubspotConnection } from "../credentials.ts";
@@ -49,9 +50,13 @@ export async function snapshotCommand(args: string[]) {
   const archive = option(args, "--archive");
   if (archive) {
     const dir = resolve(process.cwd(), archive);
+    const timestamp = typeof snapshot.generatedAt === "string" ? snapshot.generatedAt.replace(/[:.]/g, "-") : "";
+    if (typeof snapshot.provider !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(snapshot.provider) || !/^[0-9][0-9TZ+_-]*$/.test(timestamp)) {
+      throw new Error("Snapshot provider or timestamp cannot be used in an archive filename.");
+    }
+    const fileName = `${snapshot.provider}-${timestamp}.json`;
     const { mkdirSync } = await import("node:fs");
     mkdirSync(dir, { recursive: true });
-    const fileName = `${snapshot.provider}-${snapshot.generatedAt.replace(/[:.]/g, "-")}.json`;
     const path = resolve(dir, fileName);
     writeFileSync(path, serialized);
     console.log(`Archived snapshot to ${path}`);
@@ -127,6 +132,7 @@ async function reportHubspotDeepLinkBase(): Promise<void> {
     const connection = await resolveHubspotConnection();
     if (!connection?.accessToken) return;
     const response = await fetch("https://api.hubapi.com/account-info/v3/details", {
+      redirect: "manual",
       headers: { Authorization: `Bearer ${connection.accessToken}` },
     });
     if (!response.ok) return;
@@ -154,15 +160,12 @@ async function registerHubspotWithBroker(): Promise<void> {
     if (!broker?.baseUrl || !broker.accessToken) return; // only when paired
     const connection = await resolveHubspotConnection();
     if (!connection?.accessToken) return;
-    const response = await fetch(`${broker.baseUrl.replace(/\/+$/, "")}/api/cli/integration`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${broker.accessToken}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ provider: "hubspot", token: connection.accessToken }),
-      signal: AbortSignal.timeout(8000),
-    });
+    const response = await postBrokerJson(
+      { baseUrl: broker.baseUrl, accessToken: broker.accessToken },
+      "/api/cli/integration",
+      { provider: "hubspot", token: connection.accessToken },
+      AbortSignal.timeout(8000),
+    );
     if (response.ok) {
       console.error(
         `Registered HubSpot with ${broker.baseUrl} — it now shows on the dashboard's Integrations page.`,
@@ -238,7 +241,7 @@ export async function audit(args: string[]) {
   // effort and HubSpot-only for now; never blocks or fails the audit.
   if (option(args, "--provider") === "hubspot") {
     await reportHubspotDeepLinkBase();
-    await registerHubspotWithBroker();
+    if (args.includes("--register-hubspot") && !args.includes("--dry-run")) await registerHubspotWithBroker();
   }
   const out = option(args, "--out");
   if (out) {

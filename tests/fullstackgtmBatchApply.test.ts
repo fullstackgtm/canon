@@ -463,3 +463,114 @@ test("hubspot 403 names the endpoint and the scope it needs", async () => {
   });
   await assert.rejects(connector.readField("deal", "1", "amount"), /403 on GET \/crm\/v3\/objects\/deals\/1: .*crm\.objects\.deals\.read/);
 });
+
+test("a lone Salesforce field write rejects drift after a capital T", async () => {
+  const queries: string[] = [];
+  const connector = createSalesforceConnector({
+    getConnection: () => ({ accessToken: "sf", instanceUrl: "https://org.my.salesforce.com" }),
+    fetchImpl: async (input) => {
+      const url = new URL(String(input));
+      queries.push(url.searchParams.get("q") ?? url.pathname);
+      return Response.json({ done: true, records: [{ Id: "d1", NextStep: "Team changed" }] });
+    },
+  });
+  const operation = setFieldOp("op", "d1", "Team expected");
+  const run = await applyPatchPlan(connector, planWith([operation]), { approvedOperationIds: [operation.id] });
+  assert.deepEqual(run.results.map((result) => result.status), ["conflict"]);
+  assert.equal(queries.length, 1);
+  assert.match(queries[0], /^SELECT Id, NextStep /);
+});
+
+test("HubSpot confirms batched writes by record ID, including two writes to the same record", async () => {
+  let writes = 0;
+  const connector = createHubspotConnector({
+    getAccessToken: () => "token",
+    fetchImpl: async (input, init) => {
+      assert.equal(init?.redirect, "manual");
+      if (String(input).endsWith("/batch/read")) {
+        return Response.json({ results: ["d1", "d2"].map((id) => ({ id, properties: { hs_next_step: "old", dealname: "old" } })) });
+      }
+      writes++;
+      return Response.json({ results: [{ id: "d1" }] });
+    },
+  });
+  const ops = [setFieldOp("first", "d1"), { ...setFieldOp("second", "d1"), field: "name" }, setFieldOp("unconfirmed", "d2")];
+  const run = await applyPatchPlan(connector, planWith(ops), { approvedOperationIds: ops.map((op) => op.id) });
+  assert.deepEqual(run.results.map((result) => result.status), ["applied", "applied", "failed"]);
+  assert.equal(writes, 1);
+});
+
+test("a missing create batch receipt fails without a serial write and refreshes snapshot checks", async () => {
+  let refreshes = 0;
+  let writes = 0;
+  const connector: GtmConnector = {
+    provider: "mock",
+    async fetchSnapshot() {
+      refreshes++;
+      return { provider: "mock", generatedAt: "2026-06-14", users: [], accounts: [], contacts: [], deals: [], activities: [] };
+    },
+    async applyCreateContactsBatch() { return [{ operationId: "first", status: "applied" }]; },
+    async applyOperation(op) { writes++; return { operationId: op.id, status: "applied" }; },
+  };
+  const ops = [createOp("first", "first@x.io"), createOp("second", "second@x.io"), createOp("third", "third@x.io")];
+  const plan: PatchPlan = { ...planWith(ops), guards: [{ objectType: "deal", expect: "none", where: ["stage=contractsent"] }] };
+  const run = await applyPatchPlan(connector, plan, { approvedOperationIds: ops.map((op) => op.id) });
+  assert.deepEqual(run.results.map((result) => result.status), ["applied", "failed", "failed"]);
+  assert.equal(writes, 0);
+  assert.equal(refreshes, 2);
+});
+
+test("an irreversible drift conflict skips earlier operations in its group", async () => {
+  let writes = 0;
+  const connector: GtmConnector = {
+    provider: "mock",
+    async fetchSnapshot() {
+      return { provider: "mock", generatedAt: "2026-06-14", users: [], accounts: [], contacts: [], deals: [], activities: [] };
+    },
+    async applyOperation(op) { writes++; return { operationId: op.id, status: "applied" }; },
+  };
+  const ops = [setFieldOp("first"), archiveOp("missing")].map((op) => ({ ...op, groupId: "migration" }));
+  const run = await applyPatchPlan(connector, planWith(ops), { approvedOperationIds: ops.map((op) => op.id) });
+  assert.deepEqual(run.results.map((result) => result.status), ["skipped", "conflict"]);
+  assert.equal(writes, 0);
+});
+
+test("HubSpot resolves contacts through their configured match property and leaves ambiguous POSTs unretried", async () => {
+  let writes = 0;
+  const connector = createHubspotConnector({
+    getAccessToken: () => "token",
+    fieldMappings: { contacts: { email: "work_email" } },
+    sleep: async () => {},
+    fetchImpl: async (input, init) => {
+      const body = JSON.parse(String(init?.body));
+      if (String(input).endsWith("/search")) {
+        assert.equal(body.filterGroups[0].filters[0].propertyName, "work_email");
+        return Response.json({ results: [] });
+      }
+      writes++;
+      return new Response(null, { status: 503 });
+    },
+  });
+  const ops = ["first", "second", "third"].map((id) => createOp(id, `${id}@x.io`));
+  const results = await connector.applyCreateContactsBatch!(ops);
+  assert.deepEqual(results.map((result) => result.status), ["failed", "failed", "failed"]);
+  assert.equal(writes, 1);
+});
+
+test("HubSpot batch archive accepts 204 No Content and fails closed on omitted 207 results", async () => {
+  let mode: "204" | "207" = "204";
+  const connector = createHubspotConnector({
+    getAccessToken: () => "token",
+    fetchImpl: async (input) => {
+      assert.match(String(input), /\/contacts\/batch\/archive$/);
+      if (mode === "204") return new Response(null, { status: 204 });
+      return Response.json({ results: [{ id: "c1" }] }, { status: 207 });
+    },
+  });
+  const ops = [archiveOp("c1"), archiveOp("c2")].map((op, i) => ({ ...op, id: `arch_${i}`, objectType: "contact" as const }));
+  const ok204 = await connector.applyBatch!(ops);
+  assert.deepEqual(ok204.map((r) => r.status), ["applied", "applied"]);
+  mode = "207";
+  const partial207 = await connector.applyBatch!(ops);
+  assert.deepEqual(partial207.map((r) => r.status), ["applied", "failed"]);
+});

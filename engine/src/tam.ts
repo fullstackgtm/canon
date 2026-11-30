@@ -432,7 +432,7 @@ export function projectEta(model: TamModel, timeline: TamCoverage[]): TamEta | n
 // ── Profile-scoped store ──────────────────────────────────────────────────────
 
 function safeName(name: string): string {
-  if (!/^[\w.-]+$/.test(name)) throw new Error(`tam: invalid name "${name}" (use letters, digits, . _ -)`);
+  if (name === "." || name === ".." || !/^[\w.-]+$/.test(name)) throw new Error(`tam: invalid name "${name}" (use letters, digits, . _ -)`);
   return name;
 }
 

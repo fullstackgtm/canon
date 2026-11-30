@@ -1,8 +1,8 @@
-import { chmodSync, closeSync, mkdirSync, openSync, readdirSync, unlinkSync } from "node:fs";
+import { chmodSync, closeSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { credentialsDir, ensureSecureHomeDir, writeSecureFile } from "./credentials.ts";
-import { computeApprovalDigests, loadOrCreateSigningKey } from "./integrity.ts";
+import { computeApprovalDigests, loadOrCreateSigningKey, verifyApprovalDigests } from "./integrity.ts";
 import { assertNoSymlinkComponents, readSecureRegularFile, UnsafeManagedPathError } from "./secureFile.ts";
 import type { ApprovalStatus, PatchPlan, PatchPlanRun } from "./types.ts";
 
@@ -136,24 +136,59 @@ export function createFilePlanStore(directory?: string): PlanStore {
     return stored;
   }
 
+  function recoverStaleLock(lockPath: string): void {
+    const original = lstatSync(lockPath);
+    if (!original.isFile()) return;
+    const { pid, createdAt } = JSON.parse(readSecureRegularFile(lockPath)) as { pid: number; createdAt: number };
+    if (!Number.isSafeInteger(pid) || pid <= 0 || !Number.isFinite(createdAt) || Date.now() - createdAt < 60_000) return;
+    try {
+      process.kill(pid, 0);
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") return;
+    }
+    // Serialize reapers for this inode so a late reaper cannot unlink a fresh lock.
+    const recoveryPath = `${lockPath}.recovery-${original.ino}`;
+    const recovery = openSync(recoveryPath, "wx", 0o600);
+    try {
+      const current = lstatSync(lockPath);
+      if (current.dev === original.dev && current.ino === original.ino && current.birthtimeMs === original.birthtimeMs) {
+        unlinkSync(lockPath);
+      }
+    } finally {
+      closeSync(recovery);
+      unlinkSync(recoveryPath);
+    }
+  }
+
   function withPlanLock<T>(planId: string, action: () => T): T {
     ensurePlanDirectory();
     const lockPath = `${pathFor(planId)}.lock`;
-    let fd: number;
+    const candidate = `${lockPath}.${randomUUID()}`;
+    writeFileSync(candidate, JSON.stringify({ pid: process.pid, createdAt: Date.now() }), { flag: "wx", mode: 0o600 });
     try {
-      fd = openSync(lockPath, "wx", 0o600);
-    } catch (error) {
-      const code = error instanceof Error && "code" in error ? String(error.code) : "unknown";
-      if (code === "EEXIST") {
-        throw new Error(`Plan ${planId} is being updated by another process; retry after it finishes.`);
+      try {
+        linkSync(candidate, lockPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        try {
+          recoverStaleLock(lockPath);
+          linkSync(candidate, lockPath);
+        } catch {
+          throw new Error(`Plan ${planId} is being updated by another process; retry after it finishes.`);
+        }
       }
-      throw error;
+    } finally {
+      unlinkSync(candidate);
     }
     try {
       return action();
     } finally {
-      closeSync(fd);
-      try { unlinkSync(lockPath); } catch { /* a missing lock is already released */ }
+      try {
+        unlinkSync(lockPath);
+      } catch {
+        // Lock was already removed; never mask action()'s error.
+      }
     }
   }
 
@@ -218,6 +253,11 @@ export function createFilePlanStore(directory?: string): PlanStore {
             throw new Error(`Plan ${planId} has no operation ${operationId}.`);
           }
         }
+        const explicitlyApproved = new Set(operationIds);
+        const retained = stored.approvedOperationIds.filter((id) => !explicitlyApproved.has(id));
+        if (!verifyApprovalDigests(stored.plan, retained, stored.valueOverrides, stored.approvalDigests).ok) {
+          throw new Error(`Existing approvals for plan ${planId} no longer verify. Review and explicitly re-approve those operations.`);
+        }
         const approvedOperationIds = Array.from(
           new Set([...stored.approvedOperationIds, ...operationIds]),
         );
@@ -226,7 +266,7 @@ export function createFilePlanStore(directory?: string): PlanStore {
         // post-approval edit. Recompute over ALL approved ops (a later approve
         // call may add overrides that change an earlier op's resolved value).
         const approvalDigests = computeApprovalDigests(
-          stored.plan.operations,
+          stored.plan,
           approvedOperationIds,
           mergedOverrides,
           loadOrCreateSigningKey(),
@@ -382,6 +422,7 @@ export function createFilePlanStore(directory?: string): PlanStore {
         if (stored.status === "applying" || stored.applyClaim) {
           throw new Error(`Plan ${planId} is applying locally; replica reconciliation will retry after it finishes.`);
         }
+        if (stored.status === "rejected") return { stored, changed: false };
         const known = new Set(stored.plan.operations.map((operation) => operation.id));
         const approvedOperationIds = Array.from(new Set(remote.approvedOperationIds));
         if (approvedOperationIds.some((id) => !known.has(id))) {
@@ -393,7 +434,6 @@ export function createFilePlanStore(directory?: string): PlanStore {
           return { stored, changed: false };
         }
         if (remote.status === "rejected") {
-          if (stored.status === "rejected") return { stored, changed: false };
           return { stored: write({
             ...stored, status: "rejected", approvedOperationIds: [], valueOverrides: {},
             approvalDigests: undefined, applyClaim: undefined,
@@ -404,7 +444,7 @@ export function createFilePlanStore(directory?: string): PlanStore {
         }
         const valueOverrides = remote.valueOverrides ?? {};
         const approvalDigests = computeApprovalDigests(
-          stored.plan.operations, approvedOperationIds, valueOverrides, loadOrCreateSigningKey(),
+          stored.plan, approvedOperationIds, valueOverrides, loadOrCreateSigningKey(),
         );
         if (remote.status === "approved") {
           const unchanged = stored.status === "approved"

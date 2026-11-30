@@ -85,29 +85,32 @@ function mockLlm(responses: unknown[]) {
 
 test("verifyEvidenceSpans: verbatim and whitespace-normalized pass, everything else fails loudly", () => {
   const dir = writeCaptures(mkdtempSync(join(tmpdir(), "fsgtm-caps-")));
-  const { textByHash } = loadCaptureTexts("test-cat", dir);
+  const captures = loadCaptureTexts("test-cat", dir);
 
-  assert.deepEqual(verifyEvidenceSpans([obs("acme", "auto-shipping", "automated shipping for every team.")], textByHash), []);
+  assert.deepEqual(verifyEvidenceSpans([obs("acme", "auto-shipping", "automated shipping for every team.")], captures), []);
   // Whitespace differences are forgiven — the capture has a newline where the quote has a space.
   assert.deepEqual(
-    verifyEvidenceSpans([obs("acme", "auto-shipping", "Ship faster The hero claim: automated shipping")], textByHash),
+    verifyEvidenceSpans([obs("acme", "auto-shipping", "Ship faster The hero claim: automated shipping")], captures),
     [],
   );
   // Extraction artifact forgiven: line break before punctuation in the capture.
   assert.deepEqual(
-    verifyEvidenceSpans([obs("acme", "auto-shipping", "automated shipping for every team .")], textByHash),
+    verifyEvidenceSpans([obs("acme", "auto-shipping", "automated shipping for every team .")], captures),
     [],
   );
-  const paraphrased = verifyEvidenceSpans([obs("acme", "auto-shipping", "Acme automates your shipping")], textByHash);
+  const paraphrased = verifyEvidenceSpans([obs("acme", "auto-shipping", "Acme automates your shipping")], captures);
   assert.equal(paraphrased.length, 1);
   assert.match(paraphrased[0].problem, /not found verbatim/);
   // A truncated quote with an invented sentence-ending period is NOT verbatim.
-  assert.equal(verifyEvidenceSpans([obs("acme", "auto-shipping", "automated shipping for every. ")], textByHash).length, 1);
+  assert.equal(verifyEvidenceSpans([obs("acme", "auto-shipping", "automated shipping for every. ")], captures).length, 1);
 
-  const missingCapture = verifyEvidenceSpans([obs("acme", "auto-shipping", "anything", "hash-gone")], textByHash);
+  const missingCapture = verifyEvidenceSpans([obs("acme", "auto-shipping", "anything", "hash-gone")], captures);
   assert.match(missingCapture[0].problem, /not found — evidence must stay resolvable/);
 
-  const noHash = verifyEvidenceSpans([obs("acme", "auto-shipping", "anything", "")], textByHash);
+  assert.equal(verifyEvidenceSpans([obs("ghost", "auto-shipping", "automated shipping for every team.")], captures).length, 1);
+  assert.equal(verifyEvidenceSpans([obs("acme", "auto-shipping", "   ")], captures).length, 1);
+
+  const noHash = verifyEvidenceSpans([obs("acme", "auto-shipping", "anything", "")], captures);
   assert.match(noHash[0].problem, /no captureHash/);
 });
 

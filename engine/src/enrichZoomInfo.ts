@@ -87,10 +87,12 @@ export function createZoomInfoClient(options: ZoomInfoClientOptions = {}): ZoomI
   }
 
   return {
-    enrichCompany(domain) {
+    async enrichCompany(domain) {
+      if (!domain || /^-|[\s\p{Cc}]/u.test(domain)) throw new Error("Invalid ZoomInfo company domain.");
       return invoke(["companies", "enrich", "--domain", domain]);
     },
-    enrichContact(email) {
+    async enrichContact(email) {
+      if (!email || /^-|[\s\p{Cc}]/u.test(email)) throw new Error("Invalid ZoomInfo contact email.");
       return invoke(["contacts", "enrich", "--email", email]);
     },
   };

@@ -423,24 +423,17 @@ export function draft(opts: {
   return { plan, drafts, rejected };
 }
 
-/**
- * Pick the credited signal whose quote grounds the decision's whyNow — the
- * trigger the opener traces back to. Prefers a signal whose quote verbatim
- * contains the whyNow span; falls back to the first resolvable credited signal so
- * the evidence chain is never empty when a credit exists.
- */
+/** Find the credited signal whose quote grounds the decision’s whyNow. */
 export function creditedTriggerSignal(
   decision: JudgeDecision,
   signalsById: Map<string, Signal>,
 ): Signal | undefined {
-  let firstResolved: Signal | undefined;
   for (const id of decision.evidence) {
     const signal = signalsById.get(id);
     if (!signal) continue;
-    if (!firstResolved) firstResolved = signal;
     if (isGroundedSpan(decision.whyNow, signal.quote)) return signal;
   }
-  return firstResolved;
+  return undefined;
 }
 
 /**

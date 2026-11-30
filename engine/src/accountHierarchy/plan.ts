@@ -545,7 +545,7 @@ export function toPatchPlan(p: HierarchyProposal, createdAt = new Date().toISOSt
 /** The owner rules are enforced here, not just by construction: a plan that writes an owner is refused. */
 export function assertNoOwnerWrites(ops: PatchOperation[], policy: HierarchyPolicy): void {
   for (const op of ops) {
-    const ownerField = op.field && /^(ownerId|OwnerId|hubspot_owner_id)$/.test(op.field);
+    const ownerField = op.field && /^(ownerid|hubspot_owner_id)$/i.test(op.field.trim());
     if (ownerField && op.objectType === "account" && policy.rules.neverChangeAccountOwners) throw new Error(`policy: account owners never change (${op.id})`);
     if (ownerField && op.objectType === "deal" && policy.rules.neverChangeDealOwners) throw new Error(`policy: deal owners never change (${op.id})`);
   }

@@ -1,7 +1,7 @@
 import type { ZodRawShape } from "zod/v4";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
 /**
@@ -47,6 +47,7 @@ import { createHubspotConnector } from "./connectors/hubspot.ts";
 import { createSalesforceConnector } from "./connectors/salesforce.ts";
 import { createStripeConnector } from "./connectors/stripe.ts";
 import {
+  baseHomeDir,
   getCredential,
   resolveHubspotAccessToken,
   resolveSalesforceConnection,
@@ -137,6 +138,36 @@ async function connectorFor(provider: string): Promise<GtmConnector> {
   );
 }
 
+function isWithin(root: string, path: string): boolean {
+  const fromRoot = relative(root, path);
+  return !isAbsolute(fromRoot) && fromRoot !== ".." && !fromRoot.startsWith(`..${sep}`);
+}
+
+function resolveMcpInputPath(input: string): string {
+  const cwd = realpathSync(process.cwd());
+  const requested = resolve(cwd, input);
+  if (!isWithin(cwd, requested)) {
+    throw new Error("MCP file inputs must be non-credential files inside the working directory.");
+  }
+  const file = realpathSync(requested);
+  const home = resolve(baseHomeDir());
+  let realHome = home;
+  try {
+    realHome = realpathSync(home);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const secret = /^(?:\.env|\.?credentials?(?:[._-]|$)|\.?secrets?(?:[._-]|$)|id_(?:rsa|dsa|ecdsa|ed25519)|\.plan-signing-key$|\.(?:ssh|aws|gnupg|netrc|npmrc|pypirc)$|service[-_]account(?:[._-]|$))|\.(?:key|pem|p12|pfx|keystore)$/i;
+  for (const path of [requested, file]) {
+    if (!isWithin(cwd, path) || isWithin(home, path) || isWithin(realHome, path) ||
+        relative(cwd, path).split(sep).some((part) => secret.test(part))) {
+      throw new Error("MCP file inputs must be non-credential files inside the working directory.");
+    }
+  }
+  if (!statSync(file).isFile()) throw new Error("MCP file inputs must be regular files.");
+  return file;
+}
+
 async function readSnapshot(
   provider?: string,
   inputPath?: string,
@@ -148,7 +179,7 @@ async function readSnapshot(
   }
   if (!inputPath) return sampleSnapshot;
   return assertCanonicalSnapshot(
-    JSON.parse(readFileSync(resolve(process.cwd(), inputPath), "utf8")),
+    JSON.parse(readFileSync(resolveMcpInputPath(inputPath), "utf8")),
     inputPath,
   );
 }
@@ -205,7 +236,7 @@ const toolDefinitions: ToolDefinition[] = [
       }),
     },
     handler: async ({ provider, inputPath, configPath, rules, output, today, staleDealDays }) => {
-      const loaded = configPath ? loadConfig(configPath) : null;
+      const loaded = configPath ? loadConfig(resolveMcpInputPath(configPath)) : null;
       if (loaded?.config.rulePackages?.length) {
         throw new Error(
           "MCP refuses executable rulePackages from tool-call configPath. " +
@@ -242,7 +273,7 @@ const toolDefinitions: ToolDefinition[] = [
       }),
     },
     handler: async ({ planPath, provider, inputPath }) => {
-      const plan = JSON.parse(readFileSync(resolve(process.cwd(), planPath), "utf8")) as PatchPlan;
+      const plan = JSON.parse(readFileSync(resolveMcpInputPath(planPath), "utf8")) as PatchPlan;
       const snapshot = await readSnapshot(provider, inputPath);
       return content({ suggestions: suggestValues(plan, snapshot) });
     },
@@ -270,7 +301,7 @@ const toolDefinitions: ToolDefinition[] = [
     handler: async ({ transcript, transcriptPath, title, source, extractor, model }) => {
       const raw =
         transcript ??
-        (transcriptPath ? readFileSync(resolve(process.cwd(), transcriptPath), "utf8") : null);
+        (transcriptPath ? readFileSync(resolveMcpInputPath(transcriptPath), "utf8") : null);
       if (!raw) throw new Error("Provide transcript (text) or transcriptPath (file).");
       const mode = extractor ?? "auto";
       const credential = mode === "deterministic" ? null : resolveLlmCredential();
@@ -378,7 +409,7 @@ const toolDefinitions: ToolDefinition[] = [
         );
       }
       const verification = verifyApprovalDigests(
-        stored.plan.operations,
+        stored.plan,
         stored.approvedOperationIds,
         stored.valueOverrides,
         stored.approvalDigests,
@@ -398,7 +429,7 @@ const toolDefinitions: ToolDefinition[] = [
       // applying the same approval concurrently.
       const claimed = await store.claimApply(planId, { provider, source: "mcp" });
       const claimedVerification = verifyApprovalDigests(
-        claimed.stored.plan.operations,
+        claimed.stored.plan,
         claimed.stored.approvedOperationIds,
         claimed.stored.valueOverrides,
         claimed.stored.approvalDigests,
@@ -458,7 +489,7 @@ const toolDefinitions: ToolDefinition[] = [
       }),
     },
     handler: async ({ vendorId, configPath, captureRun }) => {
-      const config = loadMarketConfigOrHint(resolve(process.cwd(), configPath ?? "market.config.json"));
+      const config = loadMarketConfigOrHint(configPath ?? "market.config.json");
       return content(buildWorksheet(config, vendorId, { captureRun }));
     },
   },
@@ -478,10 +509,10 @@ const toolDefinitions: ToolDefinition[] = [
       }),
     },
     handler: async ({ observationsPath, configPath }) => {
-      const config = loadMarketConfigOrHint(resolve(process.cwd(), configPath ?? "market.config.json"));
-      const set = JSON.parse(readFileSync(resolve(process.cwd(), observationsPath), "utf8")) as ObservationSet;
+      const config = loadMarketConfigOrHint(configPath ?? "market.config.json");
+      const set = JSON.parse(readFileSync(resolveMcpInputPath(observationsPath), "utf8")) as ObservationSet;
       const problems = validateObservationSet(config, set);
-      const failures = verifyEvidenceSpans(set.observations, loadCaptureTexts(config.category).textByHash);
+      const failures = verifyEvidenceSpans(set.observations, loadCaptureTexts(config.category));
       if (problems.length > 0 || failures.length > 0) {
         return content({
           accepted: false,
@@ -620,7 +651,7 @@ export async function startMcpServer() {
 
 function loadMarketConfigOrHint(path: string): ReturnType<typeof loadMarketConfig> {
   try {
-    return loadMarketConfig(path);
+    return loadMarketConfig(resolveMcpInputPath(path));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       throw new Error(

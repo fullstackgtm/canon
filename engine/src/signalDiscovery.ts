@@ -246,7 +246,9 @@ export async function discoverSignalsWithExa(options: DiscoverSignalsOptions): P
     for (const row of rows) {
       const title = typeof row.title === "string" ? row.title.trim() : "";
       const sourceUrl = typeof row.url === "string" ? row.url.trim() : "";
-      if (!title || !sourceUrl || seenUrls.has(sourceUrl) || !DEFAULT_DISCOVERY_ATS_DOMAINS.some((domain) => safeHostname(sourceUrl).endsWith(domain))) continue;
+      if (!title || !sourceUrl || seenUrls.has(sourceUrl)) continue;
+      const host = safeHostname(sourceUrl);
+      if (!DEFAULT_DISCOVERY_ATS_DOMAINS.some((domain) => host === domain || host.endsWith(`.${domain}`))) continue;
       const identity = parseJobIdentity(title, sourceUrl);
       if (!identity) continue;
       const quote = firstQuote(row, title);

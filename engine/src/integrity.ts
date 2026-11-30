@@ -1,8 +1,9 @@
-import { createHmac, randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { linkSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { credentialsDir, ensureSecureHomeDir, writeSecureFile } from "./credentials.ts";
-import type { PatchOperation } from "./types.ts";
+import { readSecureRegularFile } from "./secureFile.ts";
+import type { PatchOperation, PatchPlan } from "./types.ts";
 
 /**
  * Approval integrity.
@@ -36,10 +37,9 @@ function signingKeyPath(): string {
 
 /** Read the signing key, or null if it has not been created yet. */
 export function loadSigningKey(): Buffer | null {
-  const path = signingKeyPath();
-  if (!existsSync(path)) return null;
   try {
-    return Buffer.from(readFileSync(path, "utf8").trim(), "hex");
+    const hex = readSecureRegularFile(signingKeyPath(), { tightenMode: 0o600 }).trim();
+    return /^(?:[0-9a-f]{2}){32,}$/i.test(hex) ? Buffer.from(hex, "hex") : null;
   } catch {
     return null;
   }
@@ -48,11 +48,23 @@ export function loadSigningKey(): Buffer | null {
 /** Read the signing key, creating a fresh 32-byte one (0600) on first use. */
 export function loadOrCreateSigningKey(): Buffer {
   const existing = loadSigningKey();
-  if (existing && existing.length >= 32) return existing;
+  if (existing) return existing;
   ensureSecureHomeDir();
+  const path = signingKeyPath();
+  const candidate = `${path}.${randomUUID()}`;
   const key = randomBytes(32);
-  writeSecureFile(signingKeyPath(), `${key.toString("hex")}\n`);
-  return key;
+  writeSecureFile(candidate, `${key.toString("hex")}\n`);
+  try {
+    linkSync(candidate, path);
+    return key;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    const winner = loadSigningKey();
+    if (!winner) throw new Error("The plan-signing key is invalid or unsafe.");
+    return winner;
+  } finally {
+    unlinkSync(candidate);
+  }
 }
 
 /**
@@ -62,8 +74,14 @@ export function loadOrCreateSigningKey(): Buffer {
  * (the value actually written when set), so tampering with stored overrides is
  * caught too.
  */
-function canonicalApprovalContent(operation: PatchOperation, override: unknown): string {
+type ApprovalPlanContext = Pick<PatchPlan, "id" | "filter" | "guards">;
+
+function canonicalApprovalContent(plan: ApprovalPlanContext, operation: PatchOperation, override: unknown): string {
   return JSON.stringify([
+    "patch-plan-approval-v2",
+    plan.id,
+    plan.filter ?? null,
+    plan.guards ?? null,
     operation.id,
     operation.operation,
     operation.objectType,
@@ -87,8 +105,8 @@ function canonicalApprovalContent(operation: PatchOperation, override: unknown):
 }
 
 /** HMAC-SHA256 signature of one operation's approved content. */
-export function signApproval(operation: PatchOperation, override: unknown, key: Buffer): string {
-  return createHmac("sha256", key).update(canonicalApprovalContent(operation, override)).digest("hex");
+export function signApproval(plan: ApprovalPlanContext, operation: PatchOperation, override: unknown, key: Buffer): string {
+  return createHmac("sha256", key).update(canonicalApprovalContent(plan, operation, override)).digest("hex");
 }
 
 /**
@@ -96,17 +114,17 @@ export function signApproval(operation: PatchOperation, override: unknown, key: 
  * resolving each op from the plan and its (approved) value override.
  */
 export function computeApprovalDigests(
-  operations: PatchOperation[],
+  plan: Pick<PatchPlan, "id" | "filter" | "guards" | "operations">,
   approvedOperationIds: string[],
   valueOverrides: Record<string, unknown>,
   key: Buffer,
 ): Record<string, string> {
-  const byId = new Map(operations.map((operation) => [operation.id, operation]));
-  const digests: Record<string, string> = {};
+  const byId = new Map(plan.operations.map((operation) => [operation.id, operation]));
+  const digests: Record<string, string> = Object.create(null);
   for (const id of approvedOperationIds) {
     const operation = byId.get(id);
     if (!operation) continue;
-    digests[id] = signApproval(operation, valueOverrides[id], key);
+    digests[id] = signApproval(plan, operation, valueOverrides[id], key);
   }
   return digests;
 }
@@ -116,22 +134,20 @@ export type ApprovalVerification =
   | { ok: false; reason: "no_key"; tampered: string[] }
   | { ok: false; reason: "mismatch"; tampered: string[] };
 
-/**
- * Verify that every approved operation still matches what was signed. Returns
- * ok:true when there are no stored digests (a pre-integrity plan — nothing to
- * verify), when all match, or fails with the list of operation ids whose
- * content changed since approval.
- */
+/** Verify every approved operation and the plan context that governs its execution. */
 export function verifyApprovalDigests(
-  operations: PatchOperation[],
+  plan: Pick<PatchPlan, "id" | "filter" | "guards" | "operations">,
   approvedOperationIds: string[],
   valueOverrides: Record<string, unknown>,
   storedDigests: Record<string, string> | undefined,
 ): ApprovalVerification {
-  if (!storedDigests || Object.keys(storedDigests).length === 0) return { ok: true };
+  if (approvedOperationIds.length === 0) return { ok: true };
+  if (!storedDigests || Object.keys(storedDigests).length === 0) {
+    return { ok: false, reason: "mismatch", tampered: approvedOperationIds };
+  }
   const key = loadSigningKey();
   if (!key) return { ok: false, reason: "no_key", tampered: approvedOperationIds };
-  const byId = new Map(operations.map((operation) => [operation.id, operation]));
+  const byId = new Map(plan.operations.map((operation) => [operation.id, operation]));
   const tampered: string[] = [];
   for (const id of approvedOperationIds) {
     const operation = byId.get(id);
@@ -140,7 +156,14 @@ export function verifyApprovalDigests(
       tampered.push(id);
       continue;
     }
-    if (signApproval(operation, valueOverrides[id], key) !== expected) tampered.push(id);
+    if (!matchesSha256Digest(signApproval(plan, operation, valueOverrides[id], key), expected)) tampered.push(id);
   }
   return tampered.length === 0 ? { ok: true } : { ok: false, reason: "mismatch", tampered };
+}
+
+export function matchesSha256Digest(actual: string, expected: unknown): boolean {
+  if (typeof expected !== "string" || !/^[0-9a-f]{64}$/.test(expected)) return false;
+  const actualBytes = Buffer.from(actual, "hex");
+  const expectedBytes = Buffer.from(expected, "hex");
+  return actualBytes.length === expectedBytes.length && timingSafeEqual(actualBytes, expectedBytes);
 }

@@ -206,6 +206,7 @@ async function callCodex(llm: LlmCallOptions, model: string, input: Item[], fetc
   const url = llm.chatgptBaseUrl ? `${llm.chatgptBaseUrl.replace(/\/$/, "").replace(/\/responses$/, "")}/responses` : CODEX_URL;
   const response = await fetchImpl(url, {
     method: "POST",
+    redirect: "manual",
     signal: AbortSignal.timeout(4 * 60_000),
     headers: {
       Authorization: `Bearer ${llm.apiKey}`,

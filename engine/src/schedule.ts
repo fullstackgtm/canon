@@ -127,6 +127,9 @@ export function validateSchedulableArgv(argv: string[]): void {
         "Pass --profile <name> to `schedule add` itself instead.",
     );
   }
+  if (head === "audit" && argv.includes("--register-hubspot")) {
+    throw new Error("HubSpot token registration requires a direct audit invocation.");
+  }
   if (head === "apply") {
     const planIdIndex = argv.indexOf("--plan-id");
     const planId = planIdIndex === -1 ? undefined : argv[planIdIndex + 1];
@@ -222,20 +225,13 @@ function sanitizeCrontabComment(value: string): string {
   return out.replace(/ {2,}/g, " ").trim();
 }
 
-/**
- * Validate every field of an entry that `renderManagedBlock` interpolates into
- * the crontab — not just the label. The EXECUTABLE line embeds `cron` and `id`
- * raw, and `schedule install` renders entries straight from schedules.json, so
- * a hand-edited (or otherwise tampered) entry with a newline in cron/id/profile
- * would inject a live crontab line. Refuse to render a tampered entry rather
- * than emit it. (Well-formed entries never trip this: cron is parser-validated,
- * id is an fnv1a hex hash, label is guarded at add-time.)
- */
+const SCHEDULE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
 function assertRenderableEntry(profile: string, entry: ScheduleEntry): void {
+  if (!SCHEDULE_NAME.test(profile)) throw new Error("Invalid schedule profile name.");
+  if (!SCHEDULE_NAME.test(entry.id)) throw new Error("Refusing to render a tampered schedule ID.");
   const fields: Array<[string, string]> = [
-    ["profile", profile],
     ["cron", entry.cron],
-    ["id", entry.id],
     ["label", entry.label],
     ...entry.argv.map((token, i) => [`argv[${i}]`, token] as [string, string]),
   ];
@@ -247,6 +243,7 @@ function assertRenderableEntry(profile: string, entry: ScheduleEntry): void {
       );
     }
   }
+  parseCron(entry.cron);
 }
 
 /**
@@ -652,6 +649,7 @@ export function systemCrontabIo(): CrontabIo {
 }
 
 export function crontabSentinels(profile: string): { open: string; close: string } {
+  if (!SCHEDULE_NAME.test(profile)) throw new Error("Invalid crontab profile name.");
   return {
     open: `# >>> fullstackgtm ${profile} >>>`,
     close: `# <<< fullstackgtm ${profile} <<<`,
@@ -685,13 +683,9 @@ export function renderManagedBlock(
     "# Managed by `fullstackgtm schedule install` — replaced wholesale on re-install; do not edit.",
   ];
   for (const entry of entries) {
-    // Refuse to render any entry whose interpolated fields carry a control char
-    // — the executable line below embeds cron/id raw, so a tampered store could
-    // otherwise inject a live crontab line. The comment line is additionally
-    // sanitized so a benign-but-messy label can't break it.
     assertRenderableEntry(profile, entry);
     lines.push(sanitizeCrontabComment(`# ${entry.label} (${entry.id}): ${entry.argv.join(" ")}`));
-    lines.push(`${entry.cron} ${cliInvocation} schedule run ${entry.id} --profile ${profile} --trigger cron`);
+    lines.push(`${entry.cron.trim()} ${cliInvocation} schedule run '${entry.id}' --profile '${profile}' --trigger cron`);
   }
   lines.push(close);
   return lines.join("\n");

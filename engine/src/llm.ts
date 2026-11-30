@@ -210,7 +210,7 @@ function actionGroundedInEvidence(text: string, evidence: string): boolean {
     if (!quote.includes(n)) return false; // an ungrounded amount/account/id is a red flag
   }
   const distinctive = [...new Set(action.split(/[^a-z0-9$]+/).filter((token) => token.length >= 4))];
-  if (distinctive.length === 0) return true; // nothing distinctive to ground (a short generic step)
+  if (distinctive.length === 0) return false;
   const grounded = distinctive.filter((token) => quote.includes(token)).length;
   return grounded / distinctive.length >= 0.4;
 }
@@ -523,7 +523,7 @@ async function streamOpenAiToolCall(
     const { value, done } = await reader.read();
     buffer += decoder.decode(value, { stream: !done });
     const lines = buffer.split("\n");
-    buffer = lines.pop() ?? "";
+    buffer = done ? "" : (lines.pop() ?? "");
     for (const line of lines) {
       if (!line.startsWith("data:")) continue;
       const data = line.slice(5).trim();

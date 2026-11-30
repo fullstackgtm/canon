@@ -160,3 +160,16 @@ function readPath(source: Record<string, unknown>, path: string): unknown {
     return (value as Record<string, unknown>)[segment];
   }, source);
 }
+
+/** Validate identifiers at the boundary where a mapping becomes SOQL syntax. */
+export function soqlField(field: string): string {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(field)) {
+    throw new Error(`Invalid SOQL field identifier: ${field}`);
+  }
+  return field;
+}
+
+export function escapeSoqlString(value: string, like = false): string {
+  const escaped = value.replaceAll("\\", "\\\\").replaceAll("'", "\\'");
+  return like ? escaped.replaceAll("%", "\\%").replaceAll("_", "\\_") : escaped;
+}

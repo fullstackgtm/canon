@@ -250,6 +250,7 @@ Audit options:
   --out <path>           Also write the JSON patch plan to a file
   --today <date>         Override today's date for deterministic audits
   --stale-days <n>       Days without activity before an open deal is stale
+  --register-hubspot     Upload the HubSpot token to the paired deployment (audit only)
   --fail-on <severity>   Exit 2 if any finding is at or above info|warning|critical
 
 Report options (report renders the audit as a client-ready deliverable):
@@ -400,6 +401,7 @@ export const HELP: Record<string, HelpEntry> = {
       ["--rules <ids>", "comma-separated rule ids (default: all; see `rules`)"],
       ["--fail-on <sev>", "exit 2 if any finding ≥ info|warning|critical"],
       ["--save", "persist the dry-run plan for approve → apply"],
+      ["--register-hubspot", "upload the HubSpot token to the paired deployment"],
       ["--json / --out <p>", "machine-readable plan to stdout / file"],
     ],
     seeAlso: ["report", "suggest", "plans", "apply", "diff"],
@@ -711,7 +713,7 @@ export const COMMAND_FLAGS: Record<string, string[]> = {
   profiles: ["--json"],
   health: ["--json"],
   snapshot: [...SOURCE_FLAGS, "--since", "--out", "--archive"],
-  audit: [...SOURCE_FLAGS, ...AUDIT_FLAGS],
+  audit: [...SOURCE_FLAGS, ...AUDIT_FLAGS, "--register-hubspot"],
   report: [...SOURCE_FLAGS, ...AUDIT_FLAGS, "--plan", "--client", "--title", "--prepared-by", "--format", "--max-examples"],
   diff: ["--before", "--after", "--config", "--allow-plugins", "--no-plugins", "--stale-days", "--today", "--json", "--fail-on-new-findings"],
   rules: ["--config", "--allow-plugins", "--no-plugins", "--json"],

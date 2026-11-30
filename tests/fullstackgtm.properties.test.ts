@@ -7,10 +7,13 @@ import * as gs from "@hegeldev/hegel/generators";
 import { auditSnapshot, defaultPolicy } from "../engine/src/audit.ts";
 import { applyPatchPlan } from "../engine/src/connector.ts";
 import { scoreProspectAgainstIcp } from "../engine/src/icp.ts";
-import { signApproval } from "../engine/src/integrity.ts";
+import { signApproval, verifyApprovalDigests } from "../engine/src/integrity.ts";
 import { mergeSnapshots, normalizeDomain } from "../engine/src/merge.ts";
 import { buildStripeBackfillPlan } from "../engine/src/backfill.ts";
 import { bookingDeal, buildRevenueContracts, type StripeRevenueInvoice, type StripeRevenueSubscription } from "../engine/src/revenueContracts.ts";
+import { escapeSoqlString, soqlField } from "../engine/src/mappings.ts";
+import { renderManagedBlock, type ScheduleEntry } from "../engine/src/schedule.ts";
+import { verifyEvidenceSpans, type MarketObservation } from "../engine/src/market.ts";
 import type { CanonicalGtmSnapshot, GtmConnector, PatchOperation, PatchPlan } from "../engine/src/types.ts";
 import { listRowsInMemory, listViewDef, registerListDef, registerListRow, type ListRow } from "../convex/lib/objects/listSpec.ts";
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
@@ -160,16 +163,78 @@ const operation: PatchOperation = {
   approvalRequired: true,
 };
 
-test("approval signatures bind attempted changes to the value, target, and override", () => {
+test("approval signatures bind the plan, guards, filter, operation and override", () => {
   hegel.test((tc) => {
     const key = Buffer.alloc(32, 42);
     const value = tc.draw(label);
     const candidate = { ...operation, afterValue: value };
-    const digest = signApproval(candidate, value, key);
-    assert.equal(digest, signApproval({ ...candidate }, value, key));
-    assert.notEqual(digest, signApproval({ ...candidate, afterValue: `${value} changed` }, value, key));
-    assert.notEqual(digest, signApproval({ ...candidate, objectId: `deal-${value}` }, value, key));
-    assert.notEqual(digest, signApproval(candidate, `${value} changed`, key));
+    const plan: PatchPlan = {
+      ...emptyPlan,
+      id: value,
+      operations: [candidate],
+      filter: { objectType: "deal", where: [`stage=${value}`] },
+      guards: [{ objectType: "deal", where: [`stage=${value}`], expect: "none" }],
+    };
+    const digest = signApproval(plan, candidate, value, key);
+    assert.equal(digest, signApproval({ ...plan }, { ...candidate }, value, key));
+    assert.notEqual(digest, signApproval({ ...plan, id: `${value}-other` }, candidate, value, key));
+    assert.notEqual(digest, signApproval({ ...plan, filter: undefined }, candidate, value, key));
+    assert.notEqual(digest, signApproval({ ...plan, guards: undefined }, candidate, value, key));
+    assert.notEqual(digest, signApproval(plan, { ...candidate, afterValue: `${value} changed` }, value, key));
+    assert.notEqual(digest, signApproval(plan, { ...candidate, objectId: `deal-${value}` }, value, key));
+    assert.notEqual(digest, signApproval(plan, candidate, `${value} changed`, key));
+    assert.equal(verifyApprovalDigests(plan, [candidate.id], {}, tc.draw(gs.booleans()) ? {} : undefined).ok, false);
+  }, settings);
+});
+
+test("verified evidence is non-trivial, verbatim and attributed to its vendor", () => {
+  hegel.test((tc) => {
+    const vendorId = tc.draw(label);
+    const quote = `A captured sentence about ${tc.draw(label)}.`;
+    const captureHash = "capture-home";
+    const captures = {
+      entries: [{ captureHash, vendorId }],
+      textByHash: new Map([[captureHash, quote]]),
+    };
+    const observation: MarketObservation = {
+      id: "observation", vendorId, claimId: "claim", observedAt: "2026-05-03",
+      intensity: "loud", confidence: "high", reason: "Hero copy",
+      evidence: [{ id: "quote", sourceSystem: "web", sourceObjectType: "page", sourceObjectId: "page", metadata: { captureHash }, text: quote }],
+    };
+    assert.deepEqual(verifyEvidenceSpans([observation], captures), []);
+    assert.equal(verifyEvidenceSpans([{ ...observation, vendorId: `${vendorId}-other` }], captures).length, 1);
+    const short = { ...observation, evidence: [{ ...observation.evidence[0], text: quote.slice(0, tc.draw(gs.integers({ minValue: 0, maxValue: 7 }))) }] };
+    assert.equal(verifyEvidenceSpans([short], captures).length, 1);
+  }, settings);
+});
+
+test("SOQL identifiers contain only identifier segments and LIKE literals escape wildcards", () => {
+  hegel.test((tc) => {
+    const field = `${tc.draw(label)}.${tc.draw(label)}__c`;
+    const delimiter = tc.draw(gs.sampledFrom([" ", ",", "'", "\n", "(", ")"]));
+    assert.equal(soqlField(field), field);
+    assert.throws(() => soqlField(field + delimiter + tc.draw(label)));
+    const input = tc.draw(gs.text({ alphabet: "abc\\'%_", maxSize: 25 }));
+    const escaped = escapeSoqlString(input, true);
+    assert.match(escaped, /^(?:[abc]|\\[\\'%_])*$/);
+    assert.equal(escaped.replace(/\\(.)/g, "$1"), input);
+  }, settings);
+});
+
+test("crontab rendering accepts only parsed cron and quoted, safe schedule names", () => {
+  hegel.test((tc) => {
+    const profile = tc.draw(label);
+    const id = `sch-${tc.draw(label)}`;
+    const minute = tc.draw(gs.integers({ minValue: 0, maxValue: 59 }));
+    const entry: ScheduleEntry = { id, label: "Daily", argv: ["audit"], cron: `${minute} * * * *`, provider: "local", enabled: true, createdAt: "" };
+    const render = (profile: string, entry: ScheduleEntry) => renderManagedBlock(profile, [entry], "fullstackgtm");
+    assert.deepEqual(render(profile, entry).split("\n").filter((line) => !line.startsWith("#")), [
+      `${entry.cron} fullstackgtm schedule run '${id}' --profile '${profile}' --trigger cron`,
+    ]);
+    const invalid = tc.draw(gs.sampledFrom([".", "..", "-option", "two words", "bad;name", "bad%name"]));
+    assert.throws(() => render(invalid, entry));
+    assert.throws(() => render(profile, { ...entry, id: invalid }));
+    assert.throws(() => render(profile, { ...entry, cron: `${entry.cron} extra` }));
   }, settings);
 });
 
@@ -215,16 +280,22 @@ const applyMachine: hegel.stateful.StateMachine<ApplyState> = {
         status: "needs_approval",
         operations: [{ ...operation, ...state.planned }],
       };
+      const batched = tc.draw(gs.booleans());
+      const write: NonNullable<GtmConnector["applyOperation"]> = async (op) => {
+        assert.ok(eligible, "ineligible operation reached the provider");
+        assert.ok(typeof op.afterValue === "string");
+        state.live = op.afterValue;
+        return { status: "applied", operationId: op.id };
+      };
       const connector: GtmConnector = {
         provider: "hubspot",
         fetchSnapshot: async () => snapshot(),
         readField: async () => state.live,
-        applyOperation: async (write) => {
-          assert.ok(eligible, "ineligible operation reached the provider");
-          assert.ok(typeof write.afterValue === "string");
-          state.live = write.afterValue;
-          return { status: "applied", operationId: write.id };
-        },
+        applyOperation: write,
+        applyBatch: batched ? async (ops) => Promise.all(ops.map(async (op) =>
+          op.beforeValue === state.live ? write(op) : { status: "conflict", operationId: op.id },
+        )) : undefined,
+        applyBatchLimit: 1,
       };
       const result = await applyPatchPlan(connector, plan, { approvedOperationIds: approved ? [operation.id] : [] });
       assert.equal(result.results[0]?.status, eligible ? "applied" : approved ? "conflict" : "skipped");

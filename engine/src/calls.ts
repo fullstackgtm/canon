@@ -194,6 +194,32 @@ export function parseTranscript(transcript: string): ParsedTranscriptSegment[] {
   return segments;
 }
 
+function compileCallPhrase(pattern: string): RegExp[] {
+  if (!pattern || pattern.length > 2_000) return [];
+  let repeatOffset = -1;
+  let groups = 0;
+  const token = /\(\?:|[()| ^$A-Za-z0-9',:;_/-]|\\d\+|\\[bBdDsSwW\\.*+?()[\]{}|^$-]/y;
+  for (let offset = 0; offset < pattern.length; offset = token.lastIndex) {
+    token.lastIndex = offset;
+    const match = token.exec(pattern);
+    if (!match) return [];
+    if (match[0] === "(" || match[0] === "(?:") {
+      groups += 1;
+      if (groups > 6) return [];
+    }
+    if (match[0] === "\\d+") {
+      if (repeatOffset !== -1) return [];
+      repeatOffset = offset;
+    }
+  }
+  try {
+    const bounded = repeatOffset < 0 ? pattern : pattern.slice(0, repeatOffset + 2) + "{1,32}" + pattern.slice(repeatOffset + 3);
+    return [new RegExp(bounded, "i")];
+  } catch {
+    return [];
+  }
+}
+
 /**
  * The deterministic insights in a transcript. `phrases` replaces a category's keywords with a case-insensitive
  * pattern, the way a workspace's calls model sets them (recipes/models.ts); the engine CLI runs on its own.
@@ -207,7 +233,7 @@ export function extractCallInsights(
   const insights: ExtractedCallInsight[] = [];
   const categories = insightPatterns.map((p) => {
     const own = phrases[p.type];
-    return own === undefined ? p : { ...p, patterns: [new RegExp(own, "i")] };
+    return own === undefined ? p : { ...p, patterns: compileCallPhrase(own) };
   });
 
   for (const segment of segments) {
