@@ -28,8 +28,9 @@ import { SHARDS } from "./lib/objects/write";
 import { fromStored } from "./lib/objects/validators";
 import type { ObjectDef } from "./lib/objects/registry";
 import type { EntryBody } from "./lib/objects/fold";
+import { MAX_DEPTH } from "../modules/kernel/automation";
 import {
-  LEASE_MS, RECEIVER_TIMEOUT_MS, RECORD_EVENTS, allowLoopbackWebhooks, backoffMs, destinationProblem, newSecret, planShard,
+  AUTOMATION_DEPTH_HEADER, LEASE_MS, RECEIVER_TIMEOUT_MS, RECORD_EVENTS, allowLoopbackWebhooks, backoffMs, destinationProblem, newSecret, planShard,
   type EventEntry, type WebhookPostResult,
 } from "./lib/recordWebhooks";
 
@@ -231,6 +232,17 @@ export const fanout = internalMutation({
 
 // ───────────────────────────── Delivery ─────────────────────────────
 
+/**
+ * The chain depth an automation rule's webhook call carries (`automation:<runId>:<step>`, lib/automationOutbound.ts):
+ * one past its run's, so a webhook rule it reaches starts deeper. A run no longer kept reads as the end of a chain.
+ */
+async function automationDepthOf(ctx: MutationCtx, d: Doc<"recordWebhookDeliveries">): Promise<{ automationDepth?: number }> {
+  if (!d.deliveryKey?.startsWith("automation:")) return {};
+  const runId = ctx.db.normalizeId("automationRuns", d.deliveryKey.slice("automation:".length, d.deliveryKey.lastIndexOf(":")));
+  const run = runId ? await ctx.db.get(runId) : null;
+  return { automationDepth: run ? run.depth + 1 : MAX_DEPTH };
+}
+
 /** Start one attempt: only a pending delivery that is due, and the attempt holds it for LEASE_MS so a second sender backs off. */
 export const claim = internalMutation({
   args: { deliveryId: v.id("recordWebhookDeliveries") },
@@ -254,7 +266,7 @@ export const claim = internalMutation({
       return null;
     }
     await ctx.db.patch(d._id, { attempts: d.attempts + 1, nextAttemptAt: now + LEASE_MS });
-    return { url: endpoint.url, secret: endpoint.secret, payload: d.payload, eventId: d.deliveryKey ?? `${d.shard}.${d.seq}`, event: d.event };
+    return { url: endpoint.url, secret: endpoint.secret, payload: d.payload, eventId: d.deliveryKey ?? `${d.shard}.${d.seq}`, event: d.event, ...(await automationDepthOf(ctx, d)) };
   },
 });
 
@@ -297,6 +309,7 @@ export const deliver = internalAction({
         "x-canon-delivery": job.eventId,
         "x-canon-timestamp": String(timestamp),
         "x-canon-signature": await signWebhook(await decryptFromStorage(job.secret), timestamp, job.payload),
+        ...(job.automationDepth !== undefined ? { [AUTOMATION_DEPTH_HEADER]: String(job.automationDepth) } : {}),
       };
       const res: WebhookPostResult = await ctx.runAction(internal.moduleWebActions.postWebhook, {
         url: job.url,
@@ -314,23 +327,31 @@ export const deliver = internalAction({
 
 // ───────────────────────────── Sweep ─────────────────────────────
 
+/** Live endpoints one sweep page visits; the next page is its own scheduled mutation, so no workspace waits behind a global cap. */
+const SWEEP_PAGE = 50;
+
 /**
  * Every minute: wake the fan-out for each org with a live endpoint (a lost
  * scheduled run costs a minute, not an event), send deliveries that are due
  * (a crashed attempt's lease has run out), and drop finished rows after two weeks.
+ * The delivery queues run on the first page; live endpoints are visited a page
+ * at a time, each page scheduling the next until the last.
  */
 export const sweep = internalMutation({
-  args: {},
-  handler: async (ctx) => {
+  args: { cursor: v.optional(v.union(v.string(), v.null())) },
+  handler: async (ctx, { cursor }) => {
     const now = Date.now();
-    const live = await ctx.db.query("recordWebhookEndpoints").withIndex("by_enabled", (q) => q.eq("enabled", true)).take(200);
-    for (const orgId of new Set(live.map((e) => e.orgId))) await ctx.scheduler.runAfter(0, internal.recordWebhooks.fanout, { orgId });
-    const due = await ctx.db.query("recordWebhookDeliveries").withIndex("by_status_and_nextAttemptAt", (q) => q.eq("status", "pending").lte("nextAttemptAt", now)).take(100);
-    for (const d of due) await ctx.scheduler.runAfter(0, internal.recordWebhooks.deliver, { deliveryId: d._id });
-    for (const status of ["delivered", "failed"] as const) {
-      const old = await ctx.db.query("recordWebhookDeliveries").withIndex("by_status_and_nextAttemptAt", (q) => q.eq("status", status).lt("nextAttemptAt", now - KEEP_FINISHED_MS)).take(100);
-      for (const d of old) await ctx.db.delete(d._id);
+    if (cursor === undefined || cursor === null) {
+      const due = await ctx.db.query("recordWebhookDeliveries").withIndex("by_status_and_nextAttemptAt", (q) => q.eq("status", "pending").lte("nextAttemptAt", now)).take(100);
+      for (const d of due) await ctx.scheduler.runAfter(0, internal.recordWebhooks.deliver, { deliveryId: d._id });
+      for (const status of ["delivered", "failed"] as const) {
+        const old = await ctx.db.query("recordWebhookDeliveries").withIndex("by_status_and_nextAttemptAt", (q) => q.eq("status", status).lt("nextAttemptAt", now - KEEP_FINISHED_MS)).take(100);
+        for (const d of old) await ctx.db.delete(d._id);
+      }
     }
+    const page = await ctx.db.query("recordWebhookEndpoints").withIndex("by_enabled", (q) => q.eq("enabled", true)).paginate({ numItems: SWEEP_PAGE, cursor: cursor ?? null });
+    for (const orgId of new Set(page.page.map((e) => e.orgId))) await ctx.scheduler.runAfter(0, internal.recordWebhooks.fanout, { orgId });
+    if (!page.isDone) await ctx.scheduler.runAfter(0, internal.recordWebhooks.sweep, { cursor: page.continueCursor });
     return null;
   },
 });

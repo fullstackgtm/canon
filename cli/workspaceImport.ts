@@ -10,11 +10,11 @@
 import { unhideableFields, type ObjectRule } from "../convex/lib/access.ts";
 import { resolveOrgObject, type OrgObjectExtension } from "../convex/lib/objects/registry.ts";
 import { createHash } from "node:crypto";
-import { gunzipSync } from "node:zlib";
+
 import { decodeRow, DEFERRED, IMPORT_TABLES, moduleOf, registerIdOf, SKIPPED, type RemapEnv, type Shape, type Unmapped } from "../convex/lib/workspaceArchive/importRows.ts";
 import { arrive } from "../convex/lib/workspaceArchive/actors.ts";
 import { refsIn, type ObjectValidator } from "../modules/kernel/schema.ts";
-import { verifyArchive, type Manifest } from "./workspaceArchive.ts";
+import { inflatePart, verifyArchive, type Manifest } from "./workspaceArchive.ts";
 
 /** Rows per import page: the Convex importer's limit (convex/workspaceImport.ts IMPORT_PAGE_MAX). */
 const PAGE_ROWS = 100;
@@ -95,7 +95,7 @@ export type ImportReport = {
 export function sectionLines(files: Map<string, Uint8Array>, manifest: Manifest, section: string): string[] {
   const s = manifest.sections[section];
   if (!s) return [];
-  return s.parts.flatMap((p) => gunzipSync(files.get(p.file)!).toString("utf8").split("\n").filter(Boolean));
+  return s.parts.flatMap((p) => inflatePart(files.get(p.file)!).toString("utf8").split("\n").filter(Boolean));
 }
 
 const USER_KEYS = new Set(["ownerId", "userId", "actorId", "createdBy", "updatedBy", "primaryRepId", "dismissedBy", "mergedBy", "setBy"]);
@@ -374,7 +374,7 @@ export function httpImportTransport(base: string, key: string, fetchImpl: typeof
   const call = async (body: Record<string, unknown>) => {
     let response: Response;
     try {
-      response = await fetchImpl(`${base}/api/v1/workspace/import`, { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      response = await fetchImpl(`${base}/api/v1/workspace/import`, { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" }, body: JSON.stringify(body), redirect: "error", signal: AbortSignal.timeout(60_000) });
     } catch (error) {
       throw new Error(`Could not reach ${base} (${error instanceof Error ? error.message : String(error)}). Check --url or CANON_URL.`);
     }

@@ -454,7 +454,7 @@ export function createMemoryRecordStore(): FakeRecordStore {
     async allContacts(ws) { return [...wsOf(ws).contacts.values()]; },
     async getContact(ws, id) { return wsOf(ws).contacts.get(id) ?? null; },
     async contactsFor(ws, accountId) { return [...wsOf(ws).contacts.values()].filter((c) => c.accountId === accountId); },
-    async history(ws, id) { return wsOf(ws).history.filter((h) => h.id === id).sort((a, b) => b.at - a.at || b.version - a.version); },
+    async history(ws, id) { return wsOf(ws).history.filter((h) => h.id === id).sort((a, b) => b.at - a.at || (b.version ?? 0) - (a.version ?? 0)); },
     async putAccounts(ws, rows) { for (const row of rows) wsOf(ws).accounts.set(row.id, row); },
     async putContacts(ws, rows) { for (const row of rows) wsOf(ws).contacts.set(row.id, row); },
     async edit(ws, req, now) {
@@ -903,8 +903,10 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
     moduleSync: async (ws, { module, ...body }) => (await call<ModuleSyncResponse>(`${w(ws)}/modules/${encodeURIComponent(module)}/sync`, ws, body))!,
     // A field's label (up to 200 characters in a manifest) names it for people; the service reads at most 80 of it.
     moduleAggregate: async (ws, { module, groupOrder, ...body }) => {
+      const version = groupOrder || hasFilterGroups(body) ? await contractVersion() : null;
+      if (hasFilterGroups(body)) checkFilterGroups(version);
       const out = await projection<AggregateResponse & { projection?: ModuleProjection }>(`/modules/${encodeURIComponent(module)}/aggregate`, ws, {
-        ...body, groupOrder: groupOrder && groupOrderFor(groupOrder, await contractVersion()), fields: body.fields.map((f) => ({ ...f, label: f.label.slice(0, 80) })),
+        ...body, groupOrder: groupOrder && groupOrderFor(groupOrder, version), fields: body.fields.map((f) => ({ ...f, label: f.label.slice(0, 80) })),
       });
       if (body.projection && !sameProjection(body.projection, out.projection)) throw new Error("Module reports need record service 1.43.0 with projection receipts.");
       return out;
@@ -950,6 +952,8 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
           country: filter.country,
           employeeMin: filter.employeeMin,
           employeeMax: filter.employeeMax,
+          sizeBand: filter.sizeBand,
+          region: filter.region,
           archetype: filter.archetype,
           minArchetypeP: filter.minArchetypeP,
         },

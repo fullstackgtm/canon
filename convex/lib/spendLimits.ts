@@ -26,6 +26,21 @@ export async function reserveDaily(ctx: MutationCtx, key: string, cap: number, a
   return true;
 }
 
+/** Like reserveDaily, over a fixed window of `windowMs` instead of a UTC day: for bounding repeated resets, not spend. */
+export async function reserveWindow(ctx: MutationCtx, key: string, cap: number, windowMs: number, now = Date.now()): Promise<boolean> {
+  return reserveIn(ctx, key, cap, Math.floor(now / windowMs) * windowMs, windowMs);
+}
+
+async function reserveIn(ctx: MutationCtx, key: string, cap: number, windowStart: number, windowMs: number): Promise<boolean> {
+  const row = await ctx.db.query("moduleRateLimits").withIndex("by_key", (q) => q.eq("key", key)).unique();
+  const count = row?.windowStart === windowStart ? row.count : 0;
+  if (count + 1 > cap) return false;
+  const values = { windowStart, count: count + 1, expiresAt: windowStart + windowMs };
+  if (row) await ctx.db.patch(row._id, values);
+  else await ctx.db.insert("moduleRateLimits", { key, ...values });
+  return true;
+}
+
 export type PaidLookupReservationId = Id<"moduleRateLimits">;
 export const paidLookupReservationId = v.id("moduleRateLimits");
 export type PhoneLookupReservation = { limit: "daily" | "monthly" } | { reservationId: PaidLookupReservationId };

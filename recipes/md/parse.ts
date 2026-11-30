@@ -393,7 +393,7 @@ export const KIND_LIMITS: Record<AnyDescriptor["kind"], string> = {
 const list = (s: string) => s.split(",").map((x) => x.trim()).filter(Boolean);
 
 /** A settings table's rows, added to `schema` and `defaults`: a recipe's Settings table, then each model point's. */
-function settingsOf(table: Table, at: (line: number, message: string) => void, schema: AnyDescriptor[] = [], defaults: Record<string, Settings[string]> = {}): { schema: AnyDescriptor[]; defaults: Record<string, Settings[string]> } {
+function settingsOf(table: Table, at: (line: number, message: string) => void, schema: AnyDescriptor[] = [], defaults: Record<string, Settings[string]> = {}, timed = false): { schema: AnyDescriptor[]; defaults: Record<string, Settings[string]> } {
   if (table.header.map((h) => h.toLowerCase()).join("|") !== SETTING_COLUMNS.join("|")) {
     at(table.line, `the Settings table's columns are ${SETTING_COLUMNS.map((c) => c[0].toUpperCase() + c.slice(1)).join(", ")}`);
     return { schema, defaults };
@@ -430,7 +430,8 @@ function settingsOf(table: Table, at: (line: number, message: string) => void, s
       : k === "ints" ? list(rawDefault).map((x) => (/^-?\d+$/.test(x) ? Number(x) : NaN)) : k === "bool" ? (rawDefault === "true" ? true : rawDefault === "false" ? false : rawDefault) : rawDefault;
     const checked = checkSetting(d, value);
     if (!checked.ok) { no(`the default must be ${checked.error}`); continue; }
-    if (d.kind === "phrases" && slowPattern(String(checked.value))) { no("the default takes too long on a long draft"); continue; }
+    // checkSetting has refused the shapes that backtrack; the timed probe is the backstop where a clock moves.
+    if (timed && d.kind === "phrases" && slowPattern(String(checked.value))) { no("the default takes too long on a long draft"); continue; }
     schema.push(d);
     defaults[key] = checked.value;
   }
@@ -458,7 +459,12 @@ const JEV_PROMPTS = ["people.center", "people.fit"];
  * The recipe `source` describes. With `objectFields` (the api names of each object whose page it lays out), a field
  * the object doesn't have is a warning: the page skips it, so a recipe written for one workspace still opens in another.
  */
-export function parseRecipe(source: string, opts: { objectFields?: Partial<Record<PageObject, readonly string[]>> } = {}): { recipe: CompiledRecipe; problems: Problem[] } {
+/**
+ * `checkTiming` also times each phrases default on worst-case text (regex.ts slowPattern). Only an action, a script or
+ * the CLI may ask for it: a Convex query or mutation has a frozen Date.now(), so the timing never trips and a slow
+ * pattern would only burn the transaction's CPU.
+ */
+export function parseRecipe(source: string, opts: { objectFields?: Partial<Record<PageObject, readonly string[]>>; checkTiming?: boolean } = {}): { recipe: CompiledRecipe; problems: Problem[] } {
   const lines = source.replace(/\r\n?/g, "\n").split("\n");
   const problems: Problem[] = [];
   const at = (line: number, message: string, level: Problem["level"] = "error") => { problems.push({ line, level, message }); };
@@ -531,7 +537,7 @@ export function parseRecipe(source: string, opts: { objectFields?: Partial<Recor
   const settingsHeading = headings.find((h) => h.title === "Settings" && !h.role);
   const settingsTable = settingsHeading && tables.find((t) => t.heading === settingsHeading);
   if (settingsHeading && !settingsTable) at(settingsHeading.line, "the Settings section needs its table");
-  const { schema: settingsSchema, defaults } = settingsTable ? settingsOf(settingsTable, at) : { schema: [], defaults: {} };
+  const { schema: settingsSchema, defaults } = settingsTable ? settingsOf(settingsTable, at, [], {}, opts.checkTiming === true) : { schema: [], defaults: {} };
 
   // ── Model points: a {model=<point>} heading holds the settings the point reads and its built-in tables ──
   const models: Partial<Record<PointId, ModelPart>> = {};
@@ -544,7 +550,7 @@ export function parseRecipe(source: string, opts: { objectFields?: Partial<Recor
     const point = MODEL_POINTS[id];
     const tablesHere: Record<string, TableCells> = {};
     for (const t of tables.filter((x) => enclosing(x.heading, "model") === h)) {
-      if (isSettingsTable(t)) { settingsOf(t, at, settingsSchema, defaults); continue; }
+      if (isSettingsTable(t)) { settingsOf(t, at, settingsSchema, defaults, opts.checkTiming === true); continue; }
       const cols = t.header.map((c) => c.toLowerCase());
       const name = Object.keys(point.tables).find((n) => point.tables[n].columns.join("|") === cols.join("|"));
       const named = Object.entries(point.tables).map(([n, x]) => `${n} (${x.columns.join(", ")})`);

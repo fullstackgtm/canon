@@ -1,9 +1,10 @@
 import { api } from "../../../../../convex/_generated/api.js";
 import { publicGtmApi, readJsonBody } from "../../gtm/_lib.ts";
-import { bearerToken, invalidCliTokenResponse, plainConvexClient } from "../_lib.ts";
+import { bearerToken, invalidCliTokenResponse, plainConvexClient, rateLimit, tooManyRequests } from "../_lib.ts";
 import { agentTokenRejection } from "../../agents/_lib.ts";
 
 export const POST = publicGtmApi(async (request) => {
+  if (!rateLimit(request, "cli:token", 120)) return tooManyRequests();
   const cliToken = bearerToken(request);
   // Self-registered agent tokens share the fsgtm_ prefix family but are a
   // lower tier: public reads only. Teach the upgrade path instead of letting
@@ -32,4 +33,4 @@ export const POST = publicGtmApi(async (request) => {
     if (unauthorized) return unauthorized;
     throw error;
   }
-});
+}, { noStore: true });

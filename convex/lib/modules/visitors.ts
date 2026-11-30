@@ -126,6 +126,8 @@ export async function changeShareLink(ctx: MutationCtx, scope: ModuleScope, args
 export async function previewSharePage(ctx: QueryCtx, scope: ModuleScope, args: { share: string; key: string; path?: string }): Promise<SharePayload | null> {
   if (!sharesEnabled()) refuse("Customer links aren't on in this workspace yet");
   const share = scope.manifest.shares?.[args.share] ?? refuse("This module has no such share.");
+  // A preview is part of managing the links: only the roles that issue them see one, as sellerShare requires.
+  if (!share.issue.roles.includes(scope.role)) refuse("Your role cannot manage these links.");
   const raw = await scope.shareDocs(share, args.key);
   if (!shareWhereHolds(share.when, raw[share.collection][0].data)) refuse("This doc is not ready to share.");
   const docs = projectShare(scope.manifest, share, args.key, raw);
@@ -341,7 +343,7 @@ export async function finishVisitorUpload(ctx: MutationCtx, ticket: string, secr
 export async function cancelVisitorUpload(ctx: MutationCtx, ticket: string, secret: string, attemptedBlob?: Id<"_storage">): Promise<void> {
   const row = await visitorUploadRow(ctx, ticket);
   if (attemptedBlob && row?.storageId !== attemptedBlob) await ctx.storage.delete(attemptedBlob);
-  if (row && secret && row.secret === secret) await refundUpload(ctx, row);
+  if (row && secret && row.secret && (await secretsEqual(row.secret, secret))) await refundUpload(ctx, row);
 }
 
 export async function visitorScope(ctx: MutationCtx, envelope: string, fn: VisitFunction, args: VisitArgs): Promise<VisitResult<VisitorScope>> {
@@ -503,7 +505,7 @@ export async function visitorScope(ctx: MutationCtx, envelope: string, fn: Visit
       if (!await codeBudgets(ctx, boundGrant, boundVisitor, row?.email ?? "missing", ip, "attempt", now)) return limited();
       if (!row || row.orgId !== boundGrant.orgId || row.grantId !== boundGrant._id || row.state !== "issued" || row.expiresAt <= now || row.tries >= 5) return dead();
       await ctx.db.patch(row._id, { tries: row.tries + 1 });
-      if (!/^\d{6}$/.test(code) || await codeDigest(row, code) !== row.codeHash || !visitorEmailAllowed(row.email, boundGrant)) return dead();
+      if (!/^\d{6}$/.test(code) || !(await secretsEqual(await codeDigest(row, code), row.codeHash)) || !visitorEmailAllowed(row.email, boundGrant)) return dead();
       await ctx.db.patch(row._id, { state: "used" });
       const verified = { ...boundVisitor, verified: true, email: row.email, declared: true };
       await ctx.db.patch(boundVisitor._id, { verified: true, email: row.email, declared: true, lastAt: now });

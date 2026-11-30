@@ -14,6 +14,9 @@ function world(mode: string, signedIn: boolean) {
   const load = (path: string): Record<string, any> => {
     const exports = {};
     const require = (id: string): any => {
+      if (id.includes("httpOrigin")) return load("src/lib/httpOrigin.ts");
+      if (id.includes("readBoundedJson")) return load("src/lib/readBoundedJson.ts");
+      if (id.includes("byteLimit")) return load("convex/lib/byteLimit.ts");
       if (id.includes("serverSession")) return load("src/lib/serverSession.ts");
       if (id === "@convex-dev/auth/nextjs/server") { assert.equal(mode, "convex"); return { convexAuthNextjsToken: async () => signedIn ? token : undefined }; }
       if (id.includes("localAuth.ts")) { assert.equal(mode, "local"); return { localSession: async () => signedIn ? { user: { clerkUserId: "person|session" } } : null, mintLocalToken: () => token }; }
@@ -25,7 +28,7 @@ function world(mode: string, signedIn: boolean) {
       if (id.includes("agents/_lib")) return { siteBase: () => "https://app.test" };
       throw new Error(`Unexpected import ${id}`);
     };
-    runInNewContext(ts.transpileModule(readFileSync(path, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { exports, require, process: { env }, Response, URL, URLSearchParams, Buffer });
+    runInNewContext(ts.transpileModule(readFileSync(path, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { exports, require, process: { env }, Response, URL, URLSearchParams, Buffer, TextDecoder });
     return exports;
   };
   return { load, calls, authCalls: () => authCalls, subject: () => evidenceSubject };
@@ -34,7 +37,7 @@ function world(mode: string, signedIn: boolean) {
 test("transition and GitHub setup use the active session in all three auth modes", async () => {
   for (const mode of ["convex", "local", "clerk"]) for (const signedIn of [true, false]) {
     const h = world(mode, signedIn);
-    const res = await h.load(transition).POST(new Request("https://app.test/api/modules/transition", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ module: "visits", machine: "visit", name: "done", key: "one", expect: 1 }) }));
+    const res = await h.load(transition).POST(new Request("https://app.test/api/modules/transition", { method: "POST", headers: { "content-type": "application/json; charset=utf-8", origin: "https://app.test" }, body: JSON.stringify({ module: "visits", machine: "visit", name: "done", key: "one", expect: 1 }) }));
     assert.equal(res.status, signedIn ? 200 : 401);
     const setup = await h.load(github).GET(new Request("https://app.test/api/recipes/github/setup?state=state"));
     assert.equal(setup.status, 302);

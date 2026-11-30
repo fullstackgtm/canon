@@ -1,3 +1,4 @@
+import { isAllowedOrigin, isJsonContentType } from "./httpOrigin.ts";
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "../../convex/_generated/api.js";
 import { evidenceSigner } from "./moduleEvidence.ts";
@@ -67,7 +68,7 @@ export function localHttp(env: Dependencies["env"]): boolean {
 }
 
 async function bodyOf(request: Request, env: Dependencies["env"]): Promise<Record<string, unknown> | null> {
-  if (!env.NEXT_PUBLIC_SITE_URL || request.headers.get("origin") !== env.NEXT_PUBLIC_SITE_URL || request.headers.get("content-type") !== "application/json") return null;
+  if (!env.NEXT_PUBLIC_SITE_URL || !isAllowedOrigin(request, env.NEXT_PUBLIC_SITE_URL) || !isJsonContentType(request)) return null;
   const length = request.headers.get("content-length");
   if (length !== null && (!/^\d+$/.test(length) || Number(length) > 65536)) return null;
   const reader = request.body?.getReader();
@@ -193,7 +194,7 @@ function uploadTarget(value: unknown): value is VisitorUploadTarget {
 
 export async function handleVisitUpload(request: Request, deps: Pick<Dependencies, "env" | "upload" | "fetch"> = defaults(request)): Promise<Response> {
   try {
-    if (!deps.env.NEXT_PUBLIC_SITE_URL || request.headers.get("origin") !== deps.env.NEXT_PUBLIC_SITE_URL || request.headers.get("content-type") !== "application/octet-stream") return unavailable();
+    if (!deps.env.NEXT_PUBLIC_SITE_URL || !isAllowedOrigin(request, deps.env.NEXT_PUBLIC_SITE_URL) || request.headers.get("content-type") !== "application/octet-stream") return unavailable();
     const metadata = request.headers.get("x-canon-upload"), sessions = sessionsOf(request, deps.env);
     if (!metadata || metadata.length > 4096 || !sessions) return unavailable();
     let body: unknown;

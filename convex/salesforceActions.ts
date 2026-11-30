@@ -1,5 +1,6 @@
 "use node";
 
+import { salesforceUrl } from "./lib/salesforceUrl.ts";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v, type Infer } from "convex/values";
 import { action, internalAction } from "./_generated/server";
@@ -83,7 +84,8 @@ async function fetchSalesforceIdentity(
   const url = identityUrl ?? (instanceUrl ? `${instanceUrl.replace(/\/$/, "")}/services/oauth2/userinfo` : null);
   if (!url) return null;
   try {
-    const response = await fetch(url, {
+    const response = await fetch(salesforceUrl(url), {
+      redirect: "manual",
       headers: { Authorization: `Bearer ${accessToken}` },
     });
     if (!response.ok) return null;
@@ -317,7 +319,9 @@ export const connectWithClientCredentials = action({
     }
 
     // A token alone does not prove API access: the run-as user needs API Enabled and the app the api scope.
-    const check = await fetch(`${token.instanceUrl}/services/data/v59.0/sobjects/`, {
+    const instanceUrl = salesforceUrl(token.instanceUrl, true).origin;
+    const check = await fetch(`${instanceUrl}/services/data/v59.0/sobjects/`, {
+      redirect: "manual",
       headers: { Authorization: `Bearer ${token.accessToken}` },
     });
     if (!check.ok) {
@@ -326,31 +330,31 @@ export const connectWithClientCredentials = action({
       );
     }
 
-    const sfIdentity = await fetchSalesforceIdentity(token.accessToken, token.identityUrl, token.instanceUrl);
+    const sfIdentity = await fetchSalesforceIdentity(token.accessToken, token.identityUrl, instanceUrl);
     await ctx.runMutation(internal.salesforce.storeTokens, {
       orgId: who.orgId,
       userId: who.userId,
       accessToken: token.accessToken,
       refreshToken: "",
-      instanceUrl: token.instanceUrl,
+      instanceUrl,
       tokenExpiresAt: token.expiresAt,
       scopes: ["api"],
       clientCredentials: JSON.stringify(credentials),
-      ...salesforceConnectionMetadata(token.instanceUrl, sfIdentity),
+      ...salesforceConnectionMetadata(instanceUrl, sfIdentity),
     });
-    return { ok: true, instanceUrl: token.instanceUrl };
+    return { ok: true, instanceUrl };
   },
 });
 
-export const exchangeCode = action({
+export const exchangeCode = internalAction({
   args: {
     code: v.string(),
-    state: v.string(),
+    state: v.string(), userId: v.id("users"), orgId: v.id("organizations"),
   },
   handler: async (ctx, args): Promise<ExchangeResult> => {
     const stateData: ConsumedOAuthState = await ctx.runMutation(
       internal.salesforce.consumeOAuthState,
-      { state: args.state },
+      { state: args.state, userId: args.userId, orgId: args.orgId },
     );
     if (!stateData) return { error: "invalid_state" };
 
@@ -385,10 +389,11 @@ export const exchangeCode = action({
       return { error: "incomplete_token_response" };
     }
 
+    const instanceUrl = salesforceUrl(tokenData.instance_url, true).origin;
     const identity = await fetchSalesforceIdentity(
       tokenData.access_token,
       tokenData.id,
-      tokenData.instance_url,
+      instanceUrl,
     );
 
     await ctx.runMutation(internal.salesforce.storeTokens, {
@@ -396,10 +401,10 @@ export const exchangeCode = action({
       userId: stateData.userId,
       accessToken: tokenData.access_token,
       refreshToken: tokenData.refresh_token,
-      instanceUrl: tokenData.instance_url,
+      instanceUrl,
       tokenExpiresAt: Date.now() + 2 * 60 * 60 * 1000,
       scopes: SF_SCOPES,
-      ...salesforceConnectionMetadata(tokenData.instance_url, identity),
+      ...salesforceConnectionMetadata(instanceUrl, identity),
     });
 
     if (stateData.cliAuthRequestId && stateData.cliAuthDeviceCodeHash) {
@@ -413,6 +418,15 @@ export const exchangeCode = action({
     }
 
     return { success: true, cliLogin: Boolean(stateData.cliAuthRequestId) };
+  },
+});
+
+export const completeOAuth = action({
+  args: { code: v.string(), state: v.string() },
+  handler: async (ctx, args): Promise<ExchangeResult> => {
+    const user = await ctx.runQuery(internal.users.currentUser, {});
+    if (!user || !can(user, "integrations.manage")) return { error: "invalid_state" };
+    return ctx.runAction(internal.salesforceActions.exchangeCode, { ...args, userId: user._id, orgId: user.orgId });
   },
 });
 

@@ -1,6 +1,6 @@
 import { api } from "../../../../../convex/_generated/api.js";
 import { publicGtmApi, readJsonBody } from "../../gtm/_lib.ts";
-import { bearerToken, invalidCliTokenResponse, plainConvexClient } from "../_lib.ts";
+import { bearerToken, invalidCliTokenResponse, plainConvexClient, rateLimit, tooManyRequests } from "../_lib.ts";
 import { agentTokenRejection } from "../../agents/_lib.ts";
 
 /**
@@ -11,6 +11,7 @@ import { agentTokenRejection } from "../../agents/_lib.ts";
  * reading timestamp, so replays are idempotent.
  */
 export const POST = publicGtmApi(async (request) => {
+  if (!rateLimit(request, "cli:health", 120)) return tooManyRequests();
   const cliToken = bearerToken(request);
   const rejection = agentTokenRejection(cliToken, request);
   if (rejection) return rejection;

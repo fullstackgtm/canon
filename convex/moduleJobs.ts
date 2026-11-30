@@ -843,18 +843,25 @@ export const timed = internalAction({
 
 // ── The sweep ──
 
+/** Installed modules one sweep page visits. */
+const SWEEP_PAGE = 25;
+
 /**
  * Each minute: every installed module that is on gets its feed's cursors, its due schedules and timed transitions,
  * a run when it has keys waiting (a lost wake-up, an expired lease, a retry's wait over) and a feed pass when its
  * watches are behind the ledger.
  */
 export const sweep = internalMutation({
-  args: {},
-  handler: async (ctx) => {
+  args: { cursor: v.optional(v.union(v.string(), v.null())) },
+  handler: async (ctx, { cursor }) => {
     const now = Date.now();
-    await ctx.scheduler.runAfter(0, internal.moduleActivityPublications.wake, {});
-    await ctx.scheduler.runAfter(0, internal.moduleActivityPublications.adopt, {});
-    const pkgs = await ctx.db.query("modulePackages").withIndex("by_status", (q) => q.eq("status", "installed")).take(500);
+    if (cursor === undefined || cursor === null) {
+      await ctx.scheduler.runAfter(0, internal.moduleActivityPublications.wake, {});
+      await ctx.scheduler.runAfter(0, internal.moduleActivityPublications.adopt, {});
+    }
+    // A page of installed modules per mutation, each page scheduling the next: no workspace waits behind a global cap.
+    const page = await ctx.db.query("modulePackages").withIndex("by_status", (q) => q.eq("status", "installed")).paginate({ numItems: SWEEP_PAGE, cursor: cursor ?? null });
+    const pkgs = page.page;
     const feeds = new Set<Id<"organizations">>();
     const histories = new Set<Id<"organizations">>();
     const connectorOrgs = new Set<Id<"organizations">>();
@@ -881,6 +888,7 @@ export const sweep = internalMutation({
     }
     for (const orgId of connectorOrgs) await ctx.scheduler.runAfter(0, internal.moduleJobs.feedItems, { orgId });
     for (const orgId of feeds) await ctx.scheduler.runAfter(0, internal.moduleJobs.feed, { orgId });
+    if (!page.isDone) await ctx.scheduler.runAfter(0, internal.moduleJobs.sweep, { cursor: page.continueCursor });
     return null;
   },
 });

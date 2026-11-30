@@ -235,7 +235,7 @@ export function playsDataErrors(resolved: unknown): string[] {
 }
 
 /** Why the manifest's settings, data and deal page don't hold together, once each has its right shape. */
-function crossChecks(m: Manifest, errors: string[]) {
+function crossChecks(m: Manifest, errors: string[], timed: boolean) {
   if (m.layouts !== undefined && (m.layouts === null || typeof m.layouts !== "object" || Array.isArray(m.layouts) || Object.keys(m.layouts).some((key) => ![...PAGE_OBJECTS, ...(m.workspacePages ?? []).map((p) => p.slug)].includes(key)))) {
     errors.push("layouts is a map of deal, account or contact trees");
     return;
@@ -265,7 +265,7 @@ function crossChecks(m: Manifest, errors: string[]) {
     if (!Object.hasOwn(m.defaults, d.key)) { errors.push(`defaults.${d.key} is missing`); continue; }
     const checked = checkSetting(d, m.defaults[d.key]);
     if (!checked.ok) errors.push(`defaults.${d.key} must be ${checked.error}`);
-    else if (d.kind === "phrases" && slowPattern(String(checked.value))) errors.push(`defaults.${d.key} takes too long on a long draft`);
+    else if (timed && d.kind === "phrases" && slowPattern(String(checked.value))) errors.push(`defaults.${d.key} takes too long on a long draft`);
   }
   if (m.data !== null) errors.push(...bindingProblems(m.data, m.settingsSchema));
   if (errors.length) return;
@@ -323,10 +323,11 @@ function crossChecks(m: Manifest, errors: string[]) {
 }
 
 /** The manifest, checked, or every reason it isn't one. */
-export function parseManifest(raw: unknown): { ok: true; manifest: Manifest } | { ok: false; errors: string[] } {
+/** `checkTiming` times phrases defaults too (regex.ts slowPattern): actions, scripts and the CLI only, as parseRecipe. */
+export function parseManifest(raw: unknown, opts: { checkTiming?: boolean } = {}): { ok: true; manifest: Manifest } | { ok: false; errors: string[] } {
   const errors: string[] = [];
   MANIFEST(raw, "manifest", errors);
-  if (!errors.length) crossChecks(raw as Manifest, errors);
+  if (!errors.length) crossChecks(raw as Manifest, errors, opts.checkTiming === true);
   return errors.length ? { ok: false, errors: errors.map((e) => e.replace(/^manifest\./, "")) } : { ok: true, manifest: raw as Manifest };
 }
 

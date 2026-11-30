@@ -1,4 +1,4 @@
-import { CONVEX_AUTH } from "@/lib/authMode";
+import { runtimeAuthMode } from "@/lib/authMode";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { SignUp } from "@clerk/nextjs";
@@ -18,21 +18,19 @@ export default async function SignUpPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const params = await searchParams;
-  if (CONVEX_AUTH) {
+  if (runtimeAuthMode() === "convex") {
     const { ConvexSignInPage } = await import("@/components/convex-sign-in-page");
     return <ConvexSignInPage />;
   }
-  if (process.env.CANON_AUTH === "local") {
+  if (runtimeAuthMode() === "local") {
     const { LocalSignIn } = await import("@/components/local-sign-in");
     return <LocalSignIn invite={typeof params.invite === "string" ? params.invite : undefined} />;
   }
   const inviteCookie = (await cookies()).get("fsgtm_invite")?.value;
-  const research =
-    typeof params.research === "string" ? params.research : inviteCookie;
+  const candidate = typeof params.research === "string" ? params.research : inviteCookie;
+  const research = candidate && /^[a-f0-9]{32}$/.test(candidate) ? candidate : undefined;
   const session = research
-    ? await plainConvexClient().query(api.researchSessions.get, {
-        token: research,
-      })
+    ? await Promise.resolve().then(() => plainConvexClient().query(api.researchSessions.get, { token: research })).catch(() => null)
     : null;
   if (session?.invited && research && inviteCookie !== research)
     redirect(`/api/lead-magnet/invite?token=${encodeURIComponent(research)}`);

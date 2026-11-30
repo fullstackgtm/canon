@@ -1572,7 +1572,8 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
       if (++scanned > SCAN_MAX) break;
       const values = path.reduce<unknown[]>((at, seg) => at.flatMap((x) => (x !== null && typeof x === "object" && !Array.isArray(x) ? [(x as Record<string, unknown>)[seg]] : [])).flat(), [row.data]);
       const fresh = [...new Set(values.filter((v): v is string => typeof v === "string" && v.trim().length > 0 && (!needle || v.toLowerCase().includes(needle))))];
-      if (!fresh.length || (!fresh.every((v) => seen.has(v)) && !(await readable(row)))) continue;
+      // Every counted row is one the caller may read: a count over unreadable rows would rank what they can't see.
+      if (!fresh.length || !(await readable(row))) continue;
       for (const v of fresh) seen.set(v, (seen.get(v) ?? 0) + 1);
     }
     return [...seen.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, PICK_MAX).map(([v]) => v);
@@ -1680,16 +1681,22 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
   async function copyDoc(db: MutationCtx["db"], fx: Extract<EffectDecl, { copy: string }>, env: Env, label: string, run: Run, event: Pick<ModuleEvent, "verb" | "proposal" | "cause">) {
     const key = await valueOf(fx.key, env);
     const src = typeof key === "string" ? await getRow(fx.copy, key) : null;
-    if (!src) return refuse(`${label}: ${fx.copy} has no ${String(key)} to copy.`);
+    // Only what the caller may read is copied: an unreadable source reads as absent, like every other surface.
+    if (!src || (!system && !(await readable(src)))) return refuse(`${label}: ${fx.copy} has no ${String(key)} to copy.`);
     await assertSq1Copy(ctx, src);
     const owned = (collection: string) => machineFields(manifest, collection);
     // A copy starts unsealed, its machine fields at their initial states.
     const strip = (collection: string, data: Record<string, unknown>) => Object.fromEntries(Object.entries(data).filter(([f]) => !owned(collection).has(f) && f !== collectionOf(collection).integrity?.field));
+    const visible = async (rows: Row[]) => { if (system) return rows; const out: Row[] = []; for (const row of rows) if (await readable(row)) out.push(row); return out; };
+    // Every copy must land where the caller could still see it, as an op's create and a call's put require.
+    const admitted = async (collection: string, made: { owner: string | null; data: Record<string, unknown>; key: string }) => {
+      if (!(await scopeAdmits(collectionOf(collection), made.owner, made.data))) refuse(`${label} would write a ${collection} doc you couldn't see.`);
+    };
     const children: Array<[string, Row[]]> = [];
     for (const child of fx.children ?? []) {
       if (roomRecordCollections(manifest).has(child)) continue;
       const rows = await ctx.db.query("moduleDocs").withIndex("by_orgId_moduleId_collection_parentKey_gen_key", (q) => q.eq("orgId", orgId).eq("moduleId", moduleId).eq("collection", child).eq("parentKey", src.key).eq("gen", liveGen(src, child))).take(WRITES_MAX + 1);
-      children.push([child, rows]);
+      children.push([child, await visible(rows)]);
     }
     const related: Array<[{ collection: string; field: string }, Row[]]> = [];
     for (const r of fx.related ?? []) {
@@ -1697,14 +1704,15 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
       const ix = Object.entries(rc.indexes).find(([, fields]) => fields[0] === r.field)![0];
       const i = slotIndex(r.collection, ix);
       const rows = await docs().withIndex(slotIndexName(i), (q) => q.eq("orgId", orgId).eq("moduleId", moduleId).eq("collection", r.collection).eq(`s${i}a`, src.key)).order("asc").take(WRITES_MAX + 1);
-      related.push([r, rows]);
+      related.push([r, await visible(rows)]);
     }
     const total = 1 + [...children, ...related].reduce((n, [, rows]) => n + rows.length, 0);
     if (run.writes.n + total > WRITES_MAX) refuse(`${label} would copy ${total} docs, more than one transition writes (${WRITES_MAX}). Bulk copies come with jobs.`);
     countWrite(run, label, total);
     const made = await insertDoc(db, fx.copy, { ...strip(fx.copy, src.data), ...(await valuesOf(fx.set ?? {}, env)) }, undefined, 0, event);
-    for (const [child, rows] of children) for (const r of rows) await insertDoc(db, child, strip(child, r.data), made.key, 0, event);
-    for (const [r, rows] of related) for (const row of rows) await insertDoc(db, r.collection, { ...strip(r.collection, row.data), [r.field]: made.key }, undefined, 0, event);
+    await admitted(fx.copy, made);
+    for (const [child, rows] of children) for (const r of rows) await admitted(child, await insertDoc(db, child, strip(child, r.data), made.key, 0, event));
+    for (const [r, rows] of related) for (const row of rows) await admitted(r.collection, await insertDoc(db, r.collection, { ...strip(r.collection, row.data), [r.field]: made.key }, undefined, 0, event));
     return made.key;
   }
 
@@ -3136,9 +3144,21 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
     const r = call.reads[read];
     if (!r || !("aggregate" in r)) return refuse(`${call.label} has no aggregate ${read}.`);
     const out: ModuleDoc[] = [];
+    // A set doc counts only in its parent's live generation: a retired or staged one is not part of the set.
+    const setOf = collectionOf(r.aggregate.collection).setOf;
+    const parents = new Map<string, Row | null>();
+    const live = async (row: Row) => {
+      if (!setOf) return true;
+      if (row.parentKey === undefined) return false;
+      if (!parents.has(row.parentKey)) parents.set(row.parentKey, await getRow(setOf.parent, row.parentKey));
+      const parent = parents.get(row.parentKey);
+      return !!parent && liveGen(parent, row.collection) === (row.gen ?? 0);
+    };
+    // Every row read counts toward `max`, a skipped one too, so the scan stays as bounded as before.
+    let scanned = 0;
     for await (const row of docs().withIndex("by_orgId_moduleId_collection_key", (q) => q.eq("orgId", orgId).eq("moduleId", moduleId).eq("collection", r.aggregate.collection)).order("asc")) {
-      if (out.length >= max) refuse(`${r.aggregate.collection} has more than ${max} docs: run the record service to aggregate it.`);
-      out.push(toDoc(row));
+      if (scanned++ >= max) refuse(`${r.aggregate.collection} has more than ${max} docs: run the record service to aggregate it.`);
+      if (await live(row)) out.push(toDoc(row));
     }
     return out;
   }

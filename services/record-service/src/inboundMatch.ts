@@ -10,7 +10,8 @@ import type { Workspace } from "./workspace.ts";
 export async function registerInboundMatch(w: Workspace, raw: InboundMatchInput) {
   const input = inboundMatchInput(raw);
   const text = (v: unknown) => typeof v === "string" ? v : null;
-  const { companies, people, leads } = await w.read(async (c) => {
+  // Leads, companies and people from one snapshot, so a write between the reads cannot mix states.
+  const { companies, people, leads } = await w.snapshot(async (c) => {
     const source = await objectSource(c, "lead");
     const email = source?.def.byApiName.get("email");
     const leads = source && email ? await all(c, `SELECT id, ${ident(fieldColumn(email.fieldId))} AS email FROM ${source.from} WHERE ${source.live} AND lower(trim(${ident(fieldColumn(email.fieldId))})) = $email ORDER BY id LIMIT ${MATCH_CANDIDATES_MAX + 1}`, { email: input.email }) : [];

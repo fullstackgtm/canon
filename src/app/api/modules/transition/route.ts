@@ -1,3 +1,5 @@
+import { isAllowedOrigin, isJsonContentType } from "../../../../lib/httpOrigin.ts";
+import { readBoundedJson } from "../../../../lib/readBoundedJson.ts";
 import { serverSession } from "../../../../lib/serverSession.ts";
 import { ConvexHttpClient } from "convex/browser";
 import { ConvexError } from "convex/values";
@@ -14,14 +16,17 @@ export const dynamic = "force-dynamic";
  */
 export async function POST(request: Request) {
   // Only Canon's own pages post here: JSON (which a form on another site can't send without asking first), from this origin.
-  const origin = request.headers.get("origin");
-  if (!request.headers.get("content-type")?.startsWith("application/json") || (origin !== null && origin !== new URL(request.url).origin && origin !== process.env.NEXT_PUBLIC_SITE_URL)) {
+  if (!isJsonContentType(request) || !isAllowedOrigin(request)) {
     return Response.json({ error: "Run it from Canon." }, { status: 403 });
   }
-  const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+  const body = await readBoundedJson(request, 128 * 1024);
+  if (body instanceof Response) return body;
+  if (body.args !== undefined && (!body.args || typeof body.args !== "object" || Array.isArray(body.args))) {
+    return Response.json({ error: "Transition arguments must be an object." }, { status: 400 });
+  }
   const str = (k: string) => (typeof body?.[k] === "string" ? (body[k] as string) : null);
   const [module, machine, name, key] = [str("module"), str("machine"), str("name"), str("key")];
-  const expect = typeof body?.expect === "number" ? body.expect : null;
+  const expect = typeof body.expect === "number" && Number.isSafeInteger(body.expect) ? body.expect : null;
   if (!module || !machine || !name || !key || expect === null) return Response.json({ error: "Name the module, machine, transition, doc and its version." }, { status: 400 });
   const signer = evidenceSigner();
   if (!signer) return Response.json({ error: "This server can't sign evidence: it has no service key." }, { status: 503 });

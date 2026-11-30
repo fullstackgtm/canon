@@ -1,3 +1,7 @@
+import { trustedClientIp } from "../../../../../lib/clientIp.ts";
+import { readBoundedJson } from "../../../../../lib/readBoundedJson.ts";
+import { failedAuthLimit, rateLimitResponse } from "../../../../../lib/failedAuthLimit.ts";
+import { apiLimiter, limitsFrom, tokenKey } from "../../_rateLimit.ts";
 /**
  * Workspace import for `canon workspace import` (convex/workspaceImport.ts). The bearer is an import key an admin
  * created in Settings > Workspace, never an export key, CLI or agent token: the key names the workspace, and Convex
@@ -30,9 +34,23 @@ const error = (status: number, message: string) => Response.json({ error: { mess
 export async function POST(request: Request): Promise<Response> {
   const url = process.env.NEXT_PUBLIC_CONVEX_URL;
   if (!url) return error(503, "NEXT_PUBLIC_CONVEX_URL is not configured");
-  const key = request.headers.get("authorization")?.match(/^Bearer\s+(cwi_\S+)$/)?.[1];
-  if (!key) return error(401, "Pass the import key from Settings > Workspace as the Bearer token");
-  const parsed = Body.safeParse(await request.json().catch(() => null));
+  const key = request.headers.get("authorization")?.match(/^Bearer\s+(cwi_[A-Za-z0-9_-]{43})$/)?.[1];
+  const failures = failedAuthLimit(request, "workspace:import");
+  if (failures.exhausted()) return rateLimitResponse();
+  if (!key) {
+    failures.record();
+    return error(401, "Pass the import key from Settings > Workspace as the Bearer token");
+  }
+  const limits = limitsFrom(process.env);
+  const ip = trustedClientIp(request.headers);
+  const budget = apiLimiter.admit([
+    { key: `workspace:import:${tokenKey(key)}`, limit: limits.token.write },
+    ...(ip ? [{ key: `workspace:import:ip:${ip}`, limit: limits.workspace.write }] : []),
+  ], Date.now());
+  if (!budget.allowed) return rateLimitResponse(budget);
+  const payload = await readBoundedJson(request, 16 * 1024 * 1024);
+  if (payload instanceof Response) return error(payload.status, payload.status === 413 ? "Request body too large" : "The body is not an import request");
+  const parsed = Body.safeParse(payload);
   if (!parsed.success) return error(400, "The body is not an import request");
   const convex = new ConvexHttpClient(url);
   const body = parsed.data;
@@ -51,8 +69,11 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json(result, { headers: { "cache-control": "no-store" } });
   } catch (e) {
     const explained = explainConvexError(e);
-    if (explained.kind === "rejected") return error(403, explained.message);
-    return error(500, `Import failed${explained.requestId ? ` (request ${explained.requestId})` : ""}: ${explained.message}`.slice(0, 2000));
+    if (explained.kind === "rejected") {
+      if (/^This import key is unknown|^The admin who created this import key/.test(explained.message)) failures.record();
+      return error(403, explained.message);
+    }
+    return error(500, `Import failed${explained.requestId ? ` (request ${explained.requestId})` : ""}`);
   }
 }
 

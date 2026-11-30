@@ -23,7 +23,7 @@ export async function GET(request: Request) {
 
   const client = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
   const session = await serverSession();
-  if (!session) return Response.redirect(process.env.CANON_AUTH === "local" ? `${base}/sign-in` : `${base}/sign-in?redirect_url=${encodeURIComponent(request.url)}`, 302);
+  if (!session) return Response.redirect(process.env.CANON_AUTH === "local" ? `${base}/sign-in` : `${base}/sign-in?redirect_url=${encodeURIComponent(new URL(url.pathname + url.search, base).href)}`, 302);
   if (session.token) client.setAuth(session.token);
 
   try {

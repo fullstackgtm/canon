@@ -95,15 +95,25 @@ const varies = (q: Quant) => q.min !== q.max;
 const nullable = (atom: Atom): boolean =>
   atom.quant.min === 0 || atom.kind === "assert" || (atom.kind === "group" && (atom.look === true || atom.alt.some((s) => s.every(nullable))));
 
+/** Character sets by atom source, kept for repeated checks. Sources come from people and agents, so it is capped. */
 const charsOf = new Map<string, Set<string>>();
+const CHARS_CACHE_MAX = 512;
 function chars(source: string): Set<string> {
   let set = charsOf.get(source);
   if (!set) {
     const re = new RegExp(`^(?:${source})$`, "i");
+    if (charsOf.size >= CHARS_CACHE_MAX) charsOf.clear();
     charsOf.set(source, (set = new Set(SAMPLE.filter((c) => re.test(c)))));
   }
   return set;
 }
+
+/**
+ * The most ways a row of bounded repeats that match the same characters may split one run of text, like
+ * a{0,30}a{0,30}a{0,30} (31³ ways). Each is a path the engine tries before it gives up on a start position.
+ */
+const SPLITS_MAX = 1000;
+const ways = (q: Quant) => q.max - q.min + 1;
 
 /** The sample characters a sequence's first character can be. */
 function first(seq: Seq): Set<string> {
@@ -144,12 +154,15 @@ function check(alt: Alt): string | null {
   for (const seq of [...alt, ...[...atoms(alt)].flatMap((a) => (a.kind === "group" ? a.alt : []))]) {
     for (let x = 0; x < seq.length; x++) {
       if (!varies(seq[x].quant)) continue;
+      let splits = ways(seq[x].quant);
       for (let y = x + 1; y < seq.length; y++) {
         const next = seq[y];
-        if (varies(next.quant) && (seq[x].quant.max === Infinity || next.quant.max === Infinity) && overlap(atomFirst(seq[x]), atomFirst(next))) {
-          return "two open-ended repeats in a row that match the same characters, like .*.*";
+        const overlaps = varies(next.quant) && overlap(atomFirst(seq[x]), atomFirst(next));
+        if (overlaps) {
+          if (seq[x].quant.max === Infinity || next.quant.max === Infinity) return "two open-ended repeats in a row that match the same characters, like .*.*";
+          if ((splits *= ways(next.quant)) > SPLITS_MAX) return "bounded repeats in a row that match the same characters, like a{0,30}a{0,30}a{0,30}";
         }
-        if (!nullable(next)) break;
+        if (!nullable(next) && !overlaps) break;
       }
     }
   }

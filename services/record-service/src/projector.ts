@@ -23,7 +23,7 @@
 import { fold, type FoldState, type LedgerEntry } from "./core/objects/fold.ts";
 import { ASSOCIATION_OBJECT, indexObjectDef, plainObjectDef, type ObjectDef, type ResolvedObjectDef } from "./core/objects/registry.ts";
 import { writeBackAssociations } from "./associations.ts";
-import type { DuckDBConnection } from "@duckdb/node-api";
+import type { DuckDBAppender, DuckDBConnection } from "@duckdb/node-api";
 import { all, lit } from "./db.ts";
 import { HttpError } from "./errors.ts";
 import { metrics } from "./metrics.ts";
@@ -51,6 +51,8 @@ export interface LedgerSource {
 }
 
 const STREAM_PAGE = 500;
+/** One stream's gap fill stops after this many pages (STREAM_PAGE entries each). */
+const MAX_STREAM_PAGES = 2000;
 
 /**
  * The ledger over Convex's HTTP site. `baseUrl` may be a function: the
@@ -69,6 +71,8 @@ export function httpLedgerSource(opts: { baseUrl: string | (() => string | null)
     const query = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
     const res = await doFetch(`${base}${path}?${query}`, {
       headers: { authorization: `Bearer ${opts.token}` },
+      // The bearer token must never follow a redirect to another host.
+      redirect: "error",
       signal: AbortSignal.timeout(opts.timeoutMs ?? 15_000),
     });
     if (!res.ok) throw new Error(`ledger source ${path} failed: HTTP ${res.status}`);
@@ -80,14 +84,49 @@ export function httpLedgerSource(opts: { baseUrl: string | (() => string | null)
     heads: (ws) => get<HeadsPage>("/ledger/heads", { org: ws }),
     async stream(ws, id, fromVersion) {
       const out: WireEntry[] = [];
-      for (let from = fromVersion; ; ) {
+      for (let from = fromVersion, pages = 0; ; pages++) {
+        if (pages >= MAX_STREAM_PAGES) throw new Error(`ledger source /ledger/stream: more than ${MAX_STREAM_PAGES} pages for one stream`);
         const page = await get<{ entries: WireEntry[]; done: boolean }>("/ledger/stream", { org: ws, id, fromVersion: from, limit: STREAM_PAGE });
+        if (!Array.isArray(page.entries)) throw new Error("ledger source /ledger/stream: malformed page");
         out.push(...page.entries);
         if (page.done || page.entries.length === 0) return out;
-        from = page.entries[page.entries.length - 1].version + 1;
+        const next = page.entries[page.entries.length - 1].version + 1;
+        // A page that does not move past `from` would loop forever.
+        if (!Number.isSafeInteger(next) || next <= from) throw new Error("ledger source /ledger/stream: page did not advance");
+        from = next;
       }
     },
   };
+}
+
+/**
+ * Open appenders on `tables`, run `fill`, and close every opened appender even
+ * when `fill` (or opening a later one) throws, so a failed page never leaks a
+ * native appender into the next transaction.
+ */
+async function withAppenders(c: DuckDBConnection, tables: string[], fill: (apps: DuckDBAppender[]) => void): Promise<void> {
+  const apps: DuckDBAppender[] = [];
+  const closeAll = () => {
+    let first: unknown = null;
+    for (const a of apps) {
+      try {
+        a.closeSync();
+      } catch (e) {
+        first ??= e;
+      }
+    }
+    return first;
+  };
+  try {
+    for (const t of tables) apps.push(await c.createAppender(t));
+    fill(apps);
+  } catch (e) {
+    closeAll();
+    throw e;
+  }
+  // closeSync flushes, so a close failure is the write's failure.
+  const err = closeAll();
+  if (err) throw err;
 }
 
 export type ProjectorOptions = {
@@ -124,6 +163,8 @@ export class Projector {
   private readonly lastActive = new Map<string, number>();
   private readonly timer: NodeJS.Timeout | null;
   private stopping = false;
+  /** Workspaces being removed: their runs stop and new ones are refused. */
+  private readonly paused = new Set<string>();
 
   constructor(registry: Registry, source: LedgerSource | null, opts: Partial<ProjectorOptions> = {}) {
     this.registry = registry;
@@ -144,7 +185,7 @@ export class Projector {
 
   private serial<T>(ws: string, fn: () => Promise<T>): Promise<T> {
     const run = (this.chains.get(ws) ?? Promise.resolve()).catch(() => {}).then(() => {
-      this.checkStopping();
+      this.checkStopping(ws);
       return fn();
     });
     this.chains.set(ws, run);
@@ -161,6 +202,7 @@ export class Projector {
   catchUp(ws: string, heads?: Heads): Promise<void> {
     if (!this.source) return Promise.reject(new HttpError(503, "projector not configured"));
     if (this.stopping) return Promise.reject(new HttpError(503, "projector stopping"));
+    if (this.paused.has(ws)) return Promise.reject(new HttpError(409, "workspace is being removed"));
     this.touch(ws);
     const waiting = this.queued.get(ws);
     if (waiting) {
@@ -214,8 +256,29 @@ export class Projector {
     await Promise.allSettled([...this.chains.values()]);
   }
 
-  private checkStopping() {
+  private checkStopping(ws: string) {
     if (this.stopping) throw new HttpError(503, "projector stopping");
+    if (this.paused.has(ws)) throw new HttpError(409, "workspace is being removed");
+  }
+
+  /**
+   * Run `fn` (a workspace delete) with the workspace's projector runs cut off:
+   * queued runs are dropped, a running one stops at its next page or chunk,
+   * and no new run starts until `fn` settles, so none recreates the file.
+   */
+  async withoutRuns<T>(ws: string, fn: () => Promise<T>): Promise<T> {
+    this.paused.add(ws);
+    try {
+      this.queued.delete(ws);
+      this.lastActive.delete(ws);
+      for (let tail = this.chains.get(ws); tail; tail = this.chains.get(ws)) {
+        await tail.catch(() => {});
+        if (this.chains.get(ws) === tail) this.chains.delete(ws);
+      }
+      return await fn();
+    } finally {
+      this.paused.delete(ws);
+    }
   }
 
   private async runCatchUp(ws: string, heads: Heads | "all") {
@@ -237,11 +300,11 @@ export class Projector {
   private async pullShard(w: Workspace, shard: number, after: number, builds: Map<string, Build>) {
     const source = this.source!;
     for (;;) {
-      this.checkStopping();
+      this.checkStopping(w.id);
       const t0 = performance.now();
       const page = await source.tail(w.id, shard, after, this.opts.pageSize);
       metrics.projectorTailMs.observe(performance.now() - t0);
-      this.checkStopping();
+      this.checkStopping(w.id);
       if (page.entries.length === 0) return;
       page.entries.forEach((e, i) => {
         if (e.shard !== shard || e.seq !== after + i + 1) throw new Error(`tail page for shard ${shard} after ${after} is not contiguous at ${i}`);
@@ -337,24 +400,22 @@ export class Projector {
         const ids = [...changed.keys()].map(lit).join(", ");
         await c.run(`DELETE FROM ${ident(rowTable(object, b.build))} WHERE id IN (${ids})`);
         await c.run(`DELETE FROM ${ident(stateTable(object, b.build))} WHERE id IN (${ids})`);
-        const rows = await c.createAppender(rowTable(object, b.build));
-        const states = await c.createAppender(stateTable(object, b.build));
-        for (const st of changed.values()) appendRecord(rows, states, b.def, b.cols, st);
-        rows.closeSync();
-        states.closeSync();
+        await withAppenders(c, [rowTable(object, b.build), stateTable(object, b.build)], ([rows, states]) => {
+          for (const st of changed.values()) appendRecord(rows, states, b.def, b.cols, st);
+        });
       }
       if (toMirror.length) {
-        const m = await c.createAppender("ledger_mirror");
-        for (const e of toMirror) {
-          m.appendVarchar(e.streamId);
-          m.appendInteger(e.version);
-          m.appendVarchar(e.object);
-          m.appendInteger(e.shard);
-          m.appendBigInt(BigInt(e.seq));
-          m.appendVarchar(JSON.stringify(e));
-          m.endRow();
-        }
-        m.closeSync();
+        await withAppenders(c, ["ledger_mirror"], ([m]) => {
+          for (const e of toMirror) {
+            m.appendVarchar(e.streamId);
+            m.appendInteger(e.version);
+            m.appendVarchar(e.object);
+            m.appendInteger(e.shard);
+            m.appendBigInt(BigInt(e.seq));
+            m.appendVarchar(JSON.stringify(e));
+            m.endRow();
+          }
+        });
       }
       await c.run(`DELETE FROM projector_cursor WHERE shard = ${shard}`);
       await c.run(`INSERT INTO projector_cursor VALUES (${shard}, ${lastSeq})`);
@@ -410,7 +471,7 @@ export class Projector {
       WHERE m.object = $o GROUP BY m.stream HAVING max(m.version) > coalesce(max(s.version), 0) ORDER BY m.stream LIMIT ${this.opts.rebuildChunk}`;
     let refreshing = false;
     for (let chunk = 1; ; chunk++) {
-      this.checkStopping();
+      this.checkStopping(w.id);
       const rows = await w.read((c) => all(c,
         `SELECT entry FROM ledger_mirror WHERE object = $o AND stream IN (${refreshing ? stale() : unbuilt()}) ORDER BY stream, version`,
         refreshing ? { o: object } : { o: object, cur: cursor }));
@@ -437,11 +498,9 @@ export class Projector {
           await c.run(`DELETE FROM ${ident(rowTable(object, b))} WHERE id IN (${ids})`);
           await c.run(`DELETE FROM ${ident(stateTable(object, b))} WHERE id IN (${ids})`);
         }
-        const rowApp = await c.createAppender(rowTable(object, b));
-        const stateApp = await c.createAppender(stateTable(object, b));
-        for (const s of folded) appendRecord(rowApp, stateApp, def, cols, s);
-        rowApp.closeSync();
-        stateApp.closeSync();
+        await withAppenders(c, [rowTable(object, b), stateTable(object, b)], ([rowApp, stateApp]) => {
+          for (const s of folded) appendRecord(rowApp, stateApp, def, cols, s);
+        });
         // A rebuild links and writes back every stream it folds; rows already current change nothing.
         if (isRegisterObject(object)) await writeBackRegister(c, object, def, folded, Date.now());
         await c.run(`UPDATE projection_builds SET cursor = $cur WHERE object = $o AND build_id = $b`, { cur: last, o: object, b });
@@ -456,7 +515,7 @@ export class Projector {
       }, "exclusive");
       let after = "";
       for (;;) {
-        this.checkStopping();
+        this.checkStopping(w.id);
         const rows = await w.read((c) => all(c, `SELECT state FROM ${ident(stateTable(object, b))} WHERE id > $after ORDER BY id LIMIT ${this.opts.rebuildChunk}`, { after }));
         if (!rows.length) break;
         const states = rows.map((r) => JSON.parse(String(r.state)) as FoldState);

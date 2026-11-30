@@ -1,3 +1,4 @@
+import { isJsonContentType } from "../../../lib/httpOrigin.ts";
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -28,7 +29,7 @@ export async function GET() {
 export async function POST(request: Request) {
   if (process.env.CANON_AUTH !== "local") return new Response(null, { status: 404 });
   if (!isLocalAuthOriginAllowed(request) ||
-      !request.headers.get("content-type")?.startsWith("application/json")) return new Response(null, { status: 403 });
+      !isJsonContentType(request)) return new Response(null, { status: 403 });
   const parsed = bodySchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success && !rateLimit(request, "/api/local-auth/invalid", 15)) return Response.json({ error: "Too many attempts. Try again in a minute." }, { status: 429 });
   if (!parsed.success) return Response.json({ error: "Enter a valid email, name, and a password of at least 12 characters." }, { status: 400 });
@@ -49,7 +50,7 @@ export async function POST(request: Request) {
       const { cookies } = await import("next/headers");
       const token = (await cookies()).get(LOCAL_SESSION_COOKIE)?.value;
       if (token) await broker.mutation(api.localAuth.signOut, { tokenHash: hashLocalSecret(token) });
-      const response = NextResponse.json({ ok: true });
+      const response = NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
       response.cookies.set(LOCAL_SESSION_COOKIE, "", { path: "/", maxAge: 0, httpOnly: true, sameSite: "lax", secure });
       return response;
     }
@@ -71,7 +72,7 @@ export async function POST(request: Request) {
       if (!credential || !valid) return Response.json({ error: "Email or password is incorrect" }, { status: 401 });
       await broker.mutation(api.localAuth.signIn, { credentialId: credential._id, passwordHash: credential.passwordHash, ...session });
     }
-    const response = NextResponse.json({ ok: true });
+    const response = NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
     response.cookies.set(LOCAL_SESSION_COOKIE, token, { httpOnly: true, sameSite: "lax", secure, path: "/", maxAge: SESSION_SECONDS });
     return response;
   } catch (error) {

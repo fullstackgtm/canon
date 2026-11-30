@@ -23,7 +23,8 @@ export class Workspace {
   private writer: DuckDBConnection;
   private readers: DuckDBConnection[];
   private idle: DuckDBConnection[];
-  private waiters: Array<(c: DuckDBConnection) => void> = [];
+  private waiters: Array<{ resolve: (c: DuckDBConnection) => void; reject: (e: Error) => void }> = [];
+  private closing: Promise<void> | null = null;
   private queue: WriteJob[] = [];
   private draining: Promise<void> | null = null;
   private closed = false;
@@ -84,12 +85,12 @@ export class Workspace {
 
   async read<T>(fn: (c: DuckDBConnection) => Promise<T>): Promise<T> {
     if (this.closed) throw new Error("workspace closed");
-    const c = this.idle.pop() ?? (await new Promise<DuckDBConnection>((r) => this.waiters.push(r)));
+    const c = this.idle.pop() ?? (await new Promise<DuckDBConnection>((resolve, reject) => this.waiters.push({ resolve, reject })));
     try {
       return await fn(c);
     } finally {
       const w = this.waiters.shift();
-      if (w) w(c);
+      if (w) w.resolve(c);
       else this.idle.push(c);
     }
   }
@@ -105,7 +106,8 @@ export class Workspace {
       try {
         return await fn(c);
       } finally {
-        await c.run("ROLLBACK");
+        // A failed statement may already have ended the transaction; never mask fn's error.
+        await c.run("ROLLBACK").catch(() => {});
       }
     });
   }
@@ -196,15 +198,19 @@ export class Workspace {
   }
 
   /** Drain queued writes, checkpoint, and release the file. */
-  async close() {
-    if (this.closed) return;
-    // Let everything already queued commit first.
-    await this.write(async (c) => {
-      await c.run("CHECKPOINT");
-    }, "raw").catch(() => {});
-    this.closed = true;
-    for (const c of this.readers) c.closeSync();
-    this.writer.closeSync();
-    this.instance.closeSync();
+  close(): Promise<void> {
+    // Idempotent: a second caller waits for the same close.
+    this.closing ??= (async () => {
+      // Let everything already queued commit first.
+      await this.write(async (c) => {
+        await c.run("CHECKPOINT");
+      }, "raw").catch(() => {});
+      this.closed = true;
+      for (const w of this.waiters.splice(0)) w.reject(new Error("workspace closed"));
+      for (const c of this.readers) try { c.closeSync(); } catch { /* closing anyway */ }
+      try { this.writer.closeSync(); } catch { /* closing anyway */ }
+      this.instance.closeSync();
+    })();
+    return this.closing;
   }
 }

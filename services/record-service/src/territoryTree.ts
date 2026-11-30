@@ -117,7 +117,11 @@ export function countTerritoryTree(rows: readonly TerritoryAccountRow[], body: T
   const nodes = body.nodes;
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const children = new Map<string | undefined, TerritoryNode[]>();
-  nodes.forEach((n, i) => children.set(n.parent, [...(children.get(n.parent) ?? []), { ...n, order: n.order ?? i }]));
+  nodes.forEach((n, i) => {
+    const list = children.get(n.parent);
+    if (list) list.push({ ...n, order: n.order ?? i });
+    else children.set(n.parent, [{ ...n, order: n.order ?? i }]);
+  });
   for (const list of children.values()) list.sort((a, b) => a.order! - b.order!);
   const pinned = new Map<string, string>();
   for (const n of nodes) for (const id of n.named ?? []) if (!pinned.has(id)) pinned.set(id, n.id);
@@ -150,14 +154,21 @@ export function countTerritoryTree(rows: readonly TerritoryAccountRow[], body: T
     if (row.domain) leafOfDomain.set(row.domain.toLowerCase(), p.length ? p[p.length - 1] : null);
   }
 
-  // Overlap among siblings by their rules alone, within what their parent holds.
+  // Overlap among siblings by their rules alone, within what their parent holds. Each row is tested against each
+  // sibling once and counted for every pair it passes, rather than re-testing the pool for every pair.
   const overlaps: TerritoryTreeResult["overlaps"] = [];
   for (const [parent, list] of children) {
     const pool = parent === undefined ? rows : members.get(parent)!;
-    for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
-      const a = list[i], b = list[j];
-      overlaps.push({ a: a.id, b: b.id, accounts: pool.filter((r) => passes(r, a.account ?? {}) && passes(r, b.account ?? {})).length });
+    const k = list.length;
+    if (k < 2) continue;
+    const pairs = new Uint32Array(k * k);
+    const hits: number[] = [];
+    for (const r of pool) {
+      hits.length = 0;
+      for (let i = 0; i < k; i++) if (passes(r, list[i].account ?? {})) hits.push(i);
+      for (let x = 0; x < hits.length; x++) for (let y = x + 1; y < hits.length; y++) pairs[hits[x] * k + hits[y]]++;
     }
+    for (let i = 0; i < k; i++) for (let j = i + 1; j < k; j++) overlaps.push({ a: list[i].id, b: list[j].id, accounts: pairs[i * k + j] });
   }
   const result: TerritoryTreeResult = {
     nodes: nodes.map((n) => {
@@ -194,7 +205,9 @@ export function countTerritoryTree(rows: readonly TerritoryAccountRow[], body: T
     for (const r of members.get(body.cells.node)!) {
       if (pinned.get(r.id) === body.cells.node) continue;
       const key = JSON.stringify(body.cells.by.map((d) => dimension(r, d)));
-      cells.set(key, [...(cells.get(key) ?? []), r]);
+      const cell = cells.get(key);
+      if (cell) cell.push(r);
+      else cells.set(key, [r]);
     }
     result.cells = [...cells.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([k, rs]) => ({
       key: Object.fromEntries(body.cells!.by.map((d, i) => [d, (JSON.parse(k) as string[])[i]])), accounts: rs.length, owners: ownersOf(rs),

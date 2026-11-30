@@ -598,7 +598,9 @@ test("a webhook step queues a signed record-webhook delivery of the record, and 
   assert.deepEqual(plain([body.event, body.id, body.values.lastName, body.values.company, delivery.actsAs, delivery.deliveryKey]), ["automation.rule", a.streamId, "Okafor", "Orbit Labs", RILEY, `automation:${runs(w)[0]._id}:0`]);
   assert.ok(w.scheduled.some((s) => s.ref === "internal.recordWebhooks.deliver"));
   // The receiver dedupes on the step's own key; once Riley leaves, the queued call is refused instead of sent.
-  assert.equal((await recordWebhooks.claim.handler(w.ctx, { deliveryId: delivery._id }))?.eventId, delivery.deliveryKey);
+  const claimed = await recordWebhooks.claim.handler(w.ctx, { deliveryId: delivery._id });
+  // The call carries its chain's depth, one past its run's, so a webhook rule it reaches starts deeper.
+  assert.deepEqual(plain([claimed?.eventId, claimed?.automationDepth]), [delivery.deliveryKey, 1]);
   await w.db.patch(delivery._id, { nextAttemptAt: 0 });
   await w.db.patch(RILEY, { isActive: false });
   assert.equal(await recordWebhooks.claim.handler(w.ctx, { deliveryId: delivery._id }), null);
@@ -721,6 +723,51 @@ test("a webhook rule starts once per signed request on the record it names; unsi
   } finally {
     if (key === undefined) delete process.env.TOKEN_ENCRYPTION_KEY;
     else process.env.TOKEN_ENCRYPTION_KEY = key;
+  }
+});
+
+test("a webhook rule stops a chain at MAX_DEPTH, refuses past its rate limit, and pauses on a burst", async () => {
+  const w = workspace();
+  await rule(w, { name: "Hook", object: "lead", trigger: { kind: "webhook", match: "id" }, actions: [{ kind: "set_field", field: "leadSource", value: "webhook" }] });
+  const [{ _id: ruleId }] = rules(w);
+  const a = await write(w, { lastName: "Okafor", company: "Orbit Labs" });
+  const receive = (eventKey: string, depth?: number) => automations.receiveWebhook.handler(w.ctx, { ruleId, eventKey, value: a.streamId, ...(depth === undefined ? {} : { depth }) });
+  const limits = automations as unknown as { depthOfHeader: (v: string | null) => number; WEBHOOK_RUNS_PER_MINUTE: number; WEBHOOK_BREAKER_RUNS: number; WEBHOOK_BREAKER_PAUSE: string };
+  assert.deepEqual(plain([limits.depthOfHeader(null), limits.depthOfHeader("2"), limits.depthOfHeader("x"), limits.depthOfHeader("-1")]), [0, 2, 0, 0]);
+  assert.deepEqual(plain(await receive("deep", 3)), { status: "refused", error: "Written by a chain of 3 rules, where rules stop", code: 409 });
+  const started = await receive("chain", 2);
+  assert.equal(started.status, "started");
+  assert.equal(runs(w).find((r) => r._id === started.runId)?.depth, 2, "the run starts as deep as the call that reached it");
+  const now = Date.now();
+  const fill = async (n: number) => { for (let i = 0; i < n; i++) await w.db.insert("automationRuns", { orgId: ORG, ruleId, status: "done", depth: 0, createdAt: now - 30_000, leaseUntil: 0 }); };
+  await fill(limits.WEBHOOK_RUNS_PER_MINUTE);
+  assert.equal((await receive("limited")).code, 429, "past the minute's limit");
+  assert.equal(rules(w)[0].status, "active");
+  await fill(limits.WEBHOOK_BREAKER_RUNS);
+  assert.equal((await receive("burst")).code, 409);
+  assert.deepEqual(plain([rules(w)[0].status, rules(w)[0].pausedReason]), ["paused", limits.WEBHOOK_BREAKER_PAUSE]);
+});
+
+test("the sweeps visit active rules and live endpoints a page at a time, each page scheduling the next", async () => {
+  const w = workspace();
+  const orgs = Array.from({ length: 120 }, (_, i) => `organizations:o${i}`);
+  for (const orgId of orgs) {
+    await w.db.insert("automationRules", { orgId, status: "active", name: "r", object: "lead", trigger: { kind: "created" }, conditions: [], actions: [], startSeqs: {}, activeSince: 0, createdBy: RILEY, createdAt: 0, updatedAt: 0 });
+    await w.db.insert("recordWebhookEndpoints", { orgId, url: "https://hooks.example.com/x", objects: ["lead"], events: [], secret: "sealed", enabled: true, cursors: {}, createdBy: RILEY, createdAt: 0, updatedAt: 0 });
+  }
+  for (const [mod, name] of [[automations, "automations"], [recordWebhooks, "recordWebhooks"]] as const) {
+    w.scheduled.length = 0;
+    let args: Record<string, unknown> = {}, pages = 0;
+    for (;;) {
+      await mod.sweep.handler(w.ctx, args);
+      pages++;
+      const next = w.scheduled.filter((s) => s.ref === `internal.${name}.sweep`);
+      if (next.length < pages) break;
+      args = next.at(-1)!.args;
+      assert.equal(typeof args.cursor, "string", "a continuation carries its cursor");
+    }
+    const woken = new Set(w.scheduled.filter((s) => s.ref === `internal.${name}.fanout`).map((s) => s.args.orgId));
+    assert.deepEqual([pages, woken.size], [3, orgs.length], `${name}: every workspace's fan-out wakes, past any one page`);
   }
 });
 

@@ -104,19 +104,31 @@ export function privateAddress(ip: string): boolean {
  * `.local`, `.internal` or dotless name. The URL parser has already turned
  * decimal, hex and octal IPv4 spellings into dotted form, which the literal
  * rule catches. A public name that resolves to a private address is refused at
- * delivery time by the DNS-pinned Node transport (`publicHttpPost`).
+ * delivery time by the DNS-pinned Node transport (`publicHttpPost`). Canon's own
+ * site (`CONVEX_SITE_URL`, where automation webhooks are received) is refused
+ * too, so a rule's webhook call can't start another rule's run directly.
  */
-export function destinationProblem(raw: string, local = false): string | null {
+export function destinationProblem(raw: string, local = false, self: string | undefined = process.env.CONVEX_SITE_URL): string | null {
   let url: URL;
   try { url = new URL(raw); } catch { return "Enter a full URL, like https://example.com/hooks/canon"; }
   if (url.username || url.password) return "The URL cannot contain a username or password";
   const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (!local && host === selfHostOf(self)) return "A webhook can't call Canon's own site";
   const loopback = host === "localhost" || host === "127.0.0.1" || host === "[::1]";
   if (local && loopback) return url.protocol === "http:" || url.protocol === "https:" ? null : "Use http or https";
   if (url.protocol !== "https:") return "The URL must start with https://";
   if (host.startsWith("[") || /^[\d.]+$/.test(host)) return "IP addresses are not allowed; use a hostname";
   if (/\.(localhost|local|internal|localdomain|lan)$/.test(host) || host.endsWith(".home.arpa") || !host.includes(".")) return "That hostname is not a public address";
   return null;
+}
+
+/** How many automation rules wrote the chain a rule's webhook call ends (recordWebhooks.ts deliver, automations.ts receiveWebhook). */
+export const AUTOMATION_DEPTH_HEADER = "x-canon-automation-depth";
+
+/** The hostname of Canon's own site URL, lowercased, or null when it is unset or unreadable. */
+function selfHostOf(self: string | undefined): string | null {
+  if (!self) return null;
+  try { return new URL(self).hostname.toLowerCase().replace(/\.$/, "") || null; } catch { return null; }
 }
 
 /** Whether any address a name resolved to is private: a public-looking name must not lead inside a network. */

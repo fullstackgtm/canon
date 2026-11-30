@@ -1,13 +1,14 @@
 import { apiErrorResponse, gtmApi, readJsonBody } from "../_lib";
 import {
   getGtmMutationReference,
+  isGtmAction,
   gtmMutationNames,
   gtmMutationSurfaceManifest,
 } from "../../../../lib/gtm-mutation-registry.ts";
 
 export const dynamic = "force-dynamic";
 
-export const GET = gtmApi(() => Response.json(gtmMutationSurfaceManifest()));
+export const GET = gtmApi(() => Response.json(gtmMutationSurfaceManifest()), { verifyBearer: true });
 
 export const POST = gtmApi(async ({ client, request }) => {
   const body = await readJsonBody(request);
@@ -48,6 +49,8 @@ export const POST = gtmApi(async ({ client, request }) => {
     });
   }
 
-  const result = await client.mutation(mutationRef as any, args as any);
+  const result = isGtmAction(name)
+    ? await client.action(mutationRef as never, args as never)
+    : await client.mutation(mutationRef as never, args as never);
   return Response.json(result);
-});
+}, { verifyBearer: true });

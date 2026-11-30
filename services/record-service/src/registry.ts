@@ -82,7 +82,9 @@ export class Registry {
       metrics.evictions.inc();
       const p = e.ws.then((w) => w.close()).catch((err) => console.error(JSON.stringify({ msg: "close failed", ws: id, err: String(err) })));
       this.closing.set(id, p);
-      void p.finally(() => this.closing.delete(id));
+      void p.finally(() => {
+        if (this.closing.get(id) === p) this.closing.delete(id);
+      });
     }
   }
 
@@ -93,30 +95,46 @@ export class Registry {
    */
   async remove(wsId: string): Promise<boolean> {
     const path = this.pathFor(wsId);
-    const e = this.open.get(wsId);
-    if (e) {
-      if (e.refs > 0) throw new HttpError(409, "workspace has requests in flight; retry");
-      this.open.delete(wsId);
-      await e.ws.then((w) => w.close()).catch(() => {});
-    }
+    // Another close (an eviction, or a concurrent remove) finishes first.
     while (this.closing.has(wsId)) await this.closing.get(wsId);
-    const existed = existsSync(path);
-    for (const f of [path, `${path}.wal`]) rmSync(f, { force: true });
-    return existed;
+    const e = this.open.get(wsId);
+    if (e && e.refs > 0) throw new HttpError(409, "workspace has requests in flight; retry");
+    // Registered as closing so a request that arrives meanwhile waits for the
+    // delete instead of reopening the file underneath it.
+    const removal = (async () => {
+      if (e) {
+        this.open.delete(wsId);
+        await e.ws.then((w) => w.close()).catch(() => {});
+      }
+      const existed = existsSync(path);
+      for (const f of [path, `${path}.wal`]) rmSync(f, { force: true });
+      return existed;
+    })();
+    const done = removal.then(() => {}, () => {});
+    this.closing.set(wsId, done);
+    void done.finally(() => {
+      if (this.closing.get(wsId) === done) this.closing.delete(wsId);
+    });
+    return removal;
   }
 
   /** Checkpoint every open workspace that has written since its last checkpoint. */
   async checkpointDirty() {
-    for (const [id, e] of this.open) {
-      const ws = await e.ws.catch(() => null);
-      if (!ws?.dirty) continue;
+    for (const [id, e] of [...this.open]) {
+      // Held like a request, so eviction or remove() cannot close it mid-checkpoint.
+      e.refs++;
       try {
+        const ws = await e.ws.catch(() => null);
+        if (!ws?.dirty || this.open.get(id) !== e) continue;
         await ws.checkpoint();
         metrics.checkpoints.inc();
       } catch (err) {
         console.error(JSON.stringify({ msg: "checkpoint failed", ws: id, err: String(err) }));
+      } finally {
+        e.refs--;
       }
     }
+    this.evict();
   }
 
   /** Stop accepting work, drain every queue, checkpoint and close all files. */

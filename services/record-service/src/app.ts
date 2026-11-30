@@ -1,16 +1,18 @@
 // HTTP layer: auth, routing, zod validation, metrics, graceful shutdown.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { timingSafeEqual, createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { readdir, writeFile } from "node:fs/promises";
+import { open, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import {
   PrepareResearchBody, CommitResearchBody, ExportPageBody, ImportPageBody, ActivityAggregateBody, AggregateBody, AnnotateAccountsBody, ChangesQuery, CONTRACT_VERSION, FacetsBody, DefineObjectsBody, EditBody, EditObjectBody, GetAccountBody, GetContactBody, GetObjectBody, HistoryBody, ListAccountsBody,
   ListContactsBody, ListObjectsBody, OBJECT_NAME_RE, ProspectFacetsBody, ProspectLookupBody, ProspectSearchBody, RescoreBody, IcpTreeCountsBody, TerritoryTreeBody, SegmentCountBody, UpsertAccountsBody, UpsertContactsBody,
-  UpsertObjectsBody, WORKSPACE_ID_RE, ProjectionListBody, ProjectionSearchBody, ProjectorNudgeBody, ProjectorRebuildBody, DuplicatesBody, ModuleAggregateBody, ModuleSyncBody,
+  UpsertObjectsBody, WORKSPACE_ID_RE, ProjectionListBody, ledgerSourceAllowed, ProjectionSearchBody, ProjectorNudgeBody, ProjectorRebuildBody, DuplicatesBody, ModuleAggregateBody, ModuleSyncBody,
 } from "./contract.ts";
 import { ResearchImports } from "./research.ts";
+import { timerMs } from "./timers.ts";
 import * as objects from "./objects.ts";
 import { icpTreeCounts, territoryTreeCounts } from "./icpTree.ts";
 import { HttpError } from "./errors.ts";
@@ -50,7 +52,7 @@ export type Config = {
    * private network may not reach (the self-hosted container). The service's own
    * token is the bearer for both directions.
    */
-  projector?: { sourceUrl?: string } & Partial<ProjectorOptions>;
+  projector?: { sourceUrl?: string; sourceAllowlist?: string[] } & Partial<ProjectorOptions>;
 };
 
 export function configFromEnv(env = process.env): Config {
@@ -66,7 +68,7 @@ export function configFromEnv(env = process.env): Config {
     threads: Number(env.WS_THREADS ?? 2),
     readPool: Number(env.READ_POOL ?? 4),
     maxGroup: Number(env.MAX_GROUP ?? 64),
-    checkpointIntervalMs: Number(env.CHECKPOINT_INTERVAL_MS ?? 60_000),
+    checkpointIntervalMs: timerMs("CHECKPOINT_INTERVAL_MS", env.CHECKPOINT_INTERVAL_MS, 60_000),
     allowCrash: env.ALLOW_CRASH_ENDPOINT === "1",
     projector: projectorFromEnv(env),
     version: `${CONTRACT_VERSION}+${(env.GIT_SHA ?? "dev").slice(0, 7)}`,
@@ -77,16 +79,35 @@ function projectorFromEnv(env: NodeJS.ProcessEnv): Config["projector"] {
   return {
     ...(env.PROJECTOR_POLL_MS ? { pollMs: Number(env.PROJECTOR_POLL_MS) } : {}),
     ...(env.PROJECTOR_SOURCE_URL ? { sourceUrl: env.PROJECTOR_SOURCE_URL } : {}),
+    ...(env.PROJECTOR_SOURCE_ALLOWLIST ? { sourceAllowlist: env.PROJECTOR_SOURCE_ALLOWLIST.split(",").map((h) => h.trim()).filter(Boolean) } : {}),
   };
 }
 
-/** The ledger URL learned from an earlier nudge, if any. */
-function readLedgerUrl(file: string): string | null {
+/** The ledger URL learned from an earlier nudge, if any (and still allowed). */
+function readLedgerUrl(file: string, allowlist: readonly string[]): string | null {
   try {
     const saved = JSON.parse(readFileSync(file, "utf8")) as { url?: unknown };
-    return typeof saved.url === "string" ? saved.url : null;
+    return typeof saved.url === "string" && ledgerSourceAllowed(saved.url, allowlist) ? saved.url : null;
   } catch {
     return null;
+  }
+}
+
+/** Write `data` to `file` via a fsynced temp file and a rename, so a crash leaves the old or the new file. */
+async function writeFileAtomic(file: string, data: string): Promise<void> {
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  try {
+    const fh = await open(tmp, "w", 0o600);
+    try {
+      await fh.writeFile(data);
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
+    await rename(tmp, file);
+  } catch (e) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw e;
   }
 }
 
@@ -125,11 +146,13 @@ export function createApp(cfg: Config) {
   });
   const research = new ResearchImports(cfg.dataDir);
   const pdl = new PdlIndex(cfg.dataDir);
-  const { sourceUrl, ...projectorOptions } = cfg.projector ?? {};
+  const { sourceUrl, sourceAllowlist = [], ...projectorOptions } = cfg.projector ?? {};
   // Learned from the first nudge (see ProjectorNudgeBody.source) unless configured.
   // Saved under DATA_DIR so a restart can catch up before Convex's next nudge.
   const ledgerUrlFile = join(cfg.dataDir, "ledger-source.json");
-  let ledgerUrl: string | null = sourceUrl ?? readLedgerUrl(ledgerUrlFile);
+  // Once configured or learned, the URL is never replaced by a nudge: the service
+  // sends its own token there, so a nudge must not be able to redirect it.
+  let ledgerUrl: string | null = sourceUrl ?? readLedgerUrl(ledgerUrlFile, sourceAllowlist);
   const projector = new Projector(registry, httpLedgerSource({ baseUrl: () => ledgerUrl, token: cfg.token }), projectorOptions);
   const tokenHash = createHash("sha256").update(cfg.token).digest();
   const authorized = (req: IncomingMessage) => {
@@ -156,7 +179,7 @@ export function createApp(cfg: Config) {
   wsRoute("POST", "delete", "workspace.delete", async ({ ws, body }) => {
     const b = parse(z.object({ confirm: z.string() }).strict(), await body());
     if (b.confirm !== ws) throw new HttpError(400, "confirm must equal the workspace id");
-    return { deleted: await registry.remove(ws) };
+    return { deleted: await projector.withoutRuns(ws, () => registry.remove(ws)) };
   });
   wsRoute("POST", "accounts/upsert", "accounts.upsert", async ({ ws, body }) => {
     const b = parse(UpsertAccountsBody, await body());
@@ -271,8 +294,8 @@ export function createApp(cfg: Config) {
     return registry.with(ws, (w) => aggregateObject(w, params[0], b));
   });
   // Module reports (1.33.0): a module id's scope and name, URL-encoded (`%40acme%2Fvisits`).
-  const moduleOf = (raw: string) => {
-    const id = decodeURIComponent(raw);
+  // `raw` is already percent-decoded with the other path params below.
+  const moduleOf = (id: string) => {
     if (!/^@[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9-]{0,62}$/.test(id)) throw new HttpError(400, "invalid module id");
     return id;
   };
@@ -312,8 +335,13 @@ export function createApp(cfg: Config) {
   wsRoute("POST", "projector/nudge", "projector.nudge", async ({ ws, body }) => {
     const b = parse(ProjectorNudgeBody, await body());
     if (b.source && !sourceUrl && b.source !== ledgerUrl) {
-      ledgerUrl = b.source;
-      await writeFile(ledgerUrlFile, JSON.stringify({ url: ledgerUrl }));
+      if (ledgerUrl) {
+        console.error(JSON.stringify({ msg: "projector nudge named a different ledger source; keeping the saved one", ws }));
+      } else {
+        if (!ledgerSourceAllowed(b.source, sourceAllowlist)) throw new HttpError(400, "ledger source is not an allowed host");
+        await writeFileAtomic(ledgerUrlFile, JSON.stringify({ url: b.source }));
+        ledgerUrl = b.source;
+      }
     }
     if (!ledgerUrl) throw new HttpError(503, "projector has no ledger source yet");
     const run = projector.catchUp(ws, b.heads);
@@ -401,7 +429,14 @@ export function createApp(cfg: Config) {
         if (!WORKSPACE_ID_RE.test(ws)) throw new HttpError(400, "invalid workspace id");
         if (req.headers["x-workspace-id"] !== ws) throw new HttpError(403, "X-Workspace-Id must match the workspace in the path");
       }
-      const params = matched.workspace ? m!.slice(2).map((p) => decodeURIComponent(p)) : [];
+      let params: string[] = [];
+      if (matched.workspace) {
+        try {
+          params = m!.slice(2).map((p) => decodeURIComponent(p));
+        } catch {
+          throw new HttpError(400, "invalid path");
+        }
+      }
       const out = await matched.handler({ req, url, ws, params, body: () => readBody(req) });
       status = 200;
       send(res, 200, out, "application/json", t0);
@@ -422,6 +457,8 @@ export function createApp(cfg: Config) {
     }
   });
   server.keepAliveTimeout = 65_000;
+  // Must exceed keepAliveTimeout, or a reused socket can be cut mid-request.
+  server.headersTimeout = 66_000;
 
   const expireResearch = () => research.expire().catch((err) => console.error(JSON.stringify({ msg: "research expiry failed", err: String(err) })));
   void expireResearch();

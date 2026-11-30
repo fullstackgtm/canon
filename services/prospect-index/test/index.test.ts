@@ -58,3 +58,15 @@ test("q search is injection-safe and facets count values", async () => {
   const f = await facets(c, "industry");
   assert.deepEqual(f.find((x) => x.value === "computer software")?.count, 2);
 });
+
+test("search bounds its inputs and matches q literally", async () => {
+  const c = await built();
+  assert.equal((await searchShared(c, { q: "%" }, 10)).total, 0, "% is a character, not a wildcard");
+  assert.equal((await searchShared(c, { q: "_" }, 10)).total, 0, "_ is a character, not a wildcard");
+  assert.equal((await searchShared(c, {}, Number.NaN)).rows.length, 4, "a NaN limit reads as the default");
+  assert.equal((await searchShared(c, {}, 10, Infinity)).rows.length, 4, "a non-finite offset reads as 0, not as SQL text");
+  assert.equal((await searchShared(c, {}, 10, 1e300)).rows.length, 0, "a huge offset is clamped to a whole number");
+  assert.equal((await searchShared(c, { employeeMin: Number.NaN } as never, 10)).total, 4, "a NaN bound is dropped");
+  await assert.rejects(searchShared(c, { country: Array.from({ length: 1001 }, (_, i) => `c${i}`) }, 10), /at most 1000/);
+  await assert.rejects(facets(c, "name; DROP TABLE companies" as never), /unknown column/);
+});

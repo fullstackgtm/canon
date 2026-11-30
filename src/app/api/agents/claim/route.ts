@@ -111,4 +111,4 @@ export const POST = gtmApi(async ({ request, client }) => {
     }
     throw error;
   }
-});
+}, { browserSession: true });

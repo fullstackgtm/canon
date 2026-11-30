@@ -14,9 +14,11 @@ import { BUILD_SQL } from "./sql.ts";
 const [input, out] = process.argv.slice(2);
 if (!input || !out) throw new Error("usage: build.ts <pdl input> <out.duckdb>");
 
+/** A file path as a SQL string literal: a quote in the path can't end the string. */
+const pathLit = (p: string) => `'${p.replace(/'/g, "''")}'`;
 const source = input.endsWith(".parquet")
-  ? `read_parquet('${input}')`
-  : `read_csv('${input}', compression='gzip', header=true, sample_size=200000)`;
+  ? `read_parquet(${pathLit(input)})`
+  : `read_csv(${pathLit(input)}, compression='gzip', header=true, sample_size=200000)`;
 
 await rm(out, { force: true });
 await rm(`${out}.wal`, { force: true });

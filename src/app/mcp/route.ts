@@ -1,3 +1,6 @@
+import { failedAuthLimit, rateLimitResponse } from "../../lib/failedAuthLimit.ts";
+import type { RateKind } from "../api/v1/_rateLimit.ts";
+
 /**
  * Remote MCP endpoint (streamable HTTP) with Clerk OAuth — FEATURE-FLAGGED.
  *
@@ -63,6 +66,26 @@ async function buildHandler(): Promise<RouteHandler> {
     }
   };
 
+  type Caller = { token?: string; clientId?: string; extra?: Record<string, unknown> };
+  const budgetFor = (caller: Caller | undefined, kind: RateKind) => {
+    const userId = caller?.extra?.clerkUserId;
+    const token = caller?.token;
+    const credential = token?.startsWith("fsgtm_") ? limits.tokenKey(token) : `mcp:${userId}:${caller?.clientId ?? ""}`;
+    const budget = limits.limitsFrom(process.env);
+    return limits.apiLimiter.admit([
+      { key: `${credential}:${kind}`, limit: budget.token[kind] },
+      { key: `user:${userId}:${kind}`, limit: budget.workspace[kind] },
+    ], Date.now());
+  };
+  const rateLimited = (decision: ReturnType<typeof budgetFor>, kind: RateKind) => ({
+    isError: true,
+    content: [{ type: "text" as const, text: `Rate limited: ${decision.limit} ${kind}s a minute for this connection. Retry after ${decision.resetSeconds} s.` }],
+  });
+  const readTool = (run: () => string) => async (extra: { authInfo?: Caller }) => {
+    const decision = budgetFor(extra.authInfo, "read");
+    return decision.allowed ? { content: [{ type: "text" as const, text: run() }] } : rateLimited(decision, "read");
+  };
+
   const handler = createMcpHandler(
     (server) => {
       server.registerTool(
@@ -71,9 +94,7 @@ async function buildHandler(): Promise<RouteHandler> {
           description:
             "CRM-Ops Bench results: per-model completion-under-policy (CuP), violations, and run counts across raw / informed / CanonCRM tool arms, with provenance (source commit of runs.jsonl). Same data as GET /api/public/leaderboard.",
         },
-        () => ({
-          content: [{ type: "text", text: tools.getLeaderboardText() }],
-        }),
+        readTool(tools.getLeaderboardText),
       );
       server.registerTool(
         "get_docs",
@@ -81,9 +102,7 @@ async function buildHandler(): Promise<RouteHandler> {
           description:
             "llms.txt-style summary of CanonCRM: what the product does and how agents get read or org access.",
         },
-        () => ({
-          content: [{ type: "text", text: tools.getDocsText() }],
-        }),
+        readTool(tools.getDocsText),
       );
       for (const tool of canonTools) {
         server.registerTool(
@@ -102,17 +121,9 @@ async function buildHandler(): Promise<RouteHandler> {
             // The record API's budgets (api/v1/_rateLimit.ts): a paired token shares one budget across /mcp and
             // /api/v1; an OAuth connection counts as its user. The second ceiling is the user's, as an OAuth token
             // carries no workspace.
-            const kind = tool.writes ? "write" : "read";
-            const budget = limits.limitsFrom(process.env);
-            const token = extra.authInfo?.token;
-            const credential = token?.startsWith("fsgtm_") ? limits.tokenKey(token) : `mcp:${who.clerkUserId}:${extra.authInfo?.clientId ?? ""}`;
-            const decision = limits.apiLimiter.admit([
-              { key: `${credential}:${kind}`, limit: budget.token[kind] },
-              { key: `user:${who.clerkUserId}:${kind}`, limit: budget.workspace[kind] },
-            ], Date.now());
-            if (!decision.allowed) {
-              return { isError: true, content: [{ type: "text" as const, text: `Rate limited: ${decision.limit} ${kind}s a minute for this connection. Retry after ${decision.resetSeconds} s.` }] };
-            }
+            const kind = (tool.writesFor?.(args) ?? tool.writes) ? "write" : "read";
+            const decision = budgetFor(extra.authInfo, kind);
+            if (!decision.allowed) return rateLimited(decision, kind);
             const convex = new ConvexHttpClient(convexUrl());
             convex.setAuth(jwt.signServiceJwt(config, { clerkUserId: who.clerkUserId, clerkOrgId: who.clerkOrgId, clientId: extra.authInfo?.clientId }));
             try {
@@ -143,8 +154,9 @@ async function buildHandler(): Promise<RouteHandler> {
       // No bearer -> no auth info; withMcpAuth turns that into an RFC 9728
       // 401 pointing at our protected-resource metadata.
       if (!token) return undefined;
+      if (token.startsWith("fsgtm_agent_")) return undefined;
       if (token.startsWith("fsgtm_")) {
-        // Paired CLI token (headless agents). Agent tokens (fsgtm_agent_) never resolve.
+        // Paired CLI token (headless agents).
         const who = await new ConvexHttpClient(convexUrl()).action(api.agentIdentity.resolveCliToken, { cliToken: token });
         if (!who) return undefined;
         await recordConnection(who, "canon-cli-token");
@@ -168,7 +180,20 @@ async function buildHandler(): Promise<RouteHandler> {
     },
   );
   return async (request) => {
+    const failures = failedAuthLimit(request, "mcp");
+    if (failures.exhausted()) return rateLimitResponse();
+    const token = request.headers.get("authorization")?.match(/^Bearer\s+(fsgtm_\S+)$/i)?.[1];
+    if (token) {
+      const tokenBudget = limits.limitsFrom(process.env).token;
+      const key = limits.tokenKey(token);
+      const now = Date.now();
+      if (limits.apiLimiter.exhausted(`${key}:read`, tokenBudget.read, now) &&
+          limits.apiLimiter.exhausted(`${key}:write`, tokenBudget.write, now)) return rateLimitResponse();
+      const lookup = limits.apiLimiter.admit([{ key: `mcp:lookup:${key}`, limit: tokenBudget.read + tokenBudget.write }], now);
+      if (!lookup.allowed) return rateLimitResponse(lookup);
+    }
     const response = await authenticated(request);
+    if (response.status === 401) failures.record();
     if (!pairedTokensOnly() || response.status !== 401) return response;
     return Response.json({ error: "invalid_token", error_description: "Pair a token with canon login, then send Authorization: Bearer <token>." }, {
       status: 401,

@@ -201,7 +201,7 @@ export async function listObjects(ws: Workspace, object: string, body: ListObjec
     params.cu = cur.u;
     params.ci = cur.i;
   }
-  return ws.read(async (c) => {
+  return ws.snapshot(async (c) => {
     await loadDef(c, object);
     const rows = await all(c, `SELECT ${COLS} FROM custom_records WHERE ${page} ORDER BY updatedAt, id LIMIT ${limit + 1}`, params);
     const { cu: _a, ci: _b, ...countParams } = params;

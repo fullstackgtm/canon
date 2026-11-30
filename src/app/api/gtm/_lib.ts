@@ -1,4 +1,11 @@
-import { createHash, timingSafeEqual as nodeTimingSafeEqual } from "node:crypto";
+import { api } from "../../../../convex/_generated/api.js";
+import { smokeBypassAllowed } from "../../../lib/smokeBypass.ts";
+import { serverSession } from "../../../lib/serverSession.ts";
+import { isAllowedOrigin, isJsonContentType } from "../../../lib/httpOrigin.ts";
+import { readBoundedJson } from "../../../lib/readBoundedJson.ts";
+import { failedAuthLimit, rateLimitResponse } from "../../../lib/failedAuthLimit.ts";
+import { apiLimiter, limitsFrom, tokenKey } from "../v1/_rateLimit.ts";
+import { clientIp } from "../cli/_lib.ts";
 import { ConvexHttpClient } from "convex/browser";
 import { agentTokenRejection } from "../agents/_lib.ts";
 import { gtmErrorEnvelope, gtmErrorStatus, type GtmErrorCode } from "../../../lib/gtm-error-envelope.ts";
@@ -11,40 +18,13 @@ export type GtmApiContext = {
 
 export type GtmJsonBody = Record<string, unknown>;
 
-function smokeBypassToken() {
-  // The smoke bypass skips auth and must never be honored in production.
-  if (process.env.NODE_ENV === "production") return undefined;
-  return (
-    process.env.FSGTM_SMOKE_BYPASS_TOKEN ??
-    process.env.FSGTM_UI_SMOKE_BYPASS_TOKEN
-  );
-}
-
-function timingSafeEqual(a: string, b: string): boolean {
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  // Compare against a fixed-length digest so the length itself isn't an oracle.
-  const ha = createHash("sha256").update(bufA).digest();
-  const hb = createHash("sha256").update(bufB).digest();
-  return nodeTimingSafeEqual(ha, hb);
-}
-
-function hasSmokeBypass(request: Request) {
-  const token = smokeBypassToken();
-  if (!token) return false;
-  const provided =
-    request.headers.get("x-fsgtm-smoke-bypass") ??
-    request.headers.get("x-fsgtm-ui-smoke");
-  return Boolean(provided) && timingSafeEqual(provided!, token);
-}
-
-export function convexClient(request: Request) {
+export function convexClient(request: Request, requestFetch?: typeof fetch) {
   const url = process.env.NEXT_PUBLIC_CONVEX_URL;
   if (!url) {
     throw new Error("NEXT_PUBLIC_CONVEX_URL is not configured");
   }
 
-  const client = new ConvexHttpClient(url);
+  const client = new ConvexHttpClient(url, { logger: false, fetch: requestFetch });
   const authorization = request.headers.get("authorization");
   const token = authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
 
@@ -56,7 +36,7 @@ export function convexClient(request: Request) {
 
   if (token) {
     client.setAuth(token);
-  } else if (process.env.NODE_ENV === "production" && !hasSmokeBypass(request)) {
+  } else if (process.env.NODE_ENV === "production" && !smokeBypassAllowed(request.headers)) {
     return { error: apiErrorResponse("UNAUTHORIZED", "Unauthorized", ["Pass a Bearer token via the Authorization header or configure FSGTM_SMOKE_BYPASS_TOKEN for smoke tests."]) };
   }
 
@@ -70,8 +50,8 @@ export function apiErrorResponse(code: GtmErrorCode, message: string, hints: str
 }
 
 export function apiError(error: unknown) {
-  const message = error instanceof Error ? error.message : "Unexpected API error";
-  return apiErrorResponse("UPSTREAM", message, ["Run `npm run gtm -- doctor --json` to verify local configuration and upstream reachability."]);
+  if (error instanceof Response) return error;
+  return apiErrorResponse("UPSTREAM", "The upstream request failed.", ["Run `npm run gtm -- doctor --json` to verify local configuration and upstream reachability."]);
 }
 
 export function unsupportedAction() {
@@ -79,10 +59,10 @@ export function unsupportedAction() {
 }
 
 export async function readJsonBody(request: Request): Promise<GtmJsonBody> {
-  const body = await request.json().catch(() => ({}));
-  return body && typeof body === "object" && !Array.isArray(body)
-    ? (body as GtmJsonBody)
-    : {};
+  const body = await readBoundedJson(request, 4 * 1024 * 1024);
+  if (!(body instanceof Response)) return body;
+  if (body.status === 413) throw body;
+  return {};
 }
 
 export async function requireAction(body: GtmJsonBody, action: string) {
@@ -91,17 +71,60 @@ export async function requireAction(body: GtmJsonBody, action: string) {
 
 export function gtmApi(
   handler: (context: GtmApiContext) => Promise<Response> | Response,
+  options: { verifyBearer?: boolean; browserSession?: boolean } = {},
 ) {
   return async function route(request: Request) {
     try {
-      const { client, error } = convexClient(request);
-      if (error) return error;
+      const url = new URL(request.url);
+      const authorization = request.headers.get("authorization");
+      const kind = request.method === "GET" ? "read" : "write";
+      const decision = apiLimiter.admit([{
+        key: `gtm:${url.pathname}:${authorization ? tokenKey(authorization) : clientIp(request)}:${kind}`,
+        limit: limitsFrom(process.env).token[kind],
+      }], Date.now());
+      const failures = failedAuthLimit(request, url.pathname);
+      if (!decision.allowed) return rateLimitResponse(decision);
+      if (failures.exhausted()) return rateLimitResponse();
 
-      return await handler({
-        request,
-        client,
-        url: new URL(request.url),
-      });
+      let client: ConvexHttpClient;
+      if (options.browserSession && !authorization) {
+        if (!isAllowedOrigin(request) || !isJsonContentType(request)) return Response.json({ error: "Invalid request origin" }, { status: 403 });
+        const session = await serverSession();
+        if (!session?.token) {
+          failures.record();
+          return apiErrorResponse("UNAUTHORIZED", "Sign in first");
+        }
+        client = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
+        client.setAuth(session.token);
+      } else {
+        let authStatus = 0;
+        const authFetch: typeof fetch | undefined = options.verifyBearer ? async (input, init) => {
+          const response = await fetch(input, init);
+          authStatus = response.status;
+          return response;
+        } : undefined;
+        const result = convexClient(request, authFetch);
+        if (result.error) {
+          failures.record();
+          return result.error;
+        }
+        client = result.client;
+        if (options.verifyBearer) {
+          let valid = false;
+          if (authorization?.match(/^Bearer\s+\S+$/i)) {
+            try {
+              valid = await client.query(api.users.hasAuthenticatedMembership);
+            } catch (error) {
+              if (authStatus !== 400 && authStatus !== 401 && authStatus !== 403) throw error;
+            }
+          }
+          if (!valid) {
+            failures.record();
+            return apiErrorResponse("UNAUTHORIZED", "Invalid Bearer token");
+          }
+        }
+      }
+      return await handler({ request, client, url });
     } catch (error) {
       return apiError(error);
     }
@@ -110,10 +133,13 @@ export function gtmApi(
 
 export function publicGtmApi(
   handler: (request: Request) => Promise<Response> | Response,
+  options: { noStore?: boolean } = {},
 ) {
   return async function route(request: Request) {
     try {
-      return await handler(request);
+      const response = await handler(request);
+      if (options.noStore) response.headers.set("Cache-Control", "no-store");
+      return response;
     } catch (error) {
       return apiError(error);
     }

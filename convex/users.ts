@@ -117,6 +117,11 @@ export const me = query({
   },
 });
 
+export const hasAuthenticatedMembership = query({
+  args: {},
+  handler: async (ctx) => Boolean(await ctx.auth.getUserIdentity()) && Boolean(await getCurrentUser(ctx)),
+});
+
 export const update = mutation({
   args: {
     userId: v.id("users"),

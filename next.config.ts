@@ -8,7 +8,11 @@ const nextConfig: NextConfig = {
   output: "standalone",
   async rewrites() {
     return process.env.NEXT_PUBLIC_CANON_SELFHOST === "true" ? [
-      { source: "/convex/:path*", destination: "http://127.0.0.1:3210/:path*" },
+      { source: "/convex/api/:version([0-9]+\\.[0-9]+\\.[0-9]+(?:-[a-zA-Z0-9.-]+)?)/sync", destination: "http://127.0.0.1:3210/api/:version/sync" },
+      { source: "/convex/api/storage/:id([a-zA-Z0-9_-]+)", destination: "http://127.0.0.1:3210/api/storage/:id" },
+      ...["sync", "query", "query_ts", "query_at_ts", "mutation", "action"].map((path) => ({
+        source: `/convex/api/${path}`, destination: `http://127.0.0.1:3210/api/${path}`,
+      })),
       { source: "/convex-site/:path*", destination: "http://127.0.0.1:3211/:path*" },
     ] : [];
   },

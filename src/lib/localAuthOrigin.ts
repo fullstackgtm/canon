@@ -1,3 +1,5 @@
+import { isAllowedOrigin } from "./httpOrigin.ts";
+
 function parseHttpUrl(raw: string | undefined): URL | null {
   const value = raw?.trim();
   if (!value) return null;
@@ -19,10 +21,9 @@ export function configuredSiteUrls(env: Record<string, string | undefined> = pro
 }
 
 export function isLocalAuthOriginAllowed(request: Request, env: Record<string, string | undefined> = process.env): boolean {
-  const origin = request.headers.get("origin");
-  if (!origin) return false;
-  const allowed = new Set<string>([new URL(request.url).origin, ...configuredSiteUrls(env).map((url) => url.origin)]);
-  return allowed.has(origin);
+  const configured = configuredSiteUrls(env);
+  const allowed = configured.length ? configured : [new URL(request.url)];
+  return allowed.some((url) => isAllowedOrigin(request, url.origin));
 }
 
 export function localAuthCookieSecure(request: Request, env: Record<string, string | undefined> = process.env): boolean {

@@ -110,19 +110,19 @@ export const createOAuthState = internalMutation({
 });
 
 export const consumeOAuthState = internalMutation({
-  args: { state: v.string() },
+  args: { state: v.string(), userId: v.id("users"), orgId: v.id("organizations") },
   handler: async (ctx, args) => {
     const record = await ctx.db
       .query("oauthStates")
       .withIndex("by_state", (q) => q.eq("state", args.state))
       .first();
 
-    if (!record) return null;
-    await ctx.db.delete(record._id);
+    if (!record || record.userId !== args.userId || record.orgId !== args.orgId) return null;
     if (record.provider !== PROVIDER) return null;
     if (record.expiresAt && Date.now() > record.expiresAt) return null;
     if (!record.userId || !record.codeVerifier) return null;
 
+    await ctx.db.delete(record._id);
     return {
       orgId: record.orgId,
       userId: record.userId,

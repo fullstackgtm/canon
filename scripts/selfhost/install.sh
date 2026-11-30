@@ -11,7 +11,7 @@
 # What it does, in order. It needs no sudo, and changes nothing outside --dir and Docker:
 #  1. Checks Docker with Compose, git and ssh-keygen, and that Docker has 2 GiB of memory.
 #  2. Clones the newest signed release tag of the public repository into --dir.
-#  3. Checks the tag's signature against the release key in that release, and pins the key
+#  3. Checks the tag's signature against the release key pinned here, and pins the key
 #     in .canon/release-signers, where later updates check against it (docs/updating.md).
 #  4. Writes .env: the release's published image, the port and SITE_URL. With --domain, also
 #     docker-compose.override.yml, which adds Caddy to obtain and renew the TLS certificate.
@@ -60,10 +60,10 @@ git clone --quiet --no-checkout "$repo" "$dir"
 cd "$dir"
 git fetch --quiet origin "refs/tags/$release:refs/tags/$release"
 mkdir -p .canon && chmod 700 .canon
-git show "refs/tags/$release:scripts/selfhost/release-signers" > .canon/release-signers
+printf '%s\n' 'releases@fullstackgtm.com namespaces="git" sk-ecdsa-sha2-nistp256@openssh.com AAAAInNrLWVjZHNhLXNoYTItbmlzdHAyNTZAb3BlbnNzaC5jb20AAAAIbmlzdHAyNTYAAABBBH3oTAR/WUg9WFCpcjt5O8zVD42GlHnsfnBG7XhkmBgM8dBEiH+U9S3vYL8nPhK3tcrUxfKCjd5oxjdAJBemyZcAAAAEc3NoOg== canon-release' > .canon/release-signers
 echo "    Release key: $(grep -v '^#' .canon/release-signers | awk 'NF { print $3" "$4 }' | ssh-keygen -lf - | awk '{ print $2 }')"
 git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$(pwd)/.canon/release-signers" verify-tag "refs/tags/$release" >/dev/null 2>&1 ||
-  fail "$release is not signed by the release key in it. Do not use this copy; delete $dir."
+  fail "$release is not signed by Canon's pinned release key. Do not use this copy; delete $dir."
 git checkout --quiet -B main "refs/tags/$release"
 commit=$(git rev-parse HEAD)
 image=${image:-$registry:${release#release/}}
