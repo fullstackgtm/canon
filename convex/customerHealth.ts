@@ -1,7 +1,8 @@
 import { ConvexError, v } from "convex/values";
 import { can, refusal } from "./lib/capabilities";
-import { query, mutation } from "./_generated/server";
-import { requireUser } from "./lib";
+import { query, mutation, type QueryCtx } from "./_generated/server";
+import type { Doc, Id } from "./_generated/dataModel";
+import { requireCap, requireUser } from "./lib";
 // CP14: these pages read the CRM mirror and deal tables whole, so a role whose rules narrow its reads sees them empty.
 import { requireUnrestricted, unrestrictedUser } from "./permissions";
 import { modelSettings } from "./lib/recipes";
@@ -115,6 +116,15 @@ export const listConfigs = query({
   },
 });
 
+async function scoresWithAccounts(ctx: QueryCtx, orgId: Id<"organizations">, scores: Doc<"customerHealthScores">[]) {
+  const enriched = await Promise.all(scores.map(async (score) => {
+    const account = await ctx.db.get(score.accountId);
+    if (account?.orgId !== orgId) return null;
+    return { ...score, accountName: account.name, accountDomain: account.domain, accountIndustry: account.industry };
+  }));
+  return enriched.filter((score) => score !== null);
+}
+
 export const listScores = query({
   args: {},
   handler: async (ctx) => {
@@ -125,20 +135,7 @@ export const listScores = query({
       .withIndex("by_orgId", (q) => q.eq("orgId", user.orgId))
       .take(500);
 
-    // Enrich with account data
-    const enriched = await Promise.all(
-      scores.map(async (score) => {
-        const account = await ctx.db.get(score.accountId);
-        return {
-          ...score,
-          accountName: account?.name ?? "Unknown",
-          accountDomain: account?.domain,
-          accountIndustry: account?.industry,
-        };
-      }),
-    );
-
-    return enriched;
+    return scoresWithAccounts(ctx, user.orgId, scores);
   },
 });
 
@@ -160,19 +157,7 @@ export const listByHealth = query({
       )
       .take(500);
 
-    const enriched = await Promise.all(
-      scores.map(async (score) => {
-        const account = await ctx.db.get(score.accountId);
-        return {
-          ...score,
-          accountName: account?.name ?? "Unknown",
-          accountDomain: account?.domain,
-          accountIndustry: account?.industry,
-        };
-      }),
-    );
-
-    return enriched;
+    return scoresWithAccounts(ctx, user.orgId, scores);
   },
 });
 
@@ -228,7 +213,7 @@ export const createConfig = mutation({
     ),
   },
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
+    const user = await requireCap(ctx, "strategy.edit");
     const now = Date.now();
     return ctx.db.insert("customerHealthConfigs", {
       orgId: user.orgId,
@@ -460,10 +445,10 @@ export const generateFromCrm = mutation({
 
       const existing = await ctx.db
         .query("customerHealthScores")
-        .withIndex("by_accountId", (q) => q.eq("accountId", account._id))
+        .withIndex("by_orgId_and_accountId", (q) => q.eq("orgId", user.orgId).eq("accountId", account._id))
         .first();
 
-      if (existing && existing.orgId === user.orgId) {
+      if (existing) {
         await ctx.db.patch(existing._id, scorePayload);
         updated++;
       } else {
@@ -499,7 +484,7 @@ export const updateConfig = mutation({
     isActive: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
+    const user = await requireCap(ctx, "strategy.edit");
     const { configId, ...updates } = args;
     const config = await ctx.db.get(configId);
     if (!config || config.orgId !== user.orgId)
@@ -531,17 +516,21 @@ export const upsertScore = mutation({
     ),
   },
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
+    const user = await requireCap(ctx, "strategy.edit");
     await requireUnrestricted(ctx, "health scores over the CRM");
+    const account = await ctx.db.get(args.accountId);
+    if (account?.orgId !== user.orgId) throw new ConvexError("Account not found");
+    const config = await ctx.db.get(args.configId);
+    if (config?.orgId !== user.orgId) throw new ConvexError("Config not found");
     const now = Date.now();
 
     // Check for existing score for this account
     const existing = await ctx.db
       .query("customerHealthScores")
-      .withIndex("by_accountId", (q) => q.eq("accountId", args.accountId))
+      .withIndex("by_orgId_and_accountId", (q) => q.eq("orgId", user.orgId).eq("accountId", args.accountId))
       .first();
 
-    if (existing && existing.orgId === user.orgId) {
+    if (existing) {
       const cleanUpdates: Record<string, any> = { lastCalculatedAt: now };
       const updates = {
         overallScore: args.overallScore,

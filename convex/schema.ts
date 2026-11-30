@@ -3468,6 +3468,7 @@ export default defineSchema({
   })
     .index("by_orgId", ["orgId"])
     .index("by_accountId", ["accountId"])
+    .index("by_orgId_and_accountId", ["orgId", "accountId"])
     .index("by_orgId_health", ["orgId", "health"]),
 
   // ── Onboarding & Ramp (Phase 4) ─────────────────────────────

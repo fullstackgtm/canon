@@ -1,9 +1,10 @@
 import { ConvexError, v } from "convex/values";
-import { api, internal } from "./_generated/api";
+import { internal } from "./_generated/api";
 import { action, internalMutation, internalQuery, query } from "./_generated/server";
 import { userBelongsToOrg } from "./lib";
+import { can, refusal } from "./lib/capabilities";
 // CP14: these pages read the CRM mirror and deal tables whole, so a role whose rules narrow its reads sees them empty.
-import { requireUnrestricted, unrestrictedUser } from "./permissions";
+import { unrestrictedUser } from "./permissions";
 // Import from the specific node-free modules, NOT the package barrel
 // (`index.ts`): the barrel re-exports the HubSpot/Salesforce/Stripe connectors,
 // which transitively pull node built-ins (node:http/fs/crypto). This file is a
@@ -17,7 +18,7 @@ import type {
   CanonicalGtmSnapshot,
   PatchPlan,
 } from "../engine/src/types.ts";
-import type { ActionCtx, MutationCtx, QueryCtx } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { hygienePolicy, hygieneRules } from "./lib/hygienePolicy";
 import { modelSettings } from "./lib/recipes";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -274,12 +275,6 @@ export const ruleCatalog = query({
   })),
 });
 
-async function currentActionUser(ctx: ActionCtx) {
-  const user = await ctx.runQuery(api.users.me, {});
-  if (!user) throw new Error("Not authenticated");
-  return user;
-}
-
 export const createPlanForRule = action({
   args: { rule: v.string(), today: v.optional(v.string()) },
   handler: async (ctx, args): Promise<
@@ -287,8 +282,10 @@ export const createPlanForRule = action({
     | { status: "nothing_to_patch"; rule: string; message: string }
     | { status: "manual_review"; rule: string; message: string }
   > => {
-    const user = await currentActionUser(ctx);
-    await ctx.runQuery(internal.permissions.requireUnrestrictedPrincipal, { orgId: user.orgId, userId: user._id, what: "hygiene plans over the CRM" });
+    const user = await ctx.runQuery(internal.users.currentUser, {});
+    if (!user) throw new ConvexError("Not authenticated");
+    if (!can(user, "cleanup.run")) throw new ConvexError(refusal("cleanup.run"));
+    await ctx.runQuery(internal.permissions.requireUnrestrictedCaller, { what: "hygiene plans over the CRM" });
     if (!PATCHABLE_RULE_IDS.has(args.rule)) {
       return { status: "manual_review", rule: args.rule, message: `${args.rule} is a findings-only rule. Review and resolve it manually.` };
     }

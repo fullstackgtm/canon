@@ -15,6 +15,7 @@ const WRITER = /\b(saveAsCaller|saveDealAsCaller|createDealAsUser|recordEditPort
 /** Calls on a caller's write path: each passes the caller's scope, so the writer checks the references. */
 const CHECKED = [
   "convex/objects.ts#writeAs", // objects.write, writeScoped: the record page, the record API and the MCP record tools
+  "convex/objects.ts#createBatchRows",
   "convex/objects.ts#createManyAdmitted", // scoped create batch admits each row before the shared single writer
   "convex/objects.ts#bulkAs", // a list's bulk edit (objects.bulk, bulkScoped)
   "convex/deals.ts#create", "convex/deals.ts#createAdmitted", // New deal, the API's and MCP's deal create (deals.createScoped)
@@ -30,7 +31,6 @@ const NOT_A_CALLER: Record<string, string> = {
   "convex/objects.ts#saveAsCaller": "the writer itself",
   "convex/objects.ts#saveDealLinesAsCaller": "line items: their deal and product are checked by saveDealLinesAsCaller",
   "convex/objects.ts#lifecycle": "an archive or restore names no values",
-  "convex/objects.ts#createMany": "a custom object's CSV import: its cell parser resolves owners to active members and lookups to records (lib/objects/csvImport.ts)",
   "convex/automations.ts#writeRecord": "an automation's action, as the rule's principal, with the values an admin saved on the rule",
   "convex/automations.ts#perform": "an automation's task, as the rule's principal",
   "convex/calendarEvents.ts#logEvent": "calendar sync",
@@ -78,7 +78,7 @@ test("every writer call on a caller's write path checks its references, and ever
   const judged = new Set([...CHECKED, ...Object.keys(NOT_A_CALLER)]);
   assert.deepEqual([...sites.keys()].filter((k) => !judged.has(k)), [], "a new call of a writer: pass the caller's scope (lib/recordReferences.ts), or say here why it names no caller's values");
   assert.deepEqual([...judged].filter((k) => !sites.has(k) && existsSync(join(ROOT, k.split("#")[0]!))), [], "listed here but no longer a call of a writer");
-  for (const site of CHECKED) assert.match(sites.get(site)!, /referenceErrors|references|admitted|"edit"/, `${site} passes no caller scope`);
+  for (const site of CHECKED) assert.match(sites.get(site)!, /callerReferenceErrors|referenceErrors|references|admitted|"edit"/, `${site} passes no caller scope`);
 });
 
 test("the dashboard, the record API and the MCP tools write through objects.writeScoped and bulkScoped", () => {

@@ -14,7 +14,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireUser } from "./lib";
 import { callerClient, clientFor, requireCaller } from "./records";
 import { may, refuseLockedWrite } from "./lib/access";
-import { accessFor } from "./permissions";
+import { accessFor, dealVisible } from "./permissions";
 import { edgeStore } from "./associations";
 import { createDealAsUser, saveDealEdit } from "./deals";
 import { orgPipelines } from "./pipelines";
@@ -247,11 +247,18 @@ export const dismiss = mutation({
 export const pendingOf = internalQuery({
   args: { orgId: v.id("organizations"), userId: v.id("users"), ids: v.array(v.id("callSuggestions")) },
   handler: async (ctx, args) => {
+    const user = await getCurrentUser(ctx);
+    if (!user || user._id !== args.userId || user.orgId !== args.orgId) return [];
+    const access = await accessFor(ctx, user);
     const out: Doc<"callSuggestions">[] = [];
     for (const id of args.ids.slice(0, CREATE_MAX)) {
       const s = await ctx.db.get(id);
-      // A deal's proposal is the deal's: whoever may edit the deal accepts it (dealGaps.linkToDeal checks).
-      if (s && s.orgId === args.orgId && (s.userId === args.userId || s.dealId) && s.status === "pending") out.push(s);
+      if (!s || s.orgId !== user.orgId || s.status !== "pending") continue;
+      if (s.dealId) {
+        const deal = await dealOfStream(ctx, user.orgId, s.dealId);
+        if (!deal || !dealVisible(access, deal) || !mayEdit(user, deal) || !may(access, "deal", "edit")) continue;
+      } else if (s.userId !== user._id) continue;
+      out.push(s);
     }
     // A deal needs its company and people: accepting a deal alone brings its conversation's pending ones along.
     const dealSources = new Set(out.filter((s) => s.kind === "deal").map(sourceOf));
@@ -261,7 +268,7 @@ export const pendingOf = internalQuery({
         .query("callSuggestions")
         .withIndex("by_orgId_and_userId_and_status", (q) => q.eq("orgId", args.orgId).eq("userId", args.userId).eq("status", "pending"))
         .take(1000);
-      for (const s of pending) if (s.kind !== "deal" && !have.has(s._id) && dealSources.has(sourceOf(s)) && out.length < CREATE_MAX) out.push(s);
+      for (const s of pending) if (!s.dealId && s.kind !== "deal" && !have.has(s._id) && dealSources.has(sourceOf(s)) && out.length < CREATE_MAX) out.push(s);
     }
     return out;
   },
@@ -280,8 +287,8 @@ export const finish = internalMutation({
     link: v.optional(v.object({ streamId: v.string(), companyId: v.optional(v.string()), contactIds: v.array(v.string()) })),
   },
   handler: async (ctx, args): Promise<{ dealStreamId: string | null }> => {
-    const user = await ctx.db.get(args.userId);
-    if (!user || user.orgId !== args.orgId) throw new ConvexError("Not authenticated");
+    const user = await getCurrentUser(ctx);
+    if (!user || user._id !== args.userId || user.orgId !== args.orgId) throw new ConvexError("Not authenticated");
     const now = Date.now();
     let dealStreamId: string | null = null;
     if (args.link) {
@@ -365,8 +372,9 @@ export const create = action({
     if (refused) throw new ConvexError(`Your role cannot ${refused[1]} ${refused[0]} records`);
     if (kinds.has("deal") && !can(caller, "deals.write")) throw new ConvexError("Only admins and managers can create deals; leave the deal unticked");
     if (gap && !may(caller.access, "deal", "edit")) throw new ConvexError("Your role cannot edit deal records");
-    const gapDeal = gap ? await ctx.runQuery(internal.dealGaps.dealOf, { orgId, streamId: gap }) : null;
+    const gapDeal = gap ? await ctx.runQuery(internal.dealGaps.dealOf, { orgId, streamId: gap, requireEditor: true }) : null;
     if (gap && !gapDeal) throw new ConvexError("This deal is closed or gone");
+    if (gapDeal && !gapDeal.companyId && kinds.has("account")) refuseLockedWrite(caller.access, "deal", ["companyId"]);
     // The fields each record gets, held to the role's field rules as records.upsert holds them (CP14b): a hidden or
     // read-only field is not written through a suggestion either. accountId and accountDomain are links, not fields.
     if (kinds.has("account") || kinds.has("contact")) refuseLockedWrite(caller.access, "account", ["domain", "name", "ownerId"]);

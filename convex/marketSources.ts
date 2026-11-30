@@ -10,6 +10,7 @@ import { catalogForMarket, SOURCE_CATALOG_VERSION, type CatalogSource } from "./
 import { rankSources, SEARCH_REFUSAL, type Seed } from "./lib/tam/marketSources";
 import { sourceFactsFields, sourceMatch, sourceSeed } from "./lib/tam/marketSourcesValidator";
 import { requireUser } from "./lib";
+import { can, refusal } from "./lib/capabilities";
 import { paidCallsAllowed } from "./lib/treg";
 
 export const workspaceMarket = internalQuery({
@@ -24,6 +25,7 @@ export const start = action({
   args: {},
   handler: async (ctx): Promise<Id<"marketSourceSearches">> => {
     const caller = await requireCaller(ctx);
+    if (!can(caller, "imports.run") && !can(caller, "strategy.edit")) throw new ConvexError(refusal("imports.run"));
     const client = callerClient(ctx, caller);
     const orgId = caller.orgId as Id<"organizations">;
     const { icpId } = await ctx.runQuery(internal.marketSources.workspaceMarket, { orgId });

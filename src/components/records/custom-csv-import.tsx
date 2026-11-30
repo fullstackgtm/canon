@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { useAction, useMutation, useQuery, type ReactAction } from "convex/react";
+import { useAction, useQuery, type ReactAction } from "convex/react";
 import { Upload } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { customCsvLookups, planCustomCsv, resolveCustomCsv, type CsvTargets } from "../../../convex/lib/objects/customCsv";
@@ -46,7 +46,7 @@ async function readTargets(list: List, object: string, want: { ids: Set<string>;
  * calls of 25, one after another.
  */
 export function CustomCsvImport({ desc, className = btn }: { desc: ObjectDescription; className?: string }) {
-  const createMany = useMutation(api.objects.createMany);
+  const createMany = useAction(api.objects.createManyScoped);
   const list = useAction(api.objects.list);
   const team = useQuery(api.users.list);
   const input = useRef<HTMLInputElement>(null);
@@ -68,7 +68,7 @@ export function CustomCsvImport({ desc, className = btn }: { desc: ObjectDescrip
       const problems: string[] = resolved.problems.map((p) => `Row ${p.row}: ${p.message}`);
       for (let i = 0; i < resolved.rows.length; i += BATCH) {
         const batch = resolved.rows.slice(i, i + BATCH);
-        const results = await createMany({ object: desc.apiName, rows: batch.map((r) => r.values) });
+        const results = await createMany({ object: desc.apiName, rows: batch.map((r) => r.values), allowInvalidRows: true });
         results.forEach((r, j) => {
           if (r.status === "invalid") problems.push(`Row ${batch[j].row}: ${r.errors.map((e) => e.message).join("; ")}`);
           else created += 1;

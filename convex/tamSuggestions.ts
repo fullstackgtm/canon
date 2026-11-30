@@ -1,9 +1,9 @@
 import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { requireUser } from "./lib";
+import { requireCap } from "./lib";
 // CP14: these pages read the CRM mirror and deal tables whole, so a role whose rules narrow its reads sees them empty.
-import { unrestrictedUser } from "./permissions";
+import { requireUnrestricted, unrestrictedUser } from "./permissions";
 import { filterValidator } from "./lib/scopeValidators";
 import { insertSegment } from "./tam";
 import type { SuggestionContext } from "./lib/tam/segmentSuggestions";
@@ -46,7 +46,8 @@ export const latest = query({
 export const start = mutation({
   args: { filter: filterValidator },
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
+    const user = await requireCap(ctx, "strategy.edit");
+    await requireUnrestricted(ctx, "TAM suggestions over the CRM");
     const last = await ctx.db
       .query("tamSuggestionRuns")
       .withIndex("by_orgId_and_createdAt", (q) => q.eq("orgId", user.orgId))
@@ -75,7 +76,7 @@ export const start = mutation({
 export const add = mutation({
   args: { runId: v.id("tamSuggestionRuns"), index: v.number() },
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
+    const user = await requireCap(ctx, "strategy.edit");
     const run = await ctx.db.get(args.runId);
     if (!run || run.orgId !== user.orgId) throw new ConvexError("Unknown recommendation");
     if (run.status !== "done") throw new ConvexError("Wait for segment recommendations to finish before adding one.");

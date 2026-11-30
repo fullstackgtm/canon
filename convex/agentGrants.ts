@@ -17,7 +17,7 @@ import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
-import { getCurrentUser, requireUser } from "./lib";
+import { agentClientOf, getCurrentUser, requireUser } from "./lib";
 import { MAX_GRANTS, signingKey, storedGrantState, termsOf, usedToday } from "./lib/agents/grantRead";
 import { agentReader } from "./lib/agentReads";
 import { accessFor } from "./permissions";
@@ -117,6 +117,7 @@ export const createAgentGrantArgs = v.object({
 
 export async function createAgentGrant(ctx: MutationCtx, args: typeof createAgentGrantArgs.type) {
   const user = await requireUser(ctx);
+  if (await agentClientOf(ctx)) throw new ConvexError("Only a person can change an agent's standing grants.");
   const principal = await ctx.db.get(args.agentId);
   const agent = principal?.orgId === user.orgId ? await withEventDefinition(ctx, principal) : null;
   const live = agent && agent.orgId === user.orgId && agent.archivedAt === undefined && agent.fieldSlugs ? agent : null;
@@ -159,6 +160,7 @@ export const revokeAgentGrantArgs = v.object({ grantId: v.id("agentGrants") });
 
 export async function revokeAgentGrant(ctx: MutationCtx, args: typeof revokeAgentGrantArgs.type) {
   const user = await requireUser(ctx);
+  if (await agentClientOf(ctx)) throw new ConvexError("Only a person can change an agent's standing grants.");
   if (!can(user, "grants.manage")) throw new ConvexError(refusal("grants.manage"));
   const grant = await ctx.db.get(args.grantId);
   if (!grant || grant.orgId !== user.orgId) throw new ConvexError("Grant not found");

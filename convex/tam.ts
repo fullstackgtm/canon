@@ -16,7 +16,7 @@ import { ConvexError, v } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { getCurrentUser, requireCap, requireUser } from "./lib";
+import { getCurrentUser, requireCap } from "./lib";
 import { requireUnrestricted } from "./permissions";
 import { callerClient, clientFor, requireCaller } from "./records";
 import { filterValidator, type AccountScope } from "./lib/scopeValidators";
@@ -173,7 +173,7 @@ export async function insertSegment(
 
 export const createSegment = mutation({
   args: { label: v.string(), criterion: v.string() },
-  handler: async (ctx, args) => insertSegment(ctx, await requireUser(ctx), args),
+  handler: async (ctx, args) => insertSegment(ctx, await requireCap(ctx, "strategy.edit"), args),
 });
 
 export const deleteSegment = mutation({
@@ -196,7 +196,7 @@ export const deleteSegment = mutation({
 export const ensureJtbd = mutation({
   args: {},
   handler: async (ctx) => {
-    const user = await requireUser(ctx);
+    const user = await requireCap(ctx, "strategy.edit");
     const session = await ctx.db
       .query("researchSessions")
       .withIndex("by_claimedByOrgId", (q) => q.eq("claimedByOrgId", user.orgId))
@@ -239,7 +239,7 @@ export const startJob = mutation({
     filter: filterValidator,
   },
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
+    const user = await requireCap(ctx, "strategy.edit");
     await requireUnrestricted(ctx, "scoring every account in a segment");
     if (!integrationEnabled("jev")) return { jobId: null };
     if (args.kind === "segment") {
@@ -281,7 +281,7 @@ export const startJob = mutation({
 export const cancelJob = mutation({
   args: { jobId: v.id("tamJobs") },
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
+    const user = await requireCap(ctx, "strategy.edit");
     const job = await ctx.db.get(args.jobId);
     if (!job || job.orgId !== user.orgId) throw new ConvexError("Run not found");
     if (job.status === "running") await ctx.db.patch(args.jobId, { status: "cancelled", updatedAt: Date.now() });

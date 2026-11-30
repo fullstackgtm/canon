@@ -595,9 +595,9 @@ function requireCustomBatch(object: string, size: number) {
   if (size > CREATE_MANY_MAX) throw new ConvexError(`Create at most ${CREATE_MANY_MAX} records at a time`);
 }
 
-/** Scoped counterpart of the CSV batch: all admission precedes the first save. */
+/** Admit record-service references before writing a custom-object batch. */
 export const createManyScoped = action({
-  args: createManyArgs,
+  args: { ...createManyArgs, allowInvalidRows: v.optional(v.boolean()) },
   returns: v.array(saveResult),
   handler: async (ctx, args): Promise<SaveResult[]> => {
     requireCustomBatch(args.object, args.rows.length);
@@ -610,12 +610,13 @@ export const createManyScoped = action({
 });
 
 export const createManyAdmitted = internalMutation({
-  args: { ...createManyArgs, admitted: v.array(v.array(v.string())) },
+  args: { ...createManyArgs, admitted: v.array(v.array(v.string())), allowInvalidRows: v.optional(v.boolean()) },
   returns: v.array(saveResult),
   handler: async (ctx, args): Promise<SaveResult[]> => {
     requireCustomBatch(args.object, args.rows.length);
     if (args.admitted.length !== args.rows.length) throw new ConvexError("Each row needs reference admission");
     const user = await requireUser(ctx);
+    if (args.allowInvalidRows) return createBatchRows(ctx, user, args.object, args.rows, args.admitted);
     const access = await requireWriteAccess(ctx, user);
     const saveCtx = await userSaveContext(ctx, user, args.object);
     for (const [i, values] of args.rows.entries()) {
@@ -647,14 +648,21 @@ export const createMany = mutation({
     if (!isCustomObjectName(args.object)) throw new ConvexError("CSV import is open to custom objects here; companies, people and deals import from their own pages");
     if (args.rows.length > CREATE_MANY_MAX) throw new ConvexError(`Create at most ${CREATE_MANY_MAX} records at a time`);
     const user = await requireUser(ctx);
-    await requireWritable(ctx, user, await requireWriteAccess(ctx, user), args.object, "create", undefined, Object.assign({}, ...args.rows));
-    const saveCtx = await userSaveContext(ctx, user, args.object, {});
-    const store = convexObjectStore(ctx);
-    const out = [];
-    for (const values of args.rows) out.push(await save(store, saveCtx, { op: "create", values }));
-    return out;
+    return createBatchRows(ctx, user, args.object, args.rows);
   },
 });
+
+async function createBatchRows(ctx: MutationCtx, user: Caller, object: string, rows: Record<string, unknown>[], admitted?: string[][]) {
+  await requireWritable(ctx, user, await requireWriteAccess(ctx, user), object, "create", undefined, Object.assign({}, ...rows));
+  const saveCtx = await userSaveContext(ctx, user, object);
+  const store = convexObjectStore(ctx);
+  const out: SaveResult[] = [];
+  for (const [i, values] of rows.entries()) {
+    const errors = await callerReferenceErrors(ctx, user, new Set(admitted?.[i]), saveCtx.def, values);
+    out.push(errors.length ? { status: "invalid", errors } : await save(store, saveCtx, { op: "create", values }));
+  }
+  return out;
+}
 
 export async function view(ctx: QueryCtx, orgId: Id<"organizations">, streamId: Id<"canonEntities">, cap: number, defs: Map<string, ResolvedObjectDef>, includeParties = false) {
   const entity = await ctx.db.get(streamId);

@@ -615,7 +615,7 @@ export const startResearchRun = (ctx: MutationCtx, args: ResearchStartArgs): Pro
 export const probeResearchRun = (ctx: MutationCtx, args: ResearchStartArgs): Promise<RunStart> => start(ctx, args, true);
 
 async function start(ctx: MutationCtx, args: ResearchStartArgs, probe: boolean): Promise<RunStart> {
-  const user = await requireUser(ctx);
+  const user = await requireCap(ctx, "strategy.edit");
   const agent = await agentBySlug(ctx, user.orgId, args.slug);
   if (!agent) throw new ConvexError("Unknown field");
   // A job-board field (lib/signals/hiring.ts) runs no model: no plan, no credits.
@@ -791,7 +791,7 @@ export const cancelRun = mutation({
 });
 
 export async function stopResearchRun(ctx: MutationCtx, args: { runId: Id<"researchRuns"> }) {
-  const user = await requireUser(ctx);
+  const user = await requireCap(ctx, "strategy.edit");
   const run = await ctx.db.get(args.runId);
   if (!run || run.orgId !== user.orgId) throw new ConvexError("Run not found");
   if (run.status === "running") await ctx.db.patch(args.runId, { status: "cancelled", updatedAt: Date.now() });

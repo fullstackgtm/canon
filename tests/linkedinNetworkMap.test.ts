@@ -5,7 +5,7 @@ import { COMPANY_STALE_MS, needsNetworkHistory, networkEstimate, NETWORK_STALE_M
 
 function harness(paid = false) {
   const loaded = loadConvex(["linkedinNetworkMap.ts"], {
-    "lib.ts": real => ({ ...real, requireUser: async () => ({ _id: "member", orgId: "org" }), userBelongsToOrg: async () => true }),
+    "lib.ts": real => ({ ...real, requireUser: async () => ({ _id: "member", orgId: "org", role: "manager" }), userBelongsToOrg: async () => true }),
     "credits.ts": real => ({ ...real, holdCredits: async () => ({ ok: true }), chargeHeldCredits: async () => null, settleHold: async () => null }),
     "lib/treg.ts": real => ({ ...real, paidCallsAllowed: () => paid }),
   })["linkedinNetworkMap.ts"];

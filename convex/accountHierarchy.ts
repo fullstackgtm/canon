@@ -3,6 +3,7 @@ import { paginationOptsValidator } from "convex/server";
 import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
+import { agentClientOf } from "./lib";
 import { dealVisible, principalAccess, unrestrictedUser, workspaceMembers } from "./permissions";
 import type { Access } from "./lib/access";
 import { can, refusal } from "./lib/capabilities";
@@ -43,6 +44,10 @@ async function manager(ctx: QueryCtx | MutationCtx): Promise<Doc<"users">> {
   if (!user) throw new ConvexError("The account hierarchy needs access to every record in the workspace.");
   if (!can(user, "integrations.manage")) throw new ConvexError(refusal("integrations.manage"));
   return user;
+}
+
+async function requirePerson(ctx: MutationCtx | ActionCtx) {
+  if (await agentClientOf(ctx)) throw new ConvexError("Only a person can change hierarchy policy or decide proposed changes.");
 }
 
 async function policyOf(ctx: QueryCtx | MutationCtx, orgId: Id<"organizations">): Promise<HierarchyPolicy> {
@@ -142,6 +147,7 @@ export const group = query({
 export const savePolicy = mutation({
   args: { policy: v.any() },
   handler: async (ctx, args) => {
+    await requirePerson(ctx);
     const user = await manager(ctx);
     try {
       checkPolicyInput(args.policy);
@@ -249,6 +255,7 @@ async function currentParent(ctx: QueryCtx, orgId: Id<"organizations">, accountI
 export const decide = mutation({
   args: { researchId: v.id("hierarchyResearch"), itemKey: v.string(), decision: v.union(v.literal("approved"), v.literal("rejected"), v.literal("clear")) },
   handler: async (ctx, args) => {
+    await requirePerson(ctx);
     const { user, research, existing, applies } = await itemOf(ctx, args.researchId, args.itemKey);
     if (existing?.appliedAt && (!existing.mergeId || (await standingMerge(ctx, user.orgId, existing)))) throw new ConvexError(APPLIED);
     if (args.decision === "approved" && applies) throw new ConvexError("This change is approved by applying it. Reload the page and approve again.");
@@ -282,6 +289,7 @@ export const undoParent = action({
 });
 
 async function moveParent(ctx: ActionCtx, args: { researchId: Id<"hierarchyResearch">; itemKey: string }, undo: boolean): Promise<EdgeResult> {
+  await requirePerson(ctx);
   const caller = await requireCaller(ctx);
   const item: Pick<ParentItem, "accountId" | "from" | "to"> = await ctx.runQuery(internal.accountHierarchy.parentMove, args);
   const command = { op: "setParent" as const, accountId: item.accountId, parentId: undo ? item.from : item.to };
@@ -386,6 +394,7 @@ export function fixEvidence(groupName: string, item: Pick<FieldItem, "citations"
 }
 
 async function changeFields(ctx: ActionCtx, args: { researchId: Id<"hierarchyResearch">; itemKey: string }, undo: boolean): Promise<FixResult> {
+  await requirePerson(ctx);
   const caller = await requireCaller(ctx);
   const fix: FieldFix = await ctx.runQuery(internal.accountHierarchy.fieldFix, args);
   const record = (error?: string) => ctx.runMutation(internal.accountHierarchy.recordFieldFix, { ...args, undo, ...(error ? { error } : {}) });
@@ -464,6 +473,7 @@ export const recordFieldFix = internalMutation({
 export const approveMerge = action({
   args: itemArgs,
   handler: async (ctx, args): Promise<FixResult> => {
+    await requirePerson(ctx);
     const caller = await requireCaller(ctx);
     const item: MergeFix = await ctx.runQuery(internal.accountHierarchy.mergeItem, args);
     if (item.mergeId) return { status: "unchanged" };
@@ -483,6 +493,7 @@ export const approveMerge = action({
 export const undoMerge = action({
   args: itemArgs,
   handler: async (ctx, args): Promise<FixResult> => {
+    await requirePerson(ctx);
     const caller = await requireCaller(ctx);
     const item: MergeFix = await ctx.runQuery(internal.accountHierarchy.mergeItem, args);
     if (item.mergeId) {

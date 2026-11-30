@@ -108,9 +108,9 @@ test("bucketCounts uses Jev's thresholds; splitScore rewards decisive, two-sided
 
 
 test("recommendations can only be accepted after their indexes are final, once and in their workspace", async () => {
-  const user = { _id: "member", orgId: "workspace", role: "rep" };
+  const user = { _id: "member", orgId: "workspace", role: "manager" };
   const handlers = loadConvex(["tamSuggestions.ts"], {
-    "lib.ts": (real) => ({ ...real, requireUser: async () => user }),
+    "lib.ts": (real) => ({ ...real, requireCap: async () => user }),
   });
   for (const status of ["proposing", "measuring", "failed", "done"]) {
     const db = memoryDb({ tamSuggestionRuns: [{ _id: "run", orgId: "workspace", status, suggestions: [{ label: "Field sales", criterion: "Has field sales reps", kind: "noul" }] }] });

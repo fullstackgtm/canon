@@ -4,6 +4,7 @@ import { internalMutation, internalQuery, mutation, query, type MutationCtx, typ
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUser, userBelongsToOrg } from "./lib";
+import { can, refusal } from "./lib/capabilities";
 import { holdCredits, chargeHeldCredits, settleHold } from "./credits";
 import { MICRO } from "./lib/creditPacks";
 import { paidCallsAllowed } from "./lib/treg";
@@ -183,6 +184,7 @@ async function claimCompany(ctx: MutationCtx, job: Doc<"linkedinNetworkMaps">, m
 }
 export const start = mutation({ args: { confirmedCap: v.number() }, handler: async (ctx, { confirmedCap }) => {
   const { user, account, job } = await mine(ctx);
+  if (!can(user, "imports.run")) throw new ConvexError(refusal("imports.run"));
   if (!account || account.status !== "ok" || !publicIdentifier(account.publicIdentifier ?? "")) throw new ConvexError("Connect your LinkedIn account first");
   if (job && active(job)) return job._id;
   const c = await counts(ctx, user.orgId, user._id, account.connectionCount ?? 0, account.publicIdentifier);

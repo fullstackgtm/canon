@@ -13,7 +13,7 @@ import { dealOfStream, mayEdit } from "./dealCommittee";
 import { edgeStore } from "./associations";
 import { applyEdgeCommand, EDGES_PER_RECORD_MAX } from "./lib/objects/associations";
 import { saveDealEdit } from "./deals";
-import { isRestricted, refuseLockedWrite } from "./lib/access";
+import { isRestricted, may, refuseLockedWrite } from "./lib/access";
 import type { GapSource } from "./lib/deals/gaps";
 
 /** Each inbox's and LinkedIn account's conversations read for a deal, most recent first. */
@@ -35,11 +35,18 @@ const proposal = v.object({
 
 /** A deal as its gap check needs it: owner, name, company, whether people are on it. Null for a closed or archived deal. */
 export const dealOf = internalQuery({
-  args: { orgId: v.id("organizations"), streamId: v.string() },
+  args: { orgId: v.id("organizations"), streamId: v.string(), requireEditor: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const deal = await dealOfStream(ctx, args.orgId, args.streamId);
-    const owner = deal?.primaryRepId ? await ctx.db.get(deal.primaryRepId) : null;
-    if (!deal || deal.archivedAt !== undefined || deal.isClosed || !owner || owner.orgId !== args.orgId) return null;
+    if (!deal || deal.archivedAt !== undefined || deal.isClosed) return null;
+    if (args.requireEditor) {
+      const user = await getCurrentUser(ctx);
+      if (!user || user.orgId !== args.orgId || !mayEdit(user, deal)) return null;
+      const access = await accessFor(ctx, user);
+      if (!dealVisible(access, deal) || !may(access, "deal", "edit")) return null;
+    }
+    const owner = deal.primaryRepId ? await ctx.db.get(deal.primaryRepId) : null;
+    if (!owner || owner.orgId !== args.orgId) return null;
     // Proposals are read as the owner sees the CRM (CP14): what their role hides is never proposed to them.
     return { dealId: deal._id, name: deal.name, ownerId: owner._id, ownerAccess: await accessFor(ctx, owner), companyId: deal.companyId ?? null };
   },
@@ -132,10 +139,11 @@ export const record = internalMutation({
  */
 export async function linkToDeal(ctx: MutationCtx, user: Doc<"users">, streamId: string, link: { companyId?: string; contactIds: readonly string[] }) {
   const deal = await dealOfStream(ctx, user.orgId, streamId);
-  if (!deal) throw new Error("Deal not found");
-  if (!mayEdit(user, deal)) throw new Error("Only admins, managers and the deal's owner can change this deal");
+  const access = await accessFor(ctx, user);
+  if (!deal || !dealVisible(access, deal)) throw new Error("Deal not found");
+  if (!mayEdit(user, deal) || !may(access, "deal", "edit")) throw new Error("Only admins, managers and the deal's owner can change this deal");
   // The company is a deal field: held to the role's field rules as every deal edit is (CP14b).
-  if (link.companyId && !deal.companyId) refuseLockedWrite(await accessFor(ctx, user), "deal", ["companyId"]);
+  if (link.companyId && !deal.companyId) refuseLockedWrite(access, "deal", ["companyId"]);
   if (link.companyId && !deal.companyId) await saveDealEdit(ctx, deal, { kind: "user", userId: user._id }, { companyId: link.companyId });
   const edgeCtx = { orgId: user.orgId, source: { kind: "user" as const, ref: `user:${user._id}` }, actor: { kind: "user" as const, id: user._id }, now: Date.now() };
   for (const contactId of link.contactIds) {

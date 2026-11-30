@@ -1,9 +1,9 @@
 import { ConvexError, v } from "convex/values";
 import { action, internalAction, internalMutation, mutation, query } from "./_generated/server";
 import type { ActionCtx, MutationCtx, QueryCtx } from "./_generated/server";
-import type { Id } from "./_generated/dataModel";
+import type { Id, TableNames } from "./_generated/dataModel";
 import { api, internal } from "./_generated/api";
-import { requireUser } from "./lib";
+import { requireCap } from "./lib";
 // CP14: these pages read the CRM mirror and deal tables whole, so a role whose rules narrow its reads sees them empty.
 import { requireUnrestricted, unrestrictedUser } from "./permissions";
 import {
@@ -63,10 +63,10 @@ export const set = mutation({
     reason: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<unknown> => {
-    const user = await requireUser(ctx);
+    const user = await requireCap(ctx, "cleanup.run");
     await requireUnrestricted(ctx, "a set plan over the CRM");
     const mode = args.mode ?? "dry_run";
-    if (!setOperations[args.operation]) {
+    if (!Object.hasOwn(setOperations, args.operation)) {
       throw new ConvexError(`Unsupported set operation: ${args.operation}`);
     }
 
@@ -142,8 +142,9 @@ export const proposeDo = mutation({
     reason: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
-    if (!actionOperations[args.operation]) {
+    const user = await requireCap(ctx, "cleanup.run");
+    await requireUnrestricted(ctx, "an action plan over the CRM");
+    if (!Object.hasOwn(actionOperations, args.operation)) {
       throw new ConvexError(`Unsupported action: ${args.operation}`);
     }
     const riskLevel = actionRisk(args.operation);
@@ -197,7 +198,7 @@ export const persistDoPlanInternal = internalMutation({
   handler: async (ctx, args) => {
     const user = await ctx.db.get(args.userId);
     if (!user) throw new ConvexError("User not found");
-    if (!actionOperations[args.operation]) {
+    if (!Object.hasOwn(actionOperations, args.operation)) {
       throw new ConvexError(`Unsupported action: ${args.operation}`);
     }
     const riskLevel = actionRisk(args.operation);
@@ -897,23 +898,25 @@ function dryRunPlan(args: {
  * and capture real before-values for the fields the plan intends to change.
  * Unmapped operations keep the null-before / args-sniffed-id fallback.
  */
-const SET_OP_TARGETS: Record<string, { idArg?: string; table?: string; objectType: string }> = {
-  "deal.forecast_category": { idArg: "dealId", table: "deals", objectType: "deal" },
-  "deal.next_step": { idArg: "dealId", table: "deals", objectType: "deal" },
-  update_deal_forecast: { idArg: "dealId", table: "deals", objectType: "deal" },
-  "organization.settings": { table: "organizations", objectType: "organization" },
-  update_org_settings: { table: "organizations", objectType: "organization" },
-  "user.profile": { idArg: "userId", table: "users", objectType: "user" },
-  update_team_member: { idArg: "userId", table: "users", objectType: "user" },
-  update_abm_list: { idArg: "listId", table: "abmLists", objectType: "abm_list" },
-  update_abm_account: { idArg: "listAccountId", table: "abmListAccounts", objectType: "abm_account" },
-  update_abm_play: { idArg: "playId", table: "abmPlays", objectType: "abm_play" },
-  update_lead_model: { idArg: "modelId", table: "leadScoringModels", objectType: "lead_model" },
-  update_routing_rule: { idArg: "ruleId", table: "routingRules", objectType: "routing_rule" },
-  update_icp_profile: { idArg: "profileId", table: "icpProfiles", objectType: "icp_profile" },
-  update_health_config: { idArg: "configId", table: "customerHealthConfigs", objectType: "health_config" },
-  update_competitor: { idArg: "competitorId", table: "competitors", objectType: "competitor" },
-  update_battlecard: { idArg: "battlecardId", table: "battlecards", objectType: "battlecard" },
+const orgSettingsFields = ["name", "industry", "domain", "fiscalYearStartMonth", "defaultCurrency", "currencyDecimals", "timezone", "syncSchedule", "hierarchySource"];
+const userProfileFields = ["title", "role", "managerId", "isActive"];
+const SET_OP_TARGETS: Record<string, { idArg?: string; table: TableNames; objectType: string; fields: readonly string[] }> = {
+  "deal.forecast_category": { idArg: "dealId", table: "deals", objectType: "deal", fields: ["forecastCategory"] },
+  "deal.next_step": { idArg: "dealId", table: "deals", objectType: "deal", fields: ["nextStep"] },
+  update_deal_forecast: { idArg: "dealId", table: "deals", objectType: "deal", fields: ["forecastCategory"] },
+  "organization.settings": { table: "organizations", objectType: "organization", fields: orgSettingsFields },
+  update_org_settings: { table: "organizations", objectType: "organization", fields: orgSettingsFields },
+  "user.profile": { idArg: "userId", table: "users", objectType: "user", fields: userProfileFields },
+  update_team_member: { idArg: "userId", table: "users", objectType: "user", fields: userProfileFields },
+  update_abm_list: { idArg: "listId", table: "abmLists", objectType: "abm_list", fields: ["name", "description", "tier", "status"] },
+  update_abm_account: { idArg: "listAccountId", table: "abmListAccounts", objectType: "abm_account", fields: ["engagementScore", "status", "notes"] },
+  update_abm_play: { idArg: "playId", table: "abmPlays", objectType: "abm_play", fields: ["name", "description", "steps", "isActive"] },
+  update_lead_model: { idArg: "modelId", table: "leadScoringModels", objectType: "lead_model", fields: ["name", "description", "rules", "thresholds", "isActive"] },
+  update_routing_rule: { idArg: "ruleId", table: "routingRules", objectType: "routing_rule", fields: ["name", "method", "assignees", "criteria", "slaMinutes", "isActive"] },
+  update_icp_profile: { idArg: "profileId", table: "icpProfiles", objectType: "icp_profile", fields: ["name", "description", "attributes", "isDefault"] },
+  update_health_config: { idArg: "configId", table: "customerHealthConfigs", objectType: "health_config", fields: ["name", "signals", "isActive"] },
+  update_competitor: { idArg: "competitorId", table: "competitors", objectType: "competitor", fields: ["name", "website", "description", "strengths", "weaknesses", "positioning", "pricingNotes"] },
+  update_battlecard: { idArg: "battlecardId", table: "battlecards", objectType: "battlecard", fields: ["title", "content", "isActive"] },
 };
 
 /**
@@ -930,27 +933,23 @@ async function enrichSetPreviewTarget(
 ) {
   const target = SET_OP_TARGETS[operation];
   const row = preview.operations[0];
-  if (!target || !row) return;
+  if (!Object.hasOwn(SET_OP_TARGETS, operation) || !row) return;
   row.objectType = target.objectType;
-  const docId = target.idArg
-    ? optionalId(operationArgs, target.idArg)
-    : target.table === "organizations"
-      ? (user.orgId as string)
-      : undefined;
+  const docId = target.idArg ? optionalId(operationArgs, target.idArg) : user.orgId;
   if (!docId) return;
-  let doc: Record<string, unknown> | null = null;
-  try {
-    doc = (await ctx.db.get(docId as any)) as Record<string, unknown> | null;
-  } catch {
-    return; // malformed id — keep the fallback preview untouched
-  }
+  const id = ctx.db.normalizeId(target.table, docId);
+  if (!id) return;
+  const doc = await ctx.db.get(id);
   if (!doc) return;
-  if ("orgId" in doc && doc.orgId !== user.orgId) return;
-  row.objectId = docId;
+  const owned = target.table === "organizations"
+    ? doc._id === user.orgId
+    : "orgId" in doc && doc.orgId === user.orgId;
+  if (!owned) return;
+  row.objectId = id;
   const before: Record<string, unknown> = {};
-  for (const key of Object.keys(operationArgs)) {
-    if (key === target.idArg) continue;
-    if (key in doc) before[key] = doc[key];
+  const values: Record<string, unknown> = doc;
+  for (const key of target.fields) {
+    if (Object.hasOwn(operationArgs, key) && Object.hasOwn(values, key)) before[key] = values[key];
   }
   row.beforeValue = before;
 }
