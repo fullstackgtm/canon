@@ -11,7 +11,7 @@ function context(role = "admin", identity: unknown = { subject: "user", issuer: 
   const ctx = { db, auth: { getUserIdentity: async () => identity }, scheduler: { runAfter: async () => null },
     runQuery: async (ref: unknown, args: object) => {
       const [, file, name] = String(ref).split(".");
-      if (name === "getIntegration" || name === "requireUnrestrictedPrincipal") throw new Error("reached integration");
+      if (name === "getIntegration" || name === "requireUnrestrictedPrincipal" || name === "requireUnrestrictedCaller") throw new Error("reached integration");
       return call(`${file}.ts`, name, ctx, args);
     },
     runAction: async () => { throw new Error("reached integration"); },
@@ -52,7 +52,7 @@ test("CRM actions resolve Convex, custom Clerk, paired CLI, built-in and demo ca
       await assert.rejects(call(file, "patchDealNextStep", ctx, { orgId: "other", crmId: "deal", nextStep: "next" }), /Organization not found/);
     }
     await assert.rejects(call("callProviderActions.ts", "syncProvider", ctx, { provider: "gong" }), /reached integration/);
-    await assert.rejects(call("healthSnapshots.ts", "capture", ctx), /reached integration/);
+    await assert.rejects(call("healthSnapshots.ts", "capture", ctx), mode === "custom" ? /Your role can.t do this/ : /reached integration/);
     await assert.rejects(call("ownership.ts", "proposeDealOwnerBackfill", ctx), mode === "custom" ? /Your role can.t do this/ : /reached integration/);
     await assert.rejects(call("stripeActions.ts", "connect", ctx, { secretKey: "invalid" }), /doesn't look like/);
     for (const action of ["backfill.stripe", "hygiene.apply_operations", "deal.assign_owners"]) {

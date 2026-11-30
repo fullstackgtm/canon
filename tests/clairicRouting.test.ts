@@ -12,7 +12,7 @@ test("Pi-enabled admission schedules new factual work in Convex and event projec
     agentTurns: [{ _id: "turn", agentId: "agent", subject: { domain: "acme.example" } }],
   });
   const modules = loadConvex(["researchAgents.ts", "agentTurns.ts"], {
-    "lib.ts": (real) => ({ ...real, requireUser: async () => ({ _id: "owner", orgId: "org" }) }),
+    "lib.ts": (real) => ({ ...real, requireUser: async () => ({ _id: "owner", orgId: "org", role: "manager" }), requireCap: async () => ({ _id: "owner", orgId: "org", role: "manager" }) }),
     "agents.ts": (real) => ({ ...real, ensureFieldAgent: async () => "agent", actingAgent: async () => ({ ok: true }) }),
     "permissions.ts": (real) => ({ ...real, principalAccess: async () => [] }),
     "lib/research/piEnablement.ts": (real) => ({ ...real, piResearchEnabled: () => true }),

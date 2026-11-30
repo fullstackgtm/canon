@@ -1,5 +1,5 @@
 import { ConvexError, v } from "convex/values";
-import { query, mutation } from "./_generated/server";
+import { query, mutation, type QueryCtx } from "./_generated/server";
 import { requireCap } from "./lib";
 // CP14: these pages read the CRM mirror and deal tables whole, so a role whose rules narrow its reads sees them empty.
 import { requireUnrestricted, unrestrictedUser } from "./permissions";
@@ -131,6 +131,14 @@ export const listBattlecards = query({
   },
 });
 
+async function winLossTargets(ctx: QueryCtx, orgId: Id<"organizations">, record: Pick<Doc<"winLossRecords">, "dealId" | "competitorId">) {
+  const deal = await ctx.db.get(record.dealId);
+  if (deal?.orgId !== orgId) return null;
+  const competitor = record.competitorId ? await ctx.db.get(record.competitorId) : null;
+  if (record.competitorId && competitor?.orgId !== orgId) return null;
+  return { deal, competitor };
+}
+
 export const listWinLoss = query({
   args: {},
   handler: async (ctx) => {
@@ -143,15 +151,13 @@ export const listWinLoss = query({
 
     const enriched = [];
     for (const record of records) {
-      const deal = await ctx.db.get(record.dealId);
-      const competitor = record.competitorId
-        ? await ctx.db.get(record.competitorId)
-        : null;
+      const targets = await winLossTargets(ctx, user.orgId, record);
+      if (!targets) continue;
       enriched.push({
         ...record,
-        dealName: deal?.name ?? "Unknown deal",
-        dealAmount: deal?.amount,
-        competitorName: competitor?.name ?? "No competitor",
+        dealName: targets.deal.name,
+        dealAmount: targets.deal.amount,
+        competitorName: targets.competitor?.name ?? "No competitor",
       });
     }
     return enriched;
@@ -176,55 +182,44 @@ export const getWinLossStats = query({
 
     const statsByCompetitor = new Map<
       Id<"competitors"> | "none",
-      { competitorId: Id<"competitors"> | null; wins: number; losses: number; total: number }
+      { competitorId: Id<"competitors"> | null; competitorName: string; wins: number; losses: number; total: number }
     >();
-
-    for (const record of records) {
-      const key = record.competitorId ?? "none";
-      if (!statsByCompetitor.has(key)) {
-        statsByCompetitor.set(key, {
-          competitorId: record.competitorId ?? null,
-          wins: 0,
-          losses: 0,
-          total: 0,
-        });
-      }
-      const stats = statsByCompetitor.get(key)!;
-      if (record.outcome === "won") stats.wins++;
-      else stats.losses++;
-      stats.total++;
-    }
-
-    const lossReasons: Record<string, number> = {};
+    const lossReasons: Record<string, number> = Object.create(null);
     let wins = 0;
     let losses = 0;
     for (const record of records) {
+      const targets = await winLossTargets(ctx, user.orgId, record);
+      if (!targets) continue;
+      const key = record.competitorId ?? "none";
+      let stats = statsByCompetitor.get(key);
+      if (!stats) {
+        stats = {
+          competitorId: record.competitorId ?? null,
+          competitorName: targets.competitor?.name ?? "No competitor",
+          wins: 0,
+          losses: 0,
+          total: 0,
+        };
+        statsByCompetitor.set(key, stats);
+      }
       if (record.outcome === "won") {
         wins++;
+        stats.wins++;
       } else {
         losses++;
+        stats.losses++;
         const reason = record.primaryReason ?? "Unspecified";
         lossReasons[reason] = (lossReasons[reason] ?? 0) + 1;
       }
-    }
-
-    const results = [];
-    const entries = Array.from(statsByCompetitor.values());
-    for (const stats of entries) {
-      let competitorName = "No competitor";
-      if (stats.competitorId) {
-        const competitor = await ctx.db.get(stats.competitorId);
-        competitorName = competitor?.name ?? "Unknown";
-      }
-      results.push({ ...stats, competitorName });
+      stats.total++;
     }
 
     return {
       wins,
       losses,
-      total: records.length,
-      lossReasons,
-      byCompetitor: results.sort((a, b) => b.total - a.total),
+      total: wins + losses,
+      lossReasons: { ...lossReasons },
+      byCompetitor: [...statsByCompetitor.values()].sort((a, b) => b.total - a.total),
     };
   },
 });
@@ -361,6 +356,8 @@ export const recordWinLoss = mutation({
   handler: async (ctx, args) => {
     const user = await requireCap(ctx, "strategy.edit");
     await requireUnrestricted(ctx, "win-loss over the CRM");
+    const targets = await winLossTargets(ctx, user.orgId, args);
+    if (!targets) throw new ConvexError("Deal or competitor not found");
     const now = Date.now();
     return ctx.db.insert("winLossRecords", {
       orgId: user.orgId,

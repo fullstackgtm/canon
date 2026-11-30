@@ -3,7 +3,7 @@ import { internalMutation, internalQuery, mutation, query } from "./_generated/s
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
-import { requireUser } from "./lib";
+import { requireCap, userBelongsToOrg } from "./lib";
 import { modelSettings } from "./lib/recipes";
 import { TIMINGS_VERSION } from "./lib/calls/granola";
 // CP14: these pages read the CRM mirror and deal tables whole, so a role whose rules narrow its reads sees them empty.
@@ -155,7 +155,7 @@ export const proposeDealNextStepPatchPlan = mutation({
     nextStep: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
+    const user = await requireCap(ctx, "cleanup.run");
     await requireUnrestricted(ctx, "call intelligence over the CRM");
     const insight = await ctx.db.get(args.insightId);
     if (!insight || insight.orgId !== user.orgId) throw new ConvexError("Call insight not found");
@@ -404,11 +404,15 @@ export const ingestTranscript = mutation({
     sourceMetadata: v.optional(v.any()),
   },
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
+    const user = await requireCap(ctx, "imports.run");
     await requireUnrestricted(ctx, "call intelligence over the CRM");
     if (!args.title.trim()) throw new ConvexError("Call title is required");
     if (!args.transcriptText.trim()) throw new ConvexError("Transcript text is required");
 
+    if (args.ownerId) {
+      const owner = await ctx.db.get(args.ownerId);
+      if (!owner || !(await userBelongsToOrg(ctx, owner, user.orgId))) throw new ConvexError("Owner not found");
+    }
     if (args.dealId) await assertDealInOrg(ctx, args.dealId, user.orgId);
     if (args.accountId) await assertAccountInOrg(ctx, args.accountId, user.orgId);
 
@@ -544,7 +548,7 @@ export const keepTimings = internalMutation({
 export const analyzeCall = mutation({
   args: { callId: v.id("callRecordings") },
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
+    const user = await requireCap(ctx, "strategy.edit");
     await requireUnrestricted(ctx, "call intelligence over the CRM");
     const call = await ctx.db.get(args.callId);
     if (!call || call.orgId !== user.orgId) throw new ConvexError("Call not found");
@@ -811,7 +815,7 @@ export const analyzeImportedCall = internalMutation({
 export const ingestAndAnalyzeDemo = mutation({
   args: {},
   handler: async (ctx) => {
-    const user = await requireUser(ctx);
+    const user = await requireCap(ctx, "strategy.edit");
     await requireUnrestricted(ctx, "call intelligence over the CRM");
     const now = Date.now();
     const existing = await ctx.db

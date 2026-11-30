@@ -99,7 +99,7 @@ test("starts from won accounts, otherwise the first active ICP's fit-ranked acco
   let won = true, hasIcp = true;
   const saved: Array<{ seeds: unknown; reason?: string }> = [];
   const ctx = {
-    caller: { orgId: "org", userId: "user" },
+    caller: { orgId: "org", userId: "user", role: "manager" },
     client: {
       listObjects: async () => ({ rows: won ? [{ values: { companyId: "won-account" } }] : [], nextCursor: null }),
       get: async () => ({ account: { name: "Winner", domain: "winner.com" } }),

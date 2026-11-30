@@ -293,7 +293,7 @@ test("an unlinked account's reads can still be deleted, and a long chat's backfi
     conversations: [{ _id: "conversations:c", orgId: "organizations:o", accountRef: "linkedinAccounts:gone", channel: "linkedin", externalThreadId: "chat", contactIds: [] }],
   });
   const scheduled: string[] = [];
-  const ctx = { db, user: { _id: "users:owner", orgId: "organizations:o", role: "rep" }, scheduler: { runAfter: async (_ms: number, fn: unknown) => { scheduled.push(String(fn)); } } };
+  const ctx = { db, auth: { getUserIdentity: async () => null }, user: { _id: "users:owner", orgId: "organizations:o", role: "rep" }, scheduler: { runAfter: async (_ms: number, fn: unknown) => { scheduled.push(String(fn)); } } };
   const call = (fn: string, args: Record<string, unknown>) => signedIn["conversations.ts"][fn].handler(ctx, args);
   assert.deepEqual(plain(await call("unlinkedReads", { channel: "linkedin" })), [{ _id: "linkedinAccounts:gone", label: "Ada", on: true }]);
   await assert.rejects(call("setIntake", { accountId: "linkedinAccounts:gone", on: true, textVersion: "2026-10-24" }));
@@ -327,7 +327,7 @@ test("an inbox's 90-day read is a tray job its owner alone sees, also when it be
     users: members("owner"),
     emailAccounts: [{ _id: "emailAccounts:a", orgId: "organizations:o", userId: "users:owner", status: "ok", address: "ada@acme.test", ingest: true, ingestSince: since }],
   });
-  const ctx = { db, user: { _id: "users:owner", orgId: "organizations:o", role: "rep" }, scheduler: { runAfter: async () => {} } };
+  const ctx = { db, auth: { getUserIdentity: async () => null }, user: { _id: "users:owner", orgId: "organizations:o", role: "rep" }, scheduler: { runAfter: async () => {} } };
   const call = (fn: string, args: Record<string, unknown>) => signedIn["conversations.ts"][fn].handler(ctx, args);
   const job = async () => (await db.rows("backgroundJobs"))[db.rows("backgroundJobs").length - 1];
 

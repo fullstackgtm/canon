@@ -43,8 +43,9 @@ const owns = (w: Viewer, r: Row) => w.admin || (r.fromUserId !== undefined && w.
   || !!(r.mailboxRefusal?.sender?.ownerId && w.owners.has(r.mailboxRefusal.sender.ownerId));
 const sees = (w: Viewer, r: Row) => owns(w, r) || ("member" in r.to && r.to.member === w.userId);
 const mailboxAction = (r: Row, a: OutboxAction, w: Viewer) => {
+  if (!w.human) return false;
   if (!isMailboxRow(r)) return true;
-  if (!w.human || w.preview || r.claimedAt !== undefined || (r.attempts ?? 0) !== 0 || r.mailbox?.attempt) return false;
+  if (w.preview || r.claimedAt !== undefined || (r.attempts ?? 0) !== 0 || r.mailbox?.attempt) return false;
   if (a === "cancel") return true;
   return a === "approve" && r.mailbox?.kind === "owner.exact-email.v1" && r.mailbox.prepared.sender.ownerId === w.userId
     && r.mailbox.prepared.validUntil > Date.now();
@@ -99,6 +100,7 @@ export const act = mutation({
   args: { id: v.id("outboundMessages"), expectedBindingHash: v.optional(v.string()), action: v.union(v.literal("approve"), v.literal("cancel"), v.literal("sendNow")) },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
+    if (await agentClientOf(ctx)) throw new ConvexError("Only a person can decide what happens to an outbound message.");
     const row = await ctx.db.get(args.id);
     if (!row || row.orgId !== user.orgId) throw new ConvexError("That message isn't in this workspace.");
     const viewer = await viewerOf(ctx, user);
@@ -129,6 +131,7 @@ async function manager(ctx: QueryCtx) {
 }
 async function requireManager(ctx: MutationCtx) {
   const user = await requireUser(ctx);
+  if (await agentClientOf(ctx)) throw new ConvexError("Only a person can change outbound settings.");
   if (!can(user, "outbound.manage")) throw new ConvexError(refusal("outbound.manage"));
   return user;
 }

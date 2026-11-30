@@ -1,0 +1,238 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { loadConvex, memoryDb } from "./convexHandlers.ts";
+
+const convexRefusal = { name: "ConvexError" };
+
+const modules = loadConvex([
+  "accountHierarchy.ts", "agentGrants.ts", "callIntelligence.ts", "callSuggestions.ts", "competitive.ts",
+  "conversations.ts", "customerHealth.ts", "dealGaps.ts", "gtm.ts", "healthSnapshots.ts", "hygiene.ts",
+  "linkedinNetworkMap.ts", "marketSources.ts", "objects.ts", "outbound.ts", "records.ts", "researchAgents.ts",
+  "tam.ts", "tamSuggestions.ts", "users.ts",
+], {
+  "records.ts": (real) => ({
+    ...real,
+    callerClient: () => ({
+      listRegister: async (org: string, object: string, { filter }: { filter: [{ value: string[] }] }) => ({
+        rows: org === "org" && object === "account" && filter[0].value.includes("acc_visible") ? [{ id: "acc_visible" }] : [],
+      }),
+    }),
+  }),
+}, { process: { ...process, env: { ...process.env, CANON_AUTH: "clerk", CANON_SERVICE_JWT_ISSUER: "https://service.example" } } });
+
+function fixture(role = "admin", rows: Parameters<typeof memoryDb>[0] = {}, agent = false) {
+  const user = { _id: "member", orgId: "org", clerkUserId: "session-member", isActive: true, role };
+  const db = memoryDb({ ...rows, users: [user, ...(rows.users ?? [])] });
+  const auth = { getUserIdentity: async () => ({ subject: user.clerkUserId, issuer: agent ? "https://service.example" : "https://clerk.example" }) };
+  const scheduled: unknown[] = [];
+  const ctx = {
+    db,
+    auth,
+    scheduler: { runAfter: async (_delay: number, ref: unknown) => scheduled.push(ref) },
+    runMutation: async (ref: unknown, args: unknown) => {
+      assert.equal(String(ref), "internal.objects.createManyAdmitted");
+      return call("objects.createManyAdmitted", args);
+    },
+    runQuery: async (ref: unknown, args: unknown) => {
+      const [, module, name] = String(ref).split(".");
+      assert.ok(["users.currentUser", "records.callerContext", "callSuggestions.pendingOf"].includes(`${module}.${name}`));
+      return call(`${module}.${name}`, args);
+    },
+  };
+  const call = (name: string, args: unknown = {}): Promise<any> => {
+    const [module, fn] = name.split(".");
+    return modules[`${module}.ts`][fn].handler(ctx, args);
+  };
+  return { ctx, db, call, scheduled };
+}
+
+test("GTM previews normalize the target table before reading it", async () => {
+  const { call, ctx } = fixture("admin", { organizations: [{ _id: "org", name: "Workspace" }] });
+  const get = ctx.db.get;
+  const reads: string[] = [];
+  ctx.db.get = async (id) => { reads.push(id); return get(id); };
+  const preview = await call("gtm.set", { operation: "deal.next_step", args: { dealId: "org", nextStep: "Review" } });
+  assert.equal(preview.operations[0].beforeValue, null);
+  assert.ok(!reads.includes("org"));
+});
+
+test("GTM previews show only supported before-values for targets in the caller's workspace", async () => {
+  const { call } = fixture("admin", { deals: [
+    { _id: "local-deal", orgId: "org", name: "Local deal", nextStep: "Qualify" },
+    { _id: "foreign-deal", orgId: "other", nextStep: "Plan" },
+    { _id: "unscoped-deal", nextStep: "Plan" },
+  ] });
+  const before = async (dealId: string) => (await call("gtm.set", { operation: "deal.next_step", args: { dealId, nextStep: "Review", name: "Ignored" } })).operations[0].beforeValue;
+  assert.deepEqual({ ...await before("local-deal") }, { nextStep: "Qualify" });
+  assert.equal(await before("foreign-deal"), null);
+  assert.equal(await before("unscoped-deal"), null);
+});
+
+test("GTM and TAM proposals refuse a capability holder whose reads are restricted", async () => {
+  const { call, db, scheduled } = fixture("manager", { rolePermissions: [
+    { _id: "manager-rules", orgId: "org", role: "manager", rules: [{ object: "account", visibility: "own" }] },
+  ] });
+  await assert.rejects(call("gtm.set", { operation: "deal.next_step" }), convexRefusal);
+  await assert.rejects(call("gtm.proposeDo", { operation: "backfill.stripe" }), convexRefusal);
+  await assert.rejects(call("tamSuggestions.start", { filter: {} }), convexRefusal);
+  assert.equal(db.rows("patchPlans").length, 0);
+  assert.equal(db.rows("tamSuggestionRuns").length, 0);
+  assert.deepEqual(scheduled, []);
+});
+
+test("win/loss accepts only workspace deal and competitor references and excludes invalid historical rows", async () => {
+  const { call, db } = fixture("admin", {
+    deals: [{ _id: "local-deal", orgId: "org", name: "Local deal" }, { _id: "foreign-deal", orgId: "other", name: "Foreign deal" }],
+    competitors: [{ _id: "foreign-competitor", orgId: "other", name: "Foreign competitor" }],
+    winLossRecords: [
+      { _id: "invalid-deal", orgId: "org", dealId: "foreign-deal", outcome: "lost" },
+      { _id: "invalid-competitor", orgId: "org", dealId: "local-deal", competitorId: "foreign-competitor", outcome: "won" },
+    ],
+  });
+  await assert.rejects(call("competitive.recordWinLoss", { dealId: "foreign-deal", outcome: "lost" }), convexRefusal);
+  await assert.rejects(call("competitive.recordWinLoss", { dealId: "local-deal", competitorId: "foreign-competitor", outcome: "won" }), convexRefusal);
+  const id = await call("competitive.recordWinLoss", { dealId: "local-deal", outcome: "won" });
+  assert.equal(db.rows("winLossRecords").length, 3);
+  assert.deepEqual(Array.from(await call("competitive.listWinLoss"), (row: any) => row._id), [id]);
+  const stats = await call("competitive.getWinLossStats");
+  assert.deepEqual([stats.total, stats.wins, stats.losses, stats.byCompetitor[0].competitorId], [1, 1, 0, null]);
+});
+
+test("health scores require workspace references and update only the caller's row", async () => {
+  const { call, db } = fixture("admin", {
+    crmAccounts: [{ _id: "local-account", orgId: "org", name: "Local account" }, { _id: "foreign-account", orgId: "other", name: "Foreign account" }],
+    customerHealthConfigs: [{ _id: "config", orgId: "org" }, { _id: "foreign-config", orgId: "other" }],
+    customerHealthScores: [
+      { _id: "other-score", orgId: "other", accountId: "local-account", overallScore: 10 },
+      { _id: "local-score", orgId: "org", accountId: "local-account", health: "healthy" },
+      { _id: "invalid-score", orgId: "org", accountId: "foreign-account", health: "healthy" },
+    ],
+  });
+  const score = { accountId: "local-account", configId: "config", overallScore: 80, health: "healthy" };
+  await assert.rejects(call("customerHealth.upsertScore", { ...score, accountId: "foreign-account" }), convexRefusal);
+  await assert.rejects(call("customerHealth.upsertScore", { ...score, configId: "foreign-config" }), convexRefusal);
+  assert.equal(await call("customerHealth.upsertScore", score), "local-score");
+  assert.equal(db.rows("customerHealthScores").length, 3);
+  assert.equal((await db.get("other-score"))?.overallScore, 10);
+  for (const query of ["customerHealth.listScores", "customerHealth.listByHealth"]) {
+    assert.deepEqual(Array.from(await call(query, { health: "healthy" }), (row: any) => row.accountName), ["Local account"]);
+  }
+});
+
+test("transcript owner validation accepts active memberships and refuses foreign users", async () => {
+  const { call, db } = fixture("admin", {
+    users: [{ _id: "foreign", orgId: "other", role: "rep", isActive: true }, { _id: "shared", orgId: "other", role: "rep", isActive: true }],
+    orgMemberships: [{ _id: "membership", userId: "shared", orgId: "org", role: "rep", isActive: true }],
+  });
+  const transcript = { title: "Planning", transcriptText: "We agreed on a follow-up." };
+  await assert.rejects(call("callIntelligence.ingestTranscript", { ...transcript, ownerId: "foreign" }), convexRefusal);
+  await call("callIntelligence.ingestTranscript", { ...transcript, ownerId: "shared" });
+  assert.deepEqual(db.rows("callRecordings").map((row) => row.ownerId), ["shared"]);
+});
+
+test("batch creation refuses inaccessible references and admits visible register records for CSV", async () => {
+  const { call } = fixture("rep", {
+    objectDefs: [{ _id: "project-def", orgId: "org", apiName: "custom_project", registryVersion: 1,
+      object: { label: "Project", pluralLabel: "Projects", icon: "folder", titleField: "custom.name" },
+      customFields: [
+        { fieldId: "custom.name", apiName: "custom.name", label: "Name", type: "text", required: true },
+        { fieldId: "custom.deal", apiName: "custom.deal", label: "Deal", type: "lookup", lookupTo: "deal" },
+        { fieldId: "custom.company", apiName: "custom.company", label: "Company", type: "lookup", lookupTo: "account" },
+      ],
+    }],
+    rolePermissions: [{ _id: "rules", orgId: "org", role: "rep", rules: [{ object: "deal", visibility: "own", unowned: false }] }],
+    canonEntities: [
+      { _id: "foreign", orgId: "other", entityType: "deal" },
+      { _id: "hidden", orgId: "org", entityType: "deal", projectionTable: "deals", projectionId: "hidden-deal" },
+      { _id: "visible", orgId: "org", entityType: "deal", projectionTable: "deals", projectionId: "visible-deal" },
+    ],
+    deals: [{ _id: "hidden-deal", orgId: "org", primaryRepId: "teammate" }, { _id: "visible-deal", orgId: "org", primaryRepId: "member" }],
+  });
+  const results = await call("objects.createMany", { object: "custom_project", rows: ["foreign", "hidden", "visible"].map((id) => ({ "custom.name": "Project", "custom.deal": id })) });
+  assert.deepEqual(Array.from(results, (row: { status: string }) => row.status), ["invalid", "invalid", "applied"]);
+
+  const csv = await call("objects.createManyScoped", {
+    object: "custom_project", allowInvalidRows: true,
+    rows: ["acc_visible", "acc_unavailable"].map((id) => ({ "custom.name": "Project", "custom.company": id })),
+  });
+  assert.deepEqual(Array.from(csv, (row: { status: string }) => row.status), ["applied", "invalid"]);
+});
+
+test("deal suggestions require both deal visibility and edit authority before record creation", async () => {
+  const { call } = fixture("rep", {
+    rolePermissions: [{ _id: "rules", orgId: "org", role: "rep", rules: [{ object: "deal", read: false }] }],
+    canonEntities: [{ _id: "stream", orgId: "org", projectionTable: "deals", projectionId: "deal" }],
+    deals: [{ _id: "deal", orgId: "org", primaryRepId: "member" }],
+    callSuggestions: [{ _id: "suggestion", orgId: "org", userId: "member", dealId: "stream", status: "pending" }],
+  });
+  await assert.rejects(call("callSuggestions.create", { ids: ["suggestion"] }), convexRefusal);
+  const open = fixture("rep", {
+    canonEntities: [{ _id: "stream", orgId: "org", projectionTable: "deals", projectionId: "deal" }],
+    deals: [{ _id: "deal", orgId: "org", primaryRepId: "someone-else" }],
+    callSuggestions: [{ _id: "suggestion", orgId: "org", userId: "member", dealId: "stream", status: "pending" }],
+  });
+  await assert.rejects(open.call("callSuggestions.create", { ids: ["suggestion"] }), convexRefusal);
+});
+
+test("service identities cannot invoke human-only entry points", async () => {
+  const { call, ctx } = fixture("admin", {}, true);
+  const { get, query } = ctx.db;
+  const authTables = new Set(["users", "orgMemberships", "accessPreviews", "teamGroups"]);
+  ctx.db.get = (id) => { assert.equal(id, "member"); return get(id); };
+  ctx.db.query = (table) => { assert.ok(authTables.has(table), table); return query(table); };
+  const item = { researchId: "research", itemKey: "item" };
+  const cases = {
+    "agentGrants.create": { agentId: "agent", fieldSlug: "field", days: 1 },
+    "agentGrants.revoke": { grantId: "grant" },
+    "accountHierarchy.savePolicy": { policy: {} },
+    "accountHierarchy.decide": { ...item, decision: "rejected" },
+    "accountHierarchy.approveParent": item,
+    "accountHierarchy.undoParent": item,
+    "accountHierarchy.approveFields": item,
+    "accountHierarchy.undoFields": item,
+    "accountHierarchy.approveMerge": item,
+    "accountHierarchy.undoMerge": item,
+    "conversations.setIntake": { accountId: "mailbox", on: true },
+    "conversations.deleteRead": { accountId: "mailbox" },
+    "outbound.act": { id: "message", action: "approve" },
+    "outbound.setChannel": { moduleId: "module", channel: "email", on: true },
+    "outbound.mapSlack": { name: "alerts", url: "https://example.test/hook" },
+    "outbound.addWebhook": { name: "alerts", url: "https://example.test/hook", events: ["visit.done"] },
+    "outbound.removeTarget": { id: "target" },
+  };
+  for (const [name, args] of Object.entries(cases)) await assert.rejects(call(name, args), convexRefusal, name);
+});
+
+test("read-only roles cannot create plans, change strategy or start paid work", async () => {
+  const { call, db, scheduled } = fixture("viewer");
+  const cases = {
+    "gtm.set": { operation: "deal.next_step" },
+    "gtm.proposeDo": { operation: "backfill.stripe" },
+    "customerHealth.createConfig": { name: "Scorecard", signals: [] },
+    "customerHealth.updateConfig": { configId: "config" },
+    "customerHealth.upsertScore": { accountId: "account", configId: "config", overallScore: 80, health: "healthy" },
+    "researchAgents.startRun": { slug: "field" },
+    "researchAgents.startProbe": { slug: "field" },
+    "researchAgents.cancelRun": { runId: "run" },
+    "callIntelligence.proposeDealNextStepPatchPlan": { insightId: "insight" },
+    "callIntelligence.ingestTranscript": { title: "Planning", transcriptText: "Follow up next week." },
+    "callIntelligence.analyzeCall": { callId: "call" },
+    "callIntelligence.ingestAndAnalyzeDemo": {},
+    "hygiene.createPlanForRule": { rule: "findings-only" },
+    "healthSnapshots.capture": {},
+    "tam.createSegment": { label: "Segment", criterion: "Current customers" },
+    "tam.ensureJtbd": {},
+    "tam.startJob": { kind: "revenue", filter: {} },
+    "tam.cancelJob": { jobId: "job" },
+    "tamSuggestions.start": { filter: {} },
+    "tamSuggestions.add": { runId: "run", index: 0 },
+    "linkedinNetworkMap.start": { confirmedCap: 1 },
+    "marketSources.start": {},
+  };
+  const before = db.checkpoint();
+  for (const [name, args] of Object.entries(cases)) {
+    await assert.rejects(call(name, args), { name: "ConvexError", message: /^Your role can't do this/ }, name);
+  }
+  assert.deepEqual(db.checkpoint(), before);
+  assert.deepEqual(scheduled, []);
+});

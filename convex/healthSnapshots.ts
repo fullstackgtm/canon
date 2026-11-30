@@ -3,6 +3,7 @@ import { action, internalAction, internalMutation, internalQuery, query } from "
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { getCurrentUser } from "./lib";
+import { can, refusal } from "./lib/capabilities";
 import { snapshotFromPages } from "./hygiene";
 import type { CanonicalGtmSnapshot, PatchPlan } from "../engine/src/types.ts";
 // Node-free imports only (see the note in hygiene.ts): audit engine + pure
@@ -285,7 +286,8 @@ export const capture = action({
   handler: async (ctx): Promise<{ score: number; findings: number }> => {
     const user = await ctx.runQuery(internal.users.currentUser, {});
     if (!user) throw new ConvexError("User not found");
-    await ctx.runQuery(internal.permissions.requireUnrestrictedPrincipal, { orgId: user.orgId, userId: user._id, what: "a CRM health reading" });
+    if (!can(user, "cleanup.run")) throw new ConvexError(refusal("cleanup.run"));
+    await ctx.runQuery(internal.permissions.requireUnrestrictedCaller, { what: "a CRM health reading" });
     return captureReading(ctx, user.orgId, "manual");
   },
 });

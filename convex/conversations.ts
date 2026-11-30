@@ -13,7 +13,7 @@ import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { getCurrentUser, requireUser } from "./lib";
+import { agentClientOf, getCurrentUser, requireUser } from "./lib";
 import { can } from "./lib/capabilities";
 import { INTAKE_CONSENT } from "./lib/conversations/consent";
 import { BACKFILL_DAYS, EXTRACT_QUIET_MS, emailMessageKey, emailReceivedKey, messageKey, replyKey, slugOf } from "./lib/conversations/intake";
@@ -85,6 +85,7 @@ async function ownedAccount(ctx: MutationCtx, accountId: string) {
 export const setIntake = mutation({
   args: { accountId: accountIdV, on: v.boolean(), textVersion: v.optional(v.string()) },
   handler: async (ctx, args) => {
+    if (await agentClientOf(ctx)) throw new ConvexError("Only a person can change conversation intake here.");
     const { found, owner, moderator } = await ownedAccount(ctx, args.accountId);
     const { row } = found;
     const now = Date.now();
@@ -116,6 +117,7 @@ export const setIntake = mutation({
 export const deleteRead = mutation({
   args: { accountId: accountIdV },
   handler: async (ctx, args) => {
+    if (await agentClientOf(ctx)) throw new ConvexError("Only a person can erase messages read by Canon.");
     const { found, owner, moderator } = await ownedAccount(ctx, args.accountId);
     if (!owner && !moderator) throw new ConvexError("Only the account's owner or an admin can delete what was read");
     if (found.row.ingest) {
