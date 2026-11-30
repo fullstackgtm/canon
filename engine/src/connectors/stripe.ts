@@ -315,6 +315,10 @@ export async function fetchStripeRevenue(
     .map((invoice) => {
       const subscription = invoice.subscription ?? invoice.parent?.subscription_details?.subscription;
       const cents = (value: unknown) => (numberOrUndefined(value) ?? 0) / 100;
+      // An invoice marked paid outside Stripe (paid_out_of_band: a wire, a check) reports amount_paid 0 and keeps its
+      // amount_remaining; it was still collected in full.
+      const paid = invoice.status === "paid";
+      const amountDue = cents(invoice.amount_due);
       return {
         ...customerFields(invoice.customer, { name: invoice.customer_name, email: invoice.customer_email }),
         id: String(invoice.id),
@@ -322,9 +326,10 @@ export async function fetchStripeRevenue(
         subscriptionId:
           typeof subscription === "string" ? subscription : stringOrUndefined(subscription?.id),
         status: stringOrUndefined(invoice.status),
-        amountDue: cents(invoice.amount_due),
-        amountPaid: cents(invoice.amount_paid),
-        amountRemaining: cents(invoice.amount_remaining),
+        amountDue,
+        amountPaid: paid ? Math.max(cents(invoice.amount_paid), amountDue) : cents(invoice.amount_paid),
+        amountRemaining: paid ? 0 : cents(invoice.amount_remaining),
+        ...recurringAmountOf(invoice),
         currency: stringOrUndefined(invoice.currency)?.toUpperCase(),
         periodStart: isoDay(invoice.lines?.data?.[0]?.period?.start ?? invoice.period_start),
         periodEnd: isoDay(invoice.lines?.data?.[0]?.period?.end ?? invoice.period_end),
@@ -336,6 +341,27 @@ export async function fetchStripeRevenue(
       };
     });
   return { subscriptions, invoices };
+}
+
+/**
+ * An invoice's recurring subscription charges, in major units: its lines for a
+ * recurring price that are not prorations (older API versions mark these
+ * `type: "subscription"`, `proration`; newer ones `parent.subscription_item_details`).
+ * Line amounts are before tax. Absent when the invoice listed no lines, or
+ * only its first page of lines and none of them recurring.
+ */
+function recurringAmountOf(invoice: any): { recurringAmount?: number } {
+  const lines: any[] = Array.isArray(invoice?.lines?.data) ? invoice.lines.data : [];
+  if (!lines.length) return {};
+  let total = 0;
+  for (const line of lines) {
+    const item = line?.parent?.subscription_item_details;
+    const recurring = line?.type === "subscription" || item != null || line?.price?.recurring != null;
+    const proration = line?.proration === true || item?.proration === true;
+    if (recurring && !proration) total += (numberOrUndefined(line.amount) ?? 0) / 100;
+  }
+  if (total === 0 && invoice?.lines?.has_more === true) return {};
+  return { recurringAmount: Math.round(total * 100) / 100 };
 }
 
 function stringOrUndefined(value: unknown): string | undefined {

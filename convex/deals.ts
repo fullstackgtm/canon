@@ -11,7 +11,7 @@ import { CRM_COMPANIES_PER_CALL, CRM_IDS_PER_CALL, CRM_ROWS_PER_COMPANY, type Cr
 import { may, refuseHiddenUse, refuseLockedWrite, type Access } from "./lib/access";
 
 /** Refuse an edit of a deal the caller's role may not edit or see, or of a field they may not change (CP14); a hidden deal reads as missing. */
-function requireDealEdit(access: Access, deal: Doc<"deals">, fields: string[]) {
+export function requireDealEdit(access: Access, deal: Doc<"deals">, fields: string[]) {
   if (!may(access, "deal", "edit")) throw new ConvexError("Your role cannot edit deal records");
   if (!dealVisible(access, deal)) throw new ConvexError("Deal not found");
   refuseLockedWrite(access, "deal", fields);

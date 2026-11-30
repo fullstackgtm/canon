@@ -491,6 +491,7 @@ const FIELD_WRITERS: Record<string, "integration" | "person" | "import" | "canon
   "convex/recordMerges.ts": "person",
   "convex/lib/canon/partyMerge.ts": "person",
   "convex/csvImports.ts": "import",
+  "convex/stripeBookings.ts": "import",
   "convex/lib/objects/csvImport.ts": "import",
   "convex/canonEntities.ts": "import",
   "convex/fieldConsolidations.ts": "canon",
