@@ -12,6 +12,9 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { getErrorMessage } from "@/lib/utils";
 import { toast } from "@/lib/toast";
 import { SelectField } from "@/components/ui/select";
+import { copyText } from "@/lib/clipboard";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { useRouter } from "next/navigation";
 
 type Agent = NonNullable<ReturnType<typeof useQuery<typeof api.agentTurns.list>>>["agents"][number];
 type Turn = NonNullable<ReturnType<typeof useQuery<typeof api.agentTurns.turns>>>[number];
@@ -20,9 +23,15 @@ const input = "border border-border bg-background px-2 py-1.5 text-sm text-foreg
 const button = "flex items-center gap-1.5 border border-border px-3 py-1.5 text-xs hover:border-primary disabled:opacity-60";
 const SAMPLE = JSON.stringify({ event: "demo.requested", email: "jane@acme.com", company: { domain: "acme.com" } }, null, 2);
 const when = (ms: number) => new Date(ms).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-const copy = (text: string) => void navigator.clipboard.writeText(text).then(() => toast.success("Copied"));
+const copy = (text: string) => void copyText(text);
 
 export default function AgentsPage() {
+  const router = useRouter();
+  // Automation rules moved to their own page: an old /dashboard/agents#automations link goes there at once, before
+  // this page loads its agents.
+  useEffect(() => {
+    if (window.location.hash === "#automations") router.replace("/dashboard/automations");
+  }, [router]);
   const data = useQuery(api.agentTurns.list);
   const [open, setOpen] = useState(false);
   const create = data?.canCreate ? { label: "New agent", onClick: () => setOpen(true) } : undefined;
@@ -53,9 +62,6 @@ export default function AgentsPage() {
 /** Automation rules have their own page, outside the ChatGPT gate: they run no AI. An old #automations link goes there. */
 function RuleAgents() {
   const ws = useQuery(api.automations.workspace);
-  useEffect(() => {
-    if (window.location.hash === "#automations") window.location.replace("/dashboard/automations");
-  }, []);
   if (!ws) return null;
   return (
     <section id="automations" className="mt-10 scroll-mt-8">
@@ -132,7 +138,9 @@ function NewAgentDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (
 
 function AgentCard({ agent }: { agent: Agent }) {
   const archive = useMutation(api.agentTurns.archive);
-  const [showTurns, setShowTurns] = useState(true);
+  // Closed until asked: open, every card held a live turns query from the moment the page opened.
+  const [showTurns, setShowTurns] = useState(false);
+  const [archiving, setArchiving] = useState(false);
   const b = agent.budget;
   return (
     <section className="border border-border p-4">
@@ -156,7 +164,7 @@ function AgentCard({ agent }: { agent: Agent }) {
           <button
             type="button"
             aria-label={`Archive ${agent.label}`}
-            onClick={() => { if (confirm(`Archive “${agent.label}”? Its webhook stops answering; its turns and answers stay.`)) void archive({ agentId: agent.id }).catch((e) => toast.error(getErrorMessage(e))); }}
+            onClick={() => setArchiving(true)}
             className="p-1.5 text-muted-foreground hover:text-destructive"
           >
             <Trash2 className="size-4" />
@@ -172,6 +180,10 @@ function AgentCard({ agent }: { agent: Agent }) {
         {showTurns ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />} Turns
       </button>
       {showTurns && <TurnLog agentId={agent.id} />}
+      {archiving && (
+        <ConfirmDialog title={`Archive “${agent.label}”?`} description="Its webhook stops answering; its turns and answers stay." confirmLabel="Archive" destructive
+          onConfirm={async () => { await archive({ agentId: agent.id }); }} onClose={() => setArchiving(false)} />
+      )}
     </section>
   );
 }
@@ -181,8 +193,8 @@ function WebhookPanel({ agent }: { agent: Agent }) {
   const [secret, setSecret] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const { url, rotatedAt } = agent.webhook;
+  const [confirming, setConfirming] = useState(false);
   async function go() {
-    if (rotatedAt && !confirm("Rotate the secret? The old one stops working at once.")) return;
     setBusy(true);
     try { setSecret((await rotate({ agentId: agent.id })).secret); } catch (e) { toast.error(getErrorMessage(e)); } finally { setBusy(false); }
   }
@@ -194,11 +206,15 @@ function WebhookPanel({ agent }: { agent: Agent }) {
         <button type="button" aria-label="Copy webhook URL" onClick={() => copy(url)} className="hover:text-foreground"><Copy className="size-3.5" /></button>
         <span>{rotatedAt ? `secret set ${when(rotatedAt)}` : "no secret yet: events are refused"}</span>
         {agent.canManage && (
-          <button type="button" disabled={busy} onClick={() => void go()} className={button}>
+          <button type="button" disabled={busy} onClick={() => { if (rotatedAt) setConfirming(true); else void go(); }} className={button}>
             <KeyRound className="size-3" /> {rotatedAt ? "Rotate secret" : "Create secret"}
           </button>
         )}
       </div>
+      {confirming && (
+        <ConfirmDialog title="Rotate the secret?" description="The old one stops working at once." confirmLabel="Rotate secret" destructive
+          onConfirm={() => go()} onClose={() => setConfirming(false)} />
+      )}
       {secret && (
         <div className="grid gap-1 border border-warning/40 bg-warning/10 p-2">
           <span className="text-foreground">Copy this signing secret now. Canon shows it only once.</span>
@@ -317,6 +333,7 @@ function GrantsPanel({ agent }: { agent: Agent }) {
   const [cap, setCap] = useState("");
   const [days, setDays] = useState(30);
   const [busy, setBusy] = useState(false);
+  const [revoking, setRevoking] = useState<{ id: Id<"agentGrants">; label: string } | null>(null);
   const choices = fields.find((f) => f.slug === field)?.choices ?? [];
   if (!data || (!data.grants.length && !data.canManage)) return null;
   async function submit() {
@@ -347,7 +364,7 @@ function GrantsPanel({ agent }: { agent: Agent }) {
           {g.createdBy && <span>· by {g.createdBy}</span>}
           {g.state !== "live" && !g.revokedAt && <StatusBadge status="failed" label={g.stateLabel} />}
           {data.canManage && !g.revokedAt && (
-            <button type="button" onClick={() => { if (confirm(`Revoke the grant on ${g.fieldLabel}? Answers wait for a reviewer again from now on.`)) void revoke({ grantId: g.id }).catch((e) => toast.error(getErrorMessage(e))); }} className={button}>
+            <button type="button" onClick={() => setRevoking({ id: g.id, label: g.fieldLabel })} className={button}>
               Revoke
             </button>
           )}
@@ -380,6 +397,10 @@ function GrantsPanel({ agent }: { agent: Agent }) {
             <button type="button" onClick={() => setAdding(false)} className={button}>Cancel</button>
           </div>
         </div>
+      )}
+      {revoking && (
+        <ConfirmDialog title={`Revoke the grant on ${revoking.label}?`} description="Answers wait for a reviewer again from now on." confirmLabel="Revoke" destructive
+          onConfirm={async () => { await revoke({ grantId: revoking.id }); }} onClose={() => setRevoking(null)} />
       )}
     </div>
   );

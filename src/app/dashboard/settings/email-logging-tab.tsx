@@ -7,6 +7,8 @@ import { api } from "../../../../convex/_generated/api";
 import { LoadingRows } from "@/components/dashboard";
 import { toast } from "@/lib/toast";
 import { getErrorMessage } from "@/lib/utils";
+import { copyText } from "@/lib/clipboard";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 
 const button = "inline-flex items-center gap-1.5 border border-border px-3 py-1.5 text-xs hover:bg-muted disabled:opacity-40";
 
@@ -14,11 +16,12 @@ const button = "inline-flex items-center gap-1.5 border border-border px-3 py-1.
 export function EmailLoggingTab() {
   const data = useQuery(api.emailLog.mine);
   const regenerate = useMutation(api.emailLog.regenerate);
+  const [confirmDialog, ask] = useConfirm();
   const [busy, setBusy] = useState(false);
   if (data === undefined) return <LoadingRows count={2} height="h-16" />;
   if (data === null) return <p className="text-sm text-muted-foreground">Email logging isn&apos;t set up on this deployment.</p>;
   const make = async () => {
-    if (data.address && !window.confirm("Make a new address? Mail sent to the old one will no longer be logged.")) return;
+    if (data.address && !(await ask({ title: "Make a new address?", description: "Mail sent to the old one will no longer be logged.", confirmLabel: "New address", destructive: true }))) return;
     setBusy(true);
     try {
       await regenerate({});
@@ -31,12 +34,13 @@ export function EmailLoggingTab() {
   };
   return (
     <div className="grid max-w-2xl gap-6">
+      {confirmDialog}
       <section className="grid gap-3 border border-border p-4" aria-label="Your logging address">
         <h2 className="font-medium">Your logging address</h2>
         {data.address ? (
           <div className="flex flex-wrap items-center gap-2">
             <code data-testid="email-log-address" className="break-all border border-border bg-muted/40 px-2 py-1 text-sm">{data.address}</code>
-            <button type="button" className={button} onClick={() => void navigator.clipboard.writeText(data.address!).then(() => toast.success("Copied"))}>
+            <button type="button" className={button} onClick={() => void copyText(data.address!)}>
               <Copy className="h-3.5 w-3.5" /> Copy
             </button>
           </div>

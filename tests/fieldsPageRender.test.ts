@@ -9,6 +9,7 @@ import ts from "typescript";
 import { isFactualField } from "../convex/lib/research/agentLoop.ts";
 import { factualModel } from "../convex/lib/research/factualExtraction.ts";
 import * as runPlan from "../convex/lib/research/runPlan.ts";
+import { SAFE_STUBS } from "./support/safeStubs.ts";
 
 const require = createRequire(import.meta.url);
 const source = readFileSync(new URL("../src/app/dashboard/fields/page.tsx", import.meta.url), "utf8");
@@ -25,13 +26,15 @@ type RenderOptions = {
 function render(agents: object[] | undefined, { expanded = false, canEdit = true, answersOpen = false, recordsOpen = false, traceOpen = null, traces, answers = [], traceReads }: RenderOptions = {}) {
   let state = 0;
   const stubs: Record<string, unknown> = {
+    ...SAFE_STUBS,
     react: { ...require("react"), useEffect: () => {}, useState: (initial: unknown) => {
       const index = state++;
       let value = initial;
       if (index === 1) value = expanded;
       if (index === 2) value = answersOpen;
-      if (index === 5 && initial === false) value = recordsOpen;
-      if (index === 7 && initial === null) value = traceOpen;
+      // Index 5 is the row's delete confirm, closed.
+      if (index === 6 && initial === false) value = recordsOpen;
+      if (index === 8 && initial === null) value = traceOpen;
       return [value, () => {}];
     } },
     "next/link": { default: ({ children }: { children: ReactNode }) => children },

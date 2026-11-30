@@ -24,6 +24,8 @@ import { useDeadlinePassed } from "@/lib/use-deadline";
 import { useScopedQuery } from "@/lib/use-scoped-query";
 import { toast } from "@/lib/toast";
 import { cn, formatCurrency, getErrorMessage } from "@/lib/utils";
+import { SafeExternalLink } from "@/components/ui/safe-external-link";
+import { safeInternalPath } from "@/lib/safeUrl";
 
 const TONE: Record<string, string> = { burning: "text-orange-600", warm: "text-amber-600", cool: "text-muted-foreground" };
 const LABEL: Record<string, string> = { burning: "Burning", warm: "Warm", cool: "Cool" };
@@ -138,7 +140,7 @@ function TimelineEntry({ item, userName, cadences }: { item: TimelineItem; userN
           <blockquote className="mt-1 border-l-2 border-border pl-3 text-xs text-muted-foreground">
             {item.kind === "signal_quote_changed" && <div className="line-through">&ldquo;{clip(item.previousQuote)}&rdquo;</div>}
             &ldquo;{clip(item.quote)}&rdquo;{" "}
-            <a href={item.url} target="_blank" rel="noreferrer noopener" className="underline">{hostOf(item.url)}</a>
+            <SafeExternalLink href={item.url} className="underline" fallback={hostOf(item.url)}>{hostOf(item.url)}</SafeExternalLink>
           </blockquote>
         </>
       );
@@ -214,7 +216,7 @@ function ActivityLine({ item, title, detail, userName }: { item: Activity; title
   const elsewhere = (item.targets ?? []).filter((t) => t.id !== here);
   return (
     <>
-      {item.kind === "module" ? <Link href={item.source.href} className="font-medium hover:underline">{title}</Link> : <RecordLink object={item.kind} id={item.id} className="font-medium hover:underline">{title}</RecordLink>}
+      {item.kind === "module" ? (safeInternalPath(item.source.href) ? <Link href={item.source.href} className="font-medium hover:underline">{title}</Link> : <span className="font-medium">{title}</span>) : <RecordLink object={item.kind} id={item.id} className="font-medium hover:underline">{title}</RecordLink>}
       <span className="ml-2 text-xs text-muted-foreground">{detail}</span>
       {elsewhere.length > 0 && (
         <div className="text-xs text-muted-foreground">
@@ -476,7 +478,7 @@ export function TopSignals({ domain, title = "Top signals", children }: { domain
               <div className="font-medium">{triggerLabel(s.trigger)}</div>
               <blockquote className="mt-1 border-l-2 border-border pl-3 text-xs text-muted-foreground">
                 &ldquo;{clip(s.quote)}&rdquo;{" "}
-                <a href={s.sourceUrl} target="_blank" rel="noreferrer noopener" className="underline">{hostOf(s.sourceUrl)}</a>
+                <SafeExternalLink href={s.sourceUrl} className="underline" fallback={hostOf(s.sourceUrl)}>{hostOf(s.sourceUrl)}</SafeExternalLink>
                 <span className="ml-2">{new Date(s.observedAt).toLocaleDateString()}</span>
               </blockquote>
             </li>

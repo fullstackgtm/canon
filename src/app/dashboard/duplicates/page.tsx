@@ -1,13 +1,14 @@
 "use client";
 
 import { useObjectLabels } from "@/components/records/object-labels";
-import { Suspense, useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useAction } from "convex/react";
 import { Copy, GitMerge, X } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { DuplicateCard, DuplicatesView } from "../../../../convex/duplicates";
 import { EmptyState, LoadingRows, ViewFrame } from "@/components/dashboard";
 import { MergeDialog } from "@/components/records/merge-dialog";
+import { RecordLink } from "@/components/records/record-context";
 import { toast } from "@/lib/toast";
 import { useUrlState } from "@/lib/url-state";
 import { cn, getErrorMessage } from "@/lib/utils";
@@ -41,18 +42,27 @@ function DuplicatesPage() {
   const [merging, setMerging] = useState<readonly string[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
+  // Each load is numbered: switching between companies and people while one is out drops the late answer, so a list
+  // of one kind never shows under the other's tab.
+  const latest = useRef(0);
   const load = useCallback(async () => {
+    const request = ++latest.current;
     try {
-      setView(await list({ object }));
+      const next = await list({ object });
+      if (request !== latest.current) return;
+      setView(next);
       setError(null);
     } catch (cause) {
-      setError(getErrorMessage(cause));
+      if (request === latest.current) setError(getErrorMessage(cause));
     }
   }, [list, object]);
 
   useEffect(() => {
     setView(null);
+    setError(null);
     void load();
+    const counter = latest;
+    return () => { counter.current++; };
   }, [load]);
 
   async function dismissGroup(card: DuplicateCard) {
@@ -118,7 +128,7 @@ function DuplicatesPage() {
                   <ul className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
                     {card.members.map((m) => (
                       <li key={m.id} className="min-w-0">
-                        <p className="truncate text-sm font-medium">{m.title}</p>
+                        <p className="truncate text-sm font-medium"><RecordLink object={object} id={m.id} className="hover:underline">{m.title}</RecordLink></p>
                         <p className="truncate text-xs text-muted-foreground">{m.subtitle || "—"}</p>
                       </li>
                     ))}

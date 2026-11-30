@@ -15,6 +15,8 @@ import { TagInput } from "@/components/crm/icp-fields";
 import { JobPhaseBars } from "@/components/job-phase-bars";
 import { toast } from "@/lib/toast";
 import { getErrorMessage } from "@/lib/utils";
+import { SafeExternalLink } from "@/components/ui/safe-external-link";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 
 const FACETS: Array<{ dim: FacetDim; label: string; of: "contacts" | "accounts" }> = [
   { dim: "seniority", label: "Seniority", of: "contacts" },
@@ -45,6 +47,7 @@ export default function StagedRunPage() {
   const [view, setView] = useState<"contact" | "account">("contact");
   const approve = useMutation(api.staging.approve);
   const discard = useMutation(api.staging.discard);
+  const [confirmDialog, ask] = useConfirm();
   const router = useRouter();
   // Keywords and "only companies with a kept contact" aren't in the run's cells: count them over the records, and use those cells instead.
   const countSelection = useAction(api.staging.countSelection);
@@ -107,7 +110,7 @@ export default function StagedRunPage() {
     }
   }
   async function onDiscard() {
-    if (!window.confirm("Discard this run? Nothing from it will be added.")) return;
+    if (!(await ask({ title: "Discard this run?", description: "Nothing from it will be added.", confirmLabel: "Discard run", destructive: true }))) return;
     setBusy(true);
     try {
       await discard({ jobId: jobId as Id<"backgroundJobs"> });
@@ -126,6 +129,7 @@ export default function StagedRunPage() {
         ? "Nothing from this run is in your CRM yet. Check what it found, narrow it to the records you want, then add them."
         : undefined}
     >
+      {confirmDialog}
       {run.state === "collecting" && (
         <div className="mb-4 border border-border bg-card px-4 py-3 text-sm">
           <div className="mb-2 flex items-center gap-2"><Loader2 className="size-4 animate-spin" /> Still searching. Counts update as results arrive; you can approve once it finishes.</div>
@@ -280,7 +284,7 @@ function SampleTable({ kind, rows }: { kind: "contact" | "account"; rows: Sample
         <tbody>
           {rows.map((r) => kind === "contact" ? (
             <tr key={r.id} className="border-t border-border">
-              <td className="px-3 py-2 font-medium">{r.linkedinUrl ? <a className="hover:underline" href={r.linkedinUrl} target="_blank" rel="noreferrer">{r.fullName}</a> : r.fullName}{tag(r)}</td>
+              <td className="px-3 py-2 font-medium"><SafeExternalLink className="hover:underline" href={r.linkedinUrl} fallback={r.fullName}>{r.fullName}</SafeExternalLink>{tag(r)}</td>
               <td className="px-3 py-2">{r.title ?? "—"}</td>
               <td className="px-3 py-2">{r.accountDomain ?? "—"}</td>
               <td className="px-3 py-2">{keyLabel("seniority", r.seniority ?? NONE)}</td>
@@ -288,7 +292,7 @@ function SampleTable({ kind, rows }: { kind: "contact" | "account"; rows: Sample
             </tr>
           ) : (
             <tr key={r.id} className="border-t border-border">
-              <td className="px-3 py-2 font-medium">{r.name}{tag(r)}{r.discoverySources?.map((source, i) => <blockquote key={i} className="mt-2 max-w-md border-l-2 border-primary/30 pl-2 text-xs font-normal"><a href={source.url} target="_blank" rel="noreferrer" className="underline">Source</a><p className="mt-1 whitespace-normal">{source.quote}</p></blockquote>)}</td>
+              <td className="px-3 py-2 font-medium">{r.name}{tag(r)}{r.discoverySources?.map((source, i) => <blockquote key={i} className="mt-2 max-w-md border-l-2 border-primary/30 pl-2 text-xs font-normal"><SafeExternalLink href={source.url} className="underline">Source</SafeExternalLink><p className="mt-1 whitespace-normal">{source.quote}</p></blockquote>)}</td>
               <td className="px-3 py-2">{r.domain}</td>
               <td className="px-3 py-2">{keyLabel("industry", r.industry)}</td>
               <td className="px-3 py-2">{keyLabel("sizeBand", r.sizeBand)}</td>

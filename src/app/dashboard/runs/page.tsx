@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, usePaginatedQuery } from "convex/react";
 import { Terminal } from "lucide-react";
 
@@ -11,8 +11,8 @@ import { ProgressChip, ViewFrame } from "@/components/dashboard";
 import { RunChart } from "@/components/run-chart";
 import type { RunInterval } from "@/lib/run-chart";
 import { JobPhaseBars } from "@/components/job-phase-bars";
-import { cn, getErrorMessage } from "@/lib/utils";
-import { toast } from "@/lib/toast";
+import { cn } from "@/lib/utils";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { formatDuration as fmtDuration } from "@/lib/format-duration";
 import { SelectField } from "@/components/ui/select";
 
@@ -83,13 +83,10 @@ function fmtCounts(counts: unknown, kind: KindFilter) {
     });
 }
 
+/** One source's latest runs. Older pages load on "Load older runs", never on their own: seven feeds drained to the end
+ * on every visit held seven growing live queries open. */
 function useRunHistory(source: "artifacts" | "cli" | "sync" | "audit" | "health" | "jobs" | "research") {
-  const history = usePaginatedQuery(api.activity.feed, { source }, { initialNumItems: 50 });
-  const { status, loadMore } = history;
-  useEffect(() => {
-    if (status === "CanLoadMore") loadMore(50);
-  }, [status, loadMore]);
-  return history;
+  return usePaginatedQuery(api.activity.feed, { source }, { initialNumItems: 50 });
 }
 
 export default function RunsPage() {
@@ -100,7 +97,10 @@ export default function RunsPage() {
   const health = useRunHistory("health");
   const jobs = useRunHistory("jobs");
   const research = useRunHistory("research");
-  const loadingHistory = [artifacts, cli, sync, audit, health, jobs, research].some((history) => history.status !== "Exhausted");
+  const histories = [artifacts, cli, sync, audit, health, jobs, research];
+  const loadingHistory = histories.some((history) => history.status === "LoadingFirstPage" || history.status === "LoadingMore");
+  const olderRuns = histories.some((history) => history.status === "CanLoadMore");
+  const loadOlder = () => { for (const history of histories) if (history.status === "CanLoadMore") history.loadMore(50); };
   const feed = useMemo(() => [...artifacts.results, ...cli.results, ...sync.results, ...audit.results, ...health.results, ...jobs.results, ...research.results]
     .sort((a, b) => b.at - a.at), [artifacts.results, cli.results, sync.results, audit.results, health.results, jobs.results, research.results]);
   const stopPopulation = useMutation(api.populateActions.stop);
@@ -109,6 +109,7 @@ export default function RunsPage() {
   const [page, setPage] = useState(0);
   const [dateRange, setDateRange] = useState("all");
   const [since, setSince] = useState(-Infinity);
+  const [stopping, setStopping] = useState<string | null>(null);
 
   const rows = useMemo(() => {
     return (feed ?? []).filter((item) =>
@@ -171,7 +172,9 @@ export default function RunsPage() {
         </div>
       }
     >
-      <p className="mb-4 text-xs text-muted-foreground">{loadingHistory ? "Loading run history… Chart and totals are partial until loading finishes." : "All recorded activity. Date and type filters apply to the chart and table."}</p>
+      <p className="mb-4 text-xs text-muted-foreground">{loadingHistory ? "Loading run history… Chart and totals are partial until loading finishes." : olderRuns ? "The latest runs of each kind. Date and type filters apply to the chart and table; load older runs to include them." : "All recorded activity. Date and type filters apply to the chart and table."}
+        {olderRuns && !loadingHistory && <button type="button" className="ml-2 underline underline-offset-2 hover:text-foreground" onClick={loadOlder}>Load older runs</button>}
+      </p>
 
       {rows.length > 0 && <RunChart rows={rows} interval={interval} labels={KIND_LABELS} />}
 
@@ -185,7 +188,7 @@ export default function RunsPage() {
           <p className="text-sm font-medium">{dateRange === "all" ? "No activity yet" : "No activity in this date range"}</p>
           <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">
             {dateRange !== "all" ? "Try a wider date range or another type filter." : <>Run an agent or a health check, sync a connected CRM, or pair a CLI (
-            <code className="rounded bg-muted px-1.5 py-0.5 text-xs">fullstackgtm login --via &lt;this app&gt;</code>
+            <code className="rounded bg-muted px-1.5 py-0.5 text-xs">canon login</code>
             ) — everything shows up here.</>}
           </p>
         </div>
@@ -276,10 +279,7 @@ export default function RunsPage() {
                       {item.stoppable ? (
                         <button
                           type="button"
-                          onClick={() => {
-                            if (!window.confirm("Stop this run? Searches not yet run are cancelled; records already added stay.")) return;
-                            stopPopulation({ jobId: item.id as Id<"backgroundJobs"> }).catch((cause) => void toast.error(getErrorMessage(cause)));
-                          }}
+                          onClick={() => setStopping(item.id)}
                           className="mt-1.5 block text-xs text-muted-foreground underline-offset-2 hover:text-destructive hover:underline"
                         >
                           Stop
@@ -322,6 +322,10 @@ export default function RunsPage() {
             <button disabled={currentPage + 1 >= pageCount} onClick={() => setPage(currentPage + 1)} className="rounded px-2 py-1 hover:bg-muted disabled:opacity-40">Next</button>
           </nav>
         </div>
+      )}
+      {stopping && (
+        <ConfirmDialog title="Stop this run?" description="Searches not yet run are cancelled; records already added stay." confirmLabel="Stop run" destructive
+          onConfirm={() => stopPopulation({ jobId: stopping as Id<"backgroundJobs"> }).then(() => undefined)} onClose={() => setStopping(null)} />
       )}
     </ViewFrame>
   );

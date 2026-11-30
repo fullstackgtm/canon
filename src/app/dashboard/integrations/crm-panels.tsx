@@ -13,6 +13,8 @@ import { formatRelativeTime, statusMeta } from "./call-provider-card";
 import { SelectField } from "@/components/ui/select";
 import { chipProgress, OBJECT_LABEL, SyncObjectBars } from "./sync-object-bars";
 import { useIntegrationAvailable } from "@/components/integration-gate";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { safeHttpUrl } from "@/lib/safeUrl";
 
 export type CrmProvider = "hubspot" | "salesforce";
 
@@ -28,6 +30,25 @@ const SCHEDULES: Array<{ value: Schedule; label: string }> = [
   { value: "daily", label: "Daily" },
   { value: "weekly", label: "Weekly" },
 ];
+
+/**
+ * Open a provider's sign-in in a new tab. The tab opens in the click itself, before the sign-in link is fetched:
+ * Safari and Firefox block a tab opened after an await. It loses its opener, and closes again if the link fails.
+ * With popups blocked outright, this tab goes to the sign-in instead.
+ */
+async function openAuthTab(getUrl: () => Promise<string>) {
+  const tab = window.open("about:blank", "_blank");
+  if (tab) tab.opener = null;
+  try {
+    const url = safeHttpUrl(await getUrl());
+    if (!url) throw new Error("The sign-in link was not a web address. Try again.");
+    if (tab) tab.location.href = url;
+    else window.location.assign(url);
+  } catch (error) {
+    tab?.close();
+    throw error;
+  }
+}
 
 /** The provider's connection and sync runs, from the one integrations query. */
 export function useCrm(provider: CrmProvider) {
@@ -46,6 +67,7 @@ export function CrmSyncPanel({ provider, canDisconnect = false }: { provider: Cr
   const stopSync = useMutation(api.integrations.stopSync);
   const updateSettings = useMutation(api.integrations.updateSettings);
   const [busy, setBusy] = useState<"sync" | "full" | "stop" | "disconnect" | "schedule" | null>(null);
+  const [asking, setAsking] = useState<"full" | "disconnect" | null>(null);
 
   if (!connection?.isActive) return null;
   const status = statusMeta(connection.lastSyncStatus);
@@ -55,7 +77,6 @@ export function CrmSyncPanel({ provider, canDisconnect = false }: { provider: Cr
   const scheduleOptions = SCHEDULES.some((option) => option.value === schedule) ? SCHEDULES : [...SCHEDULES, { value: schedule, label: "Monthly" }];
 
   async function sync(full = false) {
-    if (full && !window.confirm(`Run a full resync? It reads every ${NAME[provider]} record again rather than only those changed since the last sync, so it takes longer.`)) return;
     setBusy(full ? "full" : "sync");
     try {
       if (provider === "hubspot") {
@@ -102,7 +123,6 @@ export function CrmSyncPanel({ provider, canDisconnect = false }: { provider: Cr
   }
 
   async function disconnect() {
-    if (!window.confirm(`Disconnect ${NAME[provider]}? Sync stops until you reconnect.`)) return;
     setBusy("disconnect");
     try {
       await disconnectHubspot({});
@@ -157,7 +177,7 @@ export function CrmSyncPanel({ provider, canDisconnect = false }: { provider: Cr
             Sync now
           </button>
           {provider === "hubspot" && (
-            <button onClick={() => void sync(true)} disabled={busy !== null || connection.lastSyncStatus === "in_progress"} className={secondary}>
+            <button onClick={() => setAsking("full")} disabled={busy !== null || connection.lastSyncStatus === "in_progress"} className={secondary}>
               {busy === "full" ? <Loader2 className="h-4 w-4 animate-spin" /> : <History className="h-4 w-4" />}
               Full resync
             </button>
@@ -169,7 +189,7 @@ export function CrmSyncPanel({ provider, canDisconnect = false }: { provider: Cr
             </button>
           )}
           {canDisconnect && (
-            <button onClick={() => void disconnect()} disabled={busy !== null} className={secondary}>
+            <button onClick={() => setAsking("disconnect")} disabled={busy !== null} className={secondary}>
               {busy === "disconnect" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Unplug className="h-4 w-4" />}
               Disconnect
             </button>
@@ -186,6 +206,14 @@ export function CrmSyncPanel({ provider, canDisconnect = false }: { provider: Cr
             ? <SyncObjectBars objects={inFlight.objects} provider={provider} className="mt-3" />
             : <StageTimeline stages={CRM_SYNC_STAGES} progress={inFlight.progress} className="mt-2" />}
         </div>
+      )}
+      {asking === "full" && (
+        <ConfirmDialog title="Run a full resync?" description={`It reads every ${NAME[provider]} record again rather than only those changed since the last sync, so it takes longer.`} confirmLabel="Full resync"
+          onConfirm={() => void sync(true)} onClose={() => setAsking(null)} />
+      )}
+      {asking === "disconnect" && (
+        <ConfirmDialog title={`Disconnect ${NAME[provider]}?`} description="Sync stops until you reconnect." confirmLabel="Disconnect" destructive
+          onConfirm={() => void disconnect()} onClose={() => setAsking(null)} />
       )}
     </Panel>
   );
@@ -212,10 +240,7 @@ export function HubspotConnectPanel() {
   return (
     <Panel title="Connect" testId="hubspot-connect">
       <button
-        onClick={() => void run("oauth", async () => {
-          const result = await getAuthUrl({});
-          window.open(result.authUrl, "_blank");
-        })}
+        onClick={() => void run("oauth", () => openAuthTab(async () => (await getAuthUrl({})).authUrl))}
         disabled={busy !== null}
         className={primary}
       >
@@ -284,10 +309,7 @@ export function SalesforceConnectPanel() {
     <Panel title="Connect" testId="sf-connect">
       {oauthAvailable && (
         <button
-          onClick={() => void run("oauth", async () => {
-            const { authUrl } = await getAuthUrl({});
-            window.open(authUrl, "_blank");
-          })}
+          onClick={() => void run("oauth", () => openAuthTab(async () => (await getAuthUrl({})).authUrl))}
           disabled={busy !== null}
           className={cn(primary, "mb-4")}
         >

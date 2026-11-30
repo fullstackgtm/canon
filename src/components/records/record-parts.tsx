@@ -206,7 +206,7 @@ export function FieldGroups({ groups, field }: { groups: ReadonlyArray<{ title: 
 }
 
 /** A record shown in a dialog over a list, which reloads on each save it reports. */
-export type InDialog = { onSaved: (saves: Save[]) => void };
+export type InDialog = { onSaved: (saves: Save[], objects?: readonly string[]) => void };
 
 export function Frame({ object, id, plural, inDialog, children }: { object: string; id: string; plural: string; inDialog?: InDialog; children: ReactNode }) {
   const link = "mb-4 inline-flex items-center gap-1 record-meta hover:text-foreground";

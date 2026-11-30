@@ -10,12 +10,13 @@ import { coreOf } from "../../../modules/kernel/schema";
 import { nodeShows } from "../../../modules/kernel/document";
 import { fillPath, renderText, rowWhenHolds, valueAt, type Doc, type TextScope } from "../../../modules/kernel/text";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { safeDecode } from "@/lib/safeUrl";
 
 const button = "inline-flex border border-border px-3 py-1.5 text-sm hover:bg-muted disabled:opacity-50";
 const docOf = (d: ShareDoc): Doc => ({ ...d, owner: null });
 export type VisitorRunner = (input: VisitorWrite) => Promise<void>;
 export type VisitorUploader = (target: VisitorUploadTarget, file: File) => Promise<{ id: string; name: string; type: string; bytes: number }>;
-type VisitorCtx = { payload: SharePayload; text: TextScope; navigate: (path: string) => void; run?: VisitorRunner; upload?: VisitorUploader; download?: (id: string) => Promise<void> };
+type VisitorCtx = { payload: SharePayload; text: TextScope; path?: string; navigate: (path: string) => void; run?: VisitorRunner; upload?: VisitorUploader; download?: (id: string) => Promise<void> };
 type Allowed = (typeof SHARE_COMPONENTS)[number];
 type Of<C extends Allowed> = Extract<Node, { c: C }>;
 const rows = (ctx: VisitorCtx, from: string) => {
@@ -49,8 +50,10 @@ function formValue(expr: FormExpr, ctx: VisitorCtx, row?: Doc): unknown {
   if ("today" in expr) return new Date().toISOString().slice(0, 10);
   if ("query" in expr) return typeof window === "undefined" ? expr.default : new URLSearchParams(window.location.search).get(expr.query) ?? expr.default;
   if ("route" in expr) {
-    if (typeof window === "undefined") return undefined;
-    const parts = window.location.pathname.split("/").slice(4);
+    // The page's own path (after the share's prefix), as the route handed it: never the window's, whose prefix differs
+    // between the visitor link and the in-app preview.
+    const clean = (ctx.path ?? "").split("?")[0];
+    const parts = clean ? clean.split("/").map(safeDecode) : [];
     const index = ctx.payload.page.path.split("/").indexOf(`:${expr.route}`);
     return index < 0 ? undefined : parts[index];
   }
@@ -222,14 +225,14 @@ function VisitorNodes({ nodes, ctx }: { nodes: readonly Node[]; ctx: VisitorCtx 
   return <>{nodes.filter((n) => nodeShows(n.when, ctx.payload.data)).map((n, i) => <div key={i} className="mb-6">{Object.hasOwn(RENDERERS, n.c) ? RENDERERS[n.c as Allowed](n as never, ctx) : null}</div>)}</>;
 }
 
-export function VisitorPage({ payload, navigate, run, upload, download }: { payload: SharePayload; navigate: (path: string) => void; run?: VisitorRunner; upload?: VisitorUploader; download?: (id: string) => Promise<void> }) {
+export function VisitorPage({ payload, path, navigate, run, upload, download }: { payload: SharePayload; path?: string; navigate: (path: string) => void; run?: VisitorRunner; upload?: VisitorUploader; download?: (id: string) => Promise<void> }) {
   const members = new Map(Object.entries(payload.members).map(([id, m]) => [id, m.name ?? m.title ?? ""]));
-  const ctx: VisitorCtx = { payload, navigate: (path) => { if (sharePath(path, payload)) navigate(path); }, run, upload, download, text: { binds: payload.data, members, currency: "USD", files: payload.files, labels: payload.labels, formats: payload.formats } };
+  const ctx: VisitorCtx = { payload, path, navigate: (path) => { if (sharePath(path, payload)) navigate(path); }, run, upload, download, text: { binds: payload.data, members, currency: "USD", files: payload.files, labels: payload.labels, formats: payload.formats } };
   return <main className="mx-auto max-w-4xl bg-background px-6 py-8 text-foreground"><VisitorNodes nodes={payload.page.body} ctx={ctx} /><footer className="mt-12 border-t border-border pt-4 text-xs text-muted-foreground">Shared by {payload.workspace} through Canon. Your visits are recorded for them. Names and emails are self-declared unless marked verified.</footer></main>;
 }
 
 export function ModuleSharePreview({ module, share, recordKey, path: initial }: { module: string; share: string; recordKey: string; path?: string }) {
   const [path, setPath] = useState(initial);
   const payload = useQuery(api.modules.previewShare, { module, share, key: recordKey, path });
-  return <div className="min-h-screen bg-background"><p className="border-b border-border bg-muted px-6 py-3 text-center text-sm">Preview as customer. Actions are off. This preview does not record a visit.</p>{payload === undefined ? <p className="p-6 text-sm">Loading preview...</p> : payload ? <VisitorPage payload={payload} navigate={setPath} /> : <p className="p-6 text-sm">This shared page is unavailable.</p>}</div>;
+  return <div className="min-h-screen bg-background"><p className="border-b border-border bg-muted px-6 py-3 text-center text-sm">Preview as customer. Actions are off. This preview does not record a visit.</p>{payload === undefined ? <p className="p-6 text-sm">Loading preview...</p> : payload ? <VisitorPage payload={payload} path={path} navigate={setPath} /> : <p className="p-6 text-sm">This shared page is unavailable.</p>}</div>;
 }

@@ -6,7 +6,7 @@ import { useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import { RecordDialog } from "./record-page";
 import { inspectionHref, inspectionTarget, type RecordTarget } from "./record-target";
-import { RECORDS_SAVED, RecordDraftContext, RecordInspectionContext } from "./record-context";
+import { announceRecordsSaved, RecordDraftContext, RecordInspectionContext } from "./record-context";
 
 type DraftOwner = { identity: string | null | undefined; generation: number; store: Map<string, Map<string, unknown>> };
 
@@ -49,7 +49,7 @@ export function RecordInspection({ children }: { children: ReactNode }) {
   return <RecordInspectionContext.Provider value={context}>
     {children}
     {target && <RecordDraftContext.Provider value={drafts}>
-      <RecordDialog key={`${owner.generation}:${recordKey}`} {...target} onClose={close} onSaved={(saves) => window.dispatchEvent(new CustomEvent(RECORDS_SAVED, { detail: saves }))} />
+      <RecordDialog key={`${owner.generation}:${recordKey}`} {...target} onClose={close} onSaved={(saves, objects) => announceRecordsSaved(saves, objects)} />
     </RecordDraftContext.Provider>}
   </RecordInspectionContext.Provider>;
 }

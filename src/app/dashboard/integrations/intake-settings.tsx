@@ -12,6 +12,7 @@ import { Panel } from "@/components/salesforce-sync/ui";
 import { formatRelativeTime } from "./call-provider-card";
 import { granolaReadState, readStateOf, StatusDot, statusTextClass, type ReadState, type Tone } from "./integration-ui";
 import { useGranolaDisconnect } from "./granola-card";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 
 type Channel = keyof typeof INTAKE_CONSENT;
 type AccountId = Id<"linkedinAccounts"> | Id<"emailAccounts">;
@@ -164,6 +165,7 @@ export function ReadMyMeetings() {
           Turn off (disconnect)
         </button>
       )}
+      {disconnect.dialog}
     </ReadingPanel>
   );
 }
@@ -171,17 +173,21 @@ export function ReadMyMeetings() {
 function DeleteRead({ accountId, channel }: { accountId: AccountId; channel: Channel }) {
   const deleteRead = useMutation(api.conversations.deleteRead);
   const { busy, run } = useRun();
+  const [confirmDialog, ask] = useConfirm();
   return (
+    <>
+    {confirmDialog}
     <button
       type="button"
       disabled={busy}
       className={button}
       onClick={() => {
-        if (window.confirm(`Delete every ${WHAT[channel].what} Canon read from this account? Timeline entries stay, without their text.`)) void run(() => deleteRead({ accountId }), "Deleting what was read");
+        void ask({ title: `Delete every ${WHAT[channel].what} Canon read from this account?`, description: "Timeline entries stay, without their text.", confirmLabel: "Delete", destructive: true }).then((ok) => { if (ok) void run(() => deleteRead({ accountId }), "Deleting what was read"); });
       }}
     >
       Delete what was read
     </button>
+    </>
   );
 }
 

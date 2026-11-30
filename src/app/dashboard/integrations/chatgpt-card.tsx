@@ -6,6 +6,8 @@ import { CheckCircle2, Copy, ExternalLink, Loader2, Sparkles, TriangleAlert } fr
 import { toast } from "@/lib/toast";
 import { api } from "../../../../convex/_generated/api";
 import { LoadingRows } from "@/components/dashboard";
+import { copyText } from "@/lib/clipboard";
+import { getErrorMessage } from "@/lib/utils";
 
 /**
  * "Sign in with ChatGPT": device-code login (the Codex CLI's flow). The server
@@ -22,7 +24,8 @@ export function ChatgptConnect() {
     setBusy(true);
     try {
       const { userCode } = await start({});
-      await navigator.clipboard?.writeText(userCode).catch(() => {});
+      // The code shows on the card either way, so a refused clipboard says nothing.
+      await copyText(userCode, { success: null, failure: null });
     } catch (error: any) {
       toast.error(error?.data ?? error?.message ?? "Could not start ChatGPT sign-in");
     } finally {
@@ -35,6 +38,8 @@ export function ChatgptConnect() {
     try {
       await disconnect({});
       toast.success("ChatGPT disconnected");
+    } catch (error) {
+      toast.error(getErrorMessage(error) || "Could not disconnect ChatGPT");
     } finally {
       setBusy(false);
     }
@@ -84,8 +89,7 @@ export function ChatgptConnect() {
               </code>
               <button
                 onClick={() => {
-                  void navigator.clipboard?.writeText(status.userCode ?? "");
-                  toast.success("Code copied");
+                  void copyText(status.userCode ?? "", { success: "Code copied" });
                 }}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-sm hover:bg-muted"
               >

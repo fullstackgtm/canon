@@ -6,13 +6,16 @@ import { runInNewContext } from "node:vm";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import { SAFE_STUBS } from "./support/safeStubs.ts";
 
 const require = createRequire(import.meta.url);
 const empty = () => null;
 
 function render(loaded: boolean) {
   const stubs: Record<string, unknown> = {
+    ...SAFE_STUBS,
     "next/link": { default: empty },
+    "next/navigation": { useRouter: () => ({ replace: empty }) },
     "convex/react": {
       useQuery: () => loaded ? { agents: [], canCreate: true } : undefined,
       useMutation: () => empty,

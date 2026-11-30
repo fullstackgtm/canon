@@ -98,6 +98,7 @@ export function CsvImport({ object, label, kind, className = btn }: { object: st
 
   const choose = (picked: File) => run(async () => {
     const res = await fetch(await upload(), { method: "POST", headers: { "Content-Type": picked.type || "text/csv" }, body: picked });
+    if (!res.ok) throw new Error(`The upload failed (${res.status}). Try again.`);
     const { storageId } = (await res.json()) as { storageId: Id<"_storage"> };
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await picked.arrayBuffer()));
     await claim({ storageId, sha256: btoa(String.fromCharCode(...digest)) });

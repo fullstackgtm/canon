@@ -331,7 +331,8 @@ function AddRecordsBody({ ctx, object, initial, onAdded, close }: { ctx: Context
           <TabsTrigger value="paid" disabled={!canRun}>Paid sources</TabsTrigger>
           <TabsTrigger value="one">One record</TabsTrigger>
         </TabsList>
-        {!canRun && <p className="text-xs text-muted-foreground">Ask an admin or manager to add companies or fill from a market.</p>}
+        {/* Only someone who may not run fills is told to ask; an admin on an unconfigured deployment sees why above. */}
+        {!ctx.canRun && <p className="text-xs text-muted-foreground">Ask an admin or manager to add companies or fill from a market.</p>}
         <TabsContent value="accounts" className="pt-2">
           <AccountsTab persona={persona} setPersona={setPersona} exclude={exclude} onStarted={close} />
         </TabsContent>

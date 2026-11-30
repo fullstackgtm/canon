@@ -27,6 +27,23 @@ import {
 import { crmHeadline } from "../../../convex/lib/crmFingerprints";
 import { personaTitles, shortList } from "./research-scene-model";
 import type { ScreenId } from "./research-reveal-state";
+import { safeHttpUrl } from "@/lib/safeUrl";
+
+/** Whether this draft already typed itself out this session. Storage can be off (private mode, blocked site data). */
+function readDraft(id: string): boolean {
+  try {
+    return Boolean(sessionStorage.getItem(`draft-read:${id}`));
+  } catch {
+    return false;
+  }
+}
+function markDraftRead(id: string) {
+  try {
+    sessionStorage.setItem(`draft-read:${id}`, "1");
+  } catch {
+    // Without storage the draft types out again next time; nothing else depends on it.
+  }
+}
 
 export type ResearchSession = NonNullable<
   FunctionReturnType<typeof api.researchSessions.get>
@@ -43,15 +60,16 @@ export function Source({
   url: string;
   children?: React.ReactNode;
 }) {
-  if (!/^https?:\/\//i.test(url))
+  const href = safeHttpUrl(url);
+  if (!href)
     return (
       <span className="research-source">{children ?? "Research record"}</span>
     );
-  const parsed = new URL(url);
+  const parsed = new URL(href);
   const page = `${parsed.hostname.replace(/^www\./, "")}${parsed.pathname.replace(/\/$/, "")}`;
   return (
     <span className="research-source">
-      <a href={url} target="_blank" rel="noreferrer" title={page}>
+      <a href={href} target="_blank" rel="noreferrer noopener" title={page}>
         {children ?? page}
         <ArrowUpRight size={13} aria-hidden />
       </a>
@@ -666,14 +684,14 @@ function TypedEmail({
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (reduced) return;
-    if (sessionStorage.getItem(`draft-read:${id}`)) return;
+    if (readDraft(id)) return;
     const timer = setInterval(
       () =>
         setLength((value) => {
           const next = Math.min(body.length, value + 6);
           if (next === body.length) {
             clearInterval(timer);
-            sessionStorage.setItem(`draft-read:${id}`, "1");
+            markDraftRead(id);
           }
           return next;
         }),
@@ -683,8 +701,7 @@ function TypedEmail({
   }, [body, reduced, id]);
   const done =
     reduced ||
-    (typeof window !== "undefined" &&
-      sessionStorage.getItem(`draft-read:${id}`)) ||
+    (typeof window !== "undefined" && readDraft(id)) ||
     length >= body.length;
   useLayoutEffect(() => {
     const element = box.current;

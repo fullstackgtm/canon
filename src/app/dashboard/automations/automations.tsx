@@ -19,6 +19,7 @@ import {
 
 import { Signals } from "./signals";
 import { dateValueControl, dateControlValue, type DateValueKind } from "./date-value";
+import { ReasonDialog, useConfirm } from "@/components/ui/confirm-dialog";
 
 const btn = "border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-40";
 const input = "border border-border bg-background px-2 py-1 text-sm";
@@ -327,6 +328,7 @@ function Proposals({ ws }: { ws: Workspace }) {
   const data = useQuery(api.automations.proposals);
   const approve = useMutation(api.automations.approve);
   const reject = useMutation(api.automations.reject);
+  const [rejecting, setRejecting] = useState<Id<"automationVersions"> | null>(null);
   const [busy, setBusy] = useState(false);
   if (!data?.open.length) return null;
   async function run(fn: () => Promise<unknown>, done: string) {
@@ -343,6 +345,10 @@ function Proposals({ ws }: { ws: Workspace }) {
   return (
     <section className="space-y-3" aria-label="Proposals" data-testid="automation-proposals">
       <h2 className="text-xs font-medium text-muted-foreground">Waiting for approval</h2>
+      {rejecting && (
+        <ReasonDialog title="Reject this proposal?" label="Why reject it? The author sees this." confirmLabel="Reject" destructive
+          onSubmit={async (reason) => { await reject({ versionId: rejecting, ...(reason ? { reason } : {}) }); void toast.success("Rejected."); }} onClose={() => setRejecting(null)} />
+      )}
       {data.open.map((row) => (
         <article key={row.id} className="space-y-2 border border-warning/40 bg-card p-4" data-testid="automation-proposal">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -364,10 +370,7 @@ function Proposals({ ws }: { ws: Workspace }) {
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={busy || row.stale || row.ruleGone} className="bg-primary px-3 py-1 text-xs text-primary-foreground disabled:opacity-40"
               onClick={() => void run(() => approve({ versionId: row.id }), "Approved. The rule acts as you.")}>Approve</button>
-            <button type="button" disabled={busy} className={btn} onClick={() => {
-              const reason = window.prompt("Why reject it? The author sees this.");
-              if (reason !== null) void run(() => reject({ versionId: row.id, reason }), "Rejected.");
-            }}>Reject</button>
+            <button type="button" disabled={busy} className={btn} onClick={() => setRejecting(row.id)}>Reject</button>
           </div>
         </article>
       ))}
@@ -378,6 +381,7 @@ function Proposals({ ws }: { ws: Workspace }) {
 function RuleDetail({ rule, ws, onClose }: { rule: Rule; ws: Workspace; onClose: () => void }) {
   const setStatus = useMutation(api.automations.setStatus);
   const remove = useMutation(api.automations.remove);
+  const [confirmDialog, ask] = useConfirm();
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   async function run(fn: () => Promise<unknown>) {
@@ -392,6 +396,7 @@ function RuleDetail({ rule, ws, onClose }: { rule: Rule; ws: Workspace; onClose:
   }
   return (
     <div className="max-w-5xl space-y-4" data-testid="automation-detail">
+      {confirmDialog}
       <button type="button" className="text-xs text-muted-foreground underline underline-offset-2" onClick={onClose}>All rules</button>
       <section className="space-y-3 border border-border bg-card p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -401,7 +406,7 @@ function RuleDetail({ rule, ws, onClose }: { rule: Rule; ws: Workspace; onClose:
             <button type="button" disabled={busy} className={btn} onClick={() => void run(() => setStatus({ id: rule.id, status: rule.status === "active" ? "paused" : "active" }))}>
               {rule.status === "active" ? "Pause" : "Resume"}
             </button>
-            <button type="button" disabled={busy} className={btn} onClick={() => { if (window.confirm("Delete this rule?")) void run(async () => { await remove({ id: rule.id }); onClose(); }); }}>Delete</button>
+            <button type="button" disabled={busy} className={btn} onClick={() => void ask({ title: "Delete this rule?", description: "It stops acting at once.", confirmLabel: "Delete rule", destructive: true }).then((ok) => { if (ok) void run(async () => { await remove({ id: rule.id }); onClose(); }); })}>Delete</button>
           </div>
         </div>
         <div><p className="text-sm">{sentence(rule, ws)}</p><Reach object={rule.object} ws={ws} /></div>
@@ -438,10 +443,11 @@ const EVENTS: Record<string, string> = { created: "Created", deleted: "Deleted",
  */
 function WebhookSecret({ ruleId, url, hasSecret, match }: { ruleId: Id<"automationRules">; url: string; hasSecret: boolean; match: string }) {
   const rotate = useAction(api.automations.rotateWebhookSecret);
+  const [confirmDialog, ask] = useConfirm();
   const [shown, setShown] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   async function make() {
-    if (hasSecret && !window.confirm("Make a new secret? The old one stops working at once.")) return;
+    if (hasSecret && !(await ask({ title: "Make a new secret?", description: "The old one stops working at once.", confirmLabel: "New secret", destructive: true }))) return;
     setBusy(true);
     try {
       setShown((await rotate({ ruleId })).secret);
@@ -453,6 +459,7 @@ function WebhookSecret({ ruleId, url, hasSecret, match }: { ruleId: Id<"automati
   }
   return (
     <div className="space-y-1 border border-border/60 p-2 text-xs" data-testid="automation-webhook">
+      {confirmDialog}
       <p>POST a JSON body naming the record, <code className="font-mono">{`{"${match}": "…"}`}</code>, to <code className="break-all font-mono">{url}</code></p>
       <p className="text-muted-foreground">Sign it: <code className="font-mono">x-canon-timestamp</code> is the Unix time in seconds (within five minutes), and <code className="font-mono">x-canon-signature</code> is <code className="font-mono">v1=</code> and the hex HMAC-SHA256 of <code className="font-mono">{"<timestamp>.<body>"}</code> under the secret. A body with the same <code className="font-mono">id</code>, or the same bytes, starts one run.</p>
       {shown

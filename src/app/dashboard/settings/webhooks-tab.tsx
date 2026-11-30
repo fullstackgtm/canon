@@ -7,6 +7,7 @@ import type { Id } from "../../../../convex/_generated/dataModel";
 import { LoadingRows } from "@/components/dashboard";
 import { toast } from "@/lib/toast";
 import { getErrorMessage } from "@/lib/utils";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 
 const btn = "border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-40";
 const input = "border border-border bg-background px-2 py-1 text-sm";
@@ -22,6 +23,7 @@ export function WebhooksTab() {
   const create = useAction(api.recordWebhooks.create);
   const update = useMutation(api.recordWebhooks.update);
   const remove = useMutation(api.recordWebhooks.remove);
+  const [confirmDialog, ask] = useConfirm();
   const [url, setUrl] = useState("");
   const [description, setDescription] = useState("");
   const [objects, setObjects] = useState<string[]>([]);
@@ -53,6 +55,7 @@ export function WebhooksTab() {
 
   return (
     <div className="max-w-3xl space-y-4">
+      {confirmDialog}
       <p className="text-sm text-muted-foreground">
         Canon sends a signed POST to your URL when a record is created, updated, deleted or restored. Failed deliveries retry for about 10 hours.
       </p>
@@ -84,7 +87,7 @@ export function WebhooksTab() {
               <button type="button" disabled={busy} className={btn} onClick={() => void run(() => update({ id: e.id, enabled: !e.enabled }))}>
                 {e.enabled ? "Disable" : "Enable"}
               </button>
-              <button type="button" disabled={busy} className={btn} onClick={() => { if (window.confirm("Delete this webhook?")) void run(() => remove({ id: e.id })); }}>Delete</button>
+              <button type="button" disabled={busy} className={btn} onClick={() => void ask({ title: "Delete this webhook?", description: "It stops receiving record changes at once.", confirmLabel: "Delete", destructive: true }).then((ok) => { if (ok) void run(() => remove({ id: e.id })); })}>Delete</button>
             </div>
           </div>
           {open === e.id && <Deliveries endpointId={e.id} />}

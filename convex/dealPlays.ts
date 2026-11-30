@@ -11,6 +11,7 @@
  * research run live in dealPlayActions.ts, which reads pages.
  */
 import { integrationEnabled } from "./lib/integrationsAvailable.ts";
+import { safeHttpUrl } from "./lib/safeUrl.ts";
 
 import { stateForReader, stateRunOf, stageMismatch, summarizeState, summaryForReader, type StateSummary } from "./lib/plays/state";
 import { mayReadText } from "./lib/conversations/intake";
@@ -173,13 +174,19 @@ export async function insertItems(ctx: MutationCtx, play: Doc<"dealPlays">, item
     await ctx.db.insert("dealPlayItems", {
       orgId: play.orgId, playId: play._id, kind: it.kind, text: clip(it.text), evidence: it.evidence, origin, dismissed: false, createdAt: now,
       ...(it.quote?.trim() ? { quote: clip(it.quote) } : {}),
-      ...(it.sourceUrl?.trim() ? { sourceUrl: clip(it.sourceUrl, SHORT_MAX * 10) } : {}),
+      // A source must be a plain web address: the deal page opens it, so a `javascript:` value is dropped here.
+      ...(sourceUrlOf(it.sourceUrl) ? { sourceUrl: sourceUrlOf(it.sourceUrl)! } : {}),
       ...(it.occurredOn ? { occurredOn: it.occurredOn } : {}),
       ...(it.person?.name.trim() ? { person: { name: clip(it.person.name, SHORT_MAX), ...(it.person.title ? { title: clip(it.person.title, SHORT_MAX) } : {}), ...(it.person.role ? { role: it.person.role } : {}) } } : {}),
     });
   }
   return items.length;
 }
+
+const sourceUrlOf = (raw: string | undefined) => {
+  const url = safeHttpUrl(raw);
+  return url && url.length <= SHORT_MAX * 10 ? url : null;
+};
 
 export const apply = internalMutation({
   args: { orgId: v.id("organizations"), userId: v.id("users"), streamId: v.string(), command },

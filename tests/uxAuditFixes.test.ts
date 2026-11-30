@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { matchPage, moduleSlug, pagesOf, parseModuleManifest } from "../modules/kernel/manifest.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
+import { SAFE_STUBS } from "./support/safeStubs.ts";
 
 const require = createRequire(import.meta.url);
 const childrenOnly = ({ children }: { children?: ReactNode }) => children;
@@ -21,7 +22,7 @@ function loadTsx<T extends Record<string, unknown>>(relPath: string, stubs: Reco
   runInNewContext(outputText, {
     exports,
     process: { env: {} },
-    require: (id: string) => (Object.hasOwn(stubs, id) ? stubs[id] : require(id)),
+    require: (id: string) => (Object.hasOwn(stubs, id) ? stubs[id] : Object.hasOwn(SAFE_STUBS, id) ? SAFE_STUBS[id] : require(id)),
   });
   return exports;
 }

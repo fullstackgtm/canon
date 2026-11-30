@@ -7,6 +7,7 @@ import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import * as contactTable from "../src/lib/contact-table.ts";
+import { SAFE_STUBS } from "./support/safeStubs.ts";
 
 const require = createRequire(import.meta.url);
 const empty = () => null;
@@ -16,6 +17,7 @@ const { outputText } = ts.transpileModule(source, {
   compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
 });
 const stubs: Record<string, unknown> = {
+    ...SAFE_STUBS,
   "@/components/integration-gate": { CapabilityGate: ({ children }: { children: ReactNode }) => children },
   "next/link": { default: empty },
   "convex/react": {

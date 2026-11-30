@@ -81,5 +81,5 @@ export function VisitReader({ grant, path }: { grant: string; path?: string }) {
     </form>}
     {message && <p role="status" className="text-sm">{message}</p>}
   </main>;
-  return state.payload ? <VisitorPage payload={state.payload} navigate={navigate} run={run} upload={upload} download={download} /> : <main className="mx-auto max-w-lg px-6 py-16"><p role={state.error ? "alert" : "status"}>{state.error ?? "Loading shared page..."}</p></main>;
+  return state.payload ? <VisitorPage payload={state.payload} path={path} navigate={navigate} run={run} upload={upload} download={download} /> : <main className="mx-auto max-w-lg px-6 py-16"><p role={state.error ? "alert" : "status"}>{state.error ?? "Loading shared page..."}</p></main>;
 }

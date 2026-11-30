@@ -9,6 +9,7 @@ import ts from "typescript";
 import * as schema from "../modules/kernel/schema.ts";
 import * as text from "../modules/kernel/text.ts";
 import * as document from "../modules/kernel/document.ts";
+import { SAFE_STUBS } from "./support/safeStubs.ts";
 
 const require = createRequire(import.meta.url);
 const empty = () => null;
@@ -21,6 +22,7 @@ function load<T>(file: string, stubs: Record<string, unknown>, expose = ""): T {
   const exports = {};
   runInNewContext(outputText, { exports, URLSearchParams, require: (id: string) => {
     if (Object.hasOwn(stubs, id)) return stubs[id];
+    if (Object.hasOwn(SAFE_STUBS, id)) return SAFE_STUBS[id];
     if (["react", "react/jsx-runtime", "lucide-react"].includes(id)) return require(id);
     return {};
   } });

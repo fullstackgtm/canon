@@ -7,10 +7,12 @@ import { getErrorMessage } from "@/lib/utils";
 import { sfSync } from "@/components/salesforce-sync/data";
 import { Panel, formatTime } from "@/components/salesforce-sync/ui";
 import { CrmSyncPanel, CrmSyncRunsPanel, SalesforceConnectPanel } from "../crm-panels";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 
 export default function SalesforceConnectionPage() {
   const connection = sfSync.useConnection();
   const disconnect = sfSync.useDisconnect();
+  const [confirmDialog, ask] = useConfirm();
   const [busy, setBusy] = useState(false);
 
   async function run(fn: () => Promise<void>) {
@@ -26,6 +28,7 @@ export default function SalesforceConnectionPage() {
 
   return (
     <div>
+      {confirmDialog}
       <Panel title="Connection" testId="sf-connection">
         {connection === undefined ? (
           <p className="text-sm text-muted-foreground">Loading…</p>
@@ -46,7 +49,7 @@ export default function SalesforceConnectionPage() {
               disabled={busy}
               onClick={() =>
                 run(async () => {
-                  if (!window.confirm("Disconnect Salesforce? Sync stops until you reconnect.")) return;
+                  if (!(await ask({ title: "Disconnect Salesforce?", description: "Sync stops until you reconnect.", confirmLabel: "Disconnect", destructive: true }))) return;
                   await disconnect();
                   toast.success("Salesforce disconnected");
                 })

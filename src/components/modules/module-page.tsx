@@ -1,5 +1,6 @@
 "use client";
 
+import { safeDecode } from "@/lib/safeUrl";
 import { integrationNeeds } from "../../../convex/lib/integrationsAvailable.ts";
 
 import { SequenceLaunchReview } from "./sequence-launch-review";
@@ -7,7 +8,7 @@ import { HierarchyAdd, HierarchyLabel, ModuleInlineInput, ModuleRecordEditor, ro
 import { ModuleCsvImport } from "./module-csv-import";
 import { hierarchyRows, visibleHierarchy, type EditorCall } from "../../../modules/kernel/editor";
 
-import { Component, Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Component, Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useAction, useConvex, useMutation, useQuery } from "convex/react";
@@ -52,6 +53,8 @@ import { IcpViewer } from "@/components/icps/icp-viewer";
 import { ModuleSetMap } from "./module-set-map";
 import { focusQuery, focusedKey } from "../../../modules/kernel/setMap";
 import { plainConvexMessage } from "../../lib/convexErrorText";
+import { copyText } from "@/lib/clipboard";
+import { useOrigin } from "@/hooks/use-origin";
 
 type View = Exclude<NonNullable<FunctionReturnType<typeof api.modules.page>>, { upgrading: unknown }>;
 type Ready = View & { page: NonNullable<View["page"]> };
@@ -83,7 +86,9 @@ type Ctx = {
   results: Record<string, unknown>; setResult: (call: string, value: unknown) => void;
   /** The URL's parameters, and how to change some of them (null removes one) without leaving the page. */
   query: Readonly<Record<string, string>>; setQuery: (changes: Record<string, string | null>) => void;
-  rowHover: Record<string, string | null>; hoverRow: (param: string, key: string | null) => void;
+  /** The row the pointer or focus is on, per `focus` parameter: kept outside React state so hovering a row re-renders
+   * only what reads it (a set map), not the whole page. */
+  rowHover: HoverStore; hoverRow: (param: string, key: string | null) => void;
   /** Read more rows of a list binding. */
   more: (bind: string) => void;
   /** A value a form or an action takes from the page: a page value, a field of a bound doc or of the row, or today. */
@@ -99,6 +104,24 @@ type Ctx = {
   /** Open a page of the dashboard. */
   go: (href: string) => void;
 };
+/** Which row is hovered, per parameter, as a tiny store its readers subscribe to. */
+type HoverStore = { get: (param: string) => string | null; set: (param: string, key: string | null) => void; subscribe: (fn: () => void) => () => void };
+function hoverStore(): HoverStore {
+  const at = new Map<string, string | null>();
+  const listeners = new Set<() => void>();
+  return {
+    get: (param) => at.get(param) ?? null,
+    set: (param, key) => { if ((at.get(param) ?? null) === key) return; at.set(param, key); listeners.forEach((fn) => fn()); },
+    subscribe: (fn) => { listeners.add(fn); return () => { listeners.delete(fn); }; },
+  };
+}
+function useHovered(store: HoverStore, param: string): string | null {
+  return useSyncExternalStore(store.subscribe, () => store.get(param), () => null);
+}
+/** A set map that follows the hovered row of its selection parameter. */
+function HoveredSetMap({ store, param, ...props }: Omit<React.ComponentProps<typeof ModuleSetMap>, "hovered"> & { store: HoverStore; param: string }) {
+  return <ModuleSetMap {...props} hovered={useHovered(store, param)} />;
+}
 /** An action waiting on Canon's confirm dialog. */
 type Confirming = { title: string; description?: string; confirmLabel?: string; destructive?: boolean; run: () => Promise<void> };
 /** The pages (by workspace, person, module and path) whose `persist` parameters this tab has taken back once. */
@@ -241,7 +264,15 @@ export function ModulePage({ module, path, query: given, embedded, fallback, fra
   const pathname = usePathname();
   const router = useRouter();
   // A panel on Canon's record page (ModulePanels) gives its own parameters: the record, never the host page's URL.
-  const query = given ?? Object.fromEntries(search.entries());
+  // Memoized, with setQuery below, so what the page derives from them (its text scope, report env) keeps its identity.
+  const query = useMemo(() => given ?? Object.fromEntries(search.entries()), [given, search]);
+  const setQuery = useCallback((changes: Record<string, string | null>) => {
+    if (embedded) return;
+    const next = new URLSearchParams(search.toString());
+    for (const [k, v] of Object.entries(changes)) { if (v === null || v === "") next.delete(k); else next.set(k, v); }
+    const qs = next.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  }, [embedded, search, router, pathname]);
   // "Show more" per list binding, kept while the person stays on this page.
   const [limits, setLimits] = useState<Record<string, number>>({});
   // Writes waiting on a job's keys (`wait`), kept outside the page so one that opened another page still says its toast.
@@ -262,13 +293,15 @@ export function ModulePage({ module, path, query: given, embedded, fallback, fra
     const back = saved && persist.every((p) => !query[p]) ? Object.fromEntries(persist.flatMap((p) => (typeof saved![p] === "string" && saved![p] ? [[p, saved![p] as string]] : []))) : {};
     if (Object.keys(back).length) pendingRestore = back; else RESTORED.add(persistId);
   }
+  // Keyed on the restore's content, not the object, so it runs once per restore rather than after every render.
+  const restoreKey = pendingRestore ? JSON.stringify(pendingRestore) : null;
   useEffect(() => {
-    if (!pendingRestore || !persistId) return;
+    if (!restoreKey || !persistId) return;
     RESTORED.add(persistId);
     const next = new URLSearchParams(search.toString());
-    for (const [k, v] of Object.entries(pendingRestore)) next.set(k, v);
+    for (const [k, v] of Object.entries(JSON.parse(restoreKey) as Record<string, string>)) next.set(k, v);
     router.replace(`${pathname}?${next.toString()}`, { scroll: false });
-  });
+  }, [restoreKey, persistId, search, pathname, router]);
   if (pendingRestore) return fallback ?? <div className="view-frame"><div className="view-frame-content"><LoadingRows count={4} /></div></div>;
   if (view === undefined) return fallback ?? <div className="view-frame"><div className="view-frame-content"><LoadingRows count={4} /></div></div>;
   if (view === null) return fallback ?? <Missing text="This module isn't on in this workspace. An admin or manager turns it on on the Customization page." />;
@@ -279,13 +312,6 @@ export function ModulePage({ module, path, query: given, embedded, fallback, fra
   if (gone) return fallback ?? <NotFound text={gone.text} heading={gone.heading ?? null} actions={gone.actions ?? []} back={gone.back} />;
   if ("runtimeAvailable" in view && !view.runtimeAvailable) return fallback ?? <Missing text={integrationNeeds("recipeRuntime")} />;
   if (view.page === null) return fallback ?? <Missing text={`${view.module.title} has no such page for you.`} href={view.module.nav?.href ?? "/dashboard"} />;
-  const setQuery = (changes: Record<string, string | null>) => {
-    if (embedded) return;
-    const next = new URLSearchParams(search.toString());
-    for (const [k, v] of Object.entries(changes)) { if (v === null || v === "") next.delete(k); else next.set(k, v); }
-    const qs = next.toString();
-    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
-  };
   const more = (bind: string) => setLimits((l) => ({ ...l, [bind]: Math.min(1000, ((view as Ready).lists[bind]?.limit ?? 50) * 4) }));
   const fb = (view as Ready).page.fallback as { text?: string; heading?: string; actions?: Array<{ label: string; path: string }>; back: { label: string; path: string } } | null;
   const href = (path: string) => `/dashboard/m/${view.module.slug}/${fillPath(path, view.params as Record<string, string>)}`;
@@ -456,11 +482,18 @@ function Page({ view, query, setQuery, more, addWait, embedded, fallback, frame 
   const runCall = useAction(api.modules.call);
   const startPreview = useMutation(api.permissions.startPreview);
   // What the workspace calls its deal stages and types, for `|stage` and `|dealType`.
-  const dealDesc = useQuery(api.objects.describe, { object: "deal" });
-  const optionsOfField = (api: string) => { const f = dealDesc?.fields.find((x) => x.apiName === api); return f && "options" in f ? Object.fromEntries(f.options.map((o) => [o.value, o.label])) : {}; };
-  const dealLabels = { stage: optionsOfField("stage"), dealType: optionsOfField("dealType") };
+  // Only read when the page joins Canon deals or formats a value as one (`|stage`, `|dealType`, a field's format).
+  const dealJoins = view.dealJoins as Record<string, string[]> | undefined;
+  const needsDeals = useMemo(() => Object.values(dealJoins ?? {}).some((j) => j.length > 0)
+    || /"(?:stage|dealType)"|\|\s*(?:stage|dealType)\b/.test(JSON.stringify([view.page, view.formats])), [dealJoins, view.page, view.formats]);
+  const dealDesc = useQuery(api.objects.describe, needsDeals ? { object: "deal" } : "skip");
+  const dealLabels = useMemo(() => {
+    const optionsOfField = (name: string) => { const f = dealDesc?.fields.find((x) => x.apiName === name); return f && "options" in f ? Object.fromEntries(f.options.map((o) => [o.value, o.label])) : {}; };
+    return { stage: optionsOfField("stage"), dealType: optionsOfField("dealType") };
+  }, [dealDesc]);
   // A joined Canon deal's stage and type read as the workspace names them, as a module field's labels do.
-  view = { ...view, labels: Object.fromEntries(Object.entries(view.labels).map(([b, l]) => [b, { ...(l as object), ...Object.fromEntries(((view.dealJoins as Record<string, string[]> | undefined)?.[b] ?? []).flatMap((j) => [[`${j}.stage`, dealLabels.stage], [`${j}.dealType`, dealLabels.dealType]])) }])) as typeof view.labels };
+  const labels = useMemo(() => Object.fromEntries(Object.entries(view.labels).map(([b, l]) => [b, { ...(l as object), ...Object.fromEntries((dealJoins?.[b] ?? []).flatMap((j) => [[`${j}.stage`, dealLabels.stage], [`${j}.dealType`, dealLabels.dealType]])) }])) as typeof view.labels, [view.labels, dealJoins, dealLabels]);
+  view = useMemo(() => ({ ...view, labels }), [view, labels]);
   const [dialog, setDialog] = useState<{ ref: OpRef; row?: Doc; from?: Doc } | null>(null);
   const [moving, setMoving] = useState<{ ref: TransitionRef; doc: Doc; fields: FieldInfo[]; fixed: Record<string, unknown>; initial?: Record<string, unknown>; choices?: Choice[]; from?: { row?: Doc; rowLink?: string } } | null>(null);
   const [calling, setCalling] = useState<{ ref: CallRef; row?: Doc } | null>(null);
@@ -470,7 +503,7 @@ function Page({ view, query, setQuery, more, addWait, embedded, fallback, frame 
   const runExport = useAction(api.modules.exportFile);
   const runPdf = useAction(api.modules.pagePdf);
   const [results, setResults] = useState<Record<string, unknown>>({});
-  const [rowHover, setRowHover] = useState<Record<string, string | null>>({});
+  const [rowHover] = useState(hoverStore);
   const waitFor = (a: ActionRef, row?: Doc, result?: unknown) => {
     const w = "wait" in a ? a.wait : undefined;
     if (!w) return;
@@ -486,7 +519,7 @@ function Page({ view, query, setQuery, more, addWait, embedded, fallback, frame 
   const setResult = (call: string, value: unknown) => setResults((r) => { const next = { ...r }; if (value === undefined) delete next[call]; else next[call] = value; return next; });
   const base = `/dashboard/m/${view.module.slug}`;
   // Members who left still read by name (a past rep on a statement).
-  const members = new Map([...(view.inactive ?? []), ...view.members].map((m) => [m.id, m.name]));
+  const members = useMemo(() => new Map([...(view.inactive ?? []), ...view.members].map((m) => [m.id, m.name])), [view.inactive, view.members]);
   const { loads, loaded, runLoad } = usePageCallLoads(`${view.orgId}:${view.userId ?? ""}`, view.module.slug,
     view.loads as PageLoads, runCall, fallback !== undefined);
   const refresh = useRef<symbol | null>(null);
@@ -519,11 +552,12 @@ function Page({ view, query, setQuery, more, addWait, embedded, fallback, frame 
     void move({ module: view.module.slug, machine: onOpen.machine, name: onOpen.transition, key: openDoc.key, expect: openDoc.version }).catch(() => undefined);
   }, [openKey]); // eslint-disable-line react-hooks/exhaustive-deps
   // A loaded value reads in text as a bound doc does: `{$<bind>.<field>}`.
-  const loadedDocs = Object.fromEntries(Object.entries(loaded).flatMap(([b, l]) => (l.value !== undefined ? [[b, { key: "", version: 0, owner: null, data: (typeof l.value === "object" && l.value !== null ? l.value : { value: l.value }) as Record<string, unknown> }]] : [])));
+  const loadedDocs = useMemo(() => Object.fromEntries(Object.entries(loaded).flatMap(([b, l]) => (l.value !== undefined ? [[b, { key: "", version: 0, owner: null, data: (typeof l.value === "object" && l.value !== null ? l.value : { value: l.value }) as Record<string, unknown> }]] : []))), [loaded]);
   // `{$query.<name>}` reads the URL's parameters; a list read short counts as "50+".
-  const short = new Set(Object.entries(view.lists as Record<string, { complete: boolean }>).flatMap(([b, l]) => (l.complete ? [] : [b])));
+  const short = useMemo(() => new Set(Object.entries(view.lists as Record<string, { complete: boolean }>).flatMap(([b, l]) => (l.complete ? [] : [b]))), [view.lists]);
   // `{$notifications.unread}`: the caller's unread notifications from this module (a rep's "3 unread messages").
-  const text: TextScope = { dealLabels, binds: { ...view.data, ...loadedDocs, query: { key: "", version: 0, owner: null, data: query }, notifications: { key: "", version: 0, owner: null, data: view.notifications } }, members, currency: view.currency, decimals: view.decimals, labels: view.labels, refs: view.refLabels, formats: view.formats as Record<string, Record<string, string>>, files: view.files, short, fiscalYearStartMonth: view.fiscalYearStartMonth };
+  const text: TextScope = useMemo(() => ({ dealLabels, binds: { ...view.data, ...loadedDocs, query: { key: "", version: 0, owner: null, data: query }, notifications: { key: "", version: 0, owner: null, data: view.notifications } }, members, currency: view.currency, decimals: view.decimals, labels: view.labels, refs: view.refLabels, formats: view.formats as Record<string, Record<string, string>>, files: view.files, short, fiscalYearStartMonth: view.fiscalYearStartMonth }),
+    [dealLabels, view.data, loadedDocs, query, view.notifications, members, view.currency, view.decimals, view.labels, view.refLabels, view.formats, view.files, short, view.fiscalYearStartMonth]);
   const params = view.params as Record<string, string>;
 
   const value = (x: PageExpr | undefined): string | undefined => (x === undefined || x === null ? undefined : typeof x !== "object" ? String(x) : "route" in x ? params[x.route]
@@ -681,7 +715,8 @@ function Page({ view, query, setQuery, more, addWait, embedded, fallback, frame 
     // On a call's row an update names its doc by key; a create takes its values from the row.
     setDialog({ ref: a, row: target ?? undefined, from: row });
   };
-  const reportEnv: ReportEnv = { currency: view.currency, module: view.module.slug, dashboards: view.dashboards, readOnly: !!view.preview, members: view.members, palette: view.reports as Record<string, Palette>, query, setQuery, fiscalYearStartMonth: view.fiscalYearStartMonth };
+  const reportEnv: ReportEnv = useMemo(() => ({ currency: view.currency, module: view.module.slug, dashboards: view.dashboards, readOnly: !!view.preview, members: view.members, palette: view.reports as Record<string, Palette>, query, setQuery, fiscalYearStartMonth: view.fiscalYearStartMonth }),
+    [view.currency, view.module.slug, view.dashboards, view.preview, view.members, view.reports, query, setQuery, view.fiscalYearStartMonth]);
   const editor: EditorAccess = {
     allowed: (ref) => !!view.calls[ref.call]?.allowed && !view.preview,
     invoke: async (ref: EditorCall, row: Doc, inputs: Record<string, unknown>) => {
@@ -693,7 +728,7 @@ function Page({ view, query, setQuery, more, addWait, embedded, fallback, frame 
       return out.value;
     },
   };
-  const ctx: Ctx = { editor, view, text, run, base, value, results, setResult, query, setQuery, more, formValue, loaded, reload, reloadAll, reportEnv, rowHover, hoverRow: (param, key) => setRowHover((prev) => prev[param] === key ? prev : { ...prev, [param]: key }), go: (href) => router.push(href) };
+  const ctx: Ctx = { editor, view, text, run, base, value, results, setResult, query, setQuery, more, formValue, loaded, reload, reloadAll, reportEnv, rowHover, hoverRow: rowHover.set, go: (href) => router.push(href) };
   // An op dialog's own fields, with their labels, help and options (a plan picked by its name).
   const dialogShape = dialog?.ref.fields?.flatMap((f) => { const at = view.ops[dialog.ref.op].fields.find((x) => x.field === f.field); const scope = dialog.from ?? dialog.row; return at ? [pageField({ ...at, label: renderText(f.label, scope ? { ...ctx.text, row: scope } : ctx.text), ...(f.widget ? { widget: f.widget } : {}) }, f, ctx, scope)] : []; });
 
@@ -825,6 +860,13 @@ const shows = (n: Node, ctx: Ctx): boolean => nodeShows(n.when, ctx.text.binds);
 
 type Of<C extends ComponentName> = Extract<Node, { c: C }>;
 /** The component vocabulary: each name a module page may use, and the Canon component that draws it. */
+/** A published form's public link, in full once the browser knows its origin, with Copy and Open. */
+function PublicFormLink({ path }: { path: string }) {
+  const origin = useOrigin();
+  const url = `${origin}${path}`;
+  return <div className="flex items-center gap-3"><code>{url}</code><button type="button" onClick={() => void copyText(origin ? url : `${window.location.origin}${path}`)}>Copy</button><a href={path} target="_blank" rel="noreferrer">Open</a></div>;
+}
+
 const RENDERERS: { [C in ComponentName]: (n: Of<C>, ctx: Ctx) => ReactNode } = {
   prose: (n, ctx) => <ModuleProse text={renderText(n.text, ctx.text)} />,
   header: (n, ctx) => (
@@ -871,7 +913,7 @@ const RENDERERS: { [C in ComponentName]: (n: Of<C>, ctx: Ctx) => ReactNode } = {
   setMap: (n, ctx) => {
     const value = ctx.loaded[n.from]?.value;
     if (value === undefined) return <p className="text-sm text-muted-foreground">{ctx.loaded[n.from]?.error ? NOT_LOADED : "Loading…"}</p>;
-    return <ModuleSetMap icp={ctx.view.module.id === "@canon/icps"} showQuery={ctx.view.role === "admin"} n={n} value={value} query={ctx.query} setQuery={ctx.setQuery} hovered={ctx.rowHover[n.selection.param] ?? null}
+    return <HoveredSetMap store={ctx.rowHover} param={n.selection.param} icp={ctx.view.module.id === "@canon/icps"} showQuery={ctx.view.role === "admin"} n={n} value={value} query={ctx.query} setQuery={ctx.setQuery}
       hover={(key) => ctx.hoverRow(n.selection.param, key)} text={(row, t) => renderText(t, row ? { ...ctx.text, row: { key: row.key, version: 0, owner: null, data: row } } : ctx.text)} />;
   },
   form: (n, ctx) => <InlineForm n={n} ctx={ctx} />,
@@ -906,7 +948,7 @@ const RENDERERS: { [C in ComponentName]: (n: Of<C>, ctx: Ctx) => ReactNode } = {
     if (doc?.data.status === "live" && (!publisher || publisher.role !== "admin")) return <p role="status">Form paused: its publisher is no longer an active administrator.</p>;
     const id = doc?.data.publicId;
     const path = typeof id === "string" && /^[a-zA-Z0-9_-]{22}$/.test(id) ? `/f/${id}` : null;
-    return path ? <div className="flex items-center gap-3"><code>{typeof window === "undefined" ? path : `${window.location.origin}${path}`}</code><button type="button" onClick={() => void navigator.clipboard.writeText(`${window.location.origin}${path}`)}>Copy</button><a href={path} target="_blank" rel="noreferrer">Open</a></div> : null;
+    return path ? <PublicFormLink path={path} /> : null;
   },
   shareLinks: (n, ctx) => {
     const doc = ctx.view.data[n.from] as Doc | null;
@@ -1212,7 +1254,9 @@ function Thread({ n, ctx }: { n: Of<"thread">; ctx: Ctx }) {
     if (!post || !draft.trim()) return;
     setBusy(true);
     try {
-      await op({ module: ctx.view.module.slug, op: post.op, parentKey: parent, data: { [post.field]: draft.trim() } });
+      // The post's `fixed` values (a message's kind, a flag) go with the text, read as an action's fixed values are.
+      const fixed = formArguments(post.fixed ?? {}, (x) => ctx.formValue(x, ctx.text.row as Doc | undefined));
+      await op({ module: ctx.view.module.slug, op: post.op, parentKey: parent, data: { ...fixed, [post.field]: draft.trim() } });
       setDraft("");
     } catch (e) { toast.error(getErrorMessage(e)); } finally { setBusy(false); }
   }
@@ -1500,7 +1544,7 @@ function current(a: ActionRef, ctx: Ctx, row?: Doc): boolean {
   if (!("navigate" in a) || row || a.report) return false;
   const [path, qs = ""] = navigateHref(a, ctx).split("?");
   const here = `${ctx.base}/${fillPath(ctx.view.page.path, ctx.view.params as Record<string, string>)}`;
-  return decodeURIComponent(path) === decodeURIComponent(here) && [...new URLSearchParams(qs).entries()].every(([k, v]) => (ctx.query[k] ?? "") === v);
+  return safeDecode(path) === safeDecode(here) && [...new URLSearchParams(qs).entries()].every(([k, v]) => (ctx.query[k] ?? "") === v);
 }
 /** Row actions shown as buttons before the rest fold into a More menu. */
 const ROW_BUTTONS = 3;
@@ -2369,7 +2413,7 @@ function CopyButton({ text }: { text: string }) {
   return (
     <button type="button" aria-label={`Copy ${text}`} title={`Copy ${text}`}
       className="inline-flex size-5 items-center justify-center text-muted-foreground opacity-0 hover:text-foreground focus-visible:opacity-100 group-hover/cell:opacity-100 print:hidden"
-      onClick={() => { void navigator.clipboard.writeText(text).then(() => toast.success(`Copied ${text}`), () => toast.error("Your browser didn't let Canon copy that.")); }}>
+      onClick={() => { void copyText(text, { success: `Copied ${text}`, failure: "Your browser didn't let Canon copy that." }); }}>
       <Copy className="size-3" />
     </button>
   );
@@ -3147,9 +3191,16 @@ function Grid({ n, ctx }: { n: Of<"grid">; ctx: Ctx }) {
   const fromText = (t: string) => { if (t.trim() === "") return undefined; const x = Number(t.replace(/[\s,$%€£]/g, "")); return !Number.isFinite(x) ? NaN : widget === "money" ? Math.round(x * 100) : widget === "percent" ? x / 100 : x; };
   // `cells`: each cell its own doc of another list, found by the row's key and the column's (a quota per rep and month).
   const per = n.cells;
-  const cellDocs = per ? rowsOf(ctx, per.from) : [];
-  const cellDoc = (r: Doc, k: string) => cellDocs.find((d) => String(valueAt(d, per!.row) ?? "") === r.key && String(valueAt(d, per!.column) ?? "") === k);
-  const startOf = (r: Doc) => Object.fromEntries(items.map((it) => [it.key, toText(per ? cellDoc(r, it.key)?.data[n.field] : (r.data[n.field] as Record<string, unknown> | undefined)?.[it.key])]));
+  // Indexed by row and column once per render: a scan per cell made a reps-by-months grid quadratic.
+  const cellIndex = new Map<string, Doc>();
+  if (per) for (const d of rowsOf(ctx, per.from)) { const at = `${String(valueAt(d, per.row) ?? "")}\u0000${String(valueAt(d, per.column) ?? "")}`; if (!cellIndex.has(at)) cellIndex.set(at, d); }
+  const cellDoc = (r: Doc, k: string) => cellIndex.get(`${r.key}\u0000${k}`);
+  const starts = new Map<string, Record<string, string>>();
+  const startOf = (r: Doc) => {
+    let got = starts.get(r.key);
+    if (!got) { got = Object.fromEntries(items.map((it) => [it.key, toText(per ? cellDoc(r, it.key)?.data[n.field] : (r.data[n.field] as Record<string, unknown> | undefined)?.[it.key])])); starts.set(r.key, got); }
+    return got;
+  };
   // Edits per row with the version they started from: a live update to a row keeps them, and Save expects that version,
   // so a row changed meanwhile is refused and named rather than overwritten. A row's edits go once it saves, or on Discard.
   // A grid of cell docs expects each cell doc's version as the page read it.
@@ -3177,6 +3228,7 @@ function Grid({ n, ctx }: { n: Of<"grid">; ctx: Ctx }) {
   async function save() {
     setBusy(true);
     let done = 0;
+    let anySaved = false;
     const failed: string[] = [];
     for (const r of changed) {
       if (per) {
@@ -3190,9 +3242,22 @@ function Grid({ n, ctx }: { n: Of<"grid">; ctx: Ctx }) {
             if (doc && was === null) throw new Error("someone set this cell meanwhile; Discard to see it");
             if (doc) await op({ module: ctx.view.module.slug, op: n.op, key: doc.key, expect: was ?? doc.version, ...(v === undefined ? { data: {}, unset: [n.field] } : { data: { [n.field]: v } }) });
             else if (v !== undefined && per.create) await op({ module: ctx.view.module.slug, op: per.create, data: { [per.row]: r.key, [per.column]: it.key, [n.field]: v, ...Object.fromEntries(Object.entries(per.fixed ?? {}).flatMap(([k, x]) => { const fv = ctx.formValue(x); return fv === undefined || fv === null ? [] : [[k, fv]]; })) } });
+            anySaved = true;
+            // A saved cell leaves the edits at once, so a failure elsewhere in the row never resends it on the next Save.
+            setEdits((e) => {
+              const was = e[r.key];
+              if (!was) return e;
+              const rest = { ...was.cells };
+              delete rest[it.key];
+              const versions = { ...was.versions };
+              delete versions[it.key];
+              const next = { ...e };
+              if (Object.keys(rest).length) next[r.key] = { ...was, cells: rest, versions }; else delete next[r.key];
+              return next;
+            });
           } catch (e) { ok = false; failed.push(`${rowLabel(r)}, ${colLabel(it)}: ${getErrorMessage(e)}`); }
         }
-        if (ok) { done++; setEdits((e) => { const rest = { ...e }; delete rest[r.key]; return rest; }); }
+        if (ok) done++;
         continue;
       }
       const next: Record<string, number> = { ...((r.data[n.field] as Record<string, number> | undefined) ?? {}) };
@@ -3206,7 +3271,7 @@ function Grid({ n, ctx }: { n: Of<"grid">; ctx: Ctx }) {
     }
     setBusy(false);
     // As every other write does, a save re-runs the page's loaded calls: a summary under the grid reads the new values.
-    if (done) ctx.reloadAll();
+    if (done || anySaved) ctx.reloadAll();
     if (failed.length) toast.error(`${done} saved. ${failed.slice(0, 3).join("; ")}`); else toast.success(`${done} ${done === 1 ? "row" : "rows"} saved`);
   }
   const sum = (it: { key: string }) => rows.reduce((k, r) => { const v = fromText(cellOf(r, it.key)); return k + (typeof v === "number" && !Number.isNaN(v) ? v : 0); }, 0);
@@ -3372,7 +3437,7 @@ function BulkStatus({ n, ctx }: { n: Of<"bulkStatus">; ctx: Ctx }) {
           <p className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-medium">{n.label ? renderText(n.label, ctx.text) : b.label}: {b.state === "moving" ? "moving its docs" : `stopped. ${b.count} ${b.count === 1 ? "doc" : "docs"} refused to move, so this waits here until ${b.count === 1 ? "it moves" : "they move"}.`}</span>
             {b.canRetry && (
-              <button type="button" className={btn} disabled={busy} onClick={async () => {
+              <button type="button" className={btn} disabled={busy || !!ctx.view.preview} title={ctx.view.preview ?? undefined} onClick={async () => {
                 setBusy(true);
                 try { await retry({ module: ctx.view.module.slug, machine: b.machine, transition: b.via, key: doc.key }); toast.success(`${b.label}: retrying`); }
                 catch (e) { toast.error(getErrorMessage(e)); } finally { setBusy(false); }

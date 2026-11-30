@@ -31,7 +31,11 @@ export function DataSection({ section, record, fields, pageObject = "deal", cont
   const [state, setState] = useState<{ key: string; answer?: Answer; error?: string }>();
   const [generation, setGeneration] = useState(0);
   const [saved, setSaved] = useState<BoardSaves>({ n: 0, saves: [] });
-  useRecordsSaved((saves) => { setSaved((s) => ({ n: s.n + 1, saves })); setGeneration((g) => g + 1); });
+  // Only saves of what this section reads (or saves that don't say what they changed) reload it, unless the queried
+  // object has computed/rollup fields that can change when a related object is edited.
+  const reads = typeof (section.query as { object?: unknown }).object === "string" ? (section.query as { object: string }).object : undefined;
+  const hasComputed = !state?.answer || state.answer.fields.some((f) => f.type === "formula");
+  useRecordsSaved((saves) => { setSaved((s) => ({ n: s.n + 1, saves })); setGeneration((g) => g + 1); }, { object: hasComputed ? undefined : reads });
   const key = JSON.stringify([section.query, record, fields, generation]);
   useEffect(() => {
     let live = true;
@@ -66,8 +70,10 @@ export function DataSection({ section, record, fields, pageObject = "deal", cont
       const started = Date.now();
       let answer = await load();
       const cursor = () => "aggregate" in answer ? answer.aggregate.projectedThrough : "rows" in answer ? answer.rows?.projectedThrough : undefined;
-      while (live && cursor() && !projectedPast(cursor()!, saved.saves) && Date.now() - started < 4000) {
-        await new Promise((resolve) => setTimeout(resolve, 150));
+      // Ask again until the read has caught up with the saves, waiting longer each time (150ms, 300ms, 600ms ...),
+      // for at most 4 seconds.
+      for (let wait = 150; live && cursor() && !projectedPast(cursor()!, saved.saves) && Date.now() - started < 4000; wait = Math.min(wait * 2, 1200)) {
+        await new Promise((resolve) => setTimeout(resolve, wait));
         if (!live) return answer;
         answer = await load();
       }

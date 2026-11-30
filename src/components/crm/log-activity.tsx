@@ -14,6 +14,7 @@ import { RECORDS_SAVED, useRecordDraft } from "@/components/records/record-conte
 import { useCommands } from "@/components/shell/command-palette";
 import { TASKS_CHANGED } from "@/components/tasks/due-count";
 import { SelectField } from "@/components/ui/select";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 export type Save = { shard: number; seq: number };
 
 export function optionsOf(object: ActivityObject, field: string): readonly PicklistOption[] {
@@ -59,22 +60,23 @@ export function LogActivity({ targets, contacts = [], onLogged, label = (kind) =
   const [outcome, setOutcome] = useRecordDraft(`${prefix}-outcome`, "");
   const [contactId, setContactId] = useRecordDraft(`${prefix}-contact`, "");
   const [saving, setSaving] = useState(false);
+  const [confirmDialog, ask] = useConfirm();
   const controls = composer?.controls ?? available.map((kind) => ({ kind, label: label(kind), disabled: false }));
   const enabled = (kind: ActivityComposerKind) => controls.some((control) => control.kind === kind && !control.disabled) &&
     (kind === "email" ? Boolean(composer?.email) : available.includes(kind));
   const active = kind !== null && enabled(kind) ? kind : null;
   const fieldClass = composer ? "w-full min-w-0 max-w-full border border-border bg-background px-2 record-field-row record-value" : input;
 
-  function open(next: ActivityComposerKind) {
+  async function open(next: ActivityComposerKind) {
     if (saving || !enabled(next)) return;
-    if (next !== kind && text.trim() && !window.confirm("Discard the activity draft and start another?")) return;
+    if (next !== kind && text.trim() && !(await ask({ title: "Discard the activity draft?", description: "The draft is lost and another activity starts.", confirmLabel: "Discard draft", destructive: true }))) return;
     setKind(next === kind ? null : next);
     if (next !== kind) {
       setText(""); setDate(""); setWhen(nowLocal()); setOutcome("");
     }
   }
 
-  useCommands(composer ? [] : available.map((object) => ({ id: `activity-${object}`, label: label(object), run: () => open(object), disabled: saving, group: "This record" })), "record");
+  useCommands(composer ? [] : available.map((object) => ({ id: `activity-${object}`, label: label(object), run: () => void open(object), disabled: saving, group: "This record" })), "record");
 
   function valuesFor(object: ActivityObject): Record<string, string | number | null> {
     const at = new Date(when).getTime();
@@ -119,10 +121,11 @@ export function LogActivity({ targets, contacts = [], onLogged, label = (kind) =
 
   return (
     <div className={composer ? "grid record-field-grid" : "mb-3"}>
+      {confirmDialog}
       <div className={composer ? "flex flex-wrap record-field-grid" : "flex gap-1"} role={composer ? "group" : undefined} aria-label={composer ? "Log an activity" : undefined}>
         {controls.map(({ kind, label }) => composer
-          ? <button key={kind} type="button" aria-pressed={active === kind} className={cn(btn, active === kind && "bg-muted")} disabled={saving || !enabled(kind)} onClick={() => open(kind)}>{label}</button>
-          : <Button key={kind} type="button" size="xs" variant={active === kind ? "secondary" : "outline"} disabled={saving} onClick={() => open(kind)}>{label}</Button>)}
+          ? <button key={kind} type="button" aria-pressed={active === kind} className={cn(btn, active === kind && "bg-muted")} disabled={saving || !enabled(kind)} onClick={() => void open(kind)}>{label}</button>
+          : <Button key={kind} type="button" size="xs" variant={active === kind ? "secondary" : "outline"} disabled={saving} onClick={() => void open(kind)}>{label}</Button>)}
       </div>
       {active === "email" && composer?.email}
       {active && active !== "email" && (

@@ -27,6 +27,7 @@ import { ReportChart } from "./report-chart";
 import { ReportTable } from "./report-table";
 import { StageHistoryView } from "./stage-history";
 import { SelectField } from "@/components/ui/select";
+import { useRouter } from "next/navigation";
 
 const control = "border border-border bg-background px-2 py-1 text-xs";
 const STANDARD = [
@@ -231,13 +232,15 @@ function useReportHeader({ spec, active, dirty, canChange, onSaved }: { spec: Re
   const [naming, setNaming] = useState<{ name: string; shared: boolean } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
-  const act = async (fn: () => Promise<unknown>, done: string) => {
+  // Resolves whether it worked, never rejects: the failure is the toast, and the caller's next step runs only on success.
+  const act = async (fn: () => Promise<unknown>, done: string): Promise<boolean> => {
     try {
       await fn();
       void toast.success(done);
+      return true;
     } catch (e) {
       void toast.error(getErrorMessage(e));
-      throw e;
+      return false;
     }
   };
   const id = active?._id as Id<"reports"> | undefined;
@@ -247,15 +250,15 @@ function useReportHeader({ spec, active, dirty, canChange, onSaved }: { spec: Re
       { id: "report-rename", label: "Rename", onClick: () => { setNaming(null); setRenaming(active.name); } },
       { id: "report-share", label: active.shared ? "Make private" : "Share", onClick: () => void act(() => update({ reportId: id, shared: !active.shared }), active.shared ? "Now private" : "Shared with the workspace") },
       confirming
-        ? { id: "report-delete", label: "Delete for good", icon: <Trash2 className="size-3.5" />, onClick: () => void act(() => remove({ reportId: id }), "Report deleted").then(() => { setConfirming(false); onSaved(""); }) }
+        ? { id: "report-delete", label: "Delete for good", icon: <Trash2 className="size-3.5" />, onClick: () => void act(() => remove({ reportId: id }), "Report deleted").then((ok) => { if (ok) { setConfirming(false); onSaved(""); } }) }
         : { id: "report-delete", label: "Delete", icon: <Trash2 className="size-3.5" />, onClick: () => setConfirming(true) },
     ] : []),
     { id: "report-save-as", label: "Save as new", primary: !canChange, icon: <Save className="size-3.5" />, onClick: saveAsNew },
-    ...(canChange ? [{ id: "report-save", label: "Save", primary: true, icon: <Save className="size-3.5" />, disabled: !dirty, onClick: () => void act(() => update({ reportId: id, spec }), "Saved").then(() => onSaved()) }] : []),
+    ...(canChange ? [{ id: "report-save", label: "Save", primary: true, icon: <Save className="size-3.5" />, disabled: !dirty, onClick: () => void act(() => update({ reportId: id, spec }), "Saved").then((ok) => { if (ok) onSaved(); }) }] : []),
   ] : [{ id: "report-save-new", label: "Save report", primary: true, icon: <Save className="size-3.5" />, onClick: saveAsNew }];
 
   const form = renaming !== null && id ? (
-    <form className="flex flex-wrap items-center gap-2 text-xs" onSubmit={(e) => { e.preventDefault(); void act(() => update({ reportId: id, name: renaming }), "Renamed").then(() => setRenaming(null)); }}>
+    <form className="flex flex-wrap items-center gap-2 text-xs" onSubmit={(e) => { e.preventDefault(); void act(() => update({ reportId: id, name: renaming }), "Renamed").then((ok) => { if (ok) setRenaming(null); }); }}>
       <input aria-label="Report name" autoFocus className={cn(control, "text-sm")} value={renaming} onChange={(e) => setRenaming(e.target.value)} />
       <button type="submit" className="border border-primary px-2 py-1">Rename</button>
       <button type="button" onClick={() => setRenaming(null)} className="text-muted-foreground">Cancel</button>
@@ -263,7 +266,7 @@ function useReportHeader({ spec, active, dirty, canChange, onSaved }: { spec: Re
   ) : naming ? (
     <form className="flex flex-wrap items-center gap-2 text-xs" onSubmit={(e) => {
       e.preventDefault();
-      void act(async () => onSaved(await create({ name: naming.name, shared: naming.shared, spec })), "Report saved").then(() => setNaming(null));
+      void act(async () => onSaved(await create({ name: naming.name, shared: naming.shared, spec })), "Report saved").then((ok) => { if (ok) setNaming(null); });
     }}>
       <input aria-label="New report name" autoFocus placeholder="Report name" className={cn(control, "text-sm")} value={naming.name} onChange={(e) => setNaming({ ...naming, name: e.target.value })} />
       <label className="inline-flex items-center gap-1"><input type="checkbox" checked={naming.shared} onChange={(e) => setNaming({ ...naming, shared: e.target.checked })} /> Share with workspace</label>
@@ -350,11 +353,12 @@ function MeasureEditor({ spec, desc, def, onChange }: { spec: ReportSpec; desc: 
 
 /** Pin the saved report's chart to one of the caller's dashboards, or to a new one. */
 function PinControl({ reportId }: { reportId: Id<"reports"> }) {
+  const router = useRouter();
   const dashboards = useQuery(api.dashboards.list);
   const pin = useMutation(api.dashboards.pin);
   const [naming, setNaming] = useState<string | null>(null);
   const mine = (dashboards ?? []).filter((d) => d.mine);
-  const done = (id: string, name: string) => toast.success(`Pinned to ${name}`, { action: { label: "Open", onClick: () => { window.location.href = `/dashboard/dashboards?d=${id}`; } } });
+  const done = (id: string, name: string) => toast.success(`Pinned to ${name}`, { action: { label: "Open", onClick: () => router.push(`/dashboard/dashboards?d=${id}`) } });
   if (naming !== null) {
     return (
       <form className="flex items-center gap-1" onSubmit={(e) => {

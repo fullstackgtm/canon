@@ -18,6 +18,7 @@ export function ModuleDashboards({ title = "Dashboards", env }: { title?: string
   const save = useMutation(api.modules.saveDashboard);
   const remove = useMutation(api.modules.removeDashboard);
   const [name, setName] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
   const id = env.query.d;
   const active = boards?.find((d) => d._id === id);
   const open = (id: string | null) => env.setQuery({ d: id });
@@ -37,8 +38,11 @@ export function ModuleDashboards({ title = "Dashboards", env }: { title?: string
     {id && <p className="text-sm text-muted-foreground">This dashboard is not available.</p>}
     {name !== null && <form className="flex items-center gap-2" onSubmit={(e) => {
       e.preventDefault();
-      void save({ module: env.module, name }).then((id) => { setName(null); open(id); }).catch((e) => toast.error(getErrorMessage(e)));
-    }}><input aria-label="Dashboard name" autoFocus value={name} onChange={(e) => setName(e.target.value)} className={control} /><button type="submit" className={control} disabled={env.readOnly}>Create</button><button type="button" onClick={() => setName(null)}>Cancel</button></form>}
+      if (creating) return;
+      if (!name.trim()) return void toast.error("Name the dashboard to create it.");
+      setCreating(true);
+      void save({ module: env.module, name: name.trim() }).then((id) => { setName(null); open(id); }).catch((e) => toast.error(getErrorMessage(e))).finally(() => setCreating(false));
+    }}><input aria-label="Dashboard name" autoFocus value={name} onChange={(e) => setName(e.target.value)} className={control} /><button type="submit" className={control} disabled={env.readOnly || creating || !name.trim()}>{creating ? "Creating…" : "Create"}</button><button type="button" onClick={() => setName(null)}>Cancel</button></form>}
     {boards.length === 0 ? <p className="text-sm text-muted-foreground">No dashboards yet. Pin a saved report or create a dashboard.</p> : <ul className="divide-y divide-border border border-border">{boards.map((d) => <li key={d._id}>
       <Link href={`?d=${d._id}`} onClick={(e) => { e.preventDefault(); open(d._id); }} className="flex items-center justify-between p-3 hover:bg-muted"><span>{d.name}</span><span className="text-xs text-muted-foreground">{d.tiles.length} {d.tiles.length === 1 ? "tile" : "tiles"} · {d.shared ? "Shared" : "Private"}</span></Link>
     </li>)}</ul>}

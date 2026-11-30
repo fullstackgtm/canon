@@ -6,6 +6,7 @@ import { api } from "../../../../convex/_generated/api";
 import { Button } from "@/components/ui/button";
 import { getErrorMessage } from "@/lib/utils";
 import { toast } from "@/lib/toast";
+import { useOrigin } from "@/hooks/use-origin";
 
 /** Admins only: an export key for `canon workspace export`, shown once. */
 export function ExportSection() {
@@ -14,8 +15,9 @@ export function ExportSection() {
   const revoke = useMutation(api.workspaceTransfer.revokeExportKey);
   const [key, setKey] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // From the browser once it has hydrated, never read during render: the server has no window.
+  const origin = useOrigin();
   if (!status?.canExport) return null;
-  const origin = typeof window === "undefined" ? "" : window.location.origin;
   const run = (fn: () => Promise<unknown>) => {
     setBusy(true);
     fn().catch((cause) => toast.error(getErrorMessage(cause))).finally(() => setBusy(false));

@@ -29,7 +29,7 @@ import { useWorkspaceMoney } from "./money";
 import { DataResult } from "./data-section";
 import { DataForm } from "./data-write-section";
 import { createDataRecord, dataCreateFields } from "./data-create";
-import { RECORDS_SAVED, useRecordsSaved } from "./record-context";
+import { announceRecordsSaved, useRecordsSaved } from "./record-context";
 import { loadParentRecord, loadRecordRelation, relatedListHref, useReadableRecordObjects, type RelationSource } from "./record-relation-query";
 import { objectIcon } from "./object-icons";
 import { btn } from "./record-parts";
@@ -310,7 +310,7 @@ function RelatedCreate({ source, relation, desc, context, actions }: {
         <DialogTitle>New {desc.label.toLowerCase()}</DialogTitle>
         <DataForm query={DATA_QUERIES.form.parse({ object: desc.apiName, fields: fields.map((f) => f.apiName) })} desc={desc} initial={{}} team={team} buttons={[{ id: offer.action.id, label: "Create", disabled: false }]} onSubmit={async (values) => {
           const saves = await createDataRecord(client, desc, { ...values, [link.field]: link.id }, crypto.randomUUID());
-          window.dispatchEvent(new CustomEvent(RECORDS_SAVED, { detail: saves }));
+          announceRecordsSaved(saves, [desc.apiName]);
           setOpen(false);
         }} />
       </DialogContent>

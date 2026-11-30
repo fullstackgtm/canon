@@ -8,6 +8,7 @@ import { LoadingRows } from "@/components/dashboard";
 import { toast } from "@/lib/toast";
 import { getErrorMessage } from "@/lib/utils";
 import { SelectField } from "@/components/ui/select";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 
 type Draft = { teamId: Id<"teamGroups"> | null; name: string; leadId: string; memberIds: string[] };
 const btn = "border border-border px-3 py-1 text-xs hover:bg-muted disabled:opacity-40";
@@ -22,6 +23,7 @@ export function TeamsTab() {
   const createTeam = useMutation(api.permissions.createTeam);
   const updateTeam = useMutation(api.permissions.updateTeam);
   const removeTeam = useMutation(api.permissions.removeTeam);
+  const [confirmDialog, ask] = useConfirm();
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -50,6 +52,7 @@ export function TeamsTab() {
 
   return (
     <div className="space-y-4">
+      {confirmDialog}
       <div className="flex items-center justify-between">
         <p className="text-sm text-muted-foreground">Teams decide what &quot;their teams&apos; records&quot; means in Permissions.</p>
         <button onClick={() => setDraft({ teamId: null, name: "", leadId: "", memberIds: [] })} className={`${btn} border-primary`} disabled={busy}>New team</button>
@@ -96,7 +99,7 @@ export function TeamsTab() {
                 <td className="py-2">{t.memberIds.map((id) => nameOf.get(id) ?? "Former member").join(", ") || "None"}</td>
                 <td className="py-2 text-right">
                   <button className={btn} onClick={() => setDraft({ teamId: t.id, name: t.name, leadId: t.leadId ?? "", memberIds: [...t.memberIds] })}>Edit</button>{" "}
-                  <button className={btn} disabled={busy} onClick={() => { if (window.confirm(`Delete ${t.name}?`)) void run(() => removeTeam({ teamId: t.id }), "Team deleted"); }}>Delete</button>
+                  <button className={btn} disabled={busy} onClick={() => void ask({ title: `Delete ${t.name}?`, confirmLabel: "Delete team", destructive: true }).then((ok) => { if (ok) void run(() => removeTeam({ teamId: t.id }), "Team deleted"); })}>Delete</button>
                 </td>
               </tr>
             ))}

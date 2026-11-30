@@ -19,6 +19,7 @@ import type { AdditivePoint } from "../recipes/points.ts";
 import { slowPattern, unsafePattern } from "../recipes/regex.ts";
 import { parseRecipe } from "../recipes/md/parse.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
+import * as safeUrl from "../convex/lib/safeUrl.ts";
 
 const require = createRequire(import.meta.url);
 type Fn = { handler: (ctx: unknown, args: unknown) => Promise<unknown> };
@@ -28,6 +29,7 @@ const user = { _id: "user", orgId: "org", role: "admin" };
 const caller = { orgId: "org", userId: "user", access: {} };
 const stubs: Record<string, unknown> = {
   "./lib/integrationsAvailable.ts": integrations,
+  "./lib/safeUrl.ts": safeUrl,
   "convex/values": values,
   "./_generated/server": { action: register, internalMutation: register, internalQuery: register },
   "./_generated/api": { api: {}, internal: { dealPlays: { load: "load", apply: "apply" }, dealCommittee: { dealPeople: "dealPeople" } } },

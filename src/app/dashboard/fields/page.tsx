@@ -20,6 +20,7 @@ import { cn, getErrorMessage } from "@/lib/utils";
 import { toast } from "@/lib/toast";
 import { SelectField } from "@/components/ui/select";
 import type { FactValue } from "../../../../convex/lib/canon/policy";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 
 type Field = NonNullable<ReturnType<typeof useQuery<typeof api.researchAgents.list>>>["agents"][number];
 type Run = NonNullable<Field["latestRun"]>;
@@ -81,6 +82,7 @@ function FieldRow({ field, canEditGate, canRefresh }: { field: Field; canEditGat
   const [showAnswers, setShowAnswers] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const run = field.latestRun;
   const running = run?.status === "running";
   const paused = field.agent.status !== "active";
@@ -145,17 +147,17 @@ function FieldRow({ field, canEditGate, canRefresh }: { field: Field; canEditGat
           <button
             type="button"
             aria-label={`Delete ${field.label}`}
-            onClick={() => {
-              if (confirm(`Delete “${field.label}”? Answers already recorded stay in the ledger.`)) {
-                void remove({ slug: field.slug }).catch((e) => toast.error(getErrorMessage(e)));
-              }
-            }}
+            onClick={() => setDeleting(true)}
             className="p-1.5 text-muted-foreground hover:text-destructive"
           >
             <Trash2 className="size-4" />
           </button>
         </div>
         {editing && <AiFieldDialog open onOpenChange={setEditing} field={field} />}
+        {deleting && (
+          <ConfirmDialog title={`Delete “${field.label}”?`} description="Answers already recorded stay in the ledger." confirmLabel="Delete field" destructive
+            onConfirm={async () => { await remove({ slug: field.slug }); }} onClose={() => setDeleting(false)} />
+        )}
         <RunPreviewDialog target={previewing ? { slug: field.slug, label: field.label, entityType: field.entityType } : null} filter={{}} onClose={() => setPreviewing(false)} onStart={start} />
         </td>
       </tr>
