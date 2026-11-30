@@ -10,7 +10,7 @@ import { scoreProspectAgainstIcp } from "../engine/src/icp.ts";
 import { signApproval } from "../engine/src/integrity.ts";
 import { mergeSnapshots, normalizeDomain } from "../engine/src/merge.ts";
 import { buildStripeBackfillPlan } from "../engine/src/backfill.ts";
-import { buildRevenueContracts, type StripeRevenueInvoice, type StripeRevenueSubscription } from "../engine/src/revenueContracts.ts";
+import { bookingDeal, buildRevenueContracts, type StripeRevenueInvoice, type StripeRevenueSubscription } from "../engine/src/revenueContracts.ts";
 import type { CanonicalGtmSnapshot, GtmConnector, PatchOperation, PatchPlan } from "../engine/src/types.ts";
 import { listRowsInMemory, listViewDef, registerListDef, registerListRow, type ListRow } from "../convex/lib/objects/listSpec.ts";
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
@@ -294,6 +294,22 @@ test("adding invoices never changes how many deals the backfill books", () => {
     const deals = book(invoices.slice(0, cut));
     assert.equal(deals.length, subscriptions.length);
     assert.deepEqual(book(invoices), deals);
+  }, settings);
+});
+
+test("a contract's Canon booking is its MRR at its start date, whatever invoices arrive", () => {
+  hegel.test((tc) => {
+    const { subscriptions, invoices } = revenueFixture(tc);
+    const cut = tc.draw(gs.integers({ minValue: 0, maxValue: invoices.length }));
+    const bookings = (rows: StripeRevenueInvoice[]) =>
+      buildRevenueContracts(subscriptions, rows).contracts.map((contract) => {
+        const out = bookingDeal(contract);
+        assert.ok(out.ok);
+        assert.equal(out.deal.closeDate, contract.startDate);
+        assert.equal(out.deal.amountCents, contract.mrr === undefined ? undefined : Math.round(contract.mrr * 100));
+        return out.deal;
+      });
+    assert.deepEqual(bookings(invoices), bookings(invoices.slice(0, cut)));
   }, settings);
 });
 

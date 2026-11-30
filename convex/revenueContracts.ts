@@ -7,7 +7,8 @@ import { requireUnrestricted } from "./permissions";
  * contract per subscription, each invoice attached to its contract. Written
  * only by the read-only Stripe import (stripeActions.importRevenue); keyed by
  * Stripe ids so re-importing is an idempotent upsert. Deals are never created
- * here; bookings go through the governed backfill plan.
+ * on import: a person approves each booking on the Stripe import page
+ * (stripeActions.approveBookings), and a contract keeps its deal after that.
  */
 
 const line = v.object({
@@ -77,7 +78,9 @@ export const upsertContractsInternal = internalMutation({
         .unique();
       const row = { ...contract, orgId: args.orgId, source: "stripe" as const, importedAt: args.importedAt };
       if (existing) {
-        await ctx.db.replace("revenueContracts", existing._id, row);
+        // A re-import keeps the booking a person approved.
+        const { dealId, dealStreamId, companyId, bookedAt } = existing;
+        await ctx.db.replace("revenueContracts", existing._id, { ...row, ...(dealId ? { dealId } : {}), ...(dealStreamId ? { dealStreamId } : {}), ...(companyId ? { companyId } : {}), ...(bookedAt ? { bookedAt } : {}) });
         updated += 1;
       } else {
         await ctx.db.insert("revenueContracts", row);

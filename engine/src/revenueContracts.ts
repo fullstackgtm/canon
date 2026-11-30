@@ -9,6 +9,7 @@
  *
  * Pure: no I/O, no Node-only imports. Amounts are major units.
  */
+import { FREE_EMAIL_DOMAINS } from "./freeEmailDomains.ts";
 
 /** One recurring or one-off price on a subscription. */
 export type StripeRevenueLine = {
@@ -213,4 +214,62 @@ export function bookableContracts(contracts: RevenueContract[]): RevenueContract
     (contract) =>
       contract.collected > 0 || contract.stripeStatus === "active" || contract.stripeStatus === "trialing" || contract.stripeStatus === "past_due",
   );
+}
+
+/** The closed-won deal a contract books: one per subscription, never one per invoice. */
+export type BookingDeal = {
+  name: string;
+  /** YYYY-MM-DD: the subscription's start. */
+  closeDate: string;
+  currency: string;
+  /** Whole cents: the monthly booking amount; absent when MRR is unknown (metered). */
+  amountCents?: number;
+  mrrCents?: number;
+  arrCents?: number;
+  /** Months between start and end, when the contract has an end. */
+  contractLengthMonths?: number;
+};
+
+/**
+ * The company a contract books under: the customer's name (else its billing
+ * domain) and the billing domain when it is a company's, not a free mailbox's.
+ */
+export function bookingCompany(
+  contract: Pick<RevenueContract, "customerName" | "customerDomain" | "customerEmail">,
+): { name: string; domain?: string } | undefined {
+  const raw = contract.customerDomain?.trim().toLowerCase();
+  const domain = raw && !FREE_EMAIL_DOMAINS.has(raw) ? raw : undefined;
+  const name = contract.customerName?.trim() || domain || contract.customerEmail?.trim();
+  return name ? { name, ...(domain ? { domain } : {}) } : undefined;
+}
+
+/**
+ * The deal for one contract, or why it can't be booked. The amount is the
+ * monthly booking (MRR), so later invoices never inflate it.
+ */
+export function bookingDeal(
+  contract: Pick<RevenueContract, "customerName" | "customerDomain" | "customerEmail" | "startDate" | "endDate" | "currency" | "mrr" | "arr" | "billingInterval">,
+): { ok: true; deal: BookingDeal } | { ok: false; reason: string } {
+  if (!contract.startDate || !/^\d{4}-\d{2}-\d{2}$/.test(contract.startDate)) return { ok: false, reason: "The subscription has no start date" };
+  const company = bookingCompany(contract)?.name;
+  const cents = (value: number | undefined) => (value === undefined ? undefined : Math.round(value * 100));
+  const mrrCents = cents(contract.mrr);
+  let contractLengthMonths: number | undefined;
+  if (contract.endDate && /^\d{4}-\d{2}-\d{2}$/.test(contract.endDate)) {
+    const [sy, sm] = contract.startDate.split("-").map(Number);
+    const [ey, em] = contract.endDate.split("-").map(Number);
+    const months = (ey - sy) * 12 + (em - sm);
+    if (months > 0) contractLengthMonths = months;
+  }
+  const label = contract.billingInterval ? `${contract.billingInterval}ly`.replace("dayly", "daily").replace(/^(\d+) (\w+)ly$/, "every $1 $2s") : "subscription";
+  return {
+    ok: true,
+    deal: {
+      name: `${company ?? "Stripe customer"} · Stripe ${label === "subscription" ? "subscription" : `${label} subscription`}`.slice(0, 200),
+      closeDate: contract.startDate,
+      currency: (contract.currency ?? "usd").toUpperCase(),
+      ...(mrrCents !== undefined ? { amountCents: mrrCents, mrrCents, arrCents: cents(contract.arr) ?? mrrCents * 12 } : {}),
+      ...(contractLengthMonths !== undefined ? { contractLengthMonths } : {}),
+    },
+  };
 }
