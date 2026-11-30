@@ -69,3 +69,22 @@ test("a manager can't be someone in the member's own reporting line, by hand or 
   await users.importReportingLines.handler({ db }, { rows, apply: true });
   assert.deepEqual(db.rows("users").map((u) => [u._id, u.managerId ?? null]), [["ada", null], ["mo", "ada"], ["sam", "mo"]]);
 });
+
+test("reporting-line imports use a manager's active workspace role and write only home reporting lines", async () => {
+  const db = memoryDb({
+    users: [
+      { ...actor, email: "ada@acme.test" },
+      { _id: "mo", orgId: "other", name: "Mo", email: "mo@acme.test", role: "rep", isActive: false, managerId: "other-manager" },
+    ],
+    orgMemberships: [{ _id: "mo-here", userId: "mo", orgId: "org", role: "manager", isActive: true }],
+  });
+  const rows = [{ email: "mo@acme.test", managerEmail: "" }, { email: "ada@acme.test", managerEmail: "MO@ACME.TEST" }];
+  const result = await users.importReportingLines.handler({ db }, { rows, apply: true });
+  assert.equal(result[0].status, "refused");
+  assert.equal(result[1].status, "set");
+  assert.equal((await db.get("ada"))!.managerId, "mo");
+  assert.equal((await db.get("mo"))!.managerId, "other-manager");
+  await db.patch("mo-here", { isActive: false });
+  const after = await users.importReportingLines.handler({ db }, { rows: rows.slice(1), apply: false });
+  assert.equal(after[0].status, "refused");
+});

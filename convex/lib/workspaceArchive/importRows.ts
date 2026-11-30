@@ -5,9 +5,10 @@
  * The same code runs in Convex (convex/workspaceImport.ts, against the real map) and in the CLI's dry run (against
  * the map the archive implies), so the dry run reports exactly what the import refuses.
  *
- * Pure: imports only the arrivals (./actors.ts).
+ * Pure: no database access or Node-only imports.
  */
 import { ARRIVALS, type Arrival } from "./actors.ts";
+import { fnv1a } from "../../../engine/src/portable/hash.ts";
 
 /** A validator as plain data (convex/values `Validator` at runtime, or `shapeOf` of one). */
 export type Shape = {
@@ -430,9 +431,9 @@ export async function registerIdOf(object: "account" | "contact", streamId: stri
 
 /** A source's id that no longer names anything here, kept as a stable label that no grammar reads as an id. */
 export function foreignLabel(oldId: string): string {
-  let a = 0x811c9dc5, b = 0x01000193;
-  for (let i = 0; i < oldId.length; i++) { a = Math.imul(a ^ oldId.charCodeAt(i), 0x01000193); b = Math.imul(b ^ oldId.charCodeAt(i), 0x811c9dc5); }
-  return `foreign-${(a >>> 0).toString(16).padStart(8, "0")}${(b >>> 0).toString(16).padStart(8, "0")}`;
+  let b = 0x01000193;
+  for (let i = 0; i < oldId.length; i++) b = Math.imul(b ^ oldId.charCodeAt(i), 0x811c9dc5);
+  return `foreign-${fnv1a(oldId)}${(b >>> 0).toString(16).padStart(8, "0")}`;
 }
 
 /** Every old id a raw archive row names: its refs, the ids inside its strings and its own. The import loads their map entries first. */

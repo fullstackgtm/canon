@@ -16,6 +16,7 @@
  * Written against StreamStores so it runs in Convex (convex/canon.ts) and in
  * unit tests. Everything runs in one transaction.
  */
+import { fnv1a, fnv1a32 } from "../../../engine/src/portable/hash.ts";
 import { ConvexError } from "convex/values";
 import { CORE_ATTRIBUTES, CUSTOM_ATTRIBUTE, isKnownAttribute } from "./attributes.ts";
 import { mayWrite, type OwnershipOverride } from "./gate.ts";
@@ -319,15 +320,7 @@ export type PartyWriteResult = Omit<StreamWriteResult, "result" | "incoming"> & 
 /** FNV-1a over a string, twice with different seeds: a stable 16-hex digest in any runtime (no Node crypto in Convex queries). */
 function payloadHash(values: PartyValues): string {
   const text = JSON.stringify(Object.entries(values).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
-  const fnv = (seed: number) => {
-    let h = seed;
-    for (let i = 0; i < text.length; i++) {
-      h ^= text.charCodeAt(i);
-      h = Math.imul(h, 0x01000193);
-    }
-    return (h >>> 0).toString(16).padStart(8, "0");
-  };
-  return fnv(0x811c9dc5) + fnv(0x01000193);
+  return fnv1a(text) + fnv1a32(text, 0x01000193).toString(16).padStart(8, "0");
 }
 
 export async function writeParty(

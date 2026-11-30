@@ -8,6 +8,7 @@
  * mutation (convex/objects.ts) and in unit tests (an in-memory store).
  * Everything runs inside one transaction.
  */
+import { fnv1a32 } from "../../../engine/src/portable/hash.ts";
 import type { Decider } from "../canon/decider.ts";
 import { AGENT_SOURCES } from "../canon/gate.ts";
 import { claimFieldOf, uniqueIdentityProvider, uniqueValueIdentity } from "../canon/identity.ts";
@@ -37,12 +38,7 @@ export const WRITE_FOLD_CAP = 1000;
 
 /** FNV-1a: stable across runtimes, so Convex and the record service agree on a stream's shard. */
 export function shardOf(streamId: string): number {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < streamId.length; i++) {
-    h ^= streamId.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return (h >>> 0) % SHARDS;
+  return fnv1a32(streamId) % SHARDS;
 }
 
 export type StoredEntry = LedgerEntry & { object: string; shard: number; seq: number };

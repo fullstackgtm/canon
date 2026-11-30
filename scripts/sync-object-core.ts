@@ -40,6 +40,8 @@ export const COPIES = [...CORE_FILES, ...KERNEL_FILES.map((file) => `${KERNEL_CO
 /** Copy path -> source path, both repo-relative. */
 export const WHOLE_COPIES: Record<string, string> = {
   "services/recipe-runtime/src/bundleHash.ts": "modules/kernel/bundleHash.ts",
+  "services/record-service/src/core/portable/domain.ts": "engine/src/portable/domain.ts",
+  "services/record-service/src/core/portable/hash.ts": "engine/src/portable/hash.ts",
 };
 
 export function expectedWholeCopy(copy: string): string {
@@ -55,7 +57,7 @@ export const copyPath = (copy: string) => join(ROOT, "services/record-service/sr
 
 const IMPORT_FROM = /(from\s+")([^"]+)(")/g;
 
-/** A copy's text: a core file's imports of modules/kernel/ pointed at the kernel copies; a kernel file's imports checked. */
+/** Point core imports at their service copies and check that every imported helper is copied. */
 function copyText(copy: string, text: string): string {
   if (copy.startsWith(KERNEL_COPY)) {
     for (const [, , spec] of text.matchAll(IMPORT_FROM)) {
@@ -65,7 +67,15 @@ function copyText(copy: string, text: string): string {
   }
   const up = "../".repeat(copy.split("/").length - 1);
   const kernel = `${up}../../modules/kernel/`;
+  const portable = `${up}../../engine/src/portable/`;
   return text.replace(IMPORT_FROM, (all, open: string, spec: string, close: string) => {
+    if (spec.startsWith(portable)) {
+      const file = spec.slice(portable.length);
+      if (!WHOLE_COPIES[`services/record-service/src/core/portable/${file}`]) {
+        throw new Error(`convex/lib/${copy} imports engine/src/portable/${file}: add it to WHOLE_COPIES`);
+      }
+      return `${open}${up || "./"}portable/${file}${close}`;
+    }
     if (!spec.startsWith(kernel)) return all;
     const file = spec.slice(kernel.length);
     if (!(KERNEL_FILES as readonly string[]).includes(file)) throw new Error(`convex/lib/${copy} imports modules/kernel/${file}, which scripts/sync-object-core.ts does not copy: add it to KERNEL_FILES`);
@@ -123,7 +133,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       writeFileSync(copyPath(copy), expectedCopy(copy));
     }
     writeFileSync(join(ROOT, STANDARD_FIELDS), expectedStandardFields());
-    for (const copy of Object.keys(WHOLE_COPIES)) writeFileSync(join(ROOT, copy), expectedWholeCopy(copy));
+    for (const copy of Object.keys(WHOLE_COPIES)) {
+      mkdirSync(dirname(join(ROOT, copy)), { recursive: true });
+      writeFileSync(join(ROOT, copy), expectedWholeCopy(copy));
+    }
     console.log(`synced ${COPIES.length} files into services/record-service/src/core, ${STANDARD_FIELDS}, and ${Object.keys(WHOLE_COPIES).join(", ")}`);
   }
 }

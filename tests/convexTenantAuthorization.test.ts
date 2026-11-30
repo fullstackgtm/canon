@@ -6,7 +6,7 @@ const convexRefusal = { name: "ConvexError" };
 
 const modules = loadConvex([
   "accountHierarchy.ts", "agentGrants.ts", "callIntelligence.ts", "callSuggestions.ts", "cliArtifacts.ts", "competitive.ts",
-  "conversations.ts", "customerHealth.ts", "dealCommittee.ts", "dealGaps.ts", "deals.ts", "gtm.ts", "healthSnapshots.ts", "hygiene.ts",
+  "conversations.ts", "customerHealth.ts", "dealCommittee.ts", "dealGaps.ts", "dealPlays.ts", "deals.ts", "gtm.ts", "healthSnapshots.ts", "hygiene.ts",
   "leadScoring.ts", "linkedinNetworkMap.ts", "marketSources.ts", "objects.ts", "opportunities.ts", "outbound.ts", "records.ts", "researchAgents.ts",
   "tam.ts", "tamSuggestions.ts", "users.ts",
 ], {
@@ -294,6 +294,28 @@ test("deal principals receive only the target workspace's active role and custom
   assert.equal(await read("d"), null);
   await db.patch("b-custom", { capabilities: ["deals.write"] });
   assert.equal((await read("b")).canEdit, true);
+});
+
+test("internal deal play writes require both deal visibility and edit permission", async () => {
+  const { call, db } = fixture("manager", {
+    deals: [{ _id: "deal", orgId: "org", primaryRepId: "other" }],
+    canonEntities: [{ _id: "stream", orgId: "org", projectionTable: "deals", projectionId: "deal" }],
+    rolePermissions: [{ _id: "rules", orgId: "org", role: "manager", rules: [{ object: "deal", visibility: "own" }] }],
+  });
+  const args = { orgId: "org", userId: "member", streamId: "stream" };
+  const apply = { ...args, command: { op: "setBrief", context: "Call prep" } };
+  const refuseWrites = async () => {
+    await assert.rejects(call("dealPlays.apply", apply), convexRefusal);
+    await assert.rejects(call("dealPlays.claimResearch", args), convexRefusal);
+    await assert.rejects(call("dealPlays.claimPeopleResearch", { ...args, contactIds: ["contact"] }), convexRefusal);
+    assert.equal(db.rows("dealPlays").length, 0);
+  };
+  await refuseWrites();
+  await db.patch("rules", { rules: [{ object: "deal", edit: false }] });
+  await refuseWrites();
+  await db.patch("rules", { rules: [] });
+  await call("dealPlays.apply", apply);
+  assert.equal(db.rows("dealPlays")[0].context, "Call prep");
 });
 
 test("team administration changes a secondary membership without writing the home user row", async () => {

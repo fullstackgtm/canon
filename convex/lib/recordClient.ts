@@ -12,6 +12,7 @@
  *
  * Pure module: no Convex or Node imports, so tests import it directly.
  */
+import { fnv1a32 } from "../../engine/src/portable/hash.ts";
 import { matchInbound, type InboundMatch } from "./objects/inboundMatch.ts";
 import type { InboundMatchInput } from "../../modules/kernel/inboundMatchInput.ts";
 import type {
@@ -339,9 +340,7 @@ export function accountIdFor(domain: string): string {
 }
 export function contactIdFor(accountId: string, fullName: string, email?: string): string {
   const key = `${accountId}:${(email ?? fullName).toLowerCase()}`;
-  let h = 2166136261;
-  for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 16777619);
-  return `con_${(h >>> 0).toString(36)}`;
+  return `con_${fnv1a32(key).toString(36)}`;
 }
 
 /** Upsert merge: incoming firmographics fill/refresh, but user-owned triage (status, owner) survives re-imports. */
