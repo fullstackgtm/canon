@@ -279,8 +279,8 @@ export function AccountTimeline({ accountId, domain, stream, contacts, fieldHist
 }) {
   // A role that sees only some companies or people reads these through their action twins (CP14).
   const log = useScopedQuery(api.signals.log, api.signals.logScoped, { domain });
-  // The same query as the Deals section (CompanyDeals), so Convex serves both from one subscription.
-  const deals = useQuery(api.deals.forCompany, { companyId: accountId, domain, ...(stream ? { stream } : {}) });
+  // The same query/action twin as the Deals section (CompanyDeals), so Convex serves both from one subscription when unrestricted.
+  const deals = useScopedQuery(api.deals.forCompany, api.deals.forCompanyScoped, { companyId: accountId, domain, ...(stream ? { stream } : {}) });
   const desc = useQuery(api.objects.describe, { object: "deal" });
   const created = useMemo((): CreatedDeal[] => {
     const stageField = desc?.fields.find((f) => f.apiName === "stage");

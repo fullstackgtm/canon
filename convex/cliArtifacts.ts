@@ -2,7 +2,8 @@ import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query, type MutationCtx } from "./_generated/server";
 import type { Doc } from "./_generated/dataModel";
 import { artifactSha256 } from "./lib/artifactVersioning";
-import { getCurrentUser, requireCap } from "./lib";
+import { requireCap } from "./lib";
+import { requireUnrestricted, unrestrictedUser } from "./permissions";
 
 const kind = v.union(v.literal("icp"), v.literal("signal_run"), v.literal("lead_run"));
 const MAX_HISTORY = 100;
@@ -28,7 +29,7 @@ async function ensureLegacyRevision(ctx: MutationCtx, artifact: Doc<"cliArtifact
 export const list = query({
   args: { kind: v.optional(kind), limit: v.optional(v.number()) },
   handler: async (ctx, args) => {
-    const user = await getCurrentUser(ctx);
+    const user = await unrestrictedUser(ctx);
     if (!user) return [];
     const limit = Math.max(1, Math.min(Math.floor(args.limit ?? 50), 100));
     if (args.kind) {
@@ -45,7 +46,7 @@ export const list = query({
 export const get = query({
   args: { artifactId: v.id("cliArtifacts") },
   handler: async (ctx, args) => {
-    const user = await getCurrentUser(ctx);
+    const user = await unrestrictedUser(ctx);
     if (!user) return null;
     const artifact = await ctx.db.get(args.artifactId);
     return artifact?.orgId === user.orgId ? artifact : null;
@@ -55,7 +56,7 @@ export const get = query({
 export const history = query({
   args: { artifactId: v.id("cliArtifacts"), limit: v.optional(v.number()) },
   handler: async (ctx, args) => {
-    const user = await getCurrentUser(ctx);
+    const user = await unrestrictedUser(ctx);
     if (!user) return [];
     const artifact = await ctx.db.get(args.artifactId);
     if (!artifact || artifact.orgId !== user.orgId) return [];
@@ -68,7 +69,7 @@ export const history = query({
 export const getDraft = query({
   args: { artifactId: v.id("cliArtifacts") },
   handler: async (ctx, args) => {
-    const user = await getCurrentUser(ctx);
+    const user = await unrestrictedUser(ctx);
     if (!user) return null;
     return ctx.db.query("cliArtifactDrafts").withIndex("by_orgId_and_artifactId", (q) => q.eq("orgId", user.orgId).eq("artifactId", args.artifactId)).unique();
   },
@@ -78,6 +79,7 @@ export const saveDraft = mutation({
   args: { artifactId: v.id("cliArtifacts"), baseRevision: v.number(), icp: v.any(), manualEvidence: v.optional(v.array(v.object({ label: v.string(), excerpt: v.string(), sourceUrl: v.string() }))), changeSummary: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const user = await requireCap(ctx, "strategy.edit");
+    await requireUnrestricted(ctx, "CLI artifacts");
     const artifact = await ctx.db.get(args.artifactId);
     if (!artifact || artifact.orgId !== user.orgId || artifact.kind !== "icp") throw new Error("Artifact not found");
     const currentRevision = artifact.currentRevision ?? 1;
@@ -108,6 +110,7 @@ export const publishDraft = mutation({
   args: { artifactId: v.id("cliArtifacts"), expectedRevision: v.number(), changeSummary: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const user = await requireCap(ctx, "strategy.edit");
+    await requireUnrestricted(ctx, "CLI artifacts");
     const artifact = await ctx.db.get(args.artifactId);
     if (!artifact || artifact.orgId !== user.orgId || artifact.kind !== "icp") throw new Error("Artifact not found");
     const currentRevision = await ensureLegacyRevision(ctx, artifact);
@@ -130,6 +133,7 @@ export const rollback = mutation({
   args: { artifactId: v.id("cliArtifacts"), revision: v.number(), expectedRevision: v.number(), changeSummary: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const user = await requireCap(ctx, "strategy.edit");
+    await requireUnrestricted(ctx, "CLI artifacts");
     const artifact = await ctx.db.get(args.artifactId);
     if (!artifact || artifact.orgId !== user.orgId || artifact.kind !== "icp") throw new Error("Artifact not found");
     const currentRevision = await ensureLegacyRevision(ctx, artifact);

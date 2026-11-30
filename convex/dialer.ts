@@ -18,7 +18,7 @@ import { callerClient, requireCaller } from "./records";
 import { admitThenRead } from "./lib/scopedRecordClient";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { getCurrentUser, requireUser, withRole } from "./lib";
+import { getCurrentUser, requireUser, withRole, memberInOrg } from "./lib";
 import {
   MAX_LINES, OUTCOMES, SESSION_TTL_MS, dialProblem, isLiveCall, isLiveSession, reduceAgentEvent, reduceContactEvent, rivalsToHangUp,
   type CallView, type Command, type Effects, type Outcome, type Seat, type SessionView,
@@ -74,14 +74,15 @@ const callView = (c: Doc<"dialerCalls">): CallView => ({
   abandoned: c.abandoned === true, record: c.record !== false, recordingStarted: c.recordingStarted === true,
 });
 
-async function latestSession(ctx: QueryCtx, userId: Id<"users">) {
-  return ctx.db.query("dialerSessions").withIndex("by_userId_and_startedAt", (q) => q.eq("userId", userId)).order("desc").first();
+async function latestSession(ctx: QueryCtx, user: Doc<"users">) {
+  return ctx.db.query("dialerSessions").withIndex("by_orgId_userId_startedAt", (q) =>
+    q.eq("orgId", user.orgId).eq("userId", user._id)).order("desc").first();
 }
 
 /** The caller's live session in this org, if any. */
 async function liveSession(ctx: QueryCtx, user: Doc<"users">, now: number) {
-  const s = await latestSession(ctx, user._id);
-  return s && s.orgId === user.orgId && isLiveSession(s, now) ? s : null;
+  const s = await latestSession(ctx, user);
+  return s && isLiveSession(s, now) ? s : null;
 }
 
 async function numberIsFree(ctx: QueryCtx, n: Doc<"dialerNumbers">, now: number) {
@@ -105,8 +106,8 @@ export const overview = query({
     if (!user) return null;
     const now = Date.now();
     const numbers = await ctx.db.query("dialerNumbers").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(NUMBERS_MAX);
-    const last = await latestSession(ctx, user._id);
-    const session = last && last.orgId === user.orgId && isLiveSession(last, now) ? last : null;
+    const last = await latestSession(ctx, user);
+    const session = last && isLiveSession(last, now) ? last : null;
     const current = session?.currentCallId ? await ctx.db.get(session.currentCallId) : null;
     // The session's last call, while the rep hasn't confirmed its outcome: power dialing logs it, then dials on.
     const lastCall = session && !current && session.lastCallId ? await ctx.db.get(session.lastCallId) : null;
@@ -368,8 +369,8 @@ export const claimCall = internalMutation({
     campaign: v.optional(campaignValidator), since: v.optional(v.number()),
   },
   handler: async (ctx, args): Promise<{ callId: Id<"dialerCalls">; from: string; agentLegId: string; sessionId: Id<"dialerSessions">; detectMachine: boolean }> => {
-    const user = await ctx.db.get(args.userId);
-    if (!user || user.orgId !== args.orgId) throw new ConvexError("Not authenticated");
+    const user = await memberInOrg(ctx, args.userId, args.orgId);
+    if (!user) throw new ConvexError("Not authenticated");
     await requireDialerWrite(ctx, user);
     const now = Date.now();
     const session = await liveSession(ctx, user, now);
@@ -649,8 +650,8 @@ export const claimRace = internalMutation({
     campaign: v.optional(campaignValidator),
   },
   handler: async (ctx, args): Promise<{ sessionId: Id<"dialerSessions">; from: string; detectMachine: boolean; calls: { callId: Id<"dialerCalls">; to: string }[] }> => {
-    const user = await ctx.db.get(args.userId);
-    if (!user || user.orgId !== args.orgId) throw new ConvexError("Not authenticated");
+    const user = await memberInOrg(ctx, args.userId, args.orgId);
+    if (!user) throw new ConvexError("Not authenticated");
     await requireDialerWrite(ctx, user);
     const now = Date.now();
     const session = await liveSession(ctx, user, now);
@@ -701,8 +702,8 @@ async function calledInSession(ctx: QueryCtx, sessionId: Id<"dialerSessions">, s
 export const nextOf = internalQuery({
   args: { userId: v.id("users"), orgId: v.id("organizations"), candidates: v.array(v.object({ contactId: v.string(), phone: v.string() })), since: v.optional(v.number()), campaign: v.optional(campaignValidator) },
   handler: async (ctx, args): Promise<{ lines: number; contactIds: string[]; held: number }> => {
-    const user = await ctx.db.get(args.userId);
-    if (!user || user.orgId !== args.orgId) return { lines: 1, contactIds: [], held: 0 };
+    const user = await memberInOrg(ctx, args.userId, args.orgId);
+    if (!user) return { lines: 1, contactIds: [], held: 0 };
     const now = Date.now();
     const session = await liveSession(ctx, user, now);
     if (!session) throw new ConvexError("Start a dialing session first.");
@@ -774,11 +775,10 @@ async function abandonment(ctx: QueryCtx, user: Pick<Doc<"users">, "_id" | "orgI
   let calls = 0;
   let read = 0;
   const since = Date.now() - ABANDON_WINDOW_MS;
-  for await (const c of ctx.db.query("dialerCalls").withIndex("by_userId_and_startedAt", (q) => q.eq("userId", user._id).gte("startedAt", since))) {
-    if (c.orgId === user.orgId) {
-      if (c.abandoned) calls++;
-      if (c.abandoned || (c.answeredAt !== undefined && c.machine !== true)) reached++;
-    }
+  for await (const c of ctx.db.query("dialerCalls").withIndex("by_orgId_userId_startedAt", (q) =>
+    q.eq("orgId", user.orgId).eq("userId", user._id).gte("startedAt", since))) {
+    if (c.abandoned) calls++;
+    if (c.abandoned || (c.answeredAt !== undefined && c.machine !== true)) reached++;
     if (++read >= ABANDON_READ) break;
   }
   return { calls, reached };

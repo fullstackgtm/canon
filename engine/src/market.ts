@@ -5,6 +5,7 @@ import { credentialsDir } from "./credentials.ts";
 import { MARKET_CAPTURE_STAGES, nullProgressEmitter, type ProgressEmitter } from "./progress.ts";
 import type { GtmEvidence } from "./types.ts";
 import { assertPublicUrl, publicHttpGet } from "./publicHttp.ts";
+import { fnv1a } from "./portable/hash.ts";
 export { assertPublicUrl } from "./publicHttp.ts";
 
 /**
@@ -177,17 +178,6 @@ const INTENSITY_RANK: Record<ClaimIntensity, number> = {
   absent: 1,
   unobservable: 0,
 };
-
-// Mirrors stableHash in rules.ts (FNV-1a); duplicated to keep market.ts
-// importable without pulling the audit engine.
-function fnv1a(value: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < value.length; i += 1) {
-    hash ^= value.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0");
-}
 
 export function observationId(category: string, runLabel: string, vendorId: string, claimId: string): string {
   return `obs_${fnv1a(`${category}|${runLabel}|${vendorId}|${claimId}`)}`;

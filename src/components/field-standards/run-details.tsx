@@ -7,6 +7,7 @@ import { Loader2, RotateCw, Undo2 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { COLUMN_OBJECTS, DECISION_LABEL, type DecisionKind } from "../../../convex/lib/consolidate";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { toast } from "@/lib/toast";
 import { cn, getErrorMessage } from "@/lib/utils";
@@ -28,21 +29,22 @@ export function runActions(run: AnyRun) {
   };
 }
 
-/** Undo, resume or retry a run after a confirm; `busy` names the run being started. */
+/** Undo, resume or retry a run after a confirm; `busy` names the run being started. Render `confirmDialog` once. */
 export function useRunAction(c: Consolidation) {
   const applyRun = useMutation(api.fieldConsolidations.applyRun);
   const undoRun = useMutation(api.fieldConsolidations.undoRun);
   const [busy, setBusy] = useState<string | null>(null);
+  const [confirmDialog, confirm] = useConfirm();
   const writing = c.history.some((r) => r.status === "applying" || r.status === "undoing");
 
   async function act(run: AnyRun, kind: RunAction) {
     const { failed } = runActions(run);
-    const message = kind === "undo"
-      ? `Put back the ${num(run.applied?.applied ?? 0)} values this run wrote? A record changed since is left alone.`
+    const ask = kind === "undo"
+      ? { title: "Undo this run?", description: `Put back the ${num(run.applied?.applied ?? 0)} values this run wrote? A record changed since is left alone.`, confirmLabel: "Undo run", destructive: true }
       : kind === "retry"
-        ? `Try the ${num(failed)} failed writes again? Each record is still checked first.`
-        : `Continue the ${run.failedDuring === "undo" ? "undo" : "apply"} from where it stopped?`;
-    if (!window.confirm(message)) return;
+        ? { title: "Retry failed writes?", description: `Try the ${num(failed)} failed writes again? Each record is still checked first.`, confirmLabel: "Retry" }
+        : { title: `Resume the ${run.failedDuring === "undo" ? "undo" : "apply"}?`, description: `Continue the ${run.failedDuring === "undo" ? "undo" : "apply"} from where it stopped?`, confirmLabel: "Resume" };
+    if (!(await confirm(ask))) return;
     setBusy(run._id);
     try {
       if (kind === "undo" || run.failedDuring === "undo" || (kind === "retry" && run.status === "undone")) await undoRun({ id: c._id, runId: run._id });
@@ -54,7 +56,7 @@ export function useRunAction(c: Consolidation) {
     }
   }
 
-  return { act, busy, writing };
+  return { act, busy, writing, confirmDialog };
 }
 
 /**
@@ -108,10 +110,11 @@ function DetailBlock({ title, id, children }: { title: string; id?: string; chil
 
 /** A run's outcome in one or two lines, with its undo, resume or retry. */
 function RunRow({ c, run }: { c: Consolidation; run: AnyRun }) {
-  const { act, busy, writing } = useRunAction(c);
+  const { act, busy, writing, confirmDialog } = useRunAction(c);
   const { failed, canUndo, canResume } = runActions(run);
   return (
     <div className="flex flex-wrap items-start justify-between gap-2 text-xs">
+      {confirmDialog}
       <div className="grid gap-0.5">
         {run.applied && <span>Applied{run.appliedAt ? ` ${new Date(run.appliedAt).toLocaleString()}` : ""}: {outcomeText(run.applied, "written")}.</span>}
         {run.undone && <span>Undo{run.undoneAt ? ` ${new Date(run.undoneAt).toLocaleString()}` : ""}: {outcomeText(run.undone, "put back")}.</span>}
@@ -271,10 +274,11 @@ function SectionView({ s }: { s: PreviewSection }) {
 function Plans({ c }: { c: Consolidation }) {
   const undo = useAction(api.fieldConsolidationActions.createUndoPlan);
   const [busy, setBusy] = useState<string | null>(null);
+  const [confirmDialog, confirm] = useConfirm();
   if (!c.plans?.length) return null;
 
   async function undoPlan(patchPlanId: Id<"patchPlans">) {
-    if (!window.confirm("Create a plan that puts back every value this plan wrote? It needs approval like any plan.")) return;
+    if (!(await confirm({ title: "Create an undo plan?", description: "Create a plan that puts back every value this plan wrote? It needs approval like any plan.", confirmLabel: "Create undo plan" }))) return;
     setBusy(patchPlanId);
     try {
       const result = await undo({ id: c._id, patchPlanId });
@@ -288,6 +292,7 @@ function Plans({ c }: { c: Consolidation }) {
 
   return (
     <DetailBlock title="Plans from an earlier version">
+      {confirmDialog}
       <p className="mb-1 text-xs text-muted-foreground">Approve and apply each on the patch plans page. Undo creates a reverse plan.</p>
       <ul className="divide-y divide-border/60 text-xs">
         {c.plans.map((p) => (

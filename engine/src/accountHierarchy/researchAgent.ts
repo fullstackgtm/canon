@@ -30,6 +30,7 @@ import {
   type PageReader,
   type ResearchVerification,
 } from "./research.ts";
+import { readSseEvents } from "../portable/sse.ts";
 
 const CODEX_URL = "https://chatgpt.com/backend-api/codex/responses";
 const MAX_TURNS = 40;
@@ -172,31 +173,13 @@ When you are done, call submit_research once with every account above assigned t
 
 /** Every output item of one streamed, unstored Responses call, in order. */
 export async function readResponseItems(body: ReadableStream<Uint8Array>): Promise<Item[]> {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
   const items: Item[] = [];
-  let buffer = "";
-  for (;;) {
-    const { value, done } = await reader.read();
-    buffer += decoder.decode(value, { stream: !done });
-    const lines = buffer.split("\n");
-    buffer = done ? "" : (lines.pop() ?? "");
-    for (const line of lines) {
-      if (!line.startsWith("data:")) continue;
-      const data = line.slice(5).trim();
-      if (!data || data === "[DONE]") continue;
-      let event: { type?: string; item?: Item; response?: { error?: { message?: string } } };
-      try {
-        event = JSON.parse(data);
-      } catch {
-        continue;
-      }
-      if (event.type === "response.failed" || event.type === "error") {
-        throw new Error(`ChatGPT request failed: ${event.response?.error?.message ?? "unknown error"}`);
-      }
-      if (event.type === "response.output_item.done" && event.item) items.push(event.item);
+  for await (const raw of readSseEvents(body)) {
+    const event = raw as { type?: string; item?: Item; response?: { error?: { message?: string } } };
+    if (event.type === "response.failed" || event.type === "error") {
+      throw new Error(`ChatGPT request failed: ${event.response?.error?.message ?? "unknown error"}`);
     }
-    if (done) break;
+    if (event.type === "response.output_item.done" && event.item) items.push(event.item);
   }
   return items;
 }

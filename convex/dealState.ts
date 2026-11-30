@@ -1,3 +1,4 @@
+import { memberInOrg } from "./lib";
 import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -21,9 +22,9 @@ const principal = { orgId: v.id("organizations"), userId: v.id("users"), streamI
 export const inputs = internalQuery({
   args: { ...principal, contactIds: v.array(v.string()), companyDomain: v.union(v.string(), v.null()) },
   handler: async (ctx, args): Promise<{ sources: StateSource[]; inventoryLimited: boolean; inventory: Array<{ id: string; at: number; revision: number }> }> => {
-    const user = await ctx.db.get(args.userId);
-    const deal = user?.orgId === args.orgId ? await dealOfStream(ctx, args.orgId, args.streamId) : null;
-    if (!user?.isActive || !deal) throw new ConvexError("Deal not found");
+    const user = await memberInOrg(ctx, args.userId, args.orgId);
+    const deal = user ? await dealOfStream(ctx, args.orgId, args.streamId) : null;
+    if (!user || !deal) throw new ConvexError("Deal not found");
     const access = await accessFor(ctx, user);
     if (!dealVisible(access, deal)) throw new ConvexError("Deal not found");
     const inventory = await ctx.runQuery(internal.dealGaps.sourceInventory, { orgId: args.orgId, userId: deal.primaryRepId ?? args.userId, dealId: deal._id });
@@ -95,9 +96,9 @@ function participantsOf(value: unknown): Array<{ name?: string; email?: string }
 export const claim = internalMutation({
   args: { ...principal, inputHash: v.string(), force: v.boolean() },
   handler: async (ctx, args): Promise<number | null> => {
-    const user = await ctx.db.get(args.userId);
-    const deal = user?.orgId === args.orgId ? await dealOfStream(ctx, args.orgId, args.streamId) : null;
-    if (!user?.isActive || !deal || !mayEdit(user, deal) || !may(await accessFor(ctx, user), "deal", "edit")) throw new ConvexError("Only deal editors can regenerate its state");
+    const user = await memberInOrg(ctx, args.userId, args.orgId);
+    const deal = user ? await dealOfStream(ctx, args.orgId, args.streamId) : null;
+    if (!user || !deal || !mayEdit(user, deal) || !may(await accessFor(ctx, user), "deal", "edit")) throw new ConvexError("Only deal editors can regenerate its state");
     // A role that narrows anything doesn't generate: the state is shown to every full-access reader of the deal.
     if (isRestricted(await accessFor(ctx, user))) throw new ConvexError("Your role sees only part of this deal, so it can't generate its state");
     const play = await ensurePlay(ctx, args.orgId, user, deal, args.streamId);
@@ -129,8 +130,8 @@ export const finish = internalMutation({
 });
 
 export async function queueDealState(ctx: MutationCtx, deal: Doc<"deals">) {
-  const user = deal.primaryRepId ? await ctx.db.get(deal.primaryRepId) : null;
-  if (!user?.isActive || user.orgId !== deal.orgId || deal.archivedAt !== undefined) return;
+  const user = deal.primaryRepId ? await memberInOrg(ctx, deal.primaryRepId, deal.orgId) : null;
+  if (!user || deal.archivedAt !== undefined) return;
   const stream = await ctx.db.query("canonEntities").withIndex("by_orgId_projectionId", (q) => q.eq("orgId", deal.orgId).eq("projectionId", deal._id)).first();
   if (!stream) return;
   if (!(await orgRecipe(ctx, deal.orgId)).plays) return;

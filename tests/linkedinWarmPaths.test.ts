@@ -36,10 +36,10 @@ test("org imports are idempotent, cannot assign an outside member and never retu
   const input = { orgId: "one", userId: "member", memberIdentifier: "me", profiles: [{ publicIdentifier: "via", source: "import", exp: [{ cid: "1", co: "A", t: "CEO", s: { year: 2020, month: 1 }, e: null }] }], edges: ["via"], reportedAt: 1 };
   await loaded.importBatch.handler(ctx, input);
   await loaded.importBatch.handler(ctx, input);
-  const rows = await loaded.profilesPage.handler(ctx, { orgId: "one", paginationOpts: { numItems: 100, cursor: null } });
-  assert.equal(rows.page.length, 1);
-  assert.equal(rows.page[0].orgId, "one");
-  assert.equal((await loaded.edgesPage.handler(ctx, { orgId: "one", paginationOpts: { numItems: 100, cursor: null } })).page.length, 1);
+  const row = await loaded.profile.handler(ctx, { orgId: "one", publicIdentifier: "via" });
+  assert.equal(row.orgId, "one");
+  assert.equal(db.rows("linkedinNetworkProfiles").filter((profile) => profile.orgId === "one").length, 1);
+  assert.equal((await loaded.warmEdges.handler(ctx, { orgId: "one", identifiers: ["via"] })).length, 1);
   await assert.rejects(loaded.importBatch.handler(ctx, { ...input, orgId: "two" }));
 });
 
@@ -93,7 +93,7 @@ test("provider registry history fallback meters both responses and uses stable i
 test("an empty history result marks the profile checked without erasing stored jobs", async () => {
   const { loadConvex, memoryDb } = await import("./convexHandlers.ts");
   const loaded = loadConvex(["linkedinNetwork.ts"], {})["linkedinNetwork.ts"];
-  const job = { companyId: "1", companyName: "Acme", title: "AE", start: "2020-01" };
+  const job = { cid: "1", co: "Acme", t: "AE", start: 24240, end: null };
   const db = memoryDb({ linkedinNetworkProfiles: [{ _id: "p", orgId: "org", publicIdentifier: "x", jobs: [job], source: "import", fetchedAt: 1 }] });
   const tableFirst = { ...db, replace: (_table: string, id: string, doc: Record<string, unknown>) => db.replace(id, doc) };
   await loaded.saveProfile.handler({ db: tableFirst }, { orgId: "org", profile: { publicIdentifier: "x", jobs: [], source: "fetchin" } });
@@ -141,4 +141,53 @@ test("company enrichment meters both providers and caches only two successful em
   assert.equal(await run(), null);
   responses.push({ status: 200, body: { found: false } }, { status: 200, body: {} });
   assert.deepEqual({ ...await run() }, { headcount: null, source: "empty" });
+});
+
+test("warm paths backfill stored employers and resolve only matching edges and active workspace members", async () => {
+  const { loadConvex, memoryDb } = await import("./convexHandlers.ts");
+  const orgId = "org";
+  const loaded = loadConvex(["linkedinWarmPaths.ts", "linkedinNetwork.ts"], {
+    "records.ts": real => ({
+      ...real, requireCaller: async () => ({ orgId }),
+      callerClient: () => ({ getContact: async () => ({ linkedinUrl: "https://linkedin.com/in/prospect" }) }),
+    }),
+  });
+  const job = (cid: string) => ({ cid, co: cid, t: "Engineer", start: 24000, end: 24100 });
+  const db = memoryDb({
+    users: [
+      { _id: "member", orgId: "home", name: "Member", role: "other", isActive: true },
+      { _id: "former", orgId, name: "Former", role: "admin", isActive: true },
+    ],
+    orgMemberships: [
+      { _id: "m1", orgId, userId: "member", role: "rep", isActive: true },
+      { _id: "m2", orgId, userId: "former", role: "admin", isActive: false },
+    ],
+    linkedinNetworkProfiles: [
+      { _id: "p1", orgId, publicIdentifier: "prospect", jobs: [job("prospect-co")] },
+      ...Array.from({ length: 10 }, (_, i) => ({ _id: `filler-${i}`, orgId, publicIdentifier: `filler-${i}`, jobs: [job(`filler-co-${i}`)] })),
+      { _id: "p2", orgId, publicIdentifier: "via", jobs: [job("prospect-co"), job("member-co")] },
+      { _id: "p3", orgId, publicIdentifier: "me", jobs: [job("member-co")] },
+      { _id: "p4", orgId, publicIdentifier: "unrelated", jobs: [job("unrelated-co")] },
+      { _id: "p5", orgId: "foreign", publicIdentifier: "foreign", jobs: [job("prospect-co")] },
+    ],
+    linkedinNetworkEdges: [
+      { _id: "e1", orgId, userId: "member", memberIdentifier: "me", publicIdentifier: "via" },
+      { _id: "e2", orgId, userId: "former", memberIdentifier: "me", publicIdentifier: "via" },
+    ],
+  });
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const ctx = { db, scheduler: { runAfter: async () => undefined } };
+  const run = (ref: unknown, args: Record<string, unknown>) => {
+    const name = String(ref).split(".").at(-1)!;
+    calls.push({ name, args });
+    return loaded["linkedinNetwork.ts"][name].handler(ctx, args);
+  };
+  const result = await loaded["linkedinWarmPaths.ts"].forContact.handler({ runQuery: run, runMutation: run }, { contactId: "contact" });
+  assert.equal(result.stored, true);
+  assert.equal(result.indexing, undefined);
+  assert.ok(calls.filter(({ name }) => name === "indexEmployerBatch").length >= 2);
+  assert.deepEqual(Array.from(result.paths, (path: { via: string; member: string }) => [path.via, path.member]), [["via", "Member"]]);
+  assert.deepEqual(Array.from(calls.find(({ name }) => name === "warmEdges")!.args.identifiers as string[]), ["via"]);
+  assert.equal(calls.filter(({ name }) => name === "warmMembers").length, 1);
+  assert.ok(db.rows("linkedinNetworkEmployers").every((row) => row.orgId === orgId));
 });

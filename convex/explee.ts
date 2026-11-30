@@ -56,7 +56,7 @@ export const syncState = internalQuery({
 export const connectedOrgs = internalQuery({
   args: {},
   handler: async (ctx) => {
-    const rows = await ctx.db.query("integrations").withIndex("by_provider", (q) => q.eq("provider", "explee")).collect();
+    const rows = await ctx.db.query("integrations").withIndex("by_provider", (q) => q.eq("provider", "explee")).take(1000);
     return rows.filter((r) => r.isActive).map((r) => r.orgId);
   },
 });

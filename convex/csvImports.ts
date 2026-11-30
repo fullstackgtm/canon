@@ -14,7 +14,7 @@ import { ConvexError, v } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { getCurrentUser, requireUser } from "./lib";
+import { getCurrentUser, requireUser, userBelongsToOrg } from "./lib";
 import { requireUnrestricted } from "./permissions";
 import { clientFor } from "./records";
 import { partyStores, partySyncHasBudget } from "./canon";
@@ -679,7 +679,7 @@ export const writeDeals = internalMutation({
       // The Owner cell's member, checked again here: still in this workspace.
       const ownerId = row.ownerId ? ctx.db.normalizeId("users", row.ownerId) : null;
       const owner = ownerId ? await ctx.db.get(ownerId) : null;
-      if (row.ownerId && (!owner || owner.orgId !== a.orgId)) {
+      if (row.ownerId && (!owner || !await userBelongsToOrg(ctx, owner, a.orgId))) {
         out.failed.push({ row: row.row, message: "The deal's owner is no longer a member of this workspace" });
         continue;
       }

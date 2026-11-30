@@ -36,12 +36,21 @@ export const turnOn = { isActive: true, deactivatedBy: undefined } as const;
  */
 export async function activeRoleIn(ctx: Db, user: Pick<Doc<"users">, "_id">, orgId: Id<"organizations">): Promise<string | null> {
   const stored = await ctx.db.get(user._id);
-  if (!stored) return null;
+  return stored ? storedRoleIn(ctx, stored, orgId) : null;
+}
+
+async function storedRoleIn(ctx: Db, stored: Doc<"users">, orgId: Id<"organizations">): Promise<string | null> {
   const home = stored.orgId === orgId;
   if (home && !stored.isActive) return null;
   const membership = await ctx.db.query("orgMemberships").withIndex("by_userId_orgId", (q) => q.eq("userId", stored._id).eq("orgId", orgId)).first();
   if (membership) return membership.isActive ? membership.role : null;
   return home ? stored.role : null;
+}
+
+/** A stored principal acting with the role and active membership of this workspace. */
+export async function scopedMember(ctx: Db, stored: Doc<"users"> | null, orgId: Id<"organizations">): Promise<Doc<"users"> | null> {
+  const role = stored ? await storedRoleIn(ctx, stored, orgId) : null;
+  return stored && role !== null ? { ...stored, orgId, role, isActive: true } : null;
 }
 
 /**
@@ -54,8 +63,7 @@ export async function activeRoleIn(ctx: Db, user: Pick<Doc<"users">, "_id">, org
 export async function credentialMember(ctx: Db, user: Doc<"users"> | null, orgId: Id<"organizations">): Promise<Doc<"users"> | null> {
   if (!user || awaitsLogin(user.clerkUserId)) return null;
   const role = await activeRoleIn(ctx, user, orgId);
-  if (role === null) return null;
-  return { ...user, orgId, role };
+  return role === null ? null : { ...user, orgId, role, isActive: true };
 }
 
 /**

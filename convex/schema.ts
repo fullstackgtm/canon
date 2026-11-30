@@ -806,7 +806,8 @@ export default defineSchema({
     .index("by_orgId", ["orgId"])
     .index("by_orgId_email", ["orgId", "email"])
     .index("by_orgId_role", ["orgId", "role"])
-    .index("by_managerId", ["managerId"]),
+    .index("by_managerId", ["managerId"])
+    .index("by_orgId_managerId", ["orgId", "managerId"]),
 
   localCredentials: defineTable({
     email: v.string(),
@@ -851,7 +852,8 @@ export default defineSchema({
   })
     .index("by_userId", ["userId"])
     .index("by_orgId", ["orgId"])
-    .index("by_userId_orgId", ["userId", "orgId"]),
+    .index("by_userId_orgId", ["userId", "orgId"])
+    .index("by_orgId_role", ["orgId", "role"]),
 
   // Teams (CP14): Settings, Teams creates them; `managerId` is the team lead.
   // A member can be on several teams. `team` visibility reads them.
@@ -2592,6 +2594,7 @@ export default defineSchema({
   })
     .index("by_orgId", ["orgId"])
     .index("by_orgId_callDate", ["orgId", "callDate"])
+    .index("by_orgId_provider_callDate", ["orgId", "provider", "callDate"])
     .index("by_orgId_provider", ["orgId", "provider"])
     .index("by_orgId_externalCallId", ["orgId", "externalCallId"])
     .index("by_dealId", ["dealId"])
@@ -2685,6 +2688,8 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_ownerUserId_and_icalUid_and_instanceStart", ["ownerUserId", "icalUid", "instanceStart"])
+    .index("by_orgId_ownerUserId_icalUid_instanceStart", ["orgId", "ownerUserId", "icalUid", "instanceStart"])
+    .index("by_orgId_ownerUserId_startAt", ["orgId", "ownerUserId", "startAt"])
     .index("by_ownerUserId_and_startAt", ["ownerUserId", "startAt"])
     .index("by_meetingStreamId", ["meetingStreamId"]),
 
@@ -3786,6 +3791,7 @@ export default defineSchema({
     .index("by_orgId_rule", ["orgId", "rule"])
     .index("by_orgId_status", ["orgId", "status"])
     .index("by_orgId_rule_status", ["orgId", "rule", "status"])
+    .index("by_orgId_rule_status_provider", ["orgId", "rule", "status", "provider"])
     .index("by_orgId_rule_objectId", ["orgId", "rule", "objectId"])
     .index("by_orgId_snapshotAt", ["orgId", "snapshotAt"]),
 
@@ -5374,6 +5380,7 @@ export default defineSchema({
     building: v.optional(v.number()),
     dirty: v.boolean(),
     heartbeatAt: v.optional(v.number()),
+    employersIndexingAt: v.optional(v.number()),
   }).index("by_orgId", ["orgId"]),
 
   linkedinNetworkColleagues: defineTable({
@@ -5384,10 +5391,17 @@ export default defineSchema({
     .index("by_orgId_generation_score", ["orgId", "generation", "score"])
     .index("by_orgId_generation_userId_score", ["orgId", "generation", "userId", "score"]),
 
-  linkedinNetworkProfiles: defineTable({ orgId: v.id("organizations"), ...networkProfile, fetchedAt: v.number() })
+  linkedinNetworkProfiles: defineTable({ orgId: v.id("organizations"), ...networkProfile, fetchedAt: v.number(), employersIndexed: v.optional(v.boolean()) })
+    .index("by_orgId_publicIdentifier", ["orgId", "publicIdentifier"])
+    .index("by_orgId_employersIndexed", ["orgId", "employersIndexed"]),
+  linkedinNetworkEmployers: defineTable({
+    orgId: v.id("organizations"), companyId: v.string(), publicIdentifier: v.string(),
+  })
+    .index("by_orgId_companyId_publicIdentifier", ["orgId", "companyId", "publicIdentifier"])
     .index("by_orgId_publicIdentifier", ["orgId", "publicIdentifier"]),
   linkedinNetworkEdges: defineTable({ orgId: v.id("organizations"), userId: v.id("users"), memberIdentifier: v.string(), publicIdentifier: v.string(), reportedAt: v.number(), headline: v.optional(v.string()), seenRun: v.optional(v.string()) })
-    .index("by_orgId_userId_publicIdentifier", ["orgId", "userId", "publicIdentifier"]),
+    .index("by_orgId_userId_publicIdentifier", ["orgId", "userId", "publicIdentifier"])
+    .index("by_orgId_publicIdentifier", ["orgId", "publicIdentifier"]),
   linkedinNetworkCompanies: defineTable({
     orgId: v.id("organizations"), companyId: v.string(), headcount: v.union(v.number(), v.null()),
     source: v.union(v.literal("blitz"), v.literal("fetchin"), v.literal("empty")), fetchedAt: v.number(),
@@ -5853,6 +5867,7 @@ export default defineSchema({
     lastCallId: v.optional(v.id("dialerCalls")),
   })
     .index("by_userId_and_startedAt", ["userId", "startedAt"])
+    .index("by_orgId_userId_startedAt", ["orgId", "userId", "startedAt"])
     .index("by_agentLegId", ["agentLegId"])
     .index("by_status_and_expiresAt", ["status", "expiresAt"])
     .index("by_orgId_queueAudienceId_status_expiresAt", ["orgId", "queueAudienceId", "status", "expiresAt"]),
@@ -5904,6 +5919,7 @@ export default defineSchema({
     .index("by_legId", ["legId"])
     .index("by_orgId_and_contactId", ["orgId", "contactId"])
     .index("by_userId_and_startedAt", ["userId", "startedAt"])
+    .index("by_orgId_userId_startedAt", ["orgId", "userId", "startedAt"])
     .index("by_audienceId_and_startedAt", ["audienceId", "startedAt"]),
 
   recordingPolicy: defineTable({
@@ -6027,7 +6043,17 @@ export default defineSchema({
     costMicro: v.number(),
     outcome: v.union(v.literal("hit"), v.literal("miss")),
     at: v.number(),
-  }).index("by_orgId_and_at", ["orgId", "at"]),
+  }).index("by_orgId_and_at", ["orgId", "at"])
+    .index("by_orgId_endpoint_outcome_at", ["orgId", "endpoint", "outcome", "at"]),
+
+  providerCallMonthlyUsage: defineTable({
+    orgId: v.string(),
+    monthStart: v.number(),
+    categories: v.array(v.object({ feature: v.string(), label: v.string(), calls: v.number(), hits: v.number(), costMicro: v.number() })),
+    paidEmailHits: v.number(),
+    paidPhoneHits: v.number(),
+    truncated: v.boolean(),
+  }).index("by_orgId_monthStart", ["orgId", "monthStart"]),
 
   // Free-provider pauses shared by every population job: treg's free
   // allowances are per vendor account, not per workspace, so a capacity

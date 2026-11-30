@@ -4,11 +4,11 @@ import { internal } from "./_generated/api";
 import { callerClient, requireCaller } from "./records";
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
-import { getCurrentUser, requireUser } from "./lib";
-import { accessFor, dealForCaller, dealVisible, requireWriteAccess, visibleDeals } from "./permissions";
+import { getCurrentUser, requireUser, userBelongsToOrg } from "./lib";
+import { accessFor, dealForCaller, dealVisible, requireWriteAccess, unrestrictedUser, visibleDeals } from "./permissions";
 import { admitRegisterIds, referenceErrors } from "./lib/recordReferences";
 import { CRM_COMPANIES_PER_CALL, CRM_IDS_PER_CALL, CRM_ROWS_PER_COMPANY, type CrmContinuation } from "./lib/outbound/related";
-import { may, refuseHiddenUse, refuseLockedWrite, type Access } from "./lib/access";
+import { may, ownerScope, refuseHiddenUse, refuseLockedWrite, type Access } from "./lib/access";
 
 /** Refuse an edit of a deal the caller's role may not edit or see, or of a field they may not change (CP14); a hidden deal reads as missing. */
 export function requireDealEdit(access: Access, deal: Doc<"deals">, fields: string[]) {
@@ -132,8 +132,12 @@ export const crmDealIdsOfCompanies = internalQuery({
 });
 
 /** A company's deals: those linked to it and those synced from its CRM accounts, at most COMPANY_DEALS_MAX. */
-export async function dealsOfCompany(ctx: QueryCtx, orgId: Id<"organizations">, a: { companyId: string; domain?: string; stream?: string }) {
-  const crmAccountIds = await crmAccountsOfCompany(ctx, orgId, a);
+export async function dealsOfCompany(ctx: QueryCtx, orgId: Id<"organizations">, a: { companyId: string; domain?: string; stream?: string }, access?: Access) {
+  let crmAccountIds = await crmAccountsOfCompany(ctx, orgId, a);
+  if (access) {
+    const accounts = await Promise.all(crmAccountIds.map((id) => ctx.db.get(id)));
+    crmAccountIds = crmAccountIds.filter((_, i) => accounts[i]?.orgId === orgId && readableCrmAccount(access, accounts[i]));
+  }
   const [linked, ...synced] = await Promise.all([
     ctx.db.query("deals").withIndex("by_orgId_companyId", (q) => q.eq("orgId", orgId).eq("companyId", a.companyId)).take(COMPANY_DEALS_MAX),
     ...crmAccountIds.map((id) => ctx.db.query("deals").withIndex("by_accountId", (q) => q.eq("accountId", id)).take(COMPANY_DEALS_MAX)),
@@ -141,25 +145,80 @@ export async function dealsOfCompany(ctx: QueryCtx, orgId: Id<"organizations">, 
   return companyDeals(a.companyId, crmAccountIds, [...linked, ...synced.flat()].filter((d) => d.orgId === orgId && d.archivedAt === undefined)).slice(0, COMPANY_DEALS_MAX);
 }
 
+type CompanyDealView = {
+  dealId: Id<"deals">;
+  streamId: Id<"canonEntities"> | null;
+  name: string;
+  stage: string | null;
+  amount: number | null;
+  currency: string;
+  closeDate: string;
+  isClosed: boolean;
+  isWon: boolean;
+  link: ReturnType<typeof companyDeals>[number]["link"];
+  createdAt: number;
+};
+
+async function readCompanyDeals(
+  ctx: QueryCtx,
+  orgId: Id<"organizations">,
+  company: { companyId: string; domain?: string; stream?: string },
+  access: Access,
+): Promise<CompanyDealView[]> {
+  const deals = (await dealsOfCompany(ctx, orgId, company, access)).filter((d) => dealVisible(access, d));
+  return Promise.all(deals.map(async (d) => {
+    const entity = await ctx.db.query("canonEntities").withIndex("by_orgId_projectionId", (q) => q.eq("orgId", orgId).eq("projectionId", d._id)).first();
+    return dealForCaller(access, {
+      dealId: d._id, streamId: entity?._id ?? null, name: d.name, stage: d.stage ?? null, amount: d.amount ?? null, currency: d.currency,
+      closeDate: d.closeDate, isClosed: d.isClosed, isWon: d.isWon, link: d.link, createdAt: d.createdAt,
+    });
+  }));
+}
+
 /**
  * A company's deals for its account page: those linked to it and those synced
  * from its CRM accounts, each with its stage, amount, close date and stream
- * (the deal's record page).
+ * (the deal's record page). Returns null when the caller's role narrows
+ * accounts (CP14), signalling useScopedQuery to call `forCompanyScoped`.
  */
 export const forCompany = query({
   args: { companyId: v.string(), domain: v.optional(v.string()), stream: v.optional(v.string()) },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<CompanyDealView[] | null> => {
     const user = await getCurrentUser(ctx);
     if (!user) return [];
     const access = await accessFor(ctx, user);
-    const deals = (await dealsOfCompany(ctx, user.orgId, args)).filter((d) => dealVisible(access, d));
-    return Promise.all(deals.map(async (d) => {
-      const entity = await ctx.db.query("canonEntities").withIndex("by_orgId_projectionId", (q) => q.eq("orgId", user.orgId).eq("projectionId", d._id)).first();
-      return dealForCaller(access, {
-        dealId: d._id, streamId: entity?._id ?? null, name: d.name, stage: d.stage ?? null, amount: d.amount ?? null, currency: d.currency,
-        closeDate: d.closeDate, isClosed: d.isClosed, isWon: d.isWon, link: d.link, createdAt: d.createdAt,
-      });
-    }));
+    refuseHiddenUse(access, "deal", ["companyId"]);
+    if (ownerScope(access, "account", true)) return null;
+    if (args.domain) refuseHiddenUse(access, "account", ["domain"]);
+    return readCompanyDeals(ctx, user.orgId, args, access);
+  },
+});
+
+export const forCompanyAdmitted = internalQuery({
+  args: { orgId: v.id("organizations"), companyId: v.string(), domain: v.optional(v.string()), stream: v.optional(v.string()), access: v.any() },
+  handler: async (ctx, args): Promise<CompanyDealView[]> => readCompanyDeals(ctx, args.orgId, args, args.access as Access),
+});
+
+/** Action twin of `forCompany` for roles whose account visibility is narrowed (CP14). */
+export const forCompanyScoped = action({
+  args: { companyId: v.string(), domain: v.optional(v.string()), stream: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<CompanyDealView[]> => {
+    const caller = await requireCaller(ctx, { read: true });
+    refuseHiddenUse(caller.access, "deal", ["companyId"]);
+    const orgId = caller.orgId as Id<"organizations">;
+    let company = args;
+    if (ownerScope(caller.access, "account", true)) {
+      const detail = await callerClient(ctx, caller).get(caller.orgId, args.companyId);
+      if (!detail) return [];
+      company = {
+        companyId: args.companyId,
+        ...(detail.account.domain ? { domain: detail.account.domain } : {}),
+        ...(detail.account.stream ? { stream: detail.account.stream } : {}),
+      };
+    } else if (args.domain) {
+      refuseHiddenUse(caller.access, "account", ["domain"]);
+    }
+    return ctx.runQuery(internal.deals.forCompanyAdmitted, { orgId, ...company, access: caller.access });
   },
 });
 
@@ -219,7 +278,7 @@ const forecastCategoryValidator = v.union(
 export const readiness = query({
   args: {},
   handler: async (ctx) => {
-    const user = await getCurrentUser(ctx);
+    const user = await unrestrictedUser(ctx);
     if (!user) return emptyDealReadiness();
     const [org, recentDeals, callInsights] = await Promise.all([
       ctx.db.get(user.orgId),
@@ -431,7 +490,7 @@ export async function createDealAsUser(ctx: MutationCtx, user: Doc<"users">, { p
   }
   refuseLockedWrite(access, "deal", [...Object.keys(input), ...(primaryRepId ? ["ownerId"] : []), ...(companyId ? ["companyId"] : []), ...Object.keys(custom ?? {})]);
   const rep = primaryRepId ? await ctx.db.get(primaryRepId) : user;
-  if (!rep || rep.orgId !== user.orgId) throw new ConvexError("That owner is not in this workspace");
+  if (!rep || !await userBelongsToOrg(ctx, rep, user.orgId)) throw new ConvexError("That owner is not in this workspace");
   const plan = planDealCreate(await orgPipelines(ctx, user.orgId), input);
   if (!plan.ok) throw new ConvexError(plan.error);
   // The owner goes into the ledger with the rest, so the deal's history names who owned it from the start.

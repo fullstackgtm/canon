@@ -15,7 +15,7 @@ import { safeHttpUrl } from "./lib/safeUrl.ts";
 
 import { stateForReader, stateRunOf, stageMismatch, summarizeState, summaryForReader, type StateSummary } from "./lib/plays/state";
 import { mayReadText } from "./lib/conversations/intake";
-import { withRole } from "./lib";
+import { memberInOrg, userBelongsToOrg } from "./lib";
 import { ConvexError, v } from "convex/values";
 import type { FunctionReturnType } from "convex/server";
 import { action, internalMutation, internalQuery, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
@@ -70,8 +70,8 @@ export const playOf = (ctx: QueryCtx, orgId: Id<"organizations">, streamId: stri
 export const load = internalQuery({
   args: { orgId: v.id("organizations"), userId: v.id("users"), streamId: v.string(), access: accessArg },
   handler: async (ctx, args) => {
-    const user = await ctx.db.get(args.userId);
-    const deal = user && user.orgId === args.orgId ? await dealOfStream(ctx, args.orgId, args.streamId) : null;
+    const user = await memberInOrg(ctx, args.userId, args.orgId);
+    const deal = user ? await dealOfStream(ctx, args.orgId, args.streamId) : null;
     if (!user || !deal || !sees(args.access, deal)) return null;
     const { ref: recipe, recipe: { dealPage } } = await orgRecipe(ctx, args.orgId);
     playsFor(recipe);
@@ -191,8 +191,8 @@ const sourceUrlOf = (raw: string | undefined) => {
 export const apply = internalMutation({
   args: { orgId: v.id("organizations"), userId: v.id("users"), streamId: v.string(), command },
   handler: async (ctx, args) => {
-    const user = await ctx.db.get(args.userId);
-    const deal = user && user.orgId === args.orgId ? await dealOfStream(ctx, args.orgId, args.streamId) : null;
+    const user = await memberInOrg(ctx, args.userId, args.orgId);
+    const deal = user ? await dealOfStream(ctx, args.orgId, args.streamId) : null;
     if (!user || !deal) throw new ConvexError("Deal not found");
     if (!mayEdit(user, deal)) throw new ConvexError("Only admins, managers and the deal's owner can change its play");
     const play = await ensurePlay(ctx, args.orgId, user, deal, args.streamId);
@@ -250,7 +250,7 @@ export const apply = internalMutation({
         if (c.dueOn && !isoDate(c.dueOn)) throw new ConvexError("dueOn must be YYYY-MM-DD");
         if (c.ownerUserId) {
           const owner = await ctx.db.get(c.ownerUserId);
-          if (!owner || owner.orgId !== args.orgId) throw new ConvexError("That owner isn't in this workspace");
+          if (!owner || !await userBelongsToOrg(ctx, owner, args.orgId)) throw new ConvexError("That owner isn't in this workspace");
         }
         const fields = {
           title: clip(c.title, SHORT_MAX), channel: c.channel,
@@ -668,8 +668,8 @@ function withAnswers(prep: Prep, answers: NonNullable<Doc<"dealPlays">["answers"
 export const claimResearch = internalMutation({
   args: { orgId: v.id("organizations"), userId: v.id("users"), streamId: v.string() },
   handler: async (ctx, args): Promise<number> => {
-    const user = await ctx.db.get(args.userId);
-    const deal = user && user.orgId === args.orgId ? await dealOfStream(ctx, args.orgId, args.streamId) : null;
+    const user = await memberInOrg(ctx, args.userId, args.orgId);
+    const deal = user ? await dealOfStream(ctx, args.orgId, args.streamId) : null;
     if (!user || !deal) throw new ConvexError("Deal not found");
     if (!mayEdit(user, deal)) throw new ConvexError("Only admins, managers and the deal's owner can research its account");
     const play = await ensurePlay(ctx, args.orgId, user, deal, args.streamId);
@@ -702,8 +702,8 @@ export const failResearch = internalMutation({
 export const claimPeopleResearch = internalMutation({
   args: { orgId: v.id("organizations"), userId: v.id("users"), streamId: v.string(), contactIds: v.array(v.string()), onCredits: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<{ startedAt: number; runIds: Id<"researchRuns">[]; note: string | null }> => {
-    const user = await ctx.db.get(args.userId);
-    const deal = user && user.orgId === args.orgId ? await dealOfStream(ctx, args.orgId, args.streamId) : null;
+    const user = await memberInOrg(ctx, args.userId, args.orgId);
+    const deal = user ? await dealOfStream(ctx, args.orgId, args.streamId) : null;
     if (!user || !deal) throw new ConvexError("Deal not found");
     if (!mayEdit(user, deal)) throw new ConvexError("Only admins, managers and the deal's owner can research its people");
     const play = await ensurePlay(ctx, args.orgId, user, deal, args.streamId);
@@ -867,7 +867,7 @@ export const duePlays = internalQuery({
 export const principalCaller = internalQuery({
   args: { orgId: v.id("organizations"), userId: v.id("users") },
   handler: async (ctx, args) => {
-    const user = await withRole(ctx, await ctx.db.get(args.userId));
+    const user = await memberInOrg(ctx, args.userId, args.orgId);
     const access = user ? (await principalAccess(ctx, args.orgId, [args.userId]))?.[0] : undefined;
     return user && access ? { orgId: args.orgId as string, userId: user._id as string, name: user.name, role: user.role, ...(user.capabilities ? { capabilities: user.capabilities } : {}), access } : null;
   },

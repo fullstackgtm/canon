@@ -16,6 +16,9 @@ export function publicIdentifier(value: string): string | null {
   } catch { return null; }
 }
 const employer = (name: string) => Boolean(name.trim()) && !/^(various companies|self[ -]employed|freelance|freelancer|independent)$/i.test(name.trim());
+export function employerIds(profile: NetworkProfile) {
+  return [...new Set(profile.jobs.map((job) => job.cid).filter((cid) => cid.length > 0 && cid.length <= 200))];
+}
 export function companySize(headcount: number | undefined, storedPeople: number): number {
   return headcount !== undefined && Number.isFinite(headcount) && headcount > 0
     ? Math.min(1, Math.sqrt(50 / headcount))
@@ -35,12 +38,12 @@ export function hops(a: NetworkProfile, b: NetworkProfile, sizes: ReadonlyMap<st
   }
   return result.sort((x, y) => y.score - x.score || JSON.stringify(x).localeCompare(JSON.stringify(y)));
 }
-export function warmPaths(profiles: NetworkProfile[], members: { publicIdentifier: string; name: string; connections: string[] }[], prospectId: string, now: number, headcounts?: ReadonlyMap<string, number>): WarmPath[] {
+export function warmPaths(profiles: NetworkProfile[], members: { publicIdentifier: string; name: string; connections: string[] }[], prospectId: string, now: number, headcounts?: ReadonlyMap<string, number>, storedPeople?: ReadonlyMap<string, number>): WarmPath[] {
   const byId = new Map(profiles.map((p) => [p.publicIdentifier, p]));
   const prospect = byId.get(prospectId);
   if (!prospect) return [];
   const sizes = new Map<string, number>();
-  for (const p of profiles) for (const cid of new Set(p.jobs.map((j) => j.cid).filter(Boolean))) sizes.set(cid, (sizes.get(cid) ?? 0) + 1);
+  for (const p of profiles) for (const cid of employerIds(p)) sizes.set(cid, (sizes.get(cid) ?? 0) + 1);
   const best = new Map<string, WarmPath>();
   for (const member of members) {
     const me = byId.get(member.publicIdentifier);
@@ -48,7 +51,7 @@ export function warmPaths(profiles: NetworkProfile[], members: { publicIdentifie
     for (const id of new Set(member.connections)) {
       const via = byId.get(id);
       if (!via || id === prospectId || id === me.publicIdentifier) continue;
-      const first = hops(me, via, sizes, now, headcounts)[0], second = hops(via, prospect, sizes, now, headcounts)[0];
+      const first = hops(me, via, storedPeople ?? sizes, now, headcounts)[0], second = hops(via, prospect, storedPeople ?? sizes, now, headcounts)[0];
       if (!first || !second) continue;
       const path = { member: member.name, via: id, name: via.name ?? id, first, second, score: Math.min(first.score, second.score) };
       const old = best.get(id);

@@ -7,7 +7,7 @@
 import { v } from "convex/values";
 import { internalMutation, internalQuery, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
-import { getCurrentUser } from "./lib";
+import { currentMemberInOrg, getCurrentUser, memberInOrg } from "./lib";
 import { accessFor, dealVisible } from "./permissions";
 import { dealOfStream, mayEdit } from "./dealCommittee";
 import { edgeStore } from "./associations";
@@ -40,13 +40,13 @@ export const dealOf = internalQuery({
     const deal = await dealOfStream(ctx, args.orgId, args.streamId);
     if (!deal || deal.archivedAt !== undefined || deal.isClosed) return null;
     if (args.requireEditor) {
-      const user = await getCurrentUser(ctx);
-      if (!user || user.orgId !== args.orgId || !mayEdit(user, deal)) return null;
+      const user = await currentMemberInOrg(ctx, args.orgId);
+      if (!user || !mayEdit(user, deal)) return null;
       const access = await accessFor(ctx, user);
       if (!dealVisible(access, deal) || !may(access, "deal", "edit")) return null;
     }
-    const owner = deal.primaryRepId ? await ctx.db.get(deal.primaryRepId) : null;
-    if (!owner || owner.orgId !== args.orgId) return null;
+    const owner = deal.primaryRepId ? await memberInOrg(ctx, deal.primaryRepId, args.orgId) : null;
+    if (!owner) return null;
     // Proposals are read as the owner sees the CRM (CP14): what their role hides is never proposed to them.
     return { dealId: deal._id, name: deal.name, ownerId: owner._id, ownerAccess: await accessFor(ctx, owner), companyId: deal.companyId ?? null };
   },

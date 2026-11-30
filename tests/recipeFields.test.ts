@@ -8,7 +8,7 @@ import { parseRecipe } from "../recipes/md/parse.ts";
 import { refOf, RECIPES } from "../recipes/index.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
-const admin = { _id: "admin", orgId: "org", role: "admin", name: "Ada" };
+const admin = { _id: "admin", orgId: "org", role: "admin", name: "Ada", isActive: true };
 const loaded = loadConvex(["recipes.ts", "researchAgents.ts", "dataModel.ts"], {
   "lib.ts": (real) => ({ ...real, getCurrentUser: async () => admin, requireUser: async () => admin, requireCap: async () => admin, agentClientOf: async () => null }),
 });

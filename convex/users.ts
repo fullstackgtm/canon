@@ -1,7 +1,7 @@
-import { query, mutation, action, internalQuery, internalMutation, MutationCtx } from "./_generated/server";
+import { query, mutation, action, internalQuery, internalMutation, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { appUrl } from "./lib/runtimeConfig";
-import { orgRolesOf, requireRoleKey, roleBasesOf } from "./permissions";
+import { orgRolesOf, requireRoleKey, roleBasesOf, roleIn } from "./permissions";
 import { baseRole } from "./lib/roles";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
@@ -76,12 +76,33 @@ function emptyUserReadiness() {
   };
 }
 
+async function roster(ctx: QueryCtx, orgId: Id<"organizations">, limit: number) {
+  const [home, memberships] = await Promise.all([
+    ctx.db.query("users").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).take(limit),
+    ctx.db.query("orgMemberships").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).take(limit),
+  ]);
+  const byId = new Map(home.map((user) => [user._id, user]));
+  const secondary = await Promise.all(memberships.filter((m) => !byId.has(m.userId)).map((m) => ctx.db.get(m.userId)));
+  for (const user of secondary) if (user) byId.set(user._id, user);
+  for (const m of memberships) {
+    const user = byId.get(m.userId);
+    if (!user) continue;
+    if (user.orgId === orgId) byId.set(user._id, { ...user, role: m.role, isActive: m.isActive && user.isActive });
+    else byId.set(user._id, {
+      _id: user._id, _creationTime: user._creationTime, clerkUserId: user.clerkUserId,
+      orgId, name: user.name, email: user.email, imageUrl: user.imageUrl, isHidden: user.isHidden,
+      role: m.role, isActive: m.isActive, createdAt: m.createdAt, deactivatedBy: m.deactivatedBy,
+    });
+  }
+  return [...byId.values()].slice(0, limit);
+}
+
 export const readiness = query({
   args: {},
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
     if (!user) return emptyUserReadiness();
-    const users = await ctx.db.query("users").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(500);
+    const users = await roster(ctx, user.orgId, 500);
     return userReadinessFromRows(users);
   },
 });
@@ -91,7 +112,7 @@ export const context = query({
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
     if (!user) return { readiness: emptyUserReadiness(), users: [], roles: [] };
-    const users = await ctx.db.query("users").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(500);
+    const users = await roster(ctx, user.orgId, 500);
     // The workspace's own roles, for the Team page's role picker (lib/roles.ts).
     const roles = (await orgRolesOf(ctx, user.orgId)).map((r) => ({ key: r.key, name: r.name, base: r.base }));
     return { readiness: userReadinessFromRows(users), users, roles };
@@ -103,10 +124,7 @@ export const list = query({
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
     if (!user) return [];
-    return ctx.db
-      .query("users")
-      .withIndex("by_orgId", (q) => q.eq("orgId", user.orgId))
-      .take(200);
+    return roster(ctx, user.orgId, 200);
   },
 });
 
@@ -142,46 +160,64 @@ export const update = mutation({
     if (!can(actor, "team.edit")) throw new ConvexError(refusal("team.edit"));
 
     const target = await ctx.db.get(args.userId);
-    if (!target || target.orgId !== actor.orgId) {
-      throw new ConvexError("User not found");
-    }
+    const membership = await ctx.db.query("orgMemberships").withIndex("by_userId_orgId", (q) =>
+      q.eq("userId", args.userId).eq("orgId", actor.orgId)).first();
+    if (!target || (target.orgId !== actor.orgId && !membership)) throw new ConvexError("User not found");
 
     if (!can(actor, "members.manage") && (args.role !== undefined || args.isActive !== undefined || args.isHidden !== undefined)) throw new ConvexError(refusal("members.manage"));
 
+    const role = membership?.role ?? target.role;
+    const active = target.orgId === actor.orgId ? target.isActive && (membership?.isActive ?? true) : membership!.isActive;
+    if (role === "admin" && active && ((args.role !== undefined && args.role !== "admin") || args.isActive === false)) {
+      const [homeAdmins, orgAdmins] = await Promise.all([
+        ctx.db.query("users").withIndex("by_orgId_role", (q) => q.eq("orgId", actor.orgId).eq("role", "admin")).take(50),
+        ctx.db.query("orgMemberships").withIndex("by_orgId_role", (q) => q.eq("orgId", actor.orgId).eq("role", "admin")).take(50),
+      ]);
+      const candidates = new Set([...homeAdmins.map((u) => u._id), ...orgAdmins.map((m) => m.userId)]);
+      candidates.delete(target._id);
+      if (!(await Promise.all([...candidates].map((id) => roleIn(ctx, { _id: id }, actor.orgId)))).includes("admin")) {
+        throw new ConvexError("The workspace needs another active admin first");
+      }
+    }
+
+    if (args.role !== undefined) await requireRoleKey(ctx, actor.orgId, args.role);
+    if (args.isActive === true && args.role === undefined) await requireRoleKey(ctx, actor.orgId, role);
+
     const bases = await roleBasesOf(ctx, actor.orgId);
+    const managerLosesEligibility =
+      args.isActive === false || (args.role !== undefined && !["admin", "manager"].includes(baseRole(args.role, bases)));
+    if (managerLosesEligibility) {
+      const directReport = await ctx.db.query("users").withIndex("by_orgId_managerId", (q) =>
+        q.eq("orgId", actor.orgId).eq("managerId", args.userId)).first();
+      if (directReport) throw new ConvexError("Reassign direct reports before changing this manager");
+    }
+
+    // The user row's profile and reporting line belong to the home workspace.
+    if (target.orgId !== actor.orgId && membership) {
+      if (args.name !== undefined || args.title !== undefined || args.managerId !== undefined ||
+          args.isHidden !== undefined || args.startDate !== undefined || args.endDate !== undefined) {
+        throw new ConvexError("Edit this member's profile in their home workspace");
+      }
+      await ctx.db.patch(membership._id, {
+        ...(args.role !== undefined ? { role: args.role } : {}),
+        ...(args.isActive === undefined ? {} : args.isActive ? turnOn : turnOff(membership, "canon")),
+        updatedAt: Date.now(),
+      });
+      if (active && args.isActive === false) await revokeMemberCredentials(ctx, target, actor.orgId);
+      return;
+    }
+
     if (args.managerId) {
       if (args.managerId === args.userId) {
         throw new ConvexError("A team member cannot manage themselves");
       }
       const manager = await ctx.db.get(args.managerId);
-      if (!manager || manager.orgId !== actor.orgId) {
-        throw new ConvexError("Manager not found");
-      }
-      if (!manager.isActive || !["admin", "manager"].includes(baseRole(manager.role, bases))) {
+      const role = manager && await roleIn(ctx, manager, actor.orgId);
+      if (!manager || !role) throw new ConvexError("Manager not found");
+      if (!["admin", "manager"].includes(baseRole(role, bases))) {
         throw new ConvexError("Manager must be an active manager or admin");
       }
-      if (await reportsTo(ctx, manager._id, args.userId)) throw new ConvexError(`${manager.name} reports to ${target.name}: pick someone outside their reporting line`);
-    }
-
-    if (target.role === "admin" && target.isActive && ((args.role !== undefined && args.role !== "admin") || args.isActive === false)) {
-      const admins = await ctx.db.query("users").withIndex("by_orgId_role", (q) => q.eq("orgId", actor.orgId).eq("role", "admin")).take(50);
-      if (!admins.some((a) => a._id !== target._id && a.isActive)) throw new ConvexError("The workspace needs another active admin first");
-    }
-
-    if (args.role !== undefined) await requireRoleKey(ctx, actor.orgId, args.role);
-    // A member brought back must hold a role that still exists, or they'd have none of its rules.
-    if (args.isActive === true && args.role === undefined) await requireRoleKey(ctx, actor.orgId, target.role);
-
-    const managerLosesEligibility =
-      args.isActive === false || (args.role !== undefined && !["admin", "manager"].includes(baseRole(args.role, bases)));
-    if (managerLosesEligibility) {
-      const directReport = await ctx.db
-        .query("users")
-        .withIndex("by_managerId", (q) => q.eq("managerId", args.userId))
-        .first();
-      if (directReport) {
-        throw new ConvexError("Reassign direct reports before changing this manager");
-      }
+      if (await reportsTo(ctx, actor.orgId, manager._id, args.userId)) throw new ConvexError(`${manager.name} reports to ${target.name}: pick someone outside their reporting line`);
     }
 
     const cleanUpdates: {
@@ -222,14 +258,11 @@ export const update = mutation({
     if (args.isActive !== undefined) Object.assign(cleanUpdates, args.isActive ? turnOn : turnOff(target, "canon"));
     if (args.isHidden !== undefined) cleanUpdates.isHidden = args.isHidden || undefined;
 
-    const turnedOff = args.isActive === false && target.isActive;
+    const turnedOff = args.isActive === false && active;
     await ctx.db.patch(args.userId, cleanUpdates);
     // The membership row is what a session in this org reads its role from (lib.ts scopeUserToActiveOrg), and is on
     // exactly when the member is (lib/membership.ts activeRoleIn).
-    const membership = cleanUpdates.role !== undefined || args.isActive !== undefined
-      ? await ctx.db.query("orgMemberships").withIndex("by_userId_orgId", (q) => q.eq("userId", args.userId).eq("orgId", actor.orgId)).first()
-      : null;
-    if (membership) {
+    if (membership && (args.role !== undefined || args.isActive !== undefined)) {
       await ctx.db.patch(membership._id, {
         ...(cleanUpdates.role !== undefined ? { role: cleanUpdates.role } : {}),
         ...(args.isActive === undefined ? {} : args.isActive ? turnOn : turnOff(membership, "canon")),
@@ -245,12 +278,16 @@ export const update = mutation({
 const MAX_CHAIN = 50;
 
 /** Whether `memberId` is `bossId` or reports to them, directly or through others; `managers` overrides stored managers (an import's). */
-async function reportsTo(ctx: MutationCtx, memberId: Id<"users">, bossId: Id<"users">, managers?: ReadonlyMap<string, Id<"users"> | null>): Promise<boolean> {
+async function reportsTo(ctx: MutationCtx, orgId: Id<"organizations">, memberId: Id<"users">, bossId: Id<"users">, managers?: ReadonlyMap<string, Id<"users"> | null>): Promise<boolean> {
   let at: Id<"users"> | null | undefined = memberId;
   for (let i = 0; at && i < MAX_CHAIN; i++) {
     if (at === bossId) return true;
     const id: Id<"users"> = at;
-    at = managers?.has(id) ? managers.get(id) : (await ctx.db.get(id))?.managerId;
+    if (managers?.has(id)) at = managers.get(id);
+    else {
+      const member = await ctx.db.get(id);
+      at = member?.orgId === orgId ? member.managerId : null;
+    }
   }
   return Boolean(at);
 }
@@ -288,7 +325,8 @@ export const createMember = mutation({
     if (args.managerId) {
       const manager = await ctx.db.get(args.managerId);
       const bases = await roleBasesOf(ctx, actor.orgId);
-      if (!manager || manager.orgId !== actor.orgId || !manager.isActive || !["admin", "manager"].includes(baseRole(manager.role, bases))) {
+      const managerRole = manager && await roleIn(ctx, manager, actor.orgId);
+      if (!managerRole || !["admin", "manager"].includes(baseRole(managerRole, bases))) {
         throw new ConvexError("Manager must be an active manager or admin");
       }
     }
@@ -315,18 +353,20 @@ export const inviteTarget = internalQuery({
     const actor = await requireUser(ctx);
     if (!can(actor, "members.manage")) throw new ConvexError(refusal("members.manage"));
     const member = await ctx.db.get(args.userId);
-    if (!member || member.orgId !== actor.orgId) throw new ConvexError("Member not found");
-    const org = await ctx.db.get(member.orgId);
+    const role = member && await roleIn(ctx, member, actor.orgId);
+    if (!member || !role) throw new ConvexError("Member not found");
+    const org = await ctx.db.get(actor.orgId);
     if (!org) throw new ConvexError("Workspace not found");
-    return { email: member.email, admin: member.role === "admin", clerkOrgId: org.clerkOrgId, inviter: actor.clerkUserId };
+    return { orgId: actor.orgId, email: member.email, admin: role === "admin", clerkOrgId: org.clerkOrgId, inviter: actor.clerkUserId };
   },
 });
 
 /** Record the invite, so the Login column reads "Invited" until they accept. */
 export const recordInvite = internalMutation({
-  args: { userId: v.id("users") },
+  args: { orgId: v.id("organizations"), userId: v.id("users") },
   handler: async (ctx, args) => {
-    await ctx.db.patch(args.userId, { invitedAt: Date.now() });
+    const member = await ctx.db.get(args.userId);
+    if (member?.orgId === args.orgId) await ctx.db.patch(args.userId, { invitedAt: Date.now() });
   },
 });
 
@@ -340,7 +380,7 @@ export const invite = action({
   handler: async (ctx, args): Promise<void> => {
     const target = await ctx.runQuery(internal.users.inviteTarget, args);
     if (process.env.CANON_AUTH === "convex") {
-      await ctx.runMutation(internal.users.recordInvite, args);
+      await ctx.runMutation(internal.users.recordInvite, { ...args, orgId: target.orgId });
       return;
     }
     const key = process.env.CLERK_SECRET_KEY;
@@ -361,7 +401,7 @@ export const invite = action({
       const reason = body?.errors?.[0]?.long_message ?? body?.errors?.[0]?.message ?? `HTTP ${res.status}`;
       throw new ConvexError(`Clerk didn't send the invite: ${reason}`);
     }
-    await ctx.runMutation(internal.users.recordInvite, args);
+    await ctx.runMutation(internal.users.recordInvite, { ...args, orgId: target.orgId });
   },
 });
 
@@ -398,7 +438,7 @@ export const importReportingLines = mutation({
       let refused: string | null = null;
       if (manager._id === member._id) refused = "A member can't manage themselves";
       else if (!manager.isActive || !["admin", "manager"].includes(baseRole(manager.role, bases))) refused = `${manager.name} isn't an active manager or admin`;
-      else if (await reportsTo(ctx, manager._id, member._id, lines)) refused = `${manager.name} reports to ${member.name}`;
+      else if (await reportsTo(ctx, actor.orgId, manager._id, member._id, lines)) refused = `${manager.name} reports to ${member.name}`;
       if (refused) { out.push({ row, email, status: "refused", message: refused }); continue; }
       out.push({ row, email, status: now === manager._id ? "unchanged" : "set", manager: manager.name });
       lines.set(member._id, manager._id);

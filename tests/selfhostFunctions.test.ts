@@ -29,6 +29,9 @@ test("the container starts the Next server its image keeps, and gives the first 
   const entrypoint = readFileSync("scripts/selfhost/entrypoint.mjs", "utf8");
   assert.doesNotMatch(dockerfile, /rm -rf[^\n&]*\.next\/standalone(?:\s|&|$)/, "the build keeps .next/standalone/server.js");
   assert.match(dockerfile, /ln -s \.\.\/\.\.\/static \.next\/standalone\/\.next\/static/, "the standalone server finds the static files");
+  const kept = [...readFileSync("scripts/selfhost/nodeActionFetch.mjs", "utf8").matchAll(/from "\.\.\/\.\.\/(src\/[^"]+)"/g)].map((match) => match[1]);
+  assert.deepEqual(kept, ["src/lib/internalUrl.ts"], "the runtime image keeps every app source file the Node action preload imports");
+  assert.match(dockerfile, /mv src\/lib\/internalUrl\.ts \/tmp\/internalUrl\.ts && rm -rf src packages\/sf-sim/, "the runtime image drops raw app source and the Salesforce simulator");
   assert.match(entrypoint, /daemon\("Next", process\.execPath, \["\.next\/standalone\/server\.js"\]/);
   for (const [knob, floor] of [["ISOLATE_ANALYZE_USER_TIMEOUT_SECONDS", 4], ["DATABASE_UDF_USER_TIMEOUT_SECONDS", 1]] as const) {
     const value = new RegExp(`${knob} \\|\\|= "(\\d+)"`).exec(entrypoint);

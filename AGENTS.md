@@ -25,7 +25,7 @@ that the page doesn't list. To update an installation, follow
 [docs/updating.md](docs/updating.md): signed releases only, and merge, never
 rebase, a release into a fork's own changes.
 
-Use Node.js 22.6 or newer. For development, run `npm ci`, `npm run typecheck`,
+Use Node.js 22.15 or newer. For development, run `npm ci`, `npm run typecheck`,
 and `npm run build`. For deploy tooling changes, run
 `node --experimental-strip-types --test tests/selfhostDeploy.test.ts`.
 Read `convex/_generated/ai/guidelines.md` before changing Convex functions.

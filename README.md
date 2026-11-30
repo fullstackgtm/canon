@@ -71,7 +71,7 @@ module built that way.
 
 ## Develop
 
-Use Node.js 22.6 or newer. Run `npm ci`, then `npm run typecheck` and `npm run build`.
+Use Node.js 22.15 or newer. Run `npm ci`, then `npm run typecheck` and `npm run build`.
 Before your first pull request, sign the [contributor license agreement](CLA.md).
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how to sign, contribution guidelines and
 [docs/self-hosting.md](docs/self-hosting.md) for Docker, Render, Railway, and Convex Cloud deployment.
@@ -101,7 +101,7 @@ docker compose exec canoncrm npm run canon -- mcp-config --show-token
 
 The pairing is stored in `/data/canon-cli/credentials.json` in the data volume
 and survives container updates. Without Docker Compose (Render, Railway or
-another host), use a Canon checkout on your computer with Node.js 22.6 or newer:
+another host), use a Canon checkout on your computer with Node.js 22.15 or newer:
 
 ```sh
 npm ci

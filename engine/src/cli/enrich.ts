@@ -31,6 +31,7 @@ import { compactPlan, verbosePlanRequested } from "./planOutput.ts";
 import type { AcquireBudget } from "../acquireMeter.ts";
 import { writeHostedArtifact } from "../hostedArtifacts.ts";
 import { readIcpSyncState } from "../icpSync.ts";
+import { bareDomain } from "../portable/domain.ts";
 
 
 /**
@@ -623,7 +624,7 @@ async function acquireFromApi(
       : disc.provider === "clay"
         ? (icp ? icpToClayPeopleFilters(icp) : (disc.filters ?? {}))
         : {};
-  const targetCompanyDomain = option(rest, "--company-domain")?.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "");
+  const targetCompanyDomain = bareDomain(option(rest, "--company-domain")) || undefined;
   if (targetCompanyDomain) {
     if (disc.provider !== "clay") throw new Error("enrich acquire: --company-domain currently requires --source clay");
     filters = { ...filters, company_identifier: [targetCompanyDomain] };
@@ -762,7 +763,7 @@ async function acquireFromApi(
     }
     discovered += page.length;
     progress.items(discovered, scanLimit);
-    if (targetCompanyDomain) page = page.filter((prospect) => normalizedCompanyDomain(prospect.companyDomain) === targetCompanyDomain);
+    if (targetCompanyDomain) page = page.filter((prospect) => bareDomain(prospect.companyDomain) === targetCompanyDomain);
     if (page.length === 0) {
       exhausted = true;
       break;
@@ -1049,10 +1050,6 @@ function printAcquireOutput(options: {
     if (hostedRuns) console.log(`Observe  ${hostedRuns}`);
     console.log("The meter is charged only when a create lands at apply.");
   }
-}
-
-function normalizedCompanyDomain(value: string | undefined): string {
-  return (value ?? "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "");
 }
 
 function hostedRunsUrl(): string | null {

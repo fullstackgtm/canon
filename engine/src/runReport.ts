@@ -10,6 +10,7 @@
 import { postBrokerJson } from "./brokerHttp.ts";
 import { getCredential } from "./credentials.ts";
 import type { ProgressListener, ProgressSnapshot } from "./progress.ts";
+import { fnv1a } from "./portable/hash.ts";
 
 type RunEvent = { ts: number; type: string; detail?: string };
 
@@ -61,16 +62,6 @@ export function reportCrm(value: RunCrm): void {
 /** A command annotates a structured event (plan saved, meter charged, …). */
 export function reportEvent(type: string, detail?: string): void {
   events.push({ ts: Date.now(), type, detail });
-}
-
-// FNV-1a — the stable-id hash used across the package (see backfill.ts).
-function fnv1a(value: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < value.length; i += 1) {
-    hash ^= value.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
 // Setup/inspection verbs aren't interesting as "runs" — skip the noise.

@@ -8,6 +8,7 @@ import { api } from "../../../convex/_generated/api";
 import { offered, type Context, type PageAction } from "../../../recipes";
 import { DealCreateDialog } from "@/components/records/deal-create";
 import { toast } from "@/lib/toast";
+import { useScopedQuery } from "@/lib/use-scoped-query";
 import { formatCurrency } from "@/lib/utils";
 
 const head = "text-xs font-medium text-muted-foreground";
@@ -17,7 +18,7 @@ export function CompanyDeals({ companyId, name, domain, stream, title, actions, 
   companyId: string; name: string; domain: string; stream?: string; title?: string; actions: readonly PageAction[]; ctx: Context;
 }) {
   const names = useObjectLabels();
-  const deals = useQuery(api.deals.forCompany, { companyId, domain, ...(stream ? { stream } : {}) });
+  const deals = useScopedQuery(api.deals.forCompany, api.deals.forCompanyScoped, { companyId, domain, ...(stream ? { stream } : {}) });
   const desc = useQuery(api.objects.describe, { object: "deal" });
   const [creating, setCreating] = useState(false);
   const stageField = desc?.fields.find((f) => f.apiName === "stage");
@@ -35,7 +36,7 @@ export function CompanyDeals({ companyId, name, domain, stream, title, actions, 
           </button>
         )}
       </div>
-      {deals === undefined ? null : deals.length === 0 ? (
+      {deals == null ? null : deals.length === 0 ? (
         <p className="text-sm text-muted-foreground">No deals yet.</p>
       ) : (
         <table className="w-full text-sm">

@@ -1,17 +1,18 @@
-import type { PaginationResult } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import { action } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { callerClient, requireCaller, requireRowAccess } from "./records";
-import { monthNow, publicIdentifier, warmPaths, type WarmPath } from "./lib/linkedin/warmPaths";
+import { readBudget } from "./lib/boundedRead";
+import { chunk } from "./lib/collections";
+import { employerIds, monthNow, publicIdentifier, warmPaths, type NetworkProfile, type WarmPath } from "./lib/linkedin/warmPaths";
 import { paidCallsAllowed } from "./lib/treg";
 import { fetchNetworkHistory } from "./lib/providers/networkHistory";
 import { MICRO, creditsForCost } from "./lib/creditPacks";
 
 export const forContact = action({
   args: { contactId: v.string() },
-  handler: async (ctx, { contactId }): Promise<{ identifier: string | null; stored: boolean; paths: WarmPath[] }> => {
+  handler: async (ctx, { contactId }): Promise<{ identifier: string | null; stored: boolean; paths: WarmPath[]; indexing?: boolean }> => {
     const caller = await requireCaller(ctx, { read: true });
     const contact = await callerClient(ctx, caller).getContact(caller.orgId, contactId);
     if (!contact) throw new ConvexError("Contact unavailable");
@@ -20,30 +21,77 @@ export const forContact = action({
     const orgId = caller.orgId as Id<"organizations">;
     const prospect = await ctx.runQuery(internal.linkedinNetwork.profile, { orgId, publicIdentifier: identifier });
     if (!prospect?.jobs.length) return { identifier, stored: false, paths: [] };
-    const profiles: Doc<"linkedinNetworkProfiles">[] = [], edges: Doc<"linkedinNetworkEdges">[] = [];
-    const headcounts = new Map<string, number>();
-    let cursor: string | null = null;
-    do {
-      const page: PaginationResult<Doc<"linkedinNetworkProfiles">> = await ctx.runQuery(internal.linkedinNetwork.profilesPage, { orgId, paginationOpts: { numItems: 100, cursor } });
-      profiles.push(...page.page); cursor = page.isDone ? null : page.continueCursor;
-    } while (cursor);
-    do {
-      const page: PaginationResult<Doc<"linkedinNetworkCompanies">> = await ctx.runQuery(internal.linkedinNetworkMap.companiesPage, { orgId, paginationOpts: { numItems: 500, cursor } });
-      for (const company of page.page) if (company.headcount !== null) headcounts.set(company.companyId, company.headcount);
-      cursor = page.isDone ? null : page.continueCursor;
-    } while (cursor);
-    cursor = null;
-    do {
-      const page: PaginationResult<Doc<"linkedinNetworkEdges">> = await ctx.runQuery(internal.linkedinNetwork.edgesPage, { orgId, paginationOpts: { numItems: 500, cursor } });
-      edges.push(...page.page); cursor = page.isDone ? null : page.continueCursor;
-    } while (cursor);
-    const members = [];
-    for (const userId of new Set(edges.map(e => e.userId))) {
-      const name = await ctx.runQuery(internal.linkedinNetwork.member, { orgId, userId });
-      const owned = edges.filter(e => e.userId === userId);
-      if (name && owned.length) members.push({ publicIdentifier: owned[0].memberIdentifier, name, connections: owned.map(e => e.publicIdentifier) });
+    let hasMore = true;
+    for (let batch = 0; batch < 64 && hasMore; batch++) {
+      const res = await ctx.runMutation(internal.linkedinNetwork.indexEmployerBatch, { orgId, scheduleNext: false });
+      hasMore = res.hasMore;
     }
-    return { identifier, stored: profiles.some(p => p.publicIdentifier === identifier && p.jobs.length > 0), paths: warmPaths(profiles, members, identifier, monthNow(Date.now()), headcounts).slice(0, 20) };
+    if (hasMore) await ctx.runMutation(internal.linkedinNetwork.scheduleEmployerIndex, { orgId });
+    const headcounts = new Map<string, number>();
+    const sizes = new Map<string, number>();
+    const candidates = new Set<string>();
+    const loadEmployers = async (ids: string[], includeCandidates: boolean) => {
+      for (const companyIds of chunk(ids, 4)) {
+        const companies = await ctx.runQuery(internal.linkedinNetwork.warmEmployers, { orgId, companyIds, candidates: includeCandidates });
+        for (const company of companies) {
+          if (company.headcount !== null) headcounts.set(company.companyId, company.headcount);
+          sizes.set(company.companyId, Math.max(1, company.storedPeople));
+          for (const id of company.identifiers) if (id !== identifier && candidates.size < 500) candidates.add(id);
+        }
+      }
+    };
+    await loadEmployers(employerIds(prospect), true);
+    const edges: Doc<"linkedinNetworkEdges">[] = [];
+    for (const identifiers of chunk([...candidates].slice(0, 500), 8)) {
+      edges.push(...await ctx.runQuery(internal.linkedinNetwork.warmEdges, { orgId, identifiers }));
+      if (edges.length >= 2_000) break;
+    }
+
+    const names = new Map<Id<"users">, string>();
+    for (const userIds of chunk([...new Set(edges.map((edge) => edge.userId))], 100)) {
+      const members = await ctx.runQuery(internal.linkedinNetwork.warmMembers, { orgId, userIds });
+      for (const { id, name } of members) names.set(id, name);
+    }
+    const connections = new Map<string, Set<string>>();
+    for (const edge of edges.slice(0, 2_000)) {
+      if (!names.has(edge.userId)) continue;
+      const key = JSON.stringify([edge.userId, edge.memberIdentifier]);
+      const via = connections.get(key) ?? new Set();
+      via.add(edge.publicIdentifier);
+      connections.set(key, via);
+    }
+    const members = [...connections].map(([key, ids]) => {
+      const [userId, publicIdentifier]: [Id<"users">, string] = JSON.parse(key);
+      return { publicIdentifier, name: names.get(userId)!, connections: [...ids] };
+    });
+    const relevant = new Set([
+      ...members.map((member) => member.publicIdentifier),
+      ...members.flatMap((member) => member.connections),
+    ]);
+    const profiles = new Map<string, NetworkProfile>([[identifier, prospect]]);
+    const withinBudget = readBudget(700, 8 * 1024 * 1024);
+    for (const identifiers of chunk([...relevant].filter((id) => id !== identifier), 6)) {
+      const batch = await ctx.runQuery(internal.linkedinNetwork.warmProfiles, { orgId, identifiers });
+      const found = batch.filter((profile) => profile !== null);
+      if (!found.every(withinBudget)) break;
+      for (const profile of found) profiles.set(profile.publicIdentifier, profile);
+    }
+    const employers = new Map([...profiles].map(([id, profile]) => [id, new Set(employerIds(profile))]));
+    const missingSizes = new Set<string>();
+    for (const member of members) {
+      const companies = employers.get(member.publicIdentifier);
+      if (!companies) continue;
+      for (const via of member.connections) {
+        for (const company of employers.get(via) ?? []) if (!sizes.has(company) && companies.has(company)) missingSizes.add(company);
+      }
+    }
+    await loadEmployers([...missingSizes].slice(0, 200), false);
+    return {
+      identifier,
+      stored: true,
+      paths: warmPaths([...profiles.values()], members, identifier, monthNow(Date.now()), headcounts, sizes).slice(0, 20),
+      ...(hasMore ? { indexing: true } : {}),
+    };
   },
 });
 export const fetchHistory = action({

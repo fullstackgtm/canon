@@ -1,6 +1,9 @@
 import { v } from "convex/values";
-import { coerceAnswer, locateQuote, UNKNOWN, type AgentSpec, type FetchedPage, type Finding, type Subject } from "./agentLoop.ts";
+import { coerceAnswer, locateQuote, UNKNOWN, type AgentSpec, type FetchedPage, type Finding } from "./agentLoop.ts";
 import { canonicalJson } from "../artifactVersioning.ts";
+import type { PiFinding } from "./piTypes.ts";
+
+export type { PiFinding, PiLanding, PiNext, PiRead, PiRecord } from "./piTypes.ts";
 
 export const piFinding = v.union(
   v.object({ status: v.literal("answered"), value: v.string(), quote: v.string(), sourceUrl: v.string(), confidence: v.number() }),
@@ -8,11 +11,9 @@ export const piFinding = v.union(
   v.object({ status: v.literal("no_evidence"), reason: v.string() }),
   v.object({ status: v.literal("error"), reason: v.string() }),
 );
-export type PiFinding = typeof piFinding.type;
-export type PiRecord = { stepId: string; spec: AgentSpec; subject: Subject };
-export type PiNext = { kind: "record"; record: PiRecord } | { kind: "advance"; finished: boolean; completed: number };
-export type PiLanding = { finished: boolean; completed: number };
-export type PiRead = { page: FetchedPage | null };
+// Compile-time check that the Convex validator matches the shared pure type.
+type _CheckPiFinding = [PiFinding] extends [typeof piFinding.type] ? ([typeof piFinding.type] extends [PiFinding] ? true : never) : never;
+export const _piFindingTypeChecked: _CheckPiFinding = true;
 
 export function piEligible(run: { runtime?: string; trigger?: string; onCredits?: boolean }, spec: AgentSpec): boolean {
   return run.runtime === "pi" && !run.trigger && !run.onCredits && spec.entityType !== "contact" && spec.kind === "qa" && (spec.answerType ?? "text") === "text" && !spec.judgment;

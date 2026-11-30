@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
-const user = { _id: "rep", orgId: "org", role: "other" };
+const user = { _id: "rep", orgId: "org", role: "other", isActive: true };
 const files = loadConvex(["records.ts", "icps.ts", "companyWebFacts.ts", "dialer.ts"], {
   "lib.ts": (r) => ({ ...r, requireUser: async () => user }),
   "lib/dialer/hours.ts": (r) => ({ ...r, callingHoursProblem: () => null }),
@@ -129,7 +129,7 @@ test("parallel hosted email finders reserve the final monthly hit before spendin
   }, { process: { env: { TREG_TOKEN: "fake" } } });
   const now = new Date();
   const month = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
-  const ctx = context({ providerCalls: Array.from({ length: 99 }, (_, i) => ({ _id: `email${i}`, orgId: "org", endpoint: "hunter.people.email.find", outcome: "hit", at: now.getTime() })) });
+  const ctx = context({ providerCalls: Array.from({ length: 99 }, (_, i) => ({ _id: `email${i}`, orgId: "org", endpoint: "hunter.people.email.find", feature: "find_email", costMicro: 250_000, outcome: "hit", at: now.getTime() })) });
   let transaction = Promise.resolve<unknown>(null);
   const ports = {
     runQuery: async (ref: unknown, args: unknown) => String(ref).endsWith("paidEmailHitsThisMonth") ? files["records.ts"].paidEmailHitsThisMonth.handler(ctx, args) : String(ref).endsWith("workspaceKeys") ? [] : null,

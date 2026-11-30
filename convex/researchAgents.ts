@@ -31,7 +31,7 @@ import { callerClient, requireCaller } from "./records";
 import { admitThenRead } from "./lib/scopedRecordClient";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { getCurrentUser, requireCap, requireUser } from "./lib";
+import { getCurrentUser, requireCap, requireUser, memberInOrg } from "./lib";
 import { filterValidator, type ContactScope, type RunScope } from "./lib/scopeValidators";
 import { proposedFactValidator, scheduleReapply, submitProposalBatch } from "./canonGate";
 import { registerCustomField } from "./canon";
@@ -730,8 +730,8 @@ export const startPeopleRuns = internalMutation({
   // `onCredits`: a person started it without a ChatGPT plan, so the runs use Canon's research model and spend credits.
   args: { orgId: v.id("organizations"), userId: v.id("users"), contactIds: v.array(v.string()), onCredits: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<{ runIds: Id<"researchRuns">[]; skipped: string[]; busy: boolean }> => {
-    const user = await ctx.db.get(args.userId);
-    if (!user || user.orgId !== args.orgId) throw new ConvexError("Not a member of this workspace");
+    const user = await memberInOrg(ctx, args.userId, args.orgId);
+    if (!user) throw new ConvexError("Not a member of this workspace");
     if (args.onCredits) await requireResearchCredits(ctx, user.orgId);
     const found = await orgRecipe(ctx, args.orgId);
     const { people } = playsFor(found.ref);

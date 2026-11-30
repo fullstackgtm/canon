@@ -3,6 +3,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { credentialsDir, ensureSecureHomeDir, writeSecureFile } from "./credentials.ts";
+import { fnv1a } from "./portable/hash.ts";
 
 /**
  * The schedule layer (spec: docs/schedule.md in the monorepo): declare once
@@ -56,17 +57,6 @@ export type ScheduleRunRecord = {
    */
   noopReason?: "plan_not_approved" | "not_schedulable" | "duplicate_firing";
 };
-
-// Mirrors stableHash in rules.ts (FNV-1a); duplicated to keep schedule.ts
-// importable without pulling the audit engine (the market/enrich precedent).
-function fnv1a(value: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < value.length; i += 1) {
-    hash ^= value.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0");
-}
 
 export function scheduleId(label: string, cron: string, argv: string[], createdAt: string): string {
   return `sch_${fnv1a(`${label}|${cron}|${argv.join(" ")}|${createdAt}`)}`;

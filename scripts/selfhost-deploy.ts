@@ -81,7 +81,7 @@ export function isAgentWorktree(cwd: string, env: Env): boolean {
 
 export function deploy(options: Options, inherited: Env = process.env, cwd = process.cwd()) {
   const [major, minor] = process.versions.node.split(".").map(Number);
-  if (major < 22 || (major === 22 && minor < 6)) throw new Error("Node 22.6 or newer is required");
+  if (major < 22 || (major === 22 && minor < 15)) throw new Error("Node 22.15 or newer is required");
   const env = { ...inherited, ...(options.envFile ? readEnv(resolve(cwd, options.envFile)) : {}) };
   const target = selectTarget(options.target, env, isAgentWorktree(cwd, env));
   const site = publicUrl(env.SITE_URL ?? env.NEXT_PUBLIC_SITE_URL, "SITE_URL");

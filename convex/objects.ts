@@ -9,7 +9,7 @@ import { paginationOptsValidator } from "convex/server";
 import { action, internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
-import { getCurrentUser, requireUser } from "./lib";
+import { currentMemberInOrg, getCurrentUser, requireUser, userBelongsToOrg } from "./lib";
 import { accessFor, entitySight, recordVisible, requireWriteAccess, roleIn, sightJudge, workspaceMembers } from "./permissions";
 import { metadataFields } from "./lib/metadataFields";
 import { admitThenRead } from "./lib/scopedRecordClient";
@@ -162,9 +162,9 @@ export async function recordLabel(ctx: QueryCtx, streamId: string): Promise<stri
   const id = ctx.db.normalizeId("canonEntities", streamId);
   const entity = id && (await ctx.db.get(id));
   if (!entity) return null;
-  const caller = await getCurrentUser(ctx);
+  const caller = await currentMemberInOrg(ctx, entity.orgId);
   // A company or person whose owner only the record service knows reads as not seen here (permissions.ts entitySight).
-  const sight = caller && caller.orgId === entity.orgId ? await entitySight(ctx, [await accessFor(ctx, caller)], entity) : null;
+  const sight = caller ? await entitySight(ctx, [await accessFor(ctx, caller)], entity) : null;
   if (!sight || !("seen" in sight) || !sight.seen) return null;
   const row = await ctx.db.query("recordRows").withIndex("by_orgId_streamId", (q) => q.eq("orgId", entity.orgId).eq("streamId", entity._id)).unique();
   return row?.title || entity.label || null;
@@ -392,7 +392,7 @@ export async function saveDealAsCaller(
   if (typeof edited.ownerId === "string") {
     const ownerKey = ctx.db.normalizeId("users", edited.ownerId);
     const owner = ownerKey ? await ctx.db.get(ownerKey) : null;
-    if (!owner || owner.orgId !== user.orgId) return { status: "invalid", errors: [{ field: "ownerId", message: "That owner is not in this workspace" }] };
+    if (!owner || !await userBelongsToOrg(ctx, owner, user.orgId)) return { status: "invalid", errors: [{ field: "ownerId", message: "That owner is not in this workspace" }] };
   }
   if (Object.hasOwn(edited, "splitAllocations")) {
     if (expectedVersion === undefined || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0) throw new ConvexError("A credit split edit needs its expectedVersion");

@@ -1,3 +1,4 @@
+import { memberInOrg } from "./lib";
 /**
  * A deal's people and their roles (CP3b, docs/account-plays.md): each is a
  * `deal_contact` edge from the deal's stream to a contact's register id,
@@ -9,15 +10,15 @@
  * converts the rest. Nothing writes `dealContacts` any more. It is dropped
  * once every deployment has migrated.
  */
-import { can, refusal } from "./lib/capabilities";
+import { can } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import { action, internalMutation, internalQuery, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { dealsOfCompany } from "./deals";
 import { callerClient, requireCaller } from "./records";
-import { isRestricted, may, type Access } from "./lib/access";
-import { dealVisible } from "./permissions";
+import { isRestricted, may, ownerScope, refuseHiddenUse, type Access } from "./lib/access";
+import { accessFor, dealVisible, requireWriteAccess } from "./permissions";
 import { edgeStore, peopleOfCompany, rowsById } from "./associations";
 import { applyEdgeCommand, EDGES_PER_RECORD_MAX, seedDealRoles, type EdgeResult, type LegacyDealRole, type StoredDisagreement } from "./lib/objects/associations";
 import { DEAL_ROLES, type DealRole } from "./lib/objects/registry";
@@ -80,10 +81,12 @@ const sees = (access: unknown, deal: Doc<"deals">) => !access || dealVisible(acc
 export const dealPeople = internalQuery({
   args: { orgId: v.id("organizations"), userId: v.id("users"), streamId: v.string(), access: accessArg },
   handler: async (ctx, args) => {
-    const user = await ctx.db.get(args.userId);
+    const user = await memberInOrg(ctx, args.userId, args.orgId);
     const deal = user ? await dealOfStream(ctx, args.orgId, args.streamId) : null;
     if (!user || !deal || !sees(args.access, deal)) return null;
-    return { companyId: deal.companyId ?? null, canEdit: mayEdit(user, deal), members: await membersOf(ctx, args.orgId, deal, args.streamId) };
+    const access = await accessFor(ctx, user);
+    if (!dealVisible(access, deal)) return null;
+    return { companyId: deal.companyId ?? null, canEdit: mayEdit(user, deal) && may(access, "deal", "edit"), members: await membersOf(ctx, args.orgId, deal, args.streamId) };
   },
 });
 
@@ -122,7 +125,7 @@ export const dealsOfContact = internalQuery({
 export const companyRoles = internalQuery({
   args: { orgId: v.id("organizations"), companyId: v.string(), domain: v.optional(v.string()), stream: v.optional(v.string()), access: accessArg },
   handler: async (ctx, args) => {
-    const deals = (await dealsOfCompany(ctx, args.orgId, args)).filter((d) => sees(args.access, d));
+    const deals = (await dealsOfCompany(ctx, args.orgId, args, args.access as Access | undefined)).filter((d) => sees(args.access, d));
     const rows = await Promise.all(deals.map(async (d) => {
       const streamId = await streamOfDeal(ctx, args.orgId, d._id);
       const members = streamId ? await membersOf(ctx, args.orgId, d, streamId) : (await legacyRows(ctx, d._id)).map((r) => ({
@@ -152,10 +155,13 @@ export const apply = internalMutation({
   args: { orgId: v.id("organizations"), userId: v.id("users"), streamId: v.string(), command, crm: v.optional(v.string()) },
   returns: edgeResult,
   handler: async (ctx, args): Promise<EdgeResult> => {
-    const user = await ctx.db.get(args.userId);
-    const deal = user && user.orgId === args.orgId ? await dealOfStream(ctx, args.orgId, args.streamId) : null;
+    const user = await memberInOrg(ctx, args.userId, args.orgId);
+    const deal = user ? await dealOfStream(ctx, args.orgId, args.streamId) : null;
     if (!user || !deal) throw new ConvexError("Deal not found");
-    if (!mayEdit(user, deal)) throw new ConvexError("Only admins, managers and the deal's owner can change its people");
+    const access = await requireWriteAccess(ctx, user);
+    if (!dealVisible(access, deal) || !may(access, "deal", "edit") || !mayEdit(user, deal)) {
+      throw new ConvexError("Only admins, managers and the deal's owner can change its people");
+    }
     const store = edgeStore(ctx);
     await seedDealRoles(store, args.orgId, args.streamId, (await legacyRows(ctx, deal._id)).map(asLegacy));
     const { contactId } = args.command;
@@ -182,10 +188,13 @@ export const apply = internalMutation({
 export async function setDealRoles(
   ctx: MutationCtx, orgId: Id<"organizations">, userId: Id<"users">, streamId: string, members: ReadonlyArray<{ contactId: string; role: DealRole }>,
 ): Promise<{ changed: number; error: string | null }> {
-  const user = await ctx.db.get(userId);
-  const deal = user && user.orgId === orgId ? await dealOfStream(ctx, orgId, streamId) : null;
+  const user = await memberInOrg(ctx, userId, orgId);
+  const deal = user ? await dealOfStream(ctx, orgId, streamId) : null;
   if (!user || !deal) return { changed: 0, error: "Deal not found" };
-  if (!mayEdit(user, deal)) return { changed: 0, error: "Only admins, managers and the deal's owner can change its people" };
+  const access = await accessFor(ctx, user);
+  if (!dealVisible(access, deal) || !may(access, "deal", "edit") || !mayEdit(user, deal)) {
+    return { changed: 0, error: "Only admins, managers and the deal's owner can change its people" };
+  }
   const store = edgeStore(ctx);
   await seedDealRoles(store, orgId, streamId, (await legacyRows(ctx, deal._id)).map(asLegacy));
   const edgeCtx = { orgId, source: { kind: "user" as const, ref: `user:${userId}` }, actor: { kind: "user" as const, id: userId }, now: Date.now() };
@@ -316,9 +325,23 @@ export const forCompany = action({
   args: { companyId: v.string(), domain: v.optional(v.string()), stream: v.optional(v.string()) },
   handler: async (ctx, args): Promise<CompanyRole[]> => {
     const caller = await requireCaller(ctx, { read: true });
+    refuseHiddenUse(caller.access, "deal", ["companyId"]);
     const orgId = caller.orgId as Id<"organizations">;
-    const rows = await ctx.runQuery(internal.dealCommittee.companyRoles, { orgId, ...args, access: caller.access });
-    const contacts = await rowsById(callerClient(ctx, caller), orgId, "contact", rows.map((r) => r.contactId));
+    const client = callerClient(ctx, caller);
+    let company = args;
+    if (ownerScope(caller.access, "account", true)) {
+      const detail = await client.get(caller.orgId, args.companyId);
+      if (!detail) return [];
+      company = {
+        companyId: args.companyId,
+        ...(detail.account.domain ? { domain: detail.account.domain } : {}),
+        ...(detail.account.stream ? { stream: detail.account.stream } : {}),
+      };
+    } else if (args.domain) {
+      refuseHiddenUse(caller.access, "account", ["domain"]);
+    }
+    const rows = await ctx.runQuery(internal.dealCommittee.companyRoles, { orgId, ...company, access: caller.access });
+    const contacts = await rowsById(client, orgId, "contact", rows.map((r) => r.contactId));
     const restricted = isRestricted(caller.access);
     return rows.flatMap((r): CompanyRole[] => {
       const row = contacts.get(r.contactId);

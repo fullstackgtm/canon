@@ -1,3 +1,4 @@
+import { insertProviderCall } from "./lib/providerCallUsage";
 import { ConvexError, v } from "convex/values";
 import { action, internalMutation, internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -137,7 +138,7 @@ export const recordCall = internalMutation({
   handler: async (ctx, { runId, hit, ...call }) => {
     const run = await ctx.db.get(runId);
     if (!run) return;
-    await ctx.db.insert("providerCalls", { ...call, orgId: run.orgId, feature: "tam_sources", outcome: hit ? "hit" : "miss", at: Date.now() });
+    await insertProviderCall(ctx, { ...call, orgId: run.orgId, feature: "tam_sources", outcome: hit ? "hit" : "miss", at: Date.now() });
     await ctx.db.patch(runId, { calls: run.calls + 1, costMicro: run.costMicro + call.costMicro });
   },
 });

@@ -13,7 +13,7 @@ import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { agentClientOf, getCurrentUser, requireUser } from "./lib";
+import { agentClientOf, getCurrentUser, requireUser, userBelongsToOrg } from "./lib";
 import { can } from "./lib/capabilities";
 import { INTAKE_CONSENT } from "./lib/conversations/consent";
 import { BACKFILL_DAYS, EXTRACT_QUIET_MS, emailMessageKey, emailReceivedKey, messageKey, replyKey, slugOf } from "./lib/conversations/intake";
@@ -194,7 +194,7 @@ export async function intakeClosed(ctx: QueryCtx, found: Found | null): Promise<
   if (!found || found.row.status === "disconnected") return "account is gone";
   if (!found.row.ingest) return "intake is off";
   const owner = await ctx.db.get(found.row.userId);
-  return owner?.isActive && owner.orgId === found.row.orgId ? null : "owner is no longer a member";
+  return owner && await userBelongsToOrg(ctx, owner, found.row.orgId) ? null : "owner is no longer a member";
 }
 
 const intakeOf = async (ctx: QueryCtx, row: Doc<"linkedinAccounts"> | null): Promise<IntakeAccount | null> =>

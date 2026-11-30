@@ -1,3 +1,4 @@
+import { insertProviderCall } from "./lib/providerCallUsage";
 import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -288,7 +289,7 @@ export const expire = internalMutation({ args: { ...args, step: v.number() }, ha
 } });
 export const recordCall = internalMutation({
   args: { orgId: v.id("organizations"), provider: v.union(v.literal("treg"), v.literal("openrouter")), endpoint: v.string(), costMicro: v.number(), hit: v.boolean(), callId: v.optional(v.string()) },
-  handler: async (ctx, { hit, ...a }) => { await ctx.db.insert("providerCalls", { ...a, feature: "tam_investigation", outcome: hit ? "hit" : "miss", at: Date.now() }); },
+  handler: async (ctx, { hit, ...a }) => { await insertProviderCall(ctx, { ...a, feature: "tam_investigation", outcome: hit ? "hit" : "miss", at: Date.now() }); },
 });
 export const previewFixture = internalMutation({ args: {}, handler: async (ctx) => {
   if (process.env.CANONCRM_LOCAL_STACK !== "true" || paidCallsAllowed()) throw new ConvexError("Fixtures require a local stack with paid calls off.");

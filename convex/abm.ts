@@ -1,6 +1,6 @@
 import { query, mutation } from "./_generated/server";
 import { v } from "convex/values";
-import { requireCap } from "./lib";
+import { requireCap, userBelongsToOrg } from "./lib";
 // CP14: these pages read the CRM mirror and deal tables whole, so a role whose rules narrow its reads sees them empty.
 import { requireUnrestricted, unrestrictedUser } from "./permissions";
 import { countBy } from "./lib/collections";
@@ -564,7 +564,7 @@ export const addAccount = mutation({
     const ownerId = args.ownerId ?? account.ownerId;
     if (ownerId) {
       const owner = await ctx.db.get(ownerId);
-      if (!owner || owner.orgId !== user.orgId) {
+      if (!owner || !await userBelongsToOrg(ctx, owner, user.orgId)) {
         throw new Error("Owner not found");
       }
     }

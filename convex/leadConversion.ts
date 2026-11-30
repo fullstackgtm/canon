@@ -1,3 +1,4 @@
+import { memberInOrg } from "./lib";
 /**
  * Convert a lead into a company, a person and (optionally) a deal (CP6,
  * lib/objects/leadConversion.ts has the field map). The company is matched by
@@ -65,6 +66,8 @@ export type LeadRead = {
 export const read = internalQuery({
   args: { orgId: v.id("organizations"), userId: v.id("users"), streamId: v.string(), deal: v.optional(dealArgs) },
   handler: async (ctx, args): Promise<LeadRead | null> => {
+    const caller = await memberInOrg(ctx, args.userId, args.orgId);
+    if (!caller) return null;
     const id = ctx.db.normalizeId("canonEntities", args.streamId);
     const record = id ? await view(ctx, args.orgId, id, 200, new Map()) : null;
     if (!record || record.object !== "lead") return null;
@@ -72,10 +75,9 @@ export const read = internalQuery({
     const values: Record<string, FieldValue> = {};
     for (const f of lead.fields) if (!f.system) values[f.apiName] = (record.values[f.fieldId] ?? null) as FieldValue;
     const users = await ctx.db.query("users").withIndex("by_orgId", (q) => q.eq("orgId", args.orgId)).take(200);
-    const caller = await ctx.db.get(args.userId);
     let dealError: string | null = null;
     if (args.deal) {
-      if (!caller || !can(caller, "deals.write")) dealError = "Only admins and managers can create deals";
+      if (!can(caller, "deals.write")) dealError = "Only admins and managers can create deals";
       else {
         const { pipelineId, ...input } = args.deal;
         const plan = planDealCreate(await orgPipelines(ctx, args.orgId), { ...input, ...(pipelineId !== null ? { pipelineId } : {}) });
@@ -209,8 +211,8 @@ export const finish = internalMutation({
     accountId: v.string(), contactId: v.string(), deal: v.optional(dealArgs),
   },
   handler: async (ctx, args): Promise<{ dealStreamId: string | null; activitiesMoved: number }> => {
-    const user = await ctx.db.get(args.userId);
-    if (!user || user.orgId !== args.orgId) throw new ConvexError("Not authenticated");
+    const user = await memberInOrg(ctx, args.userId, args.orgId);
+    if (!user) throw new ConvexError("Not authenticated");
     const leadStream = ctx.db.normalizeId("canonEntities", args.leadId);
     const lead = leadStream ? await view(ctx, args.orgId, leadStream, 200, new Map()) : null;
     if (!leadStream || !lead || lead.object !== "lead") throw new ConvexError("Lead not found");

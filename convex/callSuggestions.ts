@@ -6,15 +6,15 @@
  * their company, the deal puts them on it, and the meeting is logged on all of them. Only admins
  * and managers create the deal part, as for every deal.
  */
-import { can, refusal } from "./lib/capabilities";
+import { can } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
-import { action, internalMutation, internalQuery, mutation, query, type ActionCtx } from "./_generated/server";
+import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { getCurrentUser, requireUser } from "./lib";
+import { currentMemberInOrg, getCurrentUser, requireUser } from "./lib";
 import { callerClient, clientFor, requireCaller } from "./records";
-import { may, refuseLockedWrite } from "./lib/access";
-import { accessFor, dealVisible } from "./permissions";
+import { may, refuseLockedWrite, type Access } from "./lib/access";
+import { accessFor, dealVisible, requireWriteAccess } from "./permissions";
 import { edgeStore } from "./associations";
 import { createDealAsUser, saveDealEdit } from "./deals";
 import { orgPipelines } from "./pipelines";
@@ -95,12 +95,20 @@ export const record = internalMutation({
   },
 });
 
+async function canDecide(ctx: QueryCtx, user: Doc<"users">, access: Access, suggestion: Doc<"callSuggestions">) {
+  if (suggestion.orgId !== user.orgId || suggestion.status !== "pending") return false;
+  if (!suggestion.dealId) return suggestion.userId === user._id;
+  const deal = await dealOfStream(ctx, user.orgId, suggestion.dealId);
+  return deal !== null && dealVisible(access, deal) && mayEdit(user, deal) && may(access, "deal", "edit");
+}
+
 /** The signed-in person's pending suggestions, by meeting or conversation, newest first. */
 export const mine = query({
   args: {},
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
     if (!user) return { canCreateDeals: false, groups: [] };
+    const access = await accessFor(ctx, user);
     const rows = await ctx.db.query("callSuggestions")
       .withIndex("by_orgId_and_userId_and_status", (q) => q.eq("orgId", user.orgId).eq("userId", user._id).eq("status", "pending"))
       .take(PENDING_MAX);
@@ -112,7 +120,7 @@ export const mine = query({
         // A deal's missing company and people: gone once the deal closes or has its company.
         const deal = await dealOfStream(ctx, user.orgId, dealStream);
         const open = deal && !deal.isClosed && deal.archivedAt === undefined ? items.filter((s) => s.kind === "contact" || !deal.companyId) : [];
-        if (!deal || !open.length) return null;
+        if (!deal || !dealVisible(access, deal) || !open.length) return null;
         return {
           key, callId: null, conversationId: null, dealStreamId: dealStream, meetingUrl: null, source: "deal" as const,
           title: deal.name, at: Math.max(...open.map((s) => s.createdAt)),
@@ -138,7 +146,6 @@ export const mine = query({
         suggestions: items.sort((a, b) => order[a.kind] - order[b.kind]).map((s) => ({ id: s._id, kind: s.kind, values: s.values, evidence: s.evidence ?? null, research: s.research ?? null, via: null, existing: false, link: null })),
       };
     }))).filter((g): g is ListedGroup => g !== null);
-    const access = await accessFor(ctx, user);
     return { canCreateDeals: can(user, "deals.write") && may(access, "deal", "create"), groups: groups.sort((a, b) => b.at - a.at) };
   },
 });
@@ -232,12 +239,10 @@ export const dismiss = mutation({
   args: { ids: v.array(v.id("callSuggestions")) },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
+    const access = await requireWriteAccess(ctx, user);
     for (const id of args.ids.slice(0, DISMISS_MAX)) {
       const s = await ctx.db.get(id);
-      if (!s || s.orgId !== user.orgId || s.status !== "pending") continue;
-      // A deal's proposal is the deal's: whoever may edit the deal dismisses it, as they accept it.
-      const deal = s.userId !== user._id && s.dealId ? await dealOfStream(ctx, user.orgId, s.dealId) : null;
-      if (s.userId !== user._id && !(deal && mayEdit(user, deal))) continue;
+      if (!s || !await canDecide(ctx, user, access, s)) continue;
       await ctx.db.patch(id, { status: "dismissed", decidedAt: Date.now() });
     }
   },
@@ -247,17 +252,13 @@ export const dismiss = mutation({
 export const pendingOf = internalQuery({
   args: { orgId: v.id("organizations"), userId: v.id("users"), ids: v.array(v.id("callSuggestions")) },
   handler: async (ctx, args) => {
-    const user = await getCurrentUser(ctx);
-    if (!user || user._id !== args.userId || user.orgId !== args.orgId) return [];
+    const user = await currentMemberInOrg(ctx, args.orgId);
+    if (!user || user._id !== args.userId) return [];
     const access = await accessFor(ctx, user);
     const out: Doc<"callSuggestions">[] = [];
     for (const id of args.ids.slice(0, CREATE_MAX)) {
       const s = await ctx.db.get(id);
-      if (!s || s.orgId !== user.orgId || s.status !== "pending") continue;
-      if (s.dealId) {
-        const deal = await dealOfStream(ctx, user.orgId, s.dealId);
-        if (!deal || !dealVisible(access, deal) || !mayEdit(user, deal) || !may(access, "deal", "edit")) continue;
-      } else if (s.userId !== user._id) continue;
+      if (!s || !await canDecide(ctx, user, access, s)) continue;
       out.push(s);
     }
     // A deal needs its company and people: accepting a deal alone brings its conversation's pending ones along.
@@ -287,8 +288,14 @@ export const finish = internalMutation({
     link: v.optional(v.object({ streamId: v.string(), companyId: v.optional(v.string()), contactIds: v.array(v.string()) })),
   },
   handler: async (ctx, args): Promise<{ dealStreamId: string | null }> => {
-    const user = await getCurrentUser(ctx);
-    if (!user || user._id !== args.userId || user.orgId !== args.orgId) throw new ConvexError("Not authenticated");
+    const user = await currentMemberInOrg(ctx, args.orgId);
+    if (!user || user._id !== args.userId) throw new ConvexError("Not authenticated");
+    const access = await requireWriteAccess(ctx, user);
+    const decisions = [...args.created, ...(args.deal ? [{ id: args.deal.id }] : [])];
+    for (const { id } of decisions) {
+      const suggestion = await ctx.db.get(id);
+      if (!suggestion || !await canDecide(ctx, user, access, suggestion)) throw new ConvexError("Suggestion is no longer available");
+    }
     const now = Date.now();
     let dealStreamId: string | null = null;
     if (args.link) {
@@ -311,7 +318,7 @@ export const finish = internalMutation({
       });
       dealStreamId = created.streamId;
       // createDealAsUser holds its own fields to the role's rules; the next step is set here, so it is checked here.
-      if (args.deal.nextStep) refuseLockedWrite(await accessFor(ctx, user), "deal", ["nextStep"]);
+      if (args.deal.nextStep) refuseLockedWrite(access, "deal", ["nextStep"]);
       const row = args.deal.nextStep ? await ctx.db.get(created.dealId) : null;
       if (row && args.deal.nextStep) await saveDealEdit(ctx, row, { kind: "user", userId: user._id }, { nextStep: args.deal.nextStep });
       const edgeCtx = { orgId: args.orgId, source: { kind: "user" as const, ref: `user:${user._id}` }, actor: { kind: "user" as const, id: user._id }, now };
@@ -374,7 +381,12 @@ export const create = action({
     if (gap && !may(caller.access, "deal", "edit")) throw new ConvexError("Your role cannot edit deal records");
     const gapDeal = gap ? await ctx.runQuery(internal.dealGaps.dealOf, { orgId, streamId: gap, requireEditor: true }) : null;
     if (gap && !gapDeal) throw new ConvexError("This deal is closed or gone");
-    if (gapDeal && !gapDeal.companyId && kinds.has("account")) refuseLockedWrite(caller.access, "deal", ["companyId"]);
+    if (gapDeal?.companyId && kinds.has("contact")) {
+      refuseLockedWrite(caller.access, "deal", ["companyId"]);
+      if (!await callerClient(ctx, caller).get(caller.orgId, gapDeal.companyId)) {
+        throw new ConvexError("The deal's company is not in the workspace, or your role cannot see it");
+      }
+    } else if (gapDeal && (kinds.has("account") || kinds.has("contact"))) refuseLockedWrite(caller.access, "deal", ["companyId"]);
     // The fields each record gets, held to the role's field rules as records.upsert holds them (CP14b): a hidden or
     // read-only field is not written through a suggestion either. accountId and accountDomain are links, not fields.
     if (kinds.has("account") || kinds.has("contact")) refuseLockedWrite(caller.access, "account", ["domain", "name", "ownerId"]);
@@ -493,7 +505,9 @@ export const create = action({
     const dealSuggestion = picked.find((x) => x.kind === "deal");
     let deal: { id: Id<"callSuggestions">; name: string; amount?: number; closeDate: string; nextStep?: string; companyId?: string; contactIds: string[] } | undefined;
     if (dealSuggestion) {
-      const companyId = [...companyByDomain.values()][0] ?? origin?.accountIds[0];
+      const companyId = [...companyByDomain.values()][0] ?? visibleMeeting[0];
+      const originContacts = origin?.contactIds ?? [];
+      const visibleOriginContacts = (await Promise.all(originContacts.map(async (id) => ((await callerClient(ctx, caller).getContact(caller.orgId, id)) ? id : null)))).filter((id): id is string => id !== null);
       const meetingDay = origin?.day ?? new Date().toISOString().slice(0, 10);
       const closeDays = origin?.defaultCloseDays ?? defaultModel("calls.model").defaultCloseDays;
       const closeDate = args.deal?.closeDate ?? dealSuggestion.values.closeDate ?? new Date(Date.parse(meetingDay) + closeDays * 86_400_000).toISOString().slice(0, 10);
@@ -503,7 +517,7 @@ export const create = action({
         ...(amount !== undefined ? { amount } : {}),
         ...(dealSuggestion.values.nextStep ? { nextStep: dealSuggestion.values.nextStep } : {}),
         ...(companyId ? { companyId } : {}),
-        contactIds: [...new Set([...contactIds, ...(origin?.contactIds ?? [])])],
+        contactIds: [...new Set([...contactIds, ...visibleOriginContacts])],
       };
     }
     const link = gap ? { streamId: gap, contactIds, ...(gapDeal?.companyId ? {} : picks.size || companyByDomain.size ? { companyId: [...picks, ...companyByDomain.values()][0]! } : {}) } : undefined;

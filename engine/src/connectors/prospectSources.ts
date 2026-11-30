@@ -15,6 +15,7 @@
  */
 import type { CanonicalGtmSnapshot } from "../types.ts";
 import { ProviderHttpError } from "../providerError.ts";
+import { bareDomain as portableBareDomain } from "../portable/domain.ts";
 
 export type Prospect = {
   firstName?: string;
@@ -56,13 +57,7 @@ function splitName(full: string | undefined): { firstName?: string; lastName?: s
 type FetchImpl = typeof fetch;
 
 function bareDomain(value: string | undefined): string | undefined {
-  if (!value) return undefined;
-  return value
-    .trim()
-    .replace(/^https?:\/\//i, "")
-    .replace(/^www\./i, "")
-    .replace(/\/.*$/, "")
-    .toLowerCase() || undefined;
+  return portableBareDomain(value) || undefined;
 }
 
 // ---------------------------------------------------------------------------

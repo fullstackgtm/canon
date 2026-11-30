@@ -14,6 +14,7 @@ import type {
   PatchOperation,
   PatchPlan,
 } from "./types.ts";
+import { fnv1a } from "./portable/hash.ts";
 
 /**
  * The enrich layer: governed append/refresh of third-party data into the CRM.
@@ -703,17 +704,6 @@ export function matchSourceRecord(
 
 // ---------------------------------------------------------------------------
 // Plan building
-
-// Mirrors stableHash in rules.ts (FNV-1a); duplicated to keep enrich.ts
-// importable without pulling the audit engine (the market.ts precedent).
-function fnv1a(value: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < value.length; i += 1) {
-    hash ^= value.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0");
-}
 
 export type EnrichMode = "append" | "refresh";
 

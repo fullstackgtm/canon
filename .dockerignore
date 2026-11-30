@@ -9,7 +9,7 @@ dist
 *.md
 docker-compose.yml
 *.tsbuildinfo
-.env*
+**/.env*
 # local dev stack state (sandbox env, moved-aside .env.local, keys)
 .devstack
 .convex

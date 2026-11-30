@@ -1,3 +1,4 @@
+import { memberInOrg } from "./lib";
 /**
  * What a call changed in the CRM (convex/callFactActions.ts reads the call):
  * the call's context for the prompt, and the proposals it made, submitted
@@ -36,8 +37,8 @@ export const context = internalQuery({
   args: { orgId: v.id("organizations"), callId: v.id("callRecordings"), userId: v.id("users") },
   handler: async (ctx, args) => {
     const call = await ctx.db.get(args.callId);
-    const user = await ctx.db.get(args.userId);
-    if (!call || call.orgId !== args.orgId || !user || user.orgId !== args.orgId || !user.isActive || !call.transcriptText) return null;
+    const user = await memberInOrg(ctx, args.userId, args.orgId);
+    if (!call || call.orgId !== args.orgId || !user || !call.transcriptText) return null;
     const metadata = (call.sourceMetadata ?? {}) as Record<string, unknown>;
     const deal = call.dealId ? await ctx.db.get(call.dealId) : null;
     const seen = deal && deal.orgId === args.orgId && dealVisible(await accessFor(ctx, user), deal) ? deal : null;
@@ -137,8 +138,8 @@ export const submitConversation = internalMutation({
     title: v.string(), dealId: v.optional(v.id("deals")), facts: v.array(fact), model: v.string(),
   },
   handler: async (ctx, args): Promise<{ patchPlanId: Id<"patchPlans"> | null; proposed: number; rejected: number } | null> => {
-    const user = await ctx.db.get(args.userId);
-    if (!user || user.orgId !== args.orgId || !user.isActive) return null;
+    const user = await memberInOrg(ctx, args.userId, args.orgId);
+    if (!user) return null;
     const result = await proposeConversationFacts(ctx, args);
     return { patchPlanId: result.patchPlanId, proposed: result.proposed, rejected: result.rejected.length };
   },

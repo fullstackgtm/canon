@@ -5,14 +5,15 @@ import { loadConvex, memoryDb } from "./convexHandlers.ts";
 const convexRefusal = { name: "ConvexError" };
 
 const modules = loadConvex([
-  "accountHierarchy.ts", "agentGrants.ts", "callIntelligence.ts", "callSuggestions.ts", "competitive.ts",
-  "conversations.ts", "customerHealth.ts", "dealGaps.ts", "gtm.ts", "healthSnapshots.ts", "hygiene.ts",
-  "linkedinNetworkMap.ts", "marketSources.ts", "objects.ts", "outbound.ts", "records.ts", "researchAgents.ts",
+  "accountHierarchy.ts", "agentGrants.ts", "callIntelligence.ts", "callSuggestions.ts", "cliArtifacts.ts", "competitive.ts",
+  "conversations.ts", "customerHealth.ts", "dealCommittee.ts", "dealGaps.ts", "deals.ts", "gtm.ts", "healthSnapshots.ts", "hygiene.ts",
+  "leadScoring.ts", "linkedinNetworkMap.ts", "marketSources.ts", "objects.ts", "opportunities.ts", "outbound.ts", "records.ts", "researchAgents.ts",
   "tam.ts", "tamSuggestions.ts", "users.ts",
 ], {
   "records.ts": (real) => ({
     ...real,
     callerClient: () => ({
+      get: async (org: string, id: string) => org === "org" && id === "acc_visible" ? { account: { id: "acc_visible", domain: "visible.example" }, contacts: [], history: [] } : null,
       listRegister: async (org: string, object: string, { filter }: { filter: [{ value: string[] }] }) => ({
         rows: org === "org" && object === "account" && filter[0].value.includes("acc_visible") ? [{ id: "acc_visible" }] : [],
       }),
@@ -35,7 +36,7 @@ function fixture(role = "admin", rows: Parameters<typeof memoryDb>[0] = {}, agen
     },
     runQuery: async (ref: unknown, args: unknown) => {
       const [, module, name] = String(ref).split(".");
-      assert.ok(["users.currentUser", "records.callerContext", "callSuggestions.pendingOf"].includes(`${module}.${name}`));
+      assert.ok(["users.currentUser", "records.callerContext", "callSuggestions.pendingOf", "deals.forCompanyAdmitted", "dealCommittee.companyRoles"].includes(`${module}.${name}`));
       return call(`${module}.${name}`, args);
     },
   };
@@ -159,13 +160,16 @@ test("batch creation refuses inaccessible references and admits visible register
 });
 
 test("deal suggestions require both deal visibility and edit authority before record creation", async () => {
-  const { call } = fixture("rep", {
+  const { call, db } = fixture("rep", {
     rolePermissions: [{ _id: "rules", orgId: "org", role: "rep", rules: [{ object: "deal", read: false }] }],
     canonEntities: [{ _id: "stream", orgId: "org", projectionTable: "deals", projectionId: "deal" }],
     deals: [{ _id: "deal", orgId: "org", primaryRepId: "member" }],
     callSuggestions: [{ _id: "suggestion", orgId: "org", userId: "member", dealId: "stream", status: "pending" }],
   });
   await assert.rejects(call("callSuggestions.create", { ids: ["suggestion"] }), convexRefusal);
+  assert.equal((await call("callSuggestions.mine")).groups.length, 0);
+  await call("callSuggestions.dismiss", { ids: ["suggestion"] });
+  assert.equal((await db.get("suggestion"))?.status, "pending");
   const open = fixture("rep", {
     canonEntities: [{ _id: "stream", orgId: "org", projectionTable: "deals", projectionId: "deal" }],
     deals: [{ _id: "deal", orgId: "org", primaryRepId: "someone-else" }],
@@ -235,4 +239,145 @@ test("read-only roles cannot create plans, change strategy or start paid work", 
   }
   assert.deepEqual(db.checkpoint(), before);
   assert.deepEqual(scheduled, []);
+});
+
+test("deal and artifact reads apply CP14 to company links and workspace aggregates", async () => {
+  const rows = {
+    organizations: [{ _id: "org", crmCounts: { deals: 1, openDeals: 1 } }],
+    deals: [{ _id: "deal", orgId: "org", companyId: "acc_private", name: "Hidden account deal", closeDate: "2026-12-01" }],
+    cliArtifacts: [{ _id: "artifact", orgId: "org", kind: "icp" }],
+    cliArtifactRevisions: [{ _id: "rev", orgId: "org", artifactId: "artifact" }],
+    healthSnapshots: [{ _id: "snapshot", orgId: "org", score: 99 }],
+  };
+  const restricted = fixture("manager", {
+    ...rows, rolePermissions: [{ _id: "rules", orgId: "org", role: "manager", rules: [{ object: "account", visibility: "own" }] }],
+  }).call;
+  assert.equal(await restricted("deals.forCompany", { companyId: "acc_private" }), null);
+  assert.equal((await restricted("deals.readiness")).signals.dealCount, 0);
+  assert.equal((await restricted("cliArtifacts.list")).length, 0);
+  assert.equal(await restricted("cliArtifacts.get", { artifactId: "artifact" }), null);
+  assert.equal((await restricted("cliArtifacts.history", { artifactId: "artifact" })).length, 0);
+  assert.equal(await restricted("healthSnapshots.timeline"), null);
+
+  const hidden = fixture("manager", {
+    ...rows, rolePermissions: [{ _id: "rules", orgId: "org", role: "manager", rules: [{ object: "deal", fields: [{ apiName: "companyId", level: "hidden" }] }] }],
+  }).call;
+  await assert.rejects(hidden("deals.forCompany", { companyId: "acc_private" }), convexRefusal);
+
+  const admin = fixture("admin", rows).call;
+  assert.equal((await admin("deals.forCompany", { companyId: "acc_private" })).length, 1);
+  assert.equal((await admin("deals.readiness")).signals.dealCount, 1);
+  assert.equal((await admin("cliArtifacts.list")).length, 1);
+  assert.equal((await admin("cliArtifacts.get", { artifactId: "artifact" }))._id, "artifact");
+  assert.equal((await admin("cliArtifacts.history", { artifactId: "artifact" })).length, 1);
+  assert.equal((await admin("healthSnapshots.timeline")).current.score, 99);
+});
+
+test("deal principals receive only the target workspace's active role and custom grants", async () => {
+  const { call, db } = fixture("admin", {
+    orgMemberships: [
+      { _id: "member-b", userId: "member", orgId: "b", role: "custom", isActive: true },
+      { _id: "member-c", userId: "member", orgId: "c", role: "admin", isActive: false },
+    ],
+    orgRoles: [
+      { _id: "home-custom", orgId: "org", key: "custom", capabilities: ["deals.write"] },
+      { _id: "b-custom", orgId: "b", key: "custom", capabilities: [] },
+    ],
+    deals: ["org", "b", "c", "d"].map((orgId) => ({ _id: `deal-${orgId}`, orgId, primaryRepId: "someone-else" })),
+    canonEntities: ["org", "b", "c", "d"].map((orgId) =>
+      ({ _id: `stream-${orgId}`, orgId, projectionTable: "deals", projectionId: `deal-${orgId}` })),
+  });
+  const read = (orgId: string) => call("dealCommittee.dealPeople", { userId: "member", orgId, streamId: `stream-${orgId}` });
+  assert.equal((await read("org")).canEdit, true);
+  assert.equal((await read("b")).canEdit, false);
+  assert.equal(await read("c"), null);
+  assert.equal(await read("d"), null);
+  await db.patch("b-custom", { capabilities: ["deals.write"] });
+  assert.equal((await read("b")).canEdit, true);
+});
+
+test("team administration changes a secondary membership without writing the home user row", async () => {
+  const { call, db } = fixture("admin", {
+    users: [{ _id: "secondary", orgId: "home", name: "Secondary", role: "admin", isActive: true, crmOwnerId: "home-crm-id" }],
+    orgMemberships: [{ _id: "secondary-here", orgId: "org", userId: "secondary", role: "rep", isActive: true }],
+  });
+  const listed = (await call("users.list")).find((m: { _id: string }) => m._id === "secondary");
+  assert.equal(listed.role, "rep");
+  assert.equal(listed.crmOwnerId, undefined);
+  await call("users.update", { userId: "secondary", role: "manager" });
+  await assert.rejects(call("users.update", { userId: "secondary", name: "Other name" }), convexRefusal);
+  assert.equal((await db.get("secondary"))?.role, "admin");
+  assert.equal((await db.get("secondary-here"))?.role, "manager");
+});
+
+test("opportunity summaries count the selected provider and flag incomplete workspace totals", async () => {
+  const hubspotRows = ["orphan-account", "missing-deal-owner"].flatMap((rule) =>
+    Array.from({ length: 1_501 }, (_, i) => ({ _id: `${rule}-${i}`, orgId: "org", rule, provider: "hubspot", status: "open", severity: "info" })));
+  const { call } = fixture("admin", { crmOpportunities: [
+    ...hubspotRows,
+    { _id: "salesforce", orgId: "org", rule: "orphan-account", provider: "salesforce", status: "open", severity: "warning" },
+  ] });
+  const all = await call("opportunities.summary");
+  assert.equal(all.totalOpen, 3_000);
+  assert.equal(all.totalOpenTruncated, true);
+  const salesforce = await call("opportunities.summaryForProvider", { provider: "salesforce" });
+  assert.equal(salesforce.totalOpen, 1);
+  assert.equal(salesforce.totalOpenTruncated, false);
+  assert.equal(salesforce.categories[0].severity, "warning");
+});
+
+test("transcript ingestion caps stored text and segments before analysis", async () => {
+  const { call, db } = fixture();
+  const transcriptText = ("Speaker: " + "a".repeat(60) + "\n").repeat(2_500);
+  const { callId } = await call("callIntelligence.ingestTranscript", { title: "Long meeting", transcriptText });
+  const stored = await db.get(callId);
+  assert.equal((stored?.transcriptText as string).length, 128_000);
+  assert.ok(db.rows("callTranscriptSegments").length < 2_000);
+  const detail = await call("callIntelligence.getCall", { callId });
+  assert.equal(detail.call.transcriptText, transcriptText.slice(0, 128_000));
+});
+
+test("scoped company deal and committee actions admit accounts through callerClient and enforce hidden deal.companyId", async () => {
+  const rows = {
+    deals: [
+      { _id: "deal_visible", orgId: "org", companyId: "acc_visible", name: "Visible deal", closeDate: "2026-12-01" },
+      { _id: "deal_private", orgId: "org", companyId: "acc_private", name: "Private deal", closeDate: "2026-12-01" },
+    ],
+    dealContacts: [
+      { _id: "dc_private", orgId: "org", dealId: "deal_private", contactId: "c1", slot: "champion", contactName: "Secret Person" },
+    ],
+  };
+  const restricted = fixture("manager", {
+    ...rows, rolePermissions: [{ _id: "rules", orgId: "org", role: "manager", rules: [{ object: "account", visibility: "own" }] }],
+  }).call;
+  assert.equal((await restricted("deals.forCompanyScoped", { companyId: "acc_visible" })).length, 1);
+  assert.equal((await restricted("deals.forCompanyScoped", { companyId: "acc_private", domain: "secret.example" })).length, 0);
+  assert.equal((await restricted("dealCommittee.forCompany", { companyId: "acc_private", domain: "secret.example" })).length, 0);
+
+  const hidden = fixture("manager", {
+    ...rows, rolePermissions: [{ _id: "rules", orgId: "org", role: "manager", rules: [{ object: "deal", fields: [{ apiName: "companyId", level: "hidden" }] }] }],
+  }).call;
+  await assert.rejects(hidden("deals.forCompanyScoped", { companyId: "acc_visible" }), convexRefusal);
+  await assert.rejects(hidden("dealCommittee.forCompany", { companyId: "acc_visible" }), convexRefusal);
+});
+
+test("routing rules accept active secondary members whose home workspace row is inactive", async () => {
+  const { call } = fixture("admin", {
+    users: [
+      { _id: "sec-active", orgId: "home", name: "Active Here", role: "rep", isActive: false },
+      { _id: "sec-inactive", orgId: "home", name: "Inactive Here", role: "rep", isActive: true },
+    ],
+    orgMemberships: [
+      { _id: "m-active", orgId: "org", userId: "sec-active", role: "rep", isActive: true },
+      { _id: "m-inactive", orgId: "org", userId: "sec-inactive", role: "rep", isActive: false },
+    ],
+  });
+  const ruleId = await call("leadScoring.createRoutingRule", {
+    name: "Inbound", method: "round_robin", assignees: [{ userId: "sec-active" }],
+  });
+  assert.ok(ruleId);
+  await assert.rejects(
+    call("leadScoring.updateRoutingRule", { ruleId, assignees: [{ userId: "sec-inactive" }] }),
+    /Assignee not found/,
+  );
 });

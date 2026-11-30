@@ -31,6 +31,10 @@ RUN mkdir .recipe-runtime && node_modules/.bin/esbuild services/recipe-runtime/s
 RUN node_modules/.bin/next build && rm -rf .next/cache .next/standalone/node_modules \
   && ln -s ../../node_modules .next/standalone/node_modules && ln -s ../../static .next/standalone/.next/static \
   && ln -s ../../public .next/standalone/public && printf '%s\n' "$CANON_AUTH" > .canon-baked-auth && npm prune --omit=dev --no-audit --no-fund
+# The runtime serves the built app, so the raw app source and the Salesforce simulator stay out of the image. The one
+# app file it still loads is src/lib/internalUrl.ts, which scripts/selfhost/nodeActionFetch.mjs preloads into Node actions.
+RUN mv src/lib/internalUrl.ts /tmp/internalUrl.ts && rm -rf src packages/sf-sim \
+  && mkdir -p src/lib && mv /tmp/internalUrl.ts src/lib/internalUrl.ts
 
 FROM ubuntu:24.04 AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends libclang1 ca-certificates curl openssl tini procps libatomic1 && rm -rf /var/lib/apt/lists/*

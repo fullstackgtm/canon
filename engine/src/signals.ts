@@ -2,6 +2,8 @@ import { mkdirSync, readFileSync, readdirSync, appendFileSync, existsSync } from
 import { join } from "node:path";
 import { credentialsDir, ensureSecureHomeDir, writeSecureFile } from "./credentials.ts";
 import type { AtsBoardSource, AtsJob } from "./connectors/atsBoards.ts";
+import { fnv1a } from "./portable/hash.ts";
+import { bareDomain } from "./portable/domain.ts";
 
 /**
  * The signals layer: a deterministic, read-only timing ledger. Every other CLI
@@ -122,27 +124,7 @@ export const DEFAULT_SIGNALS_CONFIG: SignalsConfig = {
 // (strip protocol/www/path, lowercased) so a signal account key lines up with
 // the canonical snapshot / enrich matcher.
 
-export function normalizeAccountDomain(value: string | undefined | null): string {
-  const text = String(value ?? "").trim().toLowerCase();
-  if (!text) return "";
-  return text
-    .replace(/^https?:\/\//, "")
-    .replace(/^www\./, "")
-    .replace(/\/.*$/, "");
-}
-
-// ---------------------------------------------------------------------------
-// Stable hashing (FNV-1a) — mirrors enrich.ts fnv1a, duplicated to keep this
-// file importable without the audit engine (the market.ts/enrich.ts precedent).
-
-function fnv1a(value: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < value.length; i += 1) {
-    hash ^= value.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0");
-}
+export const normalizeAccountDomain = (value: string | undefined | null): string => bareDomain(value);
 
 /** Dedup key: a signal is "the same change" iff (account, bucket, trigger) match. */
 export function dedupKey(signal: Pick<Signal, "accountDomain" | "bucket" | "trigger">): string {

@@ -2,7 +2,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { ConvexError } from "convex/values";
 import { isBuiltInRole } from "./lib/roles";
 import { can, refusal } from "./lib/capabilities";
-import { activeRoleIn, credentialMember } from "./lib/membership";
+import { activeRoleIn, credentialMember, scopedMember } from "./lib/membership";
 import type { Capability } from "../modules/kernel/capabilities.ts";
 import { ActionCtx, QueryCtx, MutationCtx } from "./_generated/server";
 import { Doc, Id } from "./_generated/dataModel";
@@ -96,6 +96,17 @@ export async function agentClientOf(ctx: QueryCtx | MutationCtx | ActionCtx): Pr
  */
 export async function getCurrentUser(ctx: QueryCtx | MutationCtx): Promise<(Doc<"users"> & { capabilities?: readonly string[] }) | null> {
   return withRole(ctx, await findUser(ctx));
+}
+
+/** Resolve a forwarded action scope without widening the session credential's workspace. */
+export async function currentMemberInOrg(ctx: QueryCtx, orgId: Id<"organizations">) {
+  const user = await getCurrentUser(ctx);
+  return user?.orgId === orgId ? user : null;
+}
+
+/** Resolve trusted background work as its recorded member, using the target workspace's capabilities. */
+export async function memberInOrg(ctx: QueryCtx, userId: Id<"users">, orgId: Id<"organizations">) {
+  return withRole(ctx, await scopedMember(ctx, await ctx.db.get(userId), orgId));
 }
 
 /**
@@ -208,10 +219,8 @@ export function buildUpdate(
 }
 
 /**
- * Whether a user belongs to an org: either it is their home org row, or an
- * active orgMemberships row links them. Use this (not `user.orgId === orgId`)
- * whenever an internal mutation/action re-validates a (userId, orgId) pair —
- * multi-org members' active org differs from their home row's orgId.
+ * Active workspace membership for a user reference. Use memberInOrg when
+ * the user will act, so their role and capabilities are also scoped.
  */
 export async function userBelongsToOrg(
   ctx: QueryCtx | MutationCtx,

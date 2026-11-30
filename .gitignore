@@ -73,10 +73,6 @@ slop-*.png
 # HubSpot CLI writes a personal access key here
 hubspot.config.yml
 
-# scale spike build output
-/.spike-build/
-/scale-spike/convex/_generated/
-
 # isolated per-worktree dev stack (scripts/dev/*): ports, PID files, logs, ci-local caches,
 # and a cloud .env.local that worktree-setup.sh moved aside (.devstack/env.local.cloud-backup*).
 # Unanchored: the resource runner also writes .devstack/activity in a service directory it runs from.
