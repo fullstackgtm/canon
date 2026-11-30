@@ -10,7 +10,7 @@ import { paginationOptsValidator } from "convex/server";
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { getCurrentUser, requireUser } from "./lib";
+import { getCurrentUser, requireUser, memberInOrg } from "./lib";
 import { can, refusal } from "./lib/capabilities";
 import { hiddenFields, type Access } from "./lib/access";
 import { accessFor } from "./permissions";
@@ -234,8 +234,8 @@ export const runJob = internalMutation({
   handler: async (ctx, args) => {
     const j = await ctx.db.get(args.jobId);
     if (!j || j.status !== "running") return null;
-    const user = await ctx.db.get(j.createdBy);
-    if (!user || user.orgId !== j.orgId || user.isActive === false || !can(user, CAP)) {
+    const user = await memberInOrg(ctx, j.createdBy, j.orgId);
+    if (!user || !can(user, CAP)) {
       await ctx.db.patch(j._id, { status: "failed", lastError: "The admin who started this can no longer change the write gate", finishedAt: Date.now() });
       return null;
     }

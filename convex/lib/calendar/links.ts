@@ -14,9 +14,9 @@ const RECORDED_SLACK_MS = 6 * 3_600_000;
 const overlaps = (a: readonly string[], b: readonly string[]) => a.some((x) => b.includes(x));
 
 /** The meeting stream of `userId`'s calendar event starting near `startAt` with one of `contactIds`, or null. */
-export async function calendarMeetingFor(ctx: QueryCtx, userId: Id<"users">, startAt: number, contactIds: readonly string[]): Promise<string | null> {
+export async function calendarMeetingFor(ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">, startAt: number, contactIds: readonly string[]): Promise<string | null> {
   const links = await ctx.db.query("calendarEventLinks")
-    .withIndex("by_ownerUserId_and_startAt", (q) => q.eq("ownerUserId", userId).gte("startAt", startAt - MERGE_WINDOW_MS).lte("startAt", startAt + MERGE_WINDOW_MS))
+    .withIndex("by_orgId_ownerUserId_startAt", (q) => q.eq("orgId", orgId).eq("ownerUserId", userId).gte("startAt", startAt - MERGE_WINDOW_MS).lte("startAt", startAt + MERGE_WINDOW_MS))
     .take(CANDIDATES_MAX);
   return links.find((l) => overlaps(l.contactIds, contactIds))?.meetingStreamId ?? null;
 }
@@ -28,13 +28,13 @@ export async function calendarMeetingFor(ctx: QueryCtx, userId: Id<"users">, sta
 export async function granolaMeetingFor(ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">, startAt: number, contactIds: readonly string[]): Promise<string | null> {
   const iso = (t: number) => new Date(t).toISOString();
   const calls = await ctx.db.query("callRecordings")
-    .withIndex("by_orgId_callDate", (q) => q.eq("orgId", orgId).gte("callDate", iso(startAt - RECORDED_SLACK_MS)).lte("callDate", iso(startAt + RECORDED_SLACK_MS)))
+    .withIndex("by_orgId_provider_callDate", (q) => q.eq("orgId", orgId).eq("provider", "granola").gte("callDate", iso(startAt - RECORDED_SLACK_MS)).lte("callDate", iso(startAt + RECORDED_SLACK_MS)))
     .take(CANDIDATES_MAX * 5);
   for (const call of calls) {
     const m = (call.sourceMetadata ?? {}) as { meetingStreamId?: unknown; contactIds?: unknown; scheduledStartAt?: unknown };
     const people = Array.isArray(m.contactIds) ? m.contactIds.filter((x): x is string => typeof x === "string") : [];
     const scheduled = typeof m.scheduledStartAt === "number" ? m.scheduledStartAt : call.callDate ? Date.parse(call.callDate) : NaN;
-    if (call.provider === "granola" && call.ownerId === userId && typeof m.meetingStreamId === "string" && Math.abs(scheduled - startAt) <= MERGE_WINDOW_MS && overlaps(people, contactIds)) return m.meetingStreamId;
+    if (call.ownerId === userId && typeof m.meetingStreamId === "string" && Math.abs(scheduled - startAt) <= MERGE_WINDOW_MS && overlaps(people, contactIds)) return m.meetingStreamId;
   }
   return null;
 }

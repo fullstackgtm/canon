@@ -1,3 +1,4 @@
+import { readBounded, readBudget } from "./lib/boundedRead";
 import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -61,6 +62,25 @@ function emptyCallReadiness() {
 /** The error a Granola import is refused with when its poll is stale (see importProviderTranscript). */
 export const GRANOLA_STALE_POLL = "granola_stale_poll";
 
+const MAX_TRANSCRIPT_CHARS = 128_000;
+const MAX_SEGMENTS = 2_000;
+const MAX_INSIGHTS = 500;
+const MIB = 1024 * 1024;
+
+function transcriptPrefix(text: string) {
+  return text.length <= MAX_TRANSCRIPT_CHARS ? text : text.slice(0, MAX_TRANSCRIPT_CHARS).replace(/[\uD800-\uDBFF]$/, "");
+}
+
+async function replaceableRows<T>(query: AsyncIterable<T>, limit: number) {
+  const withinBudget = readBudget(limit, 3 * MIB);
+  const rows: T[] = [];
+  for await (const row of query) {
+    if (!withinBudget(row)) throw new ConvexError("This call has too many stored transcript segments or insights to replace in one operation");
+    rows.push(row);
+  }
+  return rows;
+}
+
 const segmentTimingValidator = v.object({
   side: v.union(v.literal("rep"), v.literal("customer")),
   startSeconds: v.union(v.number(), v.null()),
@@ -82,9 +102,8 @@ const insightTypeValidator = v.union(
 
 /**
  * Read budget: calls 250 + integrations 20 + insights 250 + viewer lookup ~2
- * ≈ 522 worst case (was 1000 + 100 + 2000 ≈ 3,100). Readiness only needs
- * bounded samples: totalCalls/totalInsights saturate at 250 ("250 = 250 or
- * more") — configured/lifecycle flip on presence, not exact counts.
+ * ≈ 522 worst case, with separate byte budgets for calls and insights.
+ * Readiness only needs samples because configured/lifecycle depend on presence.
  */
 export const readiness = query({
   args: {},
@@ -92,9 +111,9 @@ export const readiness = query({
     const user = await unrestrictedUser(ctx);
     if (!user) return emptyCallReadiness();
     const [calls, providers, insights] = await Promise.all([
-      ctx.db.query("callRecordings").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(250),
+      readBounded(ctx.db.query("callRecordings").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)), 250, 4 * MIB),
       ctx.db.query("integrations").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(20),
-      ctx.db.query("callInsights").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(250),
+      readBounded(ctx.db.query("callInsights").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)), 250, 3 * MIB),
     ]);
     const activeCallProviders = providers.filter(
       (provider) => provider.isActive && ["gong", "chorus", "fathom", "avoma"].includes(provider.provider),
@@ -109,9 +128,9 @@ export const context = query({
     const user = await unrestrictedUser(ctx);
     if (!user) return { readiness: emptyCallReadiness(), summary: emptySummary(), calls: [], insights: [] };
     const [calls, providers, insights] = await Promise.all([
-      ctx.db.query("callRecordings").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(200),
+      readBounded(ctx.db.query("callRecordings").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)), 200, 4 * MIB),
       ctx.db.query("integrations").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(100),
-      ctx.db.query("callInsights").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(500),
+      readBounded(ctx.db.query("callInsights").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)), 500, 3 * MIB),
     ]);
     const activeCallProviders = providers.filter(
       (provider) => provider.isActive && ["gong", "chorus", "fathom", "avoma"].includes(provider.provider),
@@ -265,33 +284,34 @@ export const listCalls = query({
   handler: async (ctx, args) => {
     const user = await unrestrictedUser(ctx);
     if (!user) return [];
-    // Read budget: calls scan 500 + (≤100 visible × 25 insight probe) ≈ 3,002
-    // worst case, realistic ≤ ~2,600 — under the 4096 cap. insightCount
-    // saturates at 25 per call ("25 = 25 or more"); the detail page (getCall)
-    // still returns every insight.
+    // Insight counts are sampled at 25 per call and share a byte budget across the list.
     const limit = Math.min(Math.max(args.limit ?? 50, 1), 100);
 
-    let calls = await ctx.db
+    let calls = await readBounded(ctx.db
       .query("callRecordings")
       .withIndex("by_orgId", (q) => q.eq("orgId", user.orgId))
-      .order("desc")
-      .take(500);
+      .order("desc"), 500, 4 * MIB);
 
     if (args.provider) calls = calls.filter((call) => call.provider === args.provider);
     if (args.dealId) calls = calls.filter((call) => call.dealId === args.dealId);
     if (args.accountId) calls = calls.filter((call) => call.accountId === args.accountId);
 
     const visible = calls.slice(0, limit);
-    const insightCounts = await Promise.all(
-      visible.map(async (call) => {
-        const insights = await ctx.db
-          .query("callInsights")
-          .withIndex("by_callId", (q) => q.eq("callId", call._id))
-          .take(25);
-        return { callId: call._id, count: insights.length };
-      }),
-    );
-    const counts = new Map(insightCounts.map((row) => [row.callId, row.count]));
+    const counts = new Map<Id<"callRecordings">, number>();
+    const countRead = readBudget(2_500, 4 * MIB);
+    let budgetExhausted = false;
+    for (const call of visible) {
+      let count = 0;
+      for await (const insight of ctx.db.query("callInsights").withIndex("by_callId", (q) => q.eq("callId", call._id))) {
+        if (!countRead(insight)) {
+          budgetExhausted = true;
+          break;
+        }
+        if (++count === 25) break;
+      }
+      counts.set(call._id, count);
+      if (budgetExhausted) break;
+    }
 
     return visible.map((call) => ({
       ...call,
@@ -309,14 +329,12 @@ export const getCall = query({
     const call = await ctx.db.get(args.callId);
     if (!call || call.orgId !== user.orgId) return null;
     const [segments, insights] = await Promise.all([
-      ctx.db
+      readBounded(ctx.db
         .query("callTranscriptSegments")
-        .withIndex("by_callId_segmentIndex", (q) => q.eq("callId", args.callId))
-        .collect(),
-      ctx.db
+        .withIndex("by_callId_segmentIndex", (q) => q.eq("callId", args.callId)), MAX_SEGMENTS, 4 * MIB),
+      readBounded(ctx.db
         .query("callInsights")
-        .withIndex("by_callId", (q) => q.eq("callId", args.callId))
-        .collect(),
+        .withIndex("by_callId", (q) => q.eq("callId", args.callId)), MAX_INSIGHTS, 4 * MIB),
     ]);
     return { call, segments, insights };
   },
@@ -339,30 +357,31 @@ export const listInsights = query({
     const user = await unrestrictedUser(ctx);
     if (!user) return [];
     const limit = Math.min(Math.max(args.limit ?? 100, 1), 300);
-    let insights = await ctx.db
+    let insights = await readBounded(ctx.db
       .query("callInsights")
       .withIndex("by_orgId", (q) => q.eq("orgId", user.orgId))
-      .order("desc")
-      .take(500);
+      .order("desc"), 500, 3 * MIB);
 
     if (args.type) insights = insights.filter((insight) => insight.type === args.type);
     if (args.status) insights = insights.filter((insight) => insight.status === args.status);
 
     const visible = insights.slice(0, limit);
-    const calls = await Promise.all(visible.map((insight) => ctx.db.get(insight.callId)));
-    return visible.map((insight, index) => ({
-      ...insight,
-      call: calls[index]
-        ? {
-            _id: calls[index]!._id,
-            title: calls[index]!.title,
-            provider: calls[index]!.provider,
-            callDate: calls[index]!.callDate,
-            dealId: calls[index]!.dealId,
-            accountId: calls[index]!.accountId,
-          }
-        : null,
-    }));
+    const withinBudget = readBudget(visible.length, 4 * MIB);
+    const calls = new Map<Id<"callRecordings">, Doc<"callRecordings">>();
+    for (const insight of visible) {
+      if (calls.has(insight.callId)) continue;
+      const call = await ctx.db.get(insight.callId);
+      if (!call) continue;
+      if (!withinBudget(call)) break;
+      calls.set(call._id, call);
+    }
+    return visible.map((insight) => {
+      const call = calls.get(insight.callId);
+      return {
+        ...insight,
+        call: call ? { _id: call._id, title: call.title, provider: call.provider, callDate: call.callDate, dealId: call.dealId, accountId: call.accountId } : null,
+      };
+    });
   },
 });
 
@@ -374,14 +393,12 @@ export const summary = query({
       return emptySummary();
     }
     const [calls, insights] = await Promise.all([
-      ctx.db
+      readBounded(ctx.db
         .query("callRecordings")
-        .withIndex("by_orgId", (q) => q.eq("orgId", user.orgId))
-        .take(1000),
-      ctx.db
+        .withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)), 1000, 4 * MIB),
+      readBounded(ctx.db
         .query("callInsights")
-        .withIndex("by_orgId", (q) => q.eq("orgId", user.orgId))
-        .take(2000),
+        .withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)), 2000, 3 * MIB),
     ]);
 
     return summarizeCallRows(calls, insights);
@@ -407,7 +424,8 @@ export const ingestTranscript = mutation({
     const user = await requireCap(ctx, "imports.run");
     await requireUnrestricted(ctx, "call intelligence over the CRM");
     if (!args.title.trim()) throw new ConvexError("Call title is required");
-    if (!args.transcriptText.trim()) throw new ConvexError("Transcript text is required");
+    const transcriptText = transcriptPrefix(args.transcriptText);
+    if (!transcriptText.trim()) throw new ConvexError("Transcript text is required");
 
     if (args.ownerId) {
       const owner = await ctx.db.get(args.ownerId);
@@ -429,7 +447,7 @@ export const ingestTranscript = mutation({
       accountId: args.accountId,
       participants: args.participants,
       recordingUrl: args.recordingUrl,
-      transcriptText: args.transcriptText,
+      transcriptText,
       transcriptStatus: "uploaded",
       insightStatus: "pending",
       sourceMetadata: args.sourceMetadata,
@@ -438,7 +456,7 @@ export const ingestTranscript = mutation({
       updatedAt: now,
     });
 
-    await parseAndStoreSegments(ctx, user.orgId, callId, args.transcriptText, now);
+    await parseAndStoreSegments(ctx, user.orgId, callId, transcriptText, now);
     await ctx.db.patch(callId, { transcriptStatus: "parsed", parsedAt: now, updatedAt: now });
     if (args.dealId) await ctx.scheduler.runAfter(0, internal.dealState.onCall, { callId });
     return { callId };
@@ -468,7 +486,8 @@ export const importProviderTranscript = internalMutation({
   },
   handler: async (ctx, args) => {
     if (!args.title.trim()) throw new ConvexError("Call title is required");
-    if (!args.transcriptText.trim()) throw new ConvexError("Transcript text is required");
+    const transcriptText = transcriptPrefix(args.transcriptText);
+    if (!transcriptText.trim()) throw new ConvexError("Transcript text is required");
     if (args.granolaWindow !== undefined) await assertGranolaWindow(ctx, args.orgId, args.granolaWindow);
 
     const now = Date.now();
@@ -489,7 +508,7 @@ export const importProviderTranscript = internalMutation({
       durationSeconds: args.durationSeconds,
       recordingUrl: args.recordingUrl,
       participants: args.participants,
-      transcriptText: args.transcriptText,
+      transcriptText,
       transcriptStatus: "uploaded" as const,
       insightStatus: "pending" as const,
       // A re-import keeps what was written after the first one (Granola's meeting activity id, its matches).
@@ -508,7 +527,7 @@ export const importProviderTranscript = internalMutation({
         });
 
     if (existing) await ctx.db.patch(existing._id, callPatch);
-    await parseAndStoreSegments(ctx, args.orgId, callId, args.transcriptText, now, args.segments);
+    await parseAndStoreSegments(ctx, args.orgId, callId, transcriptText, now, args.transcriptText === transcriptText ? args.segments : undefined);
     await ctx.db.patch(callId, { transcriptStatus: "parsed", parsedAt: now, updatedAt: now });
     if (existing?.dealId) await ctx.scheduler.runAfter(0, internal.dealState.onCall, { callId });
     return { callId, created: !existing };
@@ -534,7 +553,7 @@ export const keepTimings = internalMutation({
     if (!call || call.orgId !== args.orgId || call.provider !== "granola") return { kept: false };
     const meta = isPlainObject(call.sourceMetadata) ? call.sourceMetadata : {};
     await ctx.db.patch(call._id, { sourceMetadata: { ...meta, timings: TIMINGS_VERSION } });
-    if (args.transcriptText === null || args.transcriptText !== call.transcriptText) return { kept: false };
+    if (args.transcriptText === null || args.transcriptText !== call.transcriptText || args.segments.length > MAX_SEGMENTS) return { kept: false };
     const stored = await ctx.db
       .query("callTranscriptSegments")
       .withIndex("by_callId_segmentIndex", (q) => q.eq("callId", call._id))
@@ -555,22 +574,19 @@ export const analyzeCall = mutation({
     if (!call.transcriptText) throw new ConvexError("Call has no transcript");
 
     const now = Date.now();
-    let segments = await ctx.db
+    let segments = await replaceableRows(ctx.db
       .query("callTranscriptSegments")
-      .withIndex("by_callId_segmentIndex", (q) => q.eq("callId", args.callId))
-      .collect();
+      .withIndex("by_callId_segmentIndex", (q) => q.eq("callId", args.callId)), MAX_SEGMENTS * 2);
     if (segments.length === 0) {
-      await parseAndStoreSegments(ctx, user.orgId, args.callId, call.transcriptText, now);
-      segments = await ctx.db
+      await parseAndStoreSegments(ctx, user.orgId, args.callId, transcriptPrefix(call.transcriptText), now);
+      segments = await replaceableRows(ctx.db
         .query("callTranscriptSegments")
-        .withIndex("by_callId_segmentIndex", (q) => q.eq("callId", args.callId))
-        .collect();
+        .withIndex("by_callId_segmentIndex", (q) => q.eq("callId", args.callId)), MAX_SEGMENTS * 2);
     }
 
-    const existing = await ctx.db
+    const existing = await replaceableRows(ctx.db
       .query("callInsights")
-      .withIndex("by_callId", (q) => q.eq("callId", args.callId))
-      .collect();
+      .withIndex("by_callId", (q) => q.eq("callId", args.callId)), MAX_INSIGHTS * 2);
     for (const insight of existing) await ctx.db.delete(insight._id);
 
     const segmentByIndex = new Map(segments.map((segment) => [segment.segmentIndex, segment._id]));
@@ -690,13 +706,12 @@ export const replaceInsightsLlm = internalMutation({
     if (!call || call.orgId !== args.orgId) throw new ConvexError("Call not found");
     const now = Date.now();
 
-    const existing = await ctx.db
+    const existing = await replaceableRows(ctx.db
       .query("callInsights")
-      .withIndex("by_callId", (q) => q.eq("callId", args.callId))
-      .collect();
+      .withIndex("by_callId", (q) => q.eq("callId", args.callId)), MAX_INSIGHTS * 2);
     for (const insight of existing) await ctx.db.delete(insight._id);
 
-    for (const insight of args.insights) {
+    for (const insight of args.insights.slice(0, MAX_INSIGHTS)) {
       await ctx.db.insert("callInsights", {
         orgId: args.orgId,
         callId: args.callId,
@@ -737,22 +752,19 @@ export const analyzeImportedCall = internalMutation({
     if (!call.transcriptText) throw new ConvexError("Call has no transcript");
 
     const now = Date.now();
-    let segments = await ctx.db
+    let segments = await replaceableRows(ctx.db
       .query("callTranscriptSegments")
-      .withIndex("by_callId_segmentIndex", (q) => q.eq("callId", args.callId))
-      .collect();
+      .withIndex("by_callId_segmentIndex", (q) => q.eq("callId", args.callId)), MAX_SEGMENTS * 2);
     if (segments.length === 0) {
-      await parseAndStoreSegments(ctx, args.orgId, args.callId, call.transcriptText, now);
-      segments = await ctx.db
+      await parseAndStoreSegments(ctx, args.orgId, args.callId, transcriptPrefix(call.transcriptText), now);
+      segments = await replaceableRows(ctx.db
         .query("callTranscriptSegments")
-        .withIndex("by_callId_segmentIndex", (q) => q.eq("callId", args.callId))
-        .collect();
+        .withIndex("by_callId_segmentIndex", (q) => q.eq("callId", args.callId)), MAX_SEGMENTS * 2);
     }
 
-    const existing = await ctx.db
+    const existing = await replaceableRows(ctx.db
       .query("callInsights")
-      .withIndex("by_callId", (q) => q.eq("callId", args.callId))
-      .collect();
+      .withIndex("by_callId", (q) => q.eq("callId", args.callId)), MAX_INSIGHTS * 2);
     for (const insight of existing) await ctx.db.delete(insight._id);
 
     const segmentByIndex = new Map(segments.map((segment) => [segment.segmentIndex, segment._id]));
@@ -859,15 +871,15 @@ async function parseAndStoreSegments(
   now: number,
   timings?: readonly SegmentTiming[],
 ) {
-  const existing = await ctx.db
+  const existing = await replaceableRows(ctx.db
     .query("callTranscriptSegments")
-    .withIndex("by_callId", (q) => q.eq("callId", callId))
-    .collect();
+    .withIndex("by_callId", (q) => q.eq("callId", callId)), MAX_SEGMENTS * 2);
   for (const segment of existing) await ctx.db.delete(segment._id);
 
-  const segments = parseTranscript(transcript);
+  const parsed = parseTranscript(transcript);
+  const segments = parsed.slice(0, MAX_SEGMENTS);
   // The provider's sides and times replace the guess from names, but only when its lines are the parsed segments.
-  const timed = timings?.length === segments.length ? timings : undefined;
+  const timed = timings?.length === parsed.length ? timings : undefined;
   for (const segment of segments) {
     await ctx.db.insert("callTranscriptSegments", {
       orgId,

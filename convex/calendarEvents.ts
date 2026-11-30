@@ -1,3 +1,4 @@
+import { memberInOrg } from "./lib";
 /**
  * Calendar events as meetings (docs/calendar-meetings.md). A transport hands a member's events to `ingest`, which
  * matches the people on each as the member sees them, decides whether it is a meeting (lib/calendar/events.ts), and
@@ -49,11 +50,11 @@ export const logEvent = internalMutation({
     contactIds: v.array(v.string()), companies: v.array(v.object({ id: v.string(), domain: v.optional(v.string()) })),
   },
   handler: async (ctx, args): Promise<{ status: "logged" | "updated" | "linked" | "skipped"; meetingStreamId: string | null }> => {
-    const user = await ctx.db.get(args.userId);
-    if (!user || user.orgId !== args.orgId || !user.isActive) return { status: "skipped", meetingStreamId: null };
+    const user = await memberInOrg(ctx, args.userId, args.orgId);
+    if (!user) return { status: "skipped", meetingStreamId: null };
     const { event } = args;
     const link = await ctx.db.query("calendarEventLinks")
-      .withIndex("by_ownerUserId_and_icalUid_and_instanceStart", (q) => q.eq("ownerUserId", user._id).eq("icalUid", event.icalUid).eq("instanceStart", event.instanceStart))
+      .withIndex("by_orgId_ownerUserId_icalUid_instanceStart", (q) => q.eq("orgId", args.orgId).eq("ownerUserId", user._id).eq("icalUid", event.icalUid).eq("instanceStart", event.instanceStart))
       .first();
     const now = Date.now();
     const accountIds = args.companies.map((c) => c.id);

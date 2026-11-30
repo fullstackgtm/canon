@@ -9,7 +9,7 @@ import { ConvexError, v, type Infer } from "convex/values";
 import { action, internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { getCurrentUser, requireUser } from "./lib";
+import { getCurrentUser, requireUser, memberInOrg, userBelongsToOrg, userRowBelongsToOrg } from "./lib";
 import { can, refusal } from "./lib/capabilities";
 import { hiddenFields, type Access } from "./lib/access";
 import { accessFor, recordVisible, requireWriteAccess } from "./permissions";
@@ -98,7 +98,7 @@ export const forRecord = query({
       if (claimObject(c) !== record.object || hidden.includes(c.field) || !standing(record.state, c, record.object)) continue;
       const owner = c.field === "ownerId" && typeof c.value === "string" ? ctx.db.normalizeId("users", c.value) : null;
       const member = owner ? await ctx.db.get(owner) : null;
-      out.push({ id: c.id, field: c.field, provider: c.provider, value: c.value as Infer<typeof objectValidators.factValue>, values: shownValues(record.state, c, hidden), label: member && member.orgId === user.orgId ? member.name : null });
+      out.push({ id: c.id, field: c.field, provider: c.provider, value: c.value as Infer<typeof objectValidators.factValue>, values: shownValues(record.state, c, hidden), label: member && await userRowBelongsToOrg(ctx, member, user.orgId) ? member.name : null });
     }
     return out;
   },
@@ -115,11 +115,11 @@ export const useCrmValue = mutation({
 });
 
 export const useCrmValueAs = internalMutation({
-  args: { userId: v.id("users"), id: v.string() },
+  args: { orgId: v.id("organizations"), userId: v.id("users"), id: v.string() },
   returns: v.object({ status: v.string() }),
   handler: async (ctx, args) => {
-    const user = await ctx.db.get(args.userId);
-    if (!user || user.isActive === false) throw new ConvexError("You are no longer a member of this workspace");
+    const user = await memberInOrg(ctx, args.userId, args.orgId);
+    if (!user) throw new ConvexError("You are no longer a member of this workspace");
     return takeCrmValue(ctx, user, args.id);
   },
 });
@@ -134,7 +134,7 @@ export const useCrmRecordValue = action({
   handler: async (ctx, args): Promise<{ status: string }> => {
     const caller = await requireCaller(ctx);
     const orgId = caller.orgId as Id<"organizations">;
-    const out: { status: string } = await ctx.runMutation(internal.fieldClaims.useCrmValueAs, { userId: caller.userId as Id<"users">, id: args.id });
+    const out: { status: string } = await ctx.runMutation(internal.fieldClaims.useCrmValueAs, { orgId, userId: caller.userId as Id<"users">, id: args.id });
     const client = clientFor(ctx);
     if (client.mode === "http") await client.nudgeProjector(caller.orgId, await ctx.runQuery(internal.ledgerFeed.shardHeadsOf, { orgId }), process.env.CONVEX_SITE_URL, { wait: true });
     return out;
@@ -155,7 +155,7 @@ export async function takeCrmValue(ctx: MutationCtx, user: Doc<"users">, id: str
   if (claim.field === "ownerId" && typeof claim.value === "string") {
     const ownerId = ctx.db.normalizeId("users", claim.value);
     const owner = ownerId ? await ctx.db.get(ownerId) : null;
-    if (!owner || owner.orgId !== user.orgId) throw new ConvexError("That owner is not in this workspace");
+    if (!owner || !await userBelongsToOrg(ctx, owner, user.orgId)) throw new ConvexError("That owner is not in this workspace");
   }
   const result = object === "deal" ? await takeDealValue(ctx, user, entity, claim, crm) : await takePartyValue(ctx, user, entity, object, claim, crm);
   await ctx.db.delete(row._id);

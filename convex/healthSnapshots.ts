@@ -2,7 +2,7 @@ import { ConvexError, v } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { getCurrentUser } from "./lib";
+import { unrestrictedUser } from "./permissions";
 import { can, refusal } from "./lib/capabilities";
 import { snapshotFromPages } from "./hygiene";
 import type { CanonicalGtmSnapshot, PatchPlan } from "../engine/src/types.ts";
@@ -307,7 +307,7 @@ export const captureForOrg = internalAction({
 export const timeline = query({
   args: {},
   handler: async (ctx) => {
-    const user = await getCurrentUser(ctx);
+    const user = await unrestrictedUser(ctx);
     if (!user) return null;
 
     const rows = await ctx.db

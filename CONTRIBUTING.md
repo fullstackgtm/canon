@@ -29,7 +29,7 @@ check reads only that file. It does not run the code in your pull request.
 
 ## Develop
 
-Use Node.js 22.6 or newer. Install dependencies with `npm ci`.
+Use Node.js 22.15 or newer. Install dependencies with `npm ci`.
 Run `npm run typecheck` and `npm run build` before opening a pull request.
 Use synthetic data and reserved example domains in tests. Never commit credentials
 or customer information.

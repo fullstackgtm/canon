@@ -25,17 +25,7 @@ import type {
 import type { RevenueContract, StripeRevenueInvoice } from "./revenueContracts.ts";
 import { FREE_EMAIL_DOMAINS } from "./freeEmailDomains.ts";
 import { normalizeDomain } from "./merge.ts";
-
-// Mirrors stableHash in rules.ts (FNV-1a); duplicated to keep backfill.ts
-// importable without pulling the audit engine (the enrich.ts precedent).
-function fnv1a(value: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < value.length; i += 1) {
-    hash ^= value.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0");
-}
+import { fnv1a } from "./portable/hash.ts";
 
 export const DEFAULT_BACKFILL_MATCH_PROPERTY = "stripe_subscription_id";
 

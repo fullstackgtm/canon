@@ -28,7 +28,7 @@ import { admitResolution, resolveSubmissionInput, type ResolutionOwners } from "
 import { executeCanonOperation } from "./lib/modules/canonOperations";
 import { encryptForStorage } from "./lib/tokenHelpers";
 import type { CanonCallAuthorization } from "./lib/modules/scope";
-import { agentClientOf, isDevAuthBypassEnabled, requireUser, withRole } from "./lib";
+import { agentClientOf, isDevAuthBypassEnabled, requireUser, memberInOrg } from "./lib";
 import { callerOf, mayDecide, requireDecider } from "./recipes";
 import { accessFor, roleBasesOf, workspaceMembers } from "./permissions";
 import { baseRole } from "./lib/roles";
@@ -1878,7 +1878,7 @@ export function regroup(res: AggregateResponse, measures: ReportSpec["measures"]
 /** A saved report of the module the caller may read: theirs, or one shared with the workspace. */
 async function savedReport(ctx: Parameters<typeof moduleScope>[0], scope: ModuleScope, reportId: Id<"reports">) {
   const r = await ctx.db.get(reportId);
-  const user = await withRole(ctx, await ctx.db.get(scope.userId as Id<"users">));
+  const user = await memberInOrg(ctx, scope.userId as Id<"users">, scope.orgId);
   if (!r || !user || r.orgId !== scope.orgId || r.module?.moduleId !== scope.moduleId || !(r.shared || r.createdBy === user._id)) throw new ConvexError("Report not found");
   return { report: r, user };
 }
@@ -2333,8 +2333,8 @@ function dashboardPage(m: ModuleScope["manifest"], role: Role) {
 
 async function dashboardUser(ctx: QueryCtx, scope: ModuleScope) {
   if (!dashboardPage(scope.manifest, scope.role)) throw new ConvexError("This module has no dashboards page for your role.");
-  const user = await withRole(ctx, await ctx.db.get(scope.userId as Id<"users">));
-  if (!user || user.orgId !== scope.orgId) throw new ConvexError("Not authenticated");
+  const user = await memberInOrg(ctx, scope.userId as Id<"users">, scope.orgId);
+  if (!user) throw new ConvexError("Not authenticated");
   return user;
 }
 

@@ -1,6 +1,7 @@
 import { getCredential } from "./credentials.ts";
 import type { CallInsightType, ExtractedCallInsight } from "./calls.ts";
 import { CALL_TYPE_IDS, type CallType } from "./callTypes.ts";
+import { readSseEvents } from "./portable/sse.ts";
 
 /**
  * LLM-powered call extraction and scoring. Bring-your-own-key, three providers
@@ -510,47 +511,33 @@ async function streamOpenAiToolCall(
   }
   if (!response.ok) throw llmApiError(response, url);
   if (!response.body) throw new Error("LLM API returned no streaming response body.");
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
   let argumentsJson = "";
   let reasoningCharacters = 0;
   let lastActivityReport = 0;
   let recentReasoning = "";
   const seenSummaries = new Set<string>();
   const seenPhases = new Set<string>();
-  while (true) {
-    const { value, done } = await reader.read();
-    buffer += decoder.decode(value, { stream: !done });
-    const lines = buffer.split("\n");
-    buffer = done ? "" : (lines.pop() ?? "");
-    for (const line of lines) {
-      if (!line.startsWith("data:")) continue;
-      const data = line.slice(5).trim();
-      if (!data || data === "[DONE]") continue;
-      let chunk: { choices?: Array<{ delta?: { reasoning?: string; reasoning_details?: Array<{ type?: string; summary?: string; text?: string }>; tool_calls?: Array<{ function?: { arguments?: string } }> } }> };
-      try { chunk = JSON.parse(data); } catch { continue; }
-      const delta = chunk.choices?.[0]?.delta;
-      argumentsJson += delta?.tool_calls?.[0]?.function?.arguments ?? "";
-      const detailText = (delta?.reasoning_details ?? []).filter((detail) => detail.type === "reasoning.text").map((detail) => detail.text ?? "").join("");
-      const reasoningText = delta?.reasoning || detailText;
-      reasoningCharacters += reasoningText.length;
-      if (reasoningText) {
-        recentReasoning = `${recentReasoning}${reasoningText}`.slice(-600);
-        const phase = reasoningPhase(recentReasoning);
-        if (phase && !seenPhases.has(phase)) { seenPhases.add(phase); options.onReasoningPhase?.(phase); }
-      }
-      for (const detail of delta?.reasoning_details ?? []) {
-        if (detail.type !== "reasoning.summary" || !detail.summary) continue;
-        const summary = detail.summary.replace(/\s+/g, " ").trim();
-        if (summary && !seenSummaries.has(summary)) { seenSummaries.add(summary); options.onReasoningSummary?.(summary); }
-      }
-      if (reasoningCharacters - lastActivityReport >= 800) {
-        lastActivityReport = reasoningCharacters;
-        options.onReasoningActivity?.(reasoningCharacters);
-      }
+  for await (const event of readSseEvents(response.body)) {
+    const chunk = event as { choices?: Array<{ delta?: { reasoning?: string; reasoning_details?: Array<{ type?: string; summary?: string; text?: string }>; tool_calls?: Array<{ function?: { arguments?: string } }> } }> };
+    const delta = chunk.choices?.[0]?.delta;
+    argumentsJson += delta?.tool_calls?.[0]?.function?.arguments ?? "";
+    const detailText = (delta?.reasoning_details ?? []).filter((detail) => detail.type === "reasoning.text").map((detail) => detail.text ?? "").join("");
+    const reasoningText = delta?.reasoning || detailText;
+    reasoningCharacters += reasoningText.length;
+    if (reasoningText) {
+      recentReasoning = `${recentReasoning}${reasoningText}`.slice(-600);
+      const phase = reasoningPhase(recentReasoning);
+      if (phase && !seenPhases.has(phase)) { seenPhases.add(phase); options.onReasoningPhase?.(phase); }
     }
-    if (done) break;
+    for (const detail of delta?.reasoning_details ?? []) {
+      if (detail.type !== "reasoning.summary" || !detail.summary) continue;
+      const summary = detail.summary.replace(/\s+/g, " ").trim();
+      if (summary && !seenSummaries.has(summary)) { seenSummaries.add(summary); options.onReasoningSummary?.(summary); }
+    }
+    if (reasoningCharacters - lastActivityReport >= 800) {
+      lastActivityReport = reasoningCharacters;
+      options.onReasoningActivity?.(reasoningCharacters);
+    }
   }
   if (!argumentsJson) throw new Error("OpenAI-compatible model returned no streamed tool call — try again or a different --model.");
   return JSON.parse(argumentsJson);
@@ -661,69 +648,41 @@ export async function chatgptWebSearch(query: string, model: string, options: Ll
 
 /** The pages a web-search response found: its search calls' sources, then its answer's URL citations. Exported for tests. */
 export async function readChatgptSearchHits(body: ReadableStream<Uint8Array>): Promise<WebSearchHit[]> {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
   const hits = new Map<string, string>();
   const add = (u: unknown, t: unknown) => {
     if (typeof u !== "string" || !/^https?:\/\//i.test(u)) return;
     const clean = u.replace(/[?&]utm_source=openai$/, "");
     if (!hits.has(clean) || (!hits.get(clean) && typeof t === "string")) hits.set(clean, typeof t === "string" ? t : "");
   };
-  let buffer = "";
-  for (;;) {
-    const { value, done: finished } = await reader.read();
-    buffer += decoder.decode(value, { stream: !finished });
-    const lines = buffer.split("\n");
-    buffer = finished ? "" : (lines.pop() ?? "");
-    for (const line of lines) {
-      if (!line.startsWith("data:")) continue;
-      const data = line.slice(5).trim();
-      if (!data || data === "[DONE]") continue;
-      let event: { type?: string; item?: Record<string, unknown>; response?: { error?: { message?: string } } };
-      try { event = JSON.parse(data); } catch { continue; }
-      if (event.type === "response.failed" || event.type === "error") {
-        throw new Error(`ChatGPT web search failed: ${event.response?.error?.message ?? "unknown error"}`);
-      }
-      if (event.type !== "response.output_item.done" || !event.item) continue;
-      const item = event.item as { type?: string; action?: { sources?: Array<{ url?: unknown; title?: unknown }> }; content?: Array<{ annotations?: Array<{ type?: string; url?: unknown; title?: unknown }> }> };
-      if (item.type === "web_search_call") for (const src of item.action?.sources ?? []) add(src.url, src.title);
-      if (item.type === "message") {
-        for (const part of item.content ?? []) for (const a of part.annotations ?? []) if (a.type === "url_citation") add(a.url, a.title);
-      }
+  for await (const raw of readSseEvents(body)) {
+    const event = raw as { type?: string; item?: Record<string, unknown>; response?: { error?: { message?: string } } };
+    if (event.type === "response.failed" || event.type === "error") {
+      throw new Error(`ChatGPT web search failed: ${event.response?.error?.message ?? "unknown error"}`);
     }
-    if (finished) break;
+    if (event.type !== "response.output_item.done" || !event.item) continue;
+    const item = event.item as { type?: string; action?: { sources?: Array<{ url?: unknown; title?: unknown }> }; content?: Array<{ annotations?: Array<{ type?: string; url?: unknown; title?: unknown }> }> };
+    if (item.type === "web_search_call") for (const src of item.action?.sources ?? []) add(src.url, src.title);
+    if (item.type === "message") {
+      for (const part of item.content ?? []) for (const a of part.annotations ?? []) if (a.type === "url_citation") add(a.url, a.title);
+    }
   }
   return [...hits].map(([url, title]) => ({ url, title }));
 }
 
 /** Parse a Responses-API SSE stream; returns the named function call's arguments. Exported for tests. */
 export async function readChatgptFunctionArguments(body: ReadableStream<Uint8Array>, toolName: string): Promise<string> {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
   let deltas = "";
   let done = "";
-  while (true) {
-    const { value, done: finished } = await reader.read();
-    buffer += decoder.decode(value, { stream: !finished });
-    const lines = buffer.split("\n");
-    buffer = finished ? "" : (lines.pop() ?? "");
-    for (const line of lines) {
-      if (!line.startsWith("data:")) continue;
-      const data = line.slice(5).trim();
-      if (!data || data === "[DONE]") continue;
-      let event: { type?: string; delta?: string; item?: { type?: string; name?: string; arguments?: string }; response?: { error?: { message?: string } } };
-      try { event = JSON.parse(data); } catch { continue; }
-      if (event.type === "response.function_call_arguments.delta") deltas += event.delta ?? "";
-      if (event.type === "response.output_item.done" && event.item?.type === "function_call" && event.item.name === toolName) {
-        done = event.item.arguments ?? "";
-      }
-      if (event.type === "response.failed" || event.type === "error") {
-        // The backend's own message (model/plan errors); never request content.
-        throw new Error(`ChatGPT request failed: ${event.response?.error?.message ?? "unknown error"}`);
-      }
+  for await (const raw of readSseEvents(body)) {
+    const event = raw as { type?: string; delta?: string; item?: { type?: string; name?: string; arguments?: string }; response?: { error?: { message?: string } } };
+    if (event.type === "response.function_call_arguments.delta") deltas += event.delta ?? "";
+    if (event.type === "response.output_item.done" && event.item?.type === "function_call" && event.item.name === toolName) {
+      done = event.item.arguments ?? "";
     }
-    if (finished) break;
+    if (event.type === "response.failed" || event.type === "error") {
+      // The backend's own message (model/plan errors); never request content.
+      throw new Error(`ChatGPT request failed: ${event.response?.error?.message ?? "unknown error"}`);
+    }
   }
   return done || deltas;
 }

@@ -34,7 +34,7 @@ const PROJECT: OrgObjectExtension & { apiName: string } = {
 
 let user = ADMIN;
 const FILES = ["ledgerFeed.ts", "objects.ts", "records.ts", "deals.ts", "customObjects.ts", "permissions.ts", "canon.ts", "activityTargets.ts", "apiIdempotency.ts", "leadConversion.ts"];
-const M = loadConvex(FILES, { "lib.ts": (real) => ({ ...real, getCurrentUser: async () => user, requireUser: async () => user }) });
+const M = loadConvex(FILES, { "lib.ts": (real) => ({ ...real, getCurrentUser: async () => user, requireUser: async () => user, currentMemberInOrg: async (_ctx: unknown, orgId: string) => (user.orgId === orgId ? user : null) }) });
 
 // ---- the workspace ----
 

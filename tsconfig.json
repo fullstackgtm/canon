@@ -27,5 +27,5 @@
     ".next/types/**/*.ts",
     ".next/dev/types/**/*.ts"
   ],
-  "exclude": ["node_modules", "convex", "engine/evals", "scale-spike", "services", "e2e", "infra/fetch-worker"]
+  "exclude": ["node_modules", "convex", "engine/evals", "services", "e2e", "infra/fetch-worker"]
 }

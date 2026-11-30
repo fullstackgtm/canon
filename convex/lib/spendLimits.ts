@@ -4,6 +4,7 @@ import { TREG_EMAIL_ENDPOINT } from "./emailFinder";
 import { TREG_PHONE_ENDPOINT } from "./phoneFinder";
 import { PAID_EMAIL_HITS_PER_MONTH, PAID_PHONE_HITS_PER_MONTH, PHONE_LOOKUPS_PER_DAY } from "./providers/registry";
 import { utcMonthWindow } from "./usage";
+import { paidLookupHits, phoneCallsToday } from "./providerCallUsage";
 import type { MutationCtx } from "../_generated/server";
 
 export const ICP_DERIVATIONS_PER_DAY = 20;
@@ -51,9 +52,8 @@ export async function reservePhoneLookupSpend(ctx: MutationCtx, orgId: string): 
   const dailyKey = `phone:day:${orgId}:${day}`;
   const bucket = (key: string) => ctx.db.query("moduleRateLimits").withIndex("by_key", (q) => q.eq("key", key)).unique();
   const daily = await bucket(dailyKey);
-  const calls = !daily ? await ctx.db.query("providerCalls").withIndex("by_orgId_and_at", (q) => q.eq("orgId", orgId).gte("at", month.start)).collect() : [];
   const dayStart = Math.floor(now / 86_400_000) * 86_400_000;
-  const today = daily?.count ?? calls.filter((c) => c.endpoint === TREG_PHONE_ENDPOINT && c.at >= dayStart).length;
+  const today = daily?.count ?? await phoneCallsToday(ctx, orgId, now);
   if (today >= PHONE_LOOKUPS_PER_DAY) return { limit: "daily" };
   const reservationId = await reserveMonthlyLookup(ctx, orgId, TREG_PHONE_ENDPOINT, PAID_PHONE_HITS_PER_MONTH);
   if (!reservationId) return { limit: "monthly" };
@@ -62,12 +62,12 @@ export async function reservePhoneLookupSpend(ctx: MutationCtx, orgId: string): 
   return { reservationId };
 }
 
-async function reserveMonthlyLookup(ctx: MutationCtx, orgId: string, endpoint: string, cap: number): Promise<PaidLookupReservationId | null> {
-  const month = utcMonthWindow(Date.now());
+async function reserveMonthlyLookup(ctx: MutationCtx, orgId: string, endpoint: typeof TREG_EMAIL_ENDPOINT | typeof TREG_PHONE_ENDPOINT, cap: number): Promise<PaidLookupReservationId | null> {
+  const now = Date.now();
+  const month = utcMonthWindow(now);
   const key = `lookup:month:${endpoint}:${orgId}:${month.start}`;
   const bucket = await ctx.db.query("moduleRateLimits").withIndex("by_key", (q) => q.eq("key", key)).unique();
-  const calls = bucket ? [] : await ctx.db.query("providerCalls").withIndex("by_orgId_and_at", (q) => q.eq("orgId", orgId).gte("at", month.start)).collect();
-  const count = bucket?.count ?? calls.filter((c) => c.endpoint === endpoint && c.outcome === "hit").length;
+  const count = bucket?.count ?? await paidLookupHits(ctx, orgId, endpoint, now);
   if (count >= cap) return null;
   if (bucket) await ctx.db.patch(bucket._id, { count: count + 1 });
   else await ctx.db.insert("moduleRateLimits", { key, windowStart: month.start, count: count + 1, expiresAt: month.resetsAt });

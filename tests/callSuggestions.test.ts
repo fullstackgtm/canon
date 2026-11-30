@@ -3,7 +3,7 @@ import test from "node:test";
 import { isOurSide, planSuggestions, suggestionReason, teamEntry, teamOf } from "../convex/lib/calls/suggestions.ts";
 import { groundedFacts, groundedSuggestionRead, type ConversationFactsContext } from "../convex/lib/conversations/facts.ts";
 import { accessOf } from "../convex/lib/access.ts";
-import { loadConvex } from "./convexHandlers.ts";
+import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
 const none = { companyNames: {}, titles: {}, opportunity: null };
 
@@ -131,7 +131,8 @@ test("dismissing a bulk selection of 200 takes them in one call, and only the ca
   })["callSuggestions.ts"]!;
   const rows = new Map(Array.from({ length: 200 }, (_, i) => [`s${i}`, { _id: `s${i}`, orgId: "org", userId: i === 0 ? "someone" : "u", status: i === 1 ? "created" : "pending" }]));
   const patched: string[] = [];
-  const ctx = { db: { get: async (id: string) => rows.get(id) ?? null, patch: async (id: string) => void patched.push(id) } };
+  const db = memoryDb({ callSuggestions: [...rows.values()] });
+  const ctx = { db: { ...db, patch: async (id: string) => void patched.push(id) } };
   await mod.dismiss!.handler(ctx, { ids: [...rows.keys()] });
   assert.equal(patched.length, 198);
   assert.ok(!patched.includes("s0") && !patched.includes("s1"));

@@ -6,11 +6,12 @@
  */
 import { callReader } from "./lib/modules/transcripts";
 import { NO_CREDENTIAL } from "./lib/sealed";
+import { readBounded } from "./lib/boundedRead";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { getCurrentUser, requireUser } from "./lib";
+import { getCurrentUser, requireUser, memberInOrg } from "./lib";
 import { encryptForStorage } from "./lib/tokenHelpers";
 import type { Doc, Id } from "./_generated/dataModel";
 import { saveAsCaller } from "./objects";
@@ -128,7 +129,9 @@ export const meetings = query({
     const user = await getCurrentUser(ctx);
     if (!user) return [];
     // By meeting date, not import order: a backfill imports old meetings after new ones.
-    const imported = await ctx.db.query("callRecordings").withIndex("by_orgId_callDate", (q) => q.eq("orgId", user.orgId)).order("desc").filter((q) => q.eq(q.field("provider"), "granola")).take(MEETINGS_MAX);
+    const imported = await readBounded(ctx.db.query("callRecordings")
+      .withIndex("by_orgId_provider_callDate", (q) => q.eq("orgId", user.orgId).eq("provider", "granola")).order("desc"),
+    MEETINGS_MAX, 5 * 1024 * 1024);
     const access = await accessFor(ctx, user);
     const reader = callReader(ctx, user.orgId, access);
     const admitted = await Promise.all(imported.map((c) => reader.callSeen(c)));
@@ -223,7 +226,7 @@ export const purgeImported = internalMutation({
     rescope: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
-    const user = await ctx.db.get(args.userId);
+    const user = await memberInOrg(ctx, args.userId, args.orgId);
     // Still disconnected: everything Granola left is this purge's, including what a poll running at the
     // disconnect wrote after it. Reconnected: only what was imported before the disconnect.
     const integration = await granolaIntegration(ctx, args.orgId);
@@ -244,7 +247,7 @@ export const purgeImported = internalMutation({
       // Field updates it proposed and nobody decided yet are rejected, as the person disconnecting; accepted values stay.
       const plan = ((call.sourceMetadata as Record<string, unknown> | undefined)?.callFacts as { patchPlanId?: string } | undefined)?.patchPlanId;
       const planId = plan ? ctx.db.normalizeId("patchPlans", plan) : null;
-      if (planId && user && user.orgId === args.orgId) {
+      if (planId && user) {
         const pending = (await ctx.db.query("facts").withIndex("by_patchPlanId", (q) => q.eq("patchPlanId", planId)).take(500)).filter((f) => f.status === "proposed");
         if (pending.length) {
           const at = Date.now();
@@ -255,7 +258,7 @@ export const purgeImported = internalMutation({
         }
       }
       const meeting = (call.sourceMetadata as Record<string, unknown> | undefined)?.meetingStreamId;
-      if (typeof meeting === "string" && user && user.orgId === args.orgId) {
+      if (typeof meeting === "string" && user) {
         // Best-effort: a meeting someone already deleted, or one this person may not delete, is left as it is.
         await saveAsCaller(ctx, user, "meeting", { op: "delete", streamId: meeting }).catch(() => undefined);
       }
@@ -485,8 +488,8 @@ export const syncState = internalQuery({
 export const writerAccess = internalQuery({
   args: { orgId: v.id("organizations"), userId: v.id("users") },
   handler: async (ctx, args): Promise<Access | null> => {
-    const user = await ctx.db.get(args.userId);
-    return user && user.orgId === args.orgId && user.isActive ? accessFor(ctx, user) : null;
+    const user = await memberInOrg(ctx, args.userId, args.orgId);
+    return user ? accessFor(ctx, user) : null;
   },
 });
 
@@ -637,9 +640,9 @@ export const logMeeting = internalMutation({
     companies: v.array(v.object({ id: v.string(), domain: v.optional(v.string()) })),
   },
   handler: async (ctx, args): Promise<{ status: "logged" | "updated" | "skipped"; dealId: Id<"deals"> | null; reason?: string }> => {
-    const user = await ctx.db.get(args.userId);
+    const user = await memberInOrg(ctx, args.userId, args.orgId);
     const call = await ctx.db.get(args.callId);
-    if (!user || user.orgId !== args.orgId || !user.isActive || !call || call.orgId !== args.orgId) {
+    if (!user || !call || call.orgId !== args.orgId) {
       return { status: "skipped", dealId: null, reason: "writer or call is gone" };
     }
     const access = await accessFor(ctx, user);
@@ -658,7 +661,7 @@ export const logMeeting = internalMutation({
     };
     const targets = [...args.contactIds, ...accountIds, ...(deal ? [deal.streamId] : [])];
     const known = typeof metadata.meetingStreamId === "string" ? metadata.meetingStreamId
-      : await calendarMeetingFor(ctx, user._id, args.scheduledStartAt ?? args.startAt, args.contactIds);
+      : await calendarMeetingFor(ctx, args.orgId, user._id, args.scheduledStartAt ?? args.startAt, args.contactIds);
 
     const result = known
       ? await saveAsCaller(ctx, user, "meeting", { op: "update", streamId: known, values })

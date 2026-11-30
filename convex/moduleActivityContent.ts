@@ -1,3 +1,4 @@
+import { memberInOrg } from "./lib";
 /**
  * What was said on a deal, for a module's read plan (docs/modules.md, "Server code": activity content, shared gap P11):
  * the recorded calls and meetings filed on deals (`callRecordings`: Granola, the dialer, imported Gong and others), each
@@ -19,8 +20,8 @@ import { isOurSide, teamOf } from "./lib/calls/suggestions";
 export const dealConversations = internalQuery({
   args: { orgId: v.id("organizations"), userId: v.id("users"), dealIds: v.array(v.string()), domains: v.record(v.string(), v.string()), fields: v.array(v.string()), limit: v.number() },
   handler: async (ctx, a): Promise<Array<Record<string, unknown>>> => {
-    const user = await ctx.db.get(a.userId);
-    if (!user?.isActive || user.orgId !== a.orgId) return [];
+    const user = await memberInOrg(ctx, a.userId, a.orgId);
+    if (!user) return [];
     const access = await accessFor(ctx, user);
     if (!permissionOf(access, "deal").read) return [];
     const members = await ctx.db.query("users").withIndex("by_orgId", (q) => q.eq("orgId", a.orgId)).take(500);

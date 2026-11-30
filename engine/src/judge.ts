@@ -6,6 +6,7 @@ import { scoreProspectAgainstIcp, type Icp } from "./icp.ts";
 import type { Signal, SignalBucket, SignalOutcome } from "./signals.ts";
 import { computeWeights, normalizeAccountDomain } from "./signals.ts";
 import type { CanonicalGtmSnapshot } from "./types.ts";
+import { fnv1a } from "./portable/hash.ts";
 
 /**
  * The judge layer: turn raw signals into a short ranked list of decisions on
@@ -85,19 +86,6 @@ export function scoreBand(score: number): JudgeBand {
   if (score >= 50) return "good";
   if (score >= 20) return "weak";
   return "noise";
-}
-
-// ---------------------------------------------------------------------------
-// Stable hashing (FNV-1a) — duplicated to keep this file importable without the
-// audit engine (the signals.ts/market.ts/enrich.ts precedent).
-
-function fnv1a(value: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < value.length; i += 1) {
-    hash ^= value.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
 export function judgeRunId(runLabel: string): string {

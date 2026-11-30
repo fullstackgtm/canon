@@ -28,7 +28,8 @@ import { EMAIL_LOOKUPS_PER_DAY, ProviderUnavailable } from "./lib/providers/regi
 import { filterValidator } from "./lib/scopeValidators";
 import { parseQuery } from "../modules/kernel/icpQuery";
 import { accountCriteria } from "./lib/icpCriteria";
-import { isPaidEmailHit, isPaidPhoneHit, utcMonthWindow } from "./lib/usage";
+import { insertProviderCall, paidLookupHits, phoneCallsToday } from "./lib/providerCallUsage";
+import { TREG_EMAIL_ENDPOINT } from "./lib/emailFinder";
 import {
   accountIdFor,
   normalizeDomain,
@@ -754,13 +755,7 @@ export function contactSnapshotOf(row: ContactRow): RecordContactSnapshot {
 /** Paid email hits this workspace has used since the start of the UTC month. */
 export const paidEmailHitsThisMonth = internalQuery({
   args: { orgId: v.string() },
-  handler: async (ctx, args): Promise<number> => {
-    const calls = await ctx.db
-      .query("providerCalls")
-      .withIndex("by_orgId_and_at", (q) => q.eq("orgId", args.orgId).gte("at", utcMonthWindow(Date.now()).start))
-      .collect();
-    return calls.filter(isPaidEmailHit).length;
-  },
+  handler: (ctx, args): Promise<number> => paidLookupHits(ctx, args.orgId, TREG_EMAIL_ENDPOINT, Date.now()),
 });
 
 export const reserveEmailLookup = internalMutation({
@@ -789,7 +784,7 @@ export const recordProviderCall = internalMutation({
     outcome: v.union(v.literal("hit"), v.literal("miss")),
   },
   handler: async (ctx, args): Promise<Id<"providerCalls">> => {
-    return ctx.db.insert("providerCalls", { ...args, provider: args.provider ?? "treg", at: Date.now() });
+    return insertProviderCall(ctx, { ...args, provider: args.provider ?? "treg", at: Date.now() });
   },
 });
 
@@ -846,15 +841,11 @@ export const phoneLookupUsage = internalQuery({
   args: { orgId: v.string() },
   handler: async (ctx, args): Promise<{ today: number; hitsThisMonth: number }> => {
     const now = Date.now();
-    const calls = await ctx.db
-      .query("providerCalls")
-      .withIndex("by_orgId_and_at", (q) => q.eq("orgId", args.orgId).gte("at", utcMonthWindow(now).start))
-      .collect();
-    const dayStart = Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), new Date(now).getUTCDate());
-    return {
-      today: calls.filter((c) => c.endpoint === TREG_PHONE_ENDPOINT && c.at >= dayStart).length,
-      hitsThisMonth: calls.filter(isPaidPhoneHit).length,
-    };
+    const [today, hitsThisMonth] = await Promise.all([
+      phoneCallsToday(ctx, args.orgId, now),
+      paidLookupHits(ctx, args.orgId, TREG_PHONE_ENDPOINT, now),
+    ]);
+    return { today, hitsThisMonth };
   },
 });
 

@@ -65,7 +65,7 @@ export async function loadRecordRelation(client: Client, source: RelationSource,
     const company = (await client.action(api.objects.list, { object: "account", filter: [{ field: "id", op: "eq", value: accountId }], limit: 1 })).rows[0] as RegisterListRow | undefined;
     if (!company) return { ...base, rows: emptyRows(), canLink: false };
     const domain = typeof company.values.domain === "string" ? company.values.domain : undefined;
-    const deals = await client.query(api.deals.forCompany, { companyId: accountId, ...(domain ? { domain } : {}), ...(company.stream ? { stream: company.stream } : {}) });
+    const deals = await client.action(api.deals.forCompanyScoped, { companyId: accountId, ...(domain ? { domain } : {}), ...(company.stream ? { stream: company.stream } : {}) });
     const result = companyDealsData(query, deals, def, cursor);
     if ("rows" in result && result.rows) return { ...base, rows: result.rows, unlinked: result.unlinked };
     throw new Error("Expected related deal rows");

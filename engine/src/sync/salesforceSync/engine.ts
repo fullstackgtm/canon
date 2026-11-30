@@ -32,6 +32,7 @@ import type {
   SyncState,
   TickStats,
 } from "./types.ts";
+import { fnv1a32 } from "../../portable/hash.ts";
 
 export const INBOUND_SOURCE = "salesforce";
 export const OUTBOUND_SOURCE = "salesforce-sync";
@@ -85,9 +86,7 @@ function objectByLocal(policy: SyncPolicy, local: string, sfId?: string): Object
 
 function stableKey(fields: Record<string, unknown>): string {
   const s = JSON.stringify(Object.keys(fields).sort().map((k) => [k, fields[k]]));
-  let h = 2166136261;
-  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619) >>> 0;
-  return h.toString(36);
+  return fnv1a32(s).toString(36);
 }
 
 // ───────────────────────────── inbound ─────────────────────────────

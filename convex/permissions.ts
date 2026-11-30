@@ -28,7 +28,7 @@ export const PREVIEW_MS = 30 * 60 * 1000;
 export { hasOwnerField } from "./lib/access";
 
 /** A member's role in a workspace: their membership's, else their home row's; null when they are not an active member of it (lib/membership.ts). */
-export async function roleIn(ctx: QueryCtx, user: Doc<"users">, orgId: Id<"organizations">): Promise<RoleKey | null> {
+export async function roleIn(ctx: QueryCtx, user: Pick<Doc<"users">, "_id">, orgId: Id<"organizations">): Promise<RoleKey | null> {
   return activeRoleIn(ctx, user, orgId);
 }
 

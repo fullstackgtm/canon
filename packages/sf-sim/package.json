@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Deterministic Salesforce API simulator (REST, describe, SOQL subset, Bulk API 2.0, change events) for sync tests.",
   "engines": {
-    "node": ">=22.6"
+    "node": ">=22.15"
   },
   "exports": {
     ".": "./src/index.ts"

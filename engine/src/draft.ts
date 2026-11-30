@@ -2,6 +2,7 @@ import { forcedToolCall, type LlmCallOptions } from "./llm.ts";
 import { isGroundedSpan, type JudgeDecision } from "./judge.ts";
 import { normalizeAccountDomain, type Signal } from "./signals.ts";
 import type { GtmEvidence, GtmObjectType, PatchOperation, PatchPlan } from "./types.ts";
+import { fnv1a } from "./portable/hash.ts";
 
 /**
  * The draft layer: turn a judge `send` decision into ONE trigger-grounded opener
@@ -64,19 +65,6 @@ export type DraftResult = {
   drafts: Draft[];
   rejected: RejectedDraft[];
 };
-
-// ---------------------------------------------------------------------------
-// Stable hashing (FNV-1a) — duplicated to keep this file importable without the
-// audit engine (the judge.ts/signals.ts/market.ts/enrich.ts precedent).
-
-function fnv1a(value: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < value.length; i += 1) {
-    hash ^= value.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0");
-}
 
 /** Stable patch-operation id for a draft op (mirrors enrich's `op_enr_<hash>`). */
 export function draftOperationId(channel: string, accountDomain: string): string {

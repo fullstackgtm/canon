@@ -8,7 +8,7 @@ import {
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import { requireCap } from "./lib";
+import { memberInOrg, requireCap } from "./lib";
 // CP14: these pages read the CRM mirror and deal tables whole, so a role whose rules narrow its reads sees them empty.
 import { requireUnrestricted, unrestrictedUser } from "./permissions";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -682,12 +682,9 @@ export const createRoutingRule = mutation({
       throw new Error("At least one assignee is required");
     }
     for (const assignee of args.assignees) {
-      const teamMember = await ctx.db.get(assignee.userId);
-      if (!teamMember || teamMember.orgId !== user.orgId) {
+      const teamMember = await memberInOrg(ctx, assignee.userId, user.orgId);
+      if (!teamMember) {
         throw new Error("Assignee not found");
-      }
-      if (!teamMember.isActive) {
-        throw new Error("Assignee must be active");
       }
     }
 
@@ -738,12 +735,9 @@ export const updateRoutingRule = mutation({
         throw new Error("At least one assignee is required");
       }
       for (const assignee of args.assignees) {
-        const teamMember = await ctx.db.get(assignee.userId);
-        if (!teamMember || teamMember.orgId !== user.orgId) {
+        const teamMember = await memberInOrg(ctx, assignee.userId, user.orgId);
+        if (!teamMember) {
           throw new Error("Assignee not found");
-        }
-        if (!teamMember.isActive) {
-          throw new Error("Assignee must be active");
         }
       }
     }

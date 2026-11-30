@@ -25,7 +25,7 @@ const ENTRIES = {
   telnyx: /(?<!function )\bcreateTelnyxClient\(/,
   sequencers: /\bSEQUENCERS\[/,
   explee: /(?<!function )\bcreateExpleeClient\(/,
-  receipt: /\brecordProviderCall\b|insert\("providerCalls"/,
+  receipt: /\brecordProviderCall\b|(?<!function )\binsertProviderCall\(|insert\("providerCalls"/,
 } as const;
 type Entry = keyof typeof ENTRIES;
 
@@ -52,6 +52,7 @@ const CENSUS: Record<string, Partial<Record<Entry, readonly Use[]>>> = {
   "convex/lib/quickenrich.ts": { treg: ["people.search"], peopleSearch: ["people.search"] },
   "convex/deepline.ts": { deepline: ["connect"] },
   "convex/records.ts": { receipt: ["receipt"] },
+  "convex/lib/providerCallUsage.ts": { receipt: ["receipt"] },
   "convex/callSuggestionActions.ts": { treg: ["web.search"] },
   "convex/lib/social/search.ts": { treg: ["web.search"] },
   "convex/marketSourcesSearch.ts": { treg: ["web.search"] },

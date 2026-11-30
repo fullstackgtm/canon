@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 import { useAction, useMutation } from "convex/react";
 import { CheckCircle2, Download, Eye, Loader2, PanelRight, RotateCw, Undo2 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 import { toast } from "@/lib/toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { JobProgress } from "./job-progress";
@@ -19,7 +20,8 @@ const compact = "px-3 py-1.5";
 export function RunBar({ c, onDetails }: { c: Consolidation; onDetails: () => void }) {
   const runPreview = useAction(api.fieldConsolidationActions.preview);
   const applyRun = useMutation(api.fieldConsolidations.applyRun);
-  const { act, busy: acting, writing } = useRunAction(c);
+  const { act, busy: acting, writing, confirmDialog: runConfirmDialog } = useRunAction(c);
+  const [confirmDialog, confirm] = useConfirm();
   const [previewing, setPreviewing] = useState(false);
   const s = c.status;
   const run = c.run;
@@ -39,7 +41,7 @@ export function RunBar({ c, onDetails }: { c: Consolidation; onDetails: () => vo
   async function apply() {
     if (!run) return;
     const systems = [...new Set(run.sections.map((x) => (x.system === "hubspot" ? "HubSpot" : "Salesforce")))].join(" and ");
-    if (!window.confirm(`Write ${num(run.writes)} changes to ${systems}? Each record is checked first: one changed since this preview is left alone. You can undo the whole run afterwards.`)) return;
+    if (!(await confirm({ title: `Write ${num(run.writes)} changes to ${systems}?`, description: "Each record is checked first: one changed since this preview is left alone. You can undo the whole run afterwards.", confirmLabel: "Apply changes" }))) return;
     try {
       await applyRun({ id: c._id, runId: run._id });
     } catch (error) {
@@ -123,6 +125,8 @@ export function RunBar({ c, onDetails }: { c: Consolidation; onDetails: () => vo
         </button>
       )}
       {action}
+      {confirmDialog}
+      {runConfirmDialog}
     </div>
   );
 }

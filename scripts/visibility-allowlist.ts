@@ -34,7 +34,7 @@ export const ALLOWLIST: Record<string, string[]> = {
     "linkedinCadences.setStatus", "linkedinCadences.stopEnrollment", "linkedinCadences.update",
   ],
   "A CLI token's own write (its checkpoint, artifact or run record); returns its id or revision": [
-    "acquisitionCheckpointActions.upsert", "cliArtifactActions.upsert", "cliArtifacts.saveDraft", "cliRunsActions.recordRun",
+    "acquisitionCheckpointActions.upsert", "cliArtifactActions.upsert", "cliRunsActions.recordRun",
   ],
   "Workspace settings: `domain` is the workspace's own company domain, not a record's; workspace.edit gates the write and it returns only the workspace id": [
     "organizations.updateSettings",

@@ -50,7 +50,7 @@ export function DataSection({ section, record, fields, pageObject = "deal", cont
       if (used.some((name) => desc.fields.some((f) => (f.apiName === name || f.fieldId === name) && f.hidden))) throw new Error("You cannot view a field used by this query");
       if (q.from) {
         if (pageObject !== "account" || q.object !== "deal" || !record.company) throw new Error("This relation needs an account record");
-        const deals = await client.query(api.deals.forCompany, { companyId: record.id, domain: record.company.domain, ...(record.company.stream ? { stream: record.company.stream } : {}) });
+        const deals = await client.action(api.deals.forCompanyScoped, { companyId: record.id, domain: record.company.domain, ...(record.company.stream ? { stream: record.company.stream } : {}) });
         return { ...companyDealsData(q, deals, def), fields: desc.fields };
       }
       if (section.component === "form" || section.component === "board" || section.component === "detail") {

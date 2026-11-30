@@ -114,9 +114,7 @@ test("hidden deal company links remove labels and link metadata from list and co
     const detail = await files["deals.ts"].get.handler(ctx, { dealId: "deal" });
     assert.equal(detail.accountId, undefined);
     if (companyId) {
-      const rows = await files["deals.ts"].forCompany.handler(ctx, { companyId });
-      assert.equal(rows.length, 1);
-      assert.equal(rows[0].link, undefined);
+      await assert.rejects(files["deals.ts"].forCompany.handler(ctx, { companyId }), { name: "ConvexError" });
     }
   }
 });

@@ -1,6 +1,7 @@
 import type { AuditFinding, CanonicalGtmSnapshot, GtmEvidence, PatchOperation, PatchPlan } from "./types.ts";
 import type { ClaimFront, MarketConfig, ObservationSet } from "./market.ts";
 import { computeFrontStates, diffFrontStates } from "./market.ts";
+import { fnv1a } from "./portable/hash.ts";
 
 /**
  * The directive layer: the market map joined to the company's own ground
@@ -81,15 +82,6 @@ export type OverlayOptions = {
   /** Prior run's observations: enables URGENT (front drift) directives. */
   priorSet?: ObservationSet;
 };
-
-function fnv1a(value: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < value.length; i += 1) {
-    hash ^= value.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0");
-}
 
 function termPattern(terms: string[]): RegExp | null {
   const cleaned = terms.map((term) => term.trim()).filter(Boolean);

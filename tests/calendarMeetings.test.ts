@@ -134,3 +134,15 @@ test("an unknown colleague on a logged meeting is suggested, and an internal-onl
   assert.equal(h.db.rows("calendarEventLinks").length, 1);
   assert.deepEqual(plain(h.db.rows("callSuggestions").map((s) => [s.kind, s.key, s.meetingStreamId, s.status])), [["contact", "alan@example.org", "meeting-1", "pending"]]);
 });
+
+test("the same member and calendar UID resolve independently in two workspaces", async () => {
+  const h = harness();
+  assert.equal((await h.log(event())).meetingStreamId, "meeting-1");
+  await h.db.insert("orgMemberships", { orgId: "org2", userId: "users:ada", role: "rep", isActive: true });
+  const second = await h.M["calendarEvents.ts"].logEvent.handler(h.mctx, {
+    orgId: "org2", userId: "users:ada", event: event(), contactIds: ["contact-grace"], companies: [],
+  });
+  assert.equal(second.status, "logged");
+  assert.equal(second.meetingStreamId, "meeting-2");
+  assert.deepEqual(h.db.rows("calendarEventLinks").map((row) => row.orgId), ["organizations:o", "org2"]);
+});

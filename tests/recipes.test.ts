@@ -34,7 +34,7 @@ const stubs: Record<string, unknown> = {
   "./_generated/server": { action: register, internalMutation: register, internalQuery: register },
   "./_generated/api": { api: {}, internal: { dealPlays: { load: "load", apply: "apply" }, dealCommittee: { dealPeople: "dealPeople" } } },
   "./records": { requireCaller: async () => caller, callerClient: () => ({}) },
-  "./lib": { withRole: async (_ctx: unknown, u: unknown) => u },
+  "./lib": { memberInOrg: async (_ctx: unknown, id: string, orgId: string) => id === user._id && orgId === user.orgId ? user : null },
   "./lib/access": { may: () => true, isRestricted: () => false },
   "./permissions": { dealVisible: () => true },
   "./dealCommittee": { dealOfStream: async () => ({ _id: "deal", name: "Northstar" }), mayEdit: () => true },

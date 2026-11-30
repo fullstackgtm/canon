@@ -33,15 +33,22 @@ const labelFor = (feature: string) =>
 
 export type UsageCategory = { feature: string; label: string; calls: number; hits: number; costMicro: number };
 
+export function addUsageCategory(categories: UsageCategory[], call: ProviderCallRow) {
+  let row = categories.find((category) => category.feature === call.feature);
+  if (!row) {
+    row = { feature: call.feature, label: labelFor(call.feature), calls: 0, hits: 0, costMicro: 0 };
+    categories.push(row);
+  }
+  row.calls++;
+  if (call.outcome === "hit") row.hits++;
+  row.costMicro += call.costMicro;
+}
+
+export const byUsageSpend = (a: UsageCategory, b: UsageCategory) => b.costMicro - a.costMicro || a.label.localeCompare(b.label);
+
 /** Provider calls grouped by what the work was for, biggest spend first. Spend is USD millionths. */
 export function categorizeProviderCalls(calls: ProviderCallRow[]): UsageCategory[] {
-  const byFeature = new Map<string, UsageCategory>();
-  for (const call of calls) {
-    const row = byFeature.get(call.feature) ?? { feature: call.feature, label: labelFor(call.feature), calls: 0, hits: 0, costMicro: 0 };
-    row.calls += 1;
-    if (call.outcome === "hit") row.hits += 1;
-    row.costMicro += call.costMicro;
-    byFeature.set(call.feature, row);
-  }
-  return [...byFeature.values()].sort((a, b) => b.costMicro - a.costMicro || a.label.localeCompare(b.label));
+  const categories: UsageCategory[] = [];
+  for (const call of calls) addUsageCategory(categories, call);
+  return categories.sort(byUsageSpend);
 }

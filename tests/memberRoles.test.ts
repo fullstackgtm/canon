@@ -50,7 +50,7 @@ test("an invited CRM owner signs in as their synced record, keeping its owner id
     organizations: [{ _id: "org", clerkOrgId: "clerk_org", name: "Acme" }],
     users: [actor, { _id: "kim", clerkUserId: "hubspot:org:42", orgId: "org", email: "kim@acme.test", name: "Kim", role: "rep", crmOwnerId: "42", isActive: true }],
   });
-  await users.recordInvite.handler({ db }, { userId: "kim" });
+  await users.recordInvite.handler({ db }, { orgId: "org", userId: "kim" });
   await users.upsertFromClerk.handler({ db }, { ...clerkEvent("user_kim", "rep"), email: "kim@acme.test" });
   const kim = db.rows("users").filter((u) => u.email === "kim@acme.test");
   assert.deepEqual(kim.map((u) => [u._id, u.clerkUserId, u.crmOwnerId, typeof u.invitedAt]), [["kim", "user_kim", "42", "number"]]);

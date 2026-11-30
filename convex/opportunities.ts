@@ -2,6 +2,7 @@ import { ConvexError, v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import type { QueryCtx } from "./_generated/server";
+import { readBudget } from "./lib/boundedRead";
 import { requireUser } from "./lib";
 // CP14: these pages read the CRM mirror and deal tables whole, so a role whose rules narrow its reads sees them empty.
 import { requireUnrestricted, unrestrictedUser } from "./permissions";
@@ -167,22 +168,34 @@ async function summarizeOpenRows(ctx: QueryCtx, orgId: Id<"organizations">, prov
   const buckets = new Map<string, { rule: string; severity: string; count: number; truncated: boolean }>();
   let totalOpen = 0;
   let totalOpenTruncated = false;
+  const withinBudget = readBudget(3000, 4 * 1024 * 1024);
   for (const rule of BUILTIN_RULE_IDS) {
-    const rows = await ctx.db
-      .query("crmOpportunities")
-      .withIndex("by_orgId_rule_status", (q) => q.eq("orgId", orgId).eq("rule", rule).eq("status", "open"))
-      .take(SUMMARY_RULE_CAP + 1);
-    const visibleRows = provider ? rows.filter((row) => row.provider === provider) : rows;
-    const clamped = rows.length > SUMMARY_RULE_CAP;
-    totalOpen += Math.min(visibleRows.length, SUMMARY_RULE_CAP);
-    totalOpenTruncated = totalOpenTruncated || (provider ? false : clamped);
-    for (const row of visibleRows.slice(0, SUMMARY_RULE_CAP)) {
-      const key = `${row.rule}:${row.severity}`;
-      const bucket = buckets.get(key) ?? { rule: row.rule, severity: row.severity, count: 0, truncated: false };
-      bucket.count += 1;
-      bucket.truncated = bucket.truncated || row.truncated === true || (!provider && clamped);
+    const table = ctx.db.query("crmOpportunities");
+    const rows = provider
+      ? table.withIndex("by_orgId_rule_status_provider", (q) => q.eq("orgId", orgId).eq("rule", rule).eq("status", "open").eq("provider", provider))
+      : table.withIndex("by_orgId_rule_status", (q) => q.eq("orgId", orgId).eq("rule", rule).eq("status", "open"));
+    let count = 0;
+    let exhausted = false;
+    let clamped = false;
+    for await (const row of rows) {
+      exhausted = !withinBudget(row);
+      if (count === SUMMARY_RULE_CAP || exhausted) {
+        clamped = true;
+        break;
+      }
+      count++;
+      const key = `${rule}:${row.severity}`;
+      const bucket = buckets.get(key) ?? { rule, severity: row.severity, count: 0, truncated: false };
+      bucket.count++;
+      bucket.truncated ||= row.truncated === true;
       buckets.set(key, bucket);
     }
+    totalOpen += count;
+    if (clamped) {
+      totalOpenTruncated = true;
+      for (const bucket of buckets.values()) if (bucket.rule === rule) bucket.truncated = true;
+    }
+    if (exhausted) break;
   }
   return { totalOpen, totalOpenTruncated, categories: [...buckets.values()].sort((a, b) => b.count - a.count) };
 }
