@@ -9,7 +9,7 @@
 // operators and functions are a fixed table. Nothing an admin typed reaches
 // the SQL except as a quoted literal. A rollup is a LEFT JOIN onto an
 // aggregate of the related object's projection, grouped by its lookup.
-import { FormulaError, parseFormula, type ComputedType, type Expr } from "./core/objects/formula.ts";
+import { FormulaError, parseFormula, ROLLUP_FNS, type ComputedType, type Expr } from "./core/objects/formula.ts";
 import { fieldColumn, listColumns, type ListColumn } from "./core/objects/listSpec.ts";
 import type { FieldDef, ResolvedObjectDef } from "./core/objects/registry.ts";
 import { lit } from "./db.ts";
@@ -21,6 +21,14 @@ export type Computed = { cols: Column[]; select: string; joins: string };
 type ComputedField = Extract<FieldDef, { type: "formula" }>;
 
 const SQL_TYPE: Record<ComputedType, string> = { number: "DOUBLE", currency: "DOUBLE", text: "VARCHAR", date: "DATE", datetime: "BIGINT", checkbox: "BOOLEAN" };
+
+/**
+ * Stored definitions arrive as JSON from the ledger, so their enums are checked
+ * here too: `returns` and a rollup's `fn` reach the SQL as a type name and a
+ * function name, never as literals.
+ */
+const knownReturns = (f: ComputedField) => Object.hasOwn(SQL_TYPE, f.returns);
+const knownRollupFn = (fn: unknown) => (ROLLUP_FNS as readonly unknown[]).includes(fn);
 
 /** A formula or rollup field a list computes: live ones only. */
 export const isComputedField = (f: FieldDef): f is ComputedField => f.type === "formula" && f.archivedAt === undefined;
@@ -87,7 +95,7 @@ export function computedColumns(def: ResolvedObjectDef, defs: (object: string) =
   const own = listColumns(def);
   const rollups = new Map<string, string>();
   const joins: string[] = [];
-  for (const f of fields.filter((x) => x.rollup)) rollups.set(f.apiName, rollupSql(f, defs, base, joins));
+  for (const f of fields.filter((x) => x.rollup && knownReturns(x))) rollups.set(f.apiName, rollupSql(f, defs, base, joins));
   const ref = (name: string) => {
     const rolled = rollups.get(name);
     if (rolled !== undefined) return rolled;
@@ -97,7 +105,9 @@ export function computedColumns(def: ResolvedObjectDef, defs: (object: string) =
   };
   const select = fields.map((f) => {
     let sql: string;
-    if (f.rollup) sql = rollups.get(f.apiName)!;
+    // An unknown return type has no SQL type: the column reads empty, as text.
+    if (!knownReturns(f)) sql = "CAST(NULL AS VARCHAR)";
+    else if (f.rollup) sql = rollups.get(f.apiName)!;
     else {
       try {
         sql = typed(f.returns, formulaSql(parseFormula(def, f.formula), ref));
@@ -108,12 +118,13 @@ export function computedColumns(def: ResolvedObjectDef, defs: (object: string) =
     }
     return `, ${sql} AS ${ident(fieldColumn(f.fieldId))}`;
   }).join("");
-  return { cols: fields.map((f) => ({ name: fieldColumn(f.fieldId), fieldId: f.fieldId, type: f.returns })), select, joins: joins.join("") };
+  return { cols: fields.map((f) => ({ name: fieldColumn(f.fieldId), fieldId: f.fieldId, type: knownReturns(f) ? f.returns : "text" })), select, joins: joins.join("") };
 }
 
 /** A rollup's value: a join onto its source's aggregate per lookup value. A count or sum of nothing is 0; a min, max or average of nothing is empty. */
 function rollupSql(f: ComputedField, defs: (object: string) => ResolvedObjectDef | undefined, base: string, joins: string[]): string {
   const r = f.rollup!;
+  if (!knownRollupFn(r.fn)) return `TRY_CAST(NULL AS ${SQL_TYPE[f.returns]})`;
   const zero = r.fn === "count" || r.fn === "sum";
   const empty = zero ? "CAST(0 AS DOUBLE)" : "NULL";
   const related = defs(r.object);

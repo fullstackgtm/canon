@@ -11,7 +11,8 @@
  *   - Headless agents set CANON_TOKEN to a paired CLI token instead.
  */
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { renameSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
@@ -49,28 +50,52 @@ function updateCredentials(base: string, patch: (s: Stored) => Stored | undefine
   if (next) all[base] = next;
   else delete all[base];
   const path = credentialsPath();
-  writeFileSync(path, JSON.stringify(all, null, 2), { mode: 0o600 });
-  chmodSync(path, 0o600);
+  const pending = `${path}.${randomBytes(16).toString("hex")}.tmp`;
+  try {
+    writeFileSync(pending, JSON.stringify(all, null, 2), { mode: 0o600, flag: "wx" });
+    renameSync(pending, path);
+  } finally {
+    rmSync(pending, { force: true });
+  }
+}
+
+function browserUrl(url: string) {
+  const target = new URL(url);
+  if ((target.protocol !== "https:" && target.protocol !== "http:") || target.username || target.password) {
+    throw new Error("Browser URL must use HTTP or HTTPS without credentials.");
+  }
+  return target;
 }
 
 function openBrowser(url: string) {
+  const target = browserUrl(url);
   if (existsSync("/.dockerenv") || (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY)) return;
-  const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
-  const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
+  const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "rundll32.exe" : "xdg-open";
+  const args = process.platform === "win32" ? ["url.dll,FileProtocolHandler", target.href] : ["--", target.href];
   try {
     // A server without a browser (no xdg-open) fails the spawn asynchronously; the link is printed either way.
-    spawn(cmd, args, { stdio: "ignore", detached: true }).on("error", () => {}).unref();
+    const launch = (arguments_: string[]) => spawn(cmd, arguments_, { stdio: "ignore", detached: true });
+    const child = launch(args);
+    child.on("error", () => {}).unref();
+    // Older xdg-open versions reject "--". The validated URL starts with http(s), so it cannot be an option.
+    if (process.platform === "linux") child.on("exit", (code) => {
+      if (code === 1) launch([target.href]).on("error", () => {}).unref();
+    });
   } catch {
     // Printed below as a fallback.
   }
 }
 
 class CliOAuthProvider implements OAuthClientProvider {
+  private readonly nonce = randomBytes(32).toString("hex");
   private base: string;
   private onAuthorize: (url: URL) => void;
   constructor(base: string, onAuthorize: (url: URL) => void) {
     this.base = base;
     this.onAuthorize = onAuthorize;
+  }
+  state() {
+    return this.nonce;
   }
   get redirectUrl() {
     return `http://127.0.0.1:${CALLBACK_PORT}/callback`;
@@ -109,23 +134,47 @@ class CliOAuthProvider implements OAuthClientProvider {
   }
 }
 
+export function oauthCallbackResult(requestUrl: string, expectedState: string) {
+  const url = new URL(requestUrl, "http://127.0.0.1");
+  const state = Buffer.from(url.searchParams.get("state") ?? "");
+  const expected = Buffer.from(expectedState);
+  if (url.pathname !== "/callback") return { status: 404, message: "Not found" };
+  if (state.length !== expected.length || !timingSafeEqual(state, expected)) {
+    return { status: 400, message: "Invalid OAuth state" };
+  }
+  const code = url.searchParams.get("code");
+  if (!code || url.searchParams.has("error")) return { status: 400, message: "Authorization failed", denied: true };
+  return { status: 200, message: "Canon CLI is signed in. You can close this tab.", code };
+}
+
 /** Waits for the OAuth redirect on the loopback port and returns the code. */
-function awaitCallback(): { server: Server; code: Promise<string> } {
+function awaitCallback(expectedState: string): { server: Server; code: Promise<string> } {
   let resolve!: (code: string) => void;
   let reject!: (error: Error) => void;
   const code = new Promise<string>((res, rej) => { resolve = res; reject = rej; });
   const server = createServer((req, res) => {
-    const url = new URL(req.url ?? "/", `http://127.0.0.1:${CALLBACK_PORT}`);
-    if (url.pathname !== "/callback") return void res.writeHead(404).end();
-    const c = url.searchParams.get("code");
-    const error = url.searchParams.get("error");
-    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    res.end(c ? "<p>Canon CLI is signed in. You can close this tab.</p>" : `<p>Sign-in failed: ${error ?? "no code"}.</p>`);
-    if (c) resolve(c);
-    else reject(new Error(`Authorization failed: ${error ?? "no code returned"}`));
+    const headers = {
+      "Content-Type": "text/plain; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "default-src 'none'",
+      "Cache-Control": "no-store",
+    };
+    if (req.method !== "GET") return void res.writeHead(405, headers).end();
+    try {
+      const result = oauthCallbackResult(req.url ?? "/", expectedState);
+      res.writeHead(result.status, headers).end(result.message);
+      if (result.code) resolve(result.code);
+      else if (result.denied) reject(new Error(result.message));
+    } catch {
+      res.writeHead(400, headers).end("Invalid callback URL");
+    }
   });
-  server.on("error", (e) => reject(e as Error));
+  server.on("error", reject);
   server.listen(CALLBACK_PORT, "127.0.0.1");
+  const timeout = setTimeout(() => reject(new Error("OAuth callback timed out.")), 5 * 60_000);
+  server.on("close", () => clearTimeout(timeout));
+  // Listening may fail before the transport has returned its authorization challenge.
+  void code.catch(() => {});
   return { server, code };
 }
 
@@ -152,11 +201,13 @@ export async function pairDevice(base: string, io: { fetchImpl?: typeof fetch; o
     return (await response.json()) as T;
   };
   const pairing = await post<Pairing>("/api/cli/auth/start", { requesterLabel: `canon CLI on ${hostname()}` });
-  const verificationUrl = new URL(pairing.verificationUrl);
+  const verificationUrl = browserUrl(pairing.verificationUrl);
   const publicUrl = new URL(base);
-  verificationUrl.protocol = publicUrl.protocol;
-  verificationUrl.hostname = publicUrl.hostname;
-  verificationUrl.port = publicUrl.port;
+  if (base !== process.env.CANON_INTERNAL_URL || process.env.SITE_URL) {
+    verificationUrl.protocol = publicUrl.protocol;
+    verificationUrl.hostname = publicUrl.hostname;
+    verificationUrl.port = publicUrl.port;
+  }
   log(`Approve this machine in Canon, signed in as the member the CLI will act as:\n  ${verificationUrl.href}\nThe page shows code ${pairing.userCode}.`);
   open(verificationUrl.href);
   for (const deadline = Date.now() + pairing.expiresInSeconds * 1000; Date.now() < deadline;) {
@@ -169,13 +220,20 @@ export async function pairDevice(base: string, io: { fetchImpl?: typeof fetch; o
 }
 
 export function requestBase(base: string): string {
-  return (process.env.CANON_INTERNAL_URL ?? base).replace(/\/+$/, "");
+  const publicBase = base.replace(/\/+$/, "");
+  const internal = process.env.CANON_INTERNAL_URL?.replace(/\/+$/, "");
+  const site = process.env.SITE_URL?.replace(/\/+$/, "");
+  if (!internal || (publicBase !== internal && (!site || publicBase !== site))) return publicBase;
+  if (internal === "http://127.0.0.1:3000" && /^\d{1,5}$/.test(process.env.PORT ?? "")) {
+    return `http://127.0.0.1:${process.env.PORT}`;
+  }
+  return internal;
 }
 
 function baseUrl(flags: Map<string, string>) {
   // SITE_URL is the install's public address inside its own container (where CANON_INTERNAL_URL is set). Elsewhere it
   // is some other program's variable, and never chooses which Canon the CLI talks to.
-  const own = process.env.CANON_INTERNAL_URL ? process.env.SITE_URL : undefined;
+  const own = process.env.CANON_INTERNAL_URL ? process.env.SITE_URL || process.env.CANON_INTERNAL_URL : undefined;
   return (flags.get("--url") ?? process.env.CANON_URL ?? own ?? DEFAULT_URL).replace(/\/+$/, "");
 }
 
@@ -212,7 +270,8 @@ async function connectTo(endpoint: URL, base: string, opts: { interactive: boole
   let callback: ReturnType<typeof awaitCallback> | null = null;
   const provider = new CliOAuthProvider(base, (url) => {
     if (!opts.interactive) throw new Error("Not signed in. Run `canon login` first (or set CANON_TOKEN).");
-    callback = awaitCallback();
+    browserUrl(url.href);
+    callback ??= awaitCallback(provider.state());
     console.error(`Opening your browser to sign in to Canon:\n  ${url.href}`);
     openBrowser(url.href);
   });
@@ -221,7 +280,10 @@ async function connectTo(endpoint: URL, base: string, opts: { interactive: boole
     await client.connect(transport);
     return client;
   } catch (error) {
-    if (!(error instanceof UnauthorizedError) || !callback) throw error;
+    if (!(error instanceof UnauthorizedError) || !callback) {
+      (callback as ReturnType<typeof awaitCallback> | null)?.server.close();
+      throw error;
+    }
     const pending: ReturnType<typeof awaitCallback> = callback;
     try {
       await transport.finishAuth(await pending.code);
@@ -290,18 +352,16 @@ async function workspaceCommand(base: string, sub: string | undefined, rest: str
     const transport = httpTransport(requestBase(base), key);
     const plan = await transport.plan();
     const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
-    const out = flags.get("--out") ?? `canon-workspace-${plan.workspace.slug}-${stamp}.tar`;
+    const out = flags.get("--out") ?? `canon-workspace-${exportSlug(plan.workspace.slug)}-${stamp}.tar`;
     const sink = tarFileSink(out);
     try {
-      const manifest = await exportWorkspace(transport, sink);
-      sink.close();
+      const manifest = await exportWorkspace(transport, sink).finally(() => sink.close());
       const rows = Object.values(manifest.sections).reduce((n, s) => n + s.count, 0);
       const { size } = statSync(out);
       console.log(`Exported ${manifest.workspace.name}: ${rows} rows in ${Object.keys(manifest.sections).length} sections, ${size} bytes, ${((Date.now() - started) / 1000).toFixed(1)} s.`);
       console.log(`  ${out}`);
       console.log("The archive holds your CRM data in plain form. Keep it as you would the workspace itself.");
     } catch (error) {
-      sink.close();
       rmSync(out, { force: true });
       throw error;
     }
@@ -426,6 +486,10 @@ function num(v: string | undefined) {
   const n = Number(v);
   if (!Number.isFinite(n)) throw new Error(`Expected a number, got ${v}`);
   return n;
+}
+
+export function exportSlug(slug: string): string {
+  return slug.replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "workspace";
 }
 
 export async function main(argv = process.argv.slice(2)) {

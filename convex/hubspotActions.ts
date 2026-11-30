@@ -315,14 +315,14 @@ export const patchDealNextStep = internalAction({
   },
 });
 
-export const exchangeCode = action({
+export const exchangeCode = internalAction({
   args: {
     code: v.string(),
-    state: v.string(),
+    state: v.string(), userId: v.id("users"), orgId: v.id("organizations"),
   },
   handler: async (ctx, args): Promise<ExchangeResult> => {
     const stateData: ConsumedOAuthState = await ctx.runMutation(internal.hubspot.consumeOAuthState, {
-      state: args.state,
+      state: args.state, userId: args.userId, orgId: args.orgId,
     });
     if (!stateData) return { error: "invalid_state" };
 
@@ -373,6 +373,15 @@ export const exchangeCode = action({
     }
 
     return { success: true, cliLogin: Boolean(stateData.cliAuthRequestId) };
+  },
+});
+
+export const completeOAuth = action({
+  args: { code: v.string(), state: v.string() },
+  handler: async (ctx, args): Promise<ExchangeResult> => {
+    const user = await ctx.runQuery(internal.users.currentUser, {});
+    if (!user || !can(user, "integrations.manage")) return { error: "invalid_state" };
+    return ctx.runAction(internal.hubspotActions.exchangeCode, { ...args, userId: user._id, orgId: user.orgId });
   },
 });
 

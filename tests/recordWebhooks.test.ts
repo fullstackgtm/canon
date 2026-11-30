@@ -63,6 +63,11 @@ test("destinations: https and public names only, loopback only on a local stack"
   assert.equal(destinationProblem("http://127.0.0.1:9000/hook", true), null);
   assert.notEqual(destinationProblem("http://10.0.0.1/hook", true), null);
   assert.notEqual(destinationProblem("http://127.0.0.1:9000/hook"), null);
+  // Canon's own site, where automation webhooks are received, is never a destination off a local stack.
+  const self = "https://happy-otter-123.convex.site";
+  assert.match(String(destinationProblem("https://HAPPY-otter-123.convex.site./automations/webhook/x", false, self)), /Canon's own site/);
+  assert.equal(destinationProblem("https://other-otter-456.convex.site/hook", false, self), null);
+  assert.equal(destinationProblem("http://127.0.0.1:3211/automations/webhook/x", true, "http://127.0.0.1:3211"), null);
   for (const ip of ["::ffff:0:127.0.0.1", "::ffff:0:93.184.216.34", "fec0::1", "64:ff9b::127.0.0.1", "64:ff9b::93.184.216.34", "64:ff9b:1::1"]) {
     assert.equal(privateAddress(ip), true, ip);
   }

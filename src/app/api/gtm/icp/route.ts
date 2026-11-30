@@ -8,7 +8,7 @@ export const GET = gtmApi(async ({ client, url }) => {
   const profileId = url.searchParams.get("profileId");
   const typedProfileId = profileId as Id<"icpProfiles"> | null;
   const limitParam = Number(url.searchParams.get("limit") ?? 50);
-  const limit = Number.isFinite(limitParam) ? limitParam : 50;
+  const limit = Number.isFinite(limitParam) ? Math.max(1, Math.min(100, Math.trunc(limitParam))) : 50;
 
   const [profiles, scores, topAccounts] = await Promise.all([
     client.query(api.icp.listProfiles, {}),

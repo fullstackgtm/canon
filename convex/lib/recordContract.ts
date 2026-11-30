@@ -105,7 +105,13 @@ export const FieldHistoryRow = z.object({
   /** Write origin ("fsgtm", "salesforce", ...), sent by the service only. */
   source: z.string().optional(),
   at: z.number(),
-  version: z.number(),
+  /**
+   * The record service sends `seq` (its history sequence); the Convex fake
+   * stamps the record `version` the edit produced. Readers must not rely on
+   * either being present.
+   */
+  seq: z.number().optional(),
+  version: z.number().optional(),
 });
 export type FieldHistoryRow = z.infer<typeof FieldHistoryRow>;
 
@@ -321,12 +327,15 @@ export type SharedCompanyDetail = {
   domainConfidence: "high" | "low";
 };
 
+/** Outbox row, as services/record-service/src/contract.ts `Change` sends it. */
 export type ChangeRow = {
   seq: number;
-  object: "account" | "contact";
+  object: string; // "account" | "contact" | "workspace" | a defined object name
   id: string;
-  op: string;
-  fields: Record<string, unknown>;
+  op: "upsert" | "edit" | "delete" | "rescore" | "merge";
+  fields: string[];
+  values: Record<string, unknown>;
+  origin: string;
   at: number;
 };
 export type ChangesResponse = { changes: ChangeRow[]; lastSeq: number };

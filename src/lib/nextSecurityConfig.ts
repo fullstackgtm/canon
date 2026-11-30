@@ -5,7 +5,7 @@ export const CONVEX_PROXY_CSP = "default-src 'none'; frame-ancestors 'none'; bas
 
 // Matches every route except visitor portal routes (which set a stricter nonce CSP in src/proxy.ts)
 // and same-origin Convex reverse-proxy routes (which carry their own stricter policies below).
-export const APP_CSP_SOURCE = "/((?!r(?:/|$)|api/visit(?:/|$)|convex(?:/|$)|convex-site(?:/|$)).*)";
+export const APP_CSP_SOURCE = "/((?!f(?:/|$)|api/forms/submit(?:/|$)|r(?:/|$)|api/visit(?:/|$)|convex(?:/|$)|convex-site(?:/|$)).*)";
 
 function parseHttpOrigin(raw: string | undefined): URL | null {
   const trimmed = raw?.trim();
@@ -192,6 +192,13 @@ export function nextSecurityHeaders(env: Env = process.env) {
         { key: "X-Content-Type-Options", value: "nosniff" },
         { key: "X-Frame-Options", value: "DENY" },
         { key: "Referrer-Policy", value: "no-referrer" },
+      ],
+    },
+    {
+      source: "/convex-site/:path*",
+      headers: [
+        { key: "Content-Security-Policy", value: CONVEX_PROXY_CSP },
+        { key: "X-Content-Type-Options", value: "nosniff" },
       ],
     },
     {

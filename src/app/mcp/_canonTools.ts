@@ -29,6 +29,7 @@ export type CanonTool = {
   inputSchema: z.ZodRawShape;
   /** Writes anything at all. */
   writes: boolean;
+  writesFor?: (args: Record<string, unknown>) => boolean;
   /** Deletes or overwrites values (MCP's destructiveHint). */
   destructive?: boolean;
   run: (convex: ConvexHttpClient, args: Record<string, unknown>, request?: Request) => Promise<unknown>;

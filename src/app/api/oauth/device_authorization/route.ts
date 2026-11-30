@@ -1,7 +1,6 @@
 import { api } from "../../../../../convex/_generated/api.js";
 import { publicGtmApi } from "../../gtm/_lib.ts";
 import {
-  clientIp,
   newDeviceCode,
   newUserCode,
   authBrokerClient,
@@ -9,7 +8,7 @@ import {
   sha256,
   tooManyRequests,
 } from "../../cli/_lib.ts";
-import { siteBase } from "../../agents/_lib.ts";
+import { hashClientIp, siteBase } from "../../agents/_lib.ts";
 import {
   DEVICE_FLOW_EXPIRES_IN_SECONDS,
   DEVICE_FLOW_INTERVAL_SECONDS,
@@ -38,7 +37,7 @@ export const POST = publicGtmApi(async (request) => {
   const userCode = newUserCode();
   const client = authBrokerClient();
   const { expiresInSeconds } = await client.action(api.cliAuth.startFromServer, {
-    registrationIpHash: sha256(clientIp(request)),
+    registrationIpHash: hashClientIp(request),
     deviceCodeHash: sha256(deviceCode),
     userCode,
     requesterLabel,

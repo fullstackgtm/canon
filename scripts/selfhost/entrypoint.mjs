@@ -64,8 +64,6 @@ const NEXT_ENV_KEYS = [
   "CANON_API_WORKSPACE_READS_PER_MINUTE", "CANON_API_WORKSPACE_WRITES_PER_MINUTE",
   "CANON_CLIENT_IP_HEADER", "CANON_WEBHOOK_SECRET", "MCP_REMOTE_ENABLED",
   "FSGTM_AGENT_IP_SALT", "RESEARCH_IP_SALT",
-  "FSGTM_SMOKE_BYPASS_TOKEN", "FSGTM_UI_SMOKE_BYPASS_TOKEN",
-  "NEXT_PUBLIC_FSGTM_UI_SMOKE_BYPASS", "NEXT_PUBLIC_AGENT_GATE", "NEXT_PUBLIC_SF_SYNC_FAKE",
 ];
 
 /**
@@ -299,11 +297,16 @@ async function convexEnvNames(dir) {
 }
 
 async function main() {
+  const bakedAuth = (await readFile("/app/.canon-baked-auth", "utf8")).trim();
+  if (process.env.CANON_AUTH !== bakedAuth || !["local", "convex", "clerk"].includes(bakedAuth)) {
+    throw new Error("CANON_AUTH must match the auth mode used to build the image.");
+  }
   if (process.getuid() === 0) {
     await chownRecursive("/data", 1001, 1001);
     process.setgroups([]);
     process.setgid(1001);
     process.setuid(1001);
+    process.env.HOME = "/home/canon";
   }
   await rm(READY_FILE, { force: true });
   await rm(LEGACY_CLI_ENV_FILE, { force: true });
@@ -412,14 +415,6 @@ async function main() {
   daemon("Record service", process.execPath, ["--experimental-strip-types", "--no-warnings", "src/main.ts"],
     recordServiceEnv(env, { backendSite: BACKEND_SITE }), "/app/services/record-service");
   await waitFor(`${RECORDS}/healthz`);
-  if (env.FSGTM_ENABLE_DEMO_DATA === "true") {
-    await cli(["run", "devSeed:ensureWorkspace"]);
-    await cli(["run", "devSeed:provisionRecords"]);
-  }
-  // Next fetches the URLs Convex hands back (storage, upload routes), which carry the browser's address; these map them back inside.
-  daemon("Next", process.execPath, [".next/standalone/server.js"],
-    nextEnv(env, { port, setupCode, backend: BACKEND, backendSite: BACKEND_SITE }));
-  await waitFor(`http://127.0.0.1:${port}/api/public/version`);
   await finalizeStartup({
     dataDir: "/data",
     contract,
@@ -427,6 +422,16 @@ async function main() {
     runMigration: async (m) => {
       console.log(`Running migration ${m.run}`);
       await cli(["run", m.run]);
+    },
+    markReady: async () => {
+      if (env.FSGTM_ENABLE_DEMO_DATA === "true") {
+        await cli(["run", "devSeed:ensureWorkspace"]);
+        await cli(["run", "devSeed:provisionRecords"]);
+      }
+      daemon("Next", process.execPath, [".next/standalone/server.js"],
+        nextEnv(env, { port, setupCode, backend: BACKEND, backendSite: BACKEND_SITE }));
+      await waitFor(`http://127.0.0.1:${port}/api/public/version`);
+      await writeFile(READY_FILE, "ready\n");
     },
   });
   console.log(`CanonCRM ready at ${site}. Recipe runtime: ${runtime.builtIn ? `built in, at ${runtime.url}` : "the one RECIPE_RUNTIME_URL names"}.`);

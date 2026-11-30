@@ -99,11 +99,14 @@ export function whereFor(f: AccountFilter = {}): { sql: string; params: Params }
 }
 
 const encodeCursor = (offset: number) => Buffer.from(JSON.stringify({ o: offset })).toString("base64url");
+/** Deepest offset a list cursor may carry; past it, page with a filter instead. */
+const MAX_OFFSET = 10_000_000;
+
 function decodeCursor(cursor?: string): number {
   if (!cursor) return 0;
   try {
     const o = JSON.parse(Buffer.from(cursor, "base64url").toString()).o;
-    if (Number.isInteger(o) && o >= 0) return o;
+    if (Number.isSafeInteger(o) && o >= 0 && o <= MAX_OFFSET) return o;
   } catch {}
   throw new HttpError(400, "invalid cursor");
 }
@@ -113,7 +116,8 @@ export async function listAccounts(ws: Workspace, body: ListAccountsBody): Promi
   const limit = body.limit ?? 50;
   const offset = decodeCursor(body.cursor);
   const { sql, params } = whereFor(body.filter);
-  return ws.read(async (c) => {
+  // Rows and total from one snapshot, so a write between them cannot skew the page.
+  return ws.snapshot(async (c) => {
     const rows = await all(c, `SELECT ${ACCOUNT_COLS} FROM accounts ${sql}
       ORDER BY ${sort.field} ${sort.dir.toUpperCase()} NULLS LAST, id ASC LIMIT ${limit} OFFSET ${offset}`, params);
     const total = Number((await one(c, `SELECT count(*) AS n FROM accounts ${sql}`, params))!.n);
@@ -139,7 +143,7 @@ export async function listContacts(ws: Workspace, body: ListContactsBody): Promi
     params.q = body.filter.q.toLowerCase();
   }
   const where = parts.length ? `WHERE ${parts.join(" AND ")}` : "";
-  return ws.read(async (c) => {
+  return ws.snapshot(async (c) => {
     const rows = await all(c, `SELECT ${CONTACT_COLS} FROM contacts ${where} ORDER BY updatedAt DESC, id ASC LIMIT ${limit} OFFSET ${offset}`, params);
     const total = Number((await one(c, `SELECT count(*) AS n FROM contacts ${where}`, params))!.n);
     const next = offset + rows.length;
@@ -171,9 +175,10 @@ function groupExpr(dim: FacetDimension): string {
 export async function facets(ws: Workspace, body: FacetsBody): Promise<FacetsResult> {
   const { sql, params } = whereFor(body.filter);
   const limit = body.limit ?? 200;
-  return ws.read(async (c) => {
+  return ws.snapshot(async (c) => {
+    // One row past the limit says whether the groups were truncated, without materializing every group.
     const rows = await all(c, `SELECT k AS "key", count(*) AS n, coalesce(sum(revenue), 0) AS rev, count(revenue) AS known, coalesce(sum(employees), 0) AS emp
-      FROM (SELECT ${groupExpr(body.groupBy)} AS k, revenue, employees FROM accounts ${sql}) GROUP BY k ORDER BY n DESC, k ASC`, params);
+      FROM (SELECT ${groupExpr(body.groupBy)} AS k, revenue, employees FROM accounts ${sql}) GROUP BY k ORDER BY n DESC, k ASC LIMIT ${limit + 1}`, params);
     const tot = (await one(c, `SELECT count(*) AS n, coalesce(sum(revenue), 0) AS rev, count(revenue) AS known, coalesce(sum(employees), 0) AS emp FROM accounts ${sql}`, params))!;
     return {
       groups: rows.slice(0, limit).map((r) => ({ key: String(r.key), count: Number(r.n), revenue: Number(r.rev), revenueKnown: Number(r.known), employees: Number(r.emp) })),
@@ -187,7 +192,7 @@ export async function facets(ws: Workspace, body: FacetsBody): Promise<FacetsRes
 }
 
 export async function getAccount(ws: Workspace, id: string): Promise<GetAccountResult> {
-  return ws.read(async (c) => {
+  return ws.snapshot(async (c) => {
     const acc = await one(c, `SELECT ${ACCOUNT_COLS} FROM accounts WHERE id = $id LIMIT 1`, { id });
     if (!acc) throw new HttpError(404, "account not found");
     const contacts = await all(c, `SELECT ${CONTACT_COLS} FROM contacts WHERE accountId = $id AND deletedAt IS NULL ORDER BY fullName, id LIMIT 500`, { id });

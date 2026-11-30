@@ -1,5 +1,6 @@
 // Entry point: node --experimental-strip-types src/main.ts
 import { backupConfigFromEnv, scheduleBackups } from "./backup.ts";
+import { timerMs } from "./timers.ts";
 import { configFromEnv, createApp } from "./app.ts";
 import { join } from "node:path";
 import { ensureIndex } from "./pdlFetch.ts";
@@ -21,8 +22,9 @@ if (process.env.BACKUP_S3_BUCKET && process.env.PDL_INDEX_FROM_R2 !== "0") {
 
 const backup = backupConfigFromEnv();
 if (backup) {
-  const hours = Number(process.env.BACKUP_INTERVAL_HOURS ?? 24);
-  scheduleBackups(app.registry, backup, hours * 3600_000, app.listWorkspaces);
+  const intervalMs = timerMs("BACKUP_INTERVAL_HOURS", process.env.BACKUP_INTERVAL_HOURS, 24 * 3600_000, 3600_000);
+  const hours = intervalMs / 3600_000;
+  scheduleBackups(app.registry, backup, intervalMs, app.listWorkspaces);
   console.log(JSON.stringify({ msg: "backups enabled", bucket: backup.bucket, everyHours: hours }));
 } else {
   const banner = "!".repeat(78);

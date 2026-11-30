@@ -77,7 +77,8 @@ async function blockExtensions(r: RecipeDir["recipe"]): Promise<Extension[]> {
 export async function readRecipeDir(dir: string, opts: Parameters<typeof parseRecipe>[1] = {}): Promise<RecipeDir> {
   const file = join(dir, "recipe.md");
   const markdown = readFileSync(file, "utf8");
-  const { recipe, problems } = parseRecipe(markdown, opts);
+  // A script's clock moves, so the build also times each phrases default (regex.ts slowPattern).
+  const { recipe, problems } = parseRecipe(markdown, { checkTiming: true, ...opts });
   const shown = relative(process.cwd(), file);
   if (problems.length) throw new Error(formatProblems(shown, problems).join("\n"));
   const tsFiles = readdirSync(dir).filter((f) => f.endsWith(".ts")).sort().map((f) => resolve(dir, f));

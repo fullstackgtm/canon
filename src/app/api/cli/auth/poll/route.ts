@@ -38,4 +38,4 @@ export const POST = publicGtmApi(async (request) => {
     return Response.json({ status: latest === "approved" ? "expired" : latest });
   }
   return Response.json({ status: "approved", cliToken });
-});
+}, { noStore: true });

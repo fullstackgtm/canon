@@ -1,3 +1,4 @@
+import type { FunctionReference } from "convex/server";
 import { api } from "../../convex/_generated/api.js";
 export const gtmMutationRegistry = {
   "api.modules.revokeLink": api.modules.revokeLink,
@@ -111,7 +112,7 @@ export function gtmMutationNames() {
 }
 
 export function getGtmMutationReference(name: string) {
-  return gtmMutationRegistry[name as GtmMutationName] ?? null;
+  return Object.hasOwn(gtmMutationRegistry, name) ? gtmMutationRegistry[name as GtmMutationName] : null;
 }
 
 export function gtmMutationSurfaceManifest() {
@@ -128,4 +129,25 @@ export function gtmMutationSurfaceManifest() {
       applyRequires: ["--apply or mode=apply"],
     })),
   };
+}
+
+type ActionName = {
+  [Name in GtmMutationName]: (typeof gtmMutationRegistry)[Name] extends FunctionReference<"action"> ? Name : never;
+}[GtmMutationName];
+
+const actionNames: Record<ActionName, true> = {
+  "api.dealGapActions.checkNow": true,
+  "api.dealGapActions.scanMine": true,
+  "api.dealGapActions.search": true,
+  "api.enrichFreeFill.coverage": true,
+  "api.enrichFreeFill.createPlan": true,
+  "api.fieldConsolidationActions.suggest": true,
+  "api.fieldConsolidationActions.preview": true,
+  "api.fieldConsolidationActions.createUndoPlan": true,
+  "api.stripeActions.importRevenue": true,
+  "api.stripeBookings.preview": true,
+};
+
+export function isGtmAction(name: string): name is ActionName {
+  return Object.hasOwn(actionNames, name);
 }

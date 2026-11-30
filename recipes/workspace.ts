@@ -66,8 +66,9 @@ const lineOf = (lines: readonly string[], test: (l: string) => boolean) => Math.
  * every ```logic line names a built-in. On a kept bundle its prompts and logic must stay as the bundle has them:
  * the bundle carries both, so an edit there would never run.
  */
-export function workspaceProblems(markdown: string, rules: { id: string; frozen: Runnable | null }): { recipe: CompiledRecipe; problems: Problem[] } {
-  const { recipe, problems } = parseRecipe(markdown);
+export function workspaceProblems(markdown: string, rules: { id: string; frozen: Runnable | null }, parsed?: { recipe: CompiledRecipe; problems: readonly Problem[] }): { recipe: CompiledRecipe; problems: Problem[] } {
+  // `parsed`: the caller's parse of this same markdown, so a save parses it once.
+  const { recipe, problems } = parsed ? { recipe: parsed.recipe, problems: [...parsed.problems] } : parseRecipe(markdown);
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
   const at = (line: number, message: string) => problems.push({ line, level: "error", message });
   if (recipe.meta.id !== rules.id) at(lineOf(lines, (l) => l.startsWith("id:")), `a workspace customization keeps its id, ${rules.id}`);

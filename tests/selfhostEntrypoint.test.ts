@@ -47,6 +47,11 @@ const FULL_ENV: Record<string, string> = {
   DATA_DIR: "/data/convex",
   CREDENTIALS_DIR: "/data/credentials",
   OPENAI_API_KEY: "sk-openai-secret",
+  FSGTM_SMOKE_BYPASS_TOKEN: "test-smoke",
+  FSGTM_UI_SMOKE_BYPASS_TOKEN: "test-ui-smoke",
+  NEXT_PUBLIC_FSGTM_UI_SMOKE_BYPASS: "true",
+  NEXT_PUBLIC_AGENT_GATE: "true",
+  NEXT_PUBLIC_SF_SYNC_FAKE: "true",
   RELEASE_GIT_SHA: "abcdef1234567890",
 };
 
@@ -84,6 +89,11 @@ test("per-process env allowlists isolate secrets across record-service, Next, wo
     "RECIPE_RUNTIME_SECRET",
     "BACKUP_S3_SECRET_ACCESS_KEY",
     "OPENAI_API_KEY",
+    "FSGTM_SMOKE_BYPASS_TOKEN",
+    "FSGTM_UI_SMOKE_BYPASS_TOKEN",
+    "NEXT_PUBLIC_FSGTM_UI_SMOKE_BYPASS",
+    "NEXT_PUBLIC_AGENT_GATE",
+    "NEXT_PUBLIC_SF_SYNC_FAKE",
   ]) {
     assert.equal(forbidden in next, false, `Next must not receive ${forbidden}`);
   }
@@ -128,7 +138,7 @@ test("per-process env allowlists isolate secrets across record-service, Next, wo
   assert.doesNotMatch(entrypointSource, /--env-file/, "Convex CLI receives credentials via env, not a temp file");
   const dockerfile = readFileSync("Dockerfile.selfhost", "utf8");
   assert.match(dockerfile, /^EXPOSE 3000$/m, "only the public app port is exposed");
-  assert.doesNotMatch(dockerfile, /CANON_INTERNAL_URL=/, "CANON_INTERNAL_URL is derived dynamically from PORT");
+  assert.match(dockerfile, /CANON_INTERNAL_URL=http:\/\/127\.0\.0\.1:3000/, "docker exec inherits a loopback CLI default");
 });
 
 test("finalizeStartup runs migrations before writing the ready marker and fails startup if a migration throws", async () => {

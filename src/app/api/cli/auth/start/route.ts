@@ -1,7 +1,7 @@
+import { hashClientIp, siteBase } from "../../../agents/_lib.ts";
 import { api } from "../../../../../../convex/_generated/api";
 import { publicGtmApi, readJsonBody } from "../../../gtm/_lib";
 import {
-  clientIp,
   newDeviceCode,
   newUserCode,
   authBrokerClient,
@@ -21,7 +21,7 @@ export const POST = publicGtmApi(async (request) => {
   const userCode = newUserCode();
   const client = authBrokerClient();
   const { expiresInSeconds } = await client.action(api.cliAuth.startFromServer, {
-    registrationIpHash: sha256(clientIp(request)),
+    registrationIpHash: hashClientIp(request),
     deviceCodeHash: sha256(deviceCode),
     userCode,
     requesterLabel,
@@ -29,9 +29,7 @@ export const POST = publicGtmApi(async (request) => {
 
   // Use the configured public origin so an internal proxy URL cannot send
   // the operator to an unreachable approval link.
-  const base =
-    process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/+$/, "") ||
-    new URL(request.url).origin;
+  const base = siteBase(request);
   return Response.json({
     deviceCode,
     userCode,
@@ -39,4 +37,4 @@ export const POST = publicGtmApi(async (request) => {
     expiresInSeconds,
     intervalSeconds: 3,
   });
-});
+}, { noStore: true });

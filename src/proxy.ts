@@ -1,5 +1,5 @@
 import { smokeBypassAllowed } from "./lib/smokeBypass.ts";
-import { CONVEX_AUTH } from "./lib/authMode";
+import { runtimeAuthMode } from "./lib/authMode";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { visitHeaders, visitFileHeaders } from "./lib/visitHeaders.ts";
@@ -14,7 +14,8 @@ export async function proxy(request: NextRequest) {
       (path === "/convex" || path.startsWith("/convex/") || path === "/convex-site" || path.startsWith("/convex-site/"))) {
     return NextResponse.next();
   }
-  if (path.startsWith("/f/") || path === "/api/forms/submit" || path === "/r" || path.startsWith("/r/") || path.startsWith("/api/visit/")) {
+  if (path === "/f" || path.startsWith("/f/") || path === "/api/forms/submit" || path.startsWith("/api/forms/submit/") ||
+      path === "/r" || path.startsWith("/r/") || path === "/api/visit" || path.startsWith("/api/visit/")) {
     const nonce = btoa(crypto.randomUUID());
     const headers = path === "/api/visit/file" ? visitFileHeaders() : visitHeaders(nonce, process.env.NODE_ENV !== "production");
     const forwarded = new Headers(request.headers);
@@ -29,7 +30,7 @@ export async function proxy(request: NextRequest) {
   }
   const isSmokeBypass = smokeBypassAllowed(request.headers);
 
-  if (CONVEX_AUTH) {
+  if (runtimeAuthMode() === "convex") {
     const { convexAuthNextjsMiddleware, nextjsMiddlewareRedirect } = await import("@convex-dev/auth/nextjs/server");
     const handler = convexAuthNextjsMiddleware(async (req, { convexAuth }) => {
       const path = req.nextUrl.pathname;
@@ -41,7 +42,7 @@ export async function proxy(request: NextRequest) {
     return handler(request, {} as any);
   }
 
-  if (process.env.CANON_AUTH === "local") {
+  if (runtimeAuthMode() === "local") {
     const [{ localAuthGate }, { sessionForToken }] = await Promise.all([import("./lib/localAuthGate.ts"), import("./lib/localAuth.ts")]);
     return (await localAuthGate(request, sessionForToken)) ?? NextResponse.next();
   }

@@ -43,10 +43,13 @@ const isWorkspace = (pkg: Doc<"recipePackages"> | null): pkg is Workspace => pkg
 const revisionAt = (ctx: Db, orgId: Id<"organizations">, recipeId: string, revision: number) =>
   ctx.db.query("recipeMarkdownRevisions").withIndex("by_orgId_and_recipeId_and_revision", (q) => q.eq("orgId", orgId).eq("recipeId", recipeId).eq("revision", revision)).unique();
 
+/** Revisions a lookup reads back from the newest: the one in force sits at the top, behind any open proposals. */
+const REVISIONS_SCANNED = 200;
+
 async function currentMarkdown(ctx: Db, orgId: Id<"organizations">, recipeId: string): Promise<Doc<"recipeMarkdownRevisions">> {
-  for await (const row of ctx.db.query("recipeMarkdownRevisions").withIndex("by_orgId_and_recipeId_and_revision", (q) => q.eq("orgId", orgId).eq("recipeId", recipeId)).order("desc")) {
-    if (row.status === "current") return row;
-  }
+  const rows = await ctx.db.query("recipeMarkdownRevisions").withIndex("by_orgId_and_recipeId_and_revision", (q) => q.eq("orgId", orgId).eq("recipeId", recipeId)).order("desc").take(REVISIONS_SCANNED);
+  const row = rows.find((r) => r.status === "current");
+  if (row) return row;
   throw new ConvexError(`${recipeId} has no markdown in force.`);
 }
 
@@ -60,14 +63,14 @@ async function requireWorkspace(ctx: Db, orgId: Id<"organizations">, recipeId: s
  * `markdown` as a workspace recipe, checked as the editor checks it, with the manifest a save stores. A kept bundle
  * pins the prompts and logic to `frozen`, the ones its bundle carries.
  */
-function checked(markdown: string, rules: { id: string; frozen: Runnable | null }) {
+function checked(markdown: string, rules: { id: string; frozen: Runnable | null }, parse?: ReturnType<typeof parseRecipe>, opts: { checkTiming?: boolean } = {}) {
   if (markdown.length > RECIPE_MAX_BYTES) throw new ConvexError(`A customization.md is at most ${RECIPE_MAX_BYTES / 1024} KB.`);
-  const { recipe, problems } = workspaceProblems(markdown, rules);
+  const { recipe, problems } = workspaceProblems(markdown, rules, parse ?? (opts.checkTiming ? parseRecipe(markdown, opts) : undefined));
   const errors = problems.filter((p) => p.level === "error").map((p) => `line ${p.line}: ${p.message}`);
   const listed = (e: string[]) => `${e.slice(0, ERRORS_SHOWN).join("; ")}${e.length > ERRORS_SHOWN ? ` (and ${e.length - ERRORS_SHOWN} more)` : ""}`;
   if (errors.length) throw new ConvexError(`customization.md has ${errors.length} error${errors.length === 1 ? "" : "s"}: ${listed(errors)}.`);
   const manifest = toManifest(recipe);
-  const parsed = parseManifest(JSON.parse(JSON.stringify(manifest)));
+  const parsed = parseManifest(JSON.parse(JSON.stringify(manifest)), opts);
   if (!parsed.ok) throw new ConvexError(`customization.md doesn't hold together: ${listed(parsed.errors)}.`);
   return { recipe, manifest, manifestText: JSON.stringify(manifest) };
 }
@@ -135,7 +138,7 @@ export async function copyOf(ctx: ActionCtx, args: { recipeId: string }, text?: 
   const id = workspaceId(copySlug(args.recipeId, new Set(base.taken)));
   const markdown = forkMarkdown(source.markdown, { id, title: copyTitle(base.org.name, base.title), org: orgSlug(base.org.slug) });
   const bundle = source.kept ? "kept" : "builtins";
-  const { recipe, manifestText } = checked(markdown, { id, frozen: frozenOf(bundle, source.markdown) });
+  const { recipe, manifestText } = checked(markdown, { id, frozen: frozenOf(bundle, source.markdown) }, undefined, { checkTiming: true });
   const markdownHash = await bundleHash(markdown);
   const code = source.kept?.code ?? markdownBundle(BUILTINS_BUNDLE, recipe, markdownHash);
   const storageId = await ctx.storage.store(new Blob([code], { type: "text/javascript" }));
@@ -256,7 +259,7 @@ async function saveMarkdown(ctx: ActionCtx, base: EditBase, args: { recipeId: st
   if (base.revision !== args.baseRevision) throw new ConvexError("Someone saved this package since you opened it. Reload to see their change.");
   const restore = base.restore;
   const frozenFrom = upstream?.markdown ?? (restore ? args.markdown : base.markdown);
-  const { recipe, manifest, manifestText } = checked(args.markdown, { id: args.recipeId, frozen: frozenOf(base.bundle, frozenFrom) });
+  const { recipe, manifest, manifestText } = checked(args.markdown, { id: args.recipeId, frozen: frozenOf(base.bundle, frozenFrom) }, undefined, { checkTiming: true });
   const markdownHash = await bundleHash(args.markdown);
   if (markdownHash === base.markdownHash && !upstream && (!restore || restore.hash === base.bundleHash)) return { revision: base.revision, changed: false, ignoredSettings: [], evals: [], evalsNotRun: null, blocked: false };
   // A kept bundle's evals would run its own TypeScript, which only a package's install runs; a builtins copy's run in the runtime.
@@ -324,13 +327,15 @@ export const revert = action({
 
 /** The base of a merge: the upstream recipe.md, as copied, of the last merge, else the copy's first revision. */
 async function mergeBase(ctx: Db, orgId: Id<"organizations">, recipeId: string): Promise<string> {
-  let first: string | null = null;
-  for await (const row of ctx.db.query("recipeMarkdownRevisions").withIndex("by_orgId_and_recipeId_and_revision", (q) => q.eq("orgId", orgId).eq("recipeId", recipeId)).order("desc")) {
-    if (row.upstream) return row.upstream.markdown;
-    first = row.markdown;
-  }
-  if (first === null) throw new ConvexError(`${recipeId} has no revisions.`);
-  return first;
+  const revisions = () => ctx.db.query("recipeMarkdownRevisions").withIndex("by_orgId_and_recipeId_and_revision", (q) => q.eq("orgId", orgId).eq("recipeId", recipeId));
+  const recent = await revisions().order("desc").take(REVISIONS_SCANNED);
+  const merged = recent.find((r) => r.upstream);
+  if (merged?.upstream) return merged.upstream.markdown;
+  // No merge in the recent revisions: the copy's first. Past the scan, that base is older than the last merge, and
+  // the changes both sides already share merge cleanly.
+  const first = recent.length < REVISIONS_SCANNED ? recent.at(-1) : await revisions().order("asc").first();
+  if (!first) throw new ConvexError(`${recipeId} has no revisions.`);
+  return first.markdown;
 }
 
 export const upstreamBase = internalQuery({
@@ -497,10 +502,13 @@ async function savePersonalPage(ctx: MutationCtx, args: PersonalSave) {
   if (!existing && (await ownLayers(ctx, user)).length >= 20) throw new ConvexError("You can keep at most 20 personal pages. Use the workspace page for one before saving another.");
   const merged = rebaseLayer({ baseMarkdown: args.baseMarkdown, markdown: args.markdown }, base.markdown);
   if (merged.conflict) throw new ConvexError("The workspace page changed; your version kept. Review before saving.");
-  if (parseRecipe(merged.markdown).recipe.meta.id !== args.recipeId) throw new ConvexError("The page recipe id cannot change.");
-  const validationId = isFirstParty(args.recipeId) ? "@workspace/personal-validation" : args.recipeId;
-  const validationText = isFirstParty(args.recipeId) ? forkMarkdown(merged.markdown, { id: validationId, title: parseRecipe(merged.markdown).recipe.meta.title, org: "personal" }) : merged.markdown;
-  checked(validationText, { id: validationId, frozen: runnable(parseRecipe(base.markdown).recipe) });
+  if (merged.markdown.length > RECIPE_MAX_BYTES) throw new ConvexError(`A customization.md is at most ${RECIPE_MAX_BYTES / 1024} KB.`);
+  const mergedParse = parseRecipe(merged.markdown);
+  if (mergedParse.recipe.meta.id !== args.recipeId) throw new ConvexError("The page recipe id cannot change.");
+  const firstParty = isFirstParty(args.recipeId);
+  const validationId = firstParty ? "@workspace/personal-validation" : args.recipeId;
+  const validationText = firstParty ? forkMarkdown(merged.markdown, { id: validationId, title: mergedParse.recipe.meta.title, org: "personal" }) : merged.markdown;
+  checked(validationText, { id: validationId, frozen: runnable(parseRecipe(base.markdown).recipe) }, firstParty ? undefined : mergedParse);
   const fields = { orgId: user.orgId, userId: user._id, target, recipeId: args.recipeId, markdown: merged.markdown,
     baseMarkdown: base.markdown, baseRevision: base.revision, revision: (existing?.revision ?? 0) + 1, updatedAt: Date.now() };
   if (existing) await ctx.db.patch(existing._id, fields); else await ctx.db.insert("pageLayers", fields);

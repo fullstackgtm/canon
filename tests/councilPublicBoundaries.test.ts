@@ -72,11 +72,13 @@ test("local sign-in keeps account budgets separate when the ingress has no IP", 
   const exports: any = {};
   let signIns = 0;
   const lib = await import("../src/app/api/cli/_lib.ts");
+  const httpOrigin = await import("../src/lib/httpOrigin.ts");
   runInNewContext(source, {
     exports, process: { env: { CANON_AUTH: "local" } }, Response,
     require: (id: string) => {
       if (id.endsWith("_generated/api")) return { api: { localAuth: { credential: "credential", signIn: "signIn" } } };
       if (id === "../cli/_lib") return lib;
+      if (id.endsWith("httpOrigin") || id.endsWith("httpOrigin.ts")) return httpOrigin;
       if (id === "@/lib/authMode") return { LOCAL_SESSION_COOKIE: "session" };
       if (id === "@/lib/localAuthOrigin") return { isLocalAuthOriginAllowed: () => true, localAuthCookieSecure: () => false };
       if (id === "@/lib/setupCode") return { setupCodeMatches: () => false };

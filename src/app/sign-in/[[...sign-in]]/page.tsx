@@ -1,4 +1,4 @@
-import { CONVEX_AUTH } from "@/lib/authMode";
+import { runtimeAuthMode } from "@/lib/authMode";
 import { ConvexSignInPage } from "@/components/convex-sign-in-page";
 import { redirect } from "next/navigation";
 import { SignIn } from "@clerk/nextjs";
@@ -11,8 +11,8 @@ const DEV_MODE =
   !process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY;
 
 export default async function SignInPage() {
-  if (CONVEX_AUTH) return <ConvexSignInPage />;
-  if (process.env.CANON_AUTH === "local") {
+  if (runtimeAuthMode() === "convex") return <ConvexSignInPage />;
+  if (runtimeAuthMode() === "local") {
     const { LocalSignIn } = await import("@/components/local-sign-in");
     return <LocalSignIn />;
   }

@@ -36,7 +36,7 @@ export async function bundleEvals(manifest: Manifest, code: string): Promise<Eva
 export async function buildPackage(recipeDir: string): Promise<{ manifest: Manifest; markdown: string; code: string; hash: string; hasCode: boolean; files: Record<string, string>; evals: EvalResult[] }> {
   const dir = await readRecipeDir(resolve(recipeDir));
   const manifest = toManifest(dir.recipe);
-  const parsed = parseManifest(JSON.parse(JSON.stringify(manifest)));
+  const parsed = parseManifest(JSON.parse(JSON.stringify(manifest)), { checkTiming: true });
   if (!parsed.ok) throw new Error(`${manifest.id}: it wouldn't install:\n  ${parsed.errors.join("\n  ")}`);
   if (Buffer.byteLength(dir.markdown) > RECIPE_MAX_BYTES) throw new Error(`${RECIPE_FILE} is over ${RECIPE_MAX_BYTES} bytes`);
   const hasCode = dir.tsFiles.length > 0 || dir.recipe.code.length > 0;

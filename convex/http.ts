@@ -109,129 +109,27 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/api/hubspot/callback",
-  method: "GET",
-  handler: httpAction(async (ctx, request) => {
-    const url = new URL(request.url);
-    const code = url.searchParams.get("code");
-    const state = url.searchParams.get("state");
-    const error = url.searchParams.get("error");
-    const errorDescription = url.searchParams.get("error_description");
-    const redirectBase = `${(
-      process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000"
-    ).replace(/\/$/, "")}/dashboard/integrations`;
-
-    if (error) {
-      return Response.redirect(
-        `${redirectBase}?error=hubspot_oauth_failed&message=${encodeURIComponent(
-          errorDescription || error,
-        )}`,
-        302,
-      );
+// Keep the provider-registered redirect URIs and complete the grant on the app origin,
+// where the browser can present the active workspace session.
+function oauthCallback(provider: "hubspot" | "salesforce" | "stripe") {
+  return httpAction(async (_ctx, request) => {
+    const site = process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000";
+    const callback = new URL(`/api/integrations/oauth/${provider}`, site);
+    const params = new URL(request.url).searchParams;
+    for (const key of ["code", "state", "error"]) {
+      const value = params.get(key);
+      if (value) callback.searchParams.set(key, value);
     }
+    return new Response(null, {
+      status: 302,
+      headers: { Location: callback.href, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
+    });
+  });
+}
 
-    if (!code || !state) {
-      return Response.redirect(`${redirectBase}?error=invalid_callback`, 302);
-    }
-
-    try {
-      const result = await ctx.runAction(api.hubspotActions.exchangeCode, {
-        code,
-        state,
-      });
-
-      if ("error" in result) {
-        return Response.redirect(`${redirectBase}?error=${result.error}`, 302);
-      }
-
-      if (result.cliLogin) {
-        const siteBase = (process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000").replace(/\/$/, "");
-        return Response.redirect(`${siteBase}/oauth/hubspot?connected=1`, 302);
-      }
-
-      return Response.redirect(`${redirectBase}?connected=hubspot`, 302);
-    } catch (e) {
-      console.error("HubSpot OAuth callback error:", e);
-      return Response.redirect(`${redirectBase}?error=hubspot_oauth_failed`, 302);
-    }
-  }),
-});
-
-http.route({
-  path: "/api/stripe/callback",
-  method: "GET",
-  handler: httpAction(async (ctx, request) => {
-    const url = new URL(request.url);
-    const code = url.searchParams.get("code");
-    const state = url.searchParams.get("state");
-    const redirectBase = `${(process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000").replace(/\/$/, "")}/dashboard/integrations?selected=stripe`;
-    if (url.searchParams.get("error")) {
-      return Response.redirect(`${redirectBase}&error=stripe_oauth_denied`, 302);
-    }
-    if (!code || !state) return Response.redirect(`${redirectBase}&error=invalid_callback`, 302);
-    try {
-      const result = await ctx.runAction(internal.stripeActions.exchangeCodeInternal, { code, state });
-      if ("error" in result) return Response.redirect(`${redirectBase}&error=${result.error}`, 302);
-      return Response.redirect(`${redirectBase}&connected=stripe`, 302);
-    } catch (e) {
-      console.error("Stripe OAuth callback error:", e instanceof Error ? e.message : "unknown");
-      return Response.redirect(`${redirectBase}&error=stripe_oauth_failed`, 302);
-    }
-  }),
-});
-
-http.route({
-  path: "/api/salesforce/callback",
-  method: "GET",
-  handler: httpAction(async (ctx, request) => {
-    const url = new URL(request.url);
-    const code = url.searchParams.get("code");
-    const state = url.searchParams.get("state");
-    const error = url.searchParams.get("error");
-    const errorDescription = url.searchParams.get("error_description");
-    const redirectBase = `${(
-      process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000"
-    ).replace(/\/$/, "")}/dashboard/integrations`;
-
-    if (error) {
-      return Response.redirect(
-        `${redirectBase}?error=salesforce_oauth_failed&message=${encodeURIComponent(
-          errorDescription || error,
-        )}`,
-        302,
-      );
-    }
-
-    if (!code || !state) {
-      return Response.redirect(`${redirectBase}?error=invalid_callback`, 302);
-    }
-
-    try {
-      const result = await ctx.runAction(api.salesforceActions.exchangeCode, {
-        code,
-        state,
-      });
-
-      if ("error" in result) {
-        return Response.redirect(`${redirectBase}?error=${result.error}`, 302);
-      }
-
-      if (result.cliLogin) {
-        const siteBase = (process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000").replace(/\/$/, "");
-        return Response.redirect(`${siteBase}/oauth/salesforce?connected=1`, 302);
-      }
-
-      return Response.redirect(`${redirectBase}?connected=salesforce`, 302);
-    } catch (e) {
-      console.error("Salesforce OAuth callback error:", e);
-      return Response.redirect(
-        `${redirectBase}?error=salesforce_oauth_failed`,
-        302,
-      );
-    }
-  }),
-});
+http.route({ path: "/api/hubspot/callback", method: "GET", handler: oauthCallback("hubspot") });
+http.route({ path: "/api/salesforce/callback", method: "GET", handler: oauthCallback("salesforce") });
+http.route({ path: "/api/stripe/callback", method: "GET", handler: oauthCallback("stripe") });
 
 async function verifyClerkWebhook(request: Request): Promise<ClerkEvent | null> {
   const secret = process.env.CLERK_WEBHOOK_SECRET;

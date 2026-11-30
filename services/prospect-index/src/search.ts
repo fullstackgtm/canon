@@ -37,6 +37,27 @@ export type SharedCompany = {
 
 export const ATTRIBUTION = "Company data from People Data Labs (CC BY 4.0)";
 const MAX_LIMIT = 500;
+/** Deepest page a search can read; past it, narrow the filter. */
+const MAX_OFFSET = 100_000;
+/** Most values one list filter (industry, country, region, excluded domains) may carry. */
+const MAX_FILTER_VALUES = 1000;
+const FACET_COLUMNS = ["industry", "country", "sizeBand"] as const;
+
+/** A whole number clamped to [min, max]; anything else (NaN, Infinity, a string) reads as `fallback`. */
+function bounded(v: unknown, min: number, max: number, fallback: number): number {
+  const n = typeof v === "number" && Number.isFinite(v) ? Math.trunc(v) : fallback;
+  return Math.min(Math.max(n, min), max);
+}
+
+/** A finite number filter value, or undefined (dropped) for anything else. */
+const finite = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+
+function capped(name: string, values: unknown): string[] | undefined {
+  if (values == null) return undefined;
+  if (!Array.isArray(values) || values.some((v) => typeof v !== "string")) throw new Error(`${name} must be a list of strings`);
+  if (values.length > MAX_FILTER_VALUES) throw new Error(`${name} takes at most ${MAX_FILTER_VALUES} values`);
+  return values as string[];
+}
 
 export function normalizeDomain(input: string): string | null {
   const d = input.trim().toLowerCase().replace(/^(https?:\/\/)?(www\.)?/, "").replace(/[/:?#].*$/, "");
@@ -51,16 +72,19 @@ function where(f: SharedFilter) {
     clauses.push(`${col} IN (${values.map((_, i) => `$${key}${i}`).join(", ")})`);
     values.forEach((v, i) => (params[`${key}${i}`] = v.toLowerCase()));
   };
-  list("industry", "ind", f.industry);
-  list("country", "ctry", f.country);
-  list("region", "reg", f.region);
-  if (f.employeeMin != null) { clauses.push("coalesce(employeeMax, employeeMin) >= $empMin"); params.empMin = f.employeeMin; }
-  if (f.employeeMax != null) { clauses.push("employeeMin <= $empMax"); params.empMax = f.employeeMax; }
-  if (f.foundedAfter != null) { clauses.push("founded >= $founded"); params.founded = f.foundedAfter; }
-  if (f.q) { clauses.push("(name ILIKE $q OR domain ILIKE $q)"); params.q = `%${f.q.replace(/[%_]/g, "")}%`; }
+  list("industry", "ind", capped("industry", f.industry));
+  list("country", "ctry", capped("country", f.country));
+  list("region", "reg", capped("region", f.region));
+  const empMin = finite(f.employeeMin), empMax = finite(f.employeeMax), founded = finite(f.foundedAfter);
+  if (empMin !== undefined) { clauses.push("coalesce(employeeMax, employeeMin) >= $empMin"); params.empMin = empMin; }
+  if (empMax !== undefined) { clauses.push("employeeMin <= $empMax"); params.empMax = empMax; }
+  if (founded !== undefined) { clauses.push("founded >= $founded"); params.founded = founded; }
+  // A plain substring match: no LIKE pattern, so % and _ in the query are literal characters.
+  if (typeof f.q === "string" && f.q) { clauses.push("(contains(lower(name), $q) OR contains(lower(domain), $q))"); params.q = f.q.toLowerCase(); }
   if (f.minConfidence === "high") clauses.push("domainConfidence = 'high'");
-  if (f.excludeDomains?.length) {
-    const ds = f.excludeDomains.map(normalizeDomain).filter(Boolean) as string[];
+  const excluded = capped("excludeDomains", f.excludeDomains);
+  if (excluded?.length) {
+    const ds = excluded.map(normalizeDomain).filter(Boolean) as string[];
     if (ds.length) {
       clauses.push(`domain NOT IN (${ds.map((_, i) => `$ex${i}`).join(", ")})`);
       ds.forEach((d, i) => (params[`ex${i}`] = d));
@@ -98,11 +122,12 @@ async function rows(c: DuckDBConnection, sql: string, params: Record<string, unk
 /** POST /v1/shared/prospects/search: a filtered, ranked page plus the full match count. */
 export async function searchShared(c: DuckDBConnection, filter: SharedFilter, limit = 100, offset = 0) {
   const { sql, params } = where(filter);
-  const lim = Math.min(Math.max(1, limit), MAX_LIMIT);
+  const lim = bounded(limit, 1, MAX_LIMIT, 100);
+  const off = bounded(offset, 0, MAX_OFFSET, 0);
   // Sequential: a single DuckDB connection must not run statements concurrently.
   const page = await rows(c, `SELECT * FROM companies ${sql}
       ORDER BY (domainConfidence = 'high') DESC, (linkedinUrl IS NOT NULL) DESC, employeeMin DESC NULLS LAST, domain
-      LIMIT ${lim} OFFSET ${Math.max(0, offset | 0)}`, params);
+      LIMIT ${lim} OFFSET ${off}`, params);
   const [count] = await rows(c, `SELECT count(*) AS n FROM companies ${sql}`, params);
   return { rows: page.map(toCompany), total: Number(count.n), attribution: ATTRIBUTION };
 }
@@ -125,8 +150,10 @@ export async function lookupDomain(c: DuckDBConnection, input: string): Promise<
 }
 
 /** Facet values with counts, so ICP derivation maps onto values that exist in the index. */
-export async function facets(c: DuckDBConnection, column: "industry" | "country" | "sizeBand", top = 200) {
+export async function facets(c: DuckDBConnection, column: (typeof FACET_COLUMNS)[number], top = 200) {
+  // The type says which columns; a caller past the type checker still can't name another one.
+  if (!(FACET_COLUMNS as readonly string[]).includes(column)) throw new Error(`facets: unknown column ${String(column)}`);
   const r = await rows(c, `SELECT ${column} AS value, count(*) AS n FROM companies WHERE ${column} IS NOT NULL
-    GROUP BY 1 ORDER BY 2 DESC LIMIT ${Math.min(top, 1000)}`, {});
+    GROUP BY 1 ORDER BY 2 DESC LIMIT ${bounded(top, 1, 1000, 200)}`, {});
   return r.map((x) => ({ value: x.value as string, count: Number(x.n) }));
 }

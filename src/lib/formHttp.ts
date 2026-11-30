@@ -1,3 +1,4 @@
+import { isAllowedOrigin, isJsonContentType } from "./httpOrigin.ts";
 import { createHmac, createPrivateKey, createPublicKey, createSign, createVerify, randomBytes } from 'node:crypto';
 import { evidenceSigner } from './moduleEvidence.ts';
 import type { ServiceJwtConfig } from './canonServiceJwt.ts';
@@ -34,7 +35,7 @@ function defaults(): FormDeps {
 }
 export async function handleFormSubmit(request: Request, deps: FormDeps = defaults()): Promise<Response> {
   try {
-    if (!deps.signer || !formsReachable(deps.env) || !deps.env.NEXT_PUBLIC_SITE_URL || request.headers.get('origin') !== deps.env.NEXT_PUBLIC_SITE_URL || request.headers.get('content-type') !== 'application/json') return missing();
+    if (!deps.signer || !formsReachable(deps.env) || !deps.env.NEXT_PUBLIC_SITE_URL || !isAllowedOrigin(request, deps.env.NEXT_PUBLIC_SITE_URL) || !isJsonContentType(request)) return missing();
     const reader = request.body?.getReader();
     if (!reader) return missing();
     const chunks: Uint8Array[] = []; let size = 0;

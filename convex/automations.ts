@@ -1764,7 +1764,7 @@ async function recordNamed(ctx: MutationCtx, orgId: Id<"organizations">, def: Re
  * record doesn't meet the rule's conditions.
  */
 async function startOnDemand(
-  ctx: MutationCtx, rule: Doc<"automationRules">, streamId: Id<"canonEntities">, extra: { startedBy?: Id<"users">; eventKey?: string },
+  ctx: MutationCtx, rule: Doc<"automationRules">, streamId: Id<"canonEntities">, extra: { startedBy?: Id<"users">; eventKey?: string; depth?: number },
 ): Promise<{ runId: Id<"automationRuns"> } | { refused: string }> {
   const p = await principalOf(ctx, rule);
   if (!p) {
@@ -1869,23 +1869,54 @@ export const webhookSecret = internalQuery({
 });
 
 /**
+ * The depth a request's AUTOMATION_DEPTH_HEADER names (lib/recordWebhooks.ts), 0 when absent or unreadable: a webhook
+ * rule that receives it starts its run that deep, so a loop through Canon's own webhook stops at MAX_DEPTH as a loop
+ * through the ledger does. It is not signed: a sender can only make it smaller, which is its absence.
+ */
+export function depthOfHeader(value: string | null | undefined): number {
+  if (!value || !/^\d{1,3}$/.test(value.trim())) return 0;
+  return Number(value.trim());
+}
+
+/**
+ * A webhook rule's rate limit: runs it starts in a minute before a request is refused (429), and runs in five minutes
+ * that trip its breaker, pausing it. A loop through a relay that drops the depth header stops here.
+ */
+export const WEBHOOK_RUNS_PER_MINUTE = 60;
+export const WEBHOOK_BREAKER_RUNS = 240;
+const WEBHOOK_BREAKER_MS = 5 * 60_000;
+export const WEBHOOK_BREAKER_PAUSE = `Paused: its webhook started more than ${WEBHOOK_BREAKER_RUNS} runs in five minutes, which looks like a loop. Fix the sender, then resume it`;
+
+/**
  * One signed request to a webhook rule: the record its body names, once per event key (a redelivery starts nothing new).
  * A record that isn't there, or that the rule's member can't see, gets the same answer.
  */
 export const receiveWebhook = internalMutation({
-  args: { ruleId: v.id("automationRules"), eventKey: v.string(), value: v.optional(v.string()) },
-  handler: async (ctx, args): Promise<{ status: "started"; runId: Id<"automationRuns"> } | { status: "duplicate" } | { status: "refused"; error: string; code: 404 | 409 | 422 }> => {
+  args: { ruleId: v.id("automationRules"), eventKey: v.string(), value: v.optional(v.string()), depth: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<{ status: "started"; runId: Id<"automationRuns"> } | { status: "duplicate" } | { status: "refused"; error: string; code: 404 | 409 | 422 | 429 }> => {
     const rule = await ctx.db.get(args.ruleId);
     if (!rule || rule.status !== "active" || rule.trigger.kind !== "webhook") return { status: "refused", error: "This rule isn't taking requests", code: 409 };
     const seen = await ctx.db.query("automationRuns").withIndex("by_ruleId_and_eventKey", (q) => q.eq("ruleId", rule._id).eq("eventKey", args.eventKey)).first();
     if (seen) return { status: "duplicate" };
+    const depth = Math.max(0, Math.floor(args.depth ?? 0));
+    if (depth >= MAX_DEPTH) return { status: "refused", error: `Written by a chain of ${MAX_DEPTH} rules, where rules stop`, code: 409 };
+    const now = Date.now();
+    const recent = await ctx.db.query("automationRuns").withIndex("by_ruleId_and_createdAt", (q) => q.eq("ruleId", rule._id).gt("createdAt", now - 60_000)).take(WEBHOOK_RUNS_PER_MINUTE);
+    if (recent.length >= WEBHOOK_RUNS_PER_MINUTE) {
+      const burst = await ctx.db.query("automationRuns").withIndex("by_ruleId_and_createdAt", (q) => q.eq("ruleId", rule._id).gt("createdAt", now - WEBHOOK_BREAKER_MS)).take(WEBHOOK_BREAKER_RUNS);
+      if (burst.length >= WEBHOOK_BREAKER_RUNS) {
+        await pause(ctx, rule, WEBHOOK_BREAKER_PAUSE);
+        return { status: "refused", error: WEBHOOK_BREAKER_PAUSE, code: 409 };
+      }
+      return { status: "refused", error: `This rule takes at most ${WEBHOOK_RUNS_PER_MINUTE} requests a minute. Try again shortly`, code: 429 };
+    }
     if (args.value === undefined) return { status: "refused", error: `The body needs "${rule.trigger.match}": the record's ${rule.trigger.match === "id" ? "id" : rule.trigger.match}`, code: 422 };
     const streamId = await recordNamed(ctx, rule.orgId, await loadDef(ctx, rule.orgId, rule.object), rule.trigger.match, args.value);
     const p = await principalOf(ctx, rule);
     if (streamId && p && !(await recordVisibleTo(ctx, p.access, rule.orgId, streamId))) return { status: "refused", error: "No record matches", code: 404 };
     if (!streamId) return { status: "refused", error: "No record matches", code: 404 };
     try {
-      const started = await startOnDemand(ctx, rule, streamId, { eventKey: args.eventKey });
+      const started = await startOnDemand(ctx, rule, streamId, { eventKey: args.eventKey, ...(depth ? { depth } : {}) });
       return "refused" in started ? { status: "refused", error: started.refused, code: 422 } : { status: "started", runId: started.runId };
     } catch (cause) {
       return { status: "refused", error: messageOf(cause), code: 422 };
@@ -1895,10 +1926,10 @@ export const receiveWebhook = internalMutation({
 
 /** Check a webhook request against its rule's secret, then start its run: what the HTTP route calls (lib/automationWebhookRoute.ts). */
 export async function handleAutomationWebhook(
-  ctx: ActionCtx, ruleId: string, body: string, headers: { timestamp: string | null; signature: string | null }, now = Date.now(),
+  ctx: ActionCtx, ruleId: string, body: string, headers: { timestamp: string | null; signature: string | null; depth?: string | null }, now = Date.now(),
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   const stored: { ruleId: Id<"automationRules">; secret: string } | null = await ctx.runQuery(internal.automations.webhookSecret, { ruleId });
-  const verdict = stored ? await verifyWebhook({ secret: await decryptFromStorage(stored.secret), body, nowMs: now, ...headers }) : { ok: false as const, reason: "bad_signature" as const };
+  const verdict = stored ? await verifyWebhook({ secret: await decryptFromStorage(stored.secret), body, nowMs: now, timestamp: headers.timestamp, signature: headers.signature }) : { ok: false as const, reason: "bad_signature" as const };
   if (!stored || !verdict.ok) return { status: 401, body: { error: "bad_signature" } };
   let payload: unknown;
   try {
@@ -1910,7 +1941,7 @@ export async function handleAutomationWebhook(
   const rule = await ctx.runQuery(internal.automations.webhookMatch, { ruleId: stored.ruleId });
   const value = rule ? (payload as Record<string, unknown>)[rule.match] : undefined;
   const out: { status: "started"; runId: string } | { status: "duplicate" } | { status: "refused"; error: string; code: number } = await ctx.runMutation(internal.automations.receiveWebhook, {
-    ruleId: stored.ruleId, eventKey: await eventKeyOf(payload, body), ...(typeof value === "string" ? { value } : {}),
+    ruleId: stored.ruleId, eventKey: await eventKeyOf(payload, body), ...(typeof value === "string" ? { value } : {}), depth: depthOfHeader(headers.depth),
   });
   if (out.status === "refused") return { status: out.code, body: { error: out.error } };
   return out.status === "started" ? { status: 202, body: { status: "started", runId: out.runId } } : { status: 200, body: { status: "duplicate" } };
@@ -1927,42 +1958,52 @@ export const webhookMatch = internalQuery({
 
 // ───────────────────────────── Sweep ─────────────────────────────
 
+/** Active rules one sweep page visits; the next page is its own scheduled mutation, so no workspace waits behind a global cap. */
+const SWEEP_PAGE = 50;
+
 /**
  * Every minute: wake the fan-out for each org with an active rule (a lost
  * wake-up costs a minute, not a run), start scheduled rules' due slots, send
  * runs whose executor died (their lease ran out; finished steps are not
- * repeated), send on waiting runs that are due, and drop old runs.
+ * repeated), send on waiting runs that are due, and drop old runs. The
+ * time-ordered queues run on the first page; the active rules are visited
+ * a page at a time, each page scheduling the next until the last.
  */
 export const sweep = internalMutation({
-  args: {},
-  handler: async (ctx) => {
+  args: { cursor: v.optional(v.union(v.string(), v.null())) },
+  handler: async (ctx, { cursor }) => {
     const now = Date.now();
-    const active = await ctx.db.query("automationRules").withIndex("by_status", (q) => q.eq("status", "active")).take(500);
-    for (const orgId of new Set(active.map((r) => r.orgId))) await ctx.scheduler.runAfter(0, internal.automations.fanout, { orgId });
-    // Scheduled rules: start each due slot; send again a slot whose page never landed.
-    const due = await ctx.db.query("automationRules").withIndex("by_status_and_nextSlotAt", (q) => q.eq("status", "active").gte("nextSlotAt", 0).lte("nextSlotAt", now)).take(50);
-    for (const rule of due) if (rule.nextSlotAt !== undefined && rule.nextSlotAt <= now) await startSlot(ctx, rule, now);
-    for (const rule of active) {
+    const first = cursor === undefined || cursor === null;
+    const started = new Set<string>();
+    if (first) {
+      // Scheduled rules: start each due slot; send again a slot whose page never landed.
+      const due = await ctx.db.query("automationRules").withIndex("by_status_and_nextSlotAt", (q) => q.eq("status", "active").gte("nextSlotAt", 0).lte("nextSlotAt", now)).take(50);
+      for (const rule of due) if (rule.nextSlotAt !== undefined && rule.nextSlotAt <= now) { await startSlot(ctx, rule, now); started.add(rule._id); }
+      for (const status of ["pending", "running"] as const) {
+        const stuck = await ctx.db.query("automationRuns").withIndex("by_status_and_leaseUntil", (q) => q.eq("status", status).lt("leaseUntil", now)).take(100);
+        for (const run of stuck) {
+          if (run.leaseUntil >= now) continue;
+          await ctx.db.patch(run._id, { leaseUntil: now + LEASE_MS });
+          await ctx.scheduler.runAfter(0, internal.automations.execute, { runId: run._id });
+        }
+      }
+      // Waiting runs that are due go on (or end, or wait for their paused rule).
+      const resuming = await ctx.db.query("automationRuns").withIndex("by_status_and_resumeAt", (q) => q.eq("status", "waiting").gte("resumeAt", 0).lte("resumeAt", now)).take(100);
+      for (const run of resuming) if (run.resumeAt !== undefined && run.resumeAt <= now) await resumeRun(ctx, run, now);
+      for (const status of ["done", "failed", "skipped"] as const) {
+        const old = await ctx.db.query("automationRuns").withIndex("by_status_and_leaseUntil", (q) => q.eq("status", status).lt("leaseUntil", now - KEEP_RUNS_MS)).take(100);
+        for (const run of old) if (run.leaseUntil < now - KEEP_RUNS_MS) await ctx.db.delete(run._id);
+      }
+    }
+    const page = await ctx.db.query("automationRules").withIndex("by_status", (q) => q.eq("status", "active")).paginate({ numItems: SWEEP_PAGE, cursor: cursor ?? null });
+    for (const orgId of new Set(page.page.map((r) => r.orgId))) await ctx.scheduler.runAfter(0, internal.automations.fanout, { orgId });
+    for (const rule of page.page) {
       const s = rule.slotRun;
-      if (!s || s.done || s.leaseUntil >= now || due.some((d) => d._id === rule._id)) continue;
+      if (!s || s.done || s.leaseUntil >= now || started.has(rule._id)) continue;
       await ctx.db.patch(rule._id, { slotRun: { ...s, leaseUntil: now + LEASE_MS } });
       await ctx.scheduler.runAfter(0, internal.automations.runSlot, { ruleId: rule._id, slot: s.slot });
     }
-    for (const status of ["pending", "running"] as const) {
-      const stuck = await ctx.db.query("automationRuns").withIndex("by_status_and_leaseUntil", (q) => q.eq("status", status).lt("leaseUntil", now)).take(100);
-      for (const run of stuck) {
-        if (run.leaseUntil >= now) continue;
-        await ctx.db.patch(run._id, { leaseUntil: now + LEASE_MS });
-        await ctx.scheduler.runAfter(0, internal.automations.execute, { runId: run._id });
-      }
-    }
-    // Waiting runs that are due go on (or end, or wait for their paused rule).
-    const resuming = await ctx.db.query("automationRuns").withIndex("by_status_and_resumeAt", (q) => q.eq("status", "waiting").gte("resumeAt", 0).lte("resumeAt", now)).take(100);
-    for (const run of resuming) if (run.resumeAt !== undefined && run.resumeAt <= now) await resumeRun(ctx, run, now);
-    for (const status of ["done", "failed", "skipped"] as const) {
-      const old = await ctx.db.query("automationRuns").withIndex("by_status_and_leaseUntil", (q) => q.eq("status", status).lt("leaseUntil", now - KEEP_RUNS_MS)).take(100);
-      for (const run of old) if (run.leaseUntil < now - KEEP_RUNS_MS) await ctx.db.delete(run._id);
-    }
+    if (!page.isDone) await ctx.scheduler.runAfter(0, internal.automations.sweep, { cursor: page.continueCursor });
     return null;
   },
 });

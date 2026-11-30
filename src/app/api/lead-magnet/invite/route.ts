@@ -1,3 +1,4 @@
+import { publicOrigin } from "../../../../lib/httpOrigin.ts";
 import { api } from "../../../../../convex/_generated/api";
 import { plainConvexClient, rateLimit, tooManyRequests } from "../../cli/_lib";
 
@@ -15,11 +16,12 @@ export async function GET(request: Request) {
       { error: "An invitation is required." },
       { status: 403 },
     );
-  const signup = new URL("/sign-up", request.url);
+  const signup = new URL("/sign-up", publicOrigin(request));
   signup.searchParams.set("research", token);
   signup.searchParams.set("redirect_url", `/start/${token}/claim`);
   const response = Response.redirect(signup, 303);
   const headers = new Headers(response.headers);
+  headers.set("Cache-Control", "no-store");
   headers.append(
     "Set-Cookie",
     `fsgtm_invite=${token}; Path=/sign-up; Max-Age=3600; HttpOnly; SameSite=Lax${process.env.NODE_ENV === "production" ? "; Secure" : ""}`,

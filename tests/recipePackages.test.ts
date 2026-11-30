@@ -31,9 +31,9 @@ const loader: Loader = { get: (_id, code) => ({ getEntrypoint: () => ({ run: asy
 function stubNetwork(t: { after: (fn: () => void) => void }, github: (url: string, init?: RequestInit) => Response, env: Record<string, string>) {
   const real = globalThis.fetch;
   globalThis.fetch = (async (url: URL | string, init?: RequestInit) => String(url).startsWith("https://runtime.test")
-    ? handle(new Request(url, init), { LOADER: loader, RECIPE_RUNTIME_SECRET: "test-secret" })
+    ? handle(new Request(url, init), { LOADER: loader, RECIPE_RUNTIME_SECRET: "test-secret-0123456789" })
     : github(String(url), init)) as typeof fetch;
-  const all = { RECIPE_RUNTIME_URL: "https://runtime.test", RECIPE_RUNTIME_SECRET: "test-secret", RECIPE_GITHUB_API_BASE: "https://gh.test/api", RECIPE_GITHUB_RAW_BASE: "https://gh.test/raw", RECIPE_GITHUB_WEB_BASE: "https://gh.test/web", ...env };
+  const all = { RECIPE_RUNTIME_URL: "https://runtime.test", RECIPE_RUNTIME_SECRET: "test-secret-0123456789", RECIPE_GITHUB_API_BASE: "https://gh.test/api", RECIPE_GITHUB_RAW_BASE: "https://gh.test/raw", RECIPE_GITHUB_WEB_BASE: "https://gh.test/web", ...env };
   Object.assign(process.env, all);
   t.after(() => {
     globalThis.fetch = real;

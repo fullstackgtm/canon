@@ -15,12 +15,18 @@ import { api } from "../../../convex/_generated/api.js";
 import type { CanonTool } from "./_canonTools.ts";
 
 type Ref = FunctionReference<"query" | "mutation" | "action", "public">;
-type ConvexStep = { kind: "query" | "mutation" | "action"; ref: Ref; args: string; fixed?: Record<string, unknown> };
+type ConvexStep = { kind: "query" | "mutation" | "action"; ref: Ref; args: string; fixed?: Record<string, unknown>; readOnly?: boolean };
 type Step = { kind: "server"; args: string } | ConvexStep;
 
 export const q = (ref: Ref, args = "{}"): ConvexStep => ({ kind: "query", ref, args });
 export const m = (ref: Ref, args = "{}"): ConvexStep => ({ kind: "mutation", ref, args });
 export const a = (ref: Ref, args = "{}", fixed?: Record<string, unknown>): ConvexStep => ({ kind: "action", ref, args, fixed });
+
+const readAction = (ref: Ref, args: string): ConvexStep => ({ kind: "action", ref, args, readOnly: true });
+
+function writes(step: Step | undefined) {
+  return step !== undefined && step.kind !== "query" && !(step.kind === "action" && step.readOnly);
+}
 
 async function call(convex: ConvexHttpClient, step: Step, args: Record<string, unknown>, request?: Request) {
   if (step.kind === "server") {
@@ -47,7 +53,8 @@ export function groupTool(name: string, summary: string, actions: Record<string,
       action: z.enum(names),
       args: z.record(z.string(), z.unknown()).optional().describe("The action's arguments, as listed above"),
     },
-    writes: names.some((n) => actions[n].kind !== "query"),
+    writes: names.some((n) => writes(actions[n])),
+    writesFor: (input) => writes(actions[String(input.action)]),
     ...(opts.destructive ? { destructive: true } : {}),
     run: async (convex, input, request) => {
       const step = actions[String(input.action)];
@@ -105,7 +112,7 @@ export const canonJobTools: CanonTool[] = [
       add_node: m(api.icpTree.createNode, `{ icpId, parentId? (a segment; none: directly under the ICP), kind: "segment"|"persona", name, query: ${ICP_QUERY}, role? (a persona's part, e.g. "Champion"), pointOfView?, offer? }`),
       update_node: m(api.icpTree.updateNode, "{ nodeId, name?, query?, role?, pointOfView?, offer? }"),
       remove_node: m(api.icpTree.removeNode, "{ nodeId } (removes what sits under it too)"),
-      stats: a(api.icps.stats, "{} -> { gates: [{ id (icpId), members, unverified }] } (active ICPs; unverified = would pass but a value is unknown)"),
+      stats: readAction(api.icps.stats, "{} -> { gates: [{ id (icpId), members, unverified }] } (active ICPs; unverified = would pass but a value is unknown)"),
       create: m(api.icps.create, `{ name, description?, pointOfView? (what you believe about this buyer's problem, 1-2 sentences; deal outreach drafts open from it), offer? (the one free thing a first touch may offer this buyer, e.g. "a one-page check of which plans to cut"), query: ${ICP_QUERY} (or spec: ${ICP_SPEC}), active?: boolean }`),
       update: m(api.icps.update, `{ icpId, name?, description?, pointOfView? ("" clears it), offer? ("" clears it), query? (or spec?), active?: boolean }`),
       set_default: m(api.icps.setDefault, "{ icpId }"),
@@ -133,7 +140,7 @@ export const canonJobTools: CanonTool[] = [
     {
       segments: q(api.tam.segments),
       jobs: q(api.tam.jobs),
-      facets: a(api.tam.facets, `{ groupBy, limit?, ${TAM_FILTER} }`),
+      facets: readAction(api.tam.facets, `{ groupBy, limit?, ${TAM_FILTER} }`),
       create_segment: m(api.tam.createSegment, "{ label, criterion }"),
       ensure_jtbd: m(api.tam.ensureJtbd),
       start_job: m(api.tam.startJob, `{ kind: "segment" | "revenue", segmentKey? (for segment), ${TAM_FILTER.replace("filter?", "filter")} }`),
@@ -152,10 +159,10 @@ export const canonJobTools: CanonTool[] = [
       run: m(api.researchAgents.startRun, `{ slug, ${TAM_FILTER} (accounts) | contacts?: { kind: "all" } | { kind: "view", viewId } | { kind: "ids", ids }, capCredits?: without a ChatGPT plan, the most the run may spend at 1 credit per answer (default 100) }`),
       probe: m(api.researchAgents.startProbe, `{ slug, ${TAM_FILTER} (accounts) | contacts?: same as run }: research a random 25 of what run would, then read the verdict in runs`),
       runs: q(api.researchAgents.runs, "{ slug }"),
-      watch_ticket: a(api.piRuntime.watch, "{ runId }: a fresh 60-second WebSocket ticket for an enabled Pi run's progress counts"),
+      watch_ticket: readAction(api.piRuntime.watch, "{ runId }: a fresh 60-second WebSocket ticket for an enabled Pi run's progress counts"),
       cancel_run: m(api.researchAgents.cancelRun, "{ runId }"),
-      answers: a(api.researchAgents.answersScoped, "{ slug, limit? }: the answers on records you can see"),
-      contact_answers: a(api.researchAgents.contactAnswersScoped, "{ slugs: string[], recordIds: string[] }"),
+      answers: readAction(api.researchAgents.answersScoped, "{ slug, limit? }: the answers on records you can see"),
+      contact_answers: readAction(api.researchAgents.contactAnswersScoped, "{ slugs: string[], recordIds: string[] }"),
       set_refresh: m(api.researchAgents.setRefresh, '{ slug, cadence: "weekly" | "monthly" | null }'),
       set_auto_accept: m(api.researchAgents.setAutoAccept, "{ slug, minConfidence: number | null }"),
       remove: m(api.researchAgents.remove, "{ slug }"),
@@ -169,7 +176,7 @@ export const canonJobTools: CanonTool[] = [
       create: m(api.savedViews.create, `{ object, name, shared: boolean, spec: ${VIEW_SPEC} } -> viewId`),
       update: m(api.savedViews.update, `{ viewId, name?, shared?, spec? } (its creator or an admin)`),
       remove: m(api.savedViews.remove, "{ viewId } (its creator or an admin)"),
-      groups: a(api.objects.groups, "{ object, filter?: [{ field, op, value? }], group: { field, bucket? } } -> { groups: [{ key, count, sum }], rows, sum, summed, truncated }"),
+      groups: readAction(api.objects.groups, "{ object, filter?: [{ field, op, value? }], group: { field, bucket? } } -> { groups: [{ key, count, sum }], rows, sum, summed, truncated }"),
     },
   ),
   groupTool(
@@ -180,16 +187,16 @@ export const canonJobTools: CanonTool[] = [
       create: m(api.audiences.create, "{ name, filter: [{ field, op, value? }], viewId?, related?: [{ path: \"company\", filter } | { path: \"company.deals\", has: \"some\" | \"none\", filter }] }: deal conditions count Canon company links and CRM-synced deals within caller access; some requires a match and none requires no match"),
       create_from_icp: m(api.audiences.createFromIcp, "{ icpId }: a private audience of the people at the ICP's accounts"),
       suggestions: q(api.audiences.suggestions, "{} -> [{ id, icpId, name, why, filter }]: ready-made audiences from active ICPs that you have not saved; save one with create { name, filter }"),
-      preview_definition: a(api.audienceActions.previewDefinition, "{ filter } -> { total, withEmail, limit (the audience size limit), sample: [{ id, fullName, title, company }] }: an unsaved definition's size as you see it; saves nothing"),
+      preview_definition: readAction(api.audienceActions.previewDefinition, "{ filter } -> { total, withEmail, limit (the audience size limit), sample: [{ id, fullName, title, company }] }: an unsaved definition's size as you see it; saves nothing"),
       update: m(api.audiences.update, "{ audienceId, name?, filter?: [{ field, op, value? }], shared?, related?: [{ path: \"company\", filter } | { path: \"company.deals\", has: \"some\" | \"none\", filter }] }: deal conditions count Canon company links and CRM-synced deals within caller access; some requires a match and none requires no match"),
       history: q(api.audiences.history, "{ audienceId }"),
       used_in: q(api.audiences.usedIn, "{ audienceId }: in-force uses and bounded history"),
       remove: m(api.audiences.remove, "{ audienceId }: permanently delete an audience and hand-added membership; refuses in-force uses; keeps history"),
-      campaigns: a(api.audienceActions.campaigns, "{ provider? }"),
-      preview: a(api.audienceActions.preview, "{ audienceId, campaignId?, provider? }"),
+      campaigns: readAction(api.audienceActions.campaigns, "{ provider? }"),
+      preview: readAction(api.audienceActions.preview, "{ audienceId, campaignId?, provider? }"),
       push: a(api.audienceActions.push, "{ audienceId, campaignId, expectToSend: number (the preview's count), provider? }"),
       export_csv: a(api.audienceActions.exportCsv, "{ audienceId }"),
-      export_view_csv: a(api.audienceActions.exportViewCsv, "{ filter: [{ field, op, value? }], related? } -> { csv, count }: visible contacts matching the filter and related conditions; saves nothing"),
+      export_view_csv: readAction(api.audienceActions.exportViewCsv, "{ filter: [{ field, op, value? }], related? } -> { csv, count }: visible contacts matching the filter and related conditions; saves nothing"),
     },
     { destructive: true },
   ),
@@ -211,8 +218,8 @@ export const canonJobTools: CanonTool[] = [
       status: q(api.signals.status),
       set_enabled: m(api.signals.setEnabled, "{ enabled: boolean }"),
       check_now: m(api.signals.checkNow),
-      for_account: a(api.signals.forAccountScoped, "{ domain }"),
-      heat: a(api.signals.heatByDomainScoped, "{ domains: string[] } -> heat and growth by domain, for the companies you see"),
+      for_account: readAction(api.signals.forAccountScoped, "{ domain }"),
+      heat: readAction(api.signals.heatByDomainScoped, "{ domains: string[] } -> heat and growth by domain, for the companies you see"),
     },
   ),
   groupTool(

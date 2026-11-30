@@ -648,14 +648,14 @@ export type CheckedPackage = { manifest: Manifest; manifestText: string; code: s
 export async function checkPackage(markdown: string, shipped: string | null, isolate?: string): Promise<CheckedPackage> {
   const refuse = (why: string): never => { throw new ConvexError(`customization.md isn't a package Canon can install: ${why}.`); };
   const listed = (errors: string[]) => `${errors.slice(0, ERRORS_SHOWN).join("; ")}${errors.length > ERRORS_SHOWN ? ` (and ${errors.length - ERRORS_SHOWN} more)` : ""}`;
-  const { recipe, problems } = parseRecipe(markdown);
+  const { recipe, problems } = parseRecipe(markdown, { checkTiming: true });
   const errors = problems.filter((p) => p.level === "error").map((p) => `line ${p.line}: ${p.message}`);
   if (errors.length) refuse(listed(errors));
   if (isFirstParty(recipe.meta.id)) throw new ConvexError(`${recipe.meta.id} is a first-party package id.`);
   if (isWorkspaceId(recipe.meta.id)) throw new ConvexError(`${WORKSPACE_SCOPE} is the scope of a workspace's own packages; publish this one under your own scope.`);
   if (!recipe.data) refuse("it has no plays (no ```logic blocks and no prompts)");
   const manifest = toManifest(recipe);
-  const parsed = parseManifest(JSON.parse(JSON.stringify(manifest)));
+  const parsed = parseManifest(JSON.parse(JSON.stringify(manifest)), { checkTiming: true });
   if (!parsed.ok) refuse(listed(parsed.errors));
   const markdownHash = await bundleHash(markdown);
   const names = codeNames(recipe).map((n) => `${n.kind} ${n.name}`);

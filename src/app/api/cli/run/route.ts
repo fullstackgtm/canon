@@ -1,6 +1,6 @@
 import { api } from "../../../../../convex/_generated/api.js";
 import { publicGtmApi, readJsonBody } from "../../gtm/_lib.ts";
-import { bearerToken, invalidCliTokenResponse, plainConvexClient } from "../_lib.ts";
+import { bearerToken, invalidCliTokenResponse, plainConvexClient, rateLimit, tooManyRequests } from "../_lib.ts";
 import { agentTokenRejection } from "../../agents/_lib.ts";
 
 /**
@@ -9,7 +9,13 @@ import { agentTokenRejection } from "../../agents/_lib.ts";
  * resolved server-side from the token. Reporting is opt-in (the CLI only calls
  * this when a broker credential exists) and never required for the CLI to work.
  */
+function isHttpsUrl(raw: string) {
+  const url = URL.parse(raw);
+  return url?.protocol === "https:" && !url.username && !url.password;
+}
+
 export const POST = publicGtmApi(async (request) => {
+  if (!rateLimit(request, "cli:run", 120)) return tooManyRequests();
   const cliToken = bearerToken(request);
   // Self-registered agent tokens share the fsgtm_ prefix family but are a
   // lower tier: public reads only. Teach the upgrade path instead of letting
@@ -46,11 +52,11 @@ export const POST = publicGtmApi(async (request) => {
   const optString = (value: unknown): string | undefined =>
     typeof value === "string" ? value : undefined;
   const events = Array.isArray(body.events)
-    ? body.events.flatMap((raw) => {
+    ? body.events.slice(0, 500).flatMap((raw) => {
         if (raw && typeof raw === "object") {
           const ev = raw as Record<string, unknown>;
-          if (typeof ev.ts === "number" && typeof ev.type === "string") {
-            return [{ ts: ev.ts, type: ev.type, detail: optString(ev.detail) }];
+          if (typeof ev.ts === "number" && Number.isFinite(ev.ts) && typeof ev.type === "string") {
+            return [{ ts: ev.ts, type: ev.type.slice(0, 100), detail: optString(ev.detail)?.slice(0, 500) }];
           }
         }
         return [];
@@ -114,7 +120,7 @@ export const POST = publicGtmApi(async (request) => {
     crmRaw &&
     typeof crmRaw === "object" &&
     typeof crmRaw.provider === "string" &&
-    typeof crmRaw.recordUrlBase === "string"
+    typeof crmRaw.recordUrlBase === "string" && isHttpsUrl(crmRaw.recordUrlBase)
       ? { provider: crmRaw.provider, recordUrlBase: crmRaw.recordUrlBase }
       : undefined;
   try {

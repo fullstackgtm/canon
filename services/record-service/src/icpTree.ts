@@ -128,6 +128,9 @@ export async function icpTreeCounts(ws: Workspace, body: IcpTreeCountsBody): Pro
   return { nodes: body.nodes.map((node, i) => ({ id: node.id, accounts: n(`a${i}`), people: node.person ? n(`q${i}`) : 0 })), overlaps };
 }
 
+/** The most accounts a territory tree reads into memory. */
+export const TERRITORY_SCAN_MAX = 500_000;
+
 /**
  * A territory tree's counts (contract 1.37.0, territoryTree.ts): the live accounts in scope read once, then counted in
  * memory, where precedence and named accounts are a walk rather than a query per node.
@@ -136,7 +139,8 @@ export async function territoryTreeCounts(ws: Workspace, body: TerritoryTreeBody
   const problem = territoryTreeProblem(body);
   if (problem) throw new HttpError(400, problem);
   const params: Params = {};
-  const sql = `SELECT a.id, a.name, a.updatedAt, a.domain, a.industry, a.country, a.employees, nullif(a.ownerId, '') AS ownerId, a.icpIds, a.city, a.annualRevenue FROM accounts a WHERE a.deletedAt IS NULL${body.accountScope ? ` AND ${scopeSql(body.accountScope, params, "a.ownerId", "as")}` : ""}`;
+  const sql = `SELECT a.id, a.name, a.updatedAt, a.domain, a.industry, a.country, a.employees, nullif(a.ownerId, '') AS ownerId, a.icpIds, a.city, a.annualRevenue FROM accounts a WHERE a.deletedAt IS NULL${body.accountScope ? ` AND ${scopeSql(body.accountScope, params, "a.ownerId", "as")}` : ""} LIMIT ${TERRITORY_SCAN_MAX + 1}`;
   const rows = await ws.read(async (c) => (await all(c, sql, params)) as unknown as TerritoryAccountRow[]);
+  if (rows.length > TERRITORY_SCAN_MAX) throw new HttpError(422, `a territory tree counts at most ${TERRITORY_SCAN_MAX} accounts in memory; narrow the account scope`);
   return countTerritoryTree(rows.map((r) => ({ ...r, updatedAt: r.updatedAt == null ? null : Number(r.updatedAt), employees: r.employees == null ? null : Number(r.employees), annualRevenue: r.annualRevenue == null ? null : Number(r.annualRevenue), icpIds: Array.isArray(r.icpIds) ? r.icpIds : [] })), body);
 }

@@ -1,3 +1,4 @@
+import { publicOrigin } from "./httpOrigin.ts";
 import { isPublicPath } from "../publicPaths.ts";
 import { LOCAL_SESSION_COOKIE, localAuthPublicPath } from "./authMode.ts";
 
@@ -8,5 +9,5 @@ export async function localAuthGate(request: Request, resolveSession: (token: st
   const token = cookie?.slice(LOCAL_SESSION_COOKIE.length + 1);
   if (await resolveSession(token)) return null;
   if (url.pathname.startsWith("/api/")) return Response.json({ error: "Sign in first" }, { status: 401 });
-  return Response.redirect(new URL("/sign-in", url), 307);
+  return Response.redirect(new URL("/sign-in", publicOrigin(request)), 307);
 }

@@ -157,4 +157,4 @@ export const POST = publicGtmApi(async (request) => {
     },
     { status: 201 },
   );
-});
+}, { noStore: true });

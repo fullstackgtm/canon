@@ -14,11 +14,12 @@ export type ExtractRequest = z.infer<typeof extractRequest>;
 const span = z.tuple([z.number().int().nonnegative(), z.number().int().nonnegative()]);
 const probability = z.number().min(0).max(1);
 const common = { confidence: probability, p_null: probability };
-const textAnswer = z.object({ ...common, type: z.literal("text"), value: z.string().max(1000).nullable(), span: span.nullish() });
+// The same bounds as extractResult: a text value is at most 500 characters, evidence at most 1000.
+const textAnswer = (max: number) => z.object({ ...common, type: z.literal("text"), value: z.string().max(max).nullable(), span: span.nullish() });
 const numberAnswer = z.object({ ...common, type: z.literal("number"), value: z.number().finite().nullable() });
 const providerResult = z.object({
   model: z.literal("clairic"), truncated: z.literal(false),
-  answers: z.object({ value: z.union([textAnswer, numberAnswer]), evidence: textAnswer }),
+  answers: z.object({ value: z.union([textAnswer(500), numberAnswer]), evidence: textAnswer(1000) }),
 });
 export const extractResult = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("declined") }).strict(),
@@ -57,7 +58,9 @@ export async function extract(text: string, ai: ExtractionAI | undefined): Promi
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), EXTRACT_TIMEOUT_MS); }),
     ]);
     return Response.json(parseClairic(result, body.data.answerType));
-  } catch {
+  } catch (e) {
+    // The message only: a provider error may echo the prompt, which holds workspace text.
+    console.error(`clairic extraction failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
     return Response.json({ error: "Clairic extraction failed" }, { status: 502 });
   } finally { clearTimeout(timer); }
 }

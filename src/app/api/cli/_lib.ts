@@ -87,8 +87,7 @@ export const INVALID_CLI_TOKEN = "Invalid or revoked CLI token";
 /**
  * Map ONLY the genuine broker-token auth failure to a 401. Any other error — an
  * undeployed/missing Convex function, a backend outage, a downstream mutation or
- * provider bug — must surface honestly (return null → caller rethrows → 500 with
- * the real message) instead of masquerading as a bad token and sending operators
+ * provider bug — must surface honestly (return null → caller rethrows → an upstream error response) instead of masquerading as a bad token and sending operators
  * chasing phantom auth issues.
  */
 export function invalidCliTokenResponse(error: unknown): Response | null {

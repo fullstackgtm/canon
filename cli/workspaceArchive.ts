@@ -8,11 +8,24 @@
  * Node built-ins only.
  */
 import { createHash } from "node:crypto";
-import { closeSync, openSync, readSync, writeSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync, writeSync } from "node:fs";
 import { gunzipSync, gzipSync } from "node:zlib";
+
+import { readBoundedBytes } from "../convex/lib/byteLimit.ts";
 
 export const FORMAT_VERSION = 1;
 const PART_BYTES = 8 * 1024 * 1024;
+// The writer targets 8 MiB of JS characters. Allow for their UTF-8 encoding and the last row.
+const MAX_PART_OUTPUT = 32 * 1024 * 1024;
+const MAX_TAR_ENTRY = 40 * 1024 * 1024;
+
+export function inflatePart(bytes: Uint8Array): Buffer {
+  return gunzipSync(bytes, { maxOutputLength: MAX_PART_OUTPUT });
+}
+
+function safeStorageId(id: string): boolean {
+  return /^[a-zA-Z0-9_-]{1,128}$/.test(id) && !Object.hasOwn(Object.prototype, id);
+}
 /**
  * The most file bytes one archive carries, and one file. `canon workspace import` reads an archive into memory, and
  * sends each file to the importing deployment in one Convex action call, whose arguments are at most 16 MiB (the
@@ -116,7 +129,7 @@ export function httpTransport(base: string, key: string, fetchImpl: typeof fetch
   const call = async (body: Record<string, unknown>) => {
     let response: Response;
     try {
-      response = await fetchImpl(`${base}/api/v1/workspace/export`, { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      response = await fetchImpl(`${base}/api/v1/workspace/export`, { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" }, body: JSON.stringify(body), redirect: "error", signal: AbortSignal.timeout(60_000) });
     } catch (error) {
       throw new ExportRefused(`Could not reach ${base} (${error instanceof Error ? (error.cause as { code?: string } | undefined)?.code ?? error.message : String(error)}). Check --url or CANON_URL.`);
     }
@@ -133,9 +146,18 @@ export function httpTransport(base: string, key: string, fetchImpl: typeof fetch
     register: (args) => call({ op: "register", ...args }) as Promise<{ count: number; rows: string[]; next: string | null; stats: Stats }>,
     files: (args) => call({ op: "files", ...args }) as Promise<{ files: Array<{ id: string; bytes: number; contentType: string; url: string }> }>,
     download: async (url) => {
-      const response = await fetchImpl(url);
+      const target = new URL(url);
+      const localHosts = ["localhost", "127.0.0.1", "[::1]"];
+      const loopback = localHosts.includes(target.hostname);
+      const endpoint = new URL(base);
+      const sameLoopback = localHosts.includes(endpoint.hostname) && target.port === endpoint.port;
+      if ((target.protocol !== "https:" && !(target.protocol === "http:" && loopback)) ||
+          target.username || target.password || (loopback && !sameLoopback)) {
+        throw new Error("Invalid stored file URL");
+      }
+      const response = await fetchImpl(target.href, { redirect: "error", signal: AbortSignal.timeout(30_000) });
       if (!response.ok) throw new Error(`Downloading a stored file failed: HTTP ${response.status}`);
-      return new Uint8Array(await response.arrayBuffer());
+      return readBoundedBytes(response, FILE_MAX_BYTES);
     },
   };
 }
@@ -148,7 +170,10 @@ const mib = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
  */
 async function exportFiles(t: Transport, sink: Sink, rows: Array<{ section: string; id: string }>): Promise<Record<string, FileEntry>> {
   const found = new Map<string, { bytes: number; contentType: string; url: string }>();
-  for (let i = 0; i < rows.length; i += 100) for (const f of (await t.files({ rows: rows.slice(i, i + 100) })).files) found.set(f.id, f);
+  for (let i = 0; i < rows.length; i += 100) for (const f of (await t.files({ rows: rows.slice(i, i + 100) })).files) {
+    if (!safeStorageId(f.id) || !Number.isSafeInteger(f.bytes) || f.bytes < 0) throw new ExportRefused("Invalid stored file metadata");
+    found.set(f.id, f);
+  }
   const total = [...found.values()].reduce((n, f) => n + f.bytes, 0);
   const big = [...found].filter(([, f]) => f.bytes > FILE_MAX_BYTES);
   if (big.length || total > FILES_MAX_BYTES) {
@@ -257,7 +282,22 @@ export async function liveCounts(t: Transport): Promise<Record<string, number>> 
 
 // ---------- tar ----------
 
+function safeTarPath(name: string): boolean {
+  return name.split("/").every((part) => /^[a-zA-Z0-9_.-]+$/.test(part) && part !== "." && part !== "..");
+}
+
+function tarChecksum(header: Buffer): number {
+  return header.reduce((sum, byte, index) => sum + (index >= 148 && index < 156 ? 32 : byte), 0);
+}
+
+function tarOctal(header: Buffer, start: number, end: number): number {
+  const raw = header.toString("latin1", start, end);
+  if (!/^ *[0-7]+[\0 ]*$/.test(raw)) throw new Error("Invalid tar number");
+  return Number.parseInt(raw.trimStart(), 8);
+}
+
 function tarHeader(path: string, size: number) {
+  if (!safeTarPath(path) || size > MAX_TAR_ENTRY) throw new Error("Invalid archive entry");
   const h = Buffer.alloc(512);
   if (Buffer.byteLength(path) > 100) throw new Error(`archive path too long: ${path}`);
   h.write(path, 0, "utf8");
@@ -270,8 +310,7 @@ function tarHeader(path: string, size: number) {
   h.write("0", 156);
   h.write("ustar\0", 257);
   h.write("00", 263);
-  let sum = 0;
-  for (const b of h) sum += b;
+  const sum = tarChecksum(h);
   h.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148);
   return h;
 }
@@ -287,8 +326,11 @@ export function tarFileSink(path: string): Sink & { close(): void } {
       if (pad) writeSync(fd, Buffer.alloc(pad));
     },
     close() {
-      writeSync(fd, Buffer.alloc(1024));
-      closeSync(fd);
+      try {
+        writeSync(fd, Buffer.alloc(1024));
+      } finally {
+        closeSync(fd);
+      }
     },
   };
 }
@@ -299,15 +341,23 @@ export function readArchive(path: string): Map<string, Buffer> {
   const files = new Map<string, Buffer>();
   try {
     let offset = 0;
+    const length = fstatSync(fd).size;
     const header = Buffer.alloc(512);
     for (;;) {
-      if (readSync(fd, header, 0, 512, offset) < 512 || header.every((b) => b === 0)) break;
-      const name = header.toString("utf8", 0, 100).replace(/\0[\s\S]*$/, "");
-      const size = parseInt(header.toString("utf8", 124, 136).replace(/\0[\s\S]*$/, "").trim() || "0", 8);
+      if (readSync(fd, header, 0, 512, offset) !== 512) throw new Error("Truncated tar header");
+      if (header.every((b) => b === 0)) break;
+      if (tarOctal(header, 148, 156) !== tarChecksum(header)) throw new Error("Invalid tar header checksum");
+      if (header[156] !== 0 && header[156] !== 48) throw new Error("Archive entries must be regular files");
+      if (header.subarray(345, 500).some((byte) => byte !== 0)) throw new Error("Tar path prefixes are unsupported");
+      const name = header.toString("utf8", 0, 100).split("\0", 1)[0];
+      if (!safeTarPath(name) || files.has(name)) throw new Error("Unsafe or duplicate archive path");
+      const size = tarOctal(header, 124, 136);
+      const nextOffset = offset + 512 + Math.ceil(size / 512) * 512;
+      if (!Number.isSafeInteger(size) || size > MAX_TAR_ENTRY || nextOffset > length) throw new Error("Archive entry size exceeds its bounds");
       const body = Buffer.alloc(size);
-      if (readSync(fd, body, 0, size, offset + 512) < size) throw new Error(`archive truncated in ${name}`);
+      if (readSync(fd, body, 0, size, offset + 512) !== size) throw new Error(`Archive truncated in ${name}`);
       files.set(name, body);
-      offset += 512 + size + ((512 - (size % 512)) % 512);
+      offset = nextOffset;
     }
   } finally {
     closeSync(fd);
@@ -333,7 +383,9 @@ export function verifyArchive(files: Map<string, Uint8Array>, live?: Record<stri
       const bytes = files.get(part.file);
       if (!bytes) { problems.push(`${part.file} is missing`); continue; }
       if (sha256(bytes) !== part.sha256) { problems.push(`${part.file} checksum differs`); continue; }
-      const text = gunzipSync(bytes).toString("utf8");
+      let text: string;
+      try { text = inflatePart(bytes).toString("utf8"); }
+      catch { problems.push(`${part.file} could not be decompressed within the archive limit`); continue; }
       const rows = text ? text.split("\n").filter(Boolean).length : 0;
       if (rows !== part.rows) problems.push(`${part.file} holds ${rows} rows, manifest says ${part.rows}`);
       archive += rows;
@@ -349,7 +401,7 @@ export function verifyArchive(files: Map<string, Uint8Array>, live?: Record<stri
   for (const [id, f] of Object.entries(manifest.files ?? {})) {
     listed.add(f.file);
     const bytes = files.get(f.file);
-    const problems = f.file !== `files/${id}` ? ["not where the manifest's file id says"] : !bytes ? ["missing"] : sha256(bytes) !== f.sha256 ? ["checksum differs"] : [];
+    const problems = !safeStorageId(id) || f.file !== `files/${id}` ? ["not where the manifest's file id says"] : !bytes ? ["missing"] : sha256(bytes) !== f.sha256 ? ["checksum differs"] : [];
     if (problems.length) checks.push({ section: f.file, manifest: 1, archive: bytes ? 1 : 0, problems });
   }
   for (const name of files.keys()) if (!listed.has(name)) checks.push({ section: name, manifest: 0, archive: 0, problems: ["a file the manifest does not list"] });

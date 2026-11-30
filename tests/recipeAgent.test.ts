@@ -45,8 +45,8 @@ test("the layout skill and its Convex module are current with the registries", (
 
 test("proposeEdit sends the parser's line errors back once, returns the valid recipe with its diff and evals, and writes nothing", async (t) => {
   const real = globalThis.fetch;
-  globalThis.fetch = ((url: string, init?: RequestInit) => handle(new Request(url, init), { LOADER: loader, RECIPE_RUNTIME_SECRET: "test-secret" })) as typeof fetch;
-  Object.assign(process.env, { RECIPE_RUNTIME_URL: "https://runtime.test", RECIPE_RUNTIME_SECRET: "test-secret" });
+  globalThis.fetch = ((url: string, init?: RequestInit) => handle(new Request(url, init), { LOADER: loader, RECIPE_RUNTIME_SECRET: "test-secret-0123456789" })) as typeof fetch;
+  Object.assign(process.env, { RECIPE_RUNTIME_URL: "https://runtime.test", RECIPE_RUNTIME_SECRET: "test-secret-0123456789" });
   t.after(() => { globalThis.fetch = real; delete process.env.RECIPE_RUNTIME_URL; delete process.env.RECIPE_RUNTIME_SECRET; });
 
   const broken = RENAMED.replace("runs: kernel.checkNow", "runs: kernel.checkNoww");

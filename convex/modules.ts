@@ -1,3 +1,4 @@
+import { reserveWindow } from "./lib/spendLimits";
 import { sealedV } from "./lib/sealed";
 import { captureInstalledPackage, capturePackageState, moduleSource, continuationSource, withModulePublication, retainedSourcePublication } from "./lib/modules/activityCapture";
 /**
@@ -2261,12 +2262,18 @@ export const savedReports = query({
   },
 });
 
+/** Report retries a workspace's module takes in a window: each resets its stopped jobs' backoff, so readers share them. */
+const REPORT_RETRIES = { limit: 10, windowMs: 10 * 60_000 };
+
 /** Retry stopped projection delivery without changing source docs or marking a receipt complete. */
 export const retryReports = mutation({
   args: { module: v.string(), collection: v.string() },
   handler: async (ctx, a) => {
     const scope = await scopeOrRefuse(ctx, a.module);
     if (!scope.manifest.collections[a.collection]?.report || "none" in await scope.reportPlan(a.collection)) throw new ConvexError("You do not read this module report.");
+    if (!(await reserveWindow(ctx, `retry-reports:${scope.orgId}:${scope.moduleId}`, REPORT_RETRIES.limit, REPORT_RETRIES.windowMs))) {
+      throw new ConvexError("This module's reports were retried a lot just now. Try again in a few minutes.");
+    }
     await retryFailed(ctx, scope.orgId, scope.moduleId, scope.manifest, [REPORT_JOB]);
     return null;
   },

@@ -58,7 +58,8 @@ export async function verifyEvidence(token: string, act: EvidenceAct, subject: s
   if (issuer && payload.iss !== issuer) refuse("another server signed it");
   if (typeof payload.exp !== "number" || payload.exp * 1000 < now) refuse("it expired");
   if (payload.act !== (await evidenceActHash(act))) refuse("it is for another transition");
-  if (subject !== null && payload.sub !== undefined && payload.sub !== subject) refuse("it is for another person");
+  // A signed-in caller's token must name them: one without a subject could be anyone's (fails closed).
+  if (subject !== null && payload.sub !== subject) refuse("it is for another person");
   const text = (x: unknown, max: number) => (typeof x === "string" && x ? x.slice(0, max) : undefined);
   return { ...(text(payload.ip, 64) ? { ip: text(payload.ip, 64) } : {}), ...(text(payload.ua, 400) ? { userAgent: text(payload.ua, 400) } : {}) };
 }

@@ -17,6 +17,7 @@ import * as integrations from "../convex/lib/integrationsAvailable.ts";
 import * as registry from "../recipes/index.ts";
 import type { AdditivePoint } from "../recipes/points.ts";
 import { slowPattern, unsafePattern } from "../recipes/regex.ts";
+import { parseRecipe } from "../recipes/md/parse.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
 const require = createRequire(import.meta.url);
@@ -218,6 +219,8 @@ test("a phrase pattern that can backtrack catastrophically is refused before it'
   const cases: Array<[string, boolean]> = [
     ["(a+)+", false], ["(a*)*", false], ["(a?)+", false], ["^(\\w+\\s?)*$", false], ["(.*a){12}", false], ["(?=(a+)+)b", false],
     ["(a|ab)+", false], ["(\\w|\\d)+", false], ["(a|)+", false], [".*.*", false], ["\\w+\\s?\\w+", false], ["(a)\\1", false],
+    ["a{0,30}a{0,30}a{0,30}", false], ["a{1,30}a{1,30}a{1,30}", false], ["a{1,2}".repeat(10), false], ["\\w{1,40}\\s?\\w{1,40}", false],
+    ["a{0,30}b{0,30}", true], ["\\d{1,3}\\d{1,3}", true], ["foo.*bars?", true],
     ["(a|b)+", true], ["\\w+ \\w+", true], ["book.*call", true], ["\\b(demo|features?)\\b", true], ["hope this (email )?finds you", true],
   ];
   assert.deepEqual(cases.map(([p]) => [p, unsafePattern(p) === null]), cases);
@@ -225,6 +228,17 @@ test("a phrase pattern that can backtrack catastrophically is refused before it'
   for (const d of recipe.settingsSchema.filter((x) => x.kind === "phrases")) assert.equal(unsafePattern(String(recipe.settings[d.key])), null, `${d.key} default`);
   assert.deepEqual(registry.parseOverrides(recipe, { pitchPhrases: "(demo+)+" }).errors.map((e) => e.key), ["pitchPhrases"]);
   assert.equal(slowPattern(".*.*.*x"), true);
+});
+
+test("parseRecipe times phrases defaults only when asked: a Convex query or mutation has a frozen clock", (t) => {
+  const markdown = readFileSync(new URL("../recipes/canon-base/recipe.md", import.meta.url), "utf8");
+  let reads = 0;
+  const now = Date.now.bind(Date);
+  t.mock.method(Date, "now", () => (reads++, now()));
+  assert.deepEqual(parseRecipe(markdown).problems.filter((p) => p.level === "error"), []);
+  assert.equal(reads, 0, "a mutation's parse runs no timed probe");
+  parseRecipe(markdown, { checkTiming: true });
+  assert.ok(reads > 0, "a script's parse times them");
 });
 
 test("a Clerk workspace starts on plain fields with default modules, and an untouched workspace keeps FSGTM's", async () => {

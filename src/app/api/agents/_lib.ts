@@ -1,3 +1,4 @@
+import { publicOrigin } from "../../../lib/httpOrigin.ts";
 import { randomBytes } from "node:crypto";
 import { clientIp, sha256 } from "../cli/_lib.ts";
 
@@ -56,12 +57,7 @@ export function hashClientIp(request: Request) {
 }
 
 /** Public base URL — same proxy-aware fallback the CLI pairing route uses. */
-export function siteBase(request: Request) {
-  return (
-    process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/+$/, "") ||
-    new URL(request.url).origin
-  );
-}
+export const siteBase = publicOrigin;
 
 /**
  * Default-deny enforcement for org-scoped surfaces: a self-registered agent

@@ -29,14 +29,14 @@ test("runPlays signs each request, sends the code once the runtime asks, and fai
     get: (_id, code) => ({ getEntrypoint: () => ({ run: async (settings, calls) => (await importCode((await code()).modules["recipe.js"])).run(settings, calls) as unknown[] }) }),
   };
   const sent: Array<{ code: boolean; status: number }> = [];
-  let secret = "test-secret";
+  let secret = "test-secret-0123456789";
   t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
     const res = await handle(new Request(url, init), { LOADER: loader, RECIPE_RUNTIME_SECRET: secret });
     sent.push({ code: "code" in JSON.parse(init.body as string).bundle, status: res.status });
     return res;
   });
   process.env.RECIPE_RUNTIME_URL = "https://runtime.test";
-  process.env.RECIPE_RUNTIME_SECRET = "test-secret";
+  process.env.RECIPE_RUNTIME_SECRET = "test-secret-0123456789";
   t.after(() => { delete process.env.RECIPE_RUNTIME_URL; delete process.env.RECIPE_RUNTIME_SECRET; });
 
   const { ref, calls } = dealPageBatch(4);
@@ -49,7 +49,7 @@ test("runPlays signs each request, sends the code once the runtime asks, and fai
   await runPlays(ctx, ref, calls, "org1");
   assert.deepEqual(sent.at(-1), { code: false, status: 200 }, "a bundle the runtime has seen isn't sent again");
   await assert.rejects(runPlays(ctx, ref, [{ fn: "nope" } as never], "org1"), (e) => e instanceof ConvexError && /nope/.test(String(e.data)));
-  secret = "another-secret";
+  secret = "another-secret-0123456789";
   await assert.rejects(runPlays(ctx, ref, calls, "org1"), (e) => e instanceof ConvexError && /401/.test(String(e.data)));
 });
 
@@ -84,7 +84,7 @@ export function run(_settings, calls) {
       };
     },
   };
-  const secret = "test-secret";
+  const secret = "test-secret-0123456789";
   const signedRun = async (payload: Record<string, unknown>) => {
     const body = JSON.stringify(payload);
     const ts = String(Date.now());
@@ -126,4 +126,42 @@ export function run(_settings, calls) {
   // Verify services/recipe-runtime declares zod explicitly in dependencies.
   const pkg = JSON.parse(readFileSync("services/recipe-runtime/package.json", "utf8")) as { dependencies?: Record<string, string> };
   assert.equal(typeof pkg.dependencies?.zod, "string");
+});
+
+test("the runtime refuses unsigned, oversized and short-secret requests before reading the body", async () => {
+  const secret = "test-secret-0123456789";
+  const loader: Loader = { get: () => { throw new Error("no isolate expected"); } };
+  let pulled = 0;
+  const stream = (bytes: number) => new ReadableStream<Uint8Array>({
+    pull(c) { pulled++; if (bytes <= 0) return c.close(); const n = Math.min(bytes, 65536); bytes -= n; c.enqueue(new Uint8Array(n).fill(32)); },
+  }, { highWaterMark: 0 });
+  const post = (headers: Record<string, string>, body: BodyInit, env = { LOADER: loader, RECIPE_RUNTIME_SECRET: secret }) =>
+    handle(new Request("https://runtime.test/run", { method: "POST", body, headers, duplex: "half" } as RequestInit), env);
+  assert.equal((await post({}, stream(10_000_000))).status, 401, "no signature headers");
+  assert.equal((await post({ [TIMESTAMP_HEADER]: "1", [SIGNATURE_HEADER]: "a".repeat(64) }, stream(10_000_000))).status, 401, "stale timestamp");
+  assert.equal(pulled, 0, "an unsigned body is never read");
+  const ts = String(Date.now());
+  const headers = { [TIMESTAMP_HEADER]: ts, [SIGNATURE_HEADER]: "a".repeat(64) };
+  assert.equal((await post({ ...headers, "content-length": "99999999" }, "{}")).status, 413, "declared length over the limit");
+  assert.equal((await post(headers, stream(3_000_000))).status, 413, "streamed body over the limit");
+  assert.ok(pulled < 3_000_000 / 65536, "the stream is cut off at the limit");
+  assert.equal((await post(headers, "{}", { LOADER: loader, RECIPE_RUNTIME_SECRET: "short" })).status, 500);
+  const body = "{}";
+  assert.equal((await post({ [TIMESTAMP_HEADER]: ts, [SIGNATURE_HEADER]: await sign(secret, ts, body) }, body)).status, 400, "a signed bad body still reaches validation");
+});
+
+test("a module isolate keeps the clock setter and the module's code apart", async () => {
+  let modules: Record<string, string> = {};
+  const loader: Loader = {
+    get: (_id, code) => ({ getEntrypoint: () => ({ run: async () => [], call: async () => { modules = (await code()).modules; return { ok: true, value: {} }; } }) }),
+  };
+  const secret = "test-secret-0123456789";
+  const code = "export const calls = { get: () => ({}) };";
+  const body = JSON.stringify({ bundle: { hash: await bundleHash(code), code }, isolate: "org1:system", call: "get", ctx: { now: 1, caller: { userId: "u1", role: "admin" }, args: {} }, reads: {} });
+  const ts = String(Date.now());
+  const res = await handle(new Request("https://runtime.test/module", { method: "POST", body, headers: { [TIMESTAMP_HEADER]: ts, [SIGNATURE_HEADER]: await sign(secret, ts, body) } }), { LOADER: loader, RECIPE_RUNTIME_SECRET: secret });
+  assert.equal(res.status, 200);
+  assert.deepEqual(Object.keys(modules).sort(), ["main.js", "module.js"], "no importable freeze module");
+  assert.doesNotMatch(modules["main.js"], /export (const|function|let) /, "main.js exports only its entrypoint class");
+  assert.match(modules["main.js"], /import\("\.\/module\.js"\)/, "the module loads after the freeze, not by a static import");
 });

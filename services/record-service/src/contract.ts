@@ -151,7 +151,8 @@ export const PrepareResearchBody = z.object({
 }).strict();
 export type PrepareResearchBody = z.infer<typeof PrepareResearchBody>;
 export const CommitResearchBody = z.object({ sessionId: WorkspaceId }).strict();
-export type ResearchCommitResult = { importedAccounts: number; total: number; done: boolean };
+/** `rejectedAccounts`: records the workspace refused and the commit skipped (absent when none). */
+export type ResearchCommitResult = { importedAccounts: number; total: number; done: boolean; rejectedAccounts?: number };
 
 /**
  * `upserted` = ids.length = distinct rows the batch landed on (new or existing,
@@ -713,7 +714,7 @@ export type Change = {
   seq: number;
   object: string; // "account" | "contact" | "workspace" | a defined object name
   id: string;
-  op: "upsert" | "edit" | "delete" | "rescore";
+  op: "upsert" | "edit" | "delete" | "rescore" | "merge";
   fields: string[];
   values: Record<string, unknown>;
   origin: string;
@@ -835,10 +836,33 @@ export const ProjectionSearchBody = z.object({
 export type ProjectionSearchBody = z.infer<typeof ProjectionSearchBody>;
 /** Convex's shard heads after a save; the projector pulls every shard it is behind on. `wait` answers after applying. */
 /** Convex's HTTP site, which the projector pulls from: https, or http on the loopback for local stacks. */
+const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
 const LedgerSourceUrl = z.string().max(500).url().refine((u) => {
   const url = new URL(u);
-  return url.protocol === "https:" || (url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname));
+  return url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK_HOSTS.includes(url.hostname));
 }, "must be https, or http on the loopback");
+
+/**
+ * Whether the projector may learn `u` from a nudge. The service sends its own
+ * bearer token to that URL, so a nudged source is limited to Convex's HTTP
+ * sites (`https://<deployment>.convex.site`), the loopback (local stacks), and
+ * the extra hostnames in `PROJECTOR_SOURCE_ALLOWLIST` (comma-separated). No
+ * credentials, query or fragment in the URL.
+ */
+export function ledgerSourceAllowed(u: string, extraHosts: readonly string[] = []): boolean {
+  let url: URL;
+  try {
+    url = new URL(u);
+  } catch {
+    return false;
+  }
+  if (url.username || url.password || url.search || url.hash) return false;
+  const host = url.hostname.toLowerCase();
+  if (LOOPBACK_HOSTS.includes(host)) return url.protocol === "http:" || url.protocol === "https:";
+  if (url.protocol !== "https:") return false;
+  if (/^[a-z0-9-]+\.convex\.site$/.test(host)) return true;
+  return extraHosts.some((h) => h.trim().toLowerCase() === host);
+}
 
 export const ProjectorNudgeBody = z.object({
   heads: z.record(z.string().regex(/^(1[0-5]|[0-9])$/), z.number().int().nonnegative()).optional(),

@@ -157,8 +157,8 @@ test("merge3 applies a change only one side made, marks a clash, and keeps text 
 test("a save runs the draft's evals in the runtime, and failing ones stop it until the admin saves anyway", async (t) => {
   const importCode = (code: string) => import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`) as Promise<{ run: (s: unknown, c: unknown) => unknown }>;
   const loader: Loader = { get: (_id, code) => ({ getEntrypoint: () => ({ run: async (s, c) => (await importCode((await code()).modules["recipe.js"])).run(s, c) as unknown[] }) }) };
-  const runtime = ((url: string, init?: RequestInit) => handle(new Request(url, init), { LOADER: loader, RECIPE_RUNTIME_SECRET: "test-secret" })) as typeof fetch;
-  Object.assign(process.env, { RECIPE_RUNTIME_URL: "https://runtime.test", RECIPE_RUNTIME_SECRET: "test-secret" });
+  const runtime = ((url: string, init?: RequestInit) => handle(new Request(url, init), { LOADER: loader, RECIPE_RUNTIME_SECRET: "test-secret-0123456789" })) as typeof fetch;
+  Object.assign(process.env, { RECIPE_RUNTIME_URL: "https://runtime.test", RECIPE_RUNTIME_SECRET: "test-secret-0123456789" });
   t.after(() => { delete process.env.RECIPE_RUNTIME_URL; delete process.env.RECIPE_RUNTIME_SECRET; });
   const w = workspace(loadConvex(["workspaceRecipes.ts", "recipes.ts", "lib/recipes.ts"], { "lib.ts": (r) => ({ ...r, getCurrentUser: async () => user, requireUser: async () => user, agentClientOf: async () => null }) }, { fetch: runtime }));
   const velocity = readFileSync("recipes/fsgtm-velocity-deal/recipe.md", "utf8");

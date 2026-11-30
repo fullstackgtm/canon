@@ -18,7 +18,12 @@ export function registerConnectorWebhookRoutes(http: HttpRouter) {
       if (Number(request.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) return Response.json({ error: "payload too large" }, { status: 413 });
       const body = await request.text();
       if (body.length > MAX_BODY_BYTES) return Response.json({ error: "payload too large" }, { status: 413 });
-      const id = decodeURIComponent(new URL(request.url).pathname.slice(CONNECTOR_WEBHOOK_PREFIX.length));
+      let id: string;
+      try {
+        id = decodeURIComponent(new URL(request.url).pathname.slice(CONNECTOR_WEBHOOK_PREFIX.length));
+      } catch {
+        return Response.json({ error: "invalid webhook path" }, { status: 400 });
+      }
       const stored = await ctx.runQuery(internal.connectors.webhookSecret, { linkId: id });
       const verdict = stored
         ? await verifyWebhook({

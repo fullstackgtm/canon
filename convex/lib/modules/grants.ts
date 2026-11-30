@@ -13,7 +13,8 @@ import type { MutationCtx, QueryCtx } from "../../_generated/server";
 import { derivedSecret } from "../runtimeConfig";
 import { hmacHex } from "../agents/grants";
 import { roleIn } from "../../permissions";
-import { grantFits, type ProposalRow } from "../../../modules/kernel/proposals.ts";
+import { grantFits, MAX_PROPOSAL_ROWS, type ProposalRow } from "../../../modules/kernel/proposals.ts";
+import { constantTimeEqual } from "../encryption.ts";
 import type { ModuleManifest } from "../../../modules/kernel/manifest.ts";
 
 export const MODULE_GRANT_MAX_DAYS = 90;
@@ -40,7 +41,7 @@ export const moduleGrantStateLabel: Record<ModuleGrantState, string> = {
 /** Whether the grant may approve anything now, apart from its module being on (the caller's scope says that). */
 export async function moduleGrantState(db: QueryCtx["db"], g: Doc<"moduleGrants">, key: string | null, now: number): Promise<ModuleGrantState> {
   if (g.revokedAt !== undefined) return "revoked";
-  if (!key || (await signModuleGrant({ ...g, grantId: g._id }, key)) !== g.signature) return "invalid";
+  if (!key || !constantTimeEqual(await signModuleGrant({ ...g, grantId: g._id }, key), g.signature)) return "invalid";
   if (g.expiresAt <= now) return "expired";
   const admin = await db.get(g.createdBy);
   return admin && (await roleIn({ db } as QueryCtx, admin, g.orgId)) === "admin" ? "live" : "lapsed";
@@ -86,7 +87,8 @@ export async function approveUnderModuleGrant(ctx: MutationCtx, g: Doc<"moduleGr
   const key = await moduleGrantKey();
   if (!key) throw new Error("module grant key missing");
   const now = Date.now();
-  const ops = await ctx.db.query("patchOperations").withIndex("by_patchPlanId", (q) => q.eq("patchPlanId", patchPlanId)).collect();
+  const ops = await ctx.db.query("patchOperations").withIndex("by_patchPlanId", (q) => q.eq("patchPlanId", patchPlanId)).take(MAX_PROPOSAL_ROWS + 1);
+  if (ops.length > MAX_PROPOSAL_ROWS) throw new Error("The module plan exceeds the proposal row limit");
   const hash = await grantPlanHash(patchPlanId, ops);
   const digest = await grantDigest(key, g, hash);
   await ctx.db.patch(patchPlanId, { status: "approved", approvedBy: g.createdBy, approvedAt: now, approvedOperationIds: ops.map((o) => o.packageOpId!).filter(Boolean), updatedAt: now });

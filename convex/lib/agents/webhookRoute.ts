@@ -20,7 +20,12 @@ export function registerAgentWebhookRoutes(http: HttpRouter) {
       if (Number(request.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) return Response.json({ error: "payload too large" }, { status: 413 });
       const body = await request.text();
       if (body.length > MAX_BODY_BYTES) return Response.json({ error: "payload too large" }, { status: 413 });
-      const id = decodeURIComponent(new URL(request.url).pathname.slice(WEBHOOK_PATH_PREFIX.length));
+      let id: string;
+      try {
+        id = decodeURIComponent(new URL(request.url).pathname.slice(WEBHOOK_PATH_PREFIX.length));
+      } catch {
+        return Response.json({ error: "invalid webhook path" }, { status: 400 });
+      }
       const stored = await ctx.runQuery(internal.agentTurns.webhookSecret, { agentId: id });
       const verdict = stored
         ? await verifyWebhook({

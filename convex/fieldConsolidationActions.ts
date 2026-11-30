@@ -9,6 +9,7 @@
  * - `writeRun` applies a run's writes (or undoes them) as one unit once a person approves it, a chunk at a time,
  *   through the engine's compare-and-set apply. It is the only function here that writes to a CRM.
  */
+import { salesforceUrl } from "./lib/salesforceUrl.ts";
 import { ConvexError, v } from "convex/values";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
@@ -84,9 +85,10 @@ type Reader = { total(): Promise<number | null>; pages(fields: string[]): AsyncG
 
 async function salesforce(ctx: ActionCtx, orgId: Id<"organizations">) {
   const { accessToken, instanceUrl } = await credentialsForOrg(ctx, orgId);
+  const origin = salesforceUrl(instanceUrl, true).origin;
   return async (path: string): Promise<any> => {
     for (let attempt = 0; ; attempt++) {
-      const res = await fetch(`${instanceUrl.replace(/\/$/, "")}${path}`, { headers: { Authorization: `Bearer ${accessToken}` } });
+      const res = await fetch(`${origin}${path}`, { redirect: "manual", headers: { Authorization: `Bearer ${accessToken}` } });
       if ((res.status === 429 || res.status === 503) && attempt < 5) {
         await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
         continue;

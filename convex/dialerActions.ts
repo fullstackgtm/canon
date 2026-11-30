@@ -7,6 +7,7 @@
  * answers, a transcript arrives after hangup) into the same `applyEvent`, so
  * the whole flow runs end to end without a phone.
  */
+import { readBoundedBytes } from "./lib/byteLimit.ts";
 import { integrationEnabled } from "./lib/integrationsAvailable.ts";
 
 import { ConvexError, v } from "convex/values";
@@ -301,9 +302,15 @@ export const saveRecording = internalAction({
     if (!existing || existing.recordingStorageId) return;
     const url = await telnyx().recordingUrl(args.recordingId);
     if (!url) return;
-    const response = await fetch(url);
+    const target = new URL(url);
+    if (target.protocol !== "https:" || target.username || target.password || target.port ||
+        !["telnyx.com", "telnyxcloudstorage.com"].some((domain) => target.hostname.endsWith(`.${domain}`))) {
+      throw new Error("Invalid recording download URL");
+    }
+    const response = await fetch(target, { redirect: "manual", signal: AbortSignal.timeout(30_000) });
     if (!response.ok) throw new Error(`Recording download failed (HTTP ${response.status})`);
-    const storageId = await ctx.storage.store(await response.blob());
+    const bytes = await readBoundedBytes(response, 50 * 1024 * 1024);
+    const storageId = await ctx.storage.store(new Blob([bytes], { type: response.headers.get("content-type") ?? "" }));
     await ctx.runMutation(internal.dialer.storeRecording, { callId: args.callId, storageId });
   },
 });

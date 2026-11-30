@@ -42,10 +42,15 @@ export async function sign(secret: string, timestamp: string, body: string): Pro
   return hex(await crypto.subtle.sign("HMAC", await key(secret, "sign"), utf8(`${timestamp}.${body}`)));
 }
 
+/** Whether the signature headers are present, well formed, and the timestamp within MAX_SKEW_MS of `now` (checked before the body is read). */
+export function signatureHeadersValid(timestamp: string | null, signature: string | null, now: number): boolean {
+  if (!timestamp || !signature || !/^\d{1,16}$/.test(timestamp) || !/^[0-9a-f]{64}$/.test(signature)) return false;
+  return Math.abs(now - Number(timestamp)) <= MAX_SKEW_MS;
+}
+
 /** Whether `signature` signs `timestamp.body`, and `timestamp` is within MAX_SKEW_MS of `now`. Constant-time on the MAC. */
 export async function verify(secret: string, timestamp: string | null, signature: string | null, body: string, now: number): Promise<boolean> {
-  if (!timestamp || !signature || !/^\d{1,16}$/.test(timestamp) || !/^[0-9a-f]{64}$/.test(signature)) return false;
-  if (Math.abs(now - Number(timestamp)) > MAX_SKEW_MS) return false;
+  if (!timestamp || !signature || !signatureHeadersValid(timestamp, signature, now)) return false;
   const mac = new Uint8Array(signature.match(/../g)!.map((h) => parseInt(h, 16)));
   return crypto.subtle.verify("HMAC", await key(secret, "verify"), mac, utf8(`${timestamp}.${body}`));
 }

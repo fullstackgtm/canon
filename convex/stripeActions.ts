@@ -194,9 +194,9 @@ export const getAuthUrl = action({
 
 /** The install callback: consume the one-time state, exchange the code, save the tokens. */
 export const exchangeCodeInternal = internalAction({
-  args: { code: v.string(), state: v.string() },
+  args: { code: v.string(), state: v.string(), userId: v.id("users"), orgId: v.id("organizations") },
   handler: async (ctx, args): Promise<{ ok: true } | { error: string }> => {
-    const grant = await ctx.runMutation(internal.stripe.consumeOAuthState, { state: args.state });
+    const grant = await ctx.runMutation(internal.stripe.consumeOAuthState, { state: args.state, userId: args.userId, orgId: args.orgId });
     if (!grant) return { error: "stripe_invalid_state" };
     const token = await stripeToken({ grant_type: "authorization_code", code: args.code });
     await ctx.runMutation(internal.stripe.storeOAuthTokens, {
@@ -209,6 +209,15 @@ export const exchangeCodeInternal = internalAction({
       livemode: token.livemode,
     });
     return { ok: true };
+  },
+});
+
+export const completeOAuth = action({
+  args: { code: v.string(), state: v.string() },
+  handler: async (ctx, args): Promise<{ ok: true } | { error: string }> => {
+    const user = await ctx.runQuery(internal.users.currentUser, {});
+    if (!user || !can(user, "integrations.manage")) return { error: "invalid_state" };
+    return ctx.runAction(internal.stripeActions.exchangeCodeInternal, { ...args, userId: user._id, orgId: user.orgId });
   },
 });
 
