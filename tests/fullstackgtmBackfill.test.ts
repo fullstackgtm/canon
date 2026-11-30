@@ -24,6 +24,7 @@ function contract(overrides: Partial<RevenueContract> = {}): RevenueContract {
     mrr: 1500,
     arr: 18000,
     billingInterval: "month",
+    renewal: false,
     lines: [{ priceId: "price_1", product: "Pro", quantity: 1, unitAmount: 1500, interval: "month" }],
     invoiceIds: ["in_1", "in_2", "in_3"],
     billed: 4500,
@@ -258,7 +259,7 @@ function stripeRevenueFetchStub(): typeof fetch {
       }));
       return json([
         ...monthly,
-        { id: "in_9", number: "INV-0099", status: "paid", amount_due: 5000, amount_paid: 5000, amount_remaining: 0, currency: "usd", created: 1767225600, customer: { id: "cus_1", name: "Globex Billing", email: "hank@globex.com" } },
+        { id: "in_9", number: "INV-0099", status: "paid", amount_due: 5000, amount_paid: 5000, amount_remaining: 0, currency: "usd", created: 1764547200, customer: { id: "cus_1", name: "Globex Billing", email: "hank@globex.com" } }, // 2025-12-01: before sub_1, so no contract covers it
       ]);
     }
     return new Response("no stub", { status: 404 });

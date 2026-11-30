@@ -16,7 +16,7 @@ import { getCurrentUser } from "./lib";
 import { clientFor } from "./records";
 import { accessFor } from "./permissions";
 import { may } from "./lib/access";
-import { insertDeal } from "./deals";
+import { insertDeal, requireDealEdit, saveDealEdit } from "./deals";
 import { orgPipelines } from "./pipelines";
 import { planDealCreate } from "./lib/pipelines";
 import { lookupCompanies, settle } from "./csvImports";
@@ -211,6 +211,7 @@ const bookingDealArg = v.object({
   mrrCents: v.optional(v.number()),
   arrCents: v.optional(v.number()),
   contractLengthMonths: v.optional(v.number()),
+  dealType: v.union(v.literal("new_business"), v.literal("renewal")),
 });
 
 /** Insert one closed-won deal per contract through the deal save path, and link the contract to it. */
@@ -238,7 +239,7 @@ export const book = internalMutation({
       }
       const plan = planDealCreate(pipelines, {
         name: row.deal.name, closeDate: row.deal.closeDate, stage: won.value, currency: row.deal.currency,
-        dealType: "new_business", revenueType: "recurring",
+        dealType: row.deal.dealType, revenueType: "recurring",
         ...(row.deal.amountCents !== undefined ? { amount: row.deal.amountCents } : {}),
       });
       if (!plan.ok) {
@@ -264,5 +265,51 @@ export const book = internalMutation({
       booked += 1;
     }
     return { booked, failed };
+  },
+});
+
+/**
+ * After an import, bring the deals already booked in line with their
+ * contracts: the amount (MRR at the start, in cents), MRR, ARR and whether it
+ * is a renewal. Written as the import's own source, so a value a person set on
+ * the deal keeps winning (lib/canon/personHold.ts).
+ */
+export const refreshBooked = internalMutation({
+  args: { orgId: v.id("organizations"), userId: v.id("users") },
+  handler: async (ctx, a) => {
+    // Importing is not permission to edit deals: a caller who may not edit them leaves the booked deals as they are.
+    const user = await ctx.db.get(a.userId);
+    if (!user || user.orgId !== a.orgId || !can(user, "deals.write")) return { updated: 0 };
+    const access = await accessFor(ctx, user);
+    if (access.preview || !may(access, "deal", "edit")) return { updated: 0 };
+    let updated = 0;
+    for await (const contract of ctx.db.query("revenueContracts").withIndex("by_orgId_and_stripeSubscriptionId", (q) => q.eq("orgId", a.orgId))) {
+      if (!contract.dealId) continue;
+      const deal = await ctx.db.get(contract.dealId);
+      if (!deal || deal.orgId !== a.orgId || deal.archivedAt) continue;
+      const planned = bookingDeal(contract);
+      if (!planned.ok) continue;
+      const want = planned.deal;
+      const edits: Record<string, string | number> = {};
+      if (want.amountCents !== undefined && deal.amount !== want.amountCents) edits.amount = want.amountCents;
+      if (deal.dealType !== want.dealType) edits.dealType = want.dealType;
+      const columns = {
+        ...(want.mrrCents !== undefined && deal.mrr !== want.mrrCents ? { mrr: want.mrrCents } : {}),
+        ...(want.arrCents !== undefined && deal.arr !== want.arrCents ? { arr: want.arrCents } : {}),
+      };
+      if (!Object.keys(edits).length && !Object.keys(columns).length) continue;
+      // A deal this caller may not see, or a field their role locks, stays as it is.
+      try {
+        requireDealEdit(access, deal, [...Object.keys(edits), ...Object.keys(columns)]);
+      } catch {
+        continue;
+      }
+      if (Object.keys(edits).length) {
+        await saveDealEdit(ctx, deal, { kind: "csv", ref: `csv:stripe:${contract.stripeSubscriptionId}`, actorId: a.userId }, edits);
+      }
+      if (Object.keys(columns).length) await ctx.db.patch(deal._id, columns);
+      updated += 1;
+    }
+    return { updated };
   },
 });

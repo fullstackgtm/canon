@@ -297,19 +297,38 @@ test("adding invoices never changes how many deals the backfill books", () => {
   }, settings);
 });
 
-test("a contract's Canon booking is its MRR at its start date, whatever invoices arrive", () => {
+test("a contract's booking is its opening MRR at its start date, and later invoices never move it", () => {
   hegel.test((tc) => {
     const { subscriptions, invoices } = revenueFixture(tc);
-    const cut = tc.draw(gs.integers({ minValue: 0, maxValue: invoices.length }));
-    const bookings = (rows: StripeRevenueInvoice[]) =>
-      buildRevenueContracts(subscriptions, rows).contracts.map((contract) => {
-        const out = bookingDeal(contract);
-        assert.ok(out.ok);
-        assert.equal(out.deal.closeDate, contract.startDate);
-        assert.equal(out.deal.amountCents, contract.mrr === undefined ? undefined : Math.round(contract.mrr * 100));
-        return out.deal;
-      });
-    assert.deepEqual(bookings(invoices), bookings(invoices.slice(0, cut)));
+    const late: StripeRevenueInvoice[] = Array.from({ length: tc.draw(gs.integers({ minValue: 0, maxValue: 4 })) }, (_, i) => {
+      const due = tc.draw(amount);
+      return { id: `in_late_${i}`, subscriptionId: `sub_${tc.draw(gs.integers({ minValue: 0, maxValue: Math.max(0, subscriptions.length - 1) }))}`, status: "paid", amountDue: due, amountPaid: due, amountRemaining: 0, periodStart: "2099-01-01" };
+    });
+    const before = buildRevenueContracts(subscriptions, invoices).contracts;
+    const after = buildRevenueContracts(subscriptions, [...invoices, ...late]).contracts;
+    assert.equal(after.length, before.length);
+    before.forEach((contract, i) => {
+      const out = bookingDeal(contract);
+      assert.ok(out.ok);
+      assert.equal(out.deal.closeDate, contract.startDate);
+      assert.equal(out.deal.amountCents, contract.mrr === undefined ? undefined : Math.round(contract.mrr * 100));
+      // A contract that already had a paid invoice keeps its opening amount.
+      const opened = invoices.some((inv) => inv.subscriptionId === contract.stripeSubscriptionId && inv.status === "paid" && inv.amountDue > 0);
+      if (opened) assert.equal(after[i]!.mrr, contract.mrr);
+      assert.equal(after[i]!.renewal, contract.renewal);
+    });
+  }, settings);
+});
+
+test("exactly the first contract of each customer books as new business, the rest as renewals", () => {
+  hegel.test((tc) => {
+    const { subscriptions, invoices } = revenueFixture(tc);
+    const people = subscriptions.map((s) => ({ ...s, customerName: tc.draw(gs.sampledFrom(["Acme", "Beta"])), startDate: tc.draw(gs.sampledFrom(["2025-01-01", "2025-06-01", "2026-01-01"])) }));
+    const { contracts } = buildRevenueContracts(people, invoices);
+    for (const name of new Set(contracts.map((c) => c.customerName))) {
+      const mine = contracts.filter((c) => c.customerName === name);
+      assert.equal(mine.filter((c) => !c.renewal).length, 1);
+    }
   }, settings);
 });
 

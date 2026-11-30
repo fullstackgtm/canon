@@ -34,6 +34,7 @@ const contractArg = v.object({
   mrr: v.optional(v.number()),
   arr: v.optional(v.number()),
   billingInterval: v.optional(v.string()),
+  renewal: v.optional(v.boolean()),
   lines: v.array(line),
   billed: v.number(),
   collected: v.number(),

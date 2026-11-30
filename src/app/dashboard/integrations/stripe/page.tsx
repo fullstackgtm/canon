@@ -69,7 +69,10 @@ export default function StripeImportPage() {
     setBusy("import");
     try {
       const result = await importRevenue({});
-      void toast.success(`Read ${result.contracts} subscriptions and ${result.invoices} invoices from Stripe`);
+      void toast.success(
+        `Read ${result.contracts} subscriptions and ${result.invoices} invoices from Stripe` +
+          (result.bookingsUpdated ? `; updated ${result.bookingsUpdated} booked ${result.bookingsUpdated === 1 ? "deal" : "deals"}` : ""),
+      );
       await load();
     } catch (cause) {
       void toast.error(getErrorMessage(cause));
@@ -187,7 +190,7 @@ export default function StripeImportPage() {
                             <td className="px-3 py-2">
                               <div className="font-medium">{r.deal.ok ? r.deal.deal.name : r.customerName ?? r.stripeSubscriptionId}</div>
                               <div className="text-xs text-muted-foreground">
-                                {r.deal.ok ? `Closed won · ${r.stripeStatus}` : r.deal.reason} · {r.stripeSubscriptionId}
+                                {r.deal.ok ? `Closed won · ${r.deal.deal.dealType === "renewal" ? "renewal" : "new business"} · ${r.stripeStatus}` : r.deal.reason} · {r.stripeSubscriptionId}
                               </div>
                             </td>
                             <td className={company.tone === "warn" ? "px-3 py-2 text-amber-700 dark:text-amber-400" : company.tone === "new" ? "px-3 py-2 text-muted-foreground" : "px-3 py-2"}>

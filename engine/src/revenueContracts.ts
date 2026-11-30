@@ -4,8 +4,10 @@
  * The rule this module encodes: ONE booking per commitment, never one per
  * invoice. Each Stripe subscription becomes one contract (start date, monthly
  * amount, open-ended until it is canceled or ends). Every invoice attaches to
- * the contract of its subscription. Invoices with no subscription are listed
- * for review and never become a booking on their own.
+ * the contract of its subscription. An invoice with no subscription attaches
+ * to the same customer's contract whose term covers its date; otherwise it is
+ * listed for review and never becomes a booking on their own. A contract's MRR
+ * is what it was sold at: its first paid invoice per month, not today's price.
  *
  * Pure: no I/O, no Node-only imports. Amounts are major units.
  */
@@ -52,6 +54,8 @@ export type StripeRevenueInvoice = StripeRevenueCustomer & {
   amountDue: number;
   amountPaid: number;
   amountRemaining: number;
+  /** The invoice's recurring subscription charges before tax, without prorations, setup fees or one-off items. Absent when the lines weren't read. */
+  recurringAmount?: number;
   currency?: string;
   /** YYYY-MM-DD */
   periodStart?: string;
@@ -79,6 +83,8 @@ export type RevenueContract = StripeRevenueCustomer & {
   arr?: number;
   /** The billing interval of the first recurring line, e.g. "month", "3 month", "year". */
   billingInterval?: string;
+  /** The same customer has a contract that started earlier: this one books as a renewal. */
+  renewal: boolean;
   lines: StripeRevenueLine[];
   invoiceIds: string[];
   billed: number;
@@ -90,9 +96,9 @@ export type RevenueContract = StripeRevenueCustomer & {
 
 export type RevenueImport = {
   contracts: RevenueContract[];
-  /** Every invoice, with the contract it attaches to (by subscription id) or none. */
+  /** Every invoice, with the contract it attaches to (by subscription id, else by customer and term) or none. */
   invoices: Array<StripeRevenueInvoice & { contractSubscriptionId?: string }>;
-  /** Invoices with no subscription: listed for review, never booked. */
+  /** Invoices no contract covers: listed for review, never booked. */
   unattached: StripeRevenueInvoice[];
 };
 
@@ -148,30 +154,43 @@ export function buildRevenueContracts(
   const sortedInvoices = [...new Map(invoices.map((i) => [i.id, i])).values()].sort((a, b) =>
     a.id.localeCompare(b.id),
   );
+  const known = new Set(sortedSubscriptions.map((s) => s.id));
+  const contractOf = new Map<string, string>();
+  for (const invoice of sortedInvoices) {
+    const id = invoice.subscriptionId && known.has(invoice.subscriptionId)
+      ? invoice.subscriptionId
+      : coveringSubscription(sortedSubscriptions, invoice);
+    if (id) contractOf.set(invoice.id, id);
+  }
   const bySubscription = new Map<string, StripeRevenueInvoice[]>();
   for (const invoice of sortedInvoices) {
-    if (!invoice.subscriptionId) continue;
-    const list = bySubscription.get(invoice.subscriptionId) ?? [];
-    list.push(invoice);
-    bySubscription.set(invoice.subscriptionId, list);
+    const id = contractOf.get(invoice.id);
+    if (!id) continue;
+    bySubscription.set(id, [...(bySubscription.get(id) ?? []), invoice]);
   }
-  const known = new Set(sortedSubscriptions.map((s) => s.id));
 
   const contracts: RevenueContract[] = sortedSubscriptions.map((subscription) => {
     const recurring = subscription.lines.filter((line) => line.interval);
     const monthly = recurring.map(monthlyAmount);
-    const mrr = monthly.some((value) => value === undefined)
+    const priced = monthly.some((value) => value === undefined)
       ? undefined
       : money(monthly.reduce<number>((sum, value) => sum + (value ?? 0), 0));
     const first = recurring[0];
     const billingInterval = first?.interval
       ? `${first.intervalCount && first.intervalCount > 1 ? `${first.intervalCount} ` : ""}${first.interval}`
       : undefined;
-    const attached = (bySubscription.get(subscription.id) ?? []).filter((i) => i.status !== "void" && i.status !== "draft");
-    const dates = attached
-      .map((i) => i.periodStart ?? i.createdAt)
-      .filter((d): d is string => Boolean(d))
-      .sort();
+    const all = bySubscription.get(subscription.id) ?? [];
+    const attached = all.filter((i) => i.status !== "void" && i.status !== "draft");
+    // What it was sold at: the first paid invoice of the subscription itself, per month of its interval.
+    // Its recurring lines only: a setup fee, tax or a prorated first period is not monthly revenue. An invoice with
+    // no full recurring charge (a proration alone) is skipped for the next one.
+    const recurringOf = (i: StripeRevenueInvoice) => i.recurringAmount ?? i.amountDue;
+    const opening = attached
+      .filter((i) => i.subscriptionId === subscription.id && i.status === "paid" && recurringOf(i) > 0)
+      .sort((a, b) => dayOf(a).localeCompare(dayOf(b)) || a.id.localeCompare(b.id))[0];
+    const months = first?.interval ? (MONTHS_PER[first.interval] ?? 0) * (first.intervalCount && first.intervalCount > 0 ? first.intervalCount : 1) : 0;
+    const mrr = priced === undefined ? undefined : opening && months > 0 ? money(recurringOf(opening) / months) : priced;
+    const dates = attached.map(dayOf).filter(Boolean).sort();
     return {
       customerId: subscription.customerId,
       customerName: subscription.customerName,
@@ -186,8 +205,11 @@ export function buildRevenueContracts(
       mrr,
       arr: mrr === undefined ? undefined : money(mrr * 12),
       billingInterval,
+      renewal: sortedSubscriptions.some(
+        (other) => other.id !== subscription.id && sameCustomer(other, subscription) && startsBefore(other, subscription),
+      ),
       lines: subscription.lines,
-      invoiceIds: (bySubscription.get(subscription.id) ?? []).map((i) => i.id),
+      invoiceIds: all.map((i) => i.id),
       billed: money(attached.reduce((sum, i) => sum + i.amountDue, 0)),
       collected: money(attached.reduce((sum, i) => sum + i.amountPaid, 0)),
       outstanding: money(attached.reduce((sum, i) => sum + i.amountRemaining, 0)),
@@ -198,14 +220,50 @@ export function buildRevenueContracts(
 
   return {
     contracts,
-    invoices: sortedInvoices.map((invoice) => ({
-      ...invoice,
-      ...(invoice.subscriptionId && known.has(invoice.subscriptionId)
-        ? { contractSubscriptionId: invoice.subscriptionId }
-        : {}),
-    })),
-    unattached: sortedInvoices.filter((invoice) => !invoice.subscriptionId || !known.has(invoice.subscriptionId)),
+    invoices: sortedInvoices.map((invoice) => {
+      const id = contractOf.get(invoice.id);
+      return { ...invoice, ...(id ? { contractSubscriptionId: id } : {}) };
+    }),
+    unattached: sortedInvoices.filter((invoice) => !contractOf.has(invoice.id)),
   };
+}
+
+/** The day an invoice is for: its service period's start, else when it was created. */
+function dayOf(invoice: StripeRevenueInvoice): string {
+  return invoice.periodStart ?? invoice.createdAt ?? "";
+}
+
+function customerKey(c: StripeRevenueCustomer): string | undefined {
+  if (c.customerId) return `id:${c.customerId}`;
+  const name = c.customerName?.trim().toLowerCase();
+  return name ? `name:${name}` : undefined;
+}
+
+function sameCustomer(a: StripeRevenueCustomer, b: StripeRevenueCustomer): boolean {
+  const ka = customerKey(a);
+  return ka !== undefined && ka === customerKey(b);
+}
+
+/** Earlier start, ties broken by id, so exactly one of two same-day contracts is the renewal. */
+function startsBefore(a: StripeRevenueSubscription, b: StripeRevenueSubscription): boolean {
+  const sa = a.startDate ?? "";
+  const sb = b.startDate ?? "";
+  return sa < sb || (sa === sb && a.id < b.id);
+}
+
+/**
+ * The subscription an invoice with no (known) subscription belongs to: the
+ * same customer's whose term covers the invoice's day, the latest-started
+ * one when several do. None when nothing covers it.
+ */
+function coveringSubscription(subscriptions: StripeRevenueSubscription[], invoice: StripeRevenueInvoice): string | undefined {
+  const day = dayOf(invoice);
+  if (!day) return undefined;
+  const covering = subscriptions.filter(
+    (s) => sameCustomer(s, invoice) && s.startDate !== undefined && s.startDate <= day && (s.endDate === undefined || day <= s.endDate),
+  );
+  covering.sort((a, b) => (startsBefore(a, b) ? 1 : -1));
+  return covering[0]?.id;
 }
 
 /** Contracts that are a real booking: they started (not incomplete) or collected money. */
@@ -228,6 +286,8 @@ export type BookingDeal = {
   arrCents?: number;
   /** Months between start and end, when the contract has an end. */
   contractLengthMonths?: number;
+  /** A later contract with a customer who had one before. */
+  dealType: "new_business" | "renewal";
 };
 
 /**
@@ -248,7 +308,7 @@ export function bookingCompany(
  * monthly booking (MRR), so later invoices never inflate it.
  */
 export function bookingDeal(
-  contract: Pick<RevenueContract, "customerName" | "customerDomain" | "customerEmail" | "startDate" | "endDate" | "currency" | "mrr" | "arr" | "billingInterval">,
+  contract: Pick<RevenueContract, "customerName" | "customerDomain" | "customerEmail" | "startDate" | "endDate" | "currency" | "mrr" | "arr" | "billingInterval"> & { renewal?: boolean },
 ): { ok: true; deal: BookingDeal } | { ok: false; reason: string } {
   if (!contract.startDate || !/^\d{4}-\d{2}-\d{2}$/.test(contract.startDate)) return { ok: false, reason: "The subscription has no start date" };
   const company = bookingCompany(contract)?.name;
@@ -267,6 +327,7 @@ export function bookingDeal(
     deal: {
       name: `${company ?? "Stripe customer"} · Stripe ${label === "subscription" ? "subscription" : `${label} subscription`}`.slice(0, 200),
       closeDate: contract.startDate,
+      dealType: contract.renewal ? "renewal" : "new_business",
       currency: (contract.currency ?? "usd").toUpperCase(),
       ...(mrrCents !== undefined ? { amountCents: mrrCents, mrrCents, arrCents: cents(contract.arr) ?? mrrCents * 12 } : {}),
       ...(contractLengthMonths !== undefined ? { contractLengthMonths } : {}),

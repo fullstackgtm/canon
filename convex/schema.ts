@@ -2111,6 +2111,8 @@ export default defineSchema({
     mrr: v.optional(v.number()),
     arr: v.optional(v.number()),
     billingInterval: v.optional(v.string()),
+    // The same customer had an earlier contract: this one books as a renewal.
+    renewal: v.optional(v.boolean()),
     lines: v.array(
       v.object({
         priceId: v.optional(v.string()),

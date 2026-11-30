@@ -253,6 +253,8 @@ test("fetchStripeRevenue reads every subscription and invoice, cents to major un
     return respond([
       // Newer API versions move the subscription under parent.subscription_details.
       { id: "in_1", parent: { subscription_details: { subscription: "sub_1" } }, status: "open", amount_due: 7500, amount_paid: 0, amount_remaining: 7500, currency: "usd", created: 1767225600, due_date: 1768435200, customer: "cus_1", customer_name: "Globex", customer_email: "a@globex.com" },
+      // Marked paid outside Stripe (a wire): Stripe reports amount_paid 0 and keeps amount_remaining.
+      { id: "in_2", lines: { data: [{ type: "subscription", amount: 5000, proration: false }, { type: "invoiceitem", amount: 2500 }] }, status: "paid", paid_out_of_band: true, amount_due: 7500, amount_paid: 0, amount_remaining: 7500, currency: "usd", created: 1769904000, customer: "cus_1" },
       { amount_due: 1 },
     ]);
   }) as typeof fetch;
@@ -279,7 +281,8 @@ test("fetchStripeRevenue reads every subscription and invoice, cents to major un
       ],
     },
   ]);
-  assert.equal(invoices.length, 1);
+  assert.equal(invoices.length, 2);
+  assert.deepEqual([invoices[1].amountPaid, invoices[1].amountRemaining, invoices[1].recurringAmount], [75, 0, 50]);
   assert.equal(invoices[0].subscriptionId, "sub_1");
   assert.equal(invoices[0].amountDue, 75);
   assert.equal(invoices[0].amountRemaining, 75);
@@ -337,10 +340,53 @@ test("bookingDeal names the deal by customer, books MRR in cents and skips free-
   const base = { customerName: "Acme", customerDomain: "acme.io", startDate: "2026-03-01", currency: "usd", mrr: 2500.5, arr: 30006, billingInterval: "month" };
   const out = bookingDeal(base);
   assert.ok(out.ok);
-  assert.deepEqual(out.deal, { name: "Acme · Stripe monthly subscription", closeDate: "2026-03-01", currency: "USD", amountCents: 250050, mrrCents: 250050, arrCents: 3000600 });
+  assert.deepEqual(out.deal, { name: "Acme · Stripe monthly subscription", closeDate: "2026-03-01", dealType: "new_business", currency: "USD", amountCents: 250050, mrrCents: 250050, arrCents: 3000600 });
   assert.equal(bookingDeal({ ...base, billingInterval: "3 month" }).ok && (bookingDeal({ ...base, billingInterval: "3 month" }) as { deal: { name: string } }).deal.name, "Acme · Stripe every 3 months subscription");
   assert.equal((bookingDeal({ ...base, endDate: "2027-03-01" }) as { deal: { contractLengthMonths?: number } }).deal.contractLengthMonths, 12);
   assert.deepEqual(bookingDeal({ ...base, startDate: undefined }), { ok: false, reason: "The subscription has no start date" });
   assert.deepEqual(bookingCompany({ customerName: "Jo", customerDomain: "gmail.com" }), { name: "Jo" });
   assert.deepEqual(bookingCompany({ customerDomain: "acme.io" }), { name: "acme.io", domain: "acme.io" });
+});
+
+test("booking follows what was sold and paid: opening MRR, invoices marked paid, overlapping one-off invoices, renewals", async () => {
+  const { buildRevenueContracts, bookingDeal } = await import("../engine/src/revenueContracts.ts");
+  const sub = (id: string, startDate: string, endDate: string | undefined, unitAmount: number) => ({
+    id, status: endDate ? "canceled" : "active", customerId: "cus_c", customerName: "Convoso", startDate, endDate,
+    lines: [{ quantity: 1, unitAmount, interval: "month" }],
+  });
+  const inv = (id: string, periodStart: string, amountDue: number, subscriptionId?: string, status = "paid") => ({
+    id, customerId: "cus_c", customerName: "Convoso", subscriptionId, status, amountDue, amountPaid: status === "paid" ? amountDue : 0, amountRemaining: status === "paid" ? 0 : amountDue, periodStart,
+  });
+  const { contracts, unattached } = buildRevenueContracts(
+    [sub("sub_old", "2024-05-23", "2024-07-01", 5500), sub("sub_new", "2026-03-06", "2026-10-09", 5000)],
+    [
+      inv("in_1", "2024-05-24", 5500, "sub_old"),
+      inv("in_2", "2026-03-06", 25000, "sub_new"),
+      inv("in_3", "2026-04-06", 25000, "sub_new"),
+      inv("in_4", "2026-06-06", 15000), // no subscription, inside sub_new's term
+      inv("in_5", "2024-08-22", 5500), // no subscription, after sub_old ended
+      inv("in_6", "2026-07-06", 25000, "sub_new", "void"),
+    ],
+  );
+  const byId = Object.fromEntries(contracts.map((c) => [c.stripeSubscriptionId, c]));
+  // Sold at $25,000/mo though the price today is $5,000.
+  assert.equal(byId.sub_new!.mrr, 25000);
+  assert.equal(byId.sub_new!.collected, 65000);
+  assert.ok(byId.sub_new!.invoiceIds.includes("in_4"));
+  assert.deepEqual(unattached.map((i) => i.id), ["in_5"]);
+  assert.equal(byId.sub_old!.renewal, false);
+  assert.equal(byId.sub_new!.renewal, true);
+  const deal = bookingDeal(byId.sub_new!);
+  assert.ok(deal.ok);
+  assert.equal(deal.deal.dealType, "renewal");
+  assert.equal(deal.deal.amountCents, 2500000);
+});
+
+test("opening MRR counts recurring lines only: a setup fee or a proration-only first invoice is not monthly revenue", async () => {
+  const { buildRevenueContracts } = await import("../engine/src/revenueContracts.ts");
+  const sub = { id: "sub_s", status: "active", customerId: "cus_s", startDate: "2026-01-01", lines: [{ quantity: 1, unitAmount: 100, interval: "month" }] };
+  const paid = (id: string, periodStart: string, amountDue: number, recurringAmount: number) =>
+    ({ id, subscriptionId: "sub_s", customerId: "cus_s", status: "paid", amountDue, amountPaid: amountDue, amountRemaining: 0, recurringAmount, periodStart });
+  const { contracts } = buildRevenueContracts([sub], [paid("in_a", "2026-01-01", 40, 0), paid("in_b", "2026-01-15", 300, 100)]);
+  assert.equal(contracts[0]!.mrr, 100);
 });

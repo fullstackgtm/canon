@@ -483,7 +483,7 @@ export const importRevenue = action({
   args: {},
   handler: async (
     ctx,
-  ): Promise<{ contracts: number; invoices: number; attached: number; unattached: number }> => {
+  ): Promise<{ bookingsUpdated: number; contracts: number; invoices: number; attached: number; unattached: number }> => {
     const user = await requireManagerUser(ctx);
     await ctx.runQuery(internal.permissions.requireUnrestrictedPrincipal, { orgId: user.orgId, userId: user._id, what: "the Stripe revenue import" });
     const options = await stripeOptionsForOrg(ctx, user.orgId);
@@ -508,6 +508,7 @@ export const importRevenue = action({
           mrr: c.mrr,
           arr: c.arr,
           billingInterval: c.billingInterval,
+          renewal: c.renewal,
           lines: c.lines,
           billed: c.billed,
           collected: c.collected,
@@ -543,7 +544,10 @@ export const importRevenue = action({
         })),
       });
     }
+    // Deals booked earlier follow the contract's corrected amount and renewal flag.
+    const { updated } = await ctx.runMutation(internal.stripeBookings.refreshBooked, { orgId: user.orgId, userId: user._id });
     return {
+      bookingsUpdated: updated,
       contracts: revenue.contracts.length,
       invoices: revenue.invoices.length,
       attached: revenue.invoices.length - revenue.unattached.length,
