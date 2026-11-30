@@ -293,6 +293,17 @@ export const getTokenByHash = internalQuery({
   },
 });
 
+export const revokeFromServer = mutation({
+  args: { tokenHash: v.string() },
+  handler: async (ctx, args): Promise<boolean> => {
+    await requireAuthBroker(ctx);
+    const token = await ctx.runQuery(internal.cliAuth.getTokenByHash, args);
+    if (!token) return false;
+    await ctx.db.patch(token._id, { revokedAt: Date.now() });
+    return true;
+  },
+});
+
 /** Raw provider credentials bypass record and field visibility. */
 export const requireProviderPrincipal = internalQuery({
   args: { orgId: v.id("organizations"), userId: v.id("users") },

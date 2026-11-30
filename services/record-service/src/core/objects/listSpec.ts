@@ -12,6 +12,7 @@
  * Pure: no database access, no Node-only imports. The record service imports
  * a generated copy (scripts/sync-object-core.ts).
  */
+import { fnv1a32 } from "../portable/hash.ts";
 import { project, titleOf, type FoldState, type Lifecycle } from "./fold.ts";
 import { resolveObjectDef, STANDARD_OBJECTS, ASSOCIATION_OBJECT, CUSTOM_FIELD_API_NAME, isMultiValueType, type FieldDef, type FieldId, type FieldType, type FieldValue, type ResolvedObjectDef } from "./registry.ts";
 import type { FilterOp } from "../kernel/reportLanguage.ts";
@@ -265,12 +266,7 @@ function compileFilter(columns: ReadonlyMap<string, ListColumn>, f: ListFilter):
 
 /** FNV-1a over a string, as base 36: a short stable key, the same in every runtime. */
 function hashKey(s: string): string {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return (h >>> 0).toString(36);
+  return fnv1a32(s).toString(36);
 }
 
 function utf8ToBase64Url(text: string): string {

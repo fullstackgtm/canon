@@ -76,7 +76,7 @@ function emptyUserReadiness() {
   };
 }
 
-async function roster(ctx: QueryCtx, orgId: Id<"organizations">, limit: number) {
+async function workspaceRoster(ctx: QueryCtx, orgId: Id<"organizations">, limit: number) {
   const [home, memberships] = await Promise.all([
     ctx.db.query("users").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).take(limit),
     ctx.db.query("orgMemberships").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).take(limit),
@@ -94,6 +94,11 @@ async function roster(ctx: QueryCtx, orgId: Id<"organizations">, limit: number) 
       role: m.role, isActive: m.isActive, createdAt: m.createdAt, deactivatedBy: m.deactivatedBy,
     });
   }
+  return { home, byId };
+}
+
+async function roster(ctx: QueryCtx, orgId: Id<"organizations">, limit: number) {
+  const { byId } = await workspaceRoster(ctx, orgId, limit);
   return [...byId.values()].slice(0, limit);
 }
 
@@ -416,18 +421,21 @@ export const importReportingLines = mutation({
     const actor = await requireUser(ctx);
     if (!can(actor, "team.edit")) throw new ConvexError(refusal("team.edit"));
     if (args.rows.length > 500) throw new ConvexError("Import at most 500 reporting lines at a time");
-    const members = await ctx.db.query("users").withIndex("by_orgId", (q) => q.eq("orgId", actor.orgId)).take(1000);
-    const byEmail = new Map(members.map((m) => [m.email.toLowerCase(), m]));
+    const { home, byId } = await workspaceRoster(ctx, actor.orgId, 1000);
+    // Reporting lines live on home user rows. Managers may belong to the workspace through a secondary membership.
+    const homeByEmail = new Map(home.map((m) => [m.email.toLowerCase(), m]));
+    const managersByEmail = new Map([...byId.values()].map((m) => [m.email.toLowerCase(), m]));
     const bases = await roleBasesOf(ctx, actor.orgId);
-    const lines = new Map<string, Id<"users"> | null>();
+    const lines = new Map<Id<"users">, Id<"users"> | null>();
     const out: Array<{ row: number; email: string; status: "set" | "cleared" | "unchanged" | "refused"; manager?: string; message?: string }> = [];
     for (const [i, r] of args.rows.entries()) {
       const row = i + 2;
       const email = r.email.trim().toLowerCase();
       const managerEmail = r.managerEmail.trim().toLowerCase();
-      const member = byEmail.get(email);
+      const member = homeByEmail.get(email);
       if (!member) { out.push({ row, email, status: "refused", message: `No member has the email ${email}` }); continue; }
-      const manager = managerEmail ? byEmail.get(managerEmail) : null;
+      const homeManager = homeByEmail.get(managerEmail);
+      const manager = managerEmail ? (homeManager ? byId.get(homeManager._id) : managersByEmail.get(managerEmail)) : null;
       if (managerEmail && !manager) { out.push({ row, email, status: "refused", message: `No member has the email ${managerEmail}` }); continue; }
       const now = lines.has(member._id) ? lines.get(member._id) : member.managerId ?? null;
       if (!manager) {
@@ -445,7 +453,7 @@ export const importReportingLines = mutation({
     }
     if (args.apply) {
       for (const [id, managerId] of lines) {
-        const member = members.find((m) => m._id === id)!;
+        const member = byId.get(id)!;
         if ((member.managerId ?? null) !== managerId) await ctx.db.patch(member._id, { managerId: managerId ?? undefined });
       }
     }

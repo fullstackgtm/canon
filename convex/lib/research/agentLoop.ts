@@ -11,6 +11,7 @@
  * read, or kept as the search engine's own snippets, before anything is quoted.
  * A finding without a verbatim quote is never returned as an answer.
  */
+import { fnv1a } from "../../../engine/src/portable/hash.ts";
 import type { FactualExtractor } from "./factualExtraction.ts";
 import { clairicInput } from "../../../services/recipe-runtime/src/extractionProtocol.ts";
 import type { ScalarFactValue as FactValue } from "../canon/policy.ts";
@@ -331,9 +332,7 @@ export const PROMPT_VERSION: string = (() => {
     JSON.stringify(stepSchema(classify, true, true)),
     JSON.stringify(stepSchema(qa, false, false)),
   ].join("\n");
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
-  return `research-step:${(h >>> 0).toString(16).padStart(8, "0")}`;
+  return `research-step:${fnv1a(text)}`;
 })();
 
 let factualVersion: string | undefined;
@@ -345,9 +344,7 @@ export function factualPromptVersion(): string {
     JSON.stringify(navigationSchema(true, true)),
     ...(["text", "number"] as const).map((answerType) => JSON.stringify(clairicInput({ op: "extract", state: page.text, subject: "Example", question: spec.question, answerType }))),
   ].join("\n");
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
-  factualVersion = `clairic-navigation:${(h >>> 0).toString(16).padStart(8, "0")}`;
+  factualVersion = `clairic-navigation:${fnv1a(text)}`;
   return factualVersion;
 }
 

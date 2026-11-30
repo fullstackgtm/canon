@@ -6,6 +6,7 @@
  * email, LinkedIn URL, then account + name).
  */
 import type { AccountInput, ContactInput } from "./recordContract.ts";
+import { fnv1a32 } from "../../engine/src/portable/hash.ts";
 
 export type Person = {
   fullName: string;
@@ -69,12 +70,7 @@ export function peopleToRecords(people: Person[]): { accounts: AccountInput[]; c
  */
 export function batchKey(jobId: string, kind: string, records: unknown[]): string {
   const text = JSON.stringify(records);
-  let a = 0x811c9dc5;
   let b = 0x01000193;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text.charCodeAt(i);
-    a = Math.imul(a ^ ch, 0x01000193) >>> 0;
-    b = Math.imul(b ^ ch, 0x5bd1e995) >>> 0;
-  }
-  return `populate:${jobId}:${kind}:${records.length}:${a.toString(36)}${b.toString(36)}`;
+  for (let i = 0; i < text.length; i++) b = Math.imul(b ^ text.charCodeAt(i), 0x5bd1e995);
+  return `populate:${jobId}:${kind}:${records.length}:${fnv1a32(text).toString(36)}${(b >>> 0).toString(36)}`;
 }

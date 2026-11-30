@@ -16,6 +16,7 @@
  * Pure apart from writeImportRow, which runs against PartyStores. No Node-only
  * imports: Convex actions, mutations and the browser share it.
  */
+import { fnv1a, fnv1a32 } from "../../../engine/src/portable/hash.ts";
 import { ensureEntity } from "../canon/ledger.ts";
 import { accountExternalIds, contactExternalIds, normalizeDomain, normalizeEmail } from "../canon/identity.ts";
 import {
@@ -654,12 +655,7 @@ export function summarize(outcomes: readonly Summarizable[]): ImportPreview {
 
 /** A stable digest of a file (FNV-1a, two seeds): the same file is the same import. */
 export function importIdOf(object: string, text: string): string {
-  const fnv = (seed: number) => {
-    let h = seed;
-    for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
-    return (h >>> 0).toString(16).padStart(8, "0");
-  };
-  return `${object}-${fnv(0x811c9dc5)}${fnv(0x01000193)}`;
+  return `${object}-${fnv1a(text)}${fnv1a32(text, 0x01000193).toString(16).padStart(8, "0")}`;
 }
 
 /** A company or person row to write. */

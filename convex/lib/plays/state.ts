@@ -1,3 +1,4 @@
+import { fnv1a32 } from "../../../engine/src/portable/hash.ts";
 import { z } from "zod";
 import type { Doc } from "../../_generated/dataModel";
 import { RESEARCH_STALL_MS } from "./runs.ts";
@@ -129,9 +130,7 @@ export function selectStateSources(sources: readonly StateSource[], budget = 60_
 
 export function stateInputHash(input: unknown): string {
   const text = JSON.stringify(input);
-  let hash = 2166136261;
-  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
-  return `ds1:${(hash >>> 0).toString(16)}`;
+  return `ds1:${fnv1a32(text).toString(16)}`;
 }
 
 export function statePrompt(framework: QualificationFramework, sources: readonly StateSource[], coverage: DealState["coverage"], previous: readonly Concern[], terms: readonly DealTerm[] = []) {

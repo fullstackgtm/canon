@@ -11,6 +11,8 @@
  * so A~B by email and B~C by name is one group of three. Each group carries every reason that linked it.
  */
 
+import { bareDomain as domainKey } from "../portable/domain.ts";
+
 export type DuplicateObject = "account" | "contact";
 export type MatchReason = "email" | "linkedin" | "domain" | "name_at_company" | "name" | "domain_family";
 
@@ -62,9 +64,7 @@ export function linkedinKey(url: string | null | undefined): string {
   return (url ?? "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^(www|[a-z]{2})\./, "").replace(/[?#].*$/, "").replace(/\/+$/, "");
 }
 
-export function domainKey(domain: string | null | undefined): string {
-  return (domain ?? "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "");
-}
+export { domainKey };
 
 const SECOND_LEVEL = new Set(["co", "com", "org", "net", "gov", "edu", "ac"]);
 

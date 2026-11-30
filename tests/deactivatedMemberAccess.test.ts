@@ -5,9 +5,10 @@
  * workspaces turned off in one keeps the other.
  */
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import test from "node:test";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
+import { POST as revokeToken } from "../src/app/api/cli/token/revoke/route.ts";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const FILES = [
@@ -106,6 +107,55 @@ test("a member turned off on the Team page can't use their paired token on any p
   // Bo's token paired in Beta, where Bo is still an admin, keeps working.
   assert.equal(await outcome(db, "cliAuthActions.mintProviderToken", { cliToken: T.boBeta, provider: "salesforce" }), "authenticated");
   assert.equal(await outcome(db, "agentIdentity.resolveCliToken", { cliToken: T.boBeta }), "authenticated");
+});
+
+test("a paired bearer can revoke only itself and revoked tokens count as failed auth", async (t) => {
+  const db = workspace();
+  const env = process.env;
+  const issuer = "https://test.example/service";
+  process.env = {
+    ...env,
+    CANON_CLIENT_IP_HEADER: "x-forwarded-for",
+    CANON_SERVICE_JWT_ISSUER: issuer,
+    CANON_SERVICE_JWT_PRIVATE_KEY: generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+    NEXT_PUBLIC_CONVEX_URL: "https://convex.example",
+  };
+  t.after(() => { process.env = env; });
+  let attempts = 0;
+  t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+    attempts++;
+    assert.equal(input, "https://convex.example/api/mutation");
+    const { path, args: [args] } = JSON.parse(String(init.body));
+    assert.equal(path, "cliAuth:revokeFromServer");
+    const authorization = new Headers(init.headers).get("Authorization");
+    assert.ok(authorization);
+    const { sub: subject, iss } = JSON.parse(Buffer.from(authorization.split(".")[1]!, "base64url").toString());
+    const value = await call(db, { subject, issuer: iss }, "cliAuth.revokeFromServer", args);
+    return Response.json({ status: "success", value, logLines: [] });
+  });
+
+  const revoke = (token?: string) => revokeToken(new Request("https://canon.example/api/cli/token/revoke", {
+    method: "POST",
+    headers: { "x-forwarded-for": "192.0.2.73", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify({ cliTokenId: "tok-bo-beta", tokenHash: sha(T.boBeta) }),
+  }));
+  const auth = (cliToken: string) => call(db, undefined, "agentIdentity.resolveCliToken", { cliToken });
+
+  await assert.rejects(call(db, ADA, "cliAuth.revokeFromServer", { tokenHash: sha(T.boAcme) }));
+  assert.ok(await auth(T.boAcme));
+  assert.equal((await revoke()).status, 401);
+  assert.equal((await revoke("fsgtm_unknown")).status, 401);
+  const response = await revoke(T.boAcme);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await response.json(), { ok: true });
+  assert.equal(await auth(T.boAcme), null);
+  assert.equal(typeof (await db.get("tok-bo-acme"))!.revokedAt, "number");
+  assert.ok(await auth(T.boBeta));
+  for (let i = 0; i < 28; i++) assert.equal((await revoke(T.boAcme)).status, 401);
+  assert.equal(attempts, 30);
+  assert.equal((await revoke(T.boAcme)).status, 429);
+  assert.equal(attempts, 30);
 });
 
 test("turning a member off revokes what Canon issued them there, and turning them back on doesn't restore it", async () => {

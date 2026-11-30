@@ -10,6 +10,7 @@
  * dimension at a time (see splitFilters), until each slice is exhausted or
  * cannot be split further. There is no CanonCRM-side volume cap.
  */
+import { fnv1a32 } from "../../engine/src/portable/hash.ts";
 import type { Icp } from "../../engine/src/icp.ts";
 import { employeeBandsToRange } from "../../engine/src/icp.ts";
 import type { AccountInput, ContactInput } from "./recordContract.ts";
@@ -290,7 +291,5 @@ export async function leadsforgeTam(opts: {
 /** Short stable key for a filter set (idempotency keys, logs). FNV-1a over canonical JSON. */
 export function filtersKey(f: LeadsforgeFilters): string {
   const canon = JSON.stringify(f, Object.keys(f).sort());
-  let h = 0x811c9dc5;
-  for (let i = 0; i < canon.length; i++) h = Math.imul(h ^ canon.charCodeAt(i), 0x01000193) >>> 0;
-  return h.toString(36);
+  return fnv1a32(canon).toString(36);
 }

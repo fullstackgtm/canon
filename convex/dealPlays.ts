@@ -23,7 +23,7 @@ import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { callerClient, requireCaller } from "./records";
 import { isRestricted, may, type Access } from "./lib/access";
-import { dealVisible, principalAccess } from "./permissions";
+import { dealVisible, principalAccess, requireWriteAccess } from "./permissions";
 import { crmRolesOf, dealOfStream, mayEdit, type CrmRole } from "./dealCommittee";
 import { peopleOfCompany, rowsById } from "./associations";
 import { activitiesForRecord } from "./activityTargets";
@@ -188,13 +188,25 @@ const sourceUrlOf = (raw: string | undefined) => {
   return url && url.length <= SHORT_MAX * 10 ? url : null;
 };
 
+async function requirePlayEdit(
+  ctx: MutationCtx,
+  { orgId, userId, streamId }: { orgId: Id<"organizations">; userId: Id<"users">; streamId: string },
+  operation: string,
+) {
+  const user = await memberInOrg(ctx, userId, orgId);
+  const deal = user ? await dealOfStream(ctx, orgId, streamId) : null;
+  if (!user || !deal) throw new ConvexError("Deal not found");
+  const access = await requireWriteAccess(ctx, user);
+  if (!dealVisible(access, deal) || !may(access, "deal", "edit") || !mayEdit(user, deal)) {
+    throw new ConvexError(`Only admins, managers and the deal's owner can ${operation}`);
+  }
+  return { user, deal };
+}
+
 export const apply = internalMutation({
   args: { orgId: v.id("organizations"), userId: v.id("users"), streamId: v.string(), command },
   handler: async (ctx, args) => {
-    const user = await memberInOrg(ctx, args.userId, args.orgId);
-    const deal = user ? await dealOfStream(ctx, args.orgId, args.streamId) : null;
-    if (!user || !deal) throw new ConvexError("Deal not found");
-    if (!mayEdit(user, deal)) throw new ConvexError("Only admins, managers and the deal's owner can change its play");
+    const { user, deal } = await requirePlayEdit(ctx, args, "change its play");
     const play = await ensurePlay(ctx, args.orgId, user, deal, args.streamId);
     const now = Date.now();
     const c = args.command;
@@ -668,10 +680,7 @@ function withAnswers(prep: Prep, answers: NonNullable<Doc<"dealPlays">["answers"
 export const claimResearch = internalMutation({
   args: { orgId: v.id("organizations"), userId: v.id("users"), streamId: v.string() },
   handler: async (ctx, args): Promise<number> => {
-    const user = await memberInOrg(ctx, args.userId, args.orgId);
-    const deal = user ? await dealOfStream(ctx, args.orgId, args.streamId) : null;
-    if (!user || !deal) throw new ConvexError("Deal not found");
-    if (!mayEdit(user, deal)) throw new ConvexError("Only admins, managers and the deal's owner can research its account");
+    const { user, deal } = await requirePlayEdit(ctx, args, "research its account");
     const play = await ensurePlay(ctx, args.orgId, user, deal, args.streamId);
     const now = Date.now();
     if (play.research?.status === "running" && now - play.research.startedAt < RESEARCH_STALL_MS) throw new ConvexError("Research is already running for this deal");
@@ -702,10 +711,7 @@ export const failResearch = internalMutation({
 export const claimPeopleResearch = internalMutation({
   args: { orgId: v.id("organizations"), userId: v.id("users"), streamId: v.string(), contactIds: v.array(v.string()), onCredits: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<{ startedAt: number; runIds: Id<"researchRuns">[]; note: string | null }> => {
-    const user = await memberInOrg(ctx, args.userId, args.orgId);
-    const deal = user ? await dealOfStream(ctx, args.orgId, args.streamId) : null;
-    if (!user || !deal) throw new ConvexError("Deal not found");
-    if (!mayEdit(user, deal)) throw new ConvexError("Only admins, managers and the deal's owner can research its people");
+    const { user, deal } = await requirePlayEdit(ctx, args, "research its people");
     const play = await ensurePlay(ctx, args.orgId, user, deal, args.streamId);
     const now = Date.now();
     const last = play.peopleResearch;
