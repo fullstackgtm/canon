@@ -14,6 +14,7 @@
  *
  * Pure apart from `fetch`, which Node and the Convex runtime both provide.
  */
+import { ipIsPrivate, parseIpv4 } from "../portable/ipAddress.ts";
 import { foldText, quoteFound } from "../../../modules/kernel/evidence.ts";
 
 export const ENTITY_STATUSES = ["owned", "divested", "not_owned", "sale_pending"] as const;
@@ -108,6 +109,11 @@ export function allCitations(r: GroupResearch): Citation[] {
   ];
 }
 
+function decodeCodePoint(codePoint: number): string {
+  if (codePoint < 0 || codePoint > 0x10ffff || (codePoint >= 0xd800 && codePoint <= 0xdfff)) return "�";
+  return String.fromCodePoint(codePoint);
+}
+
 /** HTML to readable text: drops scripts, styles and tags, decodes the common entities. */
 export function htmlToText(html: string): string {
   return html
@@ -120,27 +126,74 @@ export function htmlToText(html: string): string {
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&#8211;|&#8212;|&ndash;|&mdash;/g, "-")
-    .replace(/&#x([0-9a-f]+);/gi, (_, h: string) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d: string) => String.fromCodePoint(Number(d)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, h: string) => decodeCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d: string) => decodeCodePoint(Number(d)))
     .replace(/\s+/g, " ")
     .trim();
 }
 
 export type PageReader = (url: string) => Promise<{ ok: true; text: string } | { ok: false; detail: string }>;
 
-/** Reads a page with a browser-like user agent; many company sites refuse obvious bots. */
-export const fetchPage: PageReader = async (url) => {
+export const MAX_PAGE_BYTES = 2 * 1024 * 1024;
+const PAGE_REDIRECTS = new Set([301, 302, 303, 307, 308]);
+
+function assertPublicResearchUrl(url: URL): void {
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+    throw new Error("Research pages require an HTTP(S) URL without credentials.");
+  }
+  const host = url.hostname.toLowerCase().replace(/\.$/, "").replace(/^\[|\]$/g, "");
+  const literal = parseIpv4(host) || host.includes(":");
+  if (literal ? ipIsPrivate(host) : (
+    !host.includes(".") || /(?:^|\.)(?:localhost|local|internal|home\.arpa)$/.test(host) || host === "metadata.goog"
+  )) throw new Error("Research pages require a public host.");
+}
+
+async function readPageBody(response: Response): Promise<string> {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let html = "";
   try {
-    const res = await fetch(url, {
-      redirect: "follow",
-      signal: AbortSignal.timeout(20_000),
-      headers: {
-        "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36",
-        accept: "text/html,application/xhtml+xml",
-      },
-    });
-    if (!res.ok) return { ok: false, detail: `HTTP ${res.status}` };
-    return { ok: true, text: htmlToText(await res.text()) };
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return html + decoder.decode();
+      bytes += value.byteLength;
+      if (bytes > MAX_PAGE_BYTES) {
+        await reader.cancel();
+        throw new Error("Research page exceeds the response size limit.");
+      }
+      html += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+export const RESEARCH_PAGE_HEADERS = {
+  "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36",
+  accept: "text/html,application/xhtml+xml",
+};
+
+export const fetchPage: PageReader = async (rawUrl) => {
+  try {
+    let url = new URL(rawUrl);
+    const signal = AbortSignal.timeout(20_000);
+    for (let hop = 0; hop <= 5; hop++) {
+      assertPublicResearchUrl(url);
+      const response = await fetch(url.toString(), {
+        redirect: "manual",
+        signal,
+        headers: RESEARCH_PAGE_HEADERS,
+      });
+      if (response.ok) return { ok: true, text: htmlToText(await readPageBody(response)) };
+      await response.body?.cancel();
+      if (!PAGE_REDIRECTS.has(response.status)) return { ok: false, detail: `HTTP ${response.status}` };
+      const location = response.headers.get("location");
+      if (!location) return { ok: false, detail: "Research redirect is missing its destination." };
+      url = new URL(location, url);
+    }
+    return { ok: false, detail: "Research page redirected too many times." };
   } catch (error) {
     return { ok: false, detail: error instanceof Error ? error.message : String(error) };
   }

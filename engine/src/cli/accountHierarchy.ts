@@ -10,6 +10,7 @@ import { proposalToMarkdown } from "../accountHierarchy/markdown.ts";
 import { buildHierarchyProposal, toPatchPlan, type DomainRoute } from "../accountHierarchy/plan.ts";
 import { resolvePolicy, type HierarchyPolicy } from "../accountHierarchy/policy.ts";
 import { checkResearch, verifyResearch, type GroupResearch, type ResearchVerification } from "../accountHierarchy/research.ts";
+import { fetchPublicResearchPage } from "../accountHierarchy/researchHttp.ts";
 import { researchGroup } from "../accountHierarchy/researchAgent.ts";
 import { emitPlan } from "./fix.ts";
 import { numericOption, option, readSnapshot, repeatedOption, resolveChatgptLlm } from "./shared.ts";
@@ -49,7 +50,7 @@ export async function accountHierarchyCommand(subcommand: string, rest: string[]
     const ids = new Set([rootId, ...(detected?.accountIds ?? []), ...repeatedOption(rest, "--account-id")]);
     const accounts = snapshot.accounts.filter((a) => ids.has(String(a.id)));
     console.error(`Researching ${group}: ${accounts.length} account(s)...`);
-    const run = await researchGroup({ llm, group, rootId, accounts, snapshot, policy, today: option(rest, "--today") ?? undefined });
+    const run = await researchGroup({ read: fetchPublicResearchPage, llm, group, rootId, accounts, snapshot, policy, today: option(rest, "--today") ?? undefined });
     write(out, `${JSON.stringify(run.research, null, 2)}\n`);
     write(companionPath(out, "verification"), `${JSON.stringify(run.verification, null, 2)}\n`);
     write(companionPath(out, "pages"), `${JSON.stringify(run.pages)}\n`);
@@ -70,7 +71,7 @@ export async function accountHierarchyCommand(subcommand: string, rest: string[]
   }
 
   if (subcommand === "verify") {
-    const verification = await verifyResearch(research, { pages });
+    const verification = await verifyResearch(research, { pages, read: fetchPublicResearchPage });
     const out = option(rest, "--out") ?? companionPath(researchPath, "verification");
     write(out, `${JSON.stringify(verification, null, 2)}\n`);
     for (const c of Object.values(verification.checks)) console.log(`${c.result.padEnd(15)} ${c.url}  "${c.quote.slice(0, 70)}"${c.detail ? `  (${c.detail})` : ""}`);
@@ -79,7 +80,7 @@ export async function accountHierarchyCommand(subcommand: string, rest: string[]
 
   if (subcommand === "plan") {
     const verificationPath = option(rest, "--verification");
-    const verification: ResearchVerification = verificationPath ? readJson(verificationPath) : await verifyResearch(research, { pages });
+    const verification: ResearchVerification = verificationPath ? readJson(verificationPath) : await verifyResearch(research, { pages, read: fetchPublicResearchPage });
     const routesPath = option(rest, "--routes");
     const proposal = buildHierarchyProposal({
       snapshot: await readSnapshot(rest),

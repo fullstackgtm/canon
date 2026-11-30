@@ -276,7 +276,8 @@ export async function openInBrowser(url: string) {
   } catch {
     return;
   }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return;
+  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && parsed.hostname === "127.0.0.1")) return;
+  if (parsed.username || parsed.password) return;
   const safeUrl = parsed.toString();
 
   const { spawn } = await import("node:child_process");
@@ -284,12 +285,7 @@ export async function openInBrowser(url: string) {
     if (process.platform === "darwin") {
       spawn("open", [safeUrl], { stdio: "ignore", detached: true }).on("error", () => {});
     } else if (process.platform === "win32") {
-      // `start` is a cmd builtin, not an executable; the empty "" is the
-      // window title so a URL with characters isn't mis-parsed as the title.
-      spawn("cmd", ["/c", "start", "", safeUrl], { stdio: "ignore", detached: true }).on(
-        "error",
-        () => {},
-      );
+      spawn("rundll32.exe", ["url.dll,FileProtocolHandler", safeUrl], { stdio: "ignore", detached: true }).on("error", () => {});
     } else {
       // `--` ends option parsing so the URL is never treated as a flag.
       spawn("xdg-open", ["--", safeUrl], { stdio: "ignore", detached: true }).on("error", () => {});

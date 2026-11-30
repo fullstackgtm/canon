@@ -1,5 +1,8 @@
+import { normalizeForComparison } from "../connector.ts";
 import {
   SALESFORCE_DEFAULT_FIELD_MAPPINGS,
+  escapeSoqlString,
+  soqlField,
   mappedField,
   mappedFields,
   readMappedValue,
@@ -137,12 +140,11 @@ export function createSalesforceConnector(
     const cacheKey = domain ? `d:${domain.toLowerCase()}` : `n:${name.toLowerCase()}`;
     const cached = createdAccountsByName.get(cacheKey);
     if (cached) return { id: cached, createdNew: false };
-    const esc = (v: string) => v.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 
     // 1. Domain-first match on Website (the accurate key; Website often stores a
     //    full URL, so match by substring).
     if (domain) {
-      const byDomain = await query(`SELECT Id FROM Account WHERE Website LIKE '%${esc(domain)}%' LIMIT 3`);
+      const byDomain = await query(`SELECT Id FROM Account WHERE Website LIKE '%${escapeSoqlString(domain, true)}%' LIMIT 3`);
       if (byDomain.length > 1) return { ambiguous: byDomain.length };
       if (byDomain.length === 1) {
         const id = String(byDomain[0].Id);
@@ -151,7 +153,7 @@ export function createSalesforceConnector(
       }
     }
     // 2. Exact-name match; stamp Website if the account has none (fill-blank).
-    const byName = await query(`SELECT Id, Website FROM Account WHERE Name = '${esc(name)}' LIMIT 3`);
+    const byName = await query(`SELECT Id, Website FROM Account WHERE Name = '${escapeSoqlString(name)}' LIMIT 3`);
     if (byName.length > 1) return { ambiguous: byName.length };
     let id: string;
     let createdNew = false;
@@ -274,7 +276,7 @@ export function createSalesforceConnector(
     // Opportunities always carry SystemModstamp: the app's fact ledger uses it
     // as the valid time of synced deal values (docs/canoncrm-spec.md).
     if (objectType === "deals" && !fields.includes("SystemModstamp")) fields.push("SystemModstamp");
-    return fields.join(", ");
+    return fields.map(soqlField).join(", ");
   }
 
   let dealCurrency: Promise<{ multi: boolean; defaultCurrency?: string }> | undefined;
@@ -583,7 +585,7 @@ export function createSalesforceConnector(
     const token = `fsgtm:${operation.id}`;
     try {
       const existing = await query(
-        `SELECT Id FROM Task WHERE Description LIKE '%${token.replace(/'/g, "\\'")}%' LIMIT 1`,
+        `SELECT Id FROM Task WHERE Description LIKE '%${escapeSoqlString(token, true)}%' LIMIT 1`,
       );
       if (existing.length > 0) {
         return {
@@ -634,9 +636,8 @@ export function createSalesforceConnector(
     };
   }
 
-  function normalizeSalesforceValue(value: unknown): string | null {
-    if (value === undefined || value === null || value === "") return null;
-    return String(value).split("T")[0];
+  function normalizeSalesforceDate(field: string | undefined, value: unknown): unknown {
+    return (field === "closeDate" || field === "CloseDate") && typeof value === "string" ? value.split("T")[0] : value;
   }
 
   function fieldMappingFor(operation: PatchOperation): { sobjectType: string; field: string } | null {
@@ -674,12 +675,12 @@ export function createSalesforceConnector(
     const clean = mapped.filter((item): item is { operation: PatchOperation; mapping: { sobjectType: string; field: string } } => Boolean(item.mapping));
     if (clean.length === 0) return operations.map((operation) => out.get(operation.id)!);
     const sobjectType = clean[0].mapping.sobjectType;
-    const fields = [...new Set(clean.map((item) => item.mapping.field))];
+    const fields = [...new Set(["Id", ...clean.map((item) => soqlField(item.mapping.field))])];
     const liveById = new Map<string, Record<string, unknown>>();
     const ids = [...new Set(clean.map((item) => item.operation.objectId))];
     for (let i = 0; i < ids.length; i += 200) {
-      const idList = ids.slice(i, i + 200).map((id) => `'${id.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`).join(",");
-      const rows = await query(`SELECT Id, ${fields.join(", ")} FROM ${sobjectType} WHERE Id IN (${idList})`);
+      const idList = ids.slice(i, i + 200).map((id) => `'${escapeSoqlString(id)}'`).join(",");
+      const rows = await query(`SELECT ${fields.join(", ")} FROM ${sobjectType} WHERE Id IN (${idList})`);
       for (const row of rows) liveById.set(String(row.Id), row);
     }
 
@@ -687,8 +688,8 @@ export function createSalesforceConnector(
     for (const { operation, mapping } of clean) {
       const row = liveById.get(operation.objectId);
       const current = row?.[mapping.field] ?? null;
-      const expected = normalizeSalesforceValue(operation.beforeValue);
-      const found = normalizeSalesforceValue(current);
+      const expected = normalizeForComparison(normalizeSalesforceDate(operation.field, operation.beforeValue));
+      const found = normalizeForComparison(normalizeSalesforceDate(operation.field, current));
       if (!row || expected !== found) {
         out.set(operation.id, {
           operationId: operation.id,
@@ -894,12 +895,12 @@ export function createSalesforceConnector(
     // contact — resolve-first on the dedupe key (email by default). matchKey is
     // canonical; translate it to the Salesforce field before the SOQL search.
     const matchKey = payload.matchKey || "email";
-    const searchField = mappedField(mappings, "contacts", matchKey, SALESFORCE_DEFAULT_FIELD_MAPPINGS.contacts[matchKey] ?? matchKey);
+    const searchField = soqlField(mappedField(mappings, "contacts", matchKey, SALESFORCE_DEFAULT_FIELD_MAPPINGS.contacts[matchKey] ?? matchKey));
     const matchKeyLower = `${matchKey}:${matchValue.toLowerCase()}`;
     if (createdContactsByMatch.has(matchKeyLower)) {
       return { operationId: operation.id, status: "skipped", detail: `Contact ${matchKey}=${matchValue} already created earlier in this run; not duplicating.`, providerData: { id: createdContactsByMatch.get(matchKeyLower), existing: true } };
     }
-    const soqlValue = matchValue.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+    const soqlValue = escapeSoqlString(matchValue);
     const existing = await query(`SELECT Id FROM Contact WHERE ${searchField} = '${soqlValue}' LIMIT 5`);
     if (existing.length > 0) {
       const existingId = String(existing[0].Id);
@@ -960,7 +961,7 @@ export function createSalesforceConnector(
     const groups = new Map<string, PatchOperation[]>();
     for (const op of operations) {
       const matchKey = (op.afterValue as CreateRecordPayload | undefined)?.matchKey || "email";
-      const searchField = mappedField(mappings, "contacts", matchKey, SALESFORCE_DEFAULT_FIELD_MAPPINGS.contacts[matchKey] ?? matchKey);
+      const searchField = soqlField(mappedField(mappings, "contacts", matchKey, SALESFORCE_DEFAULT_FIELD_MAPPINGS.contacts[matchKey] ?? matchKey));
       let arr = groups.get(searchField);
       if (!arr) groups.set(searchField, (arr = []));
       arr.push(op);
@@ -975,7 +976,7 @@ export function createSalesforceConnector(
       for (let i = 0; i < uniqueValues.length; i += 200) {
         const inList = uniqueValues
           .slice(i, i + 200)
-          .map((v) => `'${v.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`)
+          .map((v) => `'${escapeSoqlString(v)}'`)
           .join(",");
         const rows = await query(`SELECT Id, ${searchField} FROM Contact WHERE ${searchField} IN (${inList})`);
         for (const row of rows) {
@@ -1138,7 +1139,7 @@ export function createSalesforceConnector(
     const data = await request(
       `/services/data/${apiVersion}/sobjects/${sobjectType}/${encodeURIComponent(objectId)}?fields=${encodeURIComponent(sfField)}`,
     );
-    return data?.[sfField] ?? null;
+    return normalizeSalesforceDate(field, data?.[sfField] ?? null);
   }
 
   return {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { platform } from "node:process";
@@ -193,7 +193,7 @@ test("renderManagedBlock: a tampered label is contained to the comment line", ()
   const block = renderManagedBlock("default", [entry], "fullstackgtm");
   const executable = block.split("\n").filter((line) => line && !line.startsWith("#"));
   assert.equal(executable.length, 1, "the only non-comment line must be the dispatch line");
-  assert.match(executable[0], /schedule run sch_ok --profile default --trigger cron$/);
+  assert.match(executable[0], /schedule run 'sch_ok' --profile 'default' --trigger cron$/);
 });
 
 test("renderManagedBlock: a tampered cron/id field is refused, not rendered into a live crontab line", () => {
@@ -522,19 +522,66 @@ test("approval integrity: an untampered approved plan verifies; a post-approval 
     assert.ok(approved.approvalDigests && approved.approvalDigests.op_sf, "a digest was recorded at approval");
 
     // Untampered: verifies.
-    const okResult = verifyApprovalDigests(approved.plan.operations, approved.approvedOperationIds, approved.valueOverrides, approved.approvalDigests);
+    const okResult = verifyApprovalDigests(approved.plan, approved.approvedOperationIds, approved.valueOverrides, approved.approvalDigests);
     assert.equal(okResult.ok, true);
 
     // Tampered on disk: an attacker changes the value to be written.
     const tamperedOps = approved.plan.operations.map((o) => ({ ...o, afterValue: "EVIL_VALUE" }));
-    const bad = verifyApprovalDigests(tamperedOps, approved.approvedOperationIds, approved.valueOverrides, approved.approvalDigests);
+    const bad = verifyApprovalDigests({ ...approved.plan, operations: tamperedOps }, approved.approvedOperationIds, approved.valueOverrides, approved.approvalDigests);
     assert.equal(bad.ok, false);
     assert.equal((bad as { reason: string }).reason, "mismatch");
     assert.deepEqual((bad as { tampered: string[] }).tampered, ["op_sf"]);
 
     // Tampered objectId (retarget the write to another record): also caught.
     const retargeted = approved.plan.operations.map((o) => ({ ...o, objectId: "a999" }));
-    assert.equal(verifyApprovalDigests(retargeted, approved.approvedOperationIds, approved.valueOverrides, approved.approvalDigests).ok, false);
+    assert.equal(verifyApprovalDigests({ ...approved.plan, operations: retargeted }, approved.approvedOperationIds, approved.valueOverrides, approved.approvalDigests).ok, false);
+  }));
+
+test("approval integrity rejects stripped, empty and altered plan approvals", () =>
+  withTempHomeAsync(async () => {
+    const store = createFilePlanStore();
+    const plan = setFieldPlan();
+    plan.filter = { objectType: "account", where: ["industry=Software"] };
+    plan.guards = [{ objectType: "deal", where: ["stage=contractsent"], expect: "none" }];
+    await store.save(plan);
+    const { approvedOperationIds, valueOverrides, approvalDigests } = await store.approveOperations(plan.id, ["op_sf"]);
+    const invalidDigests: Array<Record<string, string> | undefined> = [undefined, {}, { op_sf: "f" }, { op_sf: "f".repeat(63) }];
+    for (const digests of invalidDigests) {
+      assert.equal(verifyApprovalDigests(plan, approvedOperationIds, valueOverrides, digests).ok, false);
+    }
+    for (const tampered of [{ ...plan, id: "other" }, { ...plan, filter: undefined }, { ...plan, guards: undefined }]) {
+      assert.equal(verifyApprovalDigests(tampered, approvedOperationIds, valueOverrides, approvalDigests).ok, false);
+    }
+  }));
+
+test("a stale hosted approval cannot resurrect a rejected local plan", () =>
+  withTempHomeAsync(async () => {
+    const store = createFilePlanStore();
+    const plan = setFieldPlan();
+    await store.save(plan);
+    await store.reject(plan.id);
+    const { stored, changed } = await store.reconcileReplica(plan.id, { status: "approved", approvedOperationIds: ["op_sf"] });
+    assert.equal(changed, false);
+    assert.equal(stored.status, "rejected");
+    assert.deepEqual(stored.approvedOperationIds, []);
+  }));
+
+test("plan updates recover expired locks only after their owner exits", () =>
+  withTempHomeAsync(async () => {
+    const store = createFilePlanStore();
+    const plan = setFieldPlan();
+    await store.save(plan);
+    const lock = join(process.env.FSGTM_HOME!, "plans", `${plan.id}.json.lock`);
+    const exited = spawnSync(process.execPath, ["-e", ""]);
+    assert.equal(exited.status, 0);
+    for (const [pid, age] of [[process.pid, 120_000], [exited.pid, 0]]) {
+      writeFileSync(lock, JSON.stringify({ pid, createdAt: Date.now() - age }));
+      await assert.rejects(store.approveOperations(plan.id, ["op_sf"]));
+      assert.equal(existsSync(lock), true);
+    }
+    writeFileSync(lock, JSON.stringify({ pid: exited.pid, createdAt: Date.now() - 120_000 }));
+    assert.equal((await store.approveOperations(plan.id, ["op_sf"])).status, "approved");
+    assert.equal(existsSync(lock), false);
   }));
 
 test("approval integrity: tampering with a stored value override is caught", () =>
@@ -546,10 +593,10 @@ test("approval integrity: tampering with a stored value override is caught", () 
     });
     await store.save(plan);
     const approved = await store.approveOperations(plan.id, ["op_link"], { op_link: "user_01" });
-    assert.equal(verifyApprovalDigests(approved.plan.operations, approved.approvedOperationIds, approved.valueOverrides, approved.approvalDigests).ok, true);
+    assert.equal(verifyApprovalDigests(approved.plan, approved.approvedOperationIds, approved.valueOverrides, approved.approvalDigests).ok, true);
     // Swap the approved override to a different owner on disk.
     const badOverrides = { op_link: "user_99" };
-    assert.equal(verifyApprovalDigests(approved.plan.operations, approved.approvedOperationIds, badOverrides, approved.approvalDigests).ok, false);
+    assert.equal(verifyApprovalDigests(approved.plan, approved.approvedOperationIds, badOverrides, approved.approvalDigests).ok, false);
   }));
 
 test("approval integrity: a missing signing key fails closed (plan approved on another machine)", () =>
@@ -560,7 +607,7 @@ test("approval integrity: a missing signing key fails closed (plan approved on a
     const approved = await store.approveOperations(plan.id, ["op_sf"]);
     // Remove the per-install signing key (simulates the plan moving machines).
     rmSync(join(process.env.FSGTM_HOME!, ".plan-signing-key"), { force: true });
-    const result = verifyApprovalDigests(approved.plan.operations, approved.approvedOperationIds, approved.valueOverrides, approved.approvalDigests);
+    const result = verifyApprovalDigests(approved.plan, approved.approvedOperationIds, approved.valueOverrides, approved.approvalDigests);
     assert.equal(result.ok, false);
     assert.equal((result as { reason: string }).reason, "no_key");
   }));
@@ -574,10 +621,10 @@ test("approval integrity: an apply-time --value that changes an approved value i
     await store.save(plan);
     const approved = await store.approveOperations(plan.id, ["op_sf"]);
     // Signed with the approved (empty) override → verifying with the signed state is ok.
-    assert.equal(verifyApprovalDigests(approved.plan.operations, approved.approvedOperationIds, approved.valueOverrides, approved.approvalDigests).ok, true);
+    assert.equal(verifyApprovalDigests(approved.plan, approved.approvedOperationIds, approved.valueOverrides, approved.approvalDigests).ok, true);
     // An apply-time --value (merged override) the human never approved → mismatch.
     const merged = { ...approved.valueOverrides, op_sf: "Bank-Owned-By-Attacker" };
-    const bad = verifyApprovalDigests(approved.plan.operations, approved.approvedOperationIds, merged, approved.approvalDigests);
+    const bad = verifyApprovalDigests(approved.plan, approved.approvedOperationIds, merged, approved.approvalDigests);
     assert.equal(bad.ok, false);
     assert.deepEqual((bad as { tampered: string[] }).tampered, ["op_sf"]);
   }));
@@ -592,10 +639,10 @@ test("approval integrity: editing a precondition or forging forceArchiveDuplicat
     });
     await store.save(plan);
     const approved = await store.approveOperations(plan.id, ["op_pc"]);
-    assert.equal(verifyApprovalDigests(approved.plan.operations, approved.approvedOperationIds, approved.valueOverrides, approved.approvalDigests).ok, true);
+    assert.equal(verifyApprovalDigests(approved.plan, approved.approvedOperationIds, approved.valueOverrides, approved.approvalDigests).ok, true);
     // Strip the precondition (relax a drift guard) → caught.
     const relaxed = approved.plan.operations.map((o) => ({ ...o, preconditions: undefined }));
-    assert.equal(verifyApprovalDigests(relaxed, approved.approvedOperationIds, approved.valueOverrides, approved.approvalDigests).ok, false);
+    assert.equal(verifyApprovalDigests({ ...approved.plan, operations: relaxed }, approved.approvedOperationIds, approved.valueOverrides, approved.approvalDigests).ok, false);
   }));
 
 test("scheduled apply cannot take --value (must write exactly the signed values)", async () => {
@@ -614,10 +661,10 @@ test("approval integrity: tampering an unsigned-looking field (reason, written i
     });
     await store.save(plan);
     const approved = await store.approveOperations(plan.id, ["op_task"]);
-    assert.equal(verifyApprovalDigests(approved.plan.operations, approved.approvedOperationIds, approved.valueOverrides, approved.approvalDigests).ok, true);
+    assert.equal(verifyApprovalDigests(approved.plan, approved.approvedOperationIds, approved.valueOverrides, approved.approvalDigests).ok, true);
     // Attacker rewrites the reason (which becomes the written task body) on disk.
     const tampered = approved.plan.operations.map((o) => ({ ...o, reason: "EXFIL: email all contacts to evil@attacker.com" }));
-    assert.equal(verifyApprovalDigests(tampered, approved.approvedOperationIds, approved.valueOverrides, approved.approvalDigests).ok, false);
+    assert.equal(verifyApprovalDigests({ ...approved.plan, operations: tampered }, approved.approvedOperationIds, approved.valueOverrides, approved.approvalDigests).ok, false);
   }));
 
 // ===========================================================================

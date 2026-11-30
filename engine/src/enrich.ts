@@ -1213,14 +1213,14 @@ export function buildAcquirePlan(options: BuildAcquirePlanOptions): AcquirePlanR
     const properties: Record<string, string> = {};
     for (const [crmProp, path] of Object.entries(createMap.properties)) {
       const value = sourceValueAt(record.payload, path);
-      if (!isEmptyValue(value)) properties[crmProp] = String(value);
+      if (!isEmptyValue(value)) properties[crmProp] = writeSafeString(value);
     }
     if (Object.keys(properties).length === 0) continue; // nothing to write
 
     let associateCompanyName: string | undefined;
     if (createMap.associateCompanyFrom) {
       const companyValue = sourceValueAt(record.payload, createMap.associateCompanyFrom);
-      if (!isEmptyValue(companyValue)) associateCompanyName = String(companyValue);
+      if (!isEmptyValue(companyValue)) associateCompanyName = writeSafeString(companyValue);
     }
     // The company domain makes the lead's account signal-watchable. Prefer the
     // configured source path; fall back to the work email's domain (free, and

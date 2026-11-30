@@ -511,7 +511,7 @@ export function marketMapToHtml(config: MarketConfig, set: ObservationSet): stri
       .map((vendor) => {
         const intensity = model.cell(vendor.id, claimId)?.intensity ?? "unobservable";
         const anchorClass = vendor.id === anchor ? " anchor-col" : "";
-        return `<td class="cell${anchorClass}"><span class="g g-${intensity}" title="${e(vendor.name)}: ${intensity}"></span></td>`;
+        return `<td class="cell${anchorClass}"><span class="g g-${e(intensity)}" title="${e(vendor.name)}: ${e(intensity)}"></span></td>`;
       })
       .join("");
     return (

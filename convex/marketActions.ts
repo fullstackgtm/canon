@@ -248,8 +248,7 @@ function createConvexMarketStore(
         // earned by this check, never asserted. classifyMarket already
         // verified every span, but the store defends itself — any future
         // caller that appends without verifying gets rejected here.
-        const { textByHash } = await loadCaptureTexts();
-        const failures = verifyEvidenceSpans(set.observations, textByHash);
+        const failures = verifyEvidenceSpans(set.observations, await loadCaptureTexts());
         if (failures.length > 0) {
           const detail = failures
             .slice(0, 5)

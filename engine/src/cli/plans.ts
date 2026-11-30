@@ -295,7 +295,7 @@ export async function apply(args: string[]) {
     // refuse the whole apply rather than write an unapproved value.
     valueOverrides = { ...stored.valueOverrides, ...parseValueOverrides(args) };
     const verification = verifyApprovalDigests(
-      stored.plan.operations,
+      stored.plan,
       stored.approvedOperationIds,
       valueOverrides,
       stored.approvalDigests,
@@ -384,7 +384,7 @@ export async function apply(args: string[]) {
       await store.recordHostedClaim(planId, claimed.claimId, hostedClaim.claimId);
     }
     const claimedVerification = verifyApprovalDigests(
-      claimed.stored.plan.operations,
+      claimed.stored.plan,
       claimed.stored.approvedOperationIds,
       claimed.stored.valueOverrides,
       claimed.stored.approvalDigests,

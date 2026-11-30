@@ -298,7 +298,7 @@ test("install renders a sentinel block, replaces it wholesale, and preserves unm
   assert.ok(installed.includes(crontabSentinels("default").open));
   assert.ok(installed.includes(crontabSentinels("default").close));
   assert.ok(
-    installed.includes("0 6 * * 1 '/usr/local/bin/node' '/repo/bin.js' schedule run sch_aaaa1111 --profile default --trigger cron"),
+    installed.includes("0 6 * * 1 '/usr/local/bin/node' '/repo/bin.js' schedule run 'sch_aaaa1111' --profile 'default' --trigger cron"),
     "the crontab line is only `schedule run <id>` dispatch",
   );
 

@@ -241,7 +241,7 @@ Rules:
           process.exitCode = 1;
           return;
         }
-        const failures = verifyEvidenceSpans(set.observations, textByHash);
+        const failures = verifyEvidenceSpans(set.observations, { entries, textByHash });
         if (failures.length > 0) {
           console.error(`Rejected: ${failures.length} evidence span(s) failed verification against the stored captures`);
           for (const failure of failures.slice(0, 20)) {
@@ -359,7 +359,7 @@ Rules:
         }
       }
     }
-    for (const failure of verifyEvidenceSpans(set.observations, textByHash)) {
+    for (const failure of verifyEvidenceSpans(set.observations, { entries, textByHash })) {
       errors.push({ code: "bad_evidence", detail: `${failure.vendorId} × ${failure.claimId}: ${failure.problem}` });
     }
     const summary = { ok: errors.length === 0, errors, warnings };

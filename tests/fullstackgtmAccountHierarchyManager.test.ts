@@ -5,7 +5,7 @@ import { domainOf, normName } from "../engine/src/accountHierarchy/normalize.ts"
 import { assertNoOwnerWrites, buildHierarchyProposal, toPatchPlan } from "../engine/src/accountHierarchy/plan.ts";
 import { checkPolicyInput, resolvePolicy } from "../engine/src/accountHierarchy/policy.ts";
 import { readSalesforceSnapshot } from "../engine/src/accountHierarchy/salesforceSnapshot.ts";
-import { checkResearch, verifyResearch, type GroupResearch, type PageReader } from "../engine/src/accountHierarchy/research.ts";
+import { checkResearch, fetchPage, htmlToText, verifyResearch, type GroupResearch, type PageReader } from "../engine/src/accountHierarchy/research.ts";
 import { researchGroup } from "../engine/src/accountHierarchy/researchAgent.ts";
 import type { CanonicalGtmSnapshot } from "../engine/src/types.ts";
 import { companionPath } from "../engine/src/cli/accountHierarchy.ts";
@@ -291,4 +291,28 @@ test("CLI companion files never overwrite the research file", () => {
   assert.equal(companionPath("r/lvmh.json", "pages"), "r/lvmh.pages.json");
   assert.equal(companionPath("r/lvmh.JSON", "verification"), "r/lvmh.verification.json");
   assert.equal(companionPath("r/lvmh", "pages"), "r/lvmh.pages.json");
+});
+
+test("research transport checks each redirect and caps the streamed response", async (t) => {
+  const fetch = t.mock.method(globalThis, "fetch");
+  fetch.mock.mockImplementation(async (_url, init) => {
+    assert.equal(init?.redirect, "manual");
+    return new Response(null, { status: 302, headers: { location: "http://[::1]/" } });
+  });
+  for (const url of ["http://127.0.0.1/", "http://metadata.google.internal/", "file:///private", "http://[fd00::1]/"]) {
+    assert.equal((await fetchPage(url)).ok, false);
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal((await fetchPage("https://example.com/")).ok, false);
+  assert.equal(fetch.mock.callCount(), 1);
+
+  let canceled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) { controller.enqueue(new Uint8Array(1024 * 1024)); },
+    cancel() { canceled = true; },
+  });
+  fetch.mock.mockImplementation(async () => new Response(body));
+  assert.equal((await fetchPage("https://example.com/")).ok, false);
+  assert.equal(canceled, true);
+  assert.equal(htmlToText("A &#x110000; &#55296; &#65;"), "A � � A");
 });

@@ -133,8 +133,14 @@ export type ApplyProgress = {
 
 const FIELD_WRITE_OPERATIONS = new Set(["set_field", "clear_field", "link_record"]);
 
-function normalizeForComparison(value: unknown): string | null {
+export function normalizeForComparison(value: unknown): string | null {
   if (value === undefined || value === null || value === "") return null;
+  if (typeof value === "object") {
+    return JSON.stringify(value, (_key, nested: unknown) => {
+      if (!nested || typeof nested !== "object" || Array.isArray(nested)) return nested;
+      return Object.fromEntries(Object.entries(nested).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+    });
+  }
   return String(value);
 }
 
@@ -192,8 +198,9 @@ export async function applyPatchPlan(
   // Irreversible ops (merge/archive) need a fresh snapshot too — it is their
   // only drift/safety guard (no field to compare-and-set). Respect a caller's
   // explicit checkConflicts:false opt-out (a stub/known-stale snapshot).
+  const checkIrreversible = options.checkConflicts !== false && typeof connector.fetchSnapshot === "function";
   const hasIrreversibleApproved =
-    checkConflicts &&
+    checkIrreversible &&
     plan.operations.some(
       (operation) => approved.has(operation.id) && IRREVERSIBLE_OPERATIONS.has(operation.operation),
     );
@@ -203,6 +210,7 @@ export async function applyPatchPlan(
   const recheckEvery = Math.max(1, options.recheckEvery ?? 25);
   const staleIds = new Set<string>();
   const irreversibleStale = new Map<string, string>();
+  const poisonedGroups = new Set<string>();
   let guardFailure: string | null = null;
   const refreshSnapshotChecks = async (): Promise<void> => {
     if (!needsSnapshot) return;
@@ -216,15 +224,21 @@ export async function applyPatchPlan(
       const stillEligible = eligibleIds(liveSnapshot, plan.filter.objectType, plan.filter.where, plan.filter.today);
       staleIds.clear();
       for (const operation of plan.operations) {
-        if (!stillEligible.has(operation.objectId)) staleIds.add(operation.objectId);
+        if (!stillEligible.has(operation.objectId)) {
+          staleIds.add(operation.objectId);
+          if (approved.has(operation.id) && operation.groupId) poisonedGroups.add(operation.groupId);
+        }
       }
     }
     irreversibleStale.clear();
-    if (checkConflicts) {
+    if (hasIrreversibleApproved) {
       for (const operation of plan.operations) {
         if (!approved.has(operation.id) || !IRREVERSIBLE_OPERATIONS.has(operation.operation)) continue;
         const detail = checkIrreversibleOp(operation, liveSnapshot);
-        if (detail) irreversibleStale.set(operation.id, detail);
+        if (detail) {
+          irreversibleStale.set(operation.id, detail);
+          if (operation.groupId) poisonedGroups.add(operation.groupId);
+        }
       }
     }
     for (const guard of plan.guards ?? []) {
@@ -263,7 +277,11 @@ export async function applyPatchPlan(
   // never writes; if it carries a groupId, the whole group is poisoned so
   // multi-record changes stay all-or-nothing.
   const conflicts = new Map<string, PatchOperationResult>();
-  const poisonedGroups = new Set<string>();
+  for (const operation of plan.operations) {
+    const detail = irreversibleStale.get(operation.id);
+    if (!detail) continue;
+    conflicts.set(operation.id, { operationId: operation.id, status: "conflict", detail });
+  }
   if (staleByFilter && staleByFilter.size > 0) {
     for (const operation of plan.operations) {
       if (!approved.has(operation.id) || !staleByFilter.has(operation.objectId)) continue;
@@ -353,7 +371,15 @@ export async function applyPatchPlan(
     // Only worth the batch machinery for more than a couple of creates.
     if (eligible.length > 2) {
       const batchResults = await connector.applyCreateContactsBatch(eligible);
-      for (const result of batchResults) batched.set(result.operationId, result);
+      const byId = new Map(batchResults.map((result) => [result.operationId, result]));
+      for (const operation of eligible) {
+        batched.set(operation.id, byId.get(operation.id) ?? {
+          operationId: operation.id,
+          status: "failed",
+          detail: "Batch connector did not return a result for this operation.",
+        });
+      }
+      await refreshSnapshotChecks();
     }
   }
 
@@ -462,7 +488,8 @@ export async function applyPatchPlan(
 
     if (connector.applyBatch && isApplyBatchCandidate(operation) && (checkConflicts || operation.operation === "archive_record") && !operation.groupId && !operation.preconditions?.length) {
       const chunk: PatchOperation[] = [];
-      const applyBatchLimit = Math.max(1, connector.applyBatchLimit ?? 200);
+      const limit = connector.applyBatchLimit ?? 200;
+      const applyBatchLimit = Number.isSafeInteger(limit) && limit > 0 ? limit : 1;
       for (let scan = opIndex; scan < plan.operations.length && chunk.length < applyBatchLimit; scan++) {
         const candidate = plan.operations[scan];
         if (!sameApplyBatchKind(operation, candidate) || !isApplyBatchCandidate(candidate)) break;
@@ -480,7 +507,8 @@ export async function applyPatchPlan(
         }
         chunk.push(candidateOverride === undefined ? candidate : { ...candidate, afterValue: candidateOverride });
       }
-      if (chunk.length > 1) {
+      // A singleton field write still needs the batch connector’s CAS read.
+      if (chunk.length > 1 || (chunk.length === 1 && operation.operation !== "archive_record")) {
         try {
           const batchResults = await connector.applyBatch(chunk);
           const byOperationId = new Map(batchResults.map((result) => [result.operationId, result]));

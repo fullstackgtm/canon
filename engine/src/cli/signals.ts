@@ -285,7 +285,9 @@ from the credential ladder, never argv; --connector-opt carries non-secret knobs
       for (const pair of repeatedOption(rest, "--connector-opt")) {
         const eq = pair.indexOf("=");
         if (eq === -1) throw new Error(`--connector-opt "${pair}" must be key=value.`);
-        options[pair.slice(0, eq).trim()] = pair.slice(eq + 1);
+        const key = pair.slice(0, eq).trim();
+        if (key === "apiBaseUrl") throw new Error("--connector-opt cannot override provider API URLs.");
+        options[key] = pair.slice(eq + 1);
       }
       // The `file` connector defaults to the conventional spool dir (the webhook
       // landing zone) when no explicit path is given, so `--connector file`

@@ -22,6 +22,7 @@ import { accountParentId } from "../engine/src/accountFamily.ts";
 import { detectCandidateGroups, isShell } from "../engine/src/accountHierarchy/detect.ts";
 import { buildHierarchyProposal, proposalToJson } from "../engine/src/accountHierarchy/plan.ts";
 import { readSalesforceSnapshot, stripAttributes, type SoqlRow } from "../engine/src/accountHierarchy/salesforceSnapshot.ts";
+import { fetchPublicResearchPage } from "../engine/src/accountHierarchy/researchHttp.ts";
 import { researchGroup } from "../engine/src/accountHierarchy/researchAgent.ts";
 import type { CanonicalGtmSnapshot } from "../engine/src/types.ts";
 import type { HierarchyPolicy } from "../engine/src/accountHierarchy/policy.ts";
@@ -177,6 +178,7 @@ export const runResearch = internalAction({
         policy,
         today,
         budgetMs: RESEARCH_BUDGET_MS,
+        read: fetchPublicResearchPage,
       });
       const proposal = buildHierarchyProposal({ snapshot, research: run.research, verification: run.verification, policy, today });
       const pages = await ctx.storage.store(new Blob([JSON.stringify(run.pages)], { type: "application/json" }));

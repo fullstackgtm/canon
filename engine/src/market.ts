@@ -198,7 +198,7 @@ export function observationId(category: string, runLabel: string, vendorId: stri
 
 export function parseMarketConfig(raw: string): MarketConfig {
   const config = JSON.parse(raw) as MarketConfig;
-  if (!config.category) throw new Error("market config: missing category");
+  if (!isMarketPathComponent(config.category)) throw new Error("market config: invalid category");
   if (!Array.isArray(config.vendors) || config.vendors.length === 0) {
     throw new Error("market config: at least one vendor is required");
   }
@@ -281,7 +281,12 @@ export function starterMarketConfig(category: string): MarketConfig {
 // Profile-scoped market home: captures and observations live with credentials
 // so --profile isolation covers category intel too.
 
+function isMarketPathComponent(value: string): boolean {
+  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value);
+}
+
 export function marketHome(category: string, baseDir?: string): string {
+  if (!isMarketPathComponent(category)) throw new Error("Invalid market category.");
   return join(baseDir ?? credentialsDir(), "market", category);
 }
 
@@ -547,7 +552,7 @@ export function loadCaptureTexts(
     : [];
   const textByHash = new Map<string, string>();
   for (const entry of entries) {
-    if (entry.captureHash && !textByHash.has(entry.captureHash)) {
+    if (entry.captureHash && isMarketPathComponent(entry.captureHash) && !textByHash.has(entry.captureHash)) {
       try {
         textByHash.set(entry.captureHash, readFileSync(join(dir, `${entry.captureHash}.txt`), "utf8"));
       } catch {
@@ -593,6 +598,7 @@ export function createFileMarketStore(
   return {
     captureLocation: () => manifestPath,
     async saveCaptureText(captureHash, text) {
+      if (!isMarketPathComponent(captureHash)) throw new Error("Invalid market capture hash.");
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, `${captureHash}.txt`), text);
     },
@@ -683,9 +689,16 @@ export type SpanVerificationFailure = {
 
 export function verifyEvidenceSpans(
   observations: MarketObservation[],
-  textByHash: Map<string, string>,
+  { entries, textByHash }: { entries: ReadonlyArray<Pick<CaptureEntry, "captureHash" | "vendorId">>; textByHash: ReadonlyMap<string, string> },
 ): SpanVerificationFailure[] {
   const failures: SpanVerificationFailure[] = [];
+  const vendorsByHash = new Map<string, Set<string>>();
+  for (const { captureHash, vendorId } of entries) {
+    if (!captureHash) continue;
+    const vendors = vendorsByHash.get(captureHash) ?? new Set<string>();
+    vendors.add(vendorId);
+    vendorsByHash.set(captureHash, vendors);
+  }
   for (const obs of observations) {
     for (const evidence of obs.evidence) {
       const quote = evidence.text ?? "";
@@ -709,7 +722,16 @@ export function verifyEvidenceSpans(
         });
         continue;
       }
-      if (!normalizeForMatch(captureText).includes(normalizeForMatch(quote))) {
+      if (!vendorsByHash.get(hash)?.has(obs.vendorId)) {
+        failures.push({ vendorId: obs.vendorId, claimId: obs.claimId, quote, problem: "Capture does not belong to this vendor." });
+        continue;
+      }
+      const span = normalizeForMatch(quote);
+      if (span.length < 8) {
+        failures.push({ vendorId: obs.vendorId, claimId: obs.claimId, quote, problem: "Evidence requires at least eight characters of quoted text." });
+        continue;
+      }
+      if (!normalizeForMatch(captureText).includes(span)) {
         failures.push({
           vendorId: obs.vendorId,
           claimId: obs.claimId,

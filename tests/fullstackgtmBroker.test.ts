@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { postBrokerJson } from "../engine/src/brokerHttp.ts";
 import { runCli } from "../engine/src/cli.ts";
 import {
   getCredential,
@@ -225,3 +226,17 @@ test("a direct hubspot login takes precedence over the broker pairing", () =>
       server.close();
     }
   }));
+
+test("broker credential posts require HTTPS or loopback and never follow redirects", async () => {
+  const posted: string[] = [];
+  const post = (baseUrl: string) => postBrokerJson({ baseUrl, accessToken: "fixture-token" }, "/api/cli/run", {}, AbortSignal.timeout(1000), async (input, init) => {
+    assert.equal(init?.redirect, "manual");
+    posted.push(String(input));
+    return new Response(null, { status: 302, headers: { location: "https://example.org" } });
+  });
+  await assert.rejects(post("http://example.org"));
+  await assert.rejects(post("https://user@example.org"));
+  assert.equal((await post("http://127.0.0.1:8765")).status, 302);
+  assert.equal((await post("https://example.com/")).status, 302);
+  assert.deepEqual(posted, ["http://127.0.0.1:8765/api/cli/run", "https://example.com/api/cli/run"]);
+});

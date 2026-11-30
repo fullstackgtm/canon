@@ -1,5 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
-import { loadOrCreateSigningKey, loadSigningKey } from "./integrity.ts";
+import { loadOrCreateSigningKey, loadSigningKey, matchesSha256Digest } from "./integrity.ts";
 import type { PatchPlanRun } from "./types.ts";
 import type { StoredPlan } from "./planStore.ts";
 
@@ -165,7 +165,7 @@ export function verifyAuditLog(log: AuditLogExport): AuditLogVerification {
       detail: "Chain is internally consistent, but this machine has no signing key to verify the signature — authenticity is unattributed. Verify on the issuing install.",
     };
   }
-  const signatureOk = signHead(key, log.version, log.generatedAt, log.entryCount, prevHash) === log.signature;
+  const signatureOk = matchesSha256Digest(signHead(key, log.version, log.generatedAt, log.entryCount, prevHash), log.signature);
   if (!signatureOk) {
     return { ok: false, brokenAt: null, signatureOk: false, detail: "Signature does not match this installation's key — the log was exported elsewhere, or its entries/metadata were altered after signing." };
   }

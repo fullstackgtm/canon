@@ -7,6 +7,7 @@ import {
   DEFAULT_RUBRIC,
   detectProviderFromKey,
   extractInsightsLlm,
+  forcedToolCall,
   parseRubric,
   resolveLlmCredential,
   scoreCallLlm,
@@ -203,4 +204,16 @@ test("parseRubric validates shape and applies defaults", () => {
   assert.equal(rubric.scale, 5);
   assert.equal(rubric.dimensions[0].weight, 1);
   assert.throws(() => parseRubric("{}"), /dimensions array/);
+});
+
+test("OpenAI streaming handles the final SSE data line without a newline", async () => {
+  const args = { text: "Complete response" };
+  const delta = { choices: [{ delta: { tool_calls: [{ function: { arguments: JSON.stringify(args) } }] } }] };
+  const result = await forcedToolCall("Summarize.", "submit", {}, "test-model", {
+    provider: "openai",
+    apiKey: "fixture-key",
+    onReasoningActivity: () => undefined,
+    fetchImpl: async () => new Response(`data: ${JSON.stringify(delta)}`, { headers: { "Content-Type": "text/event-stream" } }),
+  });
+  assert.deepEqual(result, args);
 });

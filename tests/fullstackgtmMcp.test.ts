@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { after, before } from "node:test";
@@ -98,7 +98,7 @@ test("mcp audit supports rule scoping for agents", () =>
   }));
 
 test("mcp audit honors a config file that disables a rule via configPath", () => {
-  const dir = mkdtempSync(join(tmpdir(), "fsgtm-mcp-config-"));
+  const dir = mkdtempSync(join(repoRoot, ".fsgtm-mcp-config-"));
   const configPath = join(dir, "fullstackgtm.config.json");
   writeFileSync(configPath, JSON.stringify({ rules: { disabled: ["stale-deal"] } }));
   return withMcpClient(async (client) => {
@@ -131,7 +131,7 @@ test("mcp audit honors a config file that disables a rule via configPath", () =>
 });
 
 test("mcp audit refuses rule packages supplied through tool-call configPath", () => {
-  const dir = mkdtempSync(join(tmpdir(), "fsgtm-mcp-plugin-config-"));
+  const dir = mkdtempSync(join(repoRoot, ".fsgtm-mcp-plugin-config-"));
   const pluginPath = join(dir, "plugin.mjs");
   const configPath = join(dir, "fullstackgtm.config.json");
   writeFileSync(pluginPath, "export const rules = [];");
@@ -160,3 +160,25 @@ test("mcp rules tool lists the built-in rules for discovery", () =>
       builtinAuditRules.map((rule) => rule.id).sort(),
     );
   }));
+
+test("MCP transcript file inputs reject external, symlinked and credential files", async () => {
+  const outside = mkdtempSync(join(tmpdir(), "fsgtm-mcp-outside-"));
+  const inside = mkdtempSync(join(repoRoot, ".fsgtm-mcp-input-"));
+  try {
+    const transcript = "Buyer: We agreed to review the renewal next Friday.";
+    const external = join(outside, "call.txt");
+    writeFileSync(external, transcript);
+    const local = join(inside, "call.txt");
+    const env = join(inside, ".env.test");
+    const link = join(inside, "outside.txt");
+    writeFileSync(local, transcript);
+    writeFileSync(env, transcript);
+    symlinkSync(external, link);
+    const parse = (transcriptPath: string) => shared.callTool({ name: "fullstackgtm_call_parse", arguments: { transcriptPath } });
+    assert.notEqual((await parse(local)).isError, true);
+    for (const blocked of [external, env, link]) assert.equal((await parse(blocked)).isError, true);
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
+    rmSync(inside, { recursive: true, force: true });
+  }
+});

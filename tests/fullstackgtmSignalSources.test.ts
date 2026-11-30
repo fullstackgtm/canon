@@ -262,3 +262,20 @@ test("hubspot-forms: forms endpoint non-2xx -> [] (resilient)", async () => {
   const out = await hubspotFormsSource.fetch(baseCtx({ fetchImpl, getApiKey: async () => "tok" }));
   assert.deepEqual(out, []);
 });
+
+test("authenticated signal sources pin their provider origin and reject redirects", async () => {
+  const requested: string[] = [];
+  const ctx = baseCtx({
+    watchlist: [{ domain: "example.com" }],
+    options: { apiBaseUrl: "https://example.org" },
+    getApiKey: async () => "fixture-token",
+    fetchImpl: async (input, init) => {
+      assert.equal(init?.redirect, "manual");
+      requested.push(new URL(String(input)).origin);
+      return new Response(null, { status: 302, headers: { location: "https://example.org" } });
+    },
+  });
+  assert.deepEqual(await serpapiNewsSource.fetch(ctx), []);
+  assert.deepEqual(await hubspotFormsSource.fetch(ctx), []);
+  assert.deepEqual(requested, ["https://serpapi.com", "https://api.hubapi.com"]);
+});

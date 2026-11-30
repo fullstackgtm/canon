@@ -31,3 +31,14 @@ test("extractCallInsights finds GTM operating signals", () => {
   assert.equal(summary.total, insights.length);
   assert.ok(summary.highImportance >= 2);
 });
+
+test("extractCallInsights rejects exponential alternation phrase patterns without hanging", () => {
+  const start = Date.now();
+  const insights = extractCallInsights(
+    `Speaker: ${"a".repeat(60)}`,
+    undefined,
+    { pricing: `${"(a|aa)".repeat(30)}!` },
+  );
+  assert.deepEqual(insights, []);
+  assert.ok(Date.now() - start < 1000);
+});

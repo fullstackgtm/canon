@@ -1,3 +1,4 @@
+import { normalizeForComparison } from "../connector.ts";
 import {
   HUBSPOT_DEFAULT_FIELD_MAPPINGS,
   mappedField,
@@ -114,6 +115,15 @@ const PULL_STAGE_BY_TYPE: Record<SnapshotProgress["objectType"], (typeof SNAPSHO
   deal: "deals",
 };
 
+class HubSpotResponseError extends Error {
+  readonly status: number | undefined;
+
+  constructor(message: string, status?: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
 /**
  * Reference connector for HubSpot.
  *
@@ -164,13 +174,16 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
     emitter.items(fetched);
   };
 
-  async function request(path: string, init: RequestInit = {}): Promise<any> {
+  async function requestWithStatus(path: string, init: RequestInit = {}): Promise<{ status: number; data: any }> {
+    const method = (init.method ?? "GET").toUpperCase();
+    const retries = method === "GET" || method === "HEAD" ? maxRetries : 0;
     let response: Response | undefined;
-    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
       const token = await options.getAccessToken();
       try {
         response = await pacer.send(() => fetchImpl(`${baseUrl}${path}`, {
           ...init,
+          redirect: "manual",
           headers: {
             Authorization: `Bearer ${token}`,
             "Content-Type": "application/json",
@@ -182,7 +195,7 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
         throw new Error(`Cannot reach HubSpot at ${baseUrl}${cause}. Check network access.`);
       }
       const retryable = response.status === 429 || response.status >= 500;
-      if (!retryable || attempt === maxRetries) break;
+      if (!retryable || attempt === retries) break;
       await response.text().catch(() => undefined);
       const retryAfter = response.headers.get("Retry-After");
       const seconds = retryAfter === null ? NaN : Number(retryAfter);
@@ -192,7 +205,7 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
         Math.max(0, Number.isFinite(seconds) ? seconds * 1_000 : Number.isFinite(dateDelay) ? dateDelay : 1_000 * 2 ** attempt),
       );
       const reason = response.status === 429 ? "rate limited" : `temporarily unavailable (${response.status})`;
-      options.progress?.note(`HubSpot ${reason}; retrying in ${Math.ceil(delayMs / 1_000)}s (${attempt + 1}/${maxRetries})`);
+      options.progress?.note(`HubSpot ${reason}; retrying in ${Math.ceil(delayMs / 1_000)}s (${attempt + 1}/${retries})`);
       await sleep(delayMs);
     }
     if (!response || !response.ok) {
@@ -201,17 +214,21 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
       // errors are persisted into scheduled-run records. Never interpolate it.
       await response?.text().catch(() => undefined);
       if (response?.status === 429) {
-        throw new Error(`HubSpot rate limit (429) persisted after ${maxRetries} retries. Wait for the portal limit to reset, then retry; no CRM writes were made.`);
+        throw new Error(`HubSpot rate limit (429) after ${retries} retries. Wait for the portal limit to reset.`);
       }
       if (response?.status === 403) {
         const scope = hubspotScopeFor(path, init.method ?? "GET");
         throw new Error(`HubSpot API error 403 on ${init.method ?? "GET"} ${path.split("?")[0]}: the token is missing a scope${scope ? ` (likely ${scope})` : ""}.`);
       }
-      throw new Error(`HubSpot API error ${response?.status ?? "unknown"} on ${init.method ?? "GET"} ${path.split("?")[0]}. Check the token scopes and request.`);
+      throw new HubSpotResponseError(`HubSpot API error ${response?.status ?? "unknown"} on ${init.method ?? "GET"} ${path.split("?")[0]}. Check the token scopes and request.`, response?.status);
     }
-    // DELETE and some association writes return 204 with an empty body.
+    // DELETE and batch/archive writes return 204 with an empty body on complete success.
     const text = await response.text();
-    return text ? JSON.parse(text) : null;
+    return { status: response.status, data: text ? JSON.parse(text) : null };
+  }
+
+  async function request(path: string, init: RequestInit = {}): Promise<any> {
+    return (await requestWithStatus(path, init)).data;
   }
 
   /**
@@ -648,7 +665,8 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
                 properties: { name, hs_object_source_detail_2: `fullstackgtm create: (${operation.id})` },
               }),
             });
-          } catch {
+          } catch (error) {
+            if (!(error instanceof HubSpotResponseError) || error.status !== 400) throw error;
             // Some portals reject writes to source-detail properties — the
             // provenance stamp is best-effort, the create is not.
             created = await request(`/crm/v3/objects/companies`, {
@@ -758,7 +776,8 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
         method: "POST",
         body: JSON.stringify({ properties: { ...props, hs_object_source_detail_2: `fullstackgtm acquire (${opId})` } }),
       });
-    } catch {
+    } catch (error) {
+      if (!(error instanceof HubSpotResponseError) || error.status !== 400) throw error;
       created = await request(`/crm/v3/objects/companies`, {
         method: "POST",
         body: JSON.stringify({ properties: props }),
@@ -933,7 +952,8 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
         method: "POST",
         body: JSON.stringify({ properties: { ...properties, hs_object_source_detail_2: `fullstackgtm backfill (${operation.id})` } }),
       });
-    } catch {
+    } catch (error) {
+      if (!(error instanceof HubSpotResponseError) || error.status !== 400) throw error;
       // Some portals reject writes to source-detail properties — the provenance
       // stamp is best-effort, the create is not.
       created = await request(`/crm/v3/objects/deals`, {
@@ -1010,8 +1030,8 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
     // name ("hs_linkedin_url") before searching — HubSpot 400s on a filter
     // against a property it doesn't have (there is no property named "linkedin").
     const matchKey = payload.matchKey || "email";
-    const searchProperty = HUBSPOT_DEFAULT_FIELD_MAPPINGS.contacts[matchKey] ?? matchKey;
-    const matchKeyLower = `${matchKey}:${matchValue.toLowerCase()}`;
+    const searchProperty = mappedField(mappings, "contacts", matchKey, HUBSPOT_DEFAULT_FIELD_MAPPINGS.contacts[matchKey] ?? matchKey);
+    const matchKeyLower = `${searchProperty}:${matchValue.toLowerCase()}`;
     if (createdContactsByMatch.has(matchKeyLower)) {
       return { operationId: operation.id, status: "skipped", detail: `Contact ${matchKey}=${matchValue} already created earlier in this run; not duplicating.`, providerData: { id: createdContactsByMatch.get(matchKeyLower), existing: true } };
     }
@@ -1024,16 +1044,16 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
     const properties: Record<string, string> = { ...payload.properties };
     // Stamp ownership at create time so the lead is never born ownerless. The
     // canonical ownerId maps to HubSpot's standard owner property.
-    if (payload.ownerId && !properties.hubspot_owner_id) {
-      properties.hubspot_owner_id = String(payload.ownerId);
-    }
+    const ownerProperty = mappedField(mappings, "contacts", "ownerId", "hubspot_owner_id");
+    if (payload.ownerId && !properties[ownerProperty]) properties[ownerProperty] = String(payload.ownerId);
     let created;
     try {
       created = await request(`/crm/v3/objects/${objectPath}`, {
         method: "POST",
         body: JSON.stringify({ properties: { ...properties, hs_object_source_detail_2: `fullstackgtm acquire (${operation.id})` } }),
       });
-    } catch {
+    } catch (error) {
+      if (!(error instanceof HubSpotResponseError) || error.status !== 400) throw error;
       // Some portals reject writes to source-detail properties — the provenance
       // stamp is best-effort, the create is not.
       created = await request(`/crm/v3/objects/${objectPath}`, {
@@ -1107,7 +1127,7 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
     const groups = new Map<string, PatchOperation[]>();
     for (const op of operations) {
       const matchKey = (op.afterValue as CreateRecordPayload | undefined)?.matchKey || "email";
-      const searchProperty = HUBSPOT_DEFAULT_FIELD_MAPPINGS.contacts[matchKey] ?? matchKey;
+      const searchProperty = mappedField(mappings, "contacts", matchKey, HUBSPOT_DEFAULT_FIELD_MAPPINGS.contacts[matchKey] ?? matchKey);
       let arr = groups.get(searchProperty);
       if (!arr) groups.set(searchProperty, (arr = []));
       arr.push(op);
@@ -1130,7 +1150,7 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
           continue;
         }
         const lower = matchValue.toLowerCase();
-        const dedupeKey = `${matchKey}:${lower}`;
+        const dedupeKey = `${searchProperty}:${lower}`;
         const already = createdContactsByMatch.get(dedupeKey);
         if (already) {
           byId.set(op.id, { operationId: op.id, status: "skipped", detail: `Contact ${matchKey}=${matchValue} already created earlier in this run; not duplicating.`, providerData: { id: already, existing: true } });
@@ -1155,7 +1175,8 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
         const inputs = chunk.map((op) => {
           const payload = op.afterValue as CreateRecordPayload;
           const properties: Record<string, string> = { ...payload.properties };
-          if (payload.ownerId && !properties.hubspot_owner_id) properties.hubspot_owner_id = String(payload.ownerId);
+          const ownerProperty = mappedField(mappings, "contacts", "ownerId", "hubspot_owner_id");
+          if (payload.ownerId && !properties[ownerProperty]) properties[ownerProperty] = String(payload.ownerId);
           properties.hs_object_source_detail_2 = `fullstackgtm acquire (${op.id})`;
           return { properties };
         });
@@ -1176,16 +1197,20 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
             const matchValue = String(payload.matchValue).trim();
             const id = idByValue.get(matchValue.toLowerCase());
             if (id) {
-              createdContactsByMatch.set(`${matchKey}:${matchValue.toLowerCase()}`, id);
+              createdContactsByMatch.set(`${searchProperty}:${matchValue.toLowerCase()}`, id);
               byId.set(op.id, { operationId: op.id, status: "applied", detail: `Created contact ${matchKey}=${matchValue} (${id}).`, providerData: { id, created: true } });
             } else {
-              // Result didn't echo this value — resolve it per-record to be safe.
-              byId.set(op.id, await createRecord(op));
+              byId.set(op.id, { operationId: op.id, status: "failed", detail: "HubSpot did not confirm this batch create." });
             }
           }
-        } catch {
-          // Whole-chunk rejection (e.g. a collision). Isolate per record.
-          for (const op of chunk) byId.set(op.id, await createRecord(op));
+        } catch (error) {
+          for (const op of chunk) {
+            if (error instanceof HubSpotResponseError && error.status === 409) {
+              byId.set(op.id, await createRecord(op));
+            } else {
+              byId.set(op.id, { operationId: op.id, status: "failed", detail: error instanceof Error ? error.message : String(error) });
+            }
+          }
         }
       }
     }
@@ -1323,11 +1348,6 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
     return value ?? null;
   }
 
-  function normalizeForComparison(value: unknown): string | null {
-    if (value === undefined || value === null || value === "") return null;
-    return String(value);
-  }
-
   function batchErrorIds(error: any): string[] {
     const context = error?.context ?? {};
     const ids = context.ids ?? context.id ?? error?.id ?? error?.objectId;
@@ -1421,11 +1441,8 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
           if (!out.has(operation.id)) out.set(operation.id, { operationId: operation.id, status: "applied", detail: `Set ${property} on ${objectPath}/${operation.objectId}.`, providerData: { id: result?.id } });
         }
       }
-      for (const { operation, property } of items) {
-        if (!out.has(operation.id)) out.set(operation.id, { operationId: operation.id, status: "applied", detail: `Set ${property} on ${objectPath}/${operation.objectId}.` });
-      }
     }
-    return operations.map((operation) => out.get(operation.id) ?? { operationId: operation.id, status: "failed", detail: "Batch update did not process this operation." });
+    return operations.map((operation) => out.get(operation.id) ?? { operationId: operation.id, status: "failed", detail: "HubSpot did not confirm this batch update." });
   }
 
   async function applyArchiveBatch(operations: PatchOperation[]): Promise<PatchOperationResult[]> {
@@ -1434,32 +1451,43 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
     const out = new Map<string, PatchOperationResult>();
     for (let i = 0; i < operations.length; i += 100) {
       const chunk = operations.slice(i, i + 100);
+      let status: number;
       let data: any;
       try {
-        data = await request(`/crm/v3/objects/${objectPath}/batch/archive`, {
+        ({ status, data } = await requestWithStatus(`/crm/v3/objects/${objectPath}/batch/archive`, {
           method: "POST",
-          body: JSON.stringify({ inputs: chunk.map((operation) => ({ id: operation.objectId })) }),
-        });
+          body: JSON.stringify({ inputs: [...new Set(chunk.map((operation) => operation.objectId))].map((id) => ({ id })) }),
+        }));
       } catch (error) {
         for (const operation of chunk) out.set(operation.id, { operationId: operation.id, status: "failed", detail: error instanceof Error ? error.message : String(error) });
         continue;
       }
-      const opByObjectId = new Map(chunk.map((operation) => [operation.objectId, operation]));
+      if (status === 204 && data === null) {
+        for (const operation of chunk) {
+          out.set(operation.id, { operationId: operation.id, status: "applied", detail: `Archived ${objectPath}/${operation.objectId}.` });
+        }
+        continue;
+      }
+      const opByObjectId = new Map<string, PatchOperation[]>();
+      for (const operation of chunk) {
+        const peers = opByObjectId.get(operation.objectId) ?? [];
+        peers.push(operation);
+        opByObjectId.set(operation.objectId, peers);
+      }
       for (const error of data?.errors ?? []) {
         for (const id of batchErrorIds(error)) {
-          const operation = opByObjectId.get(id);
-          if (operation) out.set(operation.id, { operationId: operation.id, status: "failed", detail: batchErrorDetail(error) });
+          for (const operation of opByObjectId.get(id) ?? []) {
+            out.set(operation.id, { operationId: operation.id, status: "failed", detail: batchErrorDetail(error) });
+          }
         }
       }
       for (const result of data?.results ?? []) {
-        const operation = opByObjectId.get(String(result?.id));
-        if (operation && !out.has(operation.id)) out.set(operation.id, { operationId: operation.id, status: "applied", detail: `Archived ${objectPath}/${operation.objectId}.` });
-      }
-      for (const operation of chunk) {
-        if (!out.has(operation.id)) out.set(operation.id, { operationId: operation.id, status: "applied", detail: `Archived ${objectPath}/${operation.objectId}.` });
+        for (const operation of opByObjectId.get(String(result?.id)) ?? []) {
+          if (!out.has(operation.id)) out.set(operation.id, { operationId: operation.id, status: "applied", detail: `Archived ${objectPath}/${operation.objectId}.` });
+        }
       }
     }
-    return operations.map((operation) => out.get(operation.id) ?? { operationId: operation.id, status: "failed", detail: "Batch archive did not process this operation." });
+    return operations.map((operation) => out.get(operation.id) ?? { operationId: operation.id, status: "failed", detail: "HubSpot did not confirm this batch archive." });
   }
 
   async function applyBatch(operations: PatchOperation[]): Promise<PatchOperationResult[]> {

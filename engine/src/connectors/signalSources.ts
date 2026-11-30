@@ -142,7 +142,7 @@ export const serpapiNewsSource: SignalSourceConnector = {
     const apiKey = ctx.getApiKey ? await ctx.getApiKey("serpapi") : null;
     if (!apiKey) return [];
     const fetchImpl = ctx.fetchImpl ?? fetch;
-    const base = (ctx.options?.apiBaseUrl ?? SERPAPI_BASE_URL).replace(/\/$/, "");
+    const base = SERPAPI_BASE_URL;
     const bucket = pickBucket(ctx.options?.bucket, this.bucket);
     const out: StagedSignalRow[] = [];
     for (const account of ctx.watchlist) {
@@ -152,7 +152,7 @@ export const serpapiNewsSource: SignalSourceConnector = {
         const url =
           `${base}/search.json?engine=google_news&q=${encodeURIComponent(`"${domain}"`)}` +
           `&api_key=${encodeURIComponent(apiKey)}`;
-        const response = await fetchImpl(url, { headers: { Accept: "application/json" } });
+        const response = await fetchImpl(url, { redirect: "manual", headers: { Accept: "application/json" } });
         if (!response.ok) continue;
         const data = (await response.json()) as {
           news_results?: Array<{ title?: string; link?: string; source?: { name?: string } | string; date?: string }>;
@@ -205,11 +205,12 @@ export const hubspotFormsSource: SignalSourceConnector = {
     const token = ctx.getApiKey ? await ctx.getApiKey("hubspot") : null;
     if (!token) return [];
     const fetchImpl = ctx.fetchImpl ?? fetch;
-    const base = (ctx.options?.apiBaseUrl ?? HUBSPOT_BASE_URL).replace(/\/$/, "");
+    const base = HUBSPOT_BASE_URL;
     const out: StagedSignalRow[] = [];
     let forms: Array<{ guid?: string; id?: string; name?: string }> = [];
     try {
       const response = await fetchImpl(`${base}/marketing/v3/forms`, {
+        redirect: "manual",
         headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
       });
       if (!response.ok) return [];
@@ -225,7 +226,7 @@ export const hubspotFormsSource: SignalSourceConnector = {
       try {
         const response = await fetchImpl(
           `${base}/form-integrations/v1/submissions/forms/${encodeURIComponent(formId)}?limit=50`,
-          { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } },
+          { redirect: "manual", headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } },
         );
         if (!response.ok) continue;
         const data = (await response.json()) as {
