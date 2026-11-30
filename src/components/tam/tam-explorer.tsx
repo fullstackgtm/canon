@@ -402,7 +402,7 @@ export function TamExplorer({
 
       {/* Run status and the actions that spend Jev. */}
       {[segmentJob, wantsRevenue ? revenueJob : undefined].filter(Boolean).map((job) => (
-        <JobBar key={job!.id} job={job!} label={job!.kind === "revenue" ? "Estimating revenue" : `Scoring ${dimensionLabel(dim!, segments)}`} onCancel={() => cancelJob({ jobId: job!.id as Id<"tamJobs"> })} />
+        <JobBar key={job!.id} job={job!} label={job!.kind === "revenue" ? "Estimating revenue" : `Scoring ${dimensionLabel(dim!, segments)}`} onCancel={() => cancelJob({ jobId: job!.id as Id<"tamJobs"> }).then(() => undefined, (e) => { void toast.error(getErrorMessage(e)); })} />
       ))}
       {traitKey && !segmentJob && unscored > 0 && (
         <Notice>
@@ -472,7 +472,7 @@ export function TamExplorer({
         filter={filter}
         onAdded={(key) => {
           onPivot(setGroup(pivot, `trait:${key}`));
-          void startJob({ kind: "segment", segmentKey: key, filter }).catch((e) => toast.error(getErrorMessage(e)));
+          void score(key);
         }}
       />
       <ChallengeIcpDialog open={challengeOpen} onOpenChange={setChallengeOpen} />
@@ -505,14 +505,15 @@ export function TamExplorer({
         scopeCount={scopeTotal}
         onCreated={(key) => {
           onPivot(setGroup(pivot, `trait:${key}`));
-          void startJob({ kind: "segment", segmentKey: key, filter }).catch((e) => toast.error(getErrorMessage(e)));
+          void score(key);
         }}
       />
     </section>
   );
 }
 
-function JobBar({ job, label, onCancel }: { job: Job; label: string; onCancel: () => void }) {
+function JobBar({ job, label, onCancel }: { job: Job; label: string; onCancel: () => Promise<void> }) {
+  const [stopping, setStopping] = useState(false);
   const pct = job.planned ? Math.round(((job.done + job.errors) / job.planned) * 100) : 0;
   return (
     <div className="mb-3 border border-border bg-card px-4 py-2 text-xs">
@@ -524,7 +525,7 @@ function JobBar({ job, label, onCancel }: { job: Job; label: string; onCancel: (
           {job.errors ? ` · ${job.errors} failed` : ""}
         </span>
         <span className="font-mono text-muted-foreground">{job.tokens.toLocaleString()} tokens</span>
-        <button type="button" onClick={onCancel} className="text-muted-foreground underline underline-offset-2 hover:text-foreground">Stop</button>
+        <button type="button" disabled={stopping} onClick={() => { setStopping(true); void onCancel().finally(() => setStopping(false)); }} className="text-muted-foreground underline underline-offset-2 hover:text-foreground disabled:opacity-50">{stopping ? "Stopping…" : "Stop"}</button>
       </div>
       <div className="h-1 bg-muted" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
         <div className="h-full bg-primary transition-[width]" style={{ width: `${pct}%` }} />

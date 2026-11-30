@@ -20,6 +20,7 @@ import { SegmentBreakdown } from "./segment-breakdown";
 import { LinkedInTabs } from "./linkedin-tabs";
 import { IntegrationGate, useIntegrationAvailable } from "@/components/integration-gate";
 import { ACTIVE_WITHIN_DAYS_CHOICES } from "../../../../convex/lib/linkedin/activity";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 
 const btn = "inline-flex items-center gap-1 border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
 const input = "w-full rounded-md border border-input bg-background px-2 py-1.5 text-sm";
@@ -344,6 +345,7 @@ function CadenceDetail({ id }: { id: Id<"linkedinCadences"> }) {
   const update = useMutation(api.linkedinCadences.update);
   const setStatus = useMutation(api.linkedinCadences.setStatus);
   const stop = useMutation(api.linkedinCadences.stopEnrollment);
+  const [confirmDialog, ask] = useConfirm();
   const [draft, setDraft] = useState<{ name: string; steps: Step[]; activeWithinDays: number } | null>(null);
   const [stage, setStage] = useState<FunnelStage>("enrolled");
   const [now] = useState(() => Date.now());
@@ -356,6 +358,7 @@ function CadenceDetail({ id }: { id: Id<"linkedinCadences"> }) {
 
   return (
     <div className="min-w-0 space-y-6">
+      {confirmDialog}
       <div className="flex flex-wrap items-center gap-2 pr-8">
         <DialogTitle>{cadence.name}</DialogTitle>
         <span className="text-xs text-muted-foreground">{cadence.status === "active" ? "Running" : "Paused"}</span>
@@ -371,7 +374,7 @@ function CadenceDetail({ id }: { id: Id<"linkedinCadences"> }) {
             <button
               type="button"
               className={btn}
-              onClick={() => { if (window.confirm("Archive this cadence? Everyone still in it stops.")) void attempt(() => setStatus({ cadenceId: id, status: "archived" }), "Cadence archived"); }}
+              onClick={() => void ask({ title: "Archive this cadence?", description: "Everyone still in it stops.", confirmLabel: "Archive", destructive: true }).then((ok) => { if (ok) void attempt(() => setStatus({ cadenceId: id, status: "archived" }), "Cadence archived"); })}
             >Archive</button>
           </div>
         )}

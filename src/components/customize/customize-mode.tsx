@@ -55,6 +55,9 @@ const CustomizeContext = createContext<Ctx | null>(null);
 export const useCustomizeMode = () => useContext(CustomizeContext);
 
 /** A page registers how it changes itself while it is mounted. */
+/** Whether two boxes sit in the same place at the same size. */
+const sameBox = (a: DOMRect, b: DOMRect) => a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height;
+
 export function useCustomizeAdapter(adapter: CustomizeAdapter | null, deps: readonly unknown[]) {
   const ctx = useCustomizeMode();
   const set = ctx?.setAdapter;
@@ -225,9 +228,11 @@ function CustomizeOverlay() {
     if (!selecting) return;
     let raf = 0;
     const tick = () => {
-      setRect(target?.isConnected ? target.getBoundingClientRect() : null);
+      // Only a box that moved or resized sets state: a new DOMRect every frame re-rendered the overlay 60-120 times a second.
+      const box = target?.isConnected ? target.getBoundingClientRect() : null;
+      setRect((was) => (box && was && sameBox(was, box)) || (!box && !was) ? was : box);
       const next = [...document.querySelectorAll<HTMLElement>("[data-shape-section]")].filter(visible).map((el) => el.getBoundingClientRect());
-      setEditable((was) => (was.length === next.length && was.every((r, i) => r.top === next[i].top && r.height === next[i].height) ? was : next));
+      setEditable((was) => (was.length === next.length && was.every((r, i) => sameBox(r, next[i])) ? was : next));
       raf = requestAnimationFrame(tick);
     };
     tick();
@@ -265,7 +270,8 @@ function CustomizeOverlay() {
   const hoverInfo = !pinned && hover ? adapter?.describe(hover) ?? null : null;
   const bubbleHeight = attachments.images.length || attachments.pending || attachments.error ? 340 : 275;
   const bubbleTop = rect ? (rect.bottom + bubbleHeight < window.innerHeight ? rect.bottom + 10 : Math.max(12, rect.top - bubbleHeight)) : 0;
-  const bubbleLeft = rect ? Math.min(Math.max(12, rect.left), window.innerWidth - 432) : 0;
+  // Kept 12px inside the window on both sides, also on a phone narrower than the bubble.
+  const bubbleLeft = rect ? Math.max(12, Math.min(rect.left, window.innerWidth - 432)) : 0;
 
   return (
     <>
@@ -293,7 +299,7 @@ function CustomizeOverlay() {
       )}
 
       {pinned && info && rect && (
-        <div data-customize-chrome className={cn(CHROME, "fixed z-[60] w-[420px] p-3")} style={{ top: bubbleTop, left: bubbleLeft }}>
+        <div data-customize-chrome className={cn(CHROME, "fixed z-[60] w-[420px] max-w-[calc(100vw-24px)] p-3")} style={{ top: bubbleTop, left: bubbleLeft }}>
           <div className="mb-1 flex items-center gap-2 text-xs font-semibold"><span className="size-2 rounded-full bg-violet-500" />{info.title}{info.when && <span className="font-normal text-stone-400">· {info.when}</span>}</div>
           {info.purpose && <p className="mb-2 line-clamp-2 text-[11px] text-stone-400">{info.purpose}</p>}
           {(info.reads.length > 0 || info.does.length > 0 || info.writes.length > 0) && (

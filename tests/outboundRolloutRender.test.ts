@@ -7,6 +7,7 @@ import { createElement, type ComponentType, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { anyApi, getFunctionName } from "convex/server";
 import ts from "typescript";
+import { SAFE_STUBS } from "./support/safeStubs.ts";
 
 const require = createRequire(import.meta.url);
 const childrenOnly = ({ children }: { children?: ReactNode }) => children;
@@ -14,6 +15,7 @@ const childrenOnly = ({ children }: { children?: ReactNode }) => children;
 function render(available: boolean, mailboxGrants = false, role = "admin", emailPolicy = false) {
   const settings = { modules: [{ moduleId: "visits", title: "Visit log", channels: [{ channel: "slack", on: true, names: ["visits"] }] }], local: true, slack: [], webhooks: [], rows: [] };
   const stubs: Record<string, unknown> = {
+    ...SAFE_STUBS,
     "convex/react": {
       useQuery: (ref: Parameters<typeof getFunctionName>[0], args?: unknown) => {
         if (args === "skip") return undefined;

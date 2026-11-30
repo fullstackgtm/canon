@@ -7,6 +7,7 @@ import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { treeMoveError } from "../modules/kernel/icpTreeMove.ts";
+import { SAFE_STUBS } from "./support/safeStubs.ts";
 
 const require = createRequire(import.meta.url);
 const empty = () => null;
@@ -14,6 +15,7 @@ const childrenOnly = ({ children }: { children?: ReactNode }) => children;
 
 function render(canEdit: boolean) {
   const stubs: Record<string, unknown> = {
+    ...SAFE_STUBS,
     "next/link": { default: childrenOnly }, "next/navigation": { useRouter: () => ({}) },
     "convex/react": {
       useAction: () => empty, useMutation: () => empty,

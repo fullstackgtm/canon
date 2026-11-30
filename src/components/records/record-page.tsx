@@ -162,7 +162,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
       const problem = saveProblem(r);
       if (problem) void toast.error(problem);
       else if (r.status === "proposed") void toast.success(`${field.label} change proposed for review`);
-      inDialog?.onSaved(saveOf(r));
+      inDialog?.onSaved(saveOf(r), [object]);
       return !problem;
     } catch (cause) {
       void toast.error(getErrorMessage(cause));
@@ -178,7 +178,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
       if (problem) void toast.error(problem);
       else if (r.status === "proposed") void toast.success(op === "delete" ? "Archive proposed for review" : "Restore proposed for review");
       else void toast.success(op === "delete" ? "Archived" : "Restored");
-      inDialog?.onSaved(saveOf(r));
+      inDialog?.onSaved(saveOf(r), [object]);
     } catch (cause) {
       void toast.error(getErrorMessage(cause));
     } finally {

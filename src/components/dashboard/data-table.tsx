@@ -95,7 +95,7 @@ export function DataTable<T>({
   const orderedData = useMemo(() => {
     if (!groupBy) return visibleData;
     const groups = new Map<string, T[]>();
-    for (const row of visibleData) groups.set(groupBy(row), [...(groups.get(groupBy(row)) ?? []), row]);
+    for (const row of visibleData) { const g = groupBy(row); const list = groups.get(g); if (list) list.push(row); else groups.set(g, [row]); }
     return [...groups].sort(([a], [b]) => a.localeCompare(b)).flatMap(([, rows]) => rows);
   }, [visibleData, groupBy]);
   const groupCounts = useMemo(() => {

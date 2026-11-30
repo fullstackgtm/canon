@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import * as runChart from "../src/lib/run-chart.ts";
 import { formatDuration } from "../src/lib/format-duration.ts";
+import { SAFE_STUBS } from "./support/safeStubs.ts";
 
 const require = createRequire(import.meta.url);
 function load(path: string, stubs: Record<string, unknown>) {
@@ -19,6 +20,7 @@ function load(path: string, stubs: Record<string, unknown>) {
     exports,
     require: (id: string) => {
       if (Object.hasOwn(stubs, id)) return stubs[id];
+      if (Object.hasOwn(SAFE_STUBS, id)) return SAFE_STUBS[id];
       assert.ok(["react", "react/jsx-runtime", "lucide-react"].includes(id), `Unexpected dependency: ${id}`);
       return require(id);
     },
@@ -216,13 +218,17 @@ test("runs date range filters chart and table, combines with type, and resets pa
   assert.match(renderRows([rows[3]], state), /No activity in this date range/);
 });
 
-test("runs loads remaining history and charts more than 100 entries without claiming partial totals are complete", () => {
+test("runs loads older history only when asked and charts more than 100 entries without claiming partial totals are complete", () => {
   const rows = Array.from({ length: 121 }, (_, i) => ({ ...row, id: `run-${i}`, at: Date.UTC(2026, 9, 12) }));
   const loads: number[] = [];
-  const partial = renderRows(rows.slice(0, 50), [], [], "CanLoadMore", loads);
-  assert.deepEqual(loads, [50]);
-  assert.match(text(partial), /totals are partial/);
+  const controls: Control[] = [];
+  const partial = renderRows(rows.slice(0, 50), [], controls, "CanLoadMore", loads);
+  assert.deepEqual(loads, []);
+  assert.match(text(partial), /latest runs of each kind/);
   assert.match(partial, /Records: 50/);
+  controls.find((control) => control.children === "Load older runs")!.onClick!();
+  assert.deepEqual(loads, [50]);
+  assert.match(text(renderRows(rows.slice(0, 50), [], [], "LoadingMore")), /totals are partial/);
   const complete = renderRows(rows);
   assert.match(complete, /Records: 121/);
   assert.match(complete, /Page 1 of 5/);

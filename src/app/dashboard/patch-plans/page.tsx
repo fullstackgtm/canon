@@ -24,6 +24,7 @@ import {
 } from "@/components/dashboard";
 import { getErrorMessage } from "@/lib/utils";
 import { SelectField } from "@/components/ui/select";
+import { storedGet, storedRemove, storedSet } from "@/lib/safeStorage";
 
 type PlanStatus =
   | "draft"
@@ -107,7 +108,9 @@ function hostedExecutionReadiness(selected: unknown): HostedExecutionReadiness {
   // known to use the hosted connector. CLI-origin plans wait for a capability
   // check rather than being permanently assigned to their origin replica.
   if (plan.executionAuthority !== "cli") return { canApply: true, known: true, blockers, provider, syncState };
-  return { canApply: false, known: false, blockers, provider, syncState };
+  // A CLI plan with no published capability never becomes "known" by waiting: say where it applies instead of a
+  // spinner that never ends.
+  return { canApply: false, known: true, blockers: blockers.length ? blockers : ["This plan was made by a CLI that has not told Canon it can apply here. Apply it from that CLI, or re-run the plan from Canon."], provider, syncState };
 }
 
 /** Created CRM record id from a per-op connector result, when present. */
@@ -243,17 +246,17 @@ export default function PatchPlansPage() {
 
   useEffect(() => {
     if (plans === undefined) return;
-    const storedPlanId = window.localStorage.getItem(SELECTED_PLAN_STORAGE_KEY);
+    const storedPlanId = storedGet(SELECTED_PLAN_STORAGE_KEY);
     const candidate = focusedPlanId ?? storedPlanId;
     if (!candidate) return;
     const matchingPlan = plans.find((plan) => plan._id === candidate);
     if (!matchingPlan) {
       if (focusedPlanId) setStatus("all");
-      else window.localStorage.removeItem(SELECTED_PLAN_STORAGE_KEY);
+      else storedRemove(SELECTED_PLAN_STORAGE_KEY);
       return;
     }
     setSelectedPlanId(matchingPlan._id);
-    window.localStorage.setItem(SELECTED_PLAN_STORAGE_KEY, matchingPlan._id);
+    storedSet(SELECTED_PLAN_STORAGE_KEY, matchingPlan._id);
     if (focusedPlanId && handledFocusedPlanRef.current !== focusedPlanId) {
       handledFocusedPlanRef.current = focusedPlanId;
       window.requestAnimationFrame(() => detailRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
@@ -262,7 +265,7 @@ export default function PatchPlansPage() {
 
   function selectPlan(planId: Id<"patchPlans">) {
     setSelectedPlanId(planId);
-    window.localStorage.setItem(SELECTED_PLAN_STORAGE_KEY, planId);
+    storedSet(SELECTED_PLAN_STORAGE_KEY, planId);
     handledFocusedPlanRef.current = planId;
     const params = new URLSearchParams(searchParams.toString());
     params.set("plan", planId);

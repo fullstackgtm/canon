@@ -178,6 +178,12 @@ function ContestedTab({ rows, canReview, onReceipt, onDecided }: {
   const entity = useEntityNames();
   const resolve = useAction(api.canonGate.resolveContestedScoped);
   const [error, setError] = useState<string | null>(null);
+  const [resolving, setResolving] = useState<string | null>(null);
+  const use = async (factId: Id<"facts">) => {
+    setResolving(factId);
+    setError(null);
+    try { await resolve({ factId }); onDecided(); } catch (e) { setError(getErrorMessage(e)); } finally { setResolving(null); }
+  };
   if (!rows.length) return <EmptyState icon={Scale} title="No contested fields" description="A field is contested when peer sources disagree within 30 days." />;
   return (
     <div className="space-y-3">
@@ -193,7 +199,7 @@ function ContestedTab({ rows, canReview, onReceipt, onDecided }: {
               <li key={o.factId} className="flex items-center justify-between gap-2">
                 <span>{show(o.value)} <span className="text-xs text-muted-foreground">from {o.sourceKind} · {when(o.validFrom ?? o.observedAt)}{o.winner ? " · current" : ""}</span></span>
                 {canReview && (
-                  <Button size="sm" variant="outline" onClick={() => resolve({ factId: o.factId }).then(onDecided, (e) => setError(getErrorMessage(e)))}>Use this</Button>
+                  <Button size="sm" variant="outline" disabled={resolving !== null} onClick={() => void use(o.factId)}>{resolving === o.factId ? "Using…" : "Use this"}</Button>
                 )}
               </li>
             ))}
@@ -215,7 +221,8 @@ function GateTab() {
   if (!settings) return null;
   const agentRows = settings.grid.filter((r) => ["agent_run", "enrichment", "call", "email", "linkedin", "pipeline"].includes(r.sourceKind));
   const rule = (k: string, a: string) => settings.rules.find((r) => r.sourceKind === k && r.attribute === a);
-  const guard = (p: Promise<unknown>) => p.catch((e) => setError(getErrorMessage(e)));
+  // Each change clears the last failure, so an old error never sits over a change that worked.
+  const guard = (p: Promise<unknown>) => { setError(null); return p.catch((e) => setError(getErrorMessage(e))); };
   const noun = entity(entityType).label.toLowerCase();
   return (
     <div className="space-y-6">
@@ -281,6 +288,8 @@ function GateTab() {
   );
 }
 
+const REVIEW_TABS = ["proposed", "contested", "gate", "crm"];
+
 export default function FactReviewPage() {
   // A reviewer who sees only some companies or people reads the queue through its action twin (CP14); a decision reads it again.
   const [decided, setDecided] = useState(0);
@@ -288,7 +297,8 @@ export default function FactReviewPage() {
   const focus = params.get("fact");
   const queue = useScopedQuery(api.canonGate.reviewQueue, api.canonGate.reviewQueueScoped, {}, decided);
   const onDecided = () => setDecided((n) => n + 1);
-  const [tab, setTab] = useState(params.get("tab") ?? "proposed");
+  // An unknown ?tab= (a stale or mistyped link) opens the queue rather than an empty page.
+  const [tab, setTab] = useState(() => { const asked = params.get("tab"); return asked && REVIEW_TABS.includes(asked) ? asked : "proposed"; });
   const [receipt, setReceipt] = useState<Receipt>(null);
   const counts = useMemo(() => ({ proposed: queue?.proposed.length ?? 0, contested: queue?.contested.length ?? 0 }), [queue]);
   // What CRMs say about deal fields people hold: an admin's, as the write gate is (convex/crmDisagreements.ts).

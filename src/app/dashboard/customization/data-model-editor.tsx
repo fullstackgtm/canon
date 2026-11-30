@@ -16,6 +16,7 @@ import { OBJECT_ICON_COMPONENTS, objectIcon } from "@/components/records/object-
 import { toast } from "@/lib/toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { SelectField } from "@/components/ui/select";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 
 /** A standard object's apiName, or an org's own object's (`custom_<slug>`). */
 type Modeled = string;
@@ -183,6 +184,7 @@ function ObjectSettings({ object, label, pluralLabel, icon, archived }: { object
   const standard = Object.hasOwn(STANDARD_OBJECTS, object) ? STANDARD_OBJECTS[object as keyof typeof STANDARD_OBJECTS] : null;
   const renamed = standard !== null && (standard.label !== label || standard.pluralLabel !== pluralLabel);
   const setArchived = useMutation(api.customObjects.setArchived);
+  const [confirmDialog, confirmAsk] = useConfirm();
   const { busy, run } = useRun();
   const [draft, setDraft] = useState<{ label: string; pluralLabel: string; icon: ObjectIcon } | null>(null);
   if (draft) {
@@ -207,6 +209,7 @@ function ObjectSettings({ object, label, pluralLabel, icon, archived }: { object
   }
   return (
     <div className="mb-4 flex flex-wrap items-center gap-2 text-sm">
+      {confirmDialog}
       <span className="text-muted-foreground">Id <span className="font-mono text-foreground">{object}</span>. A rename changes labels only.</span>
       {!archived && <button type="button" disabled={busy} onClick={() => setDraft({ label, pluralLabel, icon: (OBJECT_ICONS as readonly string[]).includes(icon ?? "") ? (icon as ObjectIcon) : "folder" })} className={btn}><Pencil className="h-3 w-3" /> Rename</button>}
       {standard ? (
@@ -217,7 +220,7 @@ function ObjectSettings({ object, label, pluralLabel, icon, archived }: { object
         <button
           type="button"
           disabled={busy}
-          onClick={() => { if (window.confirm(`Archive ${pluralLabel}? It leaves the nav, search and the API; its records are kept.`)) void run(() => setArchived({ apiName: object, archived: true }), "Archived"); }}
+          onClick={() => void confirmAsk({ title: `Archive ${pluralLabel}?`, description: "It leaves the nav, search and the API; its records are kept.", confirmLabel: "Archive", destructive: true }).then((ok) => { if (ok) void run(() => setArchived({ apiName: object, archived: true }), "Archived"); })}
           className={btn}
         >
           <Archive className="h-3 w-3" /> Archive object
@@ -324,6 +327,7 @@ function useRun() {
 function FieldLine({ object, field, canEdit, fields, sources }: { object: Modeled; field: FieldRow; canEdit: boolean; fields: readonly FieldRow[]; sources: readonly RollupSource[] }) {
   const update = useMutation(api.dataModel.updateFieldDef);
   const setArchived = useMutation(api.dataModel.setArchived);
+  const [confirmDialog, confirmAsk] = useConfirm();
   const { busy, run } = useRun();
   const [label, setLabel] = useState<string | null>(null);
   const [options, setOptions] = useState<OptionDraft[] | null>(null);
@@ -343,12 +347,15 @@ function FieldLine({ object, field, canEdit, fields, sources }: { object: Modele
   const setUnique = (on: boolean) => {
     // Companies and people nobody has worked yet hold no claim: they are checked now, and held to it when someone edits them.
     const unworked = on && (object === "account" || object === "contact") ? " Companies and people nobody has worked yet are checked now; each is held to it the next time someone edits it." : "";
-    const ask = on ? `Make ${field.label} unique? Canon checks every record for a value two of them share first; with none, no two records can take one value again.${unworked}` : `Stop holding ${field.label} unique? Records may then share a value.`;
-    if (window.confirm(ask)) void run(() => update({ object, fieldId: field.fieldId, unique: on }), on ? "Checking for duplicates. Progress is in the activity tray." : "No longer unique");
+    const ask = on
+      ? { title: `Make ${field.label} unique?`, description: `Canon checks every record for a value two of them share first; with none, no two records can take one value again.${unworked}`, confirmLabel: "Make unique" }
+      : { title: `Stop holding ${field.label} unique?`, description: "Records may then share a value.", confirmLabel: "Stop holding unique" };
+    void confirmAsk(ask).then((ok) => ok && run(() => update({ object, fieldId: field.fieldId, unique: on }), on ? "Checking for duplicates. Progress is in the activity tray." : "No longer unique"));
   };
 
   return (
     <>
+      {confirmDialog}
       <tr className="border-t border-border align-top">
         <td className="px-3 py-2">
           {label !== null ? (
@@ -418,7 +425,7 @@ function FieldLine({ object, field, canEdit, fields, sources }: { object: Modele
                       <button
                         type="button"
                         disabled={busy}
-                        onClick={() => { if (window.confirm(`Archive ${field.label}? It leaves views and forms; its values stay in history.`)) void run(() => setArchived({ object, fieldId: field.fieldId, archived: true }), "Archived"); }}
+                        onClick={() => void confirmAsk({ title: `Archive ${field.label}?`, description: "It leaves views and forms; its values stay in history.", confirmLabel: "Archive", destructive: true }).then((ok) => { if (ok) void run(() => setArchived({ object, fieldId: field.fieldId, archived: true }), "Archived"); })}
                         className={btn}
                       >
                         <Archive className="h-3 w-3" /> Archive

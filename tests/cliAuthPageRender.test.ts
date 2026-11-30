@@ -6,11 +6,13 @@ import { runInNewContext } from "node:vm";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import { SAFE_STUBS } from "./support/safeStubs.ts";
 
 const require = createRequire(import.meta.url);
 
 test("CLI pairing puts its heading in the view frame and keeps the pairing form and tokens", () => {
   const stubs: Record<string, unknown> = {
+    ...SAFE_STUBS,
     "next/navigation": { useSearchParams: () => new URLSearchParams() },
     "convex/react": {
       useMutation: () => () => {},

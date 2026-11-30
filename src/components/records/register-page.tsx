@@ -50,6 +50,7 @@ import { FieldGroups, Frame, History, btn, type InDialog } from "./record-parts"
 import { useRecordInspection } from "./record-context";
 import { recordHref, recordListOf } from "./record-target";
 import { RunRule } from "./run-rule";
+import { safeDomainUrl } from "@/lib/safeUrl";
 
 type Party = "account" | "contact";
 
@@ -169,7 +170,7 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
       await edit({ object, id, patch, idempotencyKey: crypto.randomUUID() });
       // records.edit returns once the row shows the edit (and, for a row promoted by it, its stream).
       show(await readRow());
-      inDialog?.onSaved([]);
+      inDialog?.onSaved([], [object]);
       return true;
     } catch (cause) {
       void toast.error(getErrorMessage(cause));
@@ -378,7 +379,9 @@ function AccountSections(p: Page) {
   const domain = valueOf(p.desc.fields, row.values, "domain");
   const shared = partyRenderers(p, {
     aside: typeof domain === "string" && domain ? (
-      <a href={`https://${domain}`} target="_blank" rel="noreferrer" className="mt-1 inline-flex items-center gap-1 text-sm text-muted-foreground hover:underline">{domain} <ExternalLink className="h-3 w-3" /></a>
+      safeDomainUrl(domain)
+        ? <a href={safeDomainUrl(domain)!} target="_blank" rel="noreferrer noopener" className="mt-1 inline-flex items-center gap-1 text-sm text-muted-foreground hover:underline">{domain} <ExternalLink className="h-3 w-3" /></a>
+        : <span className="mt-1 inline-flex text-sm text-muted-foreground">{domain}</span>
     ) : null,
     extra: data ? <p className="text-xs text-muted-foreground">Source: {data.account.source} · version {data.account.version} · segments: {data.account.segmentIds.join(", ") || "—"}</p> : null,
   });

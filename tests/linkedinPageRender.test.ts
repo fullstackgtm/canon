@@ -6,6 +6,7 @@ import { runInNewContext } from "node:vm";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import { SAFE_STUBS } from "./support/safeStubs.ts";
 
 const require = createRequire(import.meta.url);
 const empty = () => null;
@@ -25,6 +26,7 @@ function pageHarness(statuses: string[]) {
   let settingsClick: (() => void) | undefined;
   let close: ((open: boolean) => void) | undefined;
   const stubs: Record<string, unknown> = {
+    ...SAFE_STUBS,
     react: { ...require("react"), useState: (initial: unknown) => {
       const index = stateIndex++;
       if (!(index in states)) states[index] = initial;

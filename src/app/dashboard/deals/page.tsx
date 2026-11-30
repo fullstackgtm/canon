@@ -23,6 +23,8 @@ import { bucketLabel, type Presented } from "@/components/reports/present";
 import { stageOf } from "../../../../convex/lib/pipelines";
 import { DateRangeInput } from "@/components/modules/date-range-input";
 import { base64, xlsx } from "../../../../modules/kernel/xlsx";
+import { SafeExternalLink } from "@/components/ui/safe-external-link";
+import { serializeCsvRows } from "@/lib/csv-export";
 
 /** A module badge's tone, as a module page's badges show it. */
 const MODULE_BADGE_TONES: Record<string, string> = {
@@ -79,7 +81,9 @@ function saveFile(bytes: Uint8Array | string, type: string, filename: string) {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-const csvCell = (v: string) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+
+/** The most deals the list loads (convex/deals.ts caps the query); past it the page says the list is cut short. */
+const DEALS_CAP = 200;
 
 /** A deal amount in whole units ("$60,000"): cents on a deal are noise in a list. Exports keep the exact amount. */
 function formatWhole(cents: number, currency = "USD"): string {
@@ -249,12 +253,12 @@ function DealsView() {
   const ordered = useMemo(() => {
     if (!rows || !groupOf) return rows;
     const groups = new Map<string, typeof rows>();
-    for (const d of rows) groups.set(groupOf(d), [...(groups.get(groupOf(d)) ?? []), d]);
+    for (const d of rows) { const g = groupOf(d); const list = groups.get(g); if (list) list.push(d); else groups.set(g, [d]); }
     return [...groups].sort(([a], [b]) => a.localeCompare(b)).flatMap(([, ds]) => ds);
   }, [rows, groupOf]);
   const groupDeals = useMemo(() => {
     const out = new Map<string, NonNullable<typeof rows>>();
-    if (groupOf) for (const d of rows ?? []) out.set(groupOf(d), [...(out.get(groupOf(d)) ?? []), d]);
+    if (groupOf) for (const d of rows ?? []) { const g = groupOf(d); const list = out.get(g); if (list) list.push(d); else out.set(g, [d]); }
     return out;
   }, [rows, groupOf]);
   const groupName = (g: string) => (state.group === "month" ? bucketLabel(`${g}-01`, "month") : g);
@@ -311,7 +315,8 @@ function DealsView() {
     const header = ["Deal", "Account", "Amount", "Currency", "Stage", "Close date", "Owner", "Deal type"];
     const body = (ordered ?? []).map((d) => [d.name, companyOf(d), d.amount === undefined ? "" : (d.amount / 100).toFixed(2), d.currency, stageText(d), d.closeDate, d.primaryRepName, typeLabel(d.dealType)]);
     const name = `${plural.toLowerCase()}-${new Date().toISOString().slice(0, 10)}`;
-    if (format === "csv") saveFile([header, ...body].map((r) => r.map(csvCell).join(",")).join("\n"), "text/csv", `${name}.csv`);
+    // serializeCsvRows neutralizes a cell that would run as a spreadsheet formula (`=`, `+`, `-`, `@`, tab, CR).
+    if (format === "csv") saveFile(serializeCsvRows([header, ...body]), "text/csv", `${name}.csv`);
     else saveFile(Uint8Array.from(atob(base64(xlsx(plural, header, body, ["text", "text", "money", "text", "text", "date", "text", "text"]))), (c) => c.charCodeAt(0)), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", `${name}.xlsx`);
     toast.success(`Exported ${body.length} ${body.length === 1 ? "deal" : plural.toLowerCase()}`);
   };
@@ -322,22 +327,26 @@ function DealsView() {
     : (ordered ?? []).slice(0, shown);
   const datesWithYear = visible.some((d) => Number(d.closeDate.slice(0, 4)) !== new Date().getFullYear());
   const footer = useRef<HTMLDivElement>(null);
-  const tableBox = useRef<HTMLDivElement>(null);
+  const tableEnd = useRef<HTMLDivElement>(null);
   const [rowsBeneath, setRowsBeneath] = useState(false);
   useEffect(() => {
     const scroller = footer.current?.closest<HTMLElement>("#main") ?? null;
-    // Rows run on beneath the pinned footer when the table's bottom is below the footer's.
-    const check = () => {
-      const f = footer.current?.getBoundingClientRect(), t = tableBox.current?.getBoundingClientRect();
-      setRowsBeneath(Boolean(f && t && t.bottom > f.top + 1));
-      if (scroller && footer.current) scroller.style.scrollPaddingBottom = `${footer.current.offsetHeight}px`;
-    };
-    check();
-    document.addEventListener("scroll", check, true);
-    window.addEventListener("resize", check);
+    const pad = () => { if (scroller && footer.current) scroller.style.scrollPaddingBottom = `${footer.current.offsetHeight}px`; };
+    pad();
+    window.addEventListener("resize", pad);
+    // Rows run on beneath the pinned footer while the table's end is below the footer's top: an observer on a marker
+    // at the table's end, with the footer's height taken off the bottom of the scroll area, says when that changes.
+    let observer: IntersectionObserver | null = null;
+    if (tableEnd.current && typeof IntersectionObserver !== "undefined") {
+      observer = new IntersectionObserver(([entry]) => {
+        const top = entry.rootBounds?.top ?? 0;
+        setRowsBeneath(!entry.isIntersecting && entry.boundingClientRect.top > top);
+      }, { root: scroller, rootMargin: `0px 0px -${footer.current?.offsetHeight ?? 0}px 0px` });
+      observer.observe(tableEnd.current);
+    }
     return () => {
-      document.removeEventListener("scroll", check, true);
-      window.removeEventListener("resize", check);
+      observer?.disconnect();
+      window.removeEventListener("resize", pad);
       if (scroller) scroller.style.scrollPaddingBottom = "";
     };
   }, [visible.length, chartCollapsed]);
@@ -479,7 +488,7 @@ function DealsView() {
               </div>
             </section>
           )}
-          <div ref={tableBox} className="overflow-x-auto border border-border">
+          <div className="overflow-x-auto border border-border">
             <table className="w-full text-sm">
               <thead className="bg-muted/50 text-left text-xs font-medium text-muted-foreground">
                 <tr>
@@ -515,9 +524,9 @@ function DealsView() {
                           </>
                         ) : <span className="line-clamp-2 min-w-0" title={d.name}>{d.name}</span>}
                         {d.crmUrl && (
-                          <a href={d.crmUrl} target="_blank" rel="noreferrer" aria-label="Open in CRM" className={cn("ml-0.5 shrink-0 text-muted-foreground hover:text-foreground", ROW_ICON)}>
+                          <SafeExternalLink href={d.crmUrl} aria-label="Open in CRM" className={cn("ml-0.5 shrink-0 text-muted-foreground hover:text-foreground", ROW_ICON)}>
                             <ExternalLink className="h-3 w-3" />
-                          </a>
+                          </SafeExternalLink>
                         )}
                         {badgesOf(d._id).map((b) => (
                           <span key={`${b.module}:${b.label}`} title={`From ${b.module}`} data-module-badge={b.label}
@@ -573,6 +582,7 @@ function DealsView() {
               </tbody>
             </table>
           </div>
+          <div ref={tableEnd} aria-hidden className="h-px" />
           {/*
             Pinned to the bottom so the count, total and action stay in view. The page's scroll area keeps a bottom padding
             of the footer's height, so focus and the scroll's end never leave a row under it; while rows run on beneath
@@ -591,8 +601,10 @@ function DealsView() {
             )}
             <span className="ml-auto"><DealGapScan /></span>
           </div>
-          {deals && deals.length >= 200 && (
-            <p className="mt-2 text-xs text-muted-foreground">Showing the 200 most recent deals.</p>
+          {deals && deals.length >= DEALS_CAP && (
+            <p role="alert" className="mt-2 border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+              Showing the {DEALS_CAP} most recent deals only. Older deals are not listed, counted in the total or exported. Narrow the filters to see them.
+            </p>
           )}
         </>
       )}

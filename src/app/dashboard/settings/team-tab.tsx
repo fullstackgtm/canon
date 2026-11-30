@@ -23,6 +23,7 @@ import { useUrlState } from "@/lib/url-state";
 import { useSettingsAccess } from "./settings-ui";
 import { InviteRowButton, PendingInvitesButton, NewMemberDialog, ReportingLinesImport, loginOf } from "./team-members";
 import { clearableKeys, linkedColumnFilters, managerMatches, type LinkColumn } from "./team-links";
+import { copyText } from "@/lib/clipboard";
 
 const btn = "inline-flex h-8 items-center gap-1.5 border border-border px-2.5 text-xs font-medium hover:bg-muted disabled:opacity-50";
 
@@ -399,7 +400,7 @@ export function TeamTab() {
                 <div className="flex items-center gap-1 text-xs text-muted-foreground">
                   {member.email}
                   <button type="button" aria-label={`Copy ${member.name}'s email`} title="Copy email" className="p-0.5 hover:text-foreground"
-                    onClick={() => void navigator.clipboard.writeText(member.email).then(() => toast.success("Email copied"), () => toast.error("Couldn't copy the email"))}>
+                    onClick={() => void copyText(member.email, { success: "Email copied", failure: "Couldn't copy the email" })}>
                     <Copy className="size-3" />
                   </button>
                 </div>

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
+import { SAFE_STUBS } from "./support/safeStubs.ts";
 
 type Props = {
   children?: unknown; "aria-label"?: string; "aria-expanded"?: boolean;
@@ -36,6 +37,7 @@ function harness() {
   const empty = () => null;
   const dismissed: string[][] = [];
   const modules: Record<string, unknown> = {
+    ...SAFE_STUBS,
     react: {
       useMemo: (fn: () => unknown) => fn(),
       useState: (initial: unknown) => {

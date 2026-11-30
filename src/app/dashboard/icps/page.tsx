@@ -29,6 +29,7 @@ import type { AiField } from "../../../../modules/kernel/icpSentence";
 import { toast } from "@/lib/toast";
 import { useUrlState } from "@/lib/url-state";
 import { cn, getErrorMessage } from "@/lib/utils";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 
 const btn = "inline-flex items-center gap-1 border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
 const input = "w-full border border-border bg-background px-2 py-1 text-sm outline-none focus:border-primary";
@@ -134,7 +135,7 @@ export default function IcpsPage() {
   return (
     <ViewFrame title="ICPs" description="Each ICP is the companies you sell to and who buys there. Segments narrow its accounts; personas are the people to reach inside them."
       secondaryActions={tree?.canEdit ? <NewIcp onCreated={(id) => setUrl({ sel: id, icp: "" })} /> : undefined}>
-      {tree?.moduleOwned && <p className="mb-4 text-sm text-muted-foreground">ICPs are managed in the ICPs module. This compatibility page is read-only.</p>}
+      {tree?.moduleOwned && <p className="mb-4 text-sm text-muted-foreground">ICPs are managed in the <Link href="/dashboard/m/icps" className="underline underline-offset-2 hover:text-foreground">ICPs module</Link>. This page is read-only.</p>}
       {tree === undefined ? (
         <LoadingRows />
       ) : tree === null ? null : rows.length === 0 && tree.canEdit ? (
@@ -195,7 +196,7 @@ export default function IcpsPage() {
           </div>
           <aside className="grid content-start gap-4 border border-border p-4 xl:sticky xl:top-4 xl:max-h-[calc(100vh-2rem)] xl:overflow-auto">
             {counts === null ? (
-              <p className="text-xs text-muted-foreground">The map needs the record service&apos;s ICP tree counts (1.31.0); they arrive with its next deploy.</p>
+              <p className="text-xs text-muted-foreground">The map&apos;s counts aren&apos;t available on this workspace yet.</p>
             ) : counts === undefined ? (
               <LoadingRows count={1} height="h-56" />
             ) : (
@@ -362,16 +363,18 @@ function RowMenu({ row, onAdd, onCreated, onDeleted, moveTargets, onMove, moving
   const create = useMutation(api.icps.create);
   const remove = useMutation(api.icps.remove);
   const removeNode = useMutation(api.icpTree.removeNode);
+  const [confirmDialog, ask] = useConfirm();
   const createAudience = useMutation(api.audiences.createFromIcp);
   const [fill, setFill] = useState(false);
   const run = (fn: () => Promise<unknown>, done?: string) => fn().then(() => done && void toast.success(done), (e) => void toast.error(getErrorMessage(e)));
-  const del = () => {
+  const del = async () => {
     const what = row.kind === "icp" ? `${row.name} and its segments and personas` : `${row.name}${row.kind === "segment" ? " and what sits under it" : ""}`;
-    if (!window.confirm(`Delete ${what}?`)) return;
+    if (!(await ask({ title: `Delete ${what}?`, confirmLabel: "Delete", destructive: true }))) return;
     void run(async () => { await (row.kind === "icp" ? remove({ icpId: row.icp._id }) : removeNode({ nodeId: row.nodeId! })); onDeleted(); }, "Deleted.");
   };
   return (
     <>
+      {confirmDialog}
       <DropdownMenu>
         <DropdownMenuTrigger asChild><button type="button" className={btn} aria-label={`${row.name} actions`}><MoreHorizontal className="size-3" /></button></DropdownMenuTrigger>
         <DropdownMenuContent align="end">
@@ -393,7 +396,7 @@ function RowMenu({ row, onAdd, onCreated, onDeleted, moveTargets, onMove, moving
             </>
           )}
           {moveTargets.map((target) => <DropdownMenuItem key={target.id} disabled={moving} onSelect={() => onMove(target)}>Move to {target.name}</DropdownMenuItem>)}
-          <DropdownMenuItem onSelect={del} className="text-destructive">Delete</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => void del()} className="text-destructive">Delete</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
       {fill && <AddRecordsDialog open={fill} onOpenChange={setFill} icpId={row.icp._id} />}

@@ -32,14 +32,31 @@ export function RecordQuickView({ object, id, label, name: named, className }: R
   );
 }
 
-export function useRecordsSaved(onSaved: (saves: Save[]) => void) {
+/** Saves, as RECORDS_SAVED carries them: an array of saves, and when known which objects they changed. */
+type SavedDetail = Save[] & { objects?: readonly string[] };
+
+/** Tell every open list and block that records were saved; `objects` names what changed, when the caller knows. */
+export function announceRecordsSaved(saves: readonly Save[], objects?: readonly string[]) {
+  window.dispatchEvent(new CustomEvent(RECORDS_SAVED, { detail: Object.assign([...saves], objects ? { objects } : {}) }));
+}
+
+/**
+ * Run `onSaved` after records are saved anywhere on the page. With `object`, a save that names only other objects is
+ * skipped; one that names none (an older caller) still counts, so nothing misses a change it shows.
+ */
+export function useRecordsSaved(onSaved: (saves: Save[]) => void, { object }: { object?: string } = {}) {
   const latest = useRef(onSaved);
   useLayoutEffect(() => { latest.current = onSaved; }, [onSaved]);
   useEffect(() => {
-    const listener = (event: Event) => { if (event instanceof CustomEvent) latest.current(event.detail); };
+    const listener = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return;
+      const detail = event.detail as SavedDetail;
+      if (object && detail?.objects?.length && !detail.objects.includes(object)) return;
+      latest.current(detail);
+    };
     window.addEventListener(RECORDS_SAVED, listener);
     return () => window.removeEventListener(RECORDS_SAVED, listener);
-  }, []);
+  }, [object]);
 }
 
 export function useRecordDraft<T>(key: string, initial: T): [T, Dispatch<SetStateAction<T>>] {

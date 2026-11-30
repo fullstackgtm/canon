@@ -12,6 +12,7 @@ import { LoadingRows } from "@/components/dashboard";
 import { toast } from "@/lib/toast";
 import { getErrorMessage } from "@/lib/utils";
 import { SelectField } from "@/components/ui/select";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 
 const ROLE_LABELS: Record<string, string> = { manager: "Managers", rep: "Reps", other: "Other members" };
 const BASE_LABELS: Record<string, string> = { manager: "a manager", rep: "a rep", other: "another member" };
@@ -80,6 +81,7 @@ type RoleDraft = { key?: string; name: string; base: string; capabilities: strin
 function RoleEditor({ draft, grantable, onDone }: { draft: RoleDraft; grantable: readonly Grantable[]; onDone: (key: string | null) => void }) {
   const define = useMutation(api.permissions.defineWorkspaceRole);
   const remove = useMutation(api.permissions.removeWorkspaceRole);
+  const [confirmDialog, ask] = useConfirm();
   const [d, setD] = useState(draft);
   const [busy, setBusy] = useState(false);
   const run = async (fn: () => Promise<string | null>, ok: string) => {
@@ -97,6 +99,7 @@ function RoleEditor({ draft, grantable, onDone }: { draft: RoleDraft; grantable:
   const toggle = (key: string) => setD({ ...d, capabilities: d.capabilities.includes(key) ? d.capabilities.filter((c) => c !== key) : [...d.capabilities, key] });
   return (
     <div className="space-y-3 border border-border bg-muted/20 p-3">
+      {confirmDialog}
       <div className="flex flex-wrap items-end gap-3">
         <label className="grid gap-1 text-xs">Name<input aria-label="Role name" value={d.name} onChange={(e) => setD({ ...d, name: e.target.value })} className="border border-border bg-background px-2 py-1 text-sm" /></label>
         <label className="grid gap-1 text-xs">Counts as
@@ -116,7 +119,7 @@ function RoleEditor({ draft, grantable, onDone }: { draft: RoleDraft; grantable:
       <div className="flex gap-2">
         <button type="button" disabled={busy || !d.name.trim()} className={`${btn} border-primary`} onClick={() => void run(() => define({ ...(d.key ? { key: d.key } : {}), name: d.name, base: d.base, capabilities: d.capabilities }), `Saved ${d.name.trim()}`)}>Save role</button>
         <button type="button" className={btn} onClick={() => onDone(d.key ?? null)}>Cancel</button>
-        {d.key && <button type="button" disabled={busy} className={btn} onClick={() => { if (window.confirm(`Delete ${d.name}?`)) void run(async () => { await remove({ key: d.key! }); return null; }, `Deleted ${d.name}`); }}>Delete role</button>}
+        {d.key && <button type="button" disabled={busy} className={btn} onClick={() => void ask({ title: `Delete ${d.name}?`, confirmLabel: "Delete role", destructive: true }).then((ok) => { if (ok) void run(async () => { await remove({ key: d.key! }); return null; }, `Deleted ${d.name}`); })}>Delete role</button>}
       </div>
     </div>
   );

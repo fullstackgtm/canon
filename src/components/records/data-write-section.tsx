@@ -12,7 +12,7 @@ import { FieldInput, InlineField, fieldPatch, type ObjectDescription, type CellV
 import { BoardView, type BoardSaves } from "./board-view";
 import { saveOf, saveProblem } from "./board-move";
 import { createDataRecord } from "./data-create";
-import { RECORDS_SAVED, RecordLink } from "./record-context";
+import { announceRecordsSaved, RecordLink } from "./record-context";
 import type { ListedObject } from "./use-object-list";
 import { LookupField } from "./lookup-field";
 import { recordHref } from "./record-target";
@@ -43,7 +43,7 @@ export function DataWriteResult({ section, query: q, desc, rows, pageObject, con
   const team = useQuery(api.users.list, {}) as TeamMember[] | undefined;
   const [error, setError] = useState("");
   const [saves, setSaves] = useState<BoardSaves>({ n: 0, saves: [] });
-  const changed = (saved: BoardSaves["saves"] = []) => { reload(); window.dispatchEvent(new CustomEvent(RECORDS_SAVED, { detail: saved })); };
+  const changed = (saved: BoardSaves["saves"] = []) => { reload(); announceRecordsSaved(saved, [q.object]); };
   const offers = offered(section.actions ?? [], section.component, ["kernel.editField", "kernel.createRecord", "kernel.logActivity"], { deleted: false, ...context, canEdit: section.component === "form" ? desc.canCreate : desc.writable }, {}, pageObject);
   const edit = offers.find((o) => o.action.runs === "kernel.editField");
   const canEdit = Boolean(edit && !edit.disabled && desc.writable);

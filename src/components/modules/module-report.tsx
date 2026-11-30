@@ -59,6 +59,9 @@ export type Palette = { fields: ReportField[]; none: boolean; title?: string };
 export type ReportEnv = { module: string; currency?: string; dashboards?: string | null; readOnly?: boolean; members: ReadonlyArray<{ id: string; name: string }>; palette: Readonly<Record<string, Palette>>; query: Readonly<Record<string, string>>; setQuery: (c: Record<string, string | null>) => void; fiscalYearStartMonth?: number };
 
 const btn = "inline-flex items-center gap-1 border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
+/** How many times a report still catching up is asked again, and how long before each ask. */
+const POLL_MAX = 12;
+const pollDelay = (attempt: number) => Math.min(30_000, Math.round(2000 * 1.5 ** attempt));
 const eyebrow = "text-[11px] font-medium uppercase tracking-wide text-muted-foreground";
 /** A row of the inspector's lists: a dimension or a value with its controls. */
 const item = "flex items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-sm";
@@ -139,17 +142,28 @@ function useReportRun(module: string, spec: ReportSpec | null, reportId?: Id<"re
         .then((result) => { if (g === generation.current) setAnswer({ key, result }); })
         .catch((e) => { if (g === generation.current) setAnswer(failed(e)); });
     }, 200);
-    return () => clearTimeout(t);
+    return () => {
+      clearTimeout(t);
+      generation.current += 1;
+    };
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   // Docs still on their way to the record service: ask again until the answer has them all.
   const behind = answer.key === key && (answer.result?.behind === true || answer.syncing === true);
-  const [tick, setTick] = useState(0);
+  // Each ask waits longer than the last (2s, 3s, 4.5s ... up to 30s), and after POLL_MAX asks it stops: a projection that
+  // never catches up (a failed sync) is not asked every 2 seconds for as long as the page is open.
+  const [tick, setTick] = useState<{ key: string; n: number }>({ key, n: 0 });
+  const attempt = tick.key === key ? tick.n : 0;
   useEffect(() => {
-    if (!behind || !spec) return;
+    if (!behind || !spec || attempt >= POLL_MAX) return;
     const g = generation.current;
-    const t = setTimeout(() => { run({ module, ...(reportId ? { reportId } : { spec }) }).then((result) => { if (g === generation.current) setAnswer({ key, result }); }).catch((e) => { if (g === generation.current) setAnswer(failed(e)); }).finally(() => setTick((x) => x + 1)); }, 2000);
+    const t = setTimeout(() => {
+      run({ module, ...(reportId ? { reportId } : { spec }) })
+        .then((result) => { if (g === generation.current) setAnswer({ key, result }); })
+        .catch((e) => { if (g === generation.current) setAnswer(failed(e)); })
+        .finally(() => { if (g === generation.current) setTick({ key, n: attempt + 1 }); });
+    }, pollDelay(attempt));
     return () => clearTimeout(t);
-  }, [behind, key, tick]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [behind, key, attempt]); // eslint-disable-line react-hooks/exhaustive-deps
   return { result: answer.key === key ? answer.result ?? null : null, error: answer.key === key ? answer.error ?? "" : "", loading: answer.key !== key, retry: answer.key === key && answer.syncing && spec && !spec.object.startsWith("canon.") ? () => retryReports({ module, collection: spec.object }) : undefined };
 }
 
@@ -319,6 +333,7 @@ export function ModuleReport({ n, env }: { n: Of<"report">; env: ReportEnv }) {
   const remove = useMutation(api.modules.removeReport);
   const [name, setName] = useState("");
   const [deleting, setDeleting] = useState(false);
+  const [saving, setSaving] = useState(false);
   // The results table's sort, a header click away; a new shape starts unsorted.
   const [sort, setSort] = useState<ReportSort | null>(null);
   const shapeKey = JSON.stringify([spec.groupBy, spec.measures]);
@@ -478,20 +493,26 @@ export function ModuleReport({ n, env }: { n: Of<"report">; env: ReportEnv }) {
       onDrop={(e) => { e.preventDefault(); if (drag) dropAt(drag, { list, i: 0 }); setDrag(null); setOver(null); }}>{text}</p>
   );
 
+  // Someone else's shared report: Save keeps a copy as the caller's own (only its creator or an admin changes it in
+  // place, which "Save shared" still tries).
+  const copying = !!active && !active.mine;
   async function saveAs(shared: boolean) {
+    if (env.readOnly || saving) return;
+    setSaving(true);
     try {
-      if (active && (active.mine || dirty)) {
+      if (active && !(copying && !shared) && (active.mine || dirty)) {
         await save({ module: env.module, report: n.id, reportId: active._id, spec, ...(shared !== active.shared ? { shared } : {}) });
         toast.success(`Saved ${active.name}`);
       } else {
-        if (!name.trim()) return toast.error("Name the report to save it.");
-        const id = await save({ module: env.module, report: n.id, name, shared, spec });
+        const named = name.trim() || (active ? `${active.name} (copy)` : "");
+        if (!named) return void toast.error("Name the report to save it.");
+        const id = await save({ module: env.module, report: n.id, name: named, shared, spec });
         env.setQuery({ [param]: id });
-        toast.success(`Saved ${name}`);
+        toast.success(`Saved ${named}`);
         setName("");
       }
       setDirty(false);
-    } catch (e) { toast.error(getErrorMessage(e)); }
+    } catch (e) { toast.error(getErrorMessage(e)); } finally { setSaving(false); }
   }
 
   if (savedId && saved !== undefined && !active) return <p className="text-sm text-muted-foreground">This saved report is not available.</p>;
@@ -505,11 +526,11 @@ export function ModuleReport({ n, env }: { n: Of<"report">; env: ReportEnv }) {
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <SelectField className="w-48" value={savedId} onValueChange={(v) => env.setQuery({ [param]: v || null })}
             options={[{ value: "", label: n.title ? `${n.title} (as built)` : "As built" }, ...(saved ?? []).map((r) => ({ value: r._id, label: `${r.name}${r.shared ? " · shared" : ""}` }))]} />
-          {!active && <input className="h-7 w-40 rounded border border-border bg-background px-2 text-xs" placeholder="Name to save as" value={name} onChange={(e) => setName(e.target.value)} />}
-          <button type="button" className={btn} onClick={() => void saveAs(active?.shared ?? false)} disabled={!!active && !dirty}><Save className="size-3.5" />Save</button>
-          <button type="button" className={cn(btn, "border-primary bg-primary text-primary-foreground hover:bg-primary/90")} onClick={() => void saveAs(true)} disabled={!!active && active.shared && !dirty}><Share2 className="size-3.5" />{active?.shared ? "Save shared" : "Share"}</button>
+          {(!active || copying) && !env.readOnly && <input className="h-7 w-40 rounded border border-border bg-background px-2 text-xs" aria-label="Name to save as" placeholder={copying ? `${active!.name} (copy)` : "Name to save as"} value={name} onChange={(e) => setName(e.target.value)} />}
+          <button type="button" className={btn} onClick={() => void saveAs(copying ? false : active?.shared ?? false)} disabled={env.readOnly || saving || (!!active && !copying && !dirty)} title={env.readOnly ? "Saving is off in this preview" : undefined}><Save className="size-3.5" />{copying ? "Save as copy" : "Save"}</button>
+          <button type="button" className={cn(btn, "border-primary bg-primary text-primary-foreground hover:bg-primary/90")} onClick={() => void saveAs(true)} disabled={env.readOnly || saving || (!!active && active.shared && !dirty)}><Share2 className="size-3.5" />{active?.shared ? "Save shared" : "Share"}</button>
           {active && env.dashboards && <ModulePinControl reportId={active._id} env={env} />}
-          {active?.mine && <button type="button" className={btn} aria-label="Delete saved report" onClick={() => setDeleting(true)}><Trash2 className="size-3.5" /></button>}
+          {active?.mine && <button type="button" className={btn} aria-label="Delete saved report" disabled={env.readOnly} onClick={() => setDeleting(true)}><Trash2 className="size-3.5" /></button>}
           {deleting && active && <ConfirmDialog title={`Delete ${active.name}?`} description="The report goes for everyone it is shared with." confirmLabel="Delete" destructive onClose={() => setDeleting(false)}
             onConfirm={async () => { await remove({ module: env.module, reportId: active._id as Id<"reports"> }); env.setQuery({ [param]: null }); }} />}
         </div>

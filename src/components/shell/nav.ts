@@ -132,11 +132,15 @@ export function withModules(sections: readonly NavSection[], modules: readonly N
   if (modules.some((m) => m.moduleId === "@canon/reports" && m.reportsTakeover && m.nav)) {
     sections = sections.map((s) => ({ ...s, items: s.items.filter((i) => i.id !== "reports") }));
   }
+  // The ICPs module owns ICPs once it is on (Canon's page turns read-only): its entry takes the ICPs place, so the
+  // nav shows one ICPs link, the module's, where Canon's sat.
+  const icpsModule = modules.some((m) => m.moduleId === "@canon/icps" && m.nav);
+  if (icpsModule) sections = sections.map((s) => ({ ...s, items: s.items.filter((i) => i.id !== "icps") }));
   // While Canon's own page still holds a place, it keeps it, and a module entry for that place waits for its retirement.
   const builtIn = new Set(sections.flatMap((s) => s.items.map((i) => i.id)).filter(Boolean));
   const entries = modules.flatMap((m) => [
     ...(m.links ?? []).map((l): NavItem & { section: string } => ({ id: l.id as NavPage, label: l.label, href: l.href, icon: MODULE_ICONS[l.icon] ?? Box, section: l.section, ...(l.badge ? { badge: l.badge } : {}) })),
-    ...(m.nav ? [{ ...(m.nav.id ? { id: m.nav.id as NavPage } : {}), label: m.nav.label, href: m.nav.href, icon: MODULE_ICONS[m.nav.icon] ?? Box, section: m.nav.section }] : []),
+    ...(m.nav ? [{ ...(m.nav.id ? { id: m.nav.id as NavPage } : icpsModule && m.moduleId === "@canon/icps" ? { id: "icps" as NavPage } : {}), label: m.nav.label, href: m.nav.href, icon: MODULE_ICONS[m.nav.icon] ?? Box, section: m.nav.section }] : []),
   ]).filter((e) => !(e.id && builtIn.has(e.id)));
   const ordered = [...entries.filter((e) => e.id), ...entries.filter((e) => !e.id)];
   const added = (s: NavSection): NavSection => ({

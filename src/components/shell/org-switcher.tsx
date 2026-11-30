@@ -4,8 +4,10 @@ import { useOrganization, useOrganizationList } from "@clerk/nextjs";
 import { useRouter } from "next/navigation";
 import { useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
-import { Building2, Check, ChevronsUpDown } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { Building2, Check, ChevronsUpDown, Loader2 } from "lucide-react";
+import { useState } from "react";
+import { toast } from "@/lib/toast";
+import { cn, getErrorMessage } from "@/lib/utils";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -23,10 +25,18 @@ export function OrgSwitcher({ collapsed }: { collapsed?: boolean }) {
   const router = useRouter();
   const memberships = userMemberships?.data ?? [];
 
+  const [switching, setSwitching] = useState<string | null>(null);
   const handleSwitch = async (orgId: string) => {
-    if (orgId === organization?.id || !setActive) return;
-    await setActive({ organization: orgId });
-    router.push("/dashboard");
+    if (orgId === organization?.id || !setActive || switching) return;
+    setSwitching(orgId);
+    try {
+      await setActive({ organization: orgId });
+      router.push("/dashboard");
+    } catch (e) {
+      void toast.error(getErrorMessage(e) || "Couldn't switch workspace. Try again.");
+    } finally {
+      setSwitching(null);
+    }
   };
 
   // Canon's name wins for the active workspace: a rename in Settings shows at once, before Clerk catches up.
@@ -68,10 +78,12 @@ export function OrgSwitcher({ collapsed }: { collapsed?: boolean }) {
           {memberships.map((mem) => (
             <DropdownMenuItem
               key={mem.organization.id}
-              onClick={() => handleSwitch(mem.organization.id)}
+              disabled={switching !== null}
+              onClick={() => void handleSwitch(mem.organization.id)}
               className="flex items-center gap-2"
             >
               <span className="truncate">{nameFor(mem.organization.id, mem.organization.name)}</span>
+              {switching === mem.organization.id && <Loader2 className="ml-auto size-4 shrink-0 animate-spin" />}
               {mem.organization.id === organization?.id && (
                 <Check className="ml-auto size-4 shrink-0" />
               )}

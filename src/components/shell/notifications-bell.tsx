@@ -8,7 +8,9 @@ import { Bell, Check } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { cn } from "@/lib/utils";
+import { safeInternalPath } from "@/lib/safeUrl";
+import { toast } from "@/lib/toast";
+import { cn, getErrorMessage } from "@/lib/utils";
 
 /**
  * The member's in-app notifications (convex/notifications.ts): what a module told them, newest first, each with what
@@ -23,7 +25,8 @@ export function NotificationsBell({ collapsed }: { collapsed?: boolean }) {
   const unread = feed?.unread ?? 0;
   const items = feed?.items ?? [];
   const viewingAs = feed?.preview ?? null;
-  const read = (id: Id<"notifications">) => { if (viewingAs === null) void markRead({ ids: [id] }); };
+  const fail = (e: unknown) => void toast.error(getErrorMessage(e));
+  const read = (id: Id<"notifications">) => { if (viewingAs === null) markRead({ ids: [id] }).catch(fail); };
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -34,10 +37,10 @@ export function NotificationsBell({ collapsed }: { collapsed?: boolean }) {
           {unread > 0 && <span className={cn("bg-primary px-1.5 font-mono text-[10px] text-primary-foreground tabular-nums", collapsed && "absolute top-0.5 right-1")}>{unread > 98 ? "99+" : unread}</span>}
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" side="right" className="w-96 rounded-none p-0">
+      <PopoverContent align="start" side="right" className="w-[min(24rem,calc(100vw-2rem))] rounded-none p-0">
         <div className="flex items-center justify-between border-b border-border px-3 py-2">
           <p className="text-xs font-medium">Notifications{unread > 0 ? <span className="font-normal text-muted-foreground tabular-nums"> · {unread} unread</span> : null}</p>
-          {unread > 0 && viewingAs === null && <button type="button" className="text-xs text-muted-foreground underline" onClick={() => void markRead({ all: true })}>Mark all read</button>}
+          {unread > 0 && viewingAs === null && <button type="button" className="text-xs text-muted-foreground underline" onClick={() => markRead({ all: true }).catch(fail)}>Mark all read</button>}
         </div>
         {viewingAs !== null && <p role="status" className="border-b border-border bg-amber-100 px-3 py-1.5 text-xs text-amber-950 dark:bg-amber-950 dark:text-amber-100">{viewingAs}&apos;s notifications. Viewing as them, marking read is off.</p>}
         {!items.length ? <p className="px-3 py-6 text-center text-sm text-muted-foreground">Nothing yet.</p> : (
@@ -54,10 +57,12 @@ export function NotificationsBell({ collapsed }: { collapsed?: boolean }) {
                   <span className="block text-xs text-muted-foreground">{new Date(n.at).toLocaleString()}</span>
                 </>
               );
+              // Only a path on this site opens: a link that leaves Canon (`//evil.com`, `https:`) shows as plain text.
+              const link = safeInternalPath(n.link);
               return (
                 <li key={n.id} className={cn("flex items-start gap-2 px-3 py-2 text-sm", !n.read && "border-l-2 border-primary")}>
                   <div className="min-w-0 flex-1">
-                    {n.link ? <Link href={n.link} className="block space-y-0.5 hover:underline" onClick={() => { if (!n.read) read(n.id); setOpen(false); }}>{body}</Link> : <div className="space-y-0.5">{body}</div>}
+                    {link ? <Link href={link} className="block space-y-0.5 hover:underline" onClick={() => { if (!n.read) read(n.id); setOpen(false); }}>{body}</Link> : <div className="space-y-0.5">{body}</div>}
                   </div>
                   {!n.read && viewingAs === null && (
                     <button type="button" className="inline-flex shrink-0 items-center gap-1 border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"

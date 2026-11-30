@@ -8,6 +8,7 @@ import { cn, getErrorMessage } from "@/lib/utils";
 import { EmptyState, LoadingRows, ViewFrame } from "@/components/dashboard";
 import { Map, Trash2 } from "lucide-react";
 import { MapDetail } from "./map-detail";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 
 /**
  * Market Map — hosted MVP of the CLI `market` layer (capture → classify →
@@ -23,6 +24,7 @@ export default function MarketPage() {
   const maps = useQuery(api.market.list);
   const createMap = useMutation(api.market.createMap);
   const deleteMap = useMutation(api.market.deleteMap);
+  const [confirmDialog, ask] = useConfirm();
 
   const [selectedMapId, setSelectedMapId] = useState<Id<"marketMaps"> | null>(null);
   const [showForm, setShowForm] = useState(false);
@@ -31,6 +33,7 @@ export default function MarketPage() {
   const [rows, setRows] = useState<CompetitorDraft[]>([{ ...EMPTY_ROW }, { ...EMPTY_ROW }]);
   const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<Id<"marketMaps"> | null>(null);
 
   if (selectedMapId) {
     return <MapDetail mapId={selectedMapId} onBack={() => setSelectedMapId(null)} />;
@@ -45,7 +48,8 @@ export default function MarketPage() {
     const competitors = rows
       .map((row) => ({ name: row.name.trim(), domain: row.domain.trim() }))
       .filter((row) => row.domain);
-    if (!name.trim() || !category.trim() || competitors.length === 0) return;
+    const missing = !name.trim() ? "Name the map." : !category.trim() ? "Say which category it maps." : competitors.length === 0 ? "Add at least one competitor's domain." : null;
+    if (missing) return setNotice(missing);
     setSubmitting(true);
     setNotice(null);
     try {
@@ -63,11 +67,15 @@ export default function MarketPage() {
   }
 
   async function handleDelete(mapId: Id<"marketMaps">, mapName: string) {
-    if (!window.confirm(`Delete map "${mapName}" and all its captures/classifications?`)) return;
+    if (deletingId || !(await ask({ title: `Delete map "${mapName}"?`, description: "Its captures and classifications are deleted with it.", confirmLabel: "Delete map", destructive: true }))) return;
+    setDeletingId(mapId);
+    setNotice(null);
     try {
       await deleteMap({ mapId });
     } catch (error) {
       setNotice(getErrorMessage(error));
+    } finally {
+      setDeletingId(null);
     }
   }
 
@@ -76,6 +84,7 @@ export default function MarketPage() {
       title="Market Map"
       actions={[{ id: "market-new", label: showForm ? "Hide form" : "New map", onClick: () => setShowForm((v) => !v), primary: true }]}
     >
+      {confirmDialog}
       {notice && (
         <div className="mb-6 rounded-lg border border-destructive/40 bg-destructive/15 px-4 py-3 text-sm text-destructive">
           {notice}
@@ -201,7 +210,10 @@ export default function MarketPage() {
                 </div>
               </button>
               <button
-                onClick={() => handleDelete(map._id, map.name)}
+                type="button"
+                onClick={() => void handleDelete(map._id, map.name)}
+                disabled={deletingId !== null}
+                aria-label={`Delete map ${map.name}`}
                 title="Delete map"
                 className="ml-4 rounded-md p-2 text-muted-foreground hover:bg-destructive/15 hover:text-destructive transition-colors"
               >

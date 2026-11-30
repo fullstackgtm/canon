@@ -9,6 +9,7 @@ import type { VisitorWrite, VisitorUploadTarget } from "../modules/kernel/visit.
 import * as schema from "../modules/kernel/schema.ts";
 import * as document from "../modules/kernel/document.ts";
 import * as text from "../modules/kernel/text.ts";
+import { SAFE_STUBS } from "./support/safeStubs.ts";
 
 type Element = { type: string; props: Record<string, any> };
 const source = ts.transpileModule(readFileSync("src/components/modules/visitor-page.tsx", "utf8"), {
@@ -20,6 +21,7 @@ function harness(action: ActionRef) {
   let index = 0;
   const jsx = (type: string | ((props: unknown) => unknown), props: Record<string, unknown>) => typeof type === "function" ? type(props) : { type, props };
   const modules: Record<string, unknown> = {
+    ...SAFE_STUBS,
     react: { useState: (initial: unknown) => {
       const i = index++;
       if (!(i in states)) states[i] = initial;

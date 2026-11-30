@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { CreditsMeter } from "@/components/shell/credits-meter";
 import { api } from "../../../convex/_generated/api";
+import { copyText } from "@/lib/clipboard";
 
 export type OnboardingStep = {
   id: string;
@@ -109,34 +110,32 @@ export function OnboardingChecklist({
         <div className="mt-2 flex flex-col gap-0.5">
           {steps.map((step) => (
             <div key={step.id} className="flex items-center gap-2 px-2 py-1">
+              {/* One status mark per step: done, open, or open with a click that marks it done. */}
               {step.done ? (
                 <CheckCircle2 className="size-3.5 shrink-0 text-sidebar-primary" />
-              ) : (
-                <Circle className="size-3.5 shrink-0 text-sidebar-primary" />
-              )}
-              {step.completable && !step.done && (
+              ) : step.completable ? (
                 <button
                   type="button"
                   aria-label={`Complete ${step.label}`}
+                  title="Mark done"
                   onClick={() =>
                     void completePlanTask({ stepId: step.id }).catch(() =>
                       toast.error("Could not save the task. Try again."),
                     )
                   }
-                  className="text-sidebar-primary"
+                  className="group shrink-0 text-sidebar-primary"
                 >
-                  <CheckCircle2 className="size-3.5" />
+                  <Circle className="size-3.5 group-hover:hidden group-focus-visible:hidden" />
+                  <CheckCircle2 className="hidden size-3.5 group-hover:block group-focus-visible:block" />
                 </button>
+              ) : (
+                <Circle className="size-3.5 shrink-0 text-sidebar-primary" />
               )}
               {step.prompt && !step.done ? (
                 <button
                   type="button"
                   title="Copy the prompt for your agent"
-                  onClick={() =>
-                    void navigator.clipboard
-                      ?.writeText(step.prompt ?? "")
-                      .then(() => toast.success("Prompt copied. Paste it into your agent."))
-                  }
+                  onClick={() => void copyText(step.prompt ?? "", { success: "Prompt copied. Paste it into your agent." })}
                   className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-xs text-sidebar-foreground hover:text-sidebar-primary"
                 >
                   <span className="truncate">{step.label}</span>

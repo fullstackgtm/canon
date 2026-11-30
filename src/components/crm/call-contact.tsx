@@ -130,7 +130,7 @@ export function CallContact({ contactId, phone, actions, ctx, title = "Calls", e
       ) : (
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs text-muted-foreground">
-            From {session.from} · {session.audio === "browser" ? <>audio in your <Link href="/dashboard/dialer" className="underline">Dialer</Link> tab</> : <>your phone {session.agentPhone}</>}
+            From {session.from} · {session.audio === "browser" ? <>audio in your <Link href="/dashboard/m/dialer" className="underline">Dialer</Link> tab</> : <>your phone {session.agentPhone}</>}
           </span>
           <button type="button" className={btn} disabled={busy || call.disabled} title={blocked ?? undefined} onClick={() => void run(() => callContact({ contactId }))} data-testid="dialer-call">
             {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Phone className="h-3.5 w-3.5" />} {call.label}

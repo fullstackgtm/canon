@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { agentClients, starterPrompt } from "@/lib/agentOnboarding";
 import { api } from "../../../convex/_generated/api";
+import { copyText } from "@/lib/clipboard";
 
 // Off until we've tried the agent flow on dev; set NEXT_PUBLIC_AGENT_GATE=true at build to lock again.
 const AGENT_GATE_ENABLED = process.env.NEXT_PUBLIC_AGENT_GATE === "true";
@@ -51,7 +52,8 @@ function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) 
       size="sm"
       className="h-7 gap-1.5 px-2 text-xs"
       onClick={() =>
-        void navigator.clipboard?.writeText(text).then(() => {
+        void copyText(text, { success: null }).then((ok) => {
+          if (!ok) return;
           setCopied(true);
           setTimeout(() => setCopied(false), 1500);
         })

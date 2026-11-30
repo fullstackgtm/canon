@@ -3,6 +3,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Check, Minus, Plus, RotateCcw } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { storedGet, storedSet } from "@/lib/safeStorage";
 
 /**
  * A flow as a canvas of states (after tanishqkancharla/flow-preview): nodes laid out by parent depth, arrows from
@@ -103,9 +104,9 @@ const notify = () => listeners.forEach((fn) => fn());
 
 /** A JSON value in this browser's localStorage, shared by every component reading the same key. */
 function useStored<T>(key: string, fallback: T): [T, (next: T) => void] {
-  const raw = useSyncExternalStore(subscribe, () => localStorage.getItem(key), () => null);
+  const raw = useSyncExternalStore(subscribe, () => storedGet(key), () => null);
   const value = useMemo(() => { try { return raw === null ? fallback : JSON.parse(raw) as T; } catch { return fallback; } }, [raw]); // eslint-disable-line react-hooks/exhaustive-deps
-  return [value, (next: T) => { localStorage.setItem(key, JSON.stringify(next)); notify(); }];
+  return [value, (next: T) => { storedSet(key, JSON.stringify(next)); notify(); }];
 }
 
 function ReviewBox({ checked, onToggle, label }: { checked: boolean; onToggle: () => void; label: string }) {

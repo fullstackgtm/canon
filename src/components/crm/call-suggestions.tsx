@@ -13,6 +13,8 @@ import { ProposalEvidence } from "./deal-gaps";
 import { recordHref } from "@/components/records/record-target";
 import { toast } from "@/lib/toast";
 import { cn, formatCurrency, getErrorMessage } from "@/lib/utils";
+import { SafeExternalLink } from "@/components/ui/safe-external-link";
+import { safeHttpUrl } from "@/lib/safeUrl";
 
 type Group = NonNullable<ReturnType<typeof useQuery<typeof api.callSuggestions.mine>>>["groups"][number];
 
@@ -277,7 +279,7 @@ function MeetingSuggestions({ group, displayed, canCreateDeals, busy, picked, to
     ? <Link href={recordHref("deal", group.dealStreamId)} className="text-xs text-primary hover:underline">Open deal</Link>
     : group.conversationId
     ? <Link href={conversationHref(group.conversationId)} className="text-xs text-primary hover:underline">Open thread</Link>
-    : group.meetingUrl ? <a href={group.meetingUrl} target="_blank" rel="noreferrer" className="text-xs text-primary hover:underline">Open meeting</a> : null;
+    : group.meetingUrl ? <SafeExternalLink href={group.meetingUrl} className="text-xs text-primary hover:underline">Open meeting</SafeExternalLink> : null;
   return (
     <div className="border-b border-border px-4 py-3 last:border-b-0" data-testid="call-suggestions-meeting">
       <div className="flex items-baseline justify-between gap-3">
@@ -320,7 +322,7 @@ function MeetingSuggestions({ group, displayed, canCreateDeals, busy, picked, to
                   )}
                   {s.research?.status === "found" && s.research.sourceUrl && (
                     <p className="mt-1 text-xs text-muted-foreground">
-                      Named in the conversation. Best match from public sources: <a href={s.research.sourceUrl} target="_blank" rel="noreferrer" className="underline underline-offset-2">{hostOf(s.research.sourceUrl)}</a>. Tick it once you&apos;ve confirmed it&apos;s the right company.
+                      Named in the conversation. Best match from public sources: <SafeExternalLink href={s.research.sourceUrl} className="underline underline-offset-2" fallback={hostOf(s.research.sourceUrl)}>{hostOf(s.research.sourceUrl)}</SafeExternalLink>. Tick it once you&apos;ve confirmed it&apos;s the right company.
                     </p>
                   )}
                 </div>
@@ -332,7 +334,7 @@ function MeetingSuggestions({ group, displayed, canCreateDeals, busy, picked, to
                     {s.values.title && <>, {s.values.title}</>}
                     {s.values.companyName && <> at {s.values.companyName} <span className="text-muted-foreground">({s.values.domain})</span></>}
                     {" "}<span className="text-muted-foreground">· {s.values.email ?? (group.source === "linkedin" ? "on LinkedIn" : "named in the conversation")}</span>
-                    {s.values.linkedinUrl && <> · <a href={s.values.linkedinUrl} target="_blank" rel="noreferrer" className="underline underline-offset-2">LinkedIn</a></>}
+                    {safeHttpUrl(s.values.linkedinUrl) && <> · <SafeExternalLink href={s.values.linkedinUrl} className="underline underline-offset-2">LinkedIn</SafeExternalLink></>}
                   </p>
                   {!s.values.email && s.research?.status === "not_found" && (
                     <p className="mt-1 text-xs text-muted-foreground">Only the name the conversation used: public sources didn&apos;t confirm their full name. Check before adding.</p>
@@ -350,7 +352,7 @@ function MeetingSuggestions({ group, displayed, canCreateDeals, busy, picked, to
                   )}
                   {s.research?.status === "found" && s.research.sourceUrl && (
                     <p className="mt-1 text-xs text-muted-foreground">
-                      Found from public sources: <a href={s.research.sourceUrl} target="_blank" rel="noreferrer" className="underline underline-offset-2">{hostOf(s.research.sourceUrl)}</a>. Check it&apos;s the right person.
+                      Found from public sources: <SafeExternalLink href={s.research.sourceUrl} className="underline underline-offset-2" fallback={hostOf(s.research.sourceUrl)}>{hostOf(s.research.sourceUrl)}</SafeExternalLink>. Check it&apos;s the right person.
                     </p>
                   )}
                 </div>

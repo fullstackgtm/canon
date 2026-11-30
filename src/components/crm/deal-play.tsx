@@ -31,6 +31,9 @@ import { SelectField } from "@/components/ui/select";
 import { AiCell, quoteAndSource, useContactAiFields, useContactAnswers } from "@/components/research/ai-cell";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { toast } from "@/lib/toast";
+import { copyText } from "@/lib/clipboard";
+import { safeHttpUrl } from "@/lib/safeUrl";
+import { SafeExternalLink } from "@/components/ui/safe-external-link";
 import { cn, formatCurrency, getErrorMessage } from "@/lib/utils";
 import { formatRelativeTime } from "@/lib/background-activity";
 import { draftSelected, rankingInput, selectProspects, visibleProspects } from "../../../convex/lib/plays/prospectSelection";
@@ -277,8 +280,9 @@ function slot<R extends ActionId>(actions: readonly PageAction[], host: Host, ct
 
 /** A navigation action: a link, or, when the recipe's `enabled:` is false, the same look, disabled and going nowhere. */
 function NavLink({ o, href, external, className, children }: { o: Offer; href: string; external?: boolean; className: string; children: ReactNode }) {
-  if (o.disabled) return <a aria-disabled="true" className={cn(className, "pointer-events-none opacity-50")}>{children}</a>;
-  return external ? <a href={href} target="_blank" rel="noreferrer noopener" className={className}>{children}</a> : <Link href={href} className={className}>{children}</Link>;
+  const safe = external ? safeHttpUrl(href) : href;
+  if (o.disabled || !safe) return <a aria-disabled="true" className={cn(className, "pointer-events-none opacity-50")}>{children}</a>;
+  return external ? <a href={safe} target="_blank" rel="noreferrer noopener" className={className}>{children}</a> : <Link href={safe} className={className}>{children}</Link>;
 }
 /** The first action the page offers for `runs`, or null: an edit in place that the recipe can leave out. */
 const offer = (actions: readonly PageAction[], host: Host, runs: ActionId, ctx: Context, values?: { n?: number; role?: string | null }): Offer | null =>
@@ -441,7 +445,7 @@ function Prep({ data }: { data: ControlPlane }) {
               {a.answer ? (
                 <p className="text-muted-foreground">
                   {a.answer}{a.quote && <> &ldquo;{a.quote}&rdquo;</>}{" "}
-                  {a.sourceUrl && <a href={a.sourceUrl} target="_blank" rel="noreferrer noopener" className="underline hover:text-foreground">Source</a>}
+                  <SafeExternalLink href={a.sourceUrl} className="underline hover:text-foreground">Source</SafeExternalLink>
                 </p>
               ) : (
                 <p className="text-muted-foreground">
@@ -792,7 +796,7 @@ function Brief({ data, busy, run, section }: PlaySection<"brief">) {
               {(i.quote || i.sourceUrl) && (
                 <blockquote className="mt-1 ml-1 border-l-2 border-border pl-3 text-xs text-muted-foreground">
                   {i.quote && <>&ldquo;{i.quote.length > 280 ? `${i.quote.slice(0, 280)}…` : i.quote}&rdquo; </>}
-                  {i.sourceUrl && <a href={i.sourceUrl} target="_blank" rel="noreferrer noopener" className="underline">{hostOf(i.sourceUrl)}</a>}
+                  {i.sourceUrl && <SafeExternalLink href={i.sourceUrl} className="underline">{hostOf(i.sourceUrl)}</SafeExternalLink>}
                   <span className={cn("ml-2", i.evidence === "verified" ? "text-emerald-700 dark:text-emerald-400" : "text-amber-600")} title={EVIDENCE_NOTE[i.evidence]}>
                     {i.evidence === "verified" ? "✓ verified" : i.evidence === "unverified" ? "unverified" : ""}
                   </span>
@@ -812,7 +816,7 @@ function Brief({ data, busy, run, section }: PlaySection<"brief">) {
               {rows.map((i) => (
                 <li key={i.id} className="group">
                   {i.text}
-                  {i.sourceUrl && <a href={i.sourceUrl} target="_blank" rel="noreferrer noopener" className="ml-1 text-xs text-muted-foreground underline">{hostOf(i.sourceUrl)}</a>}
+                  {i.sourceUrl && <SafeExternalLink href={i.sourceUrl} className="ml-1 text-xs text-muted-foreground underline">{hostOf(i.sourceUrl)}</SafeExternalLink>}
                   {itemActions(i, {
                     "kernel.addToDeal": (o) => (
                       <button type="button" disabled={busy || o.disabled} className={cn(btn, "ml-2 py-0")} onClick={() => void addPerson(i)}>
@@ -1062,7 +1066,7 @@ function AccountMap({ data, busy, run, section }: PlaySection<"accountMap">) {
                   <td className="w-28 py-2 pr-3 text-xs font-medium text-muted-foreground">{ROLE_LABEL[p.role]}</td>
                   <td className="w-56 py-2 pr-3">
                     <Link href={recordHref("contact", p.contactId)} className="font-medium underline">{p.name}</Link>
-                    {p.linkedinUrl && <a href={p.linkedinUrl} target="_blank" rel="noreferrer noopener" aria-label="LinkedIn" className="ml-1 inline-block align-middle text-muted-foreground hover:text-foreground"><ExternalLink className="h-3 w-3" /></a>}
+                    <SafeExternalLink href={p.linkedinUrl} aria-label="LinkedIn" className="ml-1 inline-block align-middle text-muted-foreground hover:text-foreground"><ExternalLink className="h-3 w-3" /></SafeExternalLink>
                     {p.title && <div className="text-xs text-muted-foreground">{p.title}</div>}
                     {!p.atCompany && <div className="text-xs text-amber-600">Not among the company&apos;s people</div>}
                     <div className="mt-1 text-xs text-muted-foreground"><EditText value={p.persona} placeholder="Persona: what they care about" disabled={disabled} onSave={(v) => save(p, { persona: v })} /></div>
@@ -1261,7 +1265,7 @@ function StepDraftContent({ data, step, busy, run, page }: { data: ControlPlane;
   const draftBody = d ? (step.channel === "email" ? emailParagraphs(d.body) : d.body) : "";
   const edit = () => { setSubject(d?.subject ?? ""); setBody(draftBody); setEditing(true); };
   const save = () => void run(async () => { await setDraft({ streamId: data.streamId, stepId: step.id, contactId: person.contactId, subject, body }); setEditing(false); });
-  const copy = () => void navigator.clipboard.writeText(d!.subject ? `${d!.subject}\n\n${draftBody}` : draftBody).then(() => toast.success("Copied"));
+  const copy = () => void copyText(d!.subject ? `${d!.subject}\n\n${draftBody}` : draftBody);
   const byLine = d && <span className="text-muted-foreground">{d.by === "keeper" ? `Drafted by the keeper ${formatRelativeTime(d.at)}` : "Your draft"}</span>;
   const actions = panelActions(page, "draftPanel");
   const ctx = { ...pageContext(data), ...stepContext(data, step), "gmail.linked": Boolean(sender), "linkedin.sender": Boolean(liSender) };
@@ -1369,7 +1373,7 @@ function StepDraftContent({ data, step, busy, run, page }: { data: ControlPlane;
         {footer}
         <button type="button" className={linkBtn} onClick={copy}>Copy</button>
         {slot(actions, "draftPanel", ctx, {
-          "nav.linkedinProfile": (o) => <NavLink o={o} href={person.linkedinUrl!} external className={linkBtn}>{o.label}</NavLink>,
+          "nav.linkedinProfile": (o) => <NavLink o={o} href={person.linkedinUrl ?? ""} external className={linkBtn}>{o.label}</NavLink>,
           "kernel.queueLinkedin": (o) => (
             <button type="button" disabled={busy || o.disabled} className={btn} title={`Sends from ${liSender!.profileName ?? "your LinkedIn"} within its daily limits and window: an invite, then this message (straight away if you're already connected)`}
               onClick={() => void run(() => queue({ streamId: data.streamId, stepId: step.id, senderAccountId: liSender!._id }), "Queued on LinkedIn")}>

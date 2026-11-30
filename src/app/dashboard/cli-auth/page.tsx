@@ -6,6 +6,8 @@ import { useMutation, useQuery } from "convex/react";
 import { AlertTriangle, Loader2, ShieldCheck, ShieldX, TerminalSquare } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import { ViewFrame } from "@/components/dashboard";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import type { Id } from "../../../../convex/_generated/dataModel";
 
 function formatTimestamp(value: number | null) {
   if (!value) return "never";
@@ -15,6 +17,7 @@ function formatTimestamp(value: number | null) {
 function CliTokenList() {
   const tokens = useQuery(api.cliAuth.list);
   const revoke = useMutation(api.cliAuth.revoke);
+  const [revoking, setRevoking] = useState<{ id: Id<"cliTokens">; name: string } | null>(null);
 
   if (!tokens || tokens.length === 0) return null;
 
@@ -39,7 +42,7 @@ function CliTokenList() {
             ) : (
               <button
                 type="button"
-                onClick={() => void revoke({ cliTokenId: token._id })}
+                onClick={() => setRevoking({ id: token._id, name: token.userName })}
                 className="rounded-lg border border-border px-3 py-1.5 text-sm hover:bg-muted"
               >
                 Revoke
@@ -48,6 +51,10 @@ function CliTokenList() {
           </li>
         ))}
       </ul>
+      {revoking && (
+        <ConfirmDialog title={`Revoke ${revoking.name}'s CLI?`} description="That machine loses this organization's sync credentials at once. It can pair again with a new login." confirmLabel="Revoke" destructive
+          onConfirm={async () => { await revoke({ cliTokenId: revoking.id }); }} onClose={() => setRevoking(null)} />
+      )}
     </div>
   );
 }

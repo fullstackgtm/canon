@@ -20,6 +20,7 @@ import * as drafts from "../convex/lib/plays/drafts.ts";
 import * as runs from "../convex/lib/plays/runs.ts";
 import * as pipelines from "../convex/lib/pipelines.ts";
 import * as dealStagePath from "../src/components/records/deal-stage-path.ts";
+import { SAFE_STUBS } from "./support/safeStubs.ts";
 
 const savedIcps = [
   { key: "revenue", name: "Revenue leaders", active: true, spec: { ...icps.emptySpec(), persona: { levels: [], departments: [], titles: ["VP Revenue"] } } },
@@ -68,6 +69,7 @@ test("the record's stage rail shows the deal's pipeline in order and marks open 
   type Props = { stage: string; title: string };
   const exports = {} as { DealPipelineRail: (props: Props) => ReactElement };
   const stubs: Record<string, unknown> = {
+    ...SAFE_STUBS,
     "convex/react": { useQuery: () => configured },
     "../../../convex/_generated/api": { api: { pipelines: { list: "pipelines:list" } } },
     "../../../convex/lib/pipelines": pipelines,
@@ -120,6 +122,7 @@ function harness(plan = steps, canEdit = true, extra: Record<string, unknown> = 
     return factory(type, props, key);
   };
   const stubs: Record<string, unknown> = {
+    ...SAFE_STUBS,
     "@/components/integration-gate": {
       IntegrationGate: ({ children }: { children: ReactNode }) => children,
       IntegrationActionGate: ({ children }: { children: ReactNode }) => children,

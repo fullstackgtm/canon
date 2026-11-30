@@ -11,21 +11,27 @@ import { toast } from "@/lib/toast";
 import { getErrorMessage } from "@/lib/utils";
 import { formatRelativeTime } from "./call-provider-card";
 import { SelectField } from "@/components/ui/select";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 
 /** Disconnect Granola after confirming what it deletes: `imported` meetings and what came of them. */
 export function useGranolaDisconnect() {
   const disconnect = useMutation(api.granola.disconnect);
   const [busy, setBusy] = useState(false);
+  const [dialog, ask] = useConfirm();
   return {
+    /** Render it once where the hook is used: the confirm before disconnecting. */
+    dialog,
     busy,
     run(imported: number) {
       const meetings = imported >= 1000 ? "1,000+ meetings" : `${imported} ${imported === 1 ? "meeting" : "meetings"}`;
-      if (!window.confirm(`Disconnect Granola? This deletes the ${meetings} it imported: their transcripts, insights and suggestions, and the meeting entries it logged on timelines. Companies, people and deals stay, and so do values already applied to them.`)) return;
+      void ask({ title: "Disconnect Granola?", description: `This deletes the ${meetings} it imported: their transcripts, insights and suggestions, and the meeting entries it logged on timelines. Companies, people and deals stay, and so do values already applied to them.`, confirmLabel: "Disconnect", destructive: true }).then((ok) => {
+      if (!ok) return;
       setBusy(true);
       disconnect({})
         .then(() => void toast.success("Granola disconnected. Its meetings are being deleted."))
         .catch((cause) => void toast.error(getErrorMessage(cause)))
         .finally(() => setBusy(false));
+      });
     },
   };
 }
@@ -64,6 +70,7 @@ export function GranolaControls() {
 
   return (
     <div data-testid="granola-card">
+      {disconnect.dialog}
       {!status?.connected && (
         <p className="text-sm text-muted-foreground">Create a key in Granola under Settings, API (Business or Enterprise plan).</p>
       )}
@@ -339,6 +346,7 @@ function LookbackSelect({ value, disabled, onChange }: { value: number; disabled
 function FolderChooser({ chosen, rescoping, imported }: { chosen: Array<{ id: string; name: string }>; rescoping: boolean; imported: number }) {
   const listFolders = useAction(api.granolaActions.folders);
   const setFolders = useMutation(api.granola.setFolders);
+  const [confirmDialog, ask] = useConfirm();
   const [options, setOptions] = useState<Array<{ id: string; name: string; parentId: string | null }> | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
@@ -362,6 +370,7 @@ function FolderChooser({ chosen, rescoping, imported }: { chosen: Array<{ id: st
 
   return (
     <div className="text-sm" data-testid="granola-folders">
+      {confirmDialog}
       {options === null ? (
         <div className="flex flex-wrap items-center gap-2">
           <span>{chosen.length ? chosen.map((f) => f.name).join(", ") : "All meetings"}</span>
@@ -399,11 +408,11 @@ function FolderChooser({ chosen, rescoping, imported }: { chosen: Array<{ id: st
           <div className="mt-2 flex gap-2">
             <button type="button" disabled={busy}
               className={PRIMARY}
-              onClick={() => {
+              onClick={async () => {
                 const folders = options.filter((f) => picked.has(f.id)).map((f) => ({ id: f.id, name: label(f) }));
                 const changed = JSON.stringify(folders.map((f) => f.id).sort()) !== JSON.stringify(chosen.map((f) => f.id).sort());
                 const meetings = imported >= 1000 ? "1,000+ meetings" : `${imported} ${imported === 1 ? "meeting" : "meetings"}`;
-                if (changed && imported && !window.confirm(`Change Granola folders? This deletes the ${meetings} imported so far (their transcripts, insights, suggestions and timeline entries) and imports your lookback window again from ${folders.length ? "the chosen folders" : "all your meetings"}. Companies, people and deals stay.`)) return;
+                if (changed && imported && !(await ask({ title: "Change Granola folders?", description: `This deletes the ${meetings} imported so far (their transcripts, insights, suggestions and timeline entries) and imports your lookback window again from ${folders.length ? "the chosen folders" : "all your meetings"}. Companies, people and deals stay.`, confirmLabel: "Change folders", destructive: true }))) return;
                 void run(async () => {
                   const r = await setFolders({ folders });
                   setOptions(null);

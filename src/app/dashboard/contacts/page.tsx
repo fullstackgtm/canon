@@ -25,6 +25,7 @@ import { CsvImport } from "@/components/records/csv-import";
 import { RecordLink, RecordQuickView, useRecordsSaved } from "@/components/records/record-context";
 import { refreshLimit, refreshRows } from "@/components/records/live-rows";
 import { SelectField } from "@/components/ui/select";
+import { SafeExternalLink } from "@/components/ui/safe-external-link";
 
 const DEFAULT_FILTERS = { q: "", sort: "", descending: "", field: "", query: "", missing: "" };
 const FILTER_OPTIONS = { storageOnly: ["sort", "descending", "field", "query", "missing"] } as const;
@@ -270,7 +271,7 @@ function ContactsView() {
                         </button></CapabilityGate>
                       )}
                     </td>
-                    <td className="px-3 py-2">{c.linkedinUrl ? <a className="underline" href={c.linkedinUrl} target="_blank" rel="noreferrer">profile</a> : "—"}</td>
+                    <td className="px-3 py-2"><SafeExternalLink className="underline" href={c.linkedinUrl} fallback="—">profile</SafeExternalLink></td>
                     {aiFields.map((f) => <td key={f.slug} className="px-3 py-2"><AiCell field={f} answer={answers?.[c.id]?.[f.slug]} /></td>)}
                   </tr>
                 ))}

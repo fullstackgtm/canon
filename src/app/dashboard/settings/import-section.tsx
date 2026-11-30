@@ -7,6 +7,7 @@ import { api } from "../../../../convex/_generated/api";
 import { Button } from "@/components/ui/button";
 import { getErrorMessage } from "@/lib/utils";
 import { toast } from "@/lib/toast";
+import { useOrigin } from "@/hooks/use-origin";
 
 /** Once this workspace took an import: how many things it brought are still off, and the page that turns them on. */
 export function ArrivedOffLink() {
@@ -30,8 +31,9 @@ export function ImportSection() {
   const revoke = useMutation(api.workspaceImport.revokeImportKey);
   const [key, setKey] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // From the browser once it has hydrated, never read during render: the server has no window.
+  const origin = useOrigin();
   if (!status?.canImport) return null;
-  const origin = typeof window === "undefined" ? "" : window.location.origin;
   const run = (fn: () => Promise<unknown>) => {
     setBusy(true);
     fn().catch((cause) => toast.error(getErrorMessage(cause))).finally(() => setBusy(false));
