@@ -187,3 +187,20 @@ test("bulk actions fix the lifecycle operation and forward only the action args"
     assert.deepEqual(f.calls, [{ kind: "action", name: "objects:bulkScoped", args: { object: "lead", streamIds: ["s1"], op } }]);
   }
 });
+
+test("feedback validates bounded input and dispatches as a caller mutation", async () => {
+  const tool = canonTools.find(t => t.name === "canon_feedback")!;
+  assert.equal(tool.writes, true);
+  const args = { message: "Workspace setup failed", category: "missing_tool", toolName: "canon_admin", context: "Tried creating a workspace" };
+  const schema = z.object(tool.inputSchema);
+  assert.equal(schema.safeParse(args).success, true);
+  for (const invalid of [{ ...args, message: "" }, { ...args, message: "x".repeat(4001) }, { ...args, context: "x".repeat(4001) }, { ...args, toolName: "x".repeat(101) }, { ...args, category: "unknown" }]) {
+    assert.equal(schema.safeParse(invalid).success, false);
+  }
+  const f = fakeConvex();
+  await tool.run(f.client, args);
+  assert.deepEqual(f.calls, [{ kind: "mutation", name: "agentFeedback:submit", args }]);
+  const admin = fakeConvex();
+  await canonTools.find(t => t.name === "canon_admin")!.run(admin.client, { action: "feedback", args: {} });
+  assert.deepEqual(admin.calls, [{ kind: "query", name: "agentFeedback:list", args: {} }]);
+});
