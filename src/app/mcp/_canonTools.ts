@@ -1,3 +1,4 @@
+import type { ServerContext } from "@modelcontextprotocol/server";
 /**
  * Canon tools for the hosted MCP endpoint (and the canon CLI, which is an MCP
  * client of it).
@@ -34,7 +35,7 @@ export type CanonTool = {
   riskFor?: (args: Record<string, unknown>) => ToolRisk;
   actionRisks?: Readonly<Record<string, ToolRisk>>;
   outputSchema?: z.ZodRawShape | z.ZodObject;
-  run: (convex: ConvexHttpClient, args: Record<string, unknown>, request?: Request) => Promise<unknown>;
+  run: (convex: ConvexHttpClient, args: Record<string, unknown>, request?: Request, context?: ServerContext) => Promise<unknown>;
 };
 
 /** What an agent reads when a tool call fails. Grouped tools take { action, args }, so their argument errors name args.<field>. */

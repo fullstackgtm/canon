@@ -50,6 +50,13 @@ export type ConversationFactsContext = {
   askMentions?: boolean;
   /** Ask for the company a new person says they work at (a LinkedIn conversation has no work address to go by). */
   askEmployer?: { name: string } | null;
+  /**
+   * Ask whether the other company said the deal is won or lost (an email or LinkedIn thread on an open deal). The
+   * answer must quote `theirText`: only their own words close a deal, never ours.
+   */
+  askOutcome?: boolean;
+  /** The other company's messages alone, as `threadText` writes them: what an outcome must quote. */
+  theirText?: string;
 };
 
 /** One message of an email thread or LinkedIn conversation. */
@@ -128,8 +135,14 @@ export const CONVERSATION_FACTS_SCHEMA = {
         required: ["name", "evidence"],
       },
     },
+    outcome: {
+      type: ["object", "null"],
+      additionalProperties: false,
+      properties: { value: { type: "string", enum: ["won", "lost"] }, evidence: { type: "string" } },
+      required: ["value", "evidence"],
+    },
   },
-  required: ["nextStep", "closeDate", "titles", "companyNames", "opportunity", "otherCompany", "mentionedPeople"],
+  required: ["nextStep", "closeDate", "titles", "companyNames", "opportunity", "otherCompany", "mentionedPeople", "outcome"],
 } as const;
 
 /** How the prompt names each kind of conversation and its parts. A call's wording is the prompt calls have always had. */
@@ -187,6 +200,10 @@ export function conversationFactsPrompt(c: ConversationFactsContext, define: Cal
     c.askOpportunity
       ? `- opportunity: ${define.opportunity}`
       : "- opportunity: null.",
+    c.askOutcome && c.deal
+      ? `- outcome: "lost" only when someone from the other company says plainly that they will not go ahead with us on this deal (they chose another option, decided not to proceed, or cancelled); "won" only when they say plainly that they signed or are going ahead. A delay, "not right now", a pricing question or an objection is not an outcome. Quote their own message, never ours. Null otherwise.`
+      // A call's prompt stays as it was (tests/modelEquivalence.test.ts): its answer's nullable outcome is never read.
+      : call ? "" : "- outcome: null.",
     `Every \`evidence\` must be copied exactly, word for word, from the ${w.titleWord}, the ${w.textWord} or the summary below: one or two sentences that state the value. Do not paraphrase evidence. If you cannot quote it, leave the value out.`,
     c.summary ? `Summary:\n${c.summary}` : "",
     `${w.textLabel}:\n${c.text.slice(0, CONVERSATION_TEXT_MAX)}`,
@@ -244,6 +261,22 @@ export function groundedFacts(raw: unknown, c: ConversationFactsContext): Conver
     }
   }
   return out;
+}
+
+/** A deal's outcome as the other company stated it. */
+export type ConversationOutcome = { value: "won" | "lost"; evidence: string };
+
+/**
+ * The deal's outcome, kept only when it was asked for, a deal is linked, and its evidence quotes the other company's
+ * own messages word for word: our side saying "if you decide not to go ahead" closes nothing.
+ */
+export function groundedOutcome(raw: unknown, c: ConversationFactsContext): ConversationOutcome | null {
+  if (!c.askOutcome || !c.deal) return null;
+  const o = rec(rec(raw).outcome);
+  const value = o.value === "won" || o.value === "lost" ? o.value : null;
+  const evidence = str(o.evidence);
+  if (!value || !quoteFound(evidence, fold(c.theirText ?? ""))) return null;
+  return { value, evidence: evidence.slice(0, NEXT_STEP_MAX * 2) };
 }
 
 /** Whether a quote states this amount: `40,000`, `40000`, `40k` or `$40K` for 40000. */

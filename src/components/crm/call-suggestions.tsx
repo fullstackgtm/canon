@@ -24,6 +24,7 @@ const KINDS: Array<{ value: Kind; label: string; one: string; many: string }> = 
   { value: "contact", label: "People", one: "person", many: "people" },
   { value: "account", label: "Companies", one: "company", many: "companies" },
   { value: "deal", label: "Deals", one: "deal", many: "deals" },
+  { value: "stage", label: "Stage changes", one: "stage change", many: "stage changes" },
 ];
 
 type Source = "email" | "linkedin" | "call" | "deal";
@@ -56,7 +57,7 @@ function packed(g: Group, ids: string[]): string[][] {
     const key = s.kind === "deal" ? "~deal" : s.values.domain ?? `~${id}`;
     buckets.set(key, [...(buckets.get(key) ?? []), id]);
   }
-  const order = { account: 0, contact: 1, deal: 2 } as const;
+  const order = { account: 0, contact: 1, deal: 2, stage: 3 } as const;
   const out: string[][] = [];
   for (const [, bucket] of [...buckets].sort(([a], [b]) => Number(a === "~deal") - Number(b === "~deal"))) {
     bucket.sort((a, b) => order[kindOf.get(a)!.kind] - order[kindOf.get(b)!.kind]);
@@ -78,6 +79,7 @@ function CallSuggestionsEnabled({ kind: initialKind, className }: { kind?: Kind;
   const data = useQuery(api.callSuggestions.mine);
   const create = useAction(api.callSuggestions.create);
   const dismiss = useMutation(api.callSuggestions.dismiss);
+  const acceptStage = useMutation(api.stageSuggestions.accept);
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState<Kind | "all">(initialKind ?? "all");
   const [source, setSource] = useState<Source | "all">("all");
@@ -154,11 +156,23 @@ function CallSuggestionsEnabled({ kind: initialKind, className }: { kind?: Kind;
 
   /** Accept the ticked rows: one create per conversation (create takes one source at a time), the rest go on when one fails. */
   async function accept(ids: string[]) {
-    const want = new Set<string>(ids.filter((id) => canCreateDeals || !all.some((g) => g.suggestions.some((s) => s.id === id && s.kind === "deal"))));
+    // A stage change is the deal's own edit, one at a time; everything else is created per conversation below.
+    const stageIds = new Set<string>(all.flatMap((g) => g.suggestions.filter((s) => s.kind === "stage" && ids.includes(s.id)).map((s) => s.id)));
+    const moved: string[] = [];
+    const failed: string[] = [];
+    for (const id of stageIds) {
+      try {
+        const r = await acceptStage({ id: id as Id<"callSuggestions"> });
+        if (r.moved) moved.push(r.stage);
+        else failed.push(`Stage change: ${r.reason}`);
+      } catch (cause) {
+        failed.push(`Stage change: ${getErrorMessage(cause)}`);
+      }
+    }
+    const want = new Set<string>(ids.filter((id) => !stageIds.has(id) && (canCreateDeals || !all.some((g) => g.suggestions.some((s) => s.id === id && s.kind === "deal")))));
     const work = all.map((g) => ({ g, ids: g.suggestions.filter((s) => want.has(s.id)).map((s) => s.id) })).filter((w) => w.ids.length);
     const totals = { companies: 0, people: 0, deals: 0 };
     const skipped: string[] = [];
-    const failed: string[] = [];
     let done = 0;
     for (const { g, ids: groupIds } of work) {
       setBusy(`Accepting ${++done} of ${work.length} conversations…`);
@@ -184,13 +198,14 @@ function CallSuggestionsEnabled({ kind: initialKind, className }: { kind?: Kind;
         failed.push(`${g.title}: ${getErrorMessage(cause)}`);
       }
     }
-    setPicked((p) => new Set([...p].filter((id) => !want.has(id))));
+    setPicked((p) => new Set([...p].filter((id) => !want.has(id) && !stageIds.has(id))));
     const parts = [
       totals.companies && `${totals.companies} ${totals.companies === 1 ? "company" : "companies"}`,
       totals.people && `${totals.people} ${totals.people === 1 ? "person" : "people"}`,
       totals.deals && `${totals.deals} ${totals.deals === 1 ? "deal" : "deals"}`,
     ].filter(Boolean);
-    if (!failed.length || parts.length) void toast.success(parts.length ? `Added ${parts.join(", ")}` : "Already in the CRM: linked the conversations to them");
+    if (moved.length) void toast.success(moved.length === 1 ? `Moved the deal to ${moved[0]}` : `Moved ${moved.length} deals to their new stage`);
+    if (work.length && (!failed.length || parts.length)) void toast.success(parts.length ? `Added ${parts.join(", ")}` : "Already in the CRM: linked the conversations to them");
     if (skipped.length) void toast.error(`Not added: ${skipped.slice(0, 5).join(", ")}${skipped.length > 5 ? ` and ${skipped.length - 5} more` : ""}. A person needs a company: give the company's website, find who they are, or dismiss.`);
     if (failed.length) void toast.error(`${failed.length} ${failed.length === 1 ? "conversation" : "conversations"} not added. ${failed[0]}`);
   }
@@ -303,7 +318,7 @@ function MeetingSuggestions({ group, displayed, canCreateDeals, busy, picked, to
             <input
               type="checkbox"
               className="mt-1"
-              aria-label={`Select ${s.values.name ?? s.values.email ?? s.values.domain}`}
+              aria-label={s.kind === "stage" ? `Select move to ${s.values.name ?? s.values.stage}` : `Select ${s.values.name ?? s.values.email ?? s.values.domain}`}
               checked={picked.has(s.id)}
               disabled={busy}
               onChange={() => toggle(s.id)}
@@ -371,7 +386,12 @@ function MeetingSuggestions({ group, displayed, canCreateDeals, busy, picked, to
                   {s.values.amount !== undefined && <p className="mt-1 text-xs text-muted-foreground">Amount said in the conversation: {formatCurrency(s.values.amount)}</p>}
                 </div>
               )}
-              {group.dealStreamId
+              {s.kind === "stage" && (
+                <p><span className="text-muted-foreground">Stage</span> Move this deal to <span className="font-medium">{s.values.name ?? s.values.stage}</span></p>
+              )}
+              {s.kind === "stage"
+                ? <ProposalEvidence via={s.via} evidence={s.evidence ? `“${s.evidence}”` : null} link={s.link} />
+                : group.dealStreamId
                 ? <ProposalEvidence via={s.via} evidence={`${s.existing ? "Link from your CRM. " : "New record. "}${s.evidence ?? ""}`} link={s.link} />
                 : (s.evidence ?? s.research?.quote) && <p className="mt-1 border-l-2 border-border pl-2 text-xs italic text-muted-foreground">“{s.evidence ?? s.research?.quote}”</p>}
             </div>

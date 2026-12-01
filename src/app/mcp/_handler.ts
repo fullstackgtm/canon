@@ -1,5 +1,5 @@
-import { createMcpHandler } from "mcp-handler";
-import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
+import { z } from "zod/v4";
+import { createMcpHandler, McpServer, isInputRequiredResult, type AuthInfo, type ServerContext } from "@modelcontextprotocol/server";
 import type { ConvexHttpClient } from "convex/browser";
 import type { RateKind } from "../api/v1/_rateLimit.ts";
 import * as tools from "./_tools.ts";
@@ -24,17 +24,22 @@ export function createCanonMcpHandler({ clientFor, budgetFor }: {
     isError: true,
     content: [{ type: "text" as const, text: `Rate limited: ${decision.limit} ${kind}s a minute for this connection. Retry after ${decision.resetSeconds} s.` }],
   });
-  const readTool = (run: () => string) => async (extra: { authInfo?: Caller }) => {
-    const decision = budgetFor(extra.authInfo, "read");
+  const readTool = (run: () => string) => async (_args: unknown, ctx: ServerContext) => {
+    const decision = budgetFor(ctx.http?.authInfo, "read");
     return decision.allowed ? publicResult(run()) : rateLimited(decision, "read");
   };
 
   return createMcpHandler(
-    (server) => {
+    () => {
+      const server = new McpServer(
+        { name: "canon", version: process.env.RELEASE_GIT_SHA ?? "local" },
+        { instructions: CANON_INSTRUCTIONS },
+      );
       server.registerTool(
         "get_leaderboard",
         {
           title: "CRM Ops leaderboard",
+          inputSchema: z.object({}),
           annotations: { readOnlyHint: true, destructiveHint: false },
           description:
             "CRM-Ops Bench results: per-model completion-under-policy (CuP), violations, and run counts across raw / informed / CanonCRM tool arms, with provenance (source commit of runs.jsonl). Same data as GET /api/public/leaderboard.",
@@ -45,6 +50,7 @@ export function createCanonMcpHandler({ clientFor, budgetFor }: {
         "get_docs",
         {
           title: "Canon documentation",
+          inputSchema: z.object({}),
           annotations: { readOnlyHint: true, destructiveHint: false },
           description:
             "llms.txt-style summary of CanonCRM: what the product does and how agents get read or org access.",
@@ -56,21 +62,22 @@ export function createCanonMcpHandler({ clientFor, budgetFor }: {
           tool.name,
           {
             description: tool.description,
-            inputSchema: tool.inputSchema,
+            inputSchema: z.object(tool.inputSchema),
             title: tool.title,
-            outputSchema: tool.outputSchema,
+            outputSchema: tool.outputSchema && (tool.outputSchema instanceof z.ZodObject ? tool.outputSchema : z.object(tool.outputSchema)),
             annotations: { readOnlyHint: tool.risk === "read", destructiveHint: tool.risk === "dangerous", openWorldHint: false },
           },
-          async (args: Record<string, unknown>, extra: { authInfo?: { token?: string; clientId?: string; extra?: Record<string, unknown> } }) => {
+          async (args: Record<string, unknown>, ctx: ServerContext) => {
             // The record API's budgets (api/v1/_rateLimit.ts): a paired token shares one budget across /mcp and
             // /api/v1; an OAuth connection counts as its user. The second ceiling is the user's, as an OAuth token
             // carries no workspace.
             const kind = (tool.riskFor?.(args) ?? tool.risk) === "read" ? "read" : "write";
-            const decision = budgetFor(extra.authInfo, kind);
+            const decision = budgetFor(ctx.http?.authInfo, kind);
             if (!decision.allowed) return rateLimited(decision, kind);
             try {
-              const convex = await clientFor(extra.authInfo);
-              const result = await tool.run(convex, args, extra.authInfo?.extra?.researchRequest as Request | undefined);
+              const convex = await clientFor(ctx.http?.authInfo);
+              const result = await tool.run(convex, args, ctx.http?.authInfo?.extra?.researchRequest as Request | undefined, ctx);
+              if (isInputRequiredResult(result)) return result;
               return { content: [{ type: "text" as const, text: toolResultText(tool, args, result) }], structuredContent: structuredResult(toolResultValue(tool, args, result)) };
             } catch (error) {
               const message = toolErrorMessage(tool, args, error);
@@ -79,17 +86,8 @@ export function createCanonMcpHandler({ clientFor, budgetFor }: {
           },
         );
       }
+      return server;
     },
-    {
-      serverInfo: { name: "canon", version: process.env.RELEASE_GIT_SHA ?? "local" },
-      instructions: CANON_INSTRUCTIONS,
-    },
-    {
-      basePath: "/",
-      // Streamable HTTP only: SSE would require a Redis backing store and no
-      // target client needs it.
-      disableSse: true,
-    },
+    { legacy: "stateless", responseMode: "auto" },
   );
-
 }

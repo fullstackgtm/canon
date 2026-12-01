@@ -156,3 +156,18 @@ export const finish = internalMutation({
     });
   },
 });
+
+/**
+ * Read a conversation again from its first message on the next cron tick: an operator's tool for a thread read before
+ * the extractor could see what it says (a new answer the prompt gained). Proposals already made are not doubled: the
+ * gate keeps one fact per value and evidence, and suggestions one per key.
+ */
+export const reread = internalMutation({
+  args: { conversationId: v.id("conversations") },
+  handler: async (ctx, args): Promise<boolean> => {
+    const c = await ctx.db.get(args.conversationId);
+    if (!c) return false;
+    await ctx.db.patch(c._id, { extractedAt: undefined, extractDueAt: Date.now(), updatedAt: Date.now() });
+    return true;
+  },
+});

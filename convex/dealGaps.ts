@@ -14,6 +14,7 @@ import { edgeStore } from "./associations";
 import { applyEdgeCommand, EDGES_PER_RECORD_MAX } from "./lib/objects/associations";
 import { saveDealEdit } from "./deals";
 import { isRestricted, may, refuseLockedWrite } from "./lib/access";
+import { can } from "./lib/capabilities";
 import type { GapSource } from "./lib/deals/gaps";
 
 /** Each inbox's and LinkedIn account's conversations read for a deal, most recent first. */
@@ -169,11 +170,14 @@ export const forDeal = query({
     // Proposals were read as the owner sees the CRM: shown to them, and to roles that see every record.
     const shows = deal.primaryRepId === user._id || !isRestricted(access);
     const rows = shows ? await ctx.db.query("callSuggestions").withIndex("by_orgId_and_dealId_and_status", (q) => q.eq("orgId", user.orgId).eq("dealId", args.streamId).eq("status", "pending")).take(SHOWN_MAX) : [];
-    const suggestions = await Promise.all(rows.filter((s) => s.kind === "contact" || !deal.companyId).map(async (s) => ({
+    // A conversation that says the deal is won or lost: shown while the deal is open.
+    const staged = deal.isClosed ? undefined : rows.find((s) => s.kind === "stage" && s.values.stage);
+    const stage = staged ? { id: staged._id, label: staged.values.name ?? staged.values.stage!, evidence: staged.evidence ?? null, via: staged.via ?? null, ...(await evidenceLink(ctx, staged)) } : null;
+    const suggestions = await Promise.all(rows.filter((s) => s.kind === "contact" || (s.kind === "account" && !deal.companyId)).map(async (s) => ({
       id: s._id, kind: s.kind as "account" | "contact", values: s.values, evidence: s.evidence ?? null, via: s.via ?? null, existing: Boolean(s.matchId),
       ...(await evidenceLink(ctx, s)),
     })));
-    return { name: deal.name, hasCompany: Boolean(deal.companyId), hasPeople, canEdit: mayEdit(user, deal), suggestions };
+    return { name: deal.name, hasCompany: Boolean(deal.companyId), hasPeople, canEdit: mayEdit(user, deal), canEditStage: can(user, "deals.write"), suggestions, stage };
   },
 });
 

@@ -2720,7 +2720,8 @@ export default defineSchema({
     meetingStreamId: v.optional(v.string()),
     /** The person whose meeting it was: they review it. */
     userId: v.id("users"),
-    kind: v.union(v.literal("account"), v.literal("contact"), v.literal("deal")),
+    /** `stage`: a conversation says the deal in `dealId` is won or lost (convex/stageSuggestions.ts). */
+    kind: v.union(v.literal("account"), v.literal("contact"), v.literal("deal"), v.literal("stage")),
     /** A domain, an email, or the call (a deal): one open suggestion per key in a workspace. */
     key: v.string(),
     status: v.union(v.literal("pending"), v.literal("created"), v.literal("dismissed")),
@@ -2735,6 +2736,8 @@ export default defineSchema({
       linkedinUrl: v.optional(v.string()),
       /** A person's employer as research found it (their `domain` is its domain). */
       companyName: v.optional(v.string()),
+      /** A `stage` suggestion's stage value (its label is `name`). */
+      stage: v.optional(v.string()),
     }),
     evidence: v.optional(v.string()),
     /** Who a person on personal email is, from public sources (lib/calls/whoIs.ts): found with its quote, or not. */

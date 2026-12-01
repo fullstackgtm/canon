@@ -15,7 +15,7 @@ import { internal } from "./_generated/api";
 import { DEFAULT_MODELS, forcedToolCall } from "../engine/src/llm.ts";
 import { resolveLlm } from "./lib/llmResolver";
 import { clientFor, principalClient } from "./records";
-import { CONVERSATION_FACTS_SCHEMA, conversationFactsPrompt, groundedFacts, groundedSuggestionRead, threadText, type ConversationFactsContext } from "./lib/conversations/facts";
+import { CONVERSATION_FACTS_SCHEMA, conversationFactsPrompt, groundedFacts, groundedOutcome, groundedSuggestionRead, threadText, type ConversationFactsContext } from "./lib/conversations/facts";
 import { contactBySlug } from "./lib/conversations/intake";
 import { mentionResearcher } from "./callSuggestionActions";
 import { conversationSuggestions, personKey, slugOfCounterpart, unknownCounterpart } from "./lib/conversations/extract";
@@ -94,6 +94,8 @@ export const extract = internalAction({
       askOpportunity: !deal,
       askMentions: false,
       askEmployer: c.channel === "linkedin" && unknown?.name ? { name: unknown.name } : null,
+      askOutcome: Boolean(deal),
+      theirText: threadText(c.messages.filter((m) => m.direction === "them")),
     };
     const model = llm.model ?? DEFAULT_MODELS[llm.provider];
     let raw: unknown;
@@ -134,9 +136,14 @@ export const extract = internalAction({
       orgId: c.orgId, userId: c.ownerUserId, kind: c.channel, title: c.title, facts, model: `${llm.provider}:${model}`,
       ...(deal ? { dealId: deal.id } : {}),
     }) : null;
+    // The other company said the deal is won or lost: proposed to the deal's editors, never applied by Canon.
+    const outcome = groundedOutcome(raw, context);
+    const staged = outcome && deal ? await ctx.runMutation(internal.stageSuggestions.record, {
+      orgId: c.orgId, userId: c.ownerUserId, conversationId: args.conversationId, channel: c.channel, dealId: deal.id, outcome: outcome.value, evidence: outcome.evidence,
+    }) : 0;
     await ctx.runMutation(internal.conversationExtract.finish, {
       ...args, readAt: c.readAt, ...(result?.patchPlanId ? { patchPlanId: result.patchPlanId } : {}), ...(matched ? { contactId: matched } : {}),
     });
-    return { proposed: result?.proposed ?? 0, suggested };
+    return { proposed: result?.proposed ?? 0, suggested: suggested + staged };
   },
 });

@@ -38,6 +38,7 @@ const NOT_A_CALLER: Record<string, string> = {
   "convex/granola.ts#logMeeting": "meeting sync: records it matched from the meeting",
   "convex/callSuggestions.ts#finish": "a deal Canon suggested from a call, with the company it matched",
   "convex/dealLineItems.ts#useAsAmount": "writes the deal's amount only",
+  "convex/stageSuggestions.ts#accept": "writes the deal's stage only, a pipeline value the suggestion stored, never a caller's record reference",
   "convex/dialer.ts#setOutcome": "the dialer's call record",
   "convex/dialer.ts#logActivity": "the dialer's call record",
   "convex/leadConversion.ts#finish": "conversion writes the records it created or matched itself",
