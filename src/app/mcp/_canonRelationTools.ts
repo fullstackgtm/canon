@@ -9,7 +9,7 @@
  */
 import { api } from "../../../convex/_generated/api.js";
 import type { CanonTool } from "./_canonTools.ts";
-import { a, groupTool, m, q } from "./_canonJobTools.ts";
+import { a, readAction, dangerous, groupTool, m, q } from "./_canonJobTools.ts";
 import { AUTOMATION_DOC } from "../../../modules/kernel/automation.ts";
 
 const customizationTool = groupTool(
@@ -20,19 +20,19 @@ const customizationTool = groupTool(
     list_contributions: q(api.recipes.contributions, "{} -> { points: [{ id, kind, cardinality: exclusive | additive, title, binds: data | code, contributions: [{ recipeId, key, title, recipeTitle, enabled }] }], canEdit } (an exclusive point has exactly one enabled; an additive one any number)"),
     describe: q(api.recipes.describe, "{ recipeId? } -> { id, version, title, author, dealPage (sections), schema (each setting's key, label, help, group, kind and limits), defaults, settings (in force), revision, evals: [{ name, description }], openProposals }"),
     get_settings: q(api.recipes.settings, "{ recipeId } -> { schema, defaults, settings, revision, revisions (latest 20 in force, each with a diff against its parent), proposals (open) }"),
-    run_evals: a(api.recipes.runEvals, "{ recipeId?, changes: { <key>: value } (on top of the settings in force; {} runs them as they are) } -> { diff, evals: [{ name, ok, detail }] } (stores nothing)"),
+    run_evals: readAction(api.recipes.runEvals, "{ recipeId?, changes: { <key>: value } (on top of the settings in force; {} runs them as they are) } -> { diff, evals: [{ name, ok, detail }] } (stores nothing)"),
     propose: a(api.recipes.proposeSettings, "{ recipeId?, changes: { <key>: value }, note (required: what it changes and why, for the approver) } -> { revision, diff, evals, next } (runs the evals and stores a proposal for an admin or manager to approve)"),
     list_proposals: q(api.recipes.listProposals, "{ recipeId? } -> { proposals: [{ revision, status: open | approved | rejected, author, note, diff, evals, decision }] } (open ones, then recently decided)"),
-    preview_install: a(api.recipes.previewInstall, "{ source: \"github:owner/repo[/path]@ref\" } or { markdown: \"<a customization.md>\" } -> { id, version, title, author, pinned: { sha, ... } | null, bundleHash, hasCode, parts: [{ play, from: prompt|builtin|code, name }], permissions, dealPage, schema, defaults, evals, installed } (reads the repo's customization.md, and dist/customization.js if it has code, at the commit the ref names, a private one through the workspace's GitHub connection, and runs its evals; a pasted customization.md previews the same way and can't be installed; installs nothing)"),
+    preview_install: readAction(api.recipes.previewInstall, "{ source: \"github:owner/repo[/path]@ref\" } or { markdown: \"<a customization.md>\" } -> { id, version, title, author, pinned: { sha, ... } | null, bundleHash, hasCode, parts: [{ play, from: prompt|builtin|code, name }], permissions, dealPage, schema, defaults, evals, installed } (reads the repo's customization.md, and dist/customization.js if it has code, at the commit the ref names, a private one through the workspace's GitHub connection, and runs its evals; a pasted customization.md previews the same way and can't be installed; installs nothing)"),
     github_connections: q(api.githubRecipes.connections, "{} -> { configured, connections: [{ installationId, account: { login, type }, connectedAt, connectedBy }] } (the GitHub accounts whose private repos the workspace installs from)"),
-    github_repos: a(api.githubRecipes.repositories, "{ installationId (from github_connections) } -> [{ fullName, private }] (the repos a connected GitHub account lets Canon read)"),
-    get_upstream: a(api.workspaceRecipes.upstream, "{ recipeId } -> { version, base, theirs } (for a workspace customization, @workspace/<name>: the customization.md of the customization it was copied from as it is now, `theirs`, and as it was when last copied or merged, `base`, both with the copy's id, title and author; a three-way merge of base, the copy and theirs is how an admin takes an upstream update in the editor; reads only)"),
+    github_repos: readAction(api.githubRecipes.repositories, "{ installationId (from github_connections) } -> [{ fullName, private }] (the repos a connected GitHub account lets Canon read)"),
+    get_upstream: readAction(api.workspaceRecipes.upstream, "{ recipeId } -> { version, base, theirs } (for a workspace customization, @workspace/<name>: the customization.md of the customization it was copied from as it is now, `theirs`, and as it was when last copied or merged, `base`, both with the copy's id, title and author; a three-way merge of base, the copy and theirs is how an admin takes an upstream update in the editor; reads only)"),
     list_personal: q(api.workspaceRecipes.personalVersions, "{} -> your own personal page layers, their markdown, target and revision"),
     get_personal: q(api.workspaceRecipes.personal, "{ object, recipeId } -> your personal page markdown, revision and workspace conflict flag"),
     get_markdown: q(api.workspaceRecipes.markdown, "{ recipeId, revision? } -> { recipeId, revision, markdown } (a workspace customization's customization.md, @workspace/<name>, at its current revision or the one named; a first-party customization's as Canon ships it, revision null)"),
     list_revisions: q(api.workspaceRecipes.revisions, "{ recipeId } -> { revisions: [{ revision, parent, status: current | superseded, note, author, createdAt, diff: { added, removed, text } }] } (a workspace customization's latest 20 saved customization.md revisions, newest first; customizing, saving and reverting are for an admin or manager on the Customization page)"),
-    propose_edit: a(api.recipeAgent.proposeEdit, "{ recipeId, baseMarkdown (the whole customization.md to edit), request (what to change, in words, up to 2,000 characters), object?: deal | account | contact (the page the request is about) } -> { markdown, summary, diff (unified, against baseMarkdown), problems: [{ line, message }] (empty when Canon reads it), evals: [{ name, ok, detail }], evalsNotRun, attempts, tokens, model } (a model edits the customization.md on your own ChatGPT plan with Canon's layout skill, Canon's parser checks it with up to two retries, and its evals run; refuses without a connected plan; saves nothing)"),
-    check_upgrade: a(api.recipes.checkUpgrade, "{ recipeId } -> { from, to: null (up to date) | { version, ref, sha }, lines: [{ key, kind: unchanged | takesDefault | keepsOverride | conflict | invalid | added | removed, ... }], permissions, sections, evals } (changes nothing)"),
+    propose_edit: readAction(api.recipeAgent.proposeEdit, "{ recipeId, baseMarkdown (the whole customization.md to edit), request (what to change, in words, up to 2,000 characters), object?: deal | account | contact (the page the request is about) } -> { markdown, summary, diff (unified, against baseMarkdown), problems: [{ line, message }] (empty when Canon reads it), evals: [{ name, ok, detail }], evalsNotRun, attempts, tokens, model } (a model edits the customization.md on your own ChatGPT plan with Canon's layout skill, Canon's parser checks it with up to two retries, and its evals run; refuses without a connected plan; saves nothing)"),
+    check_upgrade: readAction(api.recipes.checkUpgrade, "{ recipeId } -> { from, to: null (up to date) | { version, ref, sha }, lines: [{ key, kind: unchanged | takesDefault | keepsOverride | conflict | invalid | added | removed, ... }], permissions, sections, evals } (changes nothing)"),
   },
 );
 
@@ -48,9 +48,9 @@ const automationsTool = groupTool(
     proposals: q(api.automations.proposals, "{} -> { open: [{ id, ruleId, version, parent, spec, note, author, stale, sentence, current }], decided: [...] } | null"),
     runs: q(api.automations.runs, "{ ruleId } -> [{ id, streamId, object, title, event, change, matched, status (waiting: a wait step holds it until resumeAt), resumeAt, reason, steps (each with its ref in the rule, and an if's branch: then | else, so the steps are the run's path), version, createdAt }] (latest 25; a record the rule's member can't see shows no title)"),
     dry_run: a(api.automations.replay, "{ versionId } | { ruleId } | { object, trigger, conditions, actions? } -> { wouldRun, runs: [{ streamId, at, title, change, path: [{ ref, took: then | else }] (its way through the ifs) }] (first 50), skipped: [{ reason, count }], partial, through, scanned, since, until, notes } | { schedule: true } (replays the last 14 days of the object's history through the rule's trigger and conditions, as you see records; writes nothing and runs no action; on a proposal it also keeps the summary for the approver. A schedule has no history to replay: use matches_now)"),
-    run_on_record: m(api.automations.runOnRecord, "{ ruleId (an active rule whose trigger is manual), id (the record's id; a company's or person's record id) } -> { runId } | { refused } (refused: the admin who approved it left, so the rule paused; otherwise runs it on that record as the admin who approved it; only on a record you can edit, and only when it meets the rule's conditions; any member may)"),
+    run_on_record: dangerous(m(api.automations.runOnRecord, "{ ruleId (an active rule whose trigger is manual), id (the record's id; a company's or person's record id) } -> { runId } | { refused } (refused: the admin who approved it left, so the rule paused; otherwise runs it on that record as the admin who approved it; only on a record you can edit, and only when it meets the rule's conditions; any member may)")),
     import_routine: a(api.automationAgent.importRoutine, "{ title, occurrences, cadence: daily | weekly | monthly | irregular, tools: [tool names], samplePrompts: [what the person asked, redacted], source (e.g. claude-code, codex, chatgpt), goal? (one sentence: what the routine is for) } -> { ok: true, versionId, sentence, summary (which steps need judgment and stay with the agent), note, attempts, model } | { ok: false, problem, summary } (turns GTM work the person keeps asking you for into a proposed rule, written on their own ChatGPT plan and checked; it waits for an admin like propose. Use it with a candidate from `fullstackgtm routines scan`, or describe a routine from this conversation's history yourself. Never include credentials or customer messages in samplePrompts)"),
-    matches_now: a(api.automations.preview, "{ object, trigger, conditions } -> { total, rows: [{ streamId, title }], nextSlotAt, capped } (the records the conditions match now, as you see them; for a schedule, as of its next run; writes nothing)"),
+    matches_now: readAction(api.automations.preview, "{ object, trigger, conditions } -> { total, rows: [{ streamId, title }], nextSlotAt, capped } (the records the conditions match now, as you see them; for a schedule, as of its next run; writes nothing)"),
   },
 );
 
@@ -60,21 +60,20 @@ const relationTools: CanonTool[] = [
     "canon_duplicates",
     "Find and merge duplicate companies and people (object: \"account\" | \"contact\"). Merging, undoing and dismissing need an admin or manager. Call preview_merge first: it shows each record's values with their source and the default pick per field.",
     {
-      list: a(api.duplicates.list, "{ object } -> groups of probable duplicates"),
+      list: readAction(api.duplicates.list, "{ object } -> groups of probable duplicates"),
       dismiss: a(api.duplicates.dismiss, "{ object, ids: string[] (2 to 8 records that are not duplicates) } -> null"),
-      preview_merge: a(api.recordMerges.preview, "{ object, ids: string[] } -> { fields, records, picks }"),
-      merge: a(api.recordMerges.merge, "{ object, survivorId, loserIds: string[], picks: { <field apiName>: <id of the record whose value survives> } } -> { mergeId, survivorId }"),
-      undo: a(api.recordMerges.undo, "{ mergeId } -> { kept: string[] }"),
+      preview_merge: readAction(api.recordMerges.preview, "{ object, ids: string[] } -> { fields, records, picks }"),
+      merge: dangerous(a(api.recordMerges.merge, "{ object, survivorId, loserIds: string[], picks: { <field apiName>: <id of the record whose value survives> } } -> { mergeId, survivorId }")),
+      undo: dangerous(a(api.recordMerges.undo, "{ mergeId } -> { kept: string[] }")),
     },
-    { destructive: true },
   ),
   groupTool(
     "canon_associations",
     "Links between people and companies, and a company's parent. The first company a person is linked to is their primary.",
     {
-      related: a(api.associations.related, "{ object: \"account\" | \"contact\", id } -> the record's people, companies and parent"),
+      related: readAction(api.associations.related, "{ object: \"account\" | \"contact\", id } -> the record's people, companies and parent"),
       link: a(api.associations.link, "{ contactId, accountId, primary?: boolean }"),
-      unlink: a(api.associations.unlink, "{ contactId, accountId }"),
+      unlink: dangerous(a(api.associations.unlink, "{ contactId, accountId }")),
       make_primary: a(api.associations.makePrimary, "{ contactId, accountId }"),
       set_parent: a(api.associations.setParent, "{ accountId, parentId: string | null (null removes the parent) }"),
     },
@@ -82,14 +81,14 @@ const relationTools: CanonTool[] = [
   groupTool(
     "canon_icp_winners",
     "Check whether your ICPs rank the workspace's real winners near the top, using only accounts and won deals the caller can see. Free, no provider calls. Each company counts once, ties share the middle percentile of their rank range. With fewer than ten won accounts returns needs-ten and no statistics. Uses the first 500 distinct won accounts at most and reports sampled when capped. Below the 60th percentile, review your ICPs' criteria.",
-    { read: a(api.icpWinners.read, "{} -> { sampled, check: { status: needs-ten, required: 10, wonAccounts } | { status: ready, wonAccounts, totalAccounts, medianPercentile, topQuarter, below60 } } | null (no active ICP)") },
+    { read: readAction(api.icpWinners.read, "{} -> { sampled, check: { status: needs-ten, required: 10, wonAccounts } | { status: ready, wonAccounts, totalAccounts, medianPercentile, topQuarter, below60 } } | null (no active ICP)") },
   ),
   groupTool(
     "canon_market_sources",
     "Find directories, registries and company lists from up to ten workspace seed accounts. Won-deal accounts come first, otherwise the first active ICP's highest-fit accounts. This planning step costs the workspace no credits. Searches run only on dev and production. Source facts are public; seeds, verbatim quotes and exact search queries stay in this workspace. Browse-only catalog entries are never fetched. Read again while the run is running.",
     {
       start: a(api.marketSources.start, "{} -> search run id (starts a background search, or saves a refused run with its reason)"),
-      read: a(api.marketSources.read, "{} -> { catalogVersion, catalog, run: { status, reason?, seeds, results: [{ sourceKey, seedDomain, quote, query }], calls, costMicro } | null, sources: [{ key, url, title, kind, listedCount?, filterable?, exportable?, seedHits, markets }] } (sources rank by distinct seedHits; seed evidence is limited to accounts you can currently read)"),
+      read: readAction(api.marketSources.read, "{} -> { catalogVersion, catalog, run: { status, reason?, seeds, results: [{ sourceKey, seedDomain, quote, query }], calls, costMicro } | null, sources: [{ key, url, title, kind, listedCount?, filterable?, exportable?, seedHits, markets }] } (sources rank by distinct seedHits; seed evidence is limited to accounts you can currently read)"),
     },
   ),
   groupTool(
@@ -106,7 +105,7 @@ const relationTools: CanonTool[] = [
     "canon_company_people",
     "Find contacts for an approved company, only when a person asks. Read the estimate before starting. Up to five people, one credit per newly kept contact and five per valid work email. Starts a held, capped background run. Free QuickEnrich buyer titles, then anyone at the domain, website staff, signed Google owner replies and an Exa owner answer when needed. Paid steps are skipped with a note on local deployments. Keyword-first buyer roles with model reasoning, source links and quotes. Suppressed people and duplicates are never kept or charged. Only valid emails are sendable. No automatic runs.",
     {
-      read: a(api.companyPeople.read, "{ accountId } -> { canFind, estimateCredits, limit, paid, run: null | { status, people: [{ contactId, fullName, title?, role: decision_maker | champion | other, reasoning, source, url, quote?, email, emailStatus, sendable }], sourceCounts, spentCredits, notes } }"),
+      read: readAction(api.companyPeople.read, "{ accountId } -> { canFind, estimateCredits, limit, paid, run: null | { status, people: [{ contactId, fullName, title?, role: decision_maker | champion | other, reasoning, source, url, quote?, email, emailStatus, sendable }], sourceCounts, spentCredits, notes } }"),
       start: a(api.companyPeople.start, "{ accountId, icpId? } -> runId (call only after presenting the estimate and the person requests Find people; repeated calls while running return the same run)"),
     },
   ),
@@ -121,18 +120,18 @@ const relationTools: CanonTool[] = [
     "canon_deal_roles",
     "The people on a deal and the role each plays (the buying committee). A deal is named by its stream id (the id canon_list_records returns for object \"deal\"). Roles: executive, n1, champion, user, procurement, security, signer, involved.",
     {
-      for_deal: a(api.dealCommittee.forDeal, "{ streamId } -> the deal's people and roles"),
-      for_company: a(api.dealCommittee.forCompany, "{ companyId, domain?, stream? } -> the company's people across its deals"),
+      for_deal: readAction(api.dealCommittee.forDeal, "{ streamId } -> the deal's people and roles"),
+      for_company: readAction(api.dealCommittee.forCompany, "{ companyId, domain?, stream? } -> the company's people across its deals"),
       set_role: a(api.dealCommittee.setRole, "{ streamId, contactId, role, reason? } (adds the person to the deal if needed)"),
-      remove: a(api.dealCommittee.removeFromDeal, "{ streamId, contactId }"),
+      remove: dangerous(a(api.dealCommittee.removeFromDeal, "{ streamId, contactId }")),
     },
   ),
   groupTool(
     "canon_deal_play",
     "A deal's play: the control plane for working a large account (docs/deal-plays.md). get returns the brief, its cited evidence, the decision window, the account map with each person's thread (untouched, waiting, replied, engaged, quiet), the outreach plan (steps a touch completed are marked) and the keeper's flags with a proposed step for each. Write research you did with add_items: give each fact a sourceUrl and a quote copied exactly from that page, and Canon marks it verified when the quote is there. Persona, angle, why-now and the alpha are hypotheses. A deal is named by its stream id; roles are set with canon_deal_roles. Channels: linkedin, email, call, meeting, task, other. Item kinds: timeline, signal, competitor, risk, gap, discovery.",
     {
-      list: a(api.dealPlays.list, "{} -> every play on a deal you see: health, window, coverage, engaged people, replies owed, next touch, ownerId, closeDate, lastTouch (date and channel, as of the keeper check), stateSummary (qualification completeness, stage label and mismatch, top open objection and risk, main issue, generatedAt). Restricted roles receive null stateSummary and lastTouch with stateHidden true."),
-      get: a(api.dealPlays.get, "{ streamId } -> the control plane, including state (summary, stage read, cited qualification, concerns and coverage) and stateRun. Its actions are what the workspace's deal page customization offers a person at the deal's stage, in the page's order: each with its label, the method here that does the same (null when only a person can, such as sending from their Gmail), and the shows and enabled conditions the page checks"),
+      list: readAction(api.dealPlays.list, "{} -> every play on a deal you see: health, window, coverage, engaged people, replies owed, next touch, ownerId, closeDate, lastTouch (date and channel, as of the keeper check), stateSummary (qualification completeness, stage label and mismatch, top open objection and risk, main issue, generatedAt). Restricted roles receive null stateSummary and lastTouch with stateHidden true."),
+      get: readAction(api.dealPlays.get, "{ streamId } -> the control plane, including state (summary, stage read, cited qualification, concerns and coverage) and stateRun. Its actions are what the workspace's deal page customization offers a person at the deal's stage, in the page's order: each with its label, the method here that does the same (null when only a person can, such as sending from their Gmail), and the shows and enabled conditions the page checks"),
       regenerate_state: a(api.dealStateActions.regenerate, "{ streamId } -> { started, connected } (regenerates the evidence-backed deal state on your ChatGPT plan; owner, manager or admin only; poll get stateRun)"),
       dismiss_concern: a(api.dealPlays.dismissConcern, "{ streamId, key } (dismiss a saved deal-state objection or risk; dismissal survives later runs)"),
       set_brief: a(api.dealPlays.setBrief, "{ streamId, context?, whyNow?, alphaHypothesis?, alphaPitch?, windowLabel?, windowClosesOn?: \"YYYY-MM-DD\" } (\"\" clears a field)"),
@@ -140,13 +139,13 @@ const relationTools: CanonTool[] = [
       dismiss_item: a(api.dealPlays.dismissItem, "{ streamId, itemId }"),
       set_person: a(api.dealPlays.setPerson, "{ streamId, contactId, reportsTo?: contactId, persona?, angle?, confidence?: \"high\" | \"medium\" | \"low\" } (\"\" clears)"),
       save_step: a(api.dealPlays.saveStep, "{ streamId, stepId? (omit to add), title, channel, contactId? | role?, ownerUserId?, dueOn?: \"YYYY-MM-DD\", state?: \"planned\" | \"done\" | \"skipped\" }"),
-      remove_step: a(api.dealPlays.removeStep, "{ streamId, stepId }"),
+      remove_step: dangerous(a(api.dealPlays.removeStep, "{ streamId, stepId }")),
       set_draft: a(api.dealPlays.setDraft, "{ streamId, stepId, contactId (who it is for), subject?, body } (the message for a step; \"\" body clears)"),
       draft_step: a(api.dealPlayKeeper.draftStep, "{ streamId, stepId } (Canon drafts the step's message on your ChatGPT plan) -> { subject?, body }"),
       first_touches: a(api.dealPlayKeeper.firstTouches, "{ streamId, contactIds: [contactId] } (Find the way in: puts each person on the deal, gives them a first-touch step and drafts it on your ChatGPT plan; at most 5; never sends) -> { drafted, error }"),
       rank_prospects: a(api.dealPlays.rankProspects, "{ streamId } -> { keys: [\"c:contactId\"], note } (the deal's ICP buyers ranked best fit first by Jev; a saved ranking is reused until the buyers, evidence or brief change)"),
       check_now: a(api.dealPlayKeeper.checkNow, "{ streamId } (run the keeper now: drafts the steps due in the next 3 days) -> { drafted, error }"),
-      queue_linkedin: a(api.dealPlays.queueLinkedin, "{ streamId, stepId, senderAccountId (your LinkedIn sender) } (queues a LinkedIn step's draft on the play's cadence: invite, then the message)"),
+      queue_linkedin: dangerous(a(api.dealPlays.queueLinkedin, "{ streamId, stepId, senderAccountId (your LinkedIn sender) } (queues a LinkedIn step's draft on the play's cadence: invite, then the message)")),
       research: a(api.dealPlayActions.research, "{ streamId } (Canon researches the account on your ChatGPT plan in the background, or without one on Canon's model for 1 credit if it finds anything; poll get's research.status)"),
       research_people: a(api.dealPlayActions.researchPeople, "{ streamId, contactIds: [contactId] } (at most 25 of the deal's people: researches each one's primary goal and responsible systems as contact AI fields, then Jev's innovation-or-stability call and the new capability your product gives them; on your ChatGPT plan, or without one on Canon's model at 1 credit per answer found, in the background; poll get's peopleResearch.status, then prospects' center and capability) -> { note }"),
     },
@@ -160,7 +159,7 @@ const relationTools: CanonTool[] = [
       create: m(api.dealChats.create, "{ streamId, title } -> chatId (a new saved chat on the deal)"),
       send: a(api.askCanon.send, "{ question, streamId, chatId? } -> { answer, sources } (answers on your ChatGPT plan with the deal's context; with chatId the turn is saved to that chat)"),
       share: m(api.dealChats.share, "{ chatId, userIds: [userId] } (owner only; the members must see the deal)"),
-      remove: m(api.dealChats.remove, "{ chatId } (owner only; deletes the chat and its messages)"),
+      remove: dangerous(m(api.dealChats.remove, "{ chatId } (owner only; deletes the chat and its messages)")),
     },
   ),
   customizationTool,
@@ -169,15 +168,15 @@ const relationTools: CanonTool[] = [
     "Log a note, task, call or meeting about one or more records, and read a record's timeline.",
     {
       log: a(api.activityTargets.logScoped, "{ object: \"note\" | \"task\" | \"call\" | \"meeting\", values: { <field apiName>: value }, targets: [{ object: \"account\" | \"contact\" | \"deal\", id }], idempotencyKey? } -> the write's result; the same idempotencyKey and args return the first result"),
-      for_record: a(api.activityTargets.forRecord, "{ object: \"account\" | \"contact\" | \"deal\", id } -> { activities, projectedThrough }"),
-      history: a(api.objects.historyScoped, "{ streamId, paginationOpts: { numItems, cursor: string | null } } -> a record's change history, newest first"),
+      for_record: readAction(api.activityTargets.forRecord, "{ object: \"account\" | \"contact\" | \"deal\", id } -> { activities, projectedThrough }"),
+      history: readAction(api.objects.historyScoped, "{ streamId, paginationOpts: { numItems, cursor: string | null } } -> a record's change history, newest first"),
     },
   ),
 ];
 
 const legacyRecipesAlias: CanonTool = {
   ...customizationTool,
-  name: "canon_recipes",
+  name: "canon_recipes", title: "Recipes",
   description: `The old name of canon_customization: the same actions and args. Prefer canon_customization.\n${customizationTool.description.slice(customizationTool.description.indexOf("Actions and their args:"))}`,
 };
 export const canonRelationTools: CanonTool[] = [...relationTools, legacyRecipesAlias];

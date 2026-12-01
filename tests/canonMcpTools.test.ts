@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { z } from "zod/v4";
 import { getFunctionName } from "convex/server";
+import { actionArgumentText } from "../scripts/lib/mcp-action-description.ts";
 import { canonTools, toolResultText } from "../src/app/mcp/_canonTools.ts";
 
 /** Records which Convex functions a tool calls, and how. */
@@ -35,8 +36,36 @@ const SAMPLE_ARGS: Record<string, Record<string, unknown>> = {
   canon_linkedin_network: { action: "summary", args: {} },
 };
 
-// The action twins of reads a narrowed role cannot be judged by in a query (CP14) read only.
-const READ_ACTIONS = new Set(["objects:read", "canonEntities:findScoped", "objects:list", "objects:search", "records:get", "canonGate:entityReceiptsScoped", "canonGate:myBatchStatusScoped", "canonGate:reviewQueueScoped"]);
+
+const READ_ACTIONS = new Set([
+  "activityTargets:forRecord", "associations:related", "audienceActions:campaigns", "audienceActions:exportViewCsv",
+  "audienceActions:preview", "audienceActions:previewDefinition", "automations:preview", "canonEntities:findScoped",
+  "canonGate:entityReceiptsScoped", "canonGate:myBatchStatusScoped", "canonGate:reviewQueueScoped", "companyPeople:read",
+  "conversationsApi:list", "conversationsApi:thread", "dealCommittee:forCompany", "dealCommittee:forDeal",
+  "dealPlays:get", "dealPlays:list", "duplicates:list", "githubRecipes:repositories",
+  "icpTree:counts", "icpWinners:read", "icps:stats", "linkedinCadences:segments",
+  "marketSources:read", "modules:pacing", "modules:previewInstall", "modules:records",
+  "modules:stageHistory", "objects:groups", "objects:historyScoped", "objects:list",
+  "objects:read", "objects:search", "piRuntime:watch", "recipeAgent:proposeEdit",
+  "recipes:checkUpgrade", "recipes:previewInstall", "recipes:runEvals", "recordMerges:preview",
+  "records:get", "reportPacing:run", "reports:run", "researchAgents:answersScoped",
+  "researchAgents:contactAnswersScoped", "signals:forAccountScoped", "signals:heatByDomainScoped", "stageHistory:run",
+  "tam:facets", "targets:history", "workspaceRecipes:upstream",
+]);
+
+test("the error probe still reads argument names from tier-tagged action descriptions", () => {
+  const duplicates = canonTools.find((t) => t.name === "canon_duplicates")!;
+  assert.match(actionArgumentText(duplicates.description, "preview_merge"), /object, ids/);
+  assert.match(actionArgumentText(duplicates.description, "merge"), /survivorId, loserIds/);
+});
+
+test("flat read tools dispatch only audited reads", async () => {
+  for (const tool of canonTools.filter((t) => t.risk === "read" && !t.actionRisks)) {
+    const f = fakeConvex();
+    await tool.run(f.client, SAMPLE_ARGS[tool.name] ?? {});
+    for (const call of f.calls) assert.ok(call.kind === "query" || (call.kind === "action" && READ_ACTIONS.has(call.name)), `${tool.name}: ${call.name}`);
+  }
+});
 
 test("record updates accept typed splits while fact proposals retain their scalar input contract", () => {
   const splits = [{ userId: "users:ada", percentage: 100, kind: "revenue" }];
@@ -46,15 +75,21 @@ test("record updates accept typed splits while fact proposals retain their scala
   assert.equal(z.object(propose.inputSchema).safeParse({ agentId: "a", sourceKind: "call", title: "Proposal", facts: [{ dealId: "d1", attribute: "splitAllocations", value: splits }] }).success, false);
 });
 
-test("read tools only read; every write tool and destructive tool is marked", async () => {
-  for (const tool of canonTools.filter((t) => !t.writes)) {
-    const f = fakeConvex();
-    await tool.run(f.client, SAMPLE_ARGS[tool.name] ?? {});
-    for (const c of f.calls) {
-      assert.ok(c.kind === "query" || (c.kind === "action" && READ_ACTIONS.has(c.name)), `${tool.name} is read-only but called ${c.kind} ${c.name}`);
+test("every tool has a title and every grouped action exposes its risk", () => {
+  for (const tool of canonTools) {
+    assert.ok(tool.title.trim(), tool.name);
+    assert.ok(["read", "write", "dangerous"].includes(tool.risk));
+    if (!("action" in tool.inputSchema)) continue;
+    const names = (tool.inputSchema.action as z.ZodEnum).options;
+    assert.deepEqual(Object.keys(tool.actionRisks!), names);
+    for (const action of names) {
+      const risk = tool.actionRisks![action];
+      assert.ok(tool.description.includes(`- ${action} [${risk}]:`), `${tool.name}.${action}`);
+      assert.equal(tool.riskFor!({ action }), risk);
     }
   }
-  assert.deepEqual(canonTools.filter((t) => t.destructive).map((t) => t.name), ["canon_update_record", "canon_delete_record", "canon_records", "canon_integrations", "canon_audiences", "canon_review", "canon_data_model", "canon_duplicates"]);
+  const duplicates = canonTools.find((t) => t.name === "canon_duplicates")!;
+  assert.deepEqual(duplicates.actionRisks, { list: "read", dismiss: "write", preview_merge: "read", merge: "dangerous", undo: "dangerous" });
 });
 
 test("update_record edits accounts through the register and other objects with a version check", async () => {
@@ -94,7 +129,7 @@ test("grouped tools dispatch a named action to its function and refuse unknown o
   await research.run(f.client, { action: "claim", args: { token: "t1" } });
   assert.deepEqual(f.calls, [{ kind: "mutation", name: "researchSessions:claim", args: { token: "t1" } }]);
   await assert.rejects(() => research.run(fakeConvex().client, { action: "drop_everything" }), /Unknown action/);
-  assert.equal(canonTools.find((t) => t.name === "canon_signals")!.writes, true);
+  assert.equal(canonTools.find((t) => t.name === "canon_signals")!.risk, "write");
 });
 
 test("every grouped action calls its Convex function as the kind it is registered as", async () => {
@@ -105,7 +140,10 @@ test("every grouped action calls its Convex function as the kind it is registere
       if (tool.name === "canon_research" && action === "start") continue; // Server route, covered by councilPublicBoundaries.
       const f = fakeConvex();
       await tool.run(f.client, { action, args: {} });
-      for (const c of f.calls) kinds.set(c.name, c.kind);
+      for (const c of f.calls) {
+        kinds.set(c.name, c.kind);
+        if (tool.riskFor?.({ action }) === "read") assert.ok(c.kind === "query" || (c.kind === "action" && READ_ACTIONS.has(c.name)), `${tool.name}.${action}: ${c.name}`);
+      }
     }
   }
   for (const [name, kind] of kinds) {
@@ -190,7 +228,7 @@ test("bulk actions fix the lifecycle operation and forward only the action args"
 
 test("feedback validates bounded input and dispatches as a caller mutation", async () => {
   const tool = canonTools.find(t => t.name === "canon_feedback")!;
-  assert.equal(tool.writes, true);
+  assert.equal(tool.risk, "write");
   const args = { message: "Workspace setup failed", category: "missing_tool", toolName: "canon_admin", context: "Tried creating a workspace" };
   const schema = z.object(tool.inputSchema);
   assert.equal(schema.safeParse(args).success, true);
