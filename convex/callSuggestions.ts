@@ -95,7 +95,7 @@ export const record = internalMutation({
   },
 });
 
-async function canDecide(ctx: QueryCtx, user: Doc<"users">, access: Access, suggestion: Doc<"callSuggestions">) {
+export async function canDecide(ctx: QueryCtx, user: Doc<"users">, access: Access, suggestion: Doc<"callSuggestions">) {
   if (suggestion.orgId !== user.orgId || suggestion.status !== "pending") return false;
   if (!suggestion.dealId) return suggestion.userId === user._id;
   const deal = await dealOfStream(ctx, user.orgId, suggestion.dealId);
@@ -119,7 +119,7 @@ export const mine = query({
       if (dealStream) {
         // A deal's missing company and people: gone once the deal closes or has its company.
         const deal = await dealOfStream(ctx, user.orgId, dealStream);
-        const open = deal && !deal.isClosed && deal.archivedAt === undefined ? items.filter((s) => s.kind === "contact" || !deal.companyId) : [];
+        const open = deal && !deal.isClosed && deal.archivedAt === undefined ? items.filter((s) => s.kind === "contact" || s.kind === "stage" || !deal.companyId) : [];
         if (!deal || !dealVisible(access, deal) || !open.length) return null;
         return {
           key, callId: null, conversationId: null, dealStreamId: dealStream, meetingUrl: null, source: "deal" as const,
@@ -135,7 +135,7 @@ export const mine = query({
       const call = callId ? await ctx.db.get(callId) : null;
       // A conversation erased since ("Delete what was read") leaves its suggestions without a source.
       const conversation = conversationId ? await ctx.db.get(conversationId) : null;
-      const order = { account: 0, contact: 1, deal: 2 } as const;
+      const order = { account: 0, contact: 1, deal: 2, stage: 3 } as const;
       return {
         key, callId: callId ?? null, conversationId: conversation ? conversation._id : null, dealStreamId: null,
         // The meeting in its notetaker (Granola's web link): Canon has no meeting page of its own.
@@ -365,6 +365,7 @@ export const create = action({
     const userId = caller.userId as Id<"users">;
     const picked: Doc<"callSuggestions">[] = await ctx.runQuery(internal.callSuggestions.pendingOf, { orgId, userId, ids: args.ids });
     if (!picked.length) throw new ConvexError("Nothing to create: these suggestions are gone or already handled");
+    if (picked.some((s) => s.kind === "stage")) throw new ConvexError("Accept a stage change on its own (stageSuggestions.accept)");
     if (new Set(picked.map(sourceOf)).size > 1) throw new ConvexError("Create one meeting's suggestions at a time");
     // A deal's proposals carry the thread they came from as evidence only: nothing is logged on it from here.
     const gap = picked[0]!.dealId;

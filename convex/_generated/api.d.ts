@@ -669,6 +669,7 @@ import type * as signalActions from "../signalActions.js";
 import type * as signalWatches from "../signalWatches.js";
 import type * as signals from "../signals.js";
 import type * as stageHistory from "../stageHistory.js";
+import type * as stageSuggestions from "../stageSuggestions.js";
 import type * as staging from "../staging.js";
 import type * as stripe from "../stripe.js";
 import type * as stripeActions from "../stripeActions.js";
@@ -1360,6 +1361,7 @@ declare const fullApi: ApiFromModules<{
   signalWatches: typeof signalWatches;
   signals: typeof signals;
   stageHistory: typeof stageHistory;
+  stageSuggestions: typeof stageSuggestions;
   staging: typeof staging;
   stripe: typeof stripe;
   stripeActions: typeof stripeActions;

@@ -208,3 +208,12 @@ test("adding a conversation's deal puts its counterpart and their company on it,
   await mod.create!.handler(ctx, { ids: ["s1"] });
   assert.deepEqual(plain(finished!.deal), { id: "s1", name: "Acme pilot", closeDate: "2026-11-19", companyId: "acc_acme", contactIds: ["con_grace"] });
 });
+
+test("reread clears the read mark and makes the thread due, so the next tick reads it from the start", async () => {
+  const s = setup({ due: 0, extractedAt: Date.now() }, { TOKEN_ENCRYPTION_KEY: "test-encryption-key" });
+  assert.equal(await s.call("startDue"), 0);
+  assert.equal(await s.call("reread", { conversationId: "conversations:due" }), true);
+  assert.equal(s.row("conversations:due").extractedAt, undefined);
+  assert.equal(await s.call("startDue"), 1);
+  assert.equal(await s.call("reread", { conversationId: "conversations:gone" }), false);
+});

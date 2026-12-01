@@ -162,6 +162,7 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   // What your own meetings suggest adding is yours to review; an agent creates records through the record tools directly.
   "api.callSuggestions.create": "a person's review of what their own meetings suggest adding; agents create companies, people and deals through the record tools",
   "api.callSuggestionActions.identify": "part of a person's review of their own meeting's suggestions; it searches the web on their ChatGPT plan",
+  "api.stageSuggestions.accept": "a person's review of a stage change their conversation suggested; agents change a deal's stage through the record tools",
   "api.callSuggestions.dismiss": "a person's review of what their own meetings suggest adding; dismissed suggestions are never made again",
   "api.granolaActions.syncNow": "a person's nudge on top of the 15-minute poll; the feed already runs without anyone driving it",
   // Stripe is the workspace's billing account: agents import from it (api.stripeActions.importRevenue), never connect it.

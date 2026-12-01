@@ -25,15 +25,15 @@ function flagOff(): Response | null {
 export async function GET(request: Request): Promise<Response> {
   const off = flagOff();
   if (off) return off;
-  const { protectedResourceHandlerClerk } = await import("@clerk/mcp-tools/next");
+  const { protectedResourceHandlerClerk } = await import("../../../mcp/_auth.ts");
   // Pin the resource to the configured public origin so an internal request
   // URL cannot leak into discovery metadata.
-  return protectedResourceHandlerClerk({ resource: siteBase(request) })(request);
+  return protectedResourceHandlerClerk({ resource: new URL("/mcp", siteBase(request)).href })(request);
 }
 
 export async function OPTIONS(): Promise<Response> {
   const off = flagOff();
   if (off) return off;
-  const { metadataCorsOptionsRequestHandler } = await import("@clerk/mcp-tools/next");
+  const { metadataCorsOptionsRequestHandler } = await import("../../../mcp/_auth.ts");
   return metadataCorsOptionsRequestHandler()();
 }

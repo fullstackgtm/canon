@@ -16,7 +16,7 @@ import { getLeaderboardText } from "../src/app/mcp/_tools.ts";
 delete process.env.MCP_REMOTE_ENABLED;
 
 function mcpRequest(method: "GET" | "POST") {
-  return new Request("http://localhost/mcp", {
+  return new Request("http://localhost/mcp?approval=ignored", {
     method,
     headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
     ...(method === "POST"
@@ -59,7 +59,7 @@ test("MCP resource metadata serves the public origin, not the proxy bind address
     );
     assert.equal(response.status, 200);
     const body = await response.json();
-    assert.equal(body.resource, "https://canoncrm.com");
+    assert.equal(body.resource, "https://canoncrm.com/mcp");
     assert.deepEqual(body.authorization_servers, ["https://example.clerk.accounts.dev"]);
     assert.ok(!JSON.stringify(body).includes("0.0.0.0"), "bind address must never leak");
   } finally {
@@ -88,7 +88,7 @@ test("hosted MCP still challenges unauthenticated clients with OAuth discovery",
   try {
     const response = await mcpPost(mcpRequest("POST"));
     assert.equal(response.status, 401);
-    assert.match(response.headers.get("www-authenticate") ?? "", /resource_metadata=.*oauth-protected-resource/);
+    assert.match(response.headers.get("www-authenticate") ?? "", /resource_metadata="http:\/\/localhost\/.well-known\/oauth-protected-resource\/mcp"/);
   } finally {
     globalThis.setInterval = interval;
     delete process.env.MCP_REMOTE_ENABLED;

@@ -31,11 +31,11 @@ const RECORD_INTERVAL_MS = 10 * 60 * 1000;
 const lastRecorded = new Map<string, number>();
 
 async function buildHandler(): Promise<RouteHandler> {
-  // Imported lazily so the module graph (mcp-handler, Clerk server SDK) only
+  // Imported lazily so the module graph (MCP server, Clerk server SDK) only
   // loads when the feature is actually enabled.
   const [{ withMcpAuth }, { createCanonMcpHandler }, jwt, { ConvexHttpClient }, { api }, limits] =
     await Promise.all([
-      import("mcp-handler"),
+      import("./_auth.ts"),
       import("./_handler.ts"),
       import("../../lib/canonServiceJwt.ts"),
       import("convex/browser"),
@@ -89,7 +89,7 @@ async function buildHandler(): Promise<RouteHandler> {
   });
 
   const authenticated = withMcpAuth(
-    handler,
+    handler.fetch,
     async (_request, token) => {
       // No bearer -> no auth info; withMcpAuth turns that into an RFC 9728
       // 401 pointing at our protected-resource metadata.
@@ -103,7 +103,7 @@ async function buildHandler(): Promise<RouteHandler> {
         return { token, clientId: "canon-cli-token", scopes: ["canon"], extra: { ...who, researchRequest: _request } };
       }
       if (pairedTokensOnly()) return undefined;
-      const [{ verifyClerkToken }, { auth }] = await Promise.all([import("@clerk/mcp-tools/next"), import("@clerk/nextjs/server")]);
+      const [{ verifyClerkToken }, { auth }] = await Promise.all([import("./_auth.ts"), import("@clerk/nextjs/server")]);
       const clerkAuth = await auth({ acceptsToken: "oauth_token" });
       const info = verifyClerkToken(clerkAuth, token);
       const userId = (info?.extra as { userId?: string } | undefined)?.userId;
