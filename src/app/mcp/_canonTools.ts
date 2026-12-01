@@ -23,15 +23,17 @@ import { explainConvexError } from "../../lib/convexErrorText.ts";
 import { setRecordLifecycle } from "./_recordLifecycle.ts";
 import { FILTER_OPS, type FilterOp } from "../../../modules/kernel/reportLanguage.ts";
 
+export type ToolRisk = "read" | "write" | "dangerous";
+
 export type CanonTool = {
   name: string;
+  title: string;
   description: string;
   inputSchema: z.ZodRawShape;
-  /** Writes anything at all. */
-  writes: boolean;
-  writesFor?: (args: Record<string, unknown>) => boolean;
-  /** Deletes or overwrites values (MCP's destructiveHint). */
-  destructive?: boolean;
+  risk: ToolRisk;
+  riskFor?: (args: Record<string, unknown>) => ToolRisk;
+  actionRisks?: Readonly<Record<string, ToolRisk>>;
+  outputSchema?: z.ZodRawShape | z.ZodObject;
   run: (convex: ConvexHttpClient, args: Record<string, unknown>, request?: Request) => Promise<unknown>;
 };
 
@@ -44,18 +46,25 @@ export function toolErrorMessage(tool: Pick<CanonTool, "name" | "inputSchema">, 
   return explained.message;
 }
 
-/** Grouped-tool actions that read: a null from one of these means nothing matched. */
 const READ_ACTION = /^(get|read|status|session|thread|view|describe|for_[a-z_]+|list[a-z_]*|history|runs|answers|contact_answers)$/;
 
-/** What an agent reads for a result. A null from a lookup means nothing matched; a null from a write means it succeeded. */
-export function toolResultText(tool: Pick<CanonTool, "name" | "writes">, args: Record<string, unknown>, result: unknown): string {
+/** Preserve lookup misses and successful void writes in both MCP representations. */
+export function toolResultValue(tool: Pick<CanonTool, "name" | "risk" | "riskFor">, args: Record<string, unknown>, result: unknown): unknown {
   if (result === null || result === undefined) {
-    const lookup = !tool.writes || (typeof args.action === "string" && READ_ACTION.test(args.action));
-    return JSON.stringify(lookup
+    return (tool.riskFor?.(args) ?? tool.risk) === "read" || (typeof args.action === "string" && READ_ACTION.test(args.action))
       ? { found: false, note: `${tool.name} found nothing for ${JSON.stringify(args)}. Check the ids against a list or find call.` }
-      : { ok: true }, null, 2);
+      : { ok: true };
   }
-  return JSON.stringify(result, null, 2);
+  return result;
+}
+
+export function toolResultText(tool: Pick<CanonTool, "name" | "risk" | "riskFor">, args: Record<string, unknown>, result: unknown): string {
+  return JSON.stringify(toolResultValue(tool, args, result), null, 2);
+}
+
+export function structuredResult(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown> : { result: value ?? null };
 }
 
 const AGENT_SOURCES = ["agent_run", "enrichment", "call", "pipeline"] as const;
@@ -103,7 +112,7 @@ function compactDeal(d: Record<string, unknown>) {
 
 export const canonRecordTools: CanonTool[] = [
   {
-    name: "canon_feedback",
+    name: "canon_feedback", title: "Report feedback",
     description: "Report a blocker to a person at Canon after a tool error you cannot resolve, unclear docs, a wrong result, or a missing capability. Never include credentials or customer personal data in message or context. Limited to 50 reports per user per UTC day.",
     inputSchema: {
       message: z.string().min(1).max(4000),
@@ -111,21 +120,36 @@ export const canonRecordTools: CanonTool[] = [
       toolName: z.string().max(100).optional(),
       context: z.string().max(4000).optional().describe("What you were trying to do and the arguments you used. Never include credentials or customer personal data."),
     },
-    writes: true,
+    risk: "write",
     run: (convex, args) => convex.mutation(api.agentFeedback.submit, args as never),
   },
   {
-    name: "canon_whoami",
+    name: "canon_whoami", title: "Current user",
     description: "The authenticated Canon user and organization this connection acts as, and their role.",
     inputSchema: {},
-    writes: false,
+    outputSchema: z.looseObject({
+      _id: z.string().optional(), _creationTime: z.number().optional(),
+      clerkUserId: z.string().optional(), orgId: z.string().optional(), activeOrgId: z.string().optional(),
+      email: z.string().optional(), name: z.string().optional(), role: z.string().optional(),
+      isActive: z.boolean().optional(), createdAt: z.number().optional(),
+      capabilities: z.array(z.string()).optional(),
+      found: z.literal(false).optional(), note: z.string().optional(),
+    }),
+    risk: "read",
     run: (convex) => convex.query(api.users.me, {}),
   },
   {
-    name: "canon_list_deals",
+    name: "canon_list_deals", title: "List deals",
     description: "List the organization's deals (most recent first, up to 200) with their canonical field values. Optional case-insensitive name filter.",
     inputSchema: { nameContains: z.string().max(200).optional(), limit: z.number().int().min(1).max(200).optional() },
-    writes: false,
+    outputSchema: { result: z.array(z.object({
+      _id: z.string(), name: z.string().optional(), companyId: z.string().optional(),
+      amount: z.number().optional(), currency: z.string().optional(), stage: z.string().optional(),
+      closeDate: z.string().optional(), forecastCategory: z.string().optional(), probability: z.number().optional(),
+      isClosed: z.boolean().optional(), isWon: z.boolean().optional(), crmProvider: z.string().optional(),
+      crmId: z.string().optional(), crmOwnerId: z.string().optional(), nextStep: z.string().optional(), updatedAt: z.number().optional(),
+    })) },
+    risk: "read",
     run: async (convex, args) => {
       const deals = (await convex.query(api.deals.list, {})) as Array<Record<string, unknown>>;
       const needle = typeof args.nameContains === "string" ? args.nameContains.toLowerCase() : null;
@@ -136,10 +160,10 @@ export const canonRecordTools: CanonTool[] = [
     },
   },
   {
-    name: "canon_get_deal",
+    name: "canon_get_deal", title: "Get deal",
     description: "One deal by deal row id (from canon_list_deals). Includes current role-visible custom fields in record.values; built-in fields optionally as of a past time: knownAt (what Canon knew then) and/or validAt (what was true then), both ms since epoch.",
     inputSchema: { dealId: z.string(), knownAt: z.number().int().optional(), validAt: z.number().int().optional() },
-    writes: false,
+    risk: "read",
     run: async (convex, args) => {
       const dealId = args.dealId as Id<"deals">;
       const deal = await convex.query(api.deals.get, { dealId });
@@ -154,31 +178,31 @@ export const canonRecordTools: CanonTool[] = [
     },
   },
   {
-    name: "canon_field_receipts",
+    name: "canon_field_receipts", title: "Field receipts",
     description: "Built-in deal fields only, by deal row id; read current custom fields with canon_get_deal or canon_get_record. Every fact, newest first: value, status, source, actor, evidence, confidence, verification and who decided it.",
     inputSchema: { dealId: z.string(), attribute: z.enum(DEAL_FIELDS) },
-    writes: false,
+    risk: "read",
     run: (convex, args) => convex.query(api.canonGate.fieldReceipts, { dealId: args.dealId as Id<"deals">, attribute: String(args.attribute) }),
   },
   {
-    name: "canon_find_entity",
+    name: "canon_find_entity", title: "Find entity",
     description: "Find a company or person by Canon entity id, register record id, domain or email, worked or not. Returns recordId for record tools and lookup fields; entityId/streamId are null until anchored. Use recordId for canon_propose_facts (it promotes on write), entityId for canon_entity_receipts. Null means missing or not visible.",
     inputSchema: {
       entityType: z.enum(["account", "contact"]),
       entityId: z.string().optional(), recordId: z.string().optional(), domain: z.string().optional(), email: z.string().optional(),
     },
-    writes: false,
+    risk: "read",
     run: (convex, args) => convex.action(api.canonEntities.findScoped, args as never),
   },
   {
-    name: "canon_entity_receipts",
+    name: "canon_entity_receipts", title: "Entity receipts",
     description: "Every fact behind one field of an account, contact or deal (by Canon entity id), newest first, with evidence and decisions.",
     inputSchema: { entityId: z.string(), attribute: z.string().min(1).max(80) },
-    writes: false,
+    risk: "read",
     run: (convex, args) => convex.action(api.canonGate.entityReceiptsScoped, { entityId: args.entityId as Id<"canonEntities">, attribute: String(args.attribute) }),
   },
   {
-    name: "canon_propose_facts",
+    name: "canon_propose_facts", title: "Propose facts",
     description:
       "Propose a batch of facts about deals, accounts or contacts for review (the write gate). An account or contact named by its recordId that isn't in Canon yet is put on the ledger first, as promoting it in the app does, when it is one you see and your role may edit. Proposals change no canonical value until a person accepts them in Canon, or an org auto-accept rule accepts them after an independent check of the value against its evidence. Fields the source does not own are rejected: by default a deal's owner, amount, stage, forecast, probability, closed/won, name, currency and type, an account's name, domain and owner, and a contact's owner. Always include evidence.",
     inputSchema: {
@@ -188,28 +212,28 @@ export const canonRecordTools: CanonTool[] = [
       reason: z.string().max(2000).optional(),
       facts: z.array(factSchema).min(1).max(500),
     },
-    writes: true,
+    risk: "write",
     run: (convex, args) => convex.action(api.canonGate.proposeScoped, args as never),
   },
   {
-    name: "canon_fact_batch_status",
+    name: "canon_fact_batch_status", title: "Fact batch status",
     description: "A proposal batch's review status: counts of proposed, accepted and rejected facts, and each fact's decision.",
     inputSchema: { batchId: z.string() },
-    writes: false,
+    risk: "read",
     run: (convex, args) => convex.action(api.canonGate.myBatchStatusScoped, { patchPlanId: String(args.batchId) }),
   },
   {
-    name: "canon_review_queue",
+    name: "canon_review_queue", title: "Review queue",
     description: "Facts awaiting review and contested fields (where peer sources disagree). Read-only: decisions are made by a person in Canon.",
     inputSchema: {},
-    writes: false,
+    risk: "read",
     run: (convex) => convex.action(api.canonGate.reviewQueueScoped, {}),
   },
   {
-    name: "canon_hygiene_audit",
+    name: "canon_hygiene_audit", title: "Hygiene audit",
     description: "Run the read-only CRM hygiene audit over the organization's synced data and return findings with a dry-run patch plan.",
     inputSchema: { rule: z.string().optional(), staleDealDays: z.number().int().positive().optional() },
-    writes: false,
+    risk: "read",
     run: (convex, args) => convex.query(api.hygiene.preview, {
       format: "json",
       ...(typeof args.rule === "string" ? { rule: args.rule } : {}),
@@ -217,14 +241,14 @@ export const canonRecordTools: CanonTool[] = [
     }),
   },
   {
-    name: "canon_patch_plans",
+    name: "canon_patch_plans", title: "Patch plans",
     description: "List patch plans (CRM change sets and proposal batches) with their approval status, or get one plan with its operations by id.",
     inputSchema: {
       patchPlanId: z.string().optional(),
       status: z.enum(["draft", "pending_approval", "approved", "applied", "rejected", "cancelled", "failed"]).optional(),
       limit: z.number().int().min(1).max(100).optional(),
     },
-    writes: false,
+    risk: "read",
     run: (convex, args) => typeof args.patchPlanId === "string"
       ? convex.query(api.patchPlans.get, { patchPlanId: args.patchPlanId as Id<"patchPlans"> })
       : convex.query(api.patchPlans.list, {
@@ -233,14 +257,14 @@ export const canonRecordTools: CanonTool[] = [
       }),
   },
   {
-    name: "canon_describe_object",
+    name: "canon_describe_object", title: "Describe object",
     description: "An object's fields (apiName, type, picklist values) and what the caller may do with its records. Call before writing to an object. Add fields with canon_data_model.",
     inputSchema: { object: listedObject },
-    writes: false,
+    risk: "read",
     run: (convex, args) => convex.query(api.objects.describe, { object: String(args.object) }),
   },
   {
-    name: "canon_list_records",
+    name: "canon_list_records", title: "List records",
     description:
       "One page of an object's records with filters, sort and a keyset cursor; `total` counts all matches. Accounts and contacts list the whole register, worked or not, by record id; other objects by stream id. Field apiNames come from canon_describe_object.",
     inputSchema: {
@@ -251,21 +275,21 @@ export const canonRecordTools: CanonTool[] = [
       cursor: z.string().optional(),
       deleted: z.boolean().optional().describe("List archived records instead"),
     },
-    writes: false,
+    risk: "read",
     run: (convex, args) => convex.action(api.objects.list, args as never),
   },
   {
-    name: "canon_search_records",
+    name: "canon_search_records", title: "Search records",
     description: "Records whose title contains the text, across objects: titles that start with it first, then the most recently updated. Companies and people match on name, domain or email too, worked or not, and come back with their register record ids.",
     inputSchema: { q: z.string().min(1).max(200), objects: z.array(listedObject).optional(), limit: z.number().int().min(1).max(50).optional() },
-    writes: false,
+    risk: "read",
     run: (convex, args) => convex.action(api.objects.search, args as never),
   },
   {
-    name: "canon_get_record",
+    name: "canon_get_record", title: "Get record",
     description: "Current role-visible values, including custom fields, and version. id is an alias of streamId. streamId accepts a Canon entity/stream id or company/person register record id; accountRecordId accepts a company register id and preserves contacts, adding the ledger view as record. Worked records return values keyed by field id, including custom.<slug>; unworked records return register details. Use register ids for company/person edits and lookups, stream ids for other edits.",
     inputSchema: { id: z.string().optional(), streamId: z.string().optional(), accountRecordId: z.string().optional() },
-    writes: false,
+    risk: "read",
     run: async (convex, args) => {
       const id = args.streamId ?? args.id;
       if (typeof id === "string") return convex.action(api.objects.read, { id });
@@ -279,7 +303,7 @@ export const canonRecordTools: CanonTool[] = [
     },
   },
   {
-    name: "canon_upsert_accounts",
+    name: "canon_upsert_accounts", title: "Upsert accounts",
     description:
       "Add up to 100 companies to the CRM, keyed by domain. A company already present keeps its values and only gains the fields it lacks; change existing values with canon_update_record. Returns register record ids for canon_get_record, canon_update_record and lookup fields. Pass the same idempotencyKey to retry a batch safely.",
     inputSchema: {
@@ -289,11 +313,11 @@ export const canonRecordTools: CanonTool[] = [
       }).strict()).min(1).max(100),
       idempotencyKey: z.string().max(200).optional(),
     },
-    writes: true,
+    risk: "write",
     run: (convex, args) => convex.action(api.records.upsert, { object: "account", accounts: args.accounts as never, idempotencyKey: String(args.idempotencyKey ?? newKey()) }),
   },
   {
-    name: "canon_upsert_contacts",
+    name: "canon_upsert_contacts", title: "Upsert contacts",
     description:
       "Add up to 100 people to the CRM, attached to a company by accountDomain (add the company first) or accountId. accountId is a company register id; returns person register ids for canon_get_record, canon_update_record and lookup fields. Duplicates are merged; an existing person only gains the fields they lack. Pass the same idempotencyKey to retry a batch safely.",
     inputSchema: {
@@ -303,18 +327,18 @@ export const canonRecordTools: CanonTool[] = [
       }).strict()).min(1).max(100),
       idempotencyKey: z.string().max(200).optional(),
     },
-    writes: true,
+    risk: "write",
     run: (convex, args) => convex.action(api.records.upsert, { object: "contact", contacts: args.contacts as never, idempotencyKey: String(args.idempotencyKey ?? newKey()) }),
   },
   {
-    name: "canon_create_record",
+    name: "canon_create_record", title: "Create record",
     description: "Money is in cents; dates are YYYY-MM-DD; picklist values are option values from canon_describe_object, not labels. Create a lead, task, note, call, meeting, product, deal line item or a record of a custom object. Line items require dealId and productId stream ids, positive integer quantity and an explicit totalPrice in integer hundredths; name is derived from the product. Link an activity with accountId/contactId (company/person register record ids from canon_find_entity.recordId) or dealId (a deal stream id). Returns its stream id and version. Pass an idempotencyKey to retry a create safely: the same key and values return the first answer.",
     inputSchema: { object: ledgerObject, values: fieldValues, idempotencyKey: z.string().min(1).max(200).optional() },
-    writes: true,
+    risk: "write",
     run: (convex, args) => convex.action(api.objects.writeScoped, { object: args.object as never, values: args.values as never, ...(args.idempotencyKey ? { idempotencyKey: String(args.idempotencyKey) } : {}) }),
   },
   {
-    name: "canon_create_deal",
+    name: "canon_create_deal", title: "Create deal",
     description: "Create a deal (admins and managers). stage is one of the deal stage options (canon_describe_object deal) and puts the deal in that stage's pipeline. amount is in cents; closeDate is YYYY-MM-DD. primaryRepId is a Canon user id (see canon_whoami) and defaults to you. companyId is the company's record id (acc_…, from canon_search_records). Pass an idempotencyKey to retry safely: the same key and arguments return the first deal.",
     inputSchema: {
       name: z.string().min(1).max(200), amount: z.number().int().nonnegative().optional(), currency: z.string().length(3).optional(), closeDate: z.string(),
@@ -322,11 +346,11 @@ export const canonRecordTools: CanonTool[] = [
       dealType: z.enum(["new_business", "expansion", "renewal", "one_time"]).optional(), revenueType: z.enum(["one_time", "recurring"]).optional(),
       primaryRepId: z.string().optional(), companyId: z.string().optional(), idempotencyKey: z.string().min(1).max(200).optional(),
     },
-    writes: true,
+    risk: "write",
     run: (convex, args) => convex.action(api.deals.createScoped, args as never),
   },
   {
-    name: "canon_update_record",
+    name: "canon_update_record", title: "Update record",
     description:
       "Money is in cents; dates are YYYY-MM-DD; picklist values are option values from canon_describe_object, not labels. Change fields of one record. Accounts and contacts: pass the register record id as `id` (a first edit moves the record onto the ledger). Other objects: pass the stream id, and expectedVersion to fail on a concurrent change (status conflict) instead of overwriting it. Line-item changes and deal splitAllocations require expectedVersion. Credit splits are [{userId,percentage,kind:revenue|overlay}], with revenue totaling 100%; null clears splits. A line item's dealId cannot change. A null value clears an optional field.",
     inputSchema: {
@@ -335,8 +359,7 @@ export const canonRecordTools: CanonTool[] = [
       values: fieldValues,
       expectedVersion: z.number().int().nonnegative().optional(),
     },
-    writes: true,
-    destructive: true,
+    risk: "write",
     run: (convex, args) => {
       if (args.object === "account" || args.object === "contact") {
         return convex.action(api.records.edit, { object: args.object, id: String(args.id), patch: args.values as never, idempotencyKey: newKey() });
@@ -352,18 +375,18 @@ export const canonRecordTools: CanonTool[] = [
     },
   },
   {
-    name: "canon_find_contact_info",
+    name: "canon_find_contact_info", title: "Find contact info",
     description:
       "Look up a person's work email or phone number and write what is found onto the contact. Email tries the workspace's own Deepline account first when one is connected (Deepline bills it; no Canon limit applies), then Canon's paid providers. accountId is the person's company record id (acc_…) and contactId their record id (con_…). Billed only on a hit, within the workspace's daily and monthly lookup limits; a person who already has one returns it without a lookup.",
     inputSchema: { kind: z.enum(["email", "phone"]), accountId: z.string(), contactId: z.string() },
-    writes: true,
+    risk: "write",
     run: (convex, args) => {
       const ids = { accountId: String(args.accountId), contactId: String(args.contactId) };
       return args.kind === "phone" ? convex.action(api.records.findPhone, ids) : convex.action(api.records.findEmail, ids);
     },
   },
   {
-    name: "canon_delete_record",
+    name: "canon_delete_record", title: "Delete record",
     description: "Archive a company, person, deal, lead, task, note, call, meeting, product or custom object record (restore: true brings it back). An archived record leaves lists, search, reports and agents; nothing is erased. Only admins and managers archive companies, people and deals. Companies and people take no expectedVersion.",
     inputSchema: {
       object: z.union([ledgerObject, z.enum(["deal", "account", "contact"])]),
@@ -371,8 +394,7 @@ export const canonRecordTools: CanonTool[] = [
       restore: z.boolean().optional(),
       expectedVersion: z.number().int().nonnegative().optional(),
     },
-    writes: true,
-    destructive: true,
+    risk: "dangerous",
     run: (convex, args) => setRecordLifecycle(convex, {
       object: String(args.object), id: String(args.streamId), op: args.restore === true ? "restore" : "delete",
       ...(typeof args.expectedVersion === "number" ? { expectedVersion: args.expectedVersion } : {}),

@@ -6,7 +6,7 @@
  */
 import { api } from "../../../convex/_generated/api.js";
 import type { CanonTool } from "./_canonTools.ts";
-import { a, groupTool, m, q } from "./_canonJobTools.ts";
+import { a, readAction, groupTool, m, q } from "./_canonJobTools.ts";
 
 export const canonLinkedinTools: CanonTool[] = [
   groupTool(
@@ -15,7 +15,7 @@ export const canonLinkedinTools: CanonTool[] = [
     {
       list: q(api.linkedinCadences.list, "{} -> [{ _id, name, status, steps, sender, funnel: { enrolled, invited, pending, accepted, alreadyConnected, messaged, replied } | null, funnelTruncated }]"),
       get: q(api.linkedinCadences.get, "{ cadenceId } -> { name, status, steps, activeWithinDays, counts, funnel, queue, enrollments } | null"),
-      segments: a(api.linkedinCadences.segments, "{ cadenceId, by: \"title\" | \"company\" | \"seniority\" | \"tenure\" (time in current role) | \"activity\" (recent LinkedIn posts or comments) } -> { rows: [{ segment, people, invited, accepted, connected, replied, acceptRate, responseRate }], truncated } | null (null: the caller may not see who is in it)"),
+      segments: readAction(api.linkedinCadences.segments, "{ cadenceId, by: \"title\" | \"company\" | \"seniority\" | \"tenure\" (time in current role) | \"activity\" (recent LinkedIn posts or comments) } -> { rows: [{ segment, people, invited, accepted, connected, replied, acceptRate, responseRate }], truncated } | null (null: the caller may not see who is in it)"),
     },
   ),
   groupTool(

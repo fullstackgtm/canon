@@ -54,8 +54,8 @@ test("canon_recipes, Customization's old tool name, still runs the same actions 
   const legacy = canonTools.find((t) => t.name === "canon_recipes")!;
   assert.equal(legacy.run, current.run);
   assert.equal(legacy.inputSchema, current.inputSchema);
-  assert.equal(legacy.writes, current.writes);
-  assert.equal(legacy.destructive, current.destructive);
+  assert.equal(legacy.risk, current.risk);
+  assert.deepEqual(legacy.actionRisks, current.actionRisks);
   const f = fake();
   for (const tool of ["canon_customization", "canon_recipes"]) await canonTools.find((t) => t.name === tool)!.run(f.client as never, { action: "list_contributions", args: {} });
   assert.deepEqual(f.calls.map((c) => c.name), ["recipes:contributions", "recipes:contributions"]);

@@ -33,11 +33,10 @@ const lastRecorded = new Map<string, number>();
 async function buildHandler(): Promise<RouteHandler> {
   // Imported lazily so the module graph (mcp-handler, Clerk server SDK) only
   // loads when the feature is actually enabled.
-  const [{ createMcpHandler, withMcpAuth }, tools, { canonTools, toolErrorMessage, toolResultText }, jwt, { ConvexHttpClient }, { api }, limits] =
+  const [{ withMcpAuth }, { createCanonMcpHandler }, jwt, { ConvexHttpClient }, { api }, limits] =
     await Promise.all([
       import("mcp-handler"),
-      import("./_tools.ts"),
-      import("./_canonTools.ts"),
+      import("./_handler.ts"),
       import("../../lib/canonServiceJwt.ts"),
       import("convex/browser"),
       import("../../../convex/_generated/api.js"),
@@ -77,76 +76,17 @@ async function buildHandler(): Promise<RouteHandler> {
       { key: `user:${userId}:${kind}`, limit: budget.workspace[kind] },
     ], Date.now());
   };
-  const rateLimited = (decision: ReturnType<typeof budgetFor>, kind: RateKind) => ({
-    isError: true,
-    content: [{ type: "text" as const, text: `Rate limited: ${decision.limit} ${kind}s a minute for this connection. Retry after ${decision.resetSeconds} s.` }],
+  const handler = createCanonMcpHandler({
+    budgetFor,
+    clientFor(caller) {
+      const config = jwt.serviceJwtConfig();
+      const who = caller?.extra as { clerkUserId?: string; clerkOrgId?: string | null } | undefined;
+      if (!config || !who?.clerkUserId) throw new Error("Canon tools are not configured on this deployment.");
+      const convex = new ConvexHttpClient(convexUrl());
+      convex.setAuth(jwt.signServiceJwt(config, { clerkUserId: who.clerkUserId, clerkOrgId: who.clerkOrgId, clientId: caller?.clientId }));
+      return convex;
+    },
   });
-  const readTool = (run: () => string) => async (extra: { authInfo?: Caller }) => {
-    const decision = budgetFor(extra.authInfo, "read");
-    return decision.allowed ? { content: [{ type: "text" as const, text: run() }] } : rateLimited(decision, "read");
-  };
-
-  const handler = createMcpHandler(
-    (server) => {
-      server.registerTool(
-        "get_leaderboard",
-        {
-          description:
-            "CRM-Ops Bench results: per-model completion-under-policy (CuP), violations, and run counts across raw / informed / CanonCRM tool arms, with provenance (source commit of runs.jsonl). Same data as GET /api/public/leaderboard.",
-        },
-        readTool(tools.getLeaderboardText),
-      );
-      server.registerTool(
-        "get_docs",
-        {
-          description:
-            "llms.txt-style summary of CanonCRM: what the product does and how agents get read or org access.",
-        },
-        readTool(tools.getDocsText),
-      );
-      for (const tool of canonTools) {
-        server.registerTool(
-          tool.name,
-          {
-            description: tool.description,
-            inputSchema: tool.inputSchema,
-            annotations: { readOnlyHint: !tool.writes, destructiveHint: tool.destructive ?? false, openWorldHint: false },
-          },
-          async (args: Record<string, unknown>, extra: { authInfo?: { token?: string; clientId?: string; extra?: Record<string, unknown> } }) => {
-            const config = jwt.serviceJwtConfig();
-            const who = extra.authInfo?.extra as { clerkUserId?: string; clerkOrgId?: string | null } | undefined;
-            if (!config || !who?.clerkUserId) {
-              return { isError: true, content: [{ type: "text" as const, text: "Canon tools are not configured on this deployment." }] };
-            }
-            // The record API's budgets (api/v1/_rateLimit.ts): a paired token shares one budget across /mcp and
-            // /api/v1; an OAuth connection counts as its user. The second ceiling is the user's, as an OAuth token
-            // carries no workspace.
-            const kind = (tool.writesFor?.(args) ?? tool.writes) ? "write" : "read";
-            const decision = budgetFor(extra.authInfo, kind);
-            if (!decision.allowed) return rateLimited(decision, kind);
-            const convex = new ConvexHttpClient(convexUrl());
-            convex.setAuth(jwt.signServiceJwt(config, { clerkUserId: who.clerkUserId, clerkOrgId: who.clerkOrgId, clientId: extra.authInfo?.clientId }));
-            try {
-              const result = await tool.run(convex, args, extra.authInfo?.extra?.researchRequest as Request | undefined);
-              return { content: [{ type: "text" as const, text: toolResultText(tool, args, result) }] };
-            } catch (error) {
-              const message = toolErrorMessage(tool, args, error);
-              return { isError: true, content: [{ type: "text" as const, text: message.slice(0, 2000) }] };
-            }
-          },
-        );
-      }
-    },
-    {
-      serverInfo: { name: "canon", version: "0.1.0" },
-    },
-    {
-      basePath: "/",
-      // Streamable HTTP only: SSE would require a Redis backing store and no
-      // target client needs it.
-      disableSse: true,
-    },
-  );
 
   const authenticated = withMcpAuth(
     handler,

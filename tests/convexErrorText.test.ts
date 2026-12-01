@@ -40,8 +40,8 @@ test("grouped MCP tools name args.<field> and their action, and a null result sa
   const grouped = { name: "canon_pacing", inputSchema: { action: {}, args: {} } } as never;
   const message = toolErrorMessage(grouped, { action: "history", args: {} }, new Error("[Request ID: 1] Server Error\nArgumentValidationError: Object is missing the required field `year`.\n\nObject: {}\nValidator: v.object({year: v.float64()})\n\n"));
   assert.match(message, /^canon_pacing history: args\.year is required/);
-  assert.equal(JSON.parse(toolResultText({ name: "canon_deal_play", writes: true }, { action: "get" }, null)).found, false);
-  assert.deepEqual(JSON.parse(toolResultText({ name: "canon_reports", writes: true }, { action: "remove" }, null)), { ok: true });
+  assert.equal(JSON.parse(toolResultText({ name: "canon_deal_play", risk: "read" }, { action: "get" }, null)).found, false);
+  assert.deepEqual(JSON.parse(toolResultText({ name: "canon_reports", risk: "dangerous" }, { action: "remove" }, null)), { ok: true });
 });
 
 test("a whole number the caller sent reads as sent, not as Convex's float", () => {

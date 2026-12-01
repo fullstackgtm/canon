@@ -12,21 +12,18 @@ import type { ConvexHttpClient } from "convex/browser";
 import type { FunctionReference } from "convex/server";
 import { z } from "zod/v4";
 import { api } from "../../../convex/_generated/api.js";
-import type { CanonTool } from "./_canonTools.ts";
+import type { CanonTool, ToolRisk } from "./_canonTools.ts";
 
 type Ref = FunctionReference<"query" | "mutation" | "action", "public">;
-type ConvexStep = { kind: "query" | "mutation" | "action"; ref: Ref; args: string; fixed?: Record<string, unknown>; readOnly?: boolean };
-type Step = { kind: "server"; args: string } | ConvexStep;
+type ConvexStep = { kind: "query" | "mutation" | "action"; ref: Ref; args: string; fixed?: Record<string, unknown>; risk: ToolRisk };
+type Step = { kind: "server"; args: string; risk: ToolRisk } | ConvexStep;
 
-export const q = (ref: Ref, args = "{}"): ConvexStep => ({ kind: "query", ref, args });
-export const m = (ref: Ref, args = "{}"): ConvexStep => ({ kind: "mutation", ref, args });
-export const a = (ref: Ref, args = "{}", fixed?: Record<string, unknown>): ConvexStep => ({ kind: "action", ref, args, fixed });
+export const q = (ref: Ref, args = "{}"): ConvexStep => ({ kind: "query", risk: "read", ref, args });
+export const m = (ref: Ref, args = "{}"): ConvexStep => ({ kind: "mutation", risk: "write", ref, args });
+export const a = (ref: Ref, args = "{}", fixed?: Record<string, unknown>): ConvexStep => ({ kind: "action", risk: "write", ref, args, fixed });
 
-const readAction = (ref: Ref, args: string): ConvexStep => ({ kind: "action", ref, args, readOnly: true });
-
-function writes(step: Step | undefined) {
-  return step !== undefined && step.kind !== "query" && !(step.kind === "action" && step.readOnly);
-}
+export const readAction = (ref: Ref, args = "{}"): ConvexStep => ({ kind: "action", ref, args, risk: "read" });
+export const dangerous = (step: ConvexStep): ConvexStep => ({ ...step, risk: "dangerous" });
 
 async function call(convex: ConvexHttpClient, step: Step, args: Record<string, unknown>, request?: Request) {
   if (step.kind === "server") {
@@ -44,18 +41,19 @@ async function call(convex: ConvexHttpClient, step: Step, args: Record<string, u
 }
 
 /** One tool over a set of named actions; the description lists each action's args. */
-export function groupTool(name: string, summary: string, actions: Record<string, Step>, opts: { destructive?: boolean } = {}): CanonTool {
+export function groupTool(name: string, summary: string, actions: Record<string, Step>): CanonTool {
   const names = Object.keys(actions) as [string, ...string[]];
   return {
     name,
-    description: `${summary}\nActions and their args:\n${names.map((n) => `- ${n}: ${actions[n].args}`).join("\n")}`,
+    title: name.replace(/^canon_/, "").replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase()),
+    description: `${summary}\nActions and their args:\n${names.map((n) => `- ${n} [${actions[n].risk}]: ${actions[n].args}`).join("\n")}`,
     inputSchema: {
       action: z.enum(names),
       args: z.record(z.string(), z.unknown()).optional().describe("The action's arguments, as listed above"),
     },
-    writes: names.some((n) => writes(actions[n])),
-    writesFor: (input) => writes(actions[String(input.action)]),
-    ...(opts.destructive ? { destructive: true } : {}),
+    risk: names.some((n) => actions[n].risk === "dangerous") ? "dangerous" : names.some((n) => actions[n].risk === "write") ? "write" : "read",
+    riskFor: (input) => actions[String(input.action)]?.risk ?? "dangerous",
+    actionRisks: Object.fromEntries(names.map((n) => [n, actions[n].risk])),
     run: async (convex, input, request) => {
       const step = actions[String(input.action)];
       if (!step) throw new Error(`Unknown action ${String(input.action)}`);
@@ -78,10 +76,9 @@ export const canonJobTools: CanonTool[] = [
       // Parity audit alias: api.objects.createMany uses this scoped equivalent; CSV keeps per-row import behavior.
       create: a(api.objects.createManyScoped, "{ object: custom object apiName, rows: [{ <field apiName>: value }] } -> save results (max 25)"),
       update: a(api.objects.bulkScoped, "{ object, streamIds: string[], values: { <field apiName>: value } }", { op: "update" }),
-      archive: a(api.objects.bulkScoped, "{ object, streamIds: string[] }", { op: "delete" }),
+      archive: dangerous(a(api.objects.bulkScoped, "{ object, streamIds: string[] }", { op: "delete" })),
       restore: a(api.objects.bulkScoped, "{ object, streamIds: string[] }", { op: "restore" }),
     },
-    { destructive: true },
   ),
   groupTool(
     "canon_integrations",
@@ -90,13 +87,12 @@ export const canonJobTools: CanonTool[] = [
       list_runs: q(api.integrations.listSyncRuns, '{ provider?: "salesforce" | "hubspot", limit?: number (max 50) }'),
       stop_sync: m(api.integrations.stopSync, '{ provider: "salesforce" | "hubspot", expectedRunIds: string[] } -> { stopped }: refuses if the in-flight run set changed'),
     },
-    { destructive: true },
   ),
   groupTool(
     "canon_research",
     "Research a company's website into an ICP and market, then claim it into this workspace: the claim imports the market's accounts and starts populating the CRM with buyers from free sources (hours; watch with status). Use once per workspace, with the workspace's own company domain.",
     {
-      start: { kind: "server", args: "{ domain: string } -> { token }" },
+      start: { kind: "server", risk: "write", args: "{ domain: string } -> { token }" },
       session: q(api.researchSessions.get, "{ token: string } (the research's status, ICP and market)"),
       claim: m(api.researchSessions.claim, "{ token: string } (call once research is ready; applies the plan and starts import)"),
       status: q(api.researchSessions.forMyOrg, "{} (the claimed research's import and population progress)"),
@@ -108,15 +104,15 @@ export const canonJobTools: CanonTool[] = [
     {
       list: q(api.icps.list, "{} -> { canEdit, icps, research }"),
       tree: q(api.icpTree.list, "{} -> { canEdit, icps (each with its query), nodes: [{ _id, icpId, parentId? (the segment it sits under; none: under the ICP), kind: segment|persona, name, query, role?, pointOfView?, offer? }] }"),
-      tree_counts: a(api.icpTree.counts, "{} -> { nodes: [{ id, accounts, people (personas) }], overlaps: [{ a, b, accounts }] (accounts each pair of siblings shares) } | null (record service too old)"),
+      tree_counts: readAction(api.icpTree.counts, "{} -> { nodes: [{ id, accounts, people (personas) }], overlaps: [{ a, b, accounts }] (accounts each pair of siblings shares) } | null (record service too old)"),
       add_node: m(api.icpTree.createNode, `{ icpId, parentId? (a segment; none: directly under the ICP), kind: "segment"|"persona", name, query: ${ICP_QUERY}, role? (a persona's part, e.g. "Champion"), pointOfView?, offer? }`),
       update_node: m(api.icpTree.updateNode, "{ nodeId, name?, query?, role?, pointOfView?, offer? }"),
-      remove_node: m(api.icpTree.removeNode, "{ nodeId } (removes what sits under it too)"),
+      remove_node: dangerous(m(api.icpTree.removeNode, "{ nodeId } (removes what sits under it too)")),
       stats: readAction(api.icps.stats, "{} -> { gates: [{ id (icpId), members, unverified }] } (active ICPs; unverified = would pass but a value is unknown)"),
       create: m(api.icps.create, `{ name, description?, pointOfView? (what you believe about this buyer's problem, 1-2 sentences; deal outreach drafts open from it), offer? (the one free thing a first touch may offer this buyer, e.g. "a one-page check of which plans to cut"), query: ${ICP_QUERY} (or spec: ${ICP_SPEC}), active?: boolean }`),
       update: m(api.icps.update, `{ icpId, name?, description?, pointOfView? ("" clears it), offer? ("" clears it), query? (or spec?), active?: boolean }`),
       set_default: m(api.icps.setDefault, "{ icpId }"),
-      remove: m(api.icps.remove, "{ icpId }"),
+      remove: dangerous(m(api.icps.remove, "{ icpId }")),
       derive_from_website: a(api.icpActions.deriveFromWebsite, "{ domain } (saved off unless it is the first ICP)"),
       import_research: m(api.icps.importFromResearch, "{} (saves the claimed signup research's ICP)"),
       suggestion: q(api.icpSuggestions.current, "{} -> { suggestion: { _id, domain, status: running|ready|failed|accepted|dismissed, name?, summary?, spec?, error? } | null, domain: { domain, source, stored } | null, hasIcps, canEdit }"),
@@ -165,7 +161,7 @@ export const canonJobTools: CanonTool[] = [
       contact_answers: readAction(api.researchAgents.contactAnswersScoped, "{ slugs: string[], recordIds: string[] }"),
       set_refresh: m(api.researchAgents.setRefresh, '{ slug, cadence: "weekly" | "monthly" | null }'),
       set_auto_accept: m(api.researchAgents.setAutoAccept, "{ slug, minConfidence: number | null }"),
-      remove: m(api.researchAgents.remove, "{ slug }"),
+      remove: dangerous(m(api.researchAgents.remove, "{ slug }")),
     },
   ),
   groupTool(
@@ -175,7 +171,7 @@ export const canonJobTools: CanonTool[] = [
       list: q(api.savedViews.list, "{ object }"),
       create: m(api.savedViews.create, `{ object, name, shared: boolean, spec: ${VIEW_SPEC} } -> viewId`),
       update: m(api.savedViews.update, `{ viewId, name?, shared?, spec? } (its creator or an admin)`),
-      remove: m(api.savedViews.remove, "{ viewId } (its creator or an admin)"),
+      remove: dangerous(m(api.savedViews.remove, "{ viewId } (its creator or an admin)")),
       groups: readAction(api.objects.groups, "{ object, filter?: [{ field, op, value? }], group: { field, bucket? } } -> { groups: [{ key, count, sum }], rows, sum, summed, truncated }"),
     },
   ),
@@ -191,14 +187,13 @@ export const canonJobTools: CanonTool[] = [
       update: m(api.audiences.update, "{ audienceId, name?, filter?: [{ field, op, value? }], shared?, related?: [{ path: \"company\", filter } | { path: \"company.deals\", has: \"some\" | \"none\", filter }] }: deal conditions count Canon company links and CRM-synced deals within caller access; some requires a match and none requires no match"),
       history: q(api.audiences.history, "{ audienceId }"),
       used_in: q(api.audiences.usedIn, "{ audienceId }: in-force uses and bounded history"),
-      remove: m(api.audiences.remove, "{ audienceId }: permanently delete an audience and hand-added membership; refuses in-force uses; keeps history"),
+      remove: dangerous(m(api.audiences.remove, "{ audienceId }: permanently delete an audience and hand-added membership; refuses in-force uses; keeps history")),
       campaigns: readAction(api.audienceActions.campaigns, "{ provider? }"),
       preview: readAction(api.audienceActions.preview, "{ audienceId, campaignId?, provider? }"),
-      push: a(api.audienceActions.push, "{ audienceId, campaignId, expectToSend: number (the preview's count), provider? }"),
+      push: dangerous(a(api.audienceActions.push, "{ audienceId, campaignId, expectToSend: number (the preview's count), provider? }")),
       export_csv: a(api.audienceActions.exportCsv, "{ audienceId }"),
       export_view_csv: readAction(api.audienceActions.exportViewCsv, "{ filter: [{ field, op, value? }], related? } -> { csv, count }: visible contacts matching the filter and related conditions; saves nothing"),
     },
-    { destructive: true },
   ),
   groupTool(
     "canon_csv_upload",
@@ -228,9 +223,8 @@ export const canonJobTools: CanonTool[] = [
     {
       decide_facts: a(api.canonGate.decideScoped, '{ decisions: [{ factId, status: "accepted" | "rejected" }] }'),
       resolve_contested: a(api.canonGate.resolveContestedScoped, "{ factId } (makes that fact the field's value)"),
-      decide_plan: m(api.patchPlans.approve, '{ patchPlanId, decision: "approved" | "rejected", reason?, approvedOperationIds?: string[] }'),
-      apply_plan: a(api.patchPlanActions.apply, "{ patchPlanId } (an approved plan)"),
+      decide_plan: dangerous(m(api.patchPlans.approve, '{ patchPlanId, decision: "approved" | "rejected", reason?, approvedOperationIds?: string[] }')),
+      apply_plan: dangerous(a(api.patchPlanActions.apply, "{ patchPlanId } (an approved plan)")),
     },
-    { destructive: true },
   ),
 ];
