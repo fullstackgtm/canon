@@ -51,7 +51,7 @@ function harness() {
       useQuery: () => ({ groups }), useAction: empty,
       useMutation: () => async ({ ids }: { ids: string[] }) => { dismissed.push(Array.from(ids)); },
     },
-    "../../../convex/_generated/api": { api: { callSuggestions: {} } },
+    "../../../convex/_generated/api": { api: { callSuggestions: {}, stageSuggestions: {} } },
     "@/components/integration-gate": { IntegrationGate: empty },
     "next/link": { default: empty },
     "./conversations": {}, "./deal-gaps": { ProposalEvidence: empty },

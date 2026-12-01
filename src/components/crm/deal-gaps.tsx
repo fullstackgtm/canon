@@ -40,6 +40,7 @@ export function DealGaps({ streamId, onChanged }: { streamId: string; onChanged:
   const data = useQuery(api.dealGaps.forDeal, { streamId });
   const create = useAction(api.callSuggestions.create);
   const dismiss = useMutation(api.callSuggestions.dismiss);
+  const acceptStage = useMutation(api.stageSuggestions.accept);
   const checkNow = useAction(api.dealGapActions.checkNow);
   const search = useAction(api.dealGapActions.search);
   const [busy, setBusy] = useState<string | null>(null);
@@ -47,7 +48,8 @@ export function DealGaps({ streamId, onChanged }: { streamId: string; onChanged:
   if (!data) return null;
   const companies = data.suggestions.filter((s) => s.kind === "account");
   const people = data.suggestions.filter((s) => s.kind === "contact");
-  if (data.hasCompany && data.hasPeople && !people.length) return null;
+  const stage = data.stage;
+  if (data.hasCompany && data.hasPeople && !people.length && !stage) return null;
 
   async function run(label: string, work: () => Promise<void>) {
     setBusy(label);
@@ -120,8 +122,30 @@ export function DealGaps({ streamId, onChanged }: { streamId: string; onChanged:
       {items.length ? <ul className="mt-1 divide-y divide-border">{items.map(row)}</ul> : <p className="mt-1 text-sm text-muted-foreground">{empty}</p>}
     </div>
   );
+  const stageCard = stage && (
+    <div className="border border-border bg-card px-4 py-3" data-testid="deal-gap-stage">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 text-sm">
+          <h3 className="font-semibold">Move to {stage.label}?</h3>
+          <ProposalEvidence via={stage.via} evidence={stage.evidence ? `“${stage.evidence}”` : null} link={stage} />
+        </div>
+        {data.canEdit && (
+          <span className="flex shrink-0 items-center gap-1">
+            <button type="button" disabled={Boolean(busy) || !data.canEditStage} title={data.canEditStage ? undefined : "Only admins and managers change a deal's stage"}
+              onClick={() => void run(stage.id, async () => { const r = await acceptStage({ id: stage.id as Id<"callSuggestions"> }); if (r.moved) void toast.success(`Moved to ${r.stage}`); else void toast.error(r.reason); onChanged(); })}
+              className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
+              {busy === stage.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null} Move to {stage.label}
+            </button>
+            <button type="button" aria-label="Dismiss" disabled={Boolean(busy)} onClick={() => void run(stage.id, async () => { await dismiss({ ids: [stage.id as Id<"callSuggestions">] }); })}
+              className="rounded-md border border-input p-1 text-muted-foreground hover:bg-muted disabled:opacity-50"><X className="h-3.5 w-3.5" /></button>
+          </span>
+        )}
+      </div>
+    </div>
+  );
   return (
     <div className="grid gap-3" data-testid="deal-gaps">
+      {stageCard}
       {!data.hasCompany && section("Missing company", companies, "Nothing in your CRM or conversations names this deal's company yet.", "account", "Search companies")}
       {(!data.hasPeople || people.length > 0) && section(data.hasPeople ? "Suggested people" : "Missing people", people, "No one from this deal's conversations or company yet.", "contact", "Search people")}
     </div>
