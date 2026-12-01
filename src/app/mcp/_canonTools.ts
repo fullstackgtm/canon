@@ -103,6 +103,18 @@ function compactDeal(d: Record<string, unknown>) {
 
 export const canonRecordTools: CanonTool[] = [
   {
+    name: "canon_feedback",
+    description: "Report a blocker to a person at Canon after a tool error you cannot resolve, unclear docs, a wrong result, or a missing capability. Never include credentials or customer personal data in message or context. Limited to 50 reports per user per UTC day.",
+    inputSchema: {
+      message: z.string().min(1).max(4000),
+      category: z.enum(["bug", "confusing_docs", "missing_tool", "wrong_result", "other"]),
+      toolName: z.string().max(100).optional(),
+      context: z.string().max(4000).optional().describe("What you were trying to do and the arguments you used. Never include credentials or customer personal data."),
+    },
+    writes: true,
+    run: (convex, args) => convex.mutation(api.agentFeedback.submit, args as never),
+  },
+  {
     name: "canon_whoami",
     description: "The authenticated Canon user and organization this connection acts as, and their role.",
     inputSchema: {},

@@ -1621,6 +1621,21 @@ export default defineSchema({
     lastSeenAt: v.number(),
   }).index("by_userId_and_clientId", ["userId", "clientId"]),
 
+  agentFeedback: defineTable({
+    orgId: v.id("organizations"),
+    userId: v.id("users"),
+    clientId: v.optional(v.string()),
+    category: v.union(v.literal("bug"), v.literal("confusing_docs"), v.literal("missing_tool"), v.literal("wrong_result"), v.literal("other")),
+    message: v.string(),
+    toolName: v.optional(v.string()),
+    context: v.optional(v.string()),
+    createdAt: v.number(),
+    status: v.union(v.literal("new"), v.literal("seen"), v.literal("resolved")),
+  })
+    .index("by_orgId_and_createdAt", ["orgId", "createdAt"])
+    .index("by_status", ["status"])
+    .index("by_userId_and_createdAt", ["userId", "createdAt"]),
+
   // Per-user "Sign in with ChatGPT" (Codex device-code OAuth). AI tasks a user
   // starts run on their own ChatGPT plan. One row per user: "pending" while the
   // device code awaits approval, then "connected". Tokens are encrypted at rest

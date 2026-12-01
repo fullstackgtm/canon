@@ -135,6 +135,7 @@ export const ARCHIVE_TABLES = {
   oauthStates: secret("OAuth states and device-code hashes"),
   cliAuthRequests: secret("device-code hashes for CLI pairing"),
   cliTokens: secret("CLI token hashes"),
+  agentFeedback: local("agent feedback reports sent to this deployment’s operators"),
   agentConnections: identity("which OAuth clients signed in as a member"),
   chatgptAuth: secret("ChatGPT tokens encrypted with this deployment's key"),
   acquisitionCheckpoints: local("traversal checkpoints for paired CLIs"),
