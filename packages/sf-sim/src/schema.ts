@@ -101,6 +101,7 @@ const STANDARD: Record<string, { label: string; prefix: string; fields: F[] }> =
     fields: [...SYSTEM, ["AccountId", "reference", { ref: ["Account"] }], ["Name", "string"], ["StageName", "picklist", { pick: ["Prospecting", "Qualification", "Proposal", "Closed Won", "Closed Lost"] }],
       ["Amount", "currency"], ["Probability", "percent"], ["CloseDate", "date"], ["Type", "picklist", { pick: ["New Business", "Existing Business", "Renewal"] }], ["NextStep", "string"],
       ["IsClosed", "boolean", { ro: true }], ["IsWon", "boolean", { ro: true }], ["ForecastCategoryName", "picklist", { pick: ["Omitted", "Pipeline", "Best Case", "Commit", "Closed"] }],
+      ["ForecastCategory", "picklist", { ro: true, pick: ["Omitted", "Pipeline", "BestCase", "Forecast", "Closed"] }], ["LastActivityDate", "date", { ro: true }],
       ["RecordTypeId", "reference", { ref: ["RecordType"] }], ["CurrencyIsoCode", "picklist", { pick: ["USD", "EUR", "GBP"] }],
       ["Description", "textarea"], OWNER,
       ["Region__c", "picklist", { pick: ["AMER", "EMEA", "APAC"] }], ["Seats__c", "double"], ["Contract_Value__c", "currency"], ["Renewal_Date__c", "date"],
@@ -473,7 +474,8 @@ function seedSalesProcesses(data: Map<string, Map<string, Record<string, unknown
     const stage = STAGES.find((s) => s.name === stageName)!;
     Object.assign(opp, {
       RecordTypeId: process.recordTypeId, StageName: stage.name, IsClosed: stage.closed, IsWon: stage.won, Probability: stage.probability,
-      ForecastCategoryName: stage.forecast, CurrencyIsoCode: rnd() < 0.8 ? "USD" : pick(["EUR", "GBP"]),
+      ForecastCategoryName: stage.forecast, ForecastCategory: stage.forecast === "Best Case" ? "BestCase" : stage.forecast,
+      LastActivityDate: opp.LastActivityDate ?? null, CurrencyIsoCode: rnd() < 0.8 ? "USD" : pick(["EUR", "GBP"]),
       Type: process === SALES_PROCESSES[1] ? "Renewal" : pick(["New Business", "Existing Business"]),
     });
     const people = contactsByAccount.get(String(opp.AccountId ?? "")) ?? [];

@@ -1,5 +1,6 @@
 "use client";
 
+import { AgentApprovals } from "../agent-approvals";
 import { SettingsPage } from "../settings-ui";
 import { WorkspaceForm } from "../workspace-form";
 import { SampleDataSection } from "../sample-data-section";
@@ -10,6 +11,7 @@ export default function WorkspaceSettingsPage() {
   return (
     <SettingsPage area="workspace">
       <WorkspaceForm />
+      <AgentApprovals />
       <SampleDataSection />
       <ExportSection />
       <ImportSection />

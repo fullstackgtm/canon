@@ -12,7 +12,7 @@ import { lineMoneyText, lineProblem, lineTotal, parseLineMoney } from "../convex
 
 const ADMIN = { _id: "users:ada", orgId: "organizations:org", role: "admin", name: "Ada", isActive: true };
 let user = ADMIN;
-const modules = loadConvex(["dealLineItems.ts", "deals.ts", "objects.ts", "permissions.ts", "lib/modules/canonReads.ts"], {
+const modules = loadConvex(["dealLineItems.ts", "deals.ts", "objects.ts", "permissions.ts", "lib/modules/canonReads.ts", "mcpApprovals.ts"], {
   "lib.ts": (real) => ({ ...real, getCurrentUser: async () => user, requireUser: async () => user }),
 });
 
@@ -110,7 +110,7 @@ test("line money preserves minor units without floating point pricing or inferre
 test("record API line-item CRUD updates Products and its consumer with CAS, permissions and immutable parent", async () => {
   user = ADMIN;
   const db = memoryDb({ organizations: [{ _id: ADMIN.orgId }], users: [ADMIN] });
-  const ctx = { db, scheduler: { runAfter: async () => {} } };
+  const ctx = { db, scheduler: { runAfter: async () => {} }, auth: { getUserIdentity: async () => null } };
   const call = async (name: string, args: any) => {
     const checkpoint = db.checkpoint();
     try { const [file, fn] = name.split(":"); return await modules[`${file}.ts`][fn].handler(ctx, args); }

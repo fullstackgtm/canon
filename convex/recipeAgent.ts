@@ -6,6 +6,7 @@
  * parser, its evals run, and its diff. It runs on the requesting person's own ChatGPT plan, never on a Canon key, and
  * refuses without one. It saves nothing: saving is the person's, in the recipe editor. The loop is lib/recipeAgent.ts.
  */
+import { connectRequired } from "./lib/connectRequired";
 import { ConvexError, v } from "convex/values";
 import { action } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -38,7 +39,7 @@ export const proposeEdit = action({
     const standIn = recipeAgentStandIn();
     // The requesting person's own plan pays; there is no server key to fall back to (docs/org-agents.md, "Who pays").
     const llm = standIn ? null : await resolveLlm(ctx, caller.userId as Id<"users">);
-    if (!standIn && !llm) throw new ConvexError(NO_PLAN);
+    if (!standIn && !llm) connectRequired("chatgpt", "/dashboard/integrations/chatgpt", NO_PLAN);
     const modelId = llm ? customizeModel(llm, DEFAULT_MODELS) : null;
     const model = llm ? `${llm.provider}:${modelId}` : STAND_IN_MODEL;
     const meter = turnMeter(PROPOSAL_BUDGET, Date.now());

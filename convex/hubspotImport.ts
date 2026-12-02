@@ -2,6 +2,7 @@
  * Bring a whole HubSpot portal across (CP12): the import run's state and its writes. The steps that read HubSpot
  * are hubspotImportActions.ts; the order and the mapping are lib/hubspotImport.ts. Nothing here writes to HubSpot.
  */
+import { connectRequired } from "./lib/connectRequired";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
@@ -81,7 +82,7 @@ export const start = mutation({
   handler: async (ctx, args): Promise<Id<"crmImports">> => {
     const user = await requireCap(ctx, "imports.run");
     const integration = await hubspotOf(ctx, user.orgId);
-    if (!integration?.isActive) throw new ConvexError("Connect HubSpot first");
+    if (!integration?.isActive) connectRequired("hubspot", "/dashboard/integrations/hubspot", "Connect HubSpot before continuing.");
     const objects = IMPORT_OBJECTS.filter((o) => args.objects.includes(o));
     if (!objects.length) throw new ConvexError("Pick something to import");
     const running = await latestRun(ctx, user.orgId);

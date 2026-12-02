@@ -23,14 +23,14 @@ export const dynamic = "force-dynamic";
 
 type RouteHandler = (request: Request) => Response | Promise<Response>;
 
-let cachedHandler: RouteHandler | null = null;
+const cachedHandlers = new Map<string, RouteHandler>();
 
 // Last time each user+client was recorded as agent-connected, so /mcp writes
 // to Convex at most once per window per process.
 const RECORD_INTERVAL_MS = 10 * 60 * 1000;
 const lastRecorded = new Map<string, number>();
 
-async function buildHandler(): Promise<RouteHandler> {
+async function buildHandler(requestedMode: "automatic" | "agent" | "elicitation" | "browser", dangerousTools: boolean): Promise<RouteHandler> {
   // Imported lazily so the module graph (MCP server, Clerk server SDK) only
   // loads when the feature is actually enabled.
   const [{ withMcpAuth }, { createCanonMcpHandler }, jwt, { ConvexHttpClient }, { api }, limits] =
@@ -77,7 +77,7 @@ async function buildHandler(): Promise<RouteHandler> {
     ], Date.now());
   };
   const handler = createCanonMcpHandler({
-    budgetFor,
+    budgetFor, requestedMode, dangerousTools,
     clientFor(caller) {
       const config = jwt.serviceJwtConfig();
       const who = caller?.extra as { clerkUserId?: string; clerkOrgId?: string | null } | undefined;
@@ -150,8 +150,15 @@ async function route(request: Request): Promise<Response> {
   if (!pairedTokensOnly() && process.env.MCP_REMOTE_ENABLED !== "true") {
     return new Response(null, { status: 404 });
   }
-  cachedHandler ??= await buildHandler();
-  return cachedHandler(request);
+  const params = new URL(request.url).searchParams;
+  const approval = params.get("approval");
+  if (approval !== null && !["automatic", "agent", "elicitation", "browser"].includes(approval)) return Response.json({ error: "Use approval=automatic|agent|elicitation|browser" }, { status: 400 });
+  const mode = approval as "automatic" | "agent" | "elicitation" | "browser" | null ?? "automatic";
+  const dangerous = params.get("dangerous_tools") !== "false";
+  const key = `${mode}:${dangerous}`;
+  let handler = cachedHandlers.get(key);
+  if (!handler) { handler = await buildHandler(mode, dangerous); cachedHandlers.set(key, handler); }
+  return handler(request);
 }
 
 export { route as GET, route as POST, route as DELETE };

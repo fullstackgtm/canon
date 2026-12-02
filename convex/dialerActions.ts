@@ -17,12 +17,15 @@ import type { Id } from "./_generated/dataModel";
 import { createTelnyxClient, TelnyxError, toE164, type LegState, type TelnyxClient } from "./lib/dialer/telnyx";
 import { CANDIDATES_MAX, campaignValidator, isLocalStack, type Campaign } from "./dialer";
 import { callerClient, requireCaller } from "./records";
+import { twinFetch, twinsE2eMode } from "./lib/twins";
+
+const shouldSimulateDialer = () => isLocalStack() && !twinsE2eMode();
 
 function telnyx(): TelnyxClient {
   const apiKey = process.env.TELNYX_API_KEY;
   const connectionId = process.env.TELNYX_CONNECTION_ID;
   if (!apiKey || !connectionId) throw new ConvexError("Calling isn't set up on this deployment yet (TELNYX_API_KEY and TELNYX_CONNECTION_ID).");
-  return createTelnyxClient({ apiKey, connectionId });
+  return createTelnyxClient({ apiKey, connectionId, fetchImpl: twinFetch });
 }
 
 /** Why Telnyx refused a dial, in words for the rep. Never the response body. */
@@ -61,7 +64,7 @@ export const dialAgent = internalAction({
     const state: LegState = { k: "agent", s: args.sessionId };
     let legId: string;
     try {
-      if (isLocalStack()) {
+      if (shouldSimulateDialer()) {
         legId = `local-agent-${args.sessionId}`;
         await simulate(ctx, 1500, { type: "call.answered", legId, state });
       } else {
@@ -121,7 +124,7 @@ async function placeContactCall(ctx: ActionCtx, caller: Caller, contactId: strin
   const state: LegState = { k: "contact", c: claim.callId };
   let legId: string;
   try {
-    if (isLocalStack()) {
+    if (shouldSimulateDialer()) {
       legId = `local-contact-${claim.callId}`;
       await simulateContact(ctx, legId, state, to, claim.detectMachine);
     } else {
@@ -156,7 +159,7 @@ export const browserToken = action({
     const caller = await requireCaller(ctx);
     const ids = { userId: caller.userId as Id<"users">, orgId: caller.orgId as Id<"organizations"> };
     const stored = await ctx.runQuery(internal.dialer.credentialFor, ids);
-    if (isLocalStack()) {
+    if (shouldSimulateDialer()) {
       if (!stored) await ctx.runMutation(internal.dialer.storeCredential, { ...ids, telnyxCredentialId: `local-${caller.userId}`, sipUsername: `local-${caller.userId}` });
       return { token: null, simulated: true };
     }
@@ -227,7 +230,7 @@ async function raceContacts(ctx: ActionCtx, caller: Caller, picked: readonly { c
     const state: LegState = { k: "contact", c: callId };
     let legId: string;
     try {
-      if (isLocalStack()) {
+      if (shouldSimulateDialer()) {
         legId = `local-contact-${callId}`;
         await simulateContact(ctx, legId, state, to, race.detectMachine);
       } else {

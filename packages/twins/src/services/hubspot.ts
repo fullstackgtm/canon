@@ -1,0 +1,297 @@
+// HubSpot Digital Twin: stateful OAuth 2.0 (rotating refresh tokens, access-token-info, account-info)
+// plus writable CRM v3 objects (companies, contacts, deals, notes, emails, calls, meetings, tasks),
+// search, batch/read, associations, properties, pipelines, and owners.
+import { fakeHubspotFetch, northwindPortal, type FakePortal } from "../../../../engine/src/sync/hubspotImport/testing/fakeHubspot.ts";
+import { parseRequestBody, sendJson, type HubSpotSeed, type ParsedRequest, type SeedHubSpotRecord, type TwinClock } from "../types.ts";
+
+const OBJECT_TYPES = ["companies", "contacts", "deals", "notes", "emails", "calls", "meetings", "tasks"] as const;
+
+type OAuthTokenRecord = {
+  accessToken: string;
+  refreshToken: string;
+  expiresAt: number;
+  revoked: boolean;
+  scopes: string[];
+};
+
+export class HubSpotTwin {
+  portal!: FakePortal;
+  portalId = 48_000_001;
+  domain = "twin-portal.example";
+  tokens = new Map<string, OAuthTokenRecord>();
+  refreshTokens = new Map<string, OAuthTokenRecord>();
+  validAuthCodes = new Set<string>();
+  usedAuthCodes = new Set<string>();
+  private tokenSeq = 0;
+  private clock: TwinClock;
+
+  constructor(clock: TwinClock, seed?: HubSpotSeed | "northwind") {
+    this.clock = clock;
+    this.reset(seed);
+  }
+
+  reset(seed?: HubSpotSeed | "northwind") {
+    this.tokens.clear();
+    this.refreshTokens.clear();
+    this.validAuthCodes.clear();
+    this.usedAuthCodes.clear();
+    this.tokenSeq = 0;
+    const base = northwindPortal();
+    if (seed && seed !== "northwind") {
+      for (const object of OBJECT_TYPES) base.objects[object] = [];
+      base.associations = {};
+      if (seed.portalId !== undefined) this.portalId = seed.portalId;
+      if (seed.domain !== undefined) this.domain = seed.domain;
+      for (const code of seed.validAuthCodes ?? ["twin-hs-auth-code"]) this.validAuthCodes.add(code);
+    } else {
+      this.portalId = 48_000_001;
+      this.domain = "twin-portal.example";
+      this.validAuthCodes.add("twin-hs-auth-code");
+    }
+    this.portal = base;
+    if (seed && seed !== "northwind") {
+      for (const object of OBJECT_TYPES) {
+        const rows = seed[object];
+        if (rows?.length) this.upsert(object, rows);
+      }
+      if (seed.associations) {
+        for (const [pair, map] of Object.entries(seed.associations)) {
+          const list = (this.portal.associations[pair] ??= []);
+          for (const [from, tos] of Object.entries(map)) {
+            for (const to of tos) {
+              list.push({ from, to, types: [{ category: "HUBSPOT_DEFINED", typeId: 1, label: "Primary" }] });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  upsert(object: string, rows: SeedHubSpotRecord[]) {
+    const list = (this.portal.objects[object] ??= []);
+    const stamp = this.clock.nowIso();
+    return rows.map((row) => {
+      const existing = row.id ? list.find((r) => r.id === row.id) : undefined;
+      if (existing) {
+        Object.assign(existing.properties, row.properties, { hs_lastmodifieddate: stamp, lastmodifieddate: stamp });
+        existing.updatedAt = stamp;
+        return existing;
+      }
+      const id = row.id ?? String(9_000_000 + list.length + 1);
+      const rec = {
+        id,
+        createdAt: stamp,
+        updatedAt: stamp,
+        properties: {
+          hs_object_id: id,
+          createdate: stamp,
+          hs_lastmodifieddate: stamp,
+          lastmodifieddate: stamp,
+          ...row.properties,
+        },
+      };
+      list.push(rec);
+      return rec;
+    });
+  }
+
+  expireAllTokens() {
+    for (const tok of this.tokens.values()) tok.revoked = true;
+  }
+
+  private issueTokenPair(expiresIn = 1800) {
+    this.tokenSeq += 1;
+    const accessToken = `twin:hs-access-${this.tokenSeq}`;
+    const refreshToken = `twin-hs-refresh-${this.tokenSeq}`;
+    const rec: OAuthTokenRecord = {
+      accessToken,
+      refreshToken,
+      expiresAt: this.clock.now() + expiresIn * 1000,
+      revoked: false,
+      scopes: [
+        "oauth",
+        "crm.objects.contacts.read",
+        "crm.objects.contacts.write",
+        "crm.objects.companies.read",
+        "crm.objects.companies.write",
+        "crm.objects.deals.read",
+        "crm.objects.deals.write",
+        "crm.objects.owners.read",
+        "crm.schemas.contacts.read",
+        "crm.schemas.companies.read",
+        "crm.schemas.deals.read",
+      ],
+    };
+    this.tokens.set(accessToken, rec);
+    this.refreshTokens.set(refreshToken, rec);
+    return { rec, expiresIn };
+  }
+
+  private checkBearer(req: ParsedRequest): string | null {
+    const auth = req.headers.authorization;
+    if (!auth?.startsWith("Bearer ")) return null;
+    const token = auth.slice("Bearer ".length).trim();
+    if (!token) return null;
+    const oauth = this.tokens.get(token);
+    if (oauth && (oauth.revoked || oauth.expiresAt <= Date.now())) return null;
+    return token;
+  }
+
+  async handle(req: ParsedRequest): Promise<number> {
+    const { method, path, url, raw, res } = req;
+
+    // OAuth 2.0 token exchange & refresh
+    if (path === "/oauth/v1/token" && method === "POST") {
+      const body = parseRequestBody(raw, req.contentType);
+      const grantType = String(body.grant_type ?? "");
+      if (grantType === "authorization_code") {
+        const code = String(body.code ?? "");
+        if (!code || this.usedAuthCodes.has(code) || (!this.validAuthCodes.has(code) && !code.startsWith("twin-"))) {
+          return sendJson(res, 400, { status: "BAD_AUTH_CODE", message: "Invalid or already-used authorization code" });
+        }
+        this.usedAuthCodes.add(code);
+        const { rec, expiresIn } = this.issueTokenPair();
+        return sendJson(res, 200, {
+          token_type: "bearer",
+          access_token: rec.accessToken,
+          refresh_token: rec.refreshToken,
+          expires_in: expiresIn,
+        });
+      }
+      if (grantType === "refresh_token") {
+        const rt = String(body.refresh_token ?? "");
+        const prev = this.refreshTokens.get(rt);
+        if (!prev) {
+          return sendJson(res, 400, { status: "BAD_REFRESH_TOKEN", message: "Refresh token not found" });
+        }
+        this.refreshTokens.delete(rt);
+        prev.revoked = true;
+        const { rec, expiresIn } = this.issueTokenPair();
+        return sendJson(res, 200, {
+          token_type: "bearer",
+          access_token: rec.accessToken,
+          refresh_token: rec.refreshToken,
+          expires_in: expiresIn,
+        });
+      }
+      return sendJson(res, 400, { status: "UNSUPPORTED_GRANT_TYPE", message: `Unsupported grant_type ${grantType}` });
+    }
+
+    // OAuth token info
+    const tokenInfo = /^\/oauth\/v1\/access-tokens\/(.+)$/.exec(path);
+    if (tokenInfo && method === "GET") {
+      const tok = decodeURIComponent(tokenInfo[1]!);
+      const oauth = this.tokens.get(tok);
+      if (oauth && oauth.revoked) return sendJson(res, 401, { status: "error", category: "EXPIRED_AUTHENTICATION" });
+      return sendJson(res, 200, {
+        token: tok,
+        user: `rep@${this.domain}`,
+        hub_domain: this.domain,
+        scopes: oauth?.scopes ?? [
+          "crm.objects.companies.read",
+          "crm.objects.contacts.read",
+          "crm.objects.deals.read",
+          "crm.objects.owners.read",
+        ],
+        hub_id: this.portalId,
+        token_type: "access",
+      });
+    }
+
+    // Require valid bearer for all API calls
+    const token = this.checkBearer(req);
+    if (!token) {
+      return sendJson(res, 401, { status: "error", category: "EXPIRED_AUTHENTICATION", message: "Authentication credentials not found or expired." });
+    }
+
+    // Account info
+    if (path === "/account-info/v3/details" && method === "GET") {
+      return sendJson(res, 200, {
+        portalId: this.portalId,
+        accountType: "STANDARD",
+        timeZone: "US/Pacific",
+        companyCurrency: "USD",
+        additionalCurrencies: [],
+        uiDomain: "app.hubspot.com",
+        domain: this.domain,
+        portalDomain: this.domain,
+        dataHostingLocation: "na1",
+      });
+    }
+
+    // Token scope introspection (private apps)
+    if (path === "/account-info/v3/api-usage/daily/private-apps" && method === "GET") {
+      return sendJson(res, 200, { results: [] });
+    }
+
+    // Single record GET / PATCH / DELETE
+    const one = /^\/crm\/v3\/objects\/(\w+)\/(\w+)$/.exec(path);
+    if (one) {
+      const [, object, id] = one;
+      const list = this.portal.objects[object!] ?? [];
+      const idx = list.findIndex((r) => r.id === id);
+      if (method === "GET") {
+        return idx >= 0
+          ? sendJson(res, 200, list[idx])
+          : sendJson(res, 404, { status: "error", category: "OBJECT_NOT_FOUND" });
+      }
+      if (method === "PATCH") {
+        if (idx < 0) return sendJson(res, 404, { status: "error", category: "OBJECT_NOT_FOUND" });
+        const parsed = JSON.parse(raw || "{}") as { properties?: Record<string, string | null> };
+        const [rec] = this.upsert(object!, [{ id: id!, properties: parsed.properties ?? {} }]);
+        return sendJson(res, 200, rec);
+      }
+      if (method === "DELETE") {
+        if (idx < 0) return sendJson(res, 404, { status: "error", category: "OBJECT_NOT_FOUND" });
+        list.splice(idx, 1);
+        res.writeHead(204);
+        res.end();
+        return 204;
+      }
+    }
+
+    // Create record
+    const create = /^\/crm\/v3\/objects\/(\w+)$/.exec(path);
+    if (create && method === "POST") {
+      const parsed = JSON.parse(raw || "{}") as { properties?: Record<string, string | null> };
+      const [rec] = this.upsert(create[1]!, [{ properties: parsed.properties ?? {} }]);
+      return sendJson(res, 201, rec);
+    }
+
+    // Create association (v3/v4)
+    const assoc = /^\/crm\/v[34]\/objects\/(\w+)\/(\w+)\/associations\/(?:default\/)?(\w+)\/(\w+)$/.exec(path);
+    if (assoc && (method === "PUT" || method === "POST")) {
+      const [, fromType, fromId, toType, toId] = assoc;
+      const key = `${fromType}/${toType}`;
+      const list = (this.portal.associations[key] ??= []);
+      if (!list.some((a) => a.from === fromId && a.to === toId)) {
+        list.push({ from: fromId!, to: toId!, types: [{ category: "HUBSPOT_DEFINED", typeId: 1, label: "Primary" }] });
+      }
+      return sendJson(res, 200, { fromObjectId: fromId, toObjectId: toId, associationTypes: [{ category: "HUBSPOT_DEFINED", typeId: 1 }] });
+    }
+
+    // Delegate reads (list, search, batch/read, properties, pipelines, owners, associations/batch/read) to fakeHubspotFetch
+    const headers: Record<string, string> = {};
+    for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string") headers[k] = v;
+    const r = await fakeHubspotFetch(this.portal)(`https://api.hubapi.com${path}${url.search}`, {
+      method,
+      headers,
+      ...(raw ? { body: raw } : {}),
+    });
+    res.writeHead(r.status, { "content-type": "application/json" });
+    res.end(await r.text());
+    return r.status;
+  }
+
+  state() {
+    const objects = Object.fromEntries(
+      OBJECT_TYPES.map((o) => [o, (this.portal.objects[o] ?? []).map((r) => ({ id: r.id, properties: r.properties }))]),
+    );
+    return {
+      ...objects,
+      portalId: this.portalId,
+      domain: this.domain,
+      activeOAuthTokens: [...this.tokens.values()].filter((t) => !t.revoked).length,
+    };
+  }
+}

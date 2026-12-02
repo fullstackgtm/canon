@@ -4,6 +4,7 @@ import { defineSchema, defineTable } from "convex/server";
 import { sourceFactsFields, sourceMatch, sourceSeed } from "./lib/tam/marketSourcesValidator";
 import { candidateFields, discoverySource, investigationStatus, planSource } from "./lib/tam/investigationValidator";
 import { companyWebFactsFields } from "./lib/tam/companyWebFactsValidator";
+import { companySystemsFields } from "./lib/companySystemsValidator";
 import { keptPerson } from "./lib/tam/companyPeopleValidator";
 import { briefValidator } from "./lib/onboardingBrief";
 import { companyFindingValidator, teamShapeValidator, onboardingAnswersValidator, startingPlanValidator, researchEventValidator } from "./lib/startingPlan";
@@ -1620,6 +1621,23 @@ export default defineSchema({
     firstSeenAt: v.number(),
     lastSeenAt: v.number(),
   }).index("by_userId_and_clientId", ["userId", "clientId"]),
+
+  mcpApprovalPolicy: defineTable({
+    orgId: v.id("organizations"),
+    mode: v.union(v.literal("automatic"), v.literal("agent"), v.literal("elicitation"), v.literal("browser")),
+    overrides: v.record(v.string(), v.union(v.literal("automatic"), v.literal("agent"), v.literal("elicitation"), v.literal("browser"))),
+  }).index("by_orgId", ["orgId"]),
+
+  pendingActions: defineTable({
+    orgId: v.id("organizations"), userId: v.id("users"), clientId: v.string(),
+    tool: v.string(), action: v.optional(v.string()), args: v.any(), argsHash: v.string(),
+    mode: v.union(v.literal("agent"), v.literal("elicitation"), v.literal("browser")),
+    status: v.union(v.literal("pending"), v.literal("approved"), v.literal("denied"), v.literal("executed"), v.literal("expired")),
+    expiresAt: v.number(), createdAt: v.number(), decidedBy: v.optional(v.id("users")), decidedAt: v.optional(v.number()),
+    continuationHash: v.optional(v.string()), decisionSource: v.optional(v.union(v.literal("browser"), v.literal("elicitation"))),
+    result: v.optional(v.string()),
+  }).index("by_userId_and_createdAt", ["userId", "createdAt"])
+    .index("by_userId_and_orgId_and_mode_and_status_and_expiresAt", ["userId", "orgId", "mode", "status", "expiresAt"]),
 
   agentFeedback: defineTable({
     orgId: v.id("organizations"),
@@ -4228,6 +4246,9 @@ export default defineSchema({
 
   // Public website facts, shared across orgs. Each extraction bounds its arrays.
   companyWebFacts: defineTable(companyWebFactsFields).index("by_domain", ["domain"]),
+
+  // Which CRM a company runs, from public DNS and sign-in portals (engine/src/systemsProbe.ts). Shared across orgs.
+  companySystems: defineTable(companySystemsFields).index("by_domain", ["domain"]),
 
   emailDomainPatterns: defineTable({ domain: v.string(), pattern: v.string(), verifiedAt: v.number() }).index("by_domain", ["domain"]),
   companyPeopleRuns: defineTable({

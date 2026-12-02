@@ -5,6 +5,7 @@ import { ConvexError, v } from "convex/values";
 import { action, internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { decryptFromStorage } from "./lib/tokenHelpers";
+import { twinFetch } from "./lib/twins";
 import { connectorForOrg } from "./hubspotActions";
 import { snapshotFromPages } from "./hygiene";
 import {
@@ -48,7 +49,7 @@ const UPSERT_BATCH = 100;
 
 /** Stripe subscriptions + invoices grouped into contracts (read-only). */
 async function readRevenue(options: StripeConnectorOptions): Promise<RevenueImport> {
-  const { subscriptions, invoices } = await fetchStripeRevenue(options);
+  const { subscriptions, invoices } = await fetchStripeRevenue({ fetchImpl: twinFetch, ...options });
   return buildRevenueContracts(subscriptions, invoices);
 }
 
@@ -97,7 +98,7 @@ type StripeTokenResponse = {
  * OAuth write). Status only on failure: the body can echo the grant.
  */
 async function stripeToken(params: Record<string, string>): Promise<StripeTokenResponse> {
-  const response = await fetch(STRIPE_TOKEN_URL, {
+  const response = await twinFetch(STRIPE_TOKEN_URL, {
     method: "POST",
     headers: {
       Authorization: `Basic ${Buffer.from(`${requiredEnv("STRIPE_APP_OAUTH_KEY")}:`).toString("base64")}`,
@@ -236,7 +237,7 @@ export const connect = action({
         "That doesn't look like a Stripe secret or restricted key (sk_... / rk_...).",
       );
     }
-    const response = await fetch(`https://api.stripe.com${STRIPE_VALIDATE_PATH}`, {
+    const response = await twinFetch(`https://api.stripe.com${STRIPE_VALIDATE_PATH}`, {
       headers: { Authorization: `Bearer ${key}` },
     });
     if (!response.ok) {

@@ -22,6 +22,7 @@
  * field shows why (refreshHold) and the next due check tries again.
  * The research itself runs in convex/researchAgentActions.ts (Node).
  */
+import { connectRequired } from "./lib/connectRequired";
 import { integrationEnabled } from "./lib/integrationsAvailable.ts";
 
 import { can, refusal } from "./lib/capabilities";
@@ -629,7 +630,7 @@ async function start(ctx: MutationCtx, args: ResearchStartArgs, probe: boolean):
   const plan = await ctx.db.query("chatgptAuth").withIndex("by_userId", (q) => q.eq("userId", user._id)).unique();
   const onCredits = !fromJobs && (!integrationEnabled("chatgpt") || plan?.status !== "connected");
   if (onCredits) {
-    if (!canonResearchLlm()) throw new ConvexError("No AI model is connected. Sign in with ChatGPT under Integrations → ChatGPT.");
+    if (!canonResearchLlm()) connectRequired("chatgpt", "/dashboard/integrations/chatgpt", "Connect ChatGPT before continuing.");
     await requireResearchCredits(ctx, user.orgId);
   }
   if (agent.entityType === "contact" && !args.contacts) throw new ConvexError("Choose which contacts to research.");

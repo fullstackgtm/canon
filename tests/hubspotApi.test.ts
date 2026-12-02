@@ -33,7 +33,7 @@ const db = memoryDb({
 // ---- Convex over a fake HTTP transport ----
 
 const CONVEX_URL = "http://convex.test";
-const STUBS: Record<string, unknown> = { "users:list": [ADMIN, REP] };
+const STUBS: Record<string, unknown> = { "users:list": [ADMIN, REP], "mcpApprovals:restMode": "automatic" };
 
 type Kind = "query" | "mutation" | "action";
 /** Convex runs mutations serializably; here one at a time, so concurrent requests interleave only as they would there. */

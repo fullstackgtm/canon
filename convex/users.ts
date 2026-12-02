@@ -9,6 +9,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireUser } from "./lib";
 import { awaitsLogin, syncedRole } from "./lib/clerkRoles";
 import { clerkMayTurnOn, revokeMemberCredentials, turnOff, turnOn, type TurnedOffBy } from "./lib/membership";
+import { twinFetch } from "./lib/twins";
 
 /** A calendar day as YYYY-MM-DD that is a real date. */
 const isDay = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) && new Date(`${d}T00:00:00Z`).toISOString().startsWith(d);
@@ -390,7 +391,7 @@ export const invite = action({
     }
     const key = process.env.CLERK_SECRET_KEY;
     if (!key) throw new ConvexError("Invites aren't set up on this deployment (CLERK_SECRET_KEY)");
-    const res = await fetch(`https://api.clerk.com/v1/organizations/${target.clerkOrgId}/invitations`, {
+    const res = await twinFetch(`https://api.clerk.com/v1/organizations/${target.clerkOrgId}/invitations`, {
       method: "POST",
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
       body: JSON.stringify({

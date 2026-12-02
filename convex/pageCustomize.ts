@@ -11,6 +11,7 @@
  * - Luna, on the person's own ChatGPT plan, writes the ops when Jev isn't sure or the edit needs words of its own. It
  *   answers with a few ops, not a whole recipe.md, so it takes seconds rather than a minute.
  */
+import { connectRequired } from "./lib/connectRequired";
 import { CANON_LAYOUT_SKILL } from "../recipes/skills/canon-layout/skill.generated.ts";
 import { turnMeter } from "./lib/agents/webhook";
 import { customizeModel, NO_PLAN, PROPOSAL_BUDGET, REQUEST_MAX } from "./lib/recipeAgent";
@@ -489,7 +490,7 @@ export const suggest = action({
     const { userId, pages } = await ctx.runQuery(internal.workspaceRecipes.workflowBases, {});
     const standIn = recipeAgentStandIn();
     const llm = standIn ? null : await resolveLlm(ctx, userId, { refresh: false });
-    if (!standIn && !llm) throw new ConvexError(NO_PLAN);
+    if (!standIn && !llm) connectRequired("chatgpt", "/dashboard/integrations/chatgpt", NO_PLAN);
     if (scope.target !== null && !pages.some((page) => page.target === scope.target)) return { suggestions: [] };
 
     const [availablePages, objects] = await Promise.all([
@@ -518,7 +519,7 @@ export const workflow = action({
     if (!request || request.length > REQUEST_MAX) throw new ConvexError(`Describe your workflow in 1–${REQUEST_MAX} characters.`);
     const standIn = recipeAgentStandIn();
     const llm = standIn ? null : await resolveLlm(ctx, bases.userId);
-    if (!standIn && !llm) throw new ConvexError(NO_PLAN);
+    if (!standIn && !llm) connectRequired("chatgpt", "/dashboard/integrations/chatgpt", NO_PLAN);
     const [pages, objects] = await Promise.all([workflowPagesForRecord(ctx, bases.pages, args.dealId), visibleWorkflowObjects(ctx)]);
     const currentTarget = pages.find((page) => page.target === args.currentTarget)?.target;
     const input = { pages, objects, request, ...(images.length ? { imageReference: { currentTarget } } : {}) };

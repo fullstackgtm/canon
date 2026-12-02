@@ -26,6 +26,7 @@
 import { ConvexError, v } from "convex/values";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
+import { twinFetch } from "./lib/twins";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireCap } from "./lib";
 import { splitRecordPatch } from "./lib/canon/partyLedger";
@@ -557,7 +558,7 @@ export const revertSyncWrites = internalAction({
     const apiVersion = process.env.SF_SYNC_API_VERSION ?? "v62.0";
     const request = async (method: string, path: string, headers: Record<string, string> = {}, body?: unknown) => {
       for (let attempt = 0; ; attempt++) {
-        const res = await fetch(`${conn.instanceUrl}${path}`, {
+        const res = await twinFetch(`${conn.instanceUrl}${path}`, {
           method,
           headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers },
           body: body === undefined ? undefined : JSON.stringify(body),

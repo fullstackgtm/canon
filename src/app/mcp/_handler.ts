@@ -1,9 +1,13 @@
+import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod/v4";
-import { createMcpHandler, McpServer, isInputRequiredResult, type AuthInfo, type ServerContext } from "@modelcontextprotocol/server";
+import { api } from "../../../convex/_generated/api.js";
+import type { Id } from "../../../convex/_generated/dataModel.js";
+import { approvalArgsJson, type ApprovalMode } from "../../../convex/lib/mcpApproval.ts";
+import { createMcpHandler, McpServer, isInputRequiredResult, inputRequired, acceptedContent, UrlElicitationRequiredError, type AuthInfo, type ServerContext, type ClientCapabilities } from "@modelcontextprotocol/server";
 import type { ConvexHttpClient } from "convex/browser";
 import type { RateKind } from "../api/v1/_rateLimit.ts";
 import * as tools from "./_tools.ts";
-import { canonTools, structuredResult, toolResultText, toolResultValue, toolErrorMessage } from "./_canonTools.ts";
+import { canonTools, structuredResult, toolResultText, toolResultValue, toolErrorMessage, type CanonTool } from "./_canonTools.ts";
 
 export const CANON_INSTRUCTIONS = `This connection acts as its authenticated user in their workspace; call canon_whoami to identify the user, organization and role. Money is in cents; dates are YYYY-MM-DD. Picklists take option values from canon_describe_object, not labels. Grouped tools take { action, args }; each action is tagged [read], [write] or [dangerous]. Reuse idempotencyKey when retrying writes that accept it. Automation and customization proposals wait for a human to approve them in the app. If a tool error, unclear docs or a missing capability blocks you, report it with canon_feedback.
 Setting up a workspace: use canon_data_model to define objects, fields and pipelines (admin role), canon_members for owner ids, then record tools to create records. Set ownerId explicitly: only deals default to their creator. Propose workflows with canon_automations; build views and reports with canon_views and canon_reports. See get_docs and docs/remote-mcp.md, "Setting up a workspace".`;
@@ -16,7 +20,9 @@ function publicResult(text: string) {
   return { content: [{ type: "text" as const, text }], structuredContent: structuredResult(value) };
 }
 
-export function createCanonMcpHandler({ clientFor, budgetFor }: {
+export function createCanonMcpHandler({ clientFor, budgetFor, requestedMode = "automatic", dangerousTools = true }: {
+  requestedMode?: ApprovalMode;
+  dangerousTools?: boolean;
   clientFor: (caller: Caller | undefined) => ConvexHttpClient | Promise<ConvexHttpClient>;
   budgetFor: (caller: Caller | undefined, kind: RateKind) => Decision;
 }) {
@@ -27,6 +33,77 @@ export function createCanonMcpHandler({ clientFor, budgetFor }: {
   const readTool = (run: () => string) => async (_args: unknown, ctx: ServerContext) => {
     const decision = budgetFor(ctx.http?.authInfo, "read");
     return decision.allowed ? publicResult(run()) : rateLimited(decision, "read");
+  };
+
+  const confirmationSchema = z.object({ confirm: z.boolean() });
+  const envelopeOf = (ctx: ServerContext | undefined) => ctx?.mcpReq.envelope as { "io.modelcontextprotocol/clientCapabilities"?: ClientCapabilities; "io.modelcontextprotocol/protocolVersion"?: string } | undefined;
+  const canElicit = (ctx: ServerContext | undefined) => !!envelopeOf(ctx)?.["io.modelcontextprotocol/clientCapabilities"]?.elicitation?.form;
+  const execute = async (tool: CanonTool, convex: ConvexHttpClient, args: Record<string, unknown>, request: Request | undefined, ctx: ServerContext | undefined, satisfied = false): Promise<unknown> => {
+    const state = ctx?.mcpReq.requestState();
+    if (!satisfied && typeof state === "string" && state.startsWith("canon-approval:")) {
+      if (!canElicit(ctx)) throw new Error("Form elicitation is required to resume this approval.");
+      const boundary = state.lastIndexOf(":");
+      const id = state.slice("canon-approval:".length, boundary), token = state.slice(boundary + 1);
+      if (!id || !/^[a-f0-9]{64}$/.test(token ?? "")) throw new Error("Invalid approval continuation.");
+      const answer = acceptedContent(ctx?.mcpReq.inputResponses, "confirm", confirmationSchema);
+      const response = ctx?.mcpReq.inputResponses?.confirm as { action?: string } | undefined;
+      if (!answer && response?.action !== "decline" && response?.action !== "cancel") throw new Error("A human confirmation answer is required.");
+      const stored = await convex.query(api.mcpApprovals.get, { id: id as Id<"pendingActions"> });
+      if (stored.tool !== tool.name) throw new Error("Approval belongs to another tool.");
+      // The outer result formatter must also describe the stored action, never retry arguments.
+      Object.assign(args, z.object(tool.inputSchema).parse(stored.args));
+      return approvals.run(convex, { action: "confirm", args: { id }, continuationHash: createHash("sha256").update(token).digest("hex"), approve: answer?.confirm === true }, request, ctx);
+    }
+    if ((tool.riskFor?.(args) ?? tool.risk) === "dangerous") {
+      if (!dangerousTools) throw new Error("Dangerous tools are disabled by dangerous_tools=false. Remove the URL filter to request this operation.");
+      if (!satisfied) {
+        const token = randomBytes(32).toString("hex");
+        const id = await convex.mutation(api.mcpApprovals.hold, {
+          tool: tool.name, ...(typeof args.action === "string" ? { action: args.action } : {}), args,
+          argsHash: createHash("sha256").update(approvalArgsJson(args)).digest("hex"), requested: requestedMode,
+          canElicit: canElicit(ctx), continuationHash: createHash("sha256").update(token).digest("hex"),
+        });
+        if (id) {
+          const pending = await convex.query(api.mcpApprovals.get, { id });
+          if (pending.mode === "elicitation") return inputRequired({
+            requestState: `canon-approval:${id}:${token}`,
+            inputRequests: { confirm: inputRequired.elicit({ mode: "form", message: `Allow ${tool.name} ${typeof args.action === "string" ? args.action : ""} with ${approvalArgsJson(args).slice(0, 300)}${approvalArgsJson(args).length > 300 ? `… (truncated; ${approvalArgsJson(args).length} characters total)` : ""}?`, requestedSchema: confirmationSchema }) },
+          });
+          const url = `${process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/+$/, "") ?? ""}/dashboard/settings/workspace#agent-approvals`;
+          return { pendingActionId: id, status: "pending", mode: pending.mode,
+            next: pending.mode === "browser" ? `Ask the user to approve at ${url}, then call canon_approvals with {action:"confirm",args:{id:"${id}"}}.` : `Call canon_approvals with {action:"confirm",args:{id:"${id}"}} to execute the stored call once.` };
+        }
+      }
+    }
+    return tool.run(convex, args, request, ctx);
+  };
+  const approvals: CanonTool = {
+    name: "canon_approvals", title: "Agent approvals", risk: "write",
+    riskFor: args => args.action === "confirm" ? "write" : "read",
+    description: "get [read] or list [read] your pending actions; confirm [write] executes the stored call once, after human approval in browser mode. Confirm takes only the id, never replacement arguments.",
+    inputSchema: { action: z.enum(["get", "list", "confirm"]), args: z.object({ id: z.string().optional() }).strict() },
+    run: async (convex, input, request, ctx) => {
+      if (input.action === "list") return convex.query(api.mcpApprovals.list, {});
+      const id = (input.args as { id?: string }).id as Id<"pendingActions">;
+      if (!id) throw new Error("args.id is required.");
+      if (input.action === "get") return convex.query(api.mcpApprovals.get, { id });
+      if (!dangerousTools) throw new Error("Dangerous calls are disabled by dangerous_tools=false.");
+      const stored = await convex.mutation(api.mcpApprovals.claim, { id, requested: requestedMode,
+        ...(typeof input.continuationHash === "string" ? { continuationHash: input.continuationHash, approve: input.approve === true } : {}) });
+      if (!stored) return { status: "denied", pendingActionId: id };
+      try {
+        const target = canonTools.find(t => t.name === stored.tool);
+        if (!target) throw new Error("Stored tool is no longer available.");
+        if (createHash("sha256").update(approvalArgsJson(stored.args)).digest("hex") !== stored.argsHash) throw new Error("Stored arguments failed integrity verification.");
+        const args = z.object(target.inputSchema).parse(stored.args);
+        const result = await execute(target, convex, args, request, ctx, true);
+        await convex.mutation(api.mcpApprovals.finish, { id, result: toolResultText(target, args, result) });
+        return result;
+      } catch (error) {
+        await convex.mutation(api.mcpApprovals.finish, { id, result: `Execution failed: ${error instanceof Error ? error.message : String(error)}` });
+        throw error;
+      }
+    },
   };
 
   return createMcpHandler(
@@ -57,29 +134,46 @@ export function createCanonMcpHandler({ clientFor, budgetFor }: {
         },
         readTool(tools.getDocsText),
       );
-      for (const tool of canonTools) {
+      for (const tool of [...canonTools, approvals].filter(t => dangerousTools || t.risk !== "dangerous" || (t.actionRisks && Object.values(t.actionRisks).some(r => r !== "dangerous")))) {
         server.registerTool(
           tool.name,
           {
             description: tool.description,
             inputSchema: z.object(tool.inputSchema),
             title: tool.title,
-            outputSchema: tool.outputSchema && (tool.outputSchema instanceof z.ZodObject ? tool.outputSchema : z.object(tool.outputSchema)),
+            // A held dangerous call answers with its pending action, not the tool's own shape.
+            outputSchema: tool.risk === "dangerous" || Object.values(tool.actionRisks ?? {}).includes("dangerous") ? undefined : tool.outputSchema && (tool.outputSchema instanceof z.ZodObject ? tool.outputSchema : z.object(tool.outputSchema)),
             annotations: { readOnlyHint: tool.risk === "read", destructiveHint: tool.risk === "dangerous", openWorldHint: false },
           },
           async (args: Record<string, unknown>, ctx: ServerContext) => {
             // The record API's budgets (api/v1/_rateLimit.ts): a paired token shares one budget across /mcp and
             // /api/v1; an OAuth connection counts as its user. The second ceiling is the user's, as an OAuth token
             // carries no workspace.
-            const kind = (tool.riskFor?.(args) ?? tool.risk) === "read" ? "read" : "write";
+            const resumingApproval = typeof ctx.mcpReq.requestState() === "string" && String(ctx.mcpReq.requestState()).startsWith("canon-approval:");
+            const kind = !resumingApproval && (tool.riskFor?.(args) ?? tool.risk) === "read" ? "read" : "write";
             const decision = budgetFor(ctx.http?.authInfo, kind);
             if (!decision.allowed) return rateLimited(decision, kind);
             try {
               const convex = await clientFor(ctx.http?.authInfo);
-              const result = await tool.run(convex, args, ctx.http?.authInfo?.extra?.researchRequest as Request | undefined, ctx);
+              const result = await execute(tool, convex, args, ctx.http?.authInfo?.extra?.researchRequest as Request | undefined, ctx);
               if (isInputRequiredResult(result)) return result;
               return { content: [{ type: "text" as const, text: toolResultText(tool, args, result) }], structuredContent: structuredResult(toolResultValue(tool, args, result)) };
             } catch (error) {
+              const data = error && typeof error === "object" && "data" in error ? error.data : undefined;
+              if (data && typeof data === "object" && "kind" in data && data.kind === "connect_required" && "path" in data && typeof data.path === "string" && /^\/dashboard\//.test(data.path)) {
+                let url: string;
+                try {
+                  const incoming = ctx.http?.req?.url ? new URL(ctx.http.req.url) : undefined;
+                  const localBase = incoming && ["localhost", "127.0.0.1"].includes(incoming.hostname) ? incoming.origin : undefined;
+                  url = new URL(data.path, process.env.NEXT_PUBLIC_SITE_URL || localBase).href;
+                }
+                catch { return { isError: true, content: [{ type: "text" as const, text: `${"message" in data ? String(data.message) : "Connect the external account"}. Open ${data.path} in Canon, then retry. Configure NEXT_PUBLIC_SITE_URL to enable connect links.` }] }; }
+                const message = `${"message" in data ? String(data.message) : "Connect the external account"} Open ${url}, then retry after connecting.`;
+                const caps = envelopeOf(ctx)?.["io.modelcontextprotocol/clientCapabilities"] ?? server.server.getClientCapabilities();
+                if (caps !== undefined && !caps.elicitation?.url) return { isError: true, content: [{ type: "text" as const, text: message }] };
+                if (envelopeOf(ctx)?.["io.modelcontextprotocol/protocolVersion"] === "2026-07-28") return inputRequired({ inputRequests: { connect: inputRequired.elicitUrl({ message, url }) } });
+                throw new UrlElicitationRequiredError([{ mode: "url", elicitationId: randomBytes(16).toString("hex"), message, url }], message);
+              }
               const message = toolErrorMessage(tool, args, error);
               return { isError: true, content: [{ type: "text" as const, text: message.slice(0, 2000) }] };
             }

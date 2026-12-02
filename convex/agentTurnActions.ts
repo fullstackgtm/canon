@@ -21,6 +21,7 @@ import { isFactualField, evidenceText, researchCompany, saveBatches, type Fetche
 import { runtimeExtractor } from "./lib/research/factualExtraction";
 import { BudgetExhausted, SKIP_REASONS, findAccount, turnMeter } from "./lib/agents/webhook";
 import { findContact, qualifies, type QualifyRule } from "./lib/agents/routing";
+import { twinFetch } from "./lib/twins";
 
 type Output = { fieldSlug: string; label: string; status: string; value?: string | number | boolean; reason?: string };
 type Fact = { fieldSlug: string; entityId: string; value: string | number | boolean; evidence: string; confidence: number };
@@ -84,7 +85,7 @@ export const runTurn = internalAction({
       const model = llm.model ?? DEFAULT_MODELS[llm.provider];
       const call = (prompt: string, tool: string, schema: object) => {
         meter.charge(prompt);
-        return forcedToolCall(prompt, tool, schema, model, { ...llm, fetchImpl: (input, init) => fetch(input, { ...init, signal: controller.signal }) });
+        return forcedToolCall(prompt, tool, schema, model, { ...llm, fetchImpl: (input, init) => twinFetch(input, { ...init, signal: controller.signal }) });
       };
       const outputs: Output[] = [];
       const facts: Fact[] = [];

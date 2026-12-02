@@ -6,12 +6,29 @@ import { publicHttpGet, publicHttpPost, type PublicLookup, type PublicRequestHop
 import { integrationUrl } from "./lib/integrationUrl.ts";
 import { allowLoopbackWebhooks } from "./lib/recordWebhooks.ts";
 import { webhookUrlProblem } from "./lib/agents/slack.ts";
+import { isTwinnedUrl, twinFetch } from "./lib/twins.ts";
 
 export function pinnedIntegrationFetch(deps: { lookup?: PublicLookup; requestHop?: PublicRequestHop; timeoutMs?: number } = {}): typeof fetch {
   return async (input, init) => {
     const url = String(input);
     const slack = webhookUrlProblem(url, allowLoopbackWebhooks()) === null;
     if (!slack) integrationUrl(url);
+    if (isTwinnedUrl(url)) {
+      const headers = Object.fromEntries(new Headers(init?.headers).entries());
+      try {
+        return await twinFetch(url, {
+          method: init?.method === "POST" ? "POST" : "GET",
+          headers,
+          ...(typeof init?.body === "string" ? { body: init.body } : {}),
+          signal: AbortSignal.timeout(deps.timeoutMs ?? 60_000),
+          redirect: "manual",
+        });
+      } catch (cause) {
+        const error = new Error("Integration request failed");
+        if (cause instanceof Error && cause.name === "TimeoutError") error.name = "TimeoutError";
+        throw error;
+      }
+    }
     const options = { ...deps, headers: Object.fromEntries(new Headers(init?.headers).entries()), timeoutMs: deps.timeoutMs ?? 60_000, maxRedirects: 0 };
     try {
       const res = init?.method === "POST"

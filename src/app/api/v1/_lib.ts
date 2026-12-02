@@ -134,6 +134,18 @@ export async function jsonBody(request: Request): Promise<unknown> {
  * Wrap a handler: authenticate, count the request against the caller's token and workspace (_rateLimit.ts), run,
  * and turn anything thrown into the error envelope. Every answer carries the RateLimit headers.
  */
+/**
+ * Where the workspace holds a dangerous MCP action for approval, an agent's same change over the record API (and the
+ * HubSpot and Salesforce-shaped APIs, which share these helpers) is refused: they have no hold-and-confirm flow, so the
+ * agent makes the call through /mcp, which holds it. A person's own session is never held.
+ */
+export async function requireUnheld(client: Pick<V1Client, "query">, tool: string, action?: string): Promise<void> {
+  const mode = await client.query(api.mcpApprovals.restMode, { tool, ...(action ? { action } : {}) });
+  if (mode !== "agent" && mode !== "elicitation" && mode !== "browser") return;
+  const name = action ? `${tool}.${action}` : tool;
+  throw new V1Error("forbidden", `This workspace holds ${name} for ${mode} approval. Make this change through Canon's MCP server, which holds it for approval (see canon_approvals).`, { approval: mode, tool, ...(action ? { action } : {}) });
+}
+
 export function v1Route<P>(handler: (client: V1Client, request: Request, params: P) => Promise<V1Result>) {
   return async (request: Request, context: { params: Promise<P> }): Promise<Response> => {
     let headers: Record<string, string> = {};

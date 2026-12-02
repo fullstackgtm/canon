@@ -11,6 +11,7 @@ import { internalAction } from "./_generated/server";
 import { DEFAULT_MODELS, forcedToolCall } from "../engine/src/llm.ts";
 import { resolveLlm } from "./lib/llmResolver";
 import { canonResearchLlm } from "./lib/canonModel";
+import { twinFetch } from "./lib/twins";
 
 /** How long one answer may take before the run fails. */
 const ANSWER_MS = 120_000;
@@ -29,7 +30,7 @@ export const answer = internalAction({
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), ANSWER_MS);
     try {
-      const raw = await forcedToolCall(a.prompt, "fill", a.schema, model, { ...llm, fetchImpl: (input, init) => fetch(input, { ...init, signal: controller.signal }) });
+      const raw = await forcedToolCall(a.prompt, "fill", a.schema, model, { ...llm, fetchImpl: (input, init) => twinFetch(input, { ...init, signal: controller.signal }) });
       return { raw, provider: plan ? "chatgpt" : "canon", model };
     } catch (e) {
       throw new ConvexError(controller.signal.aborted ? `${a.label}: the model took longer than ${ANSWER_MS / 1000} seconds. Run it again.` : `${a.label}: the model failed: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`);

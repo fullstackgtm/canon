@@ -24,6 +24,7 @@ import { mirrorAccount, mirrorContact, mirrorDeal } from "./lib/hubspotMirror";
 import { mappingsKey, planHubspotSync } from "./lib/hubspotSyncPlan";
 import { nextRate, RATE_MIN_INTERVAL_MS, type RateSample } from "./lib/syncObjectProgress";
 import { fixtureFetch } from "./lib/hubspotFixture";
+import { twinFetch } from "./lib/twins";
 
 const HS_AUTH_URL = "https://app.hubspot.com/oauth/authorize";
 const HS_TOKEN_URL = "https://api.hubapi.com/oauth/v1/token";
@@ -117,7 +118,7 @@ function hubspotFallbackMetadata(integration?: {
 
 async function fetchHubSpotAccountInfo(accessToken: string): Promise<HubSpotAccountInfo | null> {
   try {
-    const response = await (fixtureFetch(accessToken) ?? fetch)("https://api.hubapi.com/account-info/v3/details", {
+    const response = await (fixtureFetch(accessToken) ?? twinFetch)("https://api.hubapi.com/account-info/v3/details", {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
     if (!response.ok) return null;
@@ -326,7 +327,7 @@ export const exchangeCode = internalAction({
     });
     if (!stateData) return { error: "invalid_state" };
 
-    const response = await fetch(HS_TOKEN_URL, {
+    const response = await twinFetch(HS_TOKEN_URL, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
@@ -443,7 +444,7 @@ async function refreshAccessTokenForOrg(
   });
   if (!integration) throw new ConvexError("No HubSpot integration found");
 
-  const response = await fetch(HS_TOKEN_URL, {
+  const response = await twinFetch(HS_TOKEN_URL, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({

@@ -6,6 +6,7 @@ import { postToSlack, webhookUrlProblem } from "../agents/slack.ts";
 import { signWebhook } from "../agents/webhook.ts";
 import { bodyHtml } from "../email/compose.ts";
 import { RECEIVER_TIMEOUT_MS, allowLoopbackWebhooks, destinationProblem, type WebhookPoster } from "../recordWebhooks.ts";
+import { isTwinnedUrl, twinFetch, twinsE2eMode } from "../twins.ts";
 
 export type Delivery =
   | { ok: true; providerId: string }
@@ -37,10 +38,11 @@ export function providerReady(channel: "email" | "slack" | "webhook"): boolean {
 /** A Slack post. Slack takes no idempotency key, so a timeout may have posted: it lands unknown and is never retried. */
 export async function sendSlack(url: string, text: string, fetchImpl: typeof fetch = missingPinnedFetch): Promise<Delivery> {
   const mode = deliveryMode();
-  if (mode === "sink" && !loopback(url)) return { ok: true, providerId: "local" };
+  const twinned = twinsE2eMode() && isTwinnedUrl(url);
+  if (mode === "sink" && !loopback(url) && !twinned) return { ok: true, providerId: "local" };
   if (mode === "live" && webhookUrlProblem(url, allowLoopbackWebhooks())) return { ok: false, error: "The mapped URL isn't a Slack incoming webhook.", retry: false };
   const r = await postToSlack(url, text, fetchImpl);
-  if (r.ok) return { ok: true, providerId: mode === "sink" ? "local" : "slack" };
+  if (r.ok) return { ok: true, providerId: mode === "sink" && !twinned ? "local" : "slack" };
   if (r.error === "timeout") return { ok: false, error: "Slack didn't answer in time, so it may have posted.", retry: false, unknown: true };
   return { ok: false, error: r.httpStatus ? `Slack answered ${r.httpStatus}${r.error ? ` (${r.error})` : ""}.` : "Couldn't reach Slack.", retry: false };
 }
@@ -82,8 +84,9 @@ export async function sendWebhook(
  * A workspace email through Postmark. Postmark takes no idempotency key, so an unconfirmed send lands unknown; a refusal it
  * answers (429, 5xx) is sent again. Inert without its token: nothing is sent and the row says why.
  */
-export async function sendPostmark(a: { to: string; subject: string; text: string }, fetchImpl: typeof fetch = fetch): Promise<Delivery> {
-  if (deliveryMode() === "sink") return { ok: true, providerId: "local" };
+export async function sendPostmark(a: { to: string; subject: string; text: string }, fetchImpl: typeof fetch = twinFetch): Promise<Delivery> {
+  const twinned = twinsE2eMode() && isTwinnedUrl("https://api.postmarkapp.com/email");
+  if (deliveryMode() === "sink" && !twinned) return { ok: true, providerId: "local" };
   const env = postmarkEnv();
   if (!env.token || !env.from) return { ok: false, error: "Email isn't set up on this deployment (POSTMARK_SERVER_TOKEN and POSTMARK_FROM_ADDRESS).", retry: false };
   try {

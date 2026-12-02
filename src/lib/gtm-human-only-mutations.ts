@@ -9,6 +9,9 @@
  * surface); hosted agents, CLI tokens and agent tokens never reach these.
  */
 export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
+  // docs/remote-mcp.md: approving a held MCP call, and the workspace's approval policy, are a person's decisions.
+  "api.mcpApprovals.decide": "approving or denying a held dangerous call is the person's own decision in the app; an agent never approves its own call",
+  "api.mcpApprovals.savePolicy": "which dangerous calls wait for approval is a signed-in admin's setting; an agent never loosens its own approval floor",
   // convex/automationAgent.ts: Ask Canon is a model on the person's own ChatGPT plan for someone without an agent; an
   // agent writes its own rule and proposes it through canon_automations check and propose.
   "api.automationAgent.ask": "a person's request run on their own ChatGPT plan; an agent proposes rules itself with canon_automations",

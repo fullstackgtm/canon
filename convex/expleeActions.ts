@@ -13,6 +13,7 @@ import { clientFor } from "./records";
 import { decryptFromStorage } from "./lib/tokenHelpers";
 import { createExpleeClient, ExpleeError } from "./lib/outbound/explee";
 import { syncHotLeads, type HotLeadSync } from "./lib/outbound/hotLeads";
+import { twinFetch } from "./lib/twins";
 
 type Caller = { orgId: Id<"organizations">; userId: Id<"users">; role: string };
 
@@ -40,7 +41,7 @@ export const connect = action({
     if (!can(caller, "integrations.manage")) throw new ConvexError(refusal("integrations.manage"));
     const apiKey = args.apiKey.trim();
     if (!apiKey) throw new ConvexError("Paste your Explee API key.");
-    await viaExplee(() => createExpleeClient({ apiKey }).projects());
+    await viaExplee(() => createExpleeClient({ apiKey, fetchImpl: twinFetch }).projects());
     await ctx.runMutation(internal.explee.storeKey, { orgId: caller.orgId, userId: caller.userId, apiKey });
     await ctx.scheduler.runAfter(0, internal.expleeActions.syncOrg, { orgId: caller.orgId });
     return { ok: true };
@@ -54,7 +55,7 @@ async function runSync(ctx: ActionCtx, orgId: Id<"organizations">): Promise<Sync
   const state = await ctx.runQuery(internal.explee.syncState, { orgId });
   if (!state) return { error: "Explee is not connected. Add your API key in Integrations." };
   try {
-    const client = createExpleeClient({ apiKey: await decryptFromStorage(state.apiKey) });
+    const client = createExpleeClient({ apiKey: await decryptFromStorage(state.apiKey), fetchImpl: twinFetch });
     const records = clientFor(ctx);
     const ws = orgId as string;
     const r = await syncHotLeads({

@@ -1,4 +1,5 @@
 import { integrationEnabled } from "./integrationsAvailable.ts";
+import { twinFetch } from "./twins.ts";
 /**
  * Metronome, the billing record for prepaid credits ("Metronome with Stripe
  * Subscriptions": Stripe keeps the Starter subscription and takes the pack
@@ -35,7 +36,7 @@ export type Metronome = {
 };
 
 /** A client, or null when the deployment has no key. */
-export function metronome(fetchImpl: typeof fetch = fetch): Metronome | null {
+export function metronome(fetchImpl: typeof fetch = twinFetch): Metronome | null {
   const key = process.env.METRONOME_API_KEY;
   if (!integrationEnabled("metronome")) return null;
   return {

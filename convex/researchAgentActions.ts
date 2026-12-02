@@ -18,6 +18,7 @@ import { DEFAULT_MODELS, chatgptWebSearch, forcedToolCall } from "../engine/src/
 import { publicHttpGet } from "../engine/src/publicHttp.ts";
 import { resolveLlm } from "./lib/llmResolver";
 import { canonResearchLlm } from "./lib/canonModel";
+import { twinFetch } from "./lib/twins";
 import { principalClient, requireCaller } from "./records";
 import { promoteContacts } from "./lib/recordPromotion";
 import type { Access } from "./lib/access";
@@ -372,7 +373,7 @@ async function slice(ctx: ActionCtx, runId: Id<"researchRuns">): Promise<null> {
   const callWith = (signal: AbortSignal, counted: () => void) => (prompt: string, tool: string, schema: object) => {
     counted();
     if (!llm) throw new Error("This field answers from job boards, without a model.");
-    return forcedToolCall(prompt, tool, schema, model, { ...llm, fetchImpl: (input, init) => fetch(input, { ...init, signal }) });
+    return forcedToolCall(prompt, tool, schema, model, { ...llm, fetchImpl: (input, init) => twinFetch(input, { ...init, signal }) });
   };
   const ws = run.orgId as string;
   // Web search per record: ChatGPT's (on the same plan) first, Google through treg as the fallback where paid calls are on.

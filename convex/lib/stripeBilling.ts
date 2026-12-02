@@ -7,6 +7,7 @@
  * events are still applied so an existing one ends cleanly.
  */
 import { integrationEnabled } from "./integrationsAvailable.ts";
+import { twinFetch } from "./twins.ts";
 
 import Stripe from "stripe";
 
@@ -16,7 +17,7 @@ export const STRIPE_API_VERSION = "2026-08-26.dahlia";
 export function stripeClient(): Stripe | null {
   const key = process.env.STRIPE_BILLING_KEY;
   if (!integrationEnabled("billing")) return null;
-  return new Stripe(key!, { apiVersion: STRIPE_API_VERSION, httpClient: Stripe.createFetchHttpClient(), maxNetworkRetries: 2 });
+  return new Stripe(key!, { apiVersion: STRIPE_API_VERSION, httpClient: Stripe.createFetchHttpClient(twinFetch), maxNetworkRetries: 2 });
 }
 
 /** Verify a webhook delivery's signature and parse it; throws on a bad signature or missing secret. */

@@ -19,6 +19,7 @@ for (const revision of ["2026-07-28", "2025-11-25", "2025-06-18"]) test(`streama
         return {
           query: async (ref: never) => getFunctionName(ref) === "users:me" ? (missing ? null : me) : deals,
           action: async (_ref: never) => null,
+          mutation: async (_ref: never) => null,
         } as never;
       },
       budgetFor(_caller, kind) { budgets.push(kind); return { allowed: true, limit: 100, resetSeconds: 60 }; },
@@ -69,6 +70,54 @@ for (const revision of ["2026-07-28", "2025-11-25", "2025-06-18"]) test(`streama
     }
   } finally { globalThis.setInterval = interval; }
 });
+
+test("all registered calls pass the dangerous gate, and confirm executes only stored args once", async () => {
+  const { canonTools } = await import("../src/app/mcp/_canonTools.ts");
+  const { z } = await import("zod/v4");
+  const { readFileSync } = await import("node:fs");
+  assert.equal((readFileSync("src/app/mcp/_handler.ts", "utf8").match(/tool\.run\(/g) ?? []).length, 1);
+  let runs = 0, held: Record<string, unknown> | null = null, consumed = false;
+  canonTools.push({ name: "canon_gate_probe", title: "Probe", description: "Test dangerous gate", inputSchema: { value: z.string() }, risk: "dangerous", run: async (_convex, args) => { runs++; return args; } });
+  const interval = globalThis.setInterval;
+  globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => interval(...args).unref()) as typeof setInterval;
+  try {
+    const client = {
+      mutation: async (ref: never, args: Record<string, unknown>) => {
+        const name = getFunctionName(ref);
+        if (name.endsWith(":hold")) {
+          if (args.requested === "automatic") return null;
+          held = { ...args, mode: "agent" }; consumed = false; return "pending1";
+        }
+        if (name.endsWith(":claim")) { if (consumed || !held) throw new Error("Already consumed"); consumed = true; return held; }
+        return null;
+      },
+      query: async () => held,
+    };
+    const make = (requestedMode: "automatic" | "agent", dangerousTools = true) => createCanonMcpHandler({ clientFor: () => client as never, budgetFor: () => ({ allowed: true, limit: 100, resetSeconds: 60 }), requestedMode, dangerousTools });
+    let id = 0;
+    const call = async (handler: ReturnType<typeof make>, method: string, params: object) => {
+      const response = await handler.fetch(new Request("http://localhost/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) }));
+      const text = await response.text();
+      return JSON.parse(text.startsWith("event:") ? text.split("\n").find(line => line.startsWith("data: "))!.slice(6) : text).result;
+    };
+    const auto = make("automatic");
+    await call(auto, "tools/call", { name: "canon_gate_probe", arguments: { value: "auto" } });
+    assert.equal(runs, 1);
+    const agent = make("agent");
+    const result = await call(agent, "tools/call", { name: "canon_gate_probe", arguments: { value: "original" } });
+    assert.equal(result.structuredContent.pendingActionId, "pending1");
+    assert.equal(runs, 1);
+    const confirmed = await call(agent, "tools/call", { name: "canon_approvals", arguments: { action: "confirm", args: { id: "pending1" } } });
+    assert.deepEqual(confirmed.structuredContent, { value: "original" });
+    assert.equal(runs, 2);
+    assert.equal((await call(agent, "tools/call", { name: "canon_approvals", arguments: { action: "confirm", args: { id: "pending1" } } })).isError, true);
+    const filtered = make("agent", false);
+    assert.ok(!(await call(filtered, "tools/list", {})).tools.some((t: { name: string }) => t.name === "canon_gate_probe"));
+    assert.equal((await call(filtered, "tools/call", { name: "canon_duplicates", arguments: { action: "merge", args: {} } })).isError, true);
+    assert.equal(runs, 2);
+  } finally { canonTools.pop(); globalThis.setInterval = interval; }
+});
+
 
 test("modern tool context and input-required state survive the hosted boundary", async () => {
   const { inputRequired } = await import("@modelcontextprotocol/server");
