@@ -17,6 +17,7 @@ import { RISK_TEXT_VERSION } from "./lib/linkedin/risk";
 import { NOTIFY_PATH, STATE_TTL_MS, WEBHOOK_PATH_PREFIX, signState, verifyState, webhookToken } from "./lib/linkedin/state";
 import { UnipileError } from "./lib/linkedin/unipile";
 import { linkedinClient, linkedinClientOrThrow, unipileEnv } from "./lib/providers/linkedin";
+import { twinsE2eMode } from "./lib/twins";
 
 // The web app's origin: APP_URL, NEXT_PUBLIC_SITE_URL, or the known app for this deployment (the hosted development site).
 export const siteUrl = () => appUrl() ?? "http://localhost:3000";
@@ -90,8 +91,8 @@ export const ensureWebhooks = internalAction({
   args: {},
   handler: async () => {
     const { client, apiKey } = linkedinClientOrThrow("linkedin.send");
-    // A local stack shares Canon's Unipile account: never point its webhooks at a loopback address.
-    if (isLoopback(convexSiteUrl())) return;
+    // A local stack shares Canon's Unipile account: never point its webhooks at a loopback address (except twin E2E).
+    if (isLoopback(convexSiteUrl()) && !twinsE2eMode()) return;
     const url = `${convexSiteUrl()}${WEBHOOK_PATH_PREFIX}${await webhookToken(apiKey)}`;
     const existing = await client.listWebhooks();
     if (!existing.some((w) => w.url === url && w.source === "account_status")) {

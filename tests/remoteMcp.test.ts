@@ -16,7 +16,7 @@ import { getLeaderboardText } from "../src/app/mcp/_tools.ts";
 delete process.env.MCP_REMOTE_ENABLED;
 
 function mcpRequest(method: "GET" | "POST") {
-  return new Request("http://localhost/mcp?approval=ignored", {
+  return new Request("http://localhost/mcp?approval=agent", {
     method,
     headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
     ...(method === "POST"

@@ -39,6 +39,7 @@ const CONVEX_URL = "http://convex.test";
 const STUBS: Record<string, unknown> = {
   "users:me": null,
   "users:list": [ADMIN, REP],
+  "mcpApprovals:restMode": "automatic",
   "duplicates:list": [{ ids: ["acc_a", "acc_b"] }],
   "duplicates:dismiss": null,
   "recordMerges:preview": { fields: [], records: [], picks: {} },

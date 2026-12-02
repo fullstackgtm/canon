@@ -19,13 +19,14 @@ import { EMAIL_NOTIFY_PATH, EMAIL_STATE_TTL_MS, signEmailState, verifyEmailState
 import { createUnipileClient, UnipileError, type UnipileClient } from "./lib/linkedin/unipile";
 import { convexSiteUrl, isLoopback, siteUrl } from "./linkedinActions";
 import { DSN_SHAPE, unipileEnv } from "./lib/providers/linkedin";
+import { twinFetch, twinsE2eMode } from "./lib/twins";
 import { callerClient, principalClient, requireCaller } from "./records";
 
 function clientOrThrow(): { client: UnipileClient; apiKey: string } {
   const env = unipileEnv();
   if (!env) throw new ConvexError("Email isn't set up on this deployment yet (UNIPILE_API_KEY and UNIPILE_DSN).");
   if (!DSN_SHAPE.test(env.dsn)) throw new ConvexError("UNIPILE_DSN must be the host and port from Unipile's dashboard, like api8.unipile.com:13851.");
-  return { client: createUnipileClient(env), apiKey: env.apiKey };
+  return { client: createUnipileClient({ ...env, fetchImpl: twinFetch }), apiKey: env.apiKey };
 }
 
 /** A local stack: its Convex site is a loopback address. */
@@ -43,7 +44,7 @@ export const startConnect = action({
     if (!integrationEnabled("unipile")) return { url: null };
     const caller: { orgId: Id<"organizations">; userId: Id<"users"> } | null = await ctx.runQuery(internal.emailAccounts.caller, {});
     if (!caller) throw new ConvexError("Not authenticated");
-    if (isLocalStack()) throw new ConvexError("Local stacks never link a real mailbox. Run devSeed:seedGmailAccount for a stand-in.");
+    if (isLocalStack() && !twinsE2eMode()) throw new ConvexError("Local stacks never link a real mailbox. Run devSeed:seedGmailAccount for a stand-in.");
     const { client, apiKey } = clientOrThrow();
     const now = Date.now();
     const state = await signEmailState(apiKey, { userId: caller.userId, orgId: caller.orgId, expiresAt: now + EMAIL_STATE_TTL_MS });
@@ -126,7 +127,7 @@ export const sendToContact = action({
         if (!isLocalStack()) throw new ConvexError("A stand-in account can't send from a deployed site.");
         providerId = `local-${sendId}`;
       } else {
-        if (isLocalStack()) throw new ConvexError("Local stacks never send real email.");
+        if (isLocalStack() && !twinsE2eMode()) throw new ConvexError("Local stacks never send real email.");
         ({ providerId } = await clientOrThrow().client.sendEmail(account.unipileAccountId, {
           to: { address: to, ...(contact.fullName ? { name: contact.fullName } : {}) },
           subject,
@@ -166,7 +167,7 @@ export const draftToContact = action({
       if (!isLocalStack()) throw new ConvexError("A stand-in account can't save drafts from a deployed site.");
       return { ok: true, address: account.address };
     }
-    if (isLocalStack()) throw new ConvexError("Local stacks never write to a real mailbox.");
+    if (isLocalStack() && !twinsE2eMode()) throw new ConvexError("Local stacks never write to a real mailbox.");
     try {
       await clientOrThrow().client.createDraft(account.unipileAccountId, {
         to: { address: to, ...(contact.fullName ? { name: contact.fullName } : {}) },

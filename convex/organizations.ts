@@ -7,6 +7,7 @@ import { getCurrentUser, requireUser } from "./lib";
 import { seedEnablements } from "./lib/recipes";
 import { seedDefaultModules } from "./moduleDefaults";
 import { companyDomain, resolveWorkspaceDomain } from "./lib/workspaceDomain";
+import { twinFetch } from "./lib/twins";
 
 function organizationReadinessFromRow(org: any) {
   const configured = Boolean(org.name && org.fiscalYearStartMonth && org.defaultCurrency && org.timezone);
@@ -209,7 +210,7 @@ export const pushNameToClerk = internalAction({
   handler: async (_ctx, args) => {
     const key = process.env.CLERK_SECRET_KEY;
     if (!key) return;
-    const res = await fetch(`https://api.clerk.com/v1/organizations/${encodeURIComponent(args.clerkOrgId)}`, {
+    const res = await twinFetch(`https://api.clerk.com/v1/organizations/${encodeURIComponent(args.clerkOrgId)}`, {
       method: "PATCH",
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
       body: JSON.stringify({ name: args.name }),

@@ -17,6 +17,7 @@ import type { Id } from "./_generated/dataModel";
 import { DEFAULT_MODELS, chatgptWebSearch, forcedToolCall } from "../engine/src/llm.ts";
 import { resolveLlm } from "./lib/llmResolver";
 import { canonResearchLlm } from "./lib/canonModel";
+import { twinFetch } from "./lib/twins";
 import { RECORD_MICRO } from "./lib/research/runPlan";
 import { principalClient, requireCaller } from "./records";
 import { may, type Access } from "./lib/access";
@@ -137,7 +138,7 @@ export const runResearch = internalAction({
       const google = llm.provider === "chatgpt" ? undefined : googleSearch(orgId);
       const model = llm.model ?? DEFAULT_MODELS[llm.provider];
       const call = (prompt: string, tool: string, schema: object) =>
-        forcedToolCall(prompt, tool, schema, model, { ...llm, fetchImpl: (input, init) => fetch(input, { ...init, signal }) });
+        forcedToolCall(prompt, tool, schema, model, { ...llm, fetchImpl: (input, init) => twinFetch(input, { ...init, signal }) });
 
       // It reads only what its starter sees (CP14).
       const access = args.access as Access;

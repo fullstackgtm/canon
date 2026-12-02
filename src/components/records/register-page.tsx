@@ -27,6 +27,7 @@ import { FitBar, StatusSelect, WhyThisFit } from "@/components/crm/crm-ui";
 import { AccountTimeline, ContactTimeline, ScoreHistory, SignalsStatus, TopSignals, useActivities } from "@/components/crm/signals-ui";
 import { CompanyDeals } from "@/components/crm/company-deals";
 import { CompanyWebFacts } from "@/components/crm/company-web-facts";
+import { CompanySystems } from "@/components/crm/company-systems";
 import { PeopleAcrossDeals } from "@/components/crm/people-across-deals";
 import { CallContact } from "@/components/crm/call-contact";
 import { ComposeEmail } from "@/components/crm/compose-email";
@@ -195,6 +196,7 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
           const visible = { ...page, page: page.page.filter((s) => !replaced.has(s.component)) };
           return <div key={generation}>{object === "account" ? <AccountSections {...visible} /> : <ContactSections {...visible} />}</div>;
         }} />
+      {object === "account" && !deleted && <CompanySystems key={`systems:${id}:${String(valueOf(fields, row.values, "domain") ?? "")}`} accountId={id} />}
       {object === "account" && !deleted && <CompanyWebFacts key={`${id}:${String(valueOf(fields, row.values, "domain") ?? "")}`} accountId={id} onPeopleAdded={refresh} />}
     </Frame>)
   );

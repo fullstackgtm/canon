@@ -2,6 +2,7 @@ import type { Doc, Id } from "../../_generated/dataModel";
 import { BODY_MAX, SUBJECT_MAX, validAddress } from "../email/compose";
 import { createUnipileClient, UnipileError } from "../linkedin/unipile";
 import { deliveryMode, type Delivery } from "./adapters";
+import { twinFetch, twinsE2eMode } from "../twins";
 import type { P4PreparedEmail, P4PreparedManifestEmail, P4PreparedOwnerEmail } from "./mailboxTypes";
 import { unsubscribeTokenShape } from "./unsubscribe";
 
@@ -26,8 +27,8 @@ function providerEnv() {
 export function mailboxTransportProblem(account: P4MailboxDelivery["account"]): string | null {
   if (!headerSafe(account.unipileAccountId, 250)) return "A live mailbox linkage is required.";
   const standIn = account.unipileAccountId.startsWith("local-");
-  if (deliveryMode() === "sink") return standIn ? null : "A sink cannot deliver through a real mailbox.";
-  if (standIn) return "A stand-in mailbox cannot deliver from a live deployment.";
+  if (deliveryMode() === "sink" && !twinsE2eMode()) return standIn ? null : "A sink cannot deliver through a real mailbox.";
+  if (standIn) return deliveryMode() === "sink" ? null : "A stand-in mailbox cannot deliver from a live deployment.";
   return providerEnv() ? null : "Mailbox delivery needs valid UNIPILE_API_KEY and UNIPILE_DSN configuration.";
 }
 
@@ -50,7 +51,7 @@ function complianceHeaders(p: P4MailboxDelivery["prepared"], mode: "live" | "sin
   } catch { return null; }
 }
 
-export async function sendMailboxEmail(input: P4MailboxDelivery, fetchImpl: typeof fetch = fetch): Promise<Delivery> {
+export async function sendMailboxEmail(input: P4MailboxDelivery, fetchImpl: typeof fetch = twinFetch): Promise<Delivery> {
   const { prepared: p, account, emailSendId } = input, mode = deliveryMode();
   const personal = "kind" in p && p.kind === "owner.exact-email.v1" && p.purpose === "manual_action";
   const headers = personal ? null : complianceHeaders(p, mode), d = p.delivery;
@@ -62,7 +63,7 @@ export async function sendMailboxEmail(input: P4MailboxDelivery, fetchImpl: type
     || typeof d.html !== "string" || !d.html.trim() || d.html.length > 6 * BODY_MAX + 4096 || d.html.includes("\0")) return failed("The claimed mailbox or frozen delivery binding is invalid.");
   const problem = mailboxTransportProblem(account);
   if (problem) return failed(problem);
-  if (mode === "sink") return { ok: true, providerId: `local-${emailSendId}` };
+  if (mode === "sink" && (account.unipileAccountId.startsWith("local-") || !twinsE2eMode())) return { ok: true, providerId: `local-${emailSendId}` };
   const env = providerEnv();
   if (!env) return failed("Mailbox delivery needs valid UNIPILE_API_KEY and UNIPILE_DSN configuration.");
   try {

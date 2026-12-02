@@ -28,6 +28,7 @@ import {
   myDomainOrigin,
   type SalesforceClientCredentials,
 } from "./lib/salesforceClientCredentials";
+import { twinFetch } from "./lib/twins";
 
 const SF_AUTH_URL = "https://login.salesforce.com/services/oauth2/authorize";
 const SF_TOKEN_URL = "https://login.salesforce.com/services/oauth2/token";
@@ -84,7 +85,7 @@ async function fetchSalesforceIdentity(
   const url = identityUrl ?? (instanceUrl ? `${instanceUrl.replace(/\/$/, "")}/services/oauth2/userinfo` : null);
   if (!url) return null;
   try {
-    const response = await fetch(salesforceUrl(url), {
+    const response = await twinFetch(salesforceUrl(url), {
       redirect: "manual",
       headers: { Authorization: `Bearer ${accessToken}` },
     });
@@ -187,6 +188,7 @@ function salesforceConnectorFromCredentials(
     connector: createSalesforceConnector({
       getConnection: () => ({ accessToken, instanceUrl }),
       fieldMappings,
+      fetchImpl: twinFetch,
       ...(onProgress ? { onProgress } : {}),
     }),
     instanceUrl,
@@ -313,14 +315,14 @@ export const connectWithClientCredentials = action({
     let token: Awaited<ReturnType<typeof mintClientCredentialsToken>>;
     try {
       credentials = { domain: myDomainOrigin(args.domainUrl), clientId, clientSecret };
-      token = await mintClientCredentialsToken(credentials);
+      token = await mintClientCredentialsToken(credentials, twinFetch);
     } catch (error) {
       throw new ConvexError(error instanceof Error ? error.message : String(error));
     }
 
     // A token alone does not prove API access: the run-as user needs API Enabled and the app the api scope.
     const instanceUrl = salesforceUrl(token.instanceUrl, true).origin;
-    const check = await fetch(`${instanceUrl}/services/data/v59.0/sobjects/`, {
+    const check = await twinFetch(`${instanceUrl}/services/data/v59.0/sobjects/`, {
       redirect: "manual",
       headers: { Authorization: `Bearer ${token.accessToken}` },
     });
@@ -358,7 +360,7 @@ export const exchangeCode = internalAction({
     );
     if (!stateData) return { error: "invalid_state" };
 
-    const response = await fetch(SF_TOKEN_URL, {
+    const response = await twinFetch(SF_TOKEN_URL, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
@@ -452,7 +454,7 @@ async function refreshAccessTokenForOrg(
     const credentials = JSON.parse(await decryptFromStorage(integration.clientCredentials)) as SalesforceClientCredentials;
     let token: Awaited<ReturnType<typeof mintClientCredentialsToken>>;
     try {
-      token = await mintClientCredentialsToken(credentials);
+      token = await mintClientCredentialsToken(credentials, twinFetch);
     } catch (error) {
       console.error("Salesforce client-credentials token failed:", error);
       throw new ConvexError(`Salesforce token refresh failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -465,7 +467,7 @@ async function refreshAccessTokenForOrg(
     return { accessToken: token.accessToken, instanceUrl: integration.instanceUrl };
   }
 
-  const response = await fetch(SF_TOKEN_URL, {
+  const response = await twinFetch(SF_TOKEN_URL, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
@@ -601,7 +603,7 @@ function liveConnection(ctx: any, orgId: Id<"organizations">, first: { accessTok
 
 async function syncConnector(ctx: any, orgId: Id<"organizations">) {
   const { accessToken, instanceUrl, fieldMappings } = await credentialsForOrg(ctx, orgId);
-  const connector = createSalesforceConnector({ getConnection: liveConnection(ctx, orgId, { accessToken, instanceUrl }), fieldMappings });
+  const connector = createSalesforceConnector({ getConnection: liveConnection(ctx, orgId, { accessToken, instanceUrl }), fieldMappings, fetchImpl: twinFetch });
   return { connector, accessToken, instanceUrl, fieldMappings };
 }
 

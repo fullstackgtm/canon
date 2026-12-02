@@ -117,6 +117,13 @@ const relationTools: CanonTool[] = [
     },
   ),
   groupTool(
+    "canon_company_systems",
+    "Whether a company runs Salesforce or HubSpot, read for free from public DNS (email sender lists and signing keys, website hosting) and the Salesforce sign-in address guessed from its domain and name. Each vendor has a verdict: confirmed (two independent clues, or a sign-in page that redirects to the company's own login), likely (one clue; a guessed sign-in address can belong to another company with the same name), none, or unknown (a lookup failed). Signals carry the DNS name or URL read and the verbatim record. Shared across workspaces; a read is kept 30 days, one with failed lookups 1 day. Reading a company with no fresh read probes it first.",
+    {
+      get: a(api.companySystems.forAccount, "{ accountId } -> { domain, systems: { probedAt, salesforce: { verdict, orgId?, signals }, hubspot: { verdict, portalId?, signals }, errors } | null, limitReached? } | null (null: no readable company or no domain)"),
+    },
+  ),
+  groupTool(
     "canon_deal_roles",
     "The people on a deal and the role each plays (the buying committee). A deal is named by its stream id (the id canon_list_records returns for object \"deal\"). Roles: executive, n1, champion, user, procurement, security, signer, involved.",
     {

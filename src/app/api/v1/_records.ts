@@ -9,7 +9,7 @@ import { api } from "../../../../convex/_generated/api.js";
 import type { Id } from "../../../../convex/_generated/dataModel.js";
 import { FILTER_OPS, type FilterOp, type ReportBucket } from "../../../../modules/kernel/reportLanguage.ts";
 import { ConvexError } from "convex/values";
-import { V1Error, toV1Error, type V1Client, type V1Result } from "./_lib.ts";
+import { requireUnheld, V1Error, toV1Error, type V1Client, type V1Result } from "./_lib.ts";
 import type { FieldValue as RegistryValue } from "../../../../convex/lib/objects/registry.ts";
 import type { Stored } from "../../../../convex/lib/objects/validators.ts";
 import { parseSplits } from "../../../../modules/kernel/splits.ts";
@@ -300,5 +300,8 @@ async function lifecycle(client: V1Client, object: string, id: string, searchPar
   return { status: 200, body: { status: result.status, id, version: record.version, data: record } };
 }
 
-export const deleteRecord = (client: V1Client, object: string, id: string, params: URLSearchParams) => lifecycle(client, object, id, params, "delete");
+export const deleteRecord = async (client: V1Client, object: string, id: string, params: URLSearchParams) => {
+  await requireUnheld(client, "canon_delete_record");
+  return lifecycle(client, object, id, params, "delete");
+};
 export const restoreRecord = (client: V1Client, object: string, id: string, params: URLSearchParams) => lifecycle(client, object, id, params, "restore");

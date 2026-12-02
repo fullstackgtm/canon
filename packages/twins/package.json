@@ -1,0 +1,16 @@
+{
+  "name": "@fsgtm/twins",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Stateful digital twins of HubSpot, Slack and Stripe for headless end-to-end tests.",
+  "engines": {
+    "node": ">=22.15"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "start": "node --experimental-strip-types --no-warnings src/cli.ts"
+  }
+}

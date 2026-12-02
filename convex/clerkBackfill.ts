@@ -14,6 +14,7 @@ import { v } from "convex/values";
 import { internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { mapClerkRole } from "./lib/clerkRoles";
+import { twinFetch } from "./lib/twins";
 
 type ClerkOrg = { id: string; name: string; slug?: string | null };
 type ClerkMembership = {
@@ -22,7 +23,7 @@ type ClerkMembership = {
 };
 
 async function clerkGet<T>(path: string, key: string): Promise<T> {
-  const res = await fetch(`https://api.clerk.com/v1${path}`, { headers: { Authorization: `Bearer ${key}` } });
+  const res = await twinFetch(`https://api.clerk.com/v1${path}`, { headers: { Authorization: `Bearer ${key}` } });
   if (!res.ok) throw new Error(`Clerk ${path}: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
   return (await res.json()) as T;
 }

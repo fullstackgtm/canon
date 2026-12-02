@@ -42,7 +42,7 @@ test("REST writes call the same functions, and a role refusal is a 403", async (
   await setDealRole(f.client, "s1", { contactId: "c1", role: "signer", reason: "sent the order form" });
   const logged = await logActivity(f.client, { object: "call", values: {}, targets: [{ object: "contact", id: "c1" }] });
   assert.deepEqual(f.calls.map((c) => c.name), [
-    "recordMerges:merge", "recordMerges:undo", "duplicates:dismiss", "associations:setParent", "dealCommittee:setRole", "activityTargets:logScoped",
+    "mcpApprovals:restMode", "recordMerges:merge", "mcpApprovals:restMode", "recordMerges:undo", "duplicates:dismiss", "associations:setParent", "dealCommittee:setRole", "activityTargets:logScoped",
   ]);
   assert.equal(logged.status, 201);
   const denied = fake(["recordMerges:merge"]);

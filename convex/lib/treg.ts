@@ -13,6 +13,7 @@
  */
 
 import { ConvexError } from "convex/values";
+import { twinFetch } from "./twins.ts";
 
 export const TREG_BASE_URL = "https://treg.to";
 
@@ -175,7 +176,7 @@ export async function tregCall(opts: {
   }
 
   let res: Response;
-  try { res = await (opts.fetchImpl ?? fetch)(url.toString(), init); }
+  try { res = await (opts.fetchImpl ?? twinFetch)(url.toString(), init); }
   catch (error) { throw new TregTransportError(error); }
   const callId = res.headers.get("X-Treg-Call-Id");
   const cost = res.headers.get("X-Treg-Cost-Micro");

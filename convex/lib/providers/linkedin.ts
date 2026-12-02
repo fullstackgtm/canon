@@ -5,6 +5,7 @@
  */
 import { ConvexError } from "convex/values";
 import { createUnipileClient, type UnipileClient } from "../linkedin/unipile";
+import { twinFetch } from "../twins";
 import type { ProviderCapability } from "../../../modules/kernel/providers.ts";
 import { resolveCapability } from "./registry";
 
@@ -22,7 +23,7 @@ export function linkedinClient(capability: Extract<ProviderCapability, `linkedin
   const resolution = resolveCapability(capability, { workspace: new Set(), env: process.env });
   const env = unipileEnv();
   if (!resolution.chain.length || !env) return { client: null, reason: resolution.reason ?? "LinkedIn isn't set up on this deployment." };
-  return { client: createUnipileClient(env), apiKey: env.apiKey };
+  return { client: createUnipileClient({ ...env, fetchImpl: twinFetch }), apiKey: env.apiKey };
 }
 
 /** linkedinClient, throwing the reason for a person's request; a malformed DSN is the deployment's to fix. */

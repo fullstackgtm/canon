@@ -68,7 +68,7 @@ test("proposeEdit sends the parser's line errors back once, returns the valid re
 test("proposeEdit refuses without a connected ChatGPT plan, before any model call", async () => {
   const model = fakeModel([]);
   const { writes, propose } = harness(null);
-  await assert.rejects(propose({ recipeId: "@fsgtm/velocity-deal", baseMarkdown: BASE, request: "hide the Redraft button" }), (e: { data?: unknown }) => e.data === NO_PLAN);
+  await assert.rejects(propose({ recipeId: "@fsgtm/velocity-deal", baseMarkdown: BASE, request: "hide the Redraft button" }), (e: { data?: unknown }) => { assert.deepEqual(JSON.parse(JSON.stringify(e.data)), { kind: "connect_required", provider: "chatgpt", path: "/dashboard/integrations/chatgpt", message: NO_PLAN }); return true; });
   assert.deepEqual([model.prompts.length, writes.length], [0, 0]);
 });
 

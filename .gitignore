@@ -79,6 +79,7 @@ hubspot.config.yml
 .devstack/
 # Bombadil traces from npm run e2e:bombadil.
 .bombadil/
+.e2e/
 # belt and braces in case a moved-aside env file is ever relocated
 *.cloud-backup
 *.cloud-backup.*

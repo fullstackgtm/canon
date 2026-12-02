@@ -22,6 +22,7 @@ import { hiddenFields, type Access } from "./lib/access";
 import { ask, MAX_QUESTION_CHARS, type AskMessage, type Source } from "./lib/ask/askLoop";
 import { buildPlane } from "./dealPlays";
 import { dealChatContext } from "./lib/ask/dealContext";
+import { twinFetch } from "./lib/twins";
 
 /** How this workspace names the objects it renamed, for the model to answer in its words. */
 const glossaryOf = (renamed: readonly { object: string; label: string; pluralLabel: string }[]) =>
@@ -123,7 +124,7 @@ export const send = action({
           signal: controller.signal,
           ...(plane ? { context: dealChatContext(plane) } : {}),
           call: (prompt, tool, schema) =>
-            forcedToolCall(prompt, tool, schema, model, { ...llm, fetchImpl: (input, init) => fetch(input, { ...init, signal: controller.signal }) }),
+            forcedToolCall(prompt, tool, schema, model, { ...llm, fetchImpl: (input, init) => twinFetch(input, { ...init, signal: controller.signal }) }),
         },
         (saved?.history ?? args.history ?? []) as AskMessage[],
         question,

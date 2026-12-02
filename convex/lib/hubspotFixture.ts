@@ -12,9 +12,11 @@
  * fixture token is an ordinary token and HubSpot refuses it.
  */
 import { isDevAuthBypassEnabled } from "../lib";
+import { twinFetch, twinsBaseUrl, twinsE2eMode } from "./twins";
 import { fakeHubspotFetch, northwindPortal, scaledPortal, touchRecords } from "../../engine/src/sync/hubspotImport/testing/fakeHubspot.ts";
 
 const PREFIX = "fixture:northwind";
+const TWIN_PREFIX = "twin:";
 
 /** The seeded demo connection's token (convex/devSeed.ts): it names no portal, so a local stack answers it with a 401 itself. */
 const DEMO_TOKEN = "demo-access-token";
@@ -22,6 +24,8 @@ const DEMO_TOKEN = "demo-access-token";
 export function fixtureFetch(token: string): typeof fetch | undefined {
   if (!isDevAuthBypassEnabled()) return undefined;
   if (token === DEMO_TOKEN) return (async () => new Response(JSON.stringify({ status: "error", message: "The demo connection has no portal" }), { status: 401 })) as unknown as typeof fetch;
+  // `twin:<anything>` (or full E2E twin mode) talks to the stack's stateful HubSpot twin (packages/twins).
+  if (token.startsWith(TWIN_PREFIX) || (!token.startsWith(PREFIX) && twinsE2eMode())) return twinsBaseUrl() ? twinFetch : undefined;
   if (!token.startsWith(PREFIX)) return undefined;
   const params = new URLSearchParams(token.slice(PREFIX.length).replace(/^\?/, ""));
   const list = (name: string) => (params.get(name) ?? "").split(",").filter(Boolean);

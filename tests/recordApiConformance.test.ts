@@ -48,6 +48,7 @@ const db = memoryDb({
 
 const CONVEX_URL = "http://convex.test";
 const STUBS: Record<string, unknown> = {
+  "mcpApprovals:restMode": "automatic",
   "users:me": null,
   "duplicates:list": [{ ids: ["acc_a", "acc_b"] }],
   "duplicates:dismiss": null,

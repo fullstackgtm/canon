@@ -6,6 +6,7 @@ import { action } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { touchCliToken } from "./cliAuth";
 import { hubspotTokenScopes, missingHubspotScopes } from "../engine/src/index.ts";
+import { twinFetch } from "./lib/twins";
 
 const HS_SCOPES = [
   "crm.objects.companies.read",
@@ -37,7 +38,7 @@ export const connectFromCli = action({
     const token = args.token.trim();
     if (!token) throw new ConvexError("A provider token is required");
 
-    const response = await fetch("https://api.hubapi.com/account-info/v3/details", {
+    const response = await twinFetch("https://api.hubapi.com/account-info/v3/details", {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (!response.ok) {
@@ -48,7 +49,7 @@ export const connectFromCli = action({
     const account: { portalId?: unknown } | null = await response.json();
     const externalOrgId = typeof account?.portalId === "number" ? String(account.portalId) : undefined;
     // A paired CLI's token replaces the org's connection, so a token that can't sync must not replace one that can.
-    const scopes = await hubspotTokenScopes(token);
+    const scopes = await hubspotTokenScopes(token, twinFetch);
     const missing = scopes && missingHubspotScopes(scopes);
     if (missing) throw new ConvexError(missing);
 

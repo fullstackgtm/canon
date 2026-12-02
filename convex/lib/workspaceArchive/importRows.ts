@@ -93,6 +93,7 @@ const MODULE_DOC_DERIVED = [...Array.from({ length: 8 }, (_, i) => ["a", "b", "c
 export const IMPORT_TABLES: Readonly<Record<string, ImportSpec>> = {
   users: { kind: "members" },
   organizations: { kind: "self", dependsOn: ["users"] },
+  mcpApprovalPolicy: { kind: "rows", replace: true },
   orgRoles: { kind: "rows", replace: true },
   rolePermissions: { kind: "rows", replace: true, dependsOn: ["objectDefs"] },
   teamGroups: { kind: "rows", replace: true },

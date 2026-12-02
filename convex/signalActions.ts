@@ -23,6 +23,7 @@ import { publicHttpGet } from "../engine/src/publicHttp.ts";
 import { MAX_ACCOUNTS, boardBelongsTo, discoverBoard } from "./lib/signals/boards";
 import { signalDomain } from "./lib/signals/heat";
 import { readWebsite, type WebGet, type WebsiteRead } from "./lib/signals/website";
+import { twinFetch } from "./lib/twins";
 
 const PAGE = 50;
 const CONCURRENCY = 8;
@@ -31,7 +32,7 @@ const MISS_TTL_MS = 14 * 24 * 60 * 60_000;
 /** Roles kept per account, newest first: heat saturates well before this. */
 const MAX_PER_ACCOUNT = 15;
 
-const boardFetch: typeof fetch = (input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(8_000) });
+const boardFetch: typeof fetch = (input, init) => twinFetch(input, { ...init, signal: AbortSignal.timeout(8_000) });
 
 /** The account's own site: public addresses only (the domain is user data), bounded, and no answer on failure. */
 const webGet: WebGet = (url) =>

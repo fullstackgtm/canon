@@ -7,7 +7,7 @@
  * OpenAPI document describes.
  */
 import { api } from "../../../../convex/_generated/api.js";
-import { V1Error, type V1Client, type V1Result } from "./_lib.ts";
+import { requireUnheld, V1Error, type V1Client, type V1Result } from "./_lib.ts";
 import { getRecord } from "./_records.ts";
 import { ActivityBody, AssociationBody, DealRoleBody, DismissBody, MergeBody, MergePreviewBody, parseBody, readQuery, OPERATIONS, TIMELINE_OBJECTS } from "./_contract.ts";
 
@@ -38,10 +38,12 @@ export async function previewMerge(client: V1Client, object: string, raw: unknow
 export async function mergeRecords(client: V1Client, object: string, raw: unknown): Promise<V1Result> {
   const merged = mergeObject(object);
   const b = parseBody(MergeBody, raw);
+  await requireUnheld(client, "canon_duplicates", "merge");
   return ok(await client.action(api.recordMerges.merge, { object: merged, survivorId: b.survivorId, loserIds: b.loserIds, picks: b.picks ?? {} }));
 }
 
 export async function undoMerge(client: V1Client, mergeId: string): Promise<V1Result> {
+  await requireUnheld(client, "canon_duplicates", "undo");
   return ok(await client.action(api.recordMerges.undo, { mergeId }));
 }
 
@@ -52,7 +54,7 @@ export async function changeAssociation(client: V1Client, raw: unknown): Promise
   const b = parseBody(AssociationBody, raw);
   switch (b.op) {
     case "link": return ok(await client.action(api.associations.link, { contactId: b.contactId, accountId: b.accountId, ...(b.primary === true ? { primary: true } : {}) }));
-    case "unlink": return ok(await client.action(api.associations.unlink, { contactId: b.contactId, accountId: b.accountId }));
+    case "unlink": await requireUnheld(client, "canon_associations", "unlink"); return ok(await client.action(api.associations.unlink, { contactId: b.contactId, accountId: b.accountId }));
     case "make_primary": return ok(await client.action(api.associations.makePrimary, { contactId: b.contactId, accountId: b.accountId }));
     case "set_parent": return ok(await client.action(api.associations.setParent, { accountId: b.accountId, parentId: b.parentId ?? null }));
   }
@@ -77,6 +79,7 @@ export async function setDealRole(client: V1Client, streamId: string, raw: unkno
 }
 
 export async function removeFromDeal(client: V1Client, streamId: string, contactId: string): Promise<V1Result> {
+  await requireUnheld(client, "canon_deal_roles", "remove");
   return ok(await client.action(api.dealCommittee.removeFromDeal, { streamId, contactId }));
 }
 
