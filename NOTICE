@@ -8,6 +8,11 @@ Licensing
 - All other CanonCRM files in this repository are licensed under the GNU Affero
   General Public License v3.0 only (AGPL-3.0-only, see `LICENSE`).
 
+Trademarks
+----------
+"CanonCRM" and the CanonCRM logo are trademarks of Full Stack GTM LLC. The
+licenses above grant no right to use them. See `TRADEMARK.md`.
+
 Third-Party Notices
 -------------------
 The CanonCRM source tree and self-hosted Docker image incorporate or bundle the
