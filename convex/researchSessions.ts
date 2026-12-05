@@ -17,8 +17,10 @@ import {
   newToken,
   normalizeDomain,
   RATE_LIMITS,
+  researchMissingProviderMessage,
   SESSION_CACHE_MS,
 } from "./lib/researchPipeline";
+import { integrationEnabled, isSelfHost } from "./lib/integrationsAvailable";
 import { defaultModel } from "../recipes/index.ts";
 import { buildStartingPlan, companyFindingValidator, teamShapeValidator, crmValue, sellersValue, evidenceValidator, type OnboardingAnswers } from "./lib/startingPlan";
 
@@ -90,6 +92,9 @@ export const start = internalMutation({
     const reusable = recent.filter((s) => s.status === "ready" && s.icpSource !== "heuristic");
     const cached = reusable.find((s) => !s.cachedFromToken) ?? reusable[0];
     if (args.example && (!EXAMPLE_DOMAINS.includes(domain) || !cached)) throw new ConvexError("This example is no longer cached. Try your own website.");
+    if (!cached && !integrationEnabled("openrouter")) {
+      throw new ConvexError(researchMissingProviderMessage({ selfHost: isSelfHost() }));
+    }
     if (!(await consume(ctx, `${cached ? "cached-domain" : "domain"}:${domain}`, cached ? RATE_LIMITS.cachedDomain : RATE_LIMITS.domain, now))) {
       throw new ConvexError(`Research for ${domain} is already running. Try again shortly.`);
     }

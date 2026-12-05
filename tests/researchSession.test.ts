@@ -1,6 +1,7 @@
 import { rateLimitHit } from "../convex/lib/rateLimit.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { loadConvex } from "./convexHandlers.ts";
 import { createFakeRecordClient, createMemoryRecordStore } from "../convex/lib/recordClient.ts";
 import {
   buildSegments,
@@ -152,4 +153,60 @@ test("a failed early publication preserves successfully derived buyer segments",
   });
   assert.equal(result.marketSegments?.horizontal, true);
   assert.deepEqual(result.marketSegments?.jobs, ["Scheduling"]);
+});
+
+test("self-host missing-provider failure names how to configure AI instead of claiming Canon logged it", async () => {
+  const statuses: ResearchStatus[] = [];
+  await assert.rejects(
+    runResearchPipeline({
+      domain: "acme.example", client: fakeClient(), selfHost: true, onStatus: (status) => { statuses.push(status); },
+      deriveIcp: async () => { throw new Error("icp derive: OPENROUTER_API_KEY is not configured."); },
+    }),
+    (error: unknown) => error instanceof ResearchFailure
+      && error.stage === "deriving"
+      && /OPENROUTER_API_KEY/i.test(error.message)
+      && /ChatGPT/i.test(error.message)
+      && !/logged it so we can fix it/i.test(error.message),
+  );
+  assert.deepEqual(statuses, ["deriving"]);
+});
+
+test("researchSessionActions serializes session patches across concurrent teamShape and failure paths", async () => {
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const statuses: string[] = [];
+  const actions = loadConvex(["researchSessionActions.ts"], {
+    "lib/teamShape.ts": () => ({
+      researchTeamShape: async () => {
+        await new Promise((r) => setTimeout(r, 5));
+        return { crm: { value: "none", evidence: [] } };
+      },
+    }),
+    "../engine/src/icpDerive.ts": (r) => ({
+      ...r,
+      deriveWebsiteIcp: async () => {
+        await new Promise((r) => setTimeout(r, 5));
+        throw new Error("icp derive: model failed");
+      },
+    }),
+    "lib/homepageFetch.ts": () => ({ fetchHomepage: async () => null }),
+  }, { process: { env: { OPENROUTER_API_KEY: "test-key", APP_ENVIRONMENT: "selfhost" } } })["researchSessionActions.ts"]!;
+
+  const ctx = {
+    runQuery: async () => ({ _id: "s1", domain: "acme.example", status: "deriving" }),
+    runMutation: async (ref: unknown, patch: { status?: string }) => {
+      if (String(ref).endsWith("patchFromPipeline")) {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((r) => setTimeout(r, 15));
+        if (patch.status) statuses.push(patch.status);
+        inFlight--;
+      }
+      return null;
+    },
+  };
+  await actions.run.handler(ctx, { sessionId: "s1" });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(maxInFlight, 1, "patchFromPipeline writes must never overlap on the same session");
+  assert.equal(statuses.at(-1), "failed");
 });

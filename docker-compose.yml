@@ -12,6 +12,9 @@ services:
       - "127.0.0.1:${FRONTEND_PORT:-3000}:3000"
     volumes:
       - data:/data
+    env_file:
+      - path: ./.env.integrations
+        required: false
     environment:
       CANON_AUTH: ${CANON_AUTH:-local}
       SITE_URL: ${SITE_URL:-http://localhost:3000}

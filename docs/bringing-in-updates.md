@@ -61,7 +61,15 @@ so if the release looks unfinished. Then ask. So far only git's objects changed.
    [updating.md](updating.md)). If a migration still fails, stop: check out the
    previous commit, run `docker compose build`, then
    `npm run selfhost:restore -- <archive> --replace`.
-4. Run `node scripts/selfhost/verify.mjs` as after installing, and report it.
+4. Run the verifier with the owner's credentials and the installation's origin.
+   Replace the example URL if your installation uses another port or hostname.
+
+   ```sh
+   node --env-file=../canon-owner.env scripts/selfhost/verify.mjs http://localhost:3000 --read-only
+   ```
+
+   Keep `SELFHOST_SMOKE_EMAIL` and `SELFHOST_SMOKE_PASSWORD` in that private file.
+   Report the verifier's output.
 5. Only after that passes, run
    `node scripts/selfhost/releases.mjs --no-fetch --mark-data-current`. Until then
    later releases are judged against the data as it was.

@@ -57,12 +57,45 @@ test("cached example clones consume a domain budget before scheduling record wri
 });
 
 test("uncached research reserves IP, domain and global budgets and schedules the pipeline", async () => {
-  const db = memoryDb({});
-  const calls: string[] = [];
-  const ctx: any = { db, scheduler: { runAfter: async (_delay: number, ref: unknown) => calls.push(String(ref)) } };
-  assert.equal((await research.start.handler(ctx, { domain: "vendor.example", ipHash: "new-network" })).cached, false);
-  assert.deepEqual(db.rows("researchRateLimits").map((r) => r.key).sort(), ["domain:vendor.example", "global", "ip:new-network"]);
-  assert.deepEqual(calls, ["internal.researchSessionActions.run"]);
+  const prevKey = process.env.OPENROUTER_API_KEY;
+  process.env.OPENROUTER_API_KEY = "test-openrouter-key";
+  try {
+    const db = memoryDb({});
+    const calls: string[] = [];
+    const ctx: any = { db, scheduler: { runAfter: async (_delay: number, ref: unknown) => calls.push(String(ref)) } };
+    assert.equal((await research.start.handler(ctx, { domain: "vendor.example", ipHash: "new-network" })).cached, false);
+    assert.deepEqual(db.rows("researchRateLimits").map((r) => r.key).sort(), ["domain:vendor.example", "global", "ip:new-network"]);
+    assert.deepEqual(calls, ["internal.researchSessionActions.run"]);
+  } finally {
+    if (prevKey === undefined) delete process.env.OPENROUTER_API_KEY;
+    else process.env.OPENROUTER_API_KEY = prevKey;
+  }
+});
+
+test("uncached research refuses up front when no AI provider key is configured", async () => {
+  const prevKey = process.env.OPENROUTER_API_KEY;
+  const prevEnv = process.env.APP_ENVIRONMENT;
+  delete process.env.OPENROUTER_API_KEY;
+  process.env.APP_ENVIRONMENT = "selfhost";
+  try {
+    const db = memoryDb({});
+    let scheduled = 0;
+    const ctx: any = { db, scheduler: { runAfter: async () => { scheduled++; } } };
+    await assert.rejects(
+      research.start.handler(ctx, { domain: "vendor.example", ipHash: "selfhost-network" }),
+      (error: unknown) => {
+        const text = error instanceof Error ? `${error.message} ${String((error as { data?: unknown }).data ?? "")}` : String(error);
+        return /OPENROUTER_API_KEY/i.test(text) && /ChatGPT/i.test(text) && !/logged it so we can fix it/i.test(text);
+      },
+    );
+    assert.equal(scheduled, 0);
+    assert.equal(db.rows("researchSessions").length, 0);
+  } finally {
+    if (prevKey === undefined) delete process.env.OPENROUTER_API_KEY;
+    else process.env.OPENROUTER_API_KEY = prevKey;
+    if (prevEnv === undefined) delete process.env.APP_ENVIRONMENT;
+    else process.env.APP_ENVIRONMENT = prevEnv;
+  }
 });
 
 

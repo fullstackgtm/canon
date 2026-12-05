@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { INTEGRATIONS_AVAILABLE, integrationsAvailable, moduleRuntimeAvailable, type IntegrationFeature } from "../convex/lib/integrationsAvailable.ts";
+import { INTEGRATIONS_AVAILABLE, integrationsAvailable, isSelfHost, moduleRuntimeAvailable, type IntegrationFeature } from "../convex/lib/integrationsAvailable.ts";
 
 test("vendor features stay off until every required key is present and expose only booleans", () => {
   assert.deepEqual(integrationsAvailable({}), {
@@ -22,4 +22,13 @@ test("vendor features stay off until every required key is present and expose on
   assert.equal(moduleRuntimeAvailable({ server: "server.ts" }, {}), false);
   assert.equal(moduleRuntimeAvailable({ server: "server.ts" }, { RECIPE_RUNTIME_URL: "url", RECIPE_RUNTIME_SECRET: "secret" }), true);
   assert.equal(integrationsAvailable({ CANON_PI_URL: "url", CANON_PI_SECRET: "secret" }).pi, false);
+});
+
+test("isSelfHost detects self-hosted deployments from existing env signals", () => {
+  assert.equal(isSelfHost({}), false);
+  assert.equal(isSelfHost({ APP_ENVIRONMENT: "production", CANON_AUTH: "clerk" }), false);
+  assert.equal(isSelfHost({ APP_ENVIRONMENT: "selfhost" }), true);
+  assert.equal(isSelfHost({ NEXT_PUBLIC_CANON_SELFHOST: "true" }), true);
+  assert.equal(isSelfHost({ CANON_AUTH: "local" }), true);
+  assert.equal(isSelfHost({ CANON_AUTH: "convex" }), true);
 });

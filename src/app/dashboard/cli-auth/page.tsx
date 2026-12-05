@@ -103,9 +103,9 @@ function CliAuthForm() {
         <div>
           <h2 className="text-sm font-medium">Authorize a CLI</h2>
           <p className="text-sm text-muted-foreground">
-            A CLI login is waiting. Confirm the pairing
-            code matches what the terminal shows, then approve. The CLI will use this
-            organization&apos;s stored CRM credentials.
+            If you ran <code>canon login</code> or <code>fullstackgtm login --via &lt;url&gt;</code>,
+            confirm the pairing code matches your terminal, then approve. The CLI will use
+            this organization&apos;s stored CRM credentials.
           </p>
         </div>
       </div>

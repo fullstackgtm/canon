@@ -102,3 +102,15 @@ test("changed intent or source replaces the form identity and closing unmounts t
   assert.equal(render(selected.key, { source, context }, false).formKey, null);
   assert.deepEqual(render(selected.key).fields, before.fields);
 });
+
+test("Add records reports the configuration blocker before role permissions", () => {
+  for (const canRun of [true, false]) {
+    const { html } = render(undefined, { source, context: { ...context, canRun, configured: false } });
+    assert.match(html, /data-tab="one"/);
+    assert.match(html, /role="status"[^>]*>[^<]*TREG_TOKEN/);
+    assert.equal([...html.matchAll(/role="status"/g)].length, 1);
+  }
+  const restricted = render(undefined, { source, context: { ...context, canRun: false } });
+  assert.match(restricted.html, /role="status"/);
+  assert.doesNotMatch(restricted.html, /TREG_TOKEN/);
+});

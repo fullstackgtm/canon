@@ -19,13 +19,16 @@ async function rowFor(ctx: QueryCtx | MutationCtx, userId: Id<"users">) {
     .unique();
 }
 
+// Older polls stored this message as a permanent error when the code expired.
+const expiredCodeError = "The sign-in code expired before it was approved. Start again.";
+
 export const status = query({
   args: {},
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
     if (!user) return null;
     const row = await rowFor(ctx, user._id);
-    if (!row) return { status: "signed-out" as const };
+    if (!row || (row.status === "error" && row.error === expiredCodeError)) return { status: "signed-out" as const };
     if (row.status === "pending") {
       return {
         status: "pending" as const,
@@ -82,6 +85,17 @@ export const savePending = internalMutation({
     // the user asked to sign in again.
     if (row) await ctx.db.delete(row._id);
     await ctx.db.insert("chatgptAuth", { ...args, status: "pending", updatedAt: Date.now() });
+    return null;
+  },
+});
+
+export const expirePending = internalMutation({
+  args: { userId: v.id("users"), expectedUserCode: v.string() },
+  handler: async (ctx, { userId, expectedUserCode }) => {
+    const row = await rowFor(ctx, userId);
+    if (row?.status === "pending" && row.userCode === expectedUserCode && (row.deviceExpiresAt ?? 0) <= Date.now()) {
+      await ctx.db.delete(row._id);
+    }
     return null;
   },
 });

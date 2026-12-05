@@ -6,11 +6,56 @@ billing, AI, data search, messaging, calls, and optional services. A capability
 is on only when every required key is nonempty. Pi also requires its enable flag;
 its existing organization allowlist still controls individual runs.
 
-Run `npm run selfhost:doctor` with your backend environment exported to see each
-capability's on/off state. The command reads the current process environment.
-It never prints values, contacts vendors, or changes configuration. To load an
-environment file, use Node's `--env-file` option with
-`scripts/selfhost-doctor.ts`. Keep that file out of version control.
+## Configure Docker Compose
+
+Create `.env.integrations` next to `docker-compose.yml` with mode `0600`. Put
+one `NAME=value` per line. For example, set `OPENROUTER_API_KEY` for OpenRouter,
+`TREG_TOKEN` for treg, and both `UNIPILE_API_KEY` and `UNIPILE_DSN` for Unipile.
+Use single quotes around values containing literal dollar signs. Keep the file
+out of version control. The installer's `.env` continues to hold `CANON_IMAGE`,
+`FRONTEND_PORT`, and `SITE_URL`.
+
+| Integration | Settings |
+| --- | --- |
+| Stripe billing | `STRIPE_BILLING_KEY` |
+| OpenRouter AI | `OPENROUTER_API_KEY` |
+| treg data | `TREG_TOKEN` |
+| Gmail, Outlook and LinkedIn | `UNIPILE_API_KEY`, `UNIPILE_DSN` |
+| Telnyx dialer | `TELNYX_API_KEY`, `TELNYX_CONNECTION_ID` |
+| Salesforce sign-in | `SALESFORCE_CLIENT_ID` |
+| Postmark email | `POSTMARK_SERVER_TOKEN`, `POSTMARK_FROM_ADDRESS` |
+| Email logging by BCC | `EMAIL_LOG_DOMAIN`, `EMAIL_LOG_SECRET` |
+| ScrapingBee | `SCRAPINGBEE_API_KEY` |
+| Jev | `JEV_API_KEY` |
+| Metronome credits | `METRONOME_API_KEY` |
+| Pi research | `CANON_PI_URL`, `CANON_PI_SECRET`, `CANON_PI_RESEARCH_ENABLED=true` |
+
+The Docker image configures `TOKEN_ENCRYPTION_KEY`, `RECORD_SERVICE_URL`,
+`RECORD_SERVICE_TOKEN`, and the built-in recipe runtime. Put Compose settings
+in `.env`. These include the Clerk keys, `CANON_SETUP_CODE`, the `CANON_API_*`
+rate limits, and `RECIPE_RUNTIME_URL` and `RECIPE_RUNTIME_SECRET` for an external
+recipe runtime.
+
+For optional DuckDB workspace snapshots, put `BACKUP_S3_ENDPOINT`,
+`BACKUP_S3_BUCKET`, `BACKUP_S3_ACCESS_KEY_ID`, and `BACKUP_S3_SECRET_ACCESS_KEY`
+in `.env.integrations`. Set `PDL_INDEX_FROM_R2=0` if the bucket is only for
+backups. For a full installation backup, use the
+[volume backup command](updating.md#back-up-and-restore).
+
+Run `docker compose up -d` to apply changes, including when you remove a key.
+Check the Integrations page for the running backend's status. From the host
+checkout, you can also inspect the keys in the file:
+
+```sh
+node --env-file=.env.integrations --experimental-strip-types scripts/selfhost-doctor.ts
+```
+
+## Check integration availability
+
+For an install without Compose, run `npm run selfhost:doctor` with your backend
+environment exported, or use Node's `--env-file` option with
+`scripts/selfhost-doctor.ts`. The command reads the current process environment
+and prints capability status without displaying values or contacting vendors.
 
 The Integrations page shows the running backend's status and required key names.
 `integrationsAvailable:status` returns booleans only. A key's presence means the

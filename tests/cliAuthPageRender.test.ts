@@ -31,5 +31,8 @@ test("CLI pairing puts its heading in the view frame and keeps the pairing form 
   const html = renderToStaticMarkup(createElement(exports.default!));
   assert.match(html, /^<section><h1>CLI Pairing<\/h1><div class="space-y-6">/, "preserve spacing between page sections");
   assert.match(html, /<form/);
+  assert.deepEqual([...html.matchAll(/<code>(.*?)<\/code>/g)].map((match) => match[1]), [
+    "canon login", "fullstackgtm login --via &lt;url&gt;",
+  ]);
   assert.match(html, /Test user/);
 });

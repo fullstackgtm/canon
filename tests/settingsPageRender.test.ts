@@ -10,7 +10,7 @@ import * as catalog from "../src/app/dashboard/settings/catalog.ts";
 
 const require = createRequire(import.meta.url);
 
-test("settings renders its areas and detail rail without the relocated-area footer", () => {
+function renderSettingsPage(features?: Record<string, boolean>) {
   const stubs: Record<string, unknown> = {
     "next/link": { default: ({ children, ...props }: { children?: ReactNode }) => createElement("a", props, children) },
     "next/navigation": {
@@ -20,7 +20,7 @@ test("settings renders its areas and detail rail without the relocated-area foot
     "@/lib/utils": { cn: (...classes: unknown[]) => classes.filter(Boolean).join(" ") },
     "./catalog": catalog,
     "./settings-ui": {
-      useSettingsAccess: () => ({ isAdmin: true }),
+      useSettingsAccess: () => ({ isAdmin: true, features }),
       useSettingsSummaries: () => Object.fromEntries(catalog.SETTINGS_GROUPS.flatMap((group) =>
         group.items.map((item) => [item.key, { value: "Ready", facts: [] }]),
       )),
@@ -40,11 +40,20 @@ test("settings renders its areas and detail rail without the relocated-area foot
     },
   });
   assert.ok(exports.default);
-  const html = renderToStaticMarkup(createElement(exports.default));
+  return renderToStaticMarkup(createElement(exports.default));
+}
+
+test("settings renders its areas and detail rail without the relocated-area footer", () => {
+  const html = renderSettingsPage();
   assert.match(html, /data-testid="settings-row-workspace"/);
   assert.match(html, /data-testid="settings-rail"/);
   assert.match(html, /href="\/dashboard\/settings\/workspace"/);
   assert.doesNotMatch(html, /href="\/dashboard\/(?:integrations|recipes|agents)(?:[?"#])/);
+});
+
+test("settings hides billing when the billing integration is unavailable and shows it when enabled", () => {
+  assert.doesNotMatch(renderSettingsPage({ billing: false }), /data-testid="settings-row-billing"/);
+  assert.match(renderSettingsPage({ billing: true }), /data-testid="settings-row-billing"/);
 });
 
 

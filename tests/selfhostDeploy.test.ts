@@ -99,13 +99,16 @@ test("dry runs validate the complete plan without writing files or invoking Conv
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
 
-test("verification creates and reads CRM records, checks restart persistence, and rejects demo access", async () => {
+test("verification checks persistence and archives its CRM records on success and failure", async () => {
   const requests: string[] = [];
   let registered = false;
   let demo = false;
   let company: Record<string, unknown> | null = null;
   let person: Record<string, unknown> | null = null;
   let deal: Record<string, unknown> | null = null;
+  let note = false;
+  let failNextCompanyRead = false;
+  let failDealArchive = false;
   const server = createServer(async (request, response) => {
     let raw = "";
     for await (const chunk of request) raw += chunk;
@@ -132,7 +135,7 @@ test("verification creates and reads CRM records, checks restart persistence, an
       response.setHeader("Set-Cookie", "session=test; HttpOnly; Path=/");
       return response.end('{"ok":true}');
     }
-    if (["/api/query", "/api/action"].includes(request.url ?? "")) {
+    if (["/api/query", "/api/action", "/api/mutation"].includes(request.url ?? "")) {
       const authenticated = request.headers.authorization === "Bearer signed-test-token";
       const result = (value: unknown) => response.end(JSON.stringify({ status: "success", value }));
       if (body.path === "users:me") return result(authenticated || demo ? { _id: "owner1", email: "owner@example.test", role: "admin" } : null);
@@ -145,13 +148,52 @@ test("verification creates and reads CRM records, checks restart persistence, an
         person = { id: "person1", ...body.args.contacts[0] };
         return result({ upserted: 1, ids: ["person1"] });
       }
-      if (body.path === "records:get") return result(company ? { account: company, contacts: person ? [person] : [] } : null);
-      if (body.path === "activityTargets:logScoped") return result({ status: "applied", streamId: "note1" });
-      if (body.path === "activityTargets:forRecord") return result({ activities: [{ id: "note1" }] });
+      if (body.path === "records:get") {
+        if (failNextCompanyRead) {
+          failNextCompanyRead = false;
+          return result(null);
+        }
+        return result(company ? { account: company, contacts: person ? [person] : [] } : null);
+      }
+      if (body.path === "records:bulkRegister") {
+        const [id] = body.args.ids;
+        assert.equal(body.args.op, "delete");
+        if (body.args.object === "account") {
+          assert.equal(company?.id, id);
+          company = { ...company, deletedAt: Date.now() };
+        } else {
+          assert.equal(person?.id, id);
+          person = null;
+        }
+        return result({ results: [{ streamId: id, result: { status: "applied" } }] });
+      }
+      if (body.path === "objects:list") {
+        assert.equal(body.args.object, "account");
+        assert.equal(body.args.limit, 1);
+        if (body.args.filter) assert.deepEqual(body.args.filter, [{ field: "id", op: "eq", value: company?.id }]);
+        return result({ rows: company && !company.deletedAt ? [company] : [] });
+      }
+      if (body.path === "activityTargets:logScoped") {
+        note = true;
+        return result({ status: "applied", streamId: "note1" });
+      }
+      if (body.path === "activityTargets:forRecord") return result({ activities: note ? [{ id: "note1" }] : [], projectedThrough: { 0: 5 } });
       if (body.path === "pipelines:list") return result([{ id: null, stages: [{ value: "qualified" }] }]);
       if (body.path === "deals:createScoped") {
         deal = { _id: "deal1", ...body.args };
-        return result({ dealId: "deal1" });
+        return result({ dealId: "deal1", streamId: "deal-stream1" });
+      }
+      if (body.path === "objects:remove") {
+        if (body.args.object === "deal") {
+          assert.equal(body.args.streamId, "deal-stream1");
+          if (failDealArchive) return result({ status: "invalid" });
+          deal = { ...deal, archivedAt: Date.now() };
+        } else {
+          assert.equal(body.args.object, "note");
+          assert.equal(body.args.streamId, "note1");
+          note = false;
+        }
+        return result({ status: "applied", shard: 0, seq: 5 });
       }
       assert.equal(body.path, "deals:get");
       return result(deal);
@@ -171,21 +213,46 @@ test("verification creates and reads CRM records, checks restart persistence, an
   assert.ok(address && typeof address !== "string");
   const site = `http://127.0.0.1:${address.port}`;
   const env = { SELFHOST_SMOKE_EMAIL: "owner@example.test", SELFHOST_SMOKE_PASSWORD: "test-owner-password", SELFHOST_SETUP_CODE: "TESTS-SETUP-CODE1" };
+  const assertPartiesAndNoteArchived = () => {
+    assert.equal(typeof company?.deletedAt, "number");
+    assert.equal(person, null);
+    assert.equal(note, false);
+    assert.equal(requests.at(-1), "/api/local-auth:sign-out");
+  };
+  const assertArchived = () => {
+    assertPartiesAndNoteArchived();
+    assert.equal(typeof deal?.archivedAt, "number");
+  };
   try {
     let restarts = 0;
-    await verifyDeployment(site, site, true, env, { restart: async () => { restarts++; } });
+    await verifyDeployment(site, site, true, env, { restart: async () => {
+      restarts++;
+      assert.ok(company && person && deal && note);
+      assert.equal(deal.archivedAt, undefined);
+    } });
     assert.equal(restarts, 1);
-    assert.ok(company && person && deal);
+    assertArchived();
     assert.equal(requests.filter((path) => path === "/api/local-auth:register").length, 3, "a wrong code, the owner, then a second owner");
-    assert.equal(requests.at(-1), "/api/local-auth:sign-out");
-    await verifyDeployment(site, site, false, env);
+    const beforeReadOnly = requests.length;
+    await verifyDeployment(site, site, false, env, { readOnly: true });
+    assert.deepEqual(requests.slice(beforeReadOnly).filter((path) => /^\/api\/(action|mutation):/.test(path)), ["/api/action:objects:list"]);
     assert.equal(requests.filter((path) => path === "/api/local-auth:register").length, 3);
-    await assert.rejects(verifyDeployment(site, site, false, env, { restart: async () => { company = null; } }));
+    await assert.rejects(verifyDeployment(site, site, false, env, { restart: async () => { failNextCompanyRead = true; } }));
+    assertArchived();
+    failDealArchive = true;
+    await assert.rejects(verifyDeployment(site, site, false, env), /Cleanup incomplete/);
+    assertPartiesAndNoteArchived();
     demo = true;
     await assert.rejects(verifyDeployment(site, site, false, env));
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test("verification shows CLI usage when the site URL is missing", () => {
+  const result = spawnSync(process.execPath, [resolve("scripts/selfhost/verify.mjs")], { encoding: "utf8", env: { PATH: process.env.PATH, NODE_ENV: "test" } });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Usage:.*site-url/);
 });
 
 test("setup without Docker generates the credential key once, keeps it on reruns, and never prints it", () => {

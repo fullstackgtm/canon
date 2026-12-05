@@ -256,6 +256,7 @@ function AccountsView() {
   const emptyCount = Object.values(empty).filter(Boolean).length;
   const shown = (col: keyof typeof empty) => showEmpty || !empty[col];
   const segments = session?.segments ?? [];
+  const hasFilters = Boolean(state.q.trim() || state.segment || state.status || state.icp || state.minFit || state.line || pathFilterKey !== "{}");
   const importing = importStatus === "pending" || importStatus === "running";
   const ownerName = (id?: string) => team?.find((u) => u._id === id)?.name;
 
@@ -263,7 +264,7 @@ function AccountsView() {
     <ViewFrame title={plural} actions={[
       { id: "accounts-refresh", label: "Refresh", icon: <RefreshCw className="size-3.5" />, onClick: () => load(true), disabled: pending },
       { id: "accounts-add", label: "Add records", onClick: () => setAdding(true), primary: true },
-    ]} secondaryActions={<CsvImport object="account" label={plural.toLowerCase()} className="view-action" />} filterReset={{ onClick: () => { setState(DEFAULTS); setSelected(new Set()); }, disabled: !state.q && !state.segment && !state.status && !state.icp && !state.minFit && !state.line && state.pv === DEFAULT_PV && state.sort === DEFAULTS.sort && state.dir === DEFAULTS.dir }} controls={<div className="flex items-start gap-2">
+    ]} secondaryActions={<CsvImport object="account" label={plural.toLowerCase()} className="view-action" />} filterReset={{ onClick: () => { setState(DEFAULTS); setSelected(new Set()); }, disabled: !hasFilters && state.pv === DEFAULT_PV && state.sort === DEFAULTS.sort && state.dir === DEFAULTS.dir }} controls={<div className="flex items-start gap-2">
         {/* The filters wrap on their own; Archived and Clear filters stay at the first row's trailing end. */}
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
 
@@ -368,8 +369,8 @@ function AccountsView() {
       ) : rows.length === 0 ? (
         <EmptyState
           icon={Building2}
-          title={importing ? "Your TAM is importing" : state.q || state.segment || state.status || state.icp || state.minFit ? "No accounts match" : "No accounts yet"}
-          description={importing ? "Accounts will appear here in a few seconds." : "Clear a filter, or start a new research session from the homepage."}
+          title={importing ? "Your TAM is importing" : hasFilters ? "No accounts match" : "No accounts yet"}
+          description={importing ? "Accounts will appear here in a few seconds." : hasFilters ? "Clear filters to see more accounts." : "Use Add records or Import CSV to get started."}
         />
       ) : (
         <>

@@ -59,3 +59,14 @@ export const ACTION_INTEGRATIONS: Readonly<Record<string, IntegrationFeature | r
 export function moduleRuntimeAvailable(manifest: { server?: string }, env: IntegrationEnv = process.env): boolean {
   return !manifest.server || integrationEnabled("recipeRuntime", env);
 }
+
+/**
+ * True on self-hosted deployments (Docker image, selfhost-deploy, or local/convex auth).
+ * Literal `process.env.*` accesses keep `scripts/selfhost/entrypoint.mjs`'s env scanner aware of them.
+ */
+export function isSelfHost(env?: IntegrationEnv): boolean {
+  const appEnvironment = env ? env.APP_ENVIRONMENT : process.env.APP_ENVIRONMENT;
+  const selfHostFlag = env ? env.NEXT_PUBLIC_CANON_SELFHOST : process.env.NEXT_PUBLIC_CANON_SELFHOST;
+  const auth = env ? env.CANON_AUTH : process.env.CANON_AUTH;
+  return appEnvironment === "selfhost" || selfHostFlag === "true" || auth === "local" || auth === "convex";
+}
