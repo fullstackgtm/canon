@@ -499,6 +499,7 @@ import type * as lib_research_watch from "../lib/research/watch.js";
 import type * as lib_research_webSearch from "../lib/research/webSearch.js";
 import type * as lib_researchAccess from "../lib/researchAccess.js";
 import type * as lib_researchEnrich from "../lib/researchEnrich.js";
+import type * as lib_researchFunnel from "../lib/researchFunnel.js";
 import type * as lib_researchPipeline from "../lib/researchPipeline.js";
 import type * as lib_roles from "../lib/roles.js";
 import type * as lib_runs from "../lib/runs.js";
@@ -1197,6 +1198,7 @@ declare const fullApi: ApiFromModules<{
   "lib/research/webSearch": typeof lib_research_webSearch;
   "lib/researchAccess": typeof lib_researchAccess;
   "lib/researchEnrich": typeof lib_researchEnrich;
+  "lib/researchFunnel": typeof lib_researchFunnel;
   "lib/researchPipeline": typeof lib_researchPipeline;
   "lib/roles": typeof lib_roles;
   "lib/runs": typeof lib_runs;

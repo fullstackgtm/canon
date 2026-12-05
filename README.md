@@ -89,6 +89,13 @@ under [Apache-2.0](engine/LICENSE). Everything else is licensed under
 The self-hosted image bundles the Convex open-source backend, which is licensed
 separately under FSL-1.1-Apache-2.0.
 
+## Trademarks
+
+The licenses cover the code, not the CanonCRM name or logo. You can run,
+customize and sell services around CanonCRM under its name. A changed version
+that you offer to the public needs its own name. [TRADEMARK.md](TRADEMARK.md)
+has the details.
+
 ## Set up your CRM with your agent
 
 After creating your owner, run these in the install directory on your Docker
