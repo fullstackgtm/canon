@@ -691,7 +691,11 @@ const registerCell = (v: unknown, field: FieldDef): FieldValue => {
   return v as FieldValue;
 };
 
-/** A register row (record-service column names) as a list row of `def`, a registerListDef. */
+/**
+ * A register row (record-service column names) as a list row of `def`, a registerListDef. Its version is its ledger
+ * stream's as last written back (contract 1.56.0), 0 for a row with no stream: the row's own `version` counts the
+ * service's writes, which a caller cannot check against.
+ */
 export function registerListRow(object: RegisterObject, def: ResolvedObjectDef, r: Readonly<Record<string, unknown>>): RegisterListRow {
   const updatedAt = Number(r.updatedAt);
   const deletedAt = r.deletedAt === null || r.deletedAt === undefined ? null : Number(r.deletedAt);
@@ -705,10 +709,10 @@ export function registerListRow(object: RegisterObject, def: ResolvedObjectDef, 
     const key = f.type === "formula" ? null : registerCustomKey(col);
     values[f.fieldId] = registerCell(f.type === "formula" ? r[col.column] : key ? custom[key] : r[registerColumn(object, col)], f);
   }
+  const stream = typeof r.stream === "string" && r.stream ? r.stream : null;
   return {
-    id: String(r.id), object, version: Number(r.version ?? 1), status: deletedAt === null ? "active" : "deleted",
-    title: String(r[object === "account" ? "name" : "fullName"] ?? ""), createdAt: updatedAt, updatedAt, deletedAt, values,
-    stream: typeof r.stream === "string" && r.stream ? r.stream : null,
+    id: String(r.id), object, version: stream ? Number(r.ledgerVersion ?? 0) : 0, status: deletedAt === null ? "active" : "deleted",
+    title: String(r[object === "account" ? "name" : "fullName"] ?? ""), createdAt: updatedAt, updatedAt, deletedAt, values, stream,
     ...(object === "contact" ? { accountId: typeof r.accountId === "string" ? r.accountId : "" } : {}),
   };
 }

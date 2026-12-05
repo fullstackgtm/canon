@@ -120,6 +120,12 @@ export function canSeeRecord(access: Access, object: string, hasOwner: boolean, 
   return ownerAdmitted(ownerScope(access, object, hasOwner), owner);
 }
 
+/** Refuse `op` on a register row the caller's role may not perform or see; a hidden row reads as missing. */
+export function requireRowAccess(access: Access, object: "account" | "contact", op: RecordOp, row: { ownerId?: string } | null) {
+  if (!may(access, object, op)) throw new ConvexError(`Your role cannot ${op} ${object === "account" ? "companies" : "people"}`);
+  if (row && !canSeeRecord(access, object, true, row.ownerId ?? null)) throw new ConvexError(`${object === "account" ? "Account" : "Contact"} not found`);
+}
+
 /** Whether the caller may perform `op` on records of `object`. A preview never writes. */
 export function may(access: Access, object: string, op: RecordOp): boolean {
   if (access.preview && op !== "read") return false;

@@ -386,6 +386,7 @@ import type * as lib_objects_leadConversion from "../lib/objects/leadConversion.
 import type * as lib_objects_lineItemRecords from "../lib/objects/lineItemRecords.js";
 import type * as lib_objects_lineItems from "../lib/objects/lineItems.js";
 import type * as lib_objects_listSpec from "../lib/objects/listSpec.js";
+import type * as lib_objects_methods from "../lib/objects/methods.js";
 import type * as lib_objects_metricSplit from "../lib/objects/metricSplit.js";
 import type * as lib_objects_moduleReport from "../lib/objects/moduleReport.js";
 import type * as lib_objects_orgDefs from "../lib/objects/orgDefs.js";
@@ -1085,6 +1086,7 @@ declare const fullApi: ApiFromModules<{
   "lib/objects/lineItemRecords": typeof lib_objects_lineItemRecords;
   "lib/objects/lineItems": typeof lib_objects_lineItems;
   "lib/objects/listSpec": typeof lib_objects_listSpec;
+  "lib/objects/methods": typeof lib_objects_methods;
   "lib/objects/metricSplit": typeof lib_objects_metricSplit;
   "lib/objects/moduleReport": typeof lib_objects_moduleReport;
   "lib/objects/orgDefs": typeof lib_objects_orgDefs;

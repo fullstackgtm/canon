@@ -146,6 +146,8 @@ const edgeResult = v.union(
   v.object({ status: v.literal("invalid"), message: v.string() }),
 );
 
+type DealPeopleCommand = { op: "setRole"; contactId: string; role: DealRole; reason?: string } | { op: "removeFromDeal"; contactId: string };
+
 /**
  * One person's change to a deal's people, in one transaction; a deal still on legacy rows is converted first. With
  * `crm`, the change is a CRM's role the person takes (useCrmRole): written with that CRM record as its source while
@@ -154,32 +156,37 @@ const edgeResult = v.union(
 export const apply = internalMutation({
   args: { orgId: v.id("organizations"), userId: v.id("users"), streamId: v.string(), command, crm: v.optional(v.string()) },
   returns: edgeResult,
-  handler: async (ctx, args): Promise<EdgeResult> => {
-    const user = await memberInOrg(ctx, args.userId, args.orgId);
-    const deal = user ? await dealOfStream(ctx, args.orgId, args.streamId) : null;
-    if (!user || !deal) throw new ConvexError("Deal not found");
-    const access = await requireWriteAccess(ctx, user);
-    if (!dealVisible(access, deal) || !may(access, "deal", "edit") || !mayEdit(user, deal)) {
-      throw new ConvexError("Only admins, managers and the deal's owner can change its people");
-    }
-    const store = edgeStore(ctx);
-    await seedDealRoles(store, args.orgId, args.streamId, (await legacyRows(ctx, deal._id)).map(asLegacy));
-    const { contactId } = args.command;
-    const claimId = args.crm ? ctx.db.normalizeId("parentDisagreements", args.crm) : null;
-    const claim = claimId ? await ctx.db.get(claimId) : null;
-    if (args.crm && (!claim || claim.orgId !== args.orgId || claim.association !== "deal_contact" || claim.accountId !== args.streamId
-      || claim.crmParentId !== contactId || args.command.op !== "setRole" || claim.crmLabel !== args.command.role)) {
-      return { status: "invalid", message: "What the CRM says changed. Reload the page." };
-    }
-    const source = claim ? { kind: claim.provider, ref: claim.crmRef } : { kind: "user" as const, ref: `user:${args.userId}` };
-    const edgeCtx = { orgId: args.orgId, source, actor: { kind: "user" as const, id: args.userId }, now: Date.now() };
-    const result = await applyEdgeCommand(store, edgeCtx, args.command.op === "setRole"
-      ? { op: "setRole", dealId: args.streamId, contactId, role: args.command.role, ...(args.command.reason ? { reason: args.command.reason } : {}) }
-      : { op: "removeFromDeal", dealId: args.streamId, contactId });
-    if (claim && result.status !== "invalid") await ctx.db.delete(claim._id);
-    return result;
-  },
+  handler: (ctx, args): Promise<EdgeResult> => changeDealPeople(ctx, args.orgId, args.userId, args.streamId, args.command, args.crm),
 });
+
+/** `apply`, the one writer of a person's change to a deal's people: the deal page's actions and the deal's methods (objects.call). */
+export async function changeDealPeople(
+  ctx: MutationCtx, orgId: Id<"organizations">, userId: Id<"users">, streamId: string, cmd: DealPeopleCommand, crm?: string,
+): Promise<EdgeResult> {
+  const user = await memberInOrg(ctx, userId, orgId);
+  const deal = user ? await dealOfStream(ctx, orgId, streamId) : null;
+  if (!user || !deal) throw new ConvexError("Deal not found");
+  const access = await requireWriteAccess(ctx, user);
+  if (!dealVisible(access, deal) || !may(access, "deal", "edit") || !mayEdit(user, deal)) {
+    throw new ConvexError("Only admins, managers and the deal's owner can change its people");
+  }
+  const store = edgeStore(ctx);
+  await seedDealRoles(store, orgId, streamId, (await legacyRows(ctx, deal._id)).map(asLegacy));
+  const { contactId } = cmd;
+  const claimId = crm ? ctx.db.normalizeId("parentDisagreements", crm) : null;
+  const claim = claimId ? await ctx.db.get(claimId) : null;
+  if (crm && (!claim || claim.orgId !== orgId || claim.association !== "deal_contact" || claim.accountId !== streamId
+    || claim.crmParentId !== contactId || cmd.op !== "setRole" || claim.crmLabel !== cmd.role)) {
+    return { status: "invalid", message: "What the CRM says changed. Reload the page." };
+  }
+  const source = claim ? { kind: claim.provider, ref: claim.crmRef } : { kind: "user" as const, ref: `user:${userId}` };
+  const edgeCtx = { orgId, source, actor: { kind: "user" as const, id: userId }, now: Date.now() };
+  const result = await applyEdgeCommand(store, edgeCtx, cmd.op === "setRole"
+    ? { op: "setRole", dealId: streamId, contactId, role: cmd.role, ...(cmd.reason ? { reason: cmd.reason } : {}) }
+    : { op: "removeFromDeal", dealId: streamId, contactId });
+  if (claim && result.status !== "invalid") await ctx.db.delete(claim._id);
+  return result;
+}
 
 /**
  * Put several people on a deal in their roles, as `apply` does one at a time (a CSV import's Contacts column). A deal
@@ -207,7 +214,7 @@ export async function setDealRoles(
   return { changed, error: null };
 }
 
-async function change(ctx: ActionCtx, streamId: string, cmd: { op: "setRole"; contactId: string; role: DealRole; reason?: string } | { op: "removeFromDeal"; contactId: string }, crm?: string): Promise<EdgeResult> {
+async function change(ctx: ActionCtx, streamId: string, cmd: DealPeopleCommand, crm?: string): Promise<EdgeResult> {
   const caller = await requireCaller(ctx);
   // A deal's people are the deal's: the caller edits deals and sees this one (CP14). A person added must be one they see.
   if (!may(caller.access, "deal", "edit")) throw new ConvexError("Your role cannot edit deal records");

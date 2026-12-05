@@ -4,17 +4,17 @@
  * through `save` in lib/objects/write.ts inside one mutation.
  */
 import { can, refusal } from "./lib/capabilities";
-import { ConvexError, v } from "convex/values";
+import { ConvexError, v, type Infer } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
-import { action, internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
-import { currentMemberInOrg, getCurrentUser, requireUser, userBelongsToOrg } from "./lib";
-import { accessFor, entitySight, recordVisible, requireWriteAccess, roleIn, sightJudge, workspaceMembers } from "./permissions";
+import { agentClientOf, currentMemberInOrg, getCurrentUser, memberInOrg, requireUser, userBelongsToOrg } from "./lib";
+import { accessFor, dealVisible, entitySight, recordVisible, requireWriteAccess, roleIn, sightJudge, workspaceMembers } from "./permissions";
 import { metadataFields } from "./lib/metadataFields";
-import { admitThenRead } from "./lib/scopedRecordClient";
-import { canSeeRecord, hiddenFields, may, refuseLockedWrite, withoutHidden, type Access, type RecordOp } from "./lib/access";
-import { orgObjectDefs, scheduleNudge, shardHeads } from "./ledgerFeed";
+import { admitThenRead, visibleIds } from "./lib/scopedRecordClient";
+import { canSeeRecord, hiddenFields, may, ownerScope, refuseLockedWrite, requireRowAccess, withoutHidden, type Access, type RecordOp } from "./lib/access";
+import { hasRecordService, orgObjectDefs, scheduleNudge, shardHeads } from "./ledgerFeed";
 import { scheduleDealHistory } from "./dealHistory";
 import { scheduleWebhookFanout } from "./recordWebhooks";
 import { scheduleAutomationFanout } from "./lib/automationWake";
@@ -31,12 +31,15 @@ import { activityReportDef } from "./lib/objects/reportSpec";
 import { ACTIVITY_OBJECT, isCustomObjectName } from "../modules/kernel/reportLanguage";
 import type { FoldState, LedgerEntry } from "./lib/objects/fold";
 import { project, titleOf } from "./lib/objects/fold";
-import { indexObjectDef, isLedgerObjectName, plainObjectDef, STANDARD_OBJECTS, type ResolvedObjectDef } from "./lib/objects/registry";
+import { indexObjectDef, isLedgerObjectName, plainObjectDef, STANDARD_OBJECTS, type DealRole, type ResolvedObjectDef } from "./lib/objects/registry";
 import { archivedObjectNames, loadOrgObject } from "./lib/objects/orgDefs";
 import * as objectValidators from "./lib/objects/validators";
 import { listFilter } from "../modules/kernel/reportValidators";
 import { fromStored, toStored } from "./lib/objects/validators";
-import { partySyncHasBudget, saveDealLifecycle } from "./canon";
+import { checkRecordEditIn, partyStores, partySyncHasBudget, saveDealLifecycle, saveRecordEditIn, survivorOf } from "./canon";
+import { findRecordStream, isLedgerEditField, isStandardEditField, ledgerEditValues, ledgerOwnerRow, standing, type RecordPatch } from "./lib/canon/partyLedger";
+import { ID } from "./lib/canon/identity";
+import { markOnboardingStep } from "./onboarding";
 import { saveDealEdit } from "./deals";
 import type { FactValue } from "./lib/canon/policy";
 import { coerce } from "./lib/objects/registry";
@@ -46,6 +49,12 @@ import { currentLines, parentDeal } from "./lib/objects/lineItemRecords";
 import { lineProblem, lineTotal, MAX_DEAL_LINES, orderedProducts } from "./lib/objects/lineItems";
 import { createOnce, createdOrProposed } from "./lib/idempotency";
 import { admitRegisterIds, referenceErrors } from "./lib/recordReferences";
+import { admitMethod, admitRecord, methodOf, methodsOf, type Method, type MethodCaller, type MethodKey, type MethodObject, type MethodRecord, type MethodResult } from "./lib/objects/methods";
+import { isRecordRef, refsIn, valueProblems } from "../modules/kernel/schema";
+import { targetObjectOf, type ActivityObject } from "./lib/activities";
+import { ACTIVITY_TARGETS_MAX } from "./lib/objects/associations";
+import { changeDealPeople, dealOfStream } from "./dealCommittee";
+import { logAs } from "./activityTargets";
 
 /** Entries `get` folds for a record with no hot row. */
 const GET_FOLD_CAP = 1000;
@@ -85,13 +94,31 @@ const VIEWABLE_ENTITY_TYPES: Readonly<Record<string, string>> = {
 const inputValues = v.record(v.string(), objectValidators.fieldValue);
 const userSource = v.union(v.literal("user"), ...AGENT_SOURCES.map((k) => v.literal(k)));
 
+const writeError = v.array(v.object({ field: v.string(), message: v.string(), rule: v.optional(v.string()), retryable: v.optional(v.boolean()) }));
+
 const saveResult = v.union(
   v.object({ status: v.union(v.literal("applied"), v.literal("proposed")), streamId: v.string(), version: v.number(), shard: v.number(), seq: v.number() }),
   v.object({ status: v.literal("unchanged"), streamId: v.string(), version: v.number() }),
   v.object({ status: v.literal("conflict"), streamId: v.string(), version: v.number(), expectedVersion: v.number() }),
   // `retryable`: a unique value another record holds (lib/objects/write.ts), refused for now rather than for good.
-  v.object({ status: v.literal("invalid"), errors: v.array(v.object({ field: v.string(), message: v.string(), rule: v.optional(v.string()), retryable: v.optional(v.boolean()) })) }),
+  v.object({ status: v.literal("invalid"), errors: writeError }),
 );
+
+/** An account write's answer (writeAccount): `id` is its register id (acc_…), the id callers name it by. */
+const accountWriteResult = v.union(
+  v.object({ status: v.literal("applied"), id: v.string(), streamId: v.string(), version: v.number(), shard: v.number(), seq: v.number() }),
+  v.object({ status: v.literal("unchanged"), id: v.string(), streamId: v.string(), version: v.number() }),
+  v.object({ status: v.literal("conflict"), id: v.string(), streamId: v.string(), version: v.number(), expectedVersion: v.number() }),
+);
+type AccountWriteResult = Infer<typeof accountWriteResult> | Extract<SaveResult, { status: "invalid" }>;
+const writeResult = v.union(saveResult, accountWriteResult);
+
+/**
+ * An account with no stream yet, or whose owner only its register row knows: records.edit reads the row and writes
+ * it, until objects.writeScoped reads unworked rows itself (docs/object-contract.md W5).
+ */
+export const PROMOTION_REQUIRED = "promotion_required";
+const promotionRequired = (id: string) => new ConvexError({ code: PROMOTION_REQUIRED, message: "Write this account with records.edit", id });
 
 const recordView = v.object({
   streamId: v.id("canonEntities"),
@@ -423,12 +450,72 @@ const writeArgs = {
   sourceKind: v.optional(userSource),
   evidence: v.optional(v.string()),
   confidence: v.optional(v.number()),
-  /** A create's Idempotency-Key (lib/idempotency.ts). */
+  /** A create's Idempotency-Key (lib/idempotency.ts), or an account edit's. */
   idempotencyKey: v.optional(v.string()),
+  /** An account's register id (acc_…) or stream id. */
+  id: v.optional(v.string()),
 };
-type WriteArgs = { object: string; streamId?: Id<"canonEntities">; values: Record<string, unknown>; expectedVersion?: number; sourceKind?: SaveOpts["sourceKind"]; evidence?: string; confidence?: number; idempotencyKey?: string };
+type WriteArgs = { object: string; streamId?: Id<"canonEntities">; id?: string; values: Record<string, unknown>; expectedVersion?: number; sourceKind?: SaveOpts["sourceKind"]; evidence?: string; confidence?: number; idempotencyKey?: string };
 
-async function writeAs(ctx: MutationCtx, args: WriteArgs, admitted: ReadonlySet<string>): Promise<SaveResult> {
+/** The stream an account id names (a register id or a stream id) with its register id, when it has a stream and a register id. */
+async function accountStream(ctx: MutationCtx, orgId: Id<"organizations">, id: string): Promise<{ streamId: string; recordId: string } | null> {
+  const s = partyStores(ctx);
+  const named = ctx.db.normalizeId("canonEntities", id);
+  if (!named) {
+    const streamId = await findRecordStream(s, orgId, "account", id);
+    return streamId ? { streamId, recordId: id } : null;
+  }
+  const streamId = await survivorOf(ctx, named);
+  const entity = await ctx.db.get(streamId);
+  if (!entity || entity.orgId !== orgId || entity.entityType !== "account" || !(await s.objects.readEntries(streamId, 0, 1)).length) return null;
+  const ids = await s.objects.externalIdsOf(streamId, 50);
+  const recordId = ids.find((x) => x.provider === ID.recordAccount)?.externalId ?? (entity.projectionTable === "recordAccounts" ? entity.projectionId : undefined);
+  return recordId ? { streamId, recordId } : null;
+}
+
+/**
+ * A person's edit of a worked account in this one transaction (docs/object-contract.md W1): the checks and side
+ * effects of records.edit, without its record-service calls. The projector writes the values back to the register row.
+ */
+async function writeAccount(ctx: MutationCtx, args: WriteArgs, admitted: ReadonlySet<string>): Promise<AccountWriteResult> {
+  const user = await requireUser(ctx);
+  const access = await requireWriteAccess(ctx, user);
+  const id = args.id ?? args.streamId;
+  if (!id) throw new ConvexError("Add companies with records.upsert");
+  if (args.sourceKind && args.sourceKind !== "user") throw new ConvexError("source applies to ledger objects, not companies and people");
+  requireRowAccess(access, "account", "edit", null);
+  refuseLockedWrite(access, "account", Object.keys(args.values));
+  // Without a record service nothing writes the ledger's values back to the register row: records.edit writes both.
+  if (!hasRecordService()) throw promotionRequired(id);
+  const found = await accountStream(ctx, user.orgId, id);
+  if (!found) throw promotionRequired(id);
+  // A role that sees every company is judged the same whoever owns one, so it needs no owner from the stream.
+  const row = ledgerOwnerRow(await standing(partyStores(ctx), user.orgId, "account", found.streamId)) ?? (ownerScope(access, "account", true) === null ? {} : null);
+  if (!row) throw promotionRequired(found.recordId);
+  requireRowAccess(access, "account", "edit", row);
+  const patch = args.values as RecordPatch;
+  const unknown = Object.keys(patch).filter((field) => !isLedgerEditField("account", field));
+  if (unknown.length) return { status: "invalid", errors: unknown.map((field) => ({ field, message: `${field} is not edited here` })) };
+  const key = args.idempotencyKey ?? `objects.write:${user._id}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+  const edit = { orgId: user.orgId, object: "account" as const, recordId: found.recordId, idempotencyKey: key, streamId: found.streamId };
+  const checked = await checkRecordEditIn(ctx, { ...edit, patch, references: { userId: user._id, admitted: [...admitted] } });
+  const errors = [...(checked.unnamed ?? []), ...checked.refused];
+  if (errors.length) return { status: "invalid", errors };
+  const { result, rejected } = await saveRecordEditIn(ctx, {
+    ...edit, userId: user._id, patch: checked.patch, ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}),
+  });
+  if (result.status === "invalid") return { status: "invalid", errors: result.errors };
+  if (rejected.length || result.status === "deferred" || result.status === "proposed") throw new ConvexError(`Not saved: ${rejected.map((e) => e.message).join("; ") || result.status}`);
+  if (result.status === "conflict") return { status: "conflict", id: found.recordId, streamId: found.streamId, version: result.version, expectedVersion: result.expectedVersion };
+  if ("status" in patch || "ownerId" in patch) await markOnboardingStep(ctx, user.orgId, "triage_tam");
+  return result.status === "applied"
+    ? { status: "applied", id: found.recordId, streamId: found.streamId, version: result.version, shard: result.shard, seq: result.seq }
+    : { status: "unchanged", id: found.recordId, streamId: found.streamId, version: result.version };
+}
+
+async function writeAs(ctx: MutationCtx, args: WriteArgs, admitted: ReadonlySet<string>): Promise<SaveResult | AccountWriteResult> {
+  if (args.object === "account") return writeAccount(ctx, args, admitted);
+  if (args.id !== undefined) throw new ConvexError("id names an account; pass streamId");
   const user = await requireUser(ctx);
   requireEditable(args.object);
   if (args.streamId && args.idempotencyKey !== undefined) throw new ConvexError("idempotencyKey applies to creates");
@@ -455,24 +542,150 @@ async function writeAs(ctx: MutationCtx, args: WriteArgs, admitted: ReadonlySet<
  */
 export const write = mutation({
   args: writeArgs,
-  returns: saveResult,
+  returns: writeResult,
   handler: (ctx, args) => writeAs(ctx, args, new Set()),
 });
 
 export const writeAdmitted = internalMutation({
   args: { ...writeArgs, admitted: v.array(v.string()) },
-  returns: saveResult,
+  returns: writeResult,
   handler: (ctx, { admitted, ...args }) => writeAs(ctx, args, new Set(admitted)),
 });
 
 /** objects.write with the companies and people its values name admitted through the caller's scoped client. */
 export const writeScoped = action({
   args: writeArgs,
-  returns: saveResult,
-  handler: async (ctx, args): Promise<SaveResult> => {
+  returns: writeResult,
+  handler: async (ctx, args): Promise<SaveResult | AccountWriteResult> => {
     const caller = await requireCaller(ctx);
     const admitted = await admitRegisterIds(callerClient(ctx, caller), caller.orgId, args.values);
     return ctx.runMutation(internal.objects.writeAdmitted, { ...args, admitted });
+  },
+});
+
+const callArgs = { object: v.string(), id: v.string(), method: v.string(), args: v.optional(v.record(v.string(), v.any())), idempotencyKey: v.optional(v.string()) };
+type CallRequest = { object: string; id: string; method: string; args?: Record<string, unknown>; idempotencyKey?: string };
+const methodResult = v.union(
+  v.object({ status: v.union(v.literal("applied"), v.literal("unchanged")), id: v.string(), created: v.optional(v.object({ object: v.string(), id: v.string() })) }),
+  v.object({ status: v.literal("invalid"), id: v.string(), errors: v.array(v.object({ field: v.optional(v.string()), message: v.string() })) }),
+);
+
+function requireMethod(object: string, name: string): Method {
+  const method = methodOf(object, name);
+  if (!method) throw new ConvexError(`${object} has no method ${name}; objects.describe lists its methods`);
+  return method;
+}
+
+const REF_OBJECT = { companies: "account", people: "contact" } as const;
+const stringsIn = (value: unknown): string[] =>
+  typeof value === "string" ? [value] : Array.isArray(value) ? value.flatMap(stringsIn) : value && typeof value === "object" ? Object.values(value).flatMap(stringsIn) : [];
+const argsDecl = (method: Method) => method.decl.args ?? { type: "object" as const, value: {} };
+
+/** The company and person ids a call names: its target, its declared refs, and its field `values` (trimmed, as admitRegisterIds reads them). */
+const registerIdsOf = (method: Method, call: CallRequest) => [
+  call.id,
+  ...refsIn(call.args ?? {}, argsDecl(method)).filter((r) => isRecordRef(r.ref.to)).map((r) => r.id),
+  ...stringsIn(call.args?.values),
+].map((id) => id.trim()).filter((id) => /^(acc|con)_/.test(id));
+
+async function seenDeals(ctx: MutationCtx, user: Caller, access: Access, ids: readonly string[]): Promise<Set<string>> {
+  const seen = new Set<string>();
+  for (const id of new Set(ids)) {
+    const deal = await dealOfStream(ctx, user.orgId, id);
+    if (deal && dealVisible(access, deal)) seen.add(id);
+  }
+  return seen;
+}
+
+/**
+ * The member admitMethod judges: in a "view as" preview, the member previewed, so `describe` answers as their role
+ * would. A member who left the workspace holds no capabilities.
+ */
+export async function methodMember(ctx: QueryCtx, user: Caller & { capabilities?: readonly string[] }, access: Access): Promise<MethodCaller["member"]> {
+  if (!access.preview) return user;
+  return (await memberInOrg(ctx, access.preview.asUserId as Id<"users">, user.orgId)) ?? { role: access.role, capabilities: [] };
+}
+
+const RECORD_OF: Record<MethodObject, (ctx: MutationCtx, user: Caller, access: Access, id: string, admitted: ReadonlySet<string>) => Promise<MethodRecord | null>> = {
+  deal: async (ctx, user, access, id) => {
+    const deal = await dealOfStream(ctx, user.orgId, id);
+    return deal && { seen: dealVisible(access, deal), ownerId: deal.primaryRepId ?? null };
+  },
+  account: async (_ctx, _user, _access, id, admitted) => (targetObjectOf(id) === "account" && admitted.has(id) ? { seen: true, ownerId: null } : null),
+  contact: async (_ctx, _user, _access, id, admitted) => (targetObjectOf(id) === "contact" && admitted.has(id) ? { seen: true, ownerId: null } : null),
+};
+
+type Handler = (ctx: MutationCtx, user: Caller, call: CallRequest & { args: Record<string, unknown> }, admitted: ReadonlySet<string>) => Promise<MethodResult>;
+
+const dealPeople = (op: "setRole" | "removeFromDeal"): Handler => async (ctx, user, { id, args, idempotencyKey }) => {
+  if (idempotencyKey !== undefined) throw new ConvexError("idempotencyKey applies to a method that creates a record");
+  const contactId = String(args.contactId);
+  const result = await changeDealPeople(ctx, user.orgId, user._id, id, op === "setRole"
+    ? { op, contactId, role: args.role as DealRole, ...(typeof args.reason === "string" && args.reason ? { reason: args.reason } : {}) }
+    : { op, contactId });
+  return result.status === "invalid" ? { status: "invalid", id, errors: [{ message: result.message }] } : { status: result.status, id };
+};
+
+const logActivity: Handler = async (ctx, user, { object, id, args, idempotencyKey }, admitted) => {
+  const kind = args.kind as ActivityObject;
+  const also = (key: string, target: string) => ((args[key] as string[] | undefined) ?? []).map((otherId) => ({ object: target, id: otherId }));
+  const targets = [{ object, id }, ...also("accounts", "account"), ...also("contacts", "contact"), ...also("deals", "deal")];
+  if (new Set(targets.map((t) => t.id)).size > ACTIVITY_TARGETS_MAX) return { status: "invalid", id, errors: [{ message: `An activity can be about at most ${ACTIVITY_TARGETS_MAX} records` }] };
+  const result = await logAs(ctx, { object: kind, values: args.values as Record<string, unknown>, targets, ...(idempotencyKey !== undefined ? { idempotencyKey } : {}) }, admitted);
+  if (result.status === "invalid") return { status: "invalid", id, errors: result.errors.map(({ field, message }) => ({ field, message })) };
+  if (result.status !== "applied") throw new ConvexError(`Logging the activity answered ${result.status}`);
+  return { status: "applied", id, created: { object: kind, id: result.streamId } };
+};
+
+const METHOD_HANDLERS: Record<MethodKey, Handler> = {
+  "deal.setRole": dealPeople("setRole"),
+  "deal.removeRole": dealPeople("removeFromDeal"),
+  "account.logActivity": logActivity,
+  "contact.logActivity": logActivity,
+  "deal.logActivity": logActivity,
+};
+
+async function callAs(ctx: MutationCtx, call: CallRequest, admitted: ReadonlySet<string> | null): Promise<MethodResult> {
+  const user = await requireUser(ctx);
+  const method = requireMethod(call.object, call.method);
+  if (admitted === null && registerIdsOf(method, call).length) throw new ConvexError("This call names a company or person: run it with objects.callScoped");
+  const access = await accessFor(ctx, user);
+  const caller = { access, member: await methodMember(ctx, user, access), agent: await agentClientOf(ctx) };
+  const seen = admitted ?? new Set<string>();
+  const refused = admitMethod(caller, method) ?? admitRecord(caller, method, await RECORD_OF[method.object](ctx, user, access, call.id, seen));
+  if (refused) throw new ConvexError(refused);
+  const args = call.args ?? {};
+  const deals = await seenDeals(ctx, user, access, refsIn(args, argsDecl(method)).filter((r) => r.ref.to === "deals").map((r) => r.id));
+  const problems = valueProblems(args, argsDecl(method), "args", (ref, id) => ref.to === "deals" ? deals.has(id) : isRecordRef(ref.to) && targetObjectOf(id) === REF_OBJECT[ref.to] && seen.has(id));
+  if (problems.length) return { status: "invalid", id: call.id, errors: problems.map((message) => ({ message })) };
+  return METHOD_HANDLERS[method.key](ctx, user, { ...call, args }, seen);
+}
+
+/** Run a method that names no company or person, in one mutation. */
+export const call = mutation({
+  args: callArgs,
+  returns: methodResult,
+  handler: (ctx, args) => callAs(ctx, args, null),
+});
+
+export const callAdmitted = internalMutation({
+  args: { ...callArgs, admitted: v.array(v.string()) },
+  returns: methodResult,
+  handler: (ctx, { admitted, ...args }) => callAs(ctx, args, new Set(admitted)),
+});
+
+/** Run any method: the companies and people it names are admitted through the caller's scoped client, then one mutation runs it. */
+export const callScoped = action({
+  args: callArgs,
+  returns: methodResult,
+  handler: async (ctx, args): Promise<MethodResult> => {
+    const caller = await requireCaller(ctx);
+    const call = { ...args, id: args.id.trim() };
+    const ids = registerIdsOf(requireMethod(call.object, call.method), call);
+    const client = callerClient(ctx, caller);
+    const of = (object: "account" | "contact") => ids.filter((id) => targetObjectOf(id) === object);
+    const admitted = [...await visibleIds(client, caller.orgId, "account", of("account")), ...await visibleIds(client, caller.orgId, "contact", of("contact"))];
+    return ctx.runMutation(internal.objects.callAdmitted, { ...call, admitted });
   },
 });
 
@@ -740,7 +953,7 @@ export const describe = query({
     const object = args.object;
     const access = user ? await accessFor(ctx, user) : null;
     // Activities are a report-only object (lib/objects/reportSpec.ts): described for the report builder, never listed or edited.
-    if (user && object === ACTIVITY_OBJECT) return { ...toStored(plainObjectDef(activityReportDef())), pages: false, register: false, readable: false, versionRequired: false, writable: false, canCreate: false, canDelete: false, readOnlyFields: [] as string[] };
+    if (user && object === ACTIVITY_OBJECT) return { ...toStored(plainObjectDef(activityReportDef())), pages: false, register: false, readable: false, versionRequired: false, writable: false, canCreate: false, canDelete: false, readOnlyFields: [] as string[], methods: [] };
     if (!user || !isLedgerObjectName(object)) return null;
     const register = isRegisterObject(object);
     // An org's own object that does not exist, or is archived, is not there for pages, the API or the tools.
@@ -748,6 +961,8 @@ export const describe = query({
     if (!def || def.archivedAt !== undefined) return null;
     return toStored(describeObject({
       object, def, access, withheld: access ? (await metadataFields(ctx, user.orgId, access)).get(object) : undefined, dealsWrite: can(user, "deals.write"),
+      // Whether the caller is an agent changes the answer only for a method an agent may not run.
+      member: access ? await methodMember(ctx, user, access) : user, agent: methodsOf(object).some((m) => m.decl.agent === "human") ? await agentClientOf(ctx) : null,
       // The ICP columns pick from the workspace's saved ICPs, by name.
       icpOptions: register ? (await readIcps(ctx, user.orgId)).map((i) => ({ value: i.key, label: i.name, active: true })) : [],
       aiSlugs: register ? await aiFieldSlugs(ctx, user.orgId) : new Set(),
@@ -808,6 +1023,57 @@ export const hotRows = query({
     return out;
   },
 });
+
+const partyObject = v.union(v.literal("account"), v.literal("contact"));
+const registerNow = v.union(v.null(), v.object({ version: v.number(), title: v.union(v.string(), v.null()), updatedAt: v.number(), values: v.record(v.string(), objectValidators.fieldValue) }));
+
+/**
+ * A company or person read by its register id, as Convex has it (docs/object-contract.md D7). The register reports the
+ * stream version the projector last wrote back (`version`); when the stream is past it, a write the projector has
+ * not reached yet, this answers the stream's version with the fields a person edits that the stream resolved, so a
+ * read just after a write never reports the older version. A field or title the stream never resolved is left as
+ * the register has it. Null when the register is current, or when the record as it now stands is one the caller no
+ * longer sees: the register row their client listed may trail a change of owner. Fields hidden from their role stay out.
+ */
+export const registerRowNow = internalQuery({
+  args: { object: partyObject, id: v.string(), stream: v.union(v.string(), v.null()), version: v.number() },
+  returns: registerNow,
+  handler: async (ctx, args) => {
+    const user = await getCurrentUser(ctx);
+    if (!user) return null;
+    const streamId = (args.stream ? ctx.db.normalizeId("canonEntities", args.stream) : null) ?? await registerStreamOf(ctx, user.orgId, args.object, args.id);
+    if (!streamId) return null;
+    const hot = await ctx.db.query("recordRows").withIndex("by_orgId_streamId", (q) => q.eq("orgId", user.orgId).eq("streamId", streamId)).unique();
+    // Companies and people keep a hot row only once read or saved: without one, the stream's last entry is its version.
+    const head = hot?.version ?? (await ctx.db.query("ledgerEntries").withIndex("by_streamId_version", (q) => q.eq("streamId", streamId)).order("desc").first())?.version ?? 0;
+    if (head <= args.version) return null;
+    const defs = new Map<string, ResolvedObjectDef>();
+    const record = await view(ctx, user.orgId, streamId, GET_FOLD_CAP, defs, true);
+    if (!record || record.object !== args.object) return null;
+    const access = await accessFor(ctx, user);
+    if (record.meta.ownerId?.factId && !canSeeRecord(access, args.object, true, record.values.ownerId ?? null)) return null;
+    const shown = forCaller(access, record);
+    const def = defs.get(args.object)!;
+    const values = ledgerEditValues(args.object, def, shown) as typeof shown.values;
+    return { version: record.version, title: record.meta[def.titleFieldId]?.factId ? record.title : null, updatedAt: record.updatedAt, values };
+  },
+});
+
+/** The stream a register row with no `stream` on it may still have: the projector has not linked it, or there is no record service. */
+async function registerStreamOf(ctx: QueryCtx, orgId: Id<"organizations">, object: "account" | "contact", id: string): Promise<Id<"canonEntities"> | null> {
+  const projected = await ctx.db.query("canonEntities").withIndex("by_orgId_projectionId", (q) => q.eq("orgId", orgId).eq("projectionId", id)).first();
+  if (projected) return projected.entityType === object ? projected._id : null;
+  const named = await ctx.db.query("canonExternalIds")
+    .withIndex("by_orgId_provider_externalId", (q) => q.eq("orgId", orgId).eq("provider", object === "account" ? ID.recordAccount : ID.recordContact).eq("externalId", id))
+    .first();
+  return named?.entityId ?? null;
+}
+
+/** A register row with registerRowNow's answer laid over it. */
+async function registerRowAsOf<R extends { id: string; version: number; stream: string | null; title: string; updatedAt: number; values: ListRow["values"] }>(ctx: ActionCtx, object: "account" | "contact", row: R): Promise<R> {
+  const now = await ctx.runQuery(internal.objects.registerRowNow, { object, id: row.id, stream: row.stream, version: row.version });
+  return now ? { ...row, version: now.version, title: now.title ?? row.title, updatedAt: now.updatedAt, values: { ...row.values, ...now.values } } : row;
+}
 
 /**
  * The custom fields (`custom.<slug>`) of contact streams, by stream id, for outbound audiences.
@@ -1027,7 +1293,12 @@ export const list = action({
         (await ctx.runQuery(internal.dealCommittee.dealsOfContact, { orgId: caller.orgId as Id<"organizations">, contactId, access: caller.access })).map((d) => d.streamId));
       return { ...page, rows };
     });
-    if (isRegisterObject(object)) return asListError(() => client.listRegister(caller.orgId, object, req));
+    if (isRegisterObject(object)) return asListError(async () => {
+      const page = await client.listRegister(caller.orgId, object, req);
+      // One record read by id (its page, the record API's get) reports the version a write just answered.
+      const byId = req.filter?.length === 1 && req.filter[0].field === "id" && req.filter[0].op === "eq";
+      return byId && page.rows.length === 1 ? { ...page, rows: [await registerRowAsOf(ctx, object, page.rows[0])] } : page;
+    });
     return asListError(() => client.listObjects(caller.orgId, object, req));
   },
 });
@@ -1139,10 +1410,18 @@ export const read = action({
     const record: Awaited<ReturnType<typeof view>> = await admitThenRead(client, caller.orgId,
       (admitted) => ctx.runQuery(internal.objects.readById, { id, admitted }));
     if (record) return record;
+    // A company or person with no stream reads at version 0; a linked one at its stream's version, as a list reads it.
+    // When the stream is past the register, its standard fields come with its version, so the two always match.
+    const asOf = async <R extends { id: string; stream?: string; ledgerVersion?: number }>(object: "account" | "contact", row: R): Promise<R & { version: number }> => {
+      const base = row.stream ? row.ledgerVersion ?? 0 : 0;
+      const now = await ctx.runQuery(internal.objects.registerRowNow, { object, id: row.id, stream: row.stream ?? null, version: base });
+      if (!now) return { ...row, version: base };
+      return { ...row, ...Object.fromEntries(Object.entries(now.values).filter(([field]) => isStandardEditField(object, field))), version: now.version };
+    };
     const account = await client.get(caller.orgId, id);
-    if (account) return account;
+    if (account) return { ...account, account: await asOf("account", account.account) };
     const contact = await client.getContact(caller.orgId, id);
-    return contact ? { contact } : null;
+    return contact ? { contact: await asOf("contact", contact) } : null;
   },
 });
 

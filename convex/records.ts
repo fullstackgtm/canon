@@ -6,14 +6,16 @@
  * `fakeRecord*` tables below, so dev edits persist across reloads.
  */
 import { can, refusal } from "./lib/capabilities";
-import { ConvexError, v } from "convex/values";
+import { ConvexError, v, type Infer } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 import { action, internalMutation, internalQuery, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser } from "./lib";
 import { accessFor } from "./permissions";
-import { canSeeRecord, may, permissionOf, refuseLockedWrite, type Access, type RecordOp } from "./lib/access";
+import { permissionOf, refuseLockedWrite, requireRowAccess, type Access, type RecordOp } from "./lib/access";
+
+export { requireRowAccess };
 import { scopedRecordClient } from "./lib/scopedRecordClient";
 import { peopleFilterClient } from "./lib/peopleFilterClient";
 import { editPartyRecord, foundEmailEdit, isLedgerEditField, writeFoundEmail, type RecordAccountSnapshot, type RecordContactSnapshot, type RecordEditPorts, type RecordPatch } from "./lib/canon/partyLedger";
@@ -432,12 +434,6 @@ export function principalClient(ctx: ActionCtx, orgId: string, accesses: readonl
     ctx.runQuery(internal.dealCommittee.filterMemberIds, { orgId: orgId as Id<"organizations">, streams, accesses: [...accesses] }));
 }
 
-/** Refuse `op` on a register row the caller's role may not perform or see; a hidden row reads as missing. */
-export function requireRowAccess(access: Access, object: "account" | "contact", op: RecordOp, row: { ownerId?: string } | null) {
-  if (!may(access, object, op)) throw new ConvexError(`Your role cannot ${op} ${object === "account" ? "companies" : "people"}`);
-  if (row && !canSeeRecord(access, object, true, row.ownerId ?? null)) throw new ConvexError(`${object === "account" ? "Account" : "Contact"} not found`);
-}
-
 // ───────────────────────────── Public actions ─────────────────────────────
 
 export const list = action({
@@ -574,6 +570,8 @@ export const edit = action({
     id: v.string(),
     patch: v.record(v.string(), fieldValue),
     idempotencyKey: v.string(),
+    /** The version the record must be at, 0 for one with no stream yet: else a `version_conflict` error and nothing is written. */
+    expectedVersion: v.optional(v.number()),
   },
   handler: async (ctx, args): Promise<{ version: number }> => {
     const caller = await requireCaller(ctx);
@@ -587,7 +585,11 @@ export const edit = action({
 
 const bulkResult = v.object({
   streamId: v.string(),
-  result: v.object({ status: v.string(), errors: v.optional(v.array(v.object({ field: v.string(), message: v.string(), rule: v.optional(v.string()), retryable: v.optional(v.boolean()) }))) }),
+  result: v.object({
+    status: v.string(), errors: v.optional(v.array(v.object({ field: v.string(), message: v.string(), rule: v.optional(v.string()), retryable: v.optional(v.boolean()) }))),
+    /** An archive or restore's version, or with `conflict` the version the record is at. */
+    version: v.optional(v.number()), expectedVersion: v.optional(v.number()),
+  }),
 });
 
 /**
@@ -607,11 +609,14 @@ export const bulkRegister = action({
     ids: v.array(v.string()),
     values: v.optional(v.record(v.string(), fieldValue)),
     batchKey: v.string(),
+    /** One record's archive or restore only: the version it must be at, 0 for a row with no stream yet. */
+    expectedVersion: v.optional(v.number()),
   },
   returns: v.object({ results: v.array(bulkResult), unprocessed: v.array(v.string()) }),
   handler: async (ctx, args) => {
     if (args.ids.length > BULK_MAX) throw new ConvexError(`Save at most ${BULK_MAX} records at a time`);
     if (args.op === "update" && !args.values) throw new ConvexError("An update needs values");
+    if (args.expectedVersion !== undefined && (args.op === "update" || args.ids.length !== 1)) throw new ConvexError("expectedVersion applies to one record's archive or restore");
     const caller = await requireCaller(ctx);
     requireRowAccess(caller.access, args.object, args.op === "update" ? "edit" : "delete", null);
     if (args.op !== "update" && !can(caller, "deals.write")) {
@@ -622,7 +627,7 @@ export const bulkRegister = action({
     if (unknown.length) throw new ConvexError(`${unknown.join(", ")} is not edited here`);
     const client = clientFor(ctx);
     const orgId = caller.orgId as Id<"organizations">;
-    const results: Array<{ streamId: string; result: { status: string; errors?: Array<{ field: string; message: string }> } }> = [];
+    const results: Array<Infer<typeof bulkResult>> = [];
     for (const id of new Set(args.ids)) {
       try {
         if (args.op === "update") {
@@ -640,8 +645,10 @@ export const bulkRegister = action({
           ...(row.stream ? { streamId: row.stream } : {}),
           // An unworked row is promoted from the row as it is now, so its stream starts from what the list showed.
           ...(row.stream ? {} : { snapshot: args.object === "account" ? recordSnapshotOf(row as AccountRow) : contactSnapshotOf(row as ContactRow) }),
+          ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}),
         });
-        results.push({ streamId: id, result: out.status === "invalid" ? { status: "invalid", errors: [{ field: "", message: out.message ?? "Not saved" }] } : { status: out.status } });
+        const { message, ...answer } = out;
+        results.push({ streamId: id, result: out.status === "invalid" ? { status: "invalid", errors: [{ field: "", message: message ?? "Not saved" }] } : answer });
       } catch (cause) {
         const data: unknown = cause instanceof ConvexError ? cause.data : null;
         const errors = data && typeof data === "object" && Array.isArray((data as { errors?: unknown }).errors) ? (data as { errors: Array<{ field: string; message: string }> }).errors : null;
@@ -663,6 +670,8 @@ type RecordEditArgs = {
   found?: { provider: string; callId: Id<"providerCalls"> };
   /** Values the record must still hold when the ledger writes (a module's approved proposal): else EditConflictError. */
   expect?: Record<string, string | null>;
+  /** The version the record's stream must be at, 0 for none yet: else a version_conflict error (lib/canon/partyLedger.ts versionConflict). */
+  expectedVersion?: number;
   /** Why the person made the edit, kept on each value it writes (an approved account hierarchy fix's quotes). */
   evidence?: string;
 };
@@ -709,6 +718,7 @@ export async function recordEditPorts(
     object: args.object,
     register: client.mode === "http" && atLeastVersion(await client.contractVersion(), REGISTER_CONTRACT),
     conditional: args.expect !== undefined,
+    ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}),
     check: async () => {
       const { unnamed, ...checked } = await ctx.runQuery(internal.canon.checkRecordEdit, { orgId, ...edit, ...(references ? { references } : {}) });
       // Named by field, so the record API answers 422 for it (src/app/api/v1/_lib.ts toV1Error).
@@ -718,7 +728,8 @@ export async function recordEditPorts(
     ledger: async (patch, at) => {
       const out = await ctx.runMutation(internal.canon.saveRecordEdit, {
         orgId, userId: caller.userId as Id<"users">, ...edit, patch, ...(at !== undefined ? { at } : {}), ...(args.found ? { found: args.found } : {}),
-        ...(args.expect ? { expect: args.expect } : {}), ...(args.evidence !== undefined ? { evidence: args.evidence } : {}),
+        ...(args.expect ? { expect: args.expect } : {}), ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}),
+        ...(args.evidence !== undefined ? { evidence: args.evidence } : {}),
       });
       return { ...out, deferred: out.status === "deferred", conflict: out.status === "conflict" };
     },

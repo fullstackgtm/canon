@@ -30,7 +30,7 @@ export const API_OBJECTS = Object.keys(STANDARD_OBJECTS).filter(isLedgerObjectNa
 /** The standard objects as `objects.describe` gives them to an admin of a workspace with no custom fields. */
 export function standardObjects(): DescribedObject[] {
   const access = accessOf({ userId: "users:admin", role: "admin" });
-  return API_OBJECTS.map((object) => describeObject({ object, def: resolveOrgObject(object)!, access, dealsWrite: true, icpOptions: [], aiSlugs: new Set() }));
+  return API_OBJECTS.map((object) => describeObject({ object, def: resolveOrgObject(object)!, access, member: { role: "admin" }, agent: null, dealsWrite: true, icpOptions: [], aiSlugs: new Set() }));
 }
 
 /** The caller's workspace's objects, standard and its own, each as `objects.describe` answers the caller; archived ones answer null. */
@@ -168,7 +168,7 @@ function objectSchemas(d: DescribedObject): Record<string, Schema> {
   const writeProps = write.properties as Schema;
   const register = d.register;
   const create = { values: ref(`${name}Create`), ...(register || d.apiName === "deal" ? {} : { source: writeProps.source, evidence: writeProps.evidence, confidence: writeProps.confidence }) };
-  const update = { values: ref(`${name}Update`), ...(register ? {} : { expectedVersion: writeProps.expectedVersion, source: writeProps.source, evidence: writeProps.evidence, confidence: writeProps.confidence }) };
+  const update = { values: ref(`${name}Update`), expectedVersion: writeProps.expectedVersion, ...(register ? {} : { source: writeProps.source, evidence: writeProps.evidence, confidence: writeProps.confidence }) };
   const result = fromZod(WriteResult);
   return {
     [`${name}Values`]: valuesSchema(d.fields, "read", d.readOnlyFields),

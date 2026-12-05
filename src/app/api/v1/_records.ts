@@ -14,6 +14,7 @@ import type { FieldValue as RegistryValue } from "../../../../convex/lib/objects
 import type { Stored } from "../../../../convex/lib/objects/validators.ts";
 import { parseSplits } from "../../../../modules/kernel/splits.ts";
 import { setRecordLifecycle, type LifecycleOp } from "../../mcp/_recordLifecycle.ts";
+import { editParty } from "../../mcp/_partyEdit.ts";
 import { isGenericObject } from "../../../../convex/lib/objects/describe.ts";
 import { columnKind, type ColumnKind } from "../../../../convex/lib/objects/listSpec.ts";
 import { GROUP_QUERY, LIST_QUERY, readQuery, VERSION_QUERY, WRITE_MESSAGES, WriteBody, type ApiRecord } from "./_contract.ts";
@@ -187,11 +188,12 @@ type SaveResult =
   | { status: "conflict"; streamId: string; version: number; expectedVersion: number }
   | { status: "invalid"; errors: Array<{ field: string; message: string }> };
 
+const versionConflict = (r: { version: number; expectedVersion: number }) =>
+  new V1Error("version_conflict", `The record is at version ${r.version}, not ${r.expectedVersion}`, { currentVersion: r.version, expectedVersion: r.expectedVersion });
+
 /** A ledger save's result as an HTTP result. A proposal is accepted for review (202), not applied. */
 async function saved(client: V1Client, def: Described, object: string, result: SaveResult, created: boolean): Promise<V1Result> {
-  if (result.status === "conflict") {
-    throw new V1Error("version_conflict", `The record is at version ${result.version}, not ${result.expectedVersion}`, { currentVersion: result.version, expectedVersion: result.expectedVersion });
-  }
+  if (result.status === "conflict") throw versionConflict(result);
   if (result.status === "invalid") throw new V1Error("validation_failed", "Some values were rejected", { errors: result.errors.map((e) => ({ field: e.field, message: e.message })) });
   const record = result.status === "proposed" ? undefined : await fetchRecord(client, def, object, result.streamId).catch(() => undefined);
   return { status: result.status === "proposed" ? 202 : created ? 201 : 200, body: { status: result.status, id: result.streamId, version: result.version, ...(record ? { data: record } : {}) } };
@@ -252,7 +254,6 @@ export async function updateRecord(client: V1Client, object: string, id: string,
   if (!b.values) throw missingValues(def, object);
   if (!def.writable) throw new V1Error("forbidden", `You cannot edit ${object} records`);
   if (def.register) {
-    if (b.expectedVersion !== undefined) throw new V1Error("unsupported", "Companies and people have no version check; omit expectedVersion");
     if (b.source) throw new V1Error("invalid_request", "source applies to ledger objects, not companies and people");
     // A field the register does not take an edit of (a company's domain, a name nobody defined) is a refused value, named, not a crash.
     const refused = Object.keys(b.values).filter((name) => {
@@ -270,8 +271,13 @@ export async function updateRecord(client: V1Client, object: string, id: string,
         patch[field] = value;
       } else patch[field] = value;
     }
-    const res = await registerWrite(() => client.action(api.records.edit, { object: object as "account" | "contact", id, patch, idempotencyKey: globalThis.crypto.randomUUID() }));
-    return { status: 200, body: { status: "applied", id, version: res.version } };
+    const res = await registerWrite(() => editParty(client, {
+      object: object as "account" | "contact", id, values: patch, idempotencyKey: globalThis.crypto.randomUUID(),
+      ...(b.expectedVersion !== undefined ? { expectedVersion: b.expectedVersion } : {}),
+    }));
+    if (res.status === "invalid") throw new V1Error("validation_failed", "Some values were rejected", { errors: res.errors.map((e) => ({ field: e.field, message: e.message })) });
+    if (res.status === "conflict") throw versionConflict(res);
+    return { status: 200, body: { status: "applied", id: res.id, version: res.version } };
   }
   const result = await byId(object, id, () => client.action(api.objects.writeScoped, {
     object: object as never, streamId: id as Id<"canonEntities">, values: b.values!,
@@ -289,9 +295,9 @@ async function lifecycle(client: V1Client, object: string, id: string, searchPar
   if (!def.canDelete && !hasRecordWrites(def, object)) throw new V1Error("unsupported", `${object} records cannot be deleted or restored through the API`);
   readQuery(VERSION_QUERY, searchParams, false);
   const raw = searchParams.get("expectedVersion");
-  if (def.register && raw !== null) throw new V1Error("unsupported", "Companies and people have no version check; omit expectedVersion");
   const result = await byId(object, id, () => setRecordLifecycle(client, { object, id, op, ...(raw !== null ? { expectedVersion: Number(raw) } : {}) }));
   if (!def.register) return saved(client, def, object, result as SaveResult, false);
+  if (result.status === "conflict") throw versionConflict(result);
   if (result.status === "invalid") {
     const message = result.errors.map((e) => e.message).join("; ");
     throw /not found/i.test(message) ? new V1Error("not_found", `No ${object} ${id}`) : new V1Error("validation_failed", message, { errors: result.errors });

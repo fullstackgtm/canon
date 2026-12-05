@@ -182,6 +182,7 @@ const LINK_WRITERS: Record<string, "person" | "integration" | "writer" | "port">
   "convex/dealGaps.ts": "person",
   "convex/callSuggestions.ts": "person",
   "convex/activityTargets.ts": "person",
+  "convex/objects.ts": "person",
   "convex/salesforceImportCanon.ts": "integration",
   "convex/hubspotImport.ts": "integration",
 };
@@ -194,7 +195,7 @@ test("every link writer is a person's or goes through the CRM rule as an integra
       const path = join(dir, name);
       if (name === "_generated" || name === "node_modules") continue;
       if (statSync(path).isDirectory()) walk(path);
-      else if (/\.tsx?$/.test(name) && /\b(applyEdgeCommand|repointEdges|seedDealRoles|applyAsUser|setDealRoles)\(|class EdgeWriter/.test(readFileSync(path, "utf8"))) found.push(relative(root, path));
+      else if (/\.tsx?$/.test(name) && /\b(applyEdgeCommand|repointEdges|seedDealRoles|applyAsUser|setDealRoles|changeDealPeople)\(|class EdgeWriter/.test(readFileSync(path, "utf8"))) found.push(relative(root, path));
     }
   };
   for (const dir of ["convex", "src", "engine/src", "modules", "services/record-service/src"]) walk(join(root, dir));
@@ -205,6 +206,6 @@ test("every link writer is a person's or goes through the CRM rule as an integra
     assert.match(source, /actor: \{ kind: "integration" as const, id: "(salesforce|hubspot)" \}/, file);
     // An integration never writes links as a person, which would make the CRM's links look like a person's choices.
     assert.doesNotMatch(source, /kind: "user" as const, ref: `user:/, file);
-    assert.doesNotMatch(source, /\b(applyAsUser|setDealRoles)\(ctx/, file);
+    assert.doesNotMatch(source, /\b(applyAsUser|setDealRoles|changeDealPeople)\(ctx/, file);
   }
 });

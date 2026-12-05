@@ -20,8 +20,10 @@ import { canonJobTools } from "./_canonJobTools.ts";
 import { canonModuleTools } from "./_canonModuleTools.ts";
 import { canonRelationTools } from "./_canonRelationTools.ts";
 import { canonReportTools } from "./_canonReportTools.ts";
+import { canonCallTool } from "./_canonCallTool.ts";
 import { explainConvexError } from "../../lib/convexErrorText.ts";
 import { setRecordLifecycle } from "./_recordLifecycle.ts";
+import { editParty } from "./_partyEdit.ts";
 import { FILTER_OPS, type FilterOp } from "../../../modules/kernel/reportLanguage.ts";
 
 export type ToolRisk = "read" | "write" | "dangerous";
@@ -34,15 +36,22 @@ export type CanonTool = {
   risk: ToolRisk;
   riskFor?: (args: Record<string, unknown>) => ToolRisk;
   actionRisks?: Readonly<Record<string, ToolRisk>>;
+  /** The action an approval key and error text name, for a tool whose action is not an `action` field. */
+  actionFor?: (args: Record<string, unknown>) => string;
   outputSchema?: z.ZodRawShape | z.ZodObject;
   run: (convex: ConvexHttpClient, args: Record<string, unknown>, request?: Request, context?: ServerContext) => Promise<unknown>;
 };
 
+/** The action a call names: its approval key is `<tool>.<action>`. */
+export function actionOf(tool: Pick<CanonTool, "actionFor">, args: Record<string, unknown>): string | undefined {
+  return tool.actionFor?.(args) ?? (typeof args.action === "string" ? args.action : undefined);
+}
+
 /** What an agent reads when a tool call fails. Grouped tools take { action, args }, so their argument errors name args.<field>. */
-export function toolErrorMessage(tool: Pick<CanonTool, "name" | "inputSchema">, args: Record<string, unknown>, error: unknown): string {
+export function toolErrorMessage(tool: Pick<CanonTool, "name" | "inputSchema" | "actionFor">, args: Record<string, unknown>, error: unknown): string {
   const explained = explainConvexError(error);
   if (explained.kind === "invalid_argument" && explained.field && "args" in tool.inputSchema) {
-    return `${tool.name} ${String(args.action)}: args.${explained.message}`;
+    return `${tool.name} ${String(actionOf(tool, args))}: args.${explained.message}`;
   }
   return explained.message;
 }
@@ -353,7 +362,7 @@ export const canonRecordTools: CanonTool[] = [
   {
     name: "canon_update_record", title: "Update record",
     description:
-      "Money is in cents; dates are YYYY-MM-DD; picklist values are option values from canon_describe_object, not labels. Change fields of one record. Accounts and contacts: pass the register record id as `id` (a first edit moves the record onto the ledger). Other objects: pass the stream id, and expectedVersion to fail on a concurrent change (status conflict) instead of overwriting it. Line-item changes and deal splitAllocations require expectedVersion. Credit splits are [{userId,percentage,kind:revenue|overlay}], with revenue totaling 100%; null clears splits. A line item's dealId cannot change. A null value clears an optional field.",
+      "Money is in cents; dates are YYYY-MM-DD; picklist values are option values from canon_describe_object, not labels. Change fields of one record. Accounts and contacts: pass the register record id as `id` (a first edit moves the record onto the ledger). Other objects: pass the stream id. Pass expectedVersion, the version a read or the last write answered (0 for an account or contact not yet edited), to fail on a concurrent change (status conflict) instead of overwriting it. Line-item changes and deal splitAllocations require expectedVersion. Credit splits are [{userId,percentage,kind:revenue|overlay}], with revenue totaling 100%; null clears splits. A line item's dealId cannot change. A null value clears an optional field.",
     inputSchema: {
       object: z.union([z.enum(["account", "contact", "deal", ...LEDGER_OBJECTS]), CUSTOM_OBJECT]),
       id: z.string(),
@@ -363,7 +372,10 @@ export const canonRecordTools: CanonTool[] = [
     risk: "write",
     run: (convex, args) => {
       if (args.object === "account" || args.object === "contact") {
-        return convex.action(api.records.edit, { object: args.object, id: String(args.id), patch: args.values as never, idempotencyKey: newKey() });
+        return editParty(convex, {
+          object: args.object, id: String(args.id), values: args.values as never, idempotencyKey: newKey(),
+          ...(typeof args.expectedVersion === "number" ? { expectedVersion: args.expectedVersion } : {}),
+        });
       }
       return convex.action(api.objects.writeScoped, {
         object: args.object as never, streamId: args.id as Id<"canonEntities">, values: args.values as never,
@@ -388,7 +400,7 @@ export const canonRecordTools: CanonTool[] = [
   },
   {
     name: "canon_delete_record", title: "Delete record",
-    description: "Archive a company, person, deal, lead, task, note, call, meeting, product or custom object record (restore: true brings it back). An archived record leaves lists, search, reports and agents; nothing is erased. Only admins and managers archive companies, people and deals. Companies and people take no expectedVersion.",
+    description: "Archive a company, person, deal, lead, task, note, call, meeting, product or custom object record (restore: true brings it back). An archived record leaves lists, search, reports and agents; nothing is erased. Only admins and managers archive companies, people and deals. expectedVersion fails a stale archive (status conflict); 0 for a company or person not yet edited.",
     inputSchema: {
       object: z.union([ledgerObject, z.enum(["deal", "account", "contact"])]),
       streamId: z.string().describe("The record's id: a company's or person's register id (acc_…, con_…), else its stream id"),
@@ -403,4 +415,4 @@ export const canonRecordTools: CanonTool[] = [
   },
 ];
 
-export const canonTools: CanonTool[] = [...canonRecordTools, ...canonJobTools, ...canonSchemaTools, ...canonRelationTools, ...canonReportTools, ...canonModuleTools, ...canonConversationTools, ...canonLinkedinTools];
+export const canonTools: CanonTool[] = [...canonRecordTools, canonCallTool, ...canonJobTools, ...canonSchemaTools, ...canonRelationTools, ...canonReportTools, ...canonModuleTools, ...canonConversationTools, ...canonLinkedinTools];

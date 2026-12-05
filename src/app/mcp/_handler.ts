@@ -8,7 +8,7 @@ import { createMcpHandler, McpServer, isInputRequiredResult, inputRequired, acce
 import type { ConvexHttpClient } from "convex/browser";
 import type { RateKind } from "../api/v1/_rateLimit.ts";
 import * as tools from "./_tools.ts";
-import { canonTools, structuredResult, toolResultText, toolResultValue, toolErrorMessage, type CanonTool } from "./_canonTools.ts";
+import { actionOf, canonTools, structuredResult, toolResultText, toolResultValue, toolErrorMessage, type CanonTool } from "./_canonTools.ts";
 
 export const CANON_INSTRUCTIONS = `This connection acts as its authenticated user in their workspace; call canon_whoami to identify the user, organization and role. Money is in cents; dates are YYYY-MM-DD. Picklists take option values from canon_describe_object, not labels. Grouped tools take { action, args }; each action is tagged [read], [write] or [dangerous]. Reuse idempotencyKey when retrying writes that accept it. Automation and customization proposals wait for a human to approve them in the app. If a tool error, unclear docs or a missing capability blocks you, report it with canon_feedback.
 Setting up a workspace: use canon_data_model to define objects, fields and pipelines (admin role), canon_members for owner ids, then record tools to create records. Set ownerId explicitly: only deals default to their creator. Propose workflows with canon_automations; build views and reports with canon_views and canon_reports. See get_docs and docs/remote-mcp.md, "Setting up a workspace".`;
@@ -61,8 +61,9 @@ export function createCanonMcpHandler({ clientFor, budgetFor, requestedMode = "a
       if (!dangerousTools) throw new Error("Dangerous tools are disabled by dangerous_tools=false. Remove the URL filter to request this operation.");
       if (!satisfied) {
         const token = randomBytes(32).toString("hex");
+        const action = actionOf(tool, args);
         const id = await convex.mutation(api.mcpApprovals.hold, {
-          tool: tool.name, ...(typeof args.action === "string" ? { action: args.action } : {}), args,
+          tool: tool.name, ...(action ? { action } : {}), args,
           argsHash: createHash("sha256").update(approvalArgsJson(args)).digest("hex"), requested: requestedMode,
           canElicit: canElicit(ctx), continuationHash: createHash("sha256").update(token).digest("hex"),
         });
@@ -70,7 +71,7 @@ export function createCanonMcpHandler({ clientFor, budgetFor, requestedMode = "a
           const pending = await convex.query(api.mcpApprovals.get, { id });
           if (pending.mode === "elicitation") return inputRequired({
             requestState: `canon-approval:${id}:${token}`,
-            inputRequests: { confirm: inputRequired.elicit({ mode: "form", message: `Allow ${tool.name} ${typeof args.action === "string" ? args.action : ""} with ${approvalArgsJson(args).slice(0, 300)}${approvalArgsJson(args).length > 300 ? `… (truncated; ${approvalArgsJson(args).length} characters total)` : ""}?`, requestedSchema: confirmationSchema }) },
+            inputRequests: { confirm: inputRequired.elicit({ mode: "form", message: `Allow ${tool.name} ${action ?? ""} with ${approvalArgsJson(args).slice(0, 300)}${approvalArgsJson(args).length > 300 ? `… (truncated; ${approvalArgsJson(args).length} characters total)` : ""}?`, requestedSchema: confirmationSchema }) },
           });
           const url = `${process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/+$/, "") ?? ""}/dashboard/settings/workspace#agent-approvals`;
           return { pendingActionId: id, status: "pending", mode: pending.mode,
