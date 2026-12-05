@@ -131,10 +131,6 @@ export async function jsonBody(request: Request): Promise<unknown> {
 }
 
 /**
- * Wrap a handler: authenticate, count the request against the caller's token and workspace (_rateLimit.ts), run,
- * and turn anything thrown into the error envelope. Every answer carries the RateLimit headers.
- */
-/**
  * Where the workspace holds a dangerous MCP action for approval, an agent's same change over the record API (and the
  * HubSpot and Salesforce-shaped APIs, which share these helpers) is refused: they have no hold-and-confirm flow, so the
  * agent makes the call through /mcp, which holds it. A person's own session is never held.
@@ -146,11 +142,17 @@ export async function requireUnheld(client: Pick<V1Client, "query">, tool: strin
   throw new V1Error("forbidden", `This workspace holds ${name} for ${mode} approval. Make this change through Canon's MCP server, which holds it for approval (see canon_approvals).`, { approval: mode, tool, ...(action ? { action } : {}) });
 }
 
-export function v1Route<P>(handler: (client: V1Client, request: Request, params: P) => Promise<V1Result>) {
+/**
+ * Wrap a handler: authenticate, count the request against the caller's token and workspace (_rateLimit.ts), run,
+ * and turn anything thrown into the error envelope. Every answer carries the RateLimit headers. A GET counts as a
+ * read and anything else as a write, unless `rateKind` says otherwise.
+ */
+export function v1Route<P>(handler: (client: V1Client, request: Request, params: P) => Promise<V1Result>, rateKind?: (params: P) => RateKind) {
   return async (request: Request, context: { params: Promise<P> }): Promise<Response> => {
     let headers: Record<string, string> = {};
     try {
-      const kind: RateKind = request.method === "GET" ? "read" : "write";
+      const params = await context.params;
+      const kind: RateKind = rateKind?.(params) ?? (request.method === "GET" ? "read" : "write");
       const limits = limitsFrom(process.env);
       const now = Date.now();
       // A paired token already out of requests is refused before its auth costs two Convex calls.
@@ -165,7 +167,7 @@ export function v1Route<P>(handler: (client: V1Client, request: Request, params:
       ], now);
       headers = rateHeaders(decision);
       if (!decision.allowed) throw rateLimited(decision);
-      const result = await handler(client, request, await context.params);
+      const result = await handler(client, request, params);
       return Response.json(result.body, { status: result.status, headers });
     } catch (error) {
       const response = errorResponse(toV1Error(error));

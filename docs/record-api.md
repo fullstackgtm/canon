@@ -282,6 +282,55 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
   -d '{"object":"note","values":{"body":"Intro call"},"targets":[{"object":"account","id":"acc_1"},{"object":"contact","id":"con_1"}]}' "$BASE/api/v1/activities"
 ```
 
+## Methods and jobs (preview)
+
+A method is something a record does beyond a field update, such as putting a
+person on a deal in a role or finding people at a company.
+`GET /api/v1/objects` lists each object's `methods`: the name, what it does,
+whether your role may run it (`allowed`), its `risk`, its `latency`, what it
+costs, and its arguments as a JSON Schema (`args`). These routes are `preview`
+and may still change.
+
+`POST /api/v1/records/<object>/<id>/methods/<method>` runs a method on one
+record, with `{"args": {...}}`. It runs as the token's user and is checked
+as the dashboard and the MCP tool `canon_call` check it: your role on the
+object, then the record (you see it; for a deal's people, you own the deal or
+may edit every deal). The answers:
+
+- `200` with `status` `applied` or `unchanged`, or `201` when the method made a
+  record (`created` names it). A method that creates a record takes an
+  `Idempotency-Key` header or an `idempotencyKey` in the body; send both only
+  with the same value.
+- `202` with `status` `started` and a `job` for a job method, or `200` with
+  `status` `done` and its `value` when it finished inside the call.
+- `422` `validation_failed` when an argument is wrong, `403` when your role may
+  not run it, `404` for an unknown method or a record you cannot see, and `405`
+  when the method does not run on one record.
+
+`POST /api/v1/records/<object>/methods/<method>` is for a method on several
+records or on the object. No method takes that form yet, so it answers `404` or
+`405`.
+
+A `dangerous` method (today `deal.removeRole`) is held as `canon_call` holds
+it: when the workspace holds `canon_call.deal_remove_role` or the older
+`canon_deal_roles.remove` for approval, a paired token's call answers `403`
+with `approval`, and the agent makes the change through `/mcp`. A person's own
+session is never held. A method that reads counts against the read budget;
+every other call counts as a write.
+
+`GET /api/v1/jobs/<kind>/<id>` reads a job a method started, with the `kind`
+and `id` of its `started` answer: `state` is `running`, `done` or `failed`, and
+`result` holds what it has kept so far. A job on a record you cannot see
+answers `404`.
+
+```sh
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"args":{"contactId":"con_1","role":"champion"}}' "$BASE/api/v1/records/deal/$STREAM/methods/setRole"
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"args":{}}' "$BASE/api/v1/records/deal/$STREAM/methods/regenerateState"
+curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/jobs/dealState/$STREAM"
+```
+
 ## OpenAPI
 
 The API is described in an OpenAPI 3.1 document generated from the code the
@@ -304,10 +353,12 @@ leaves the document, so the document cannot drift from the API.
 
 Each operation carries `x-stability`. `stable` marks what this page
 documents; `preview` marks what may still change (the Salesforce spot check,
-workspace export and import, and the two documents themselves).
+workspace export and import, methods and jobs, and the two documents
+themselves).
 `x-canon-undescribed` lists what is not described yet. The relationship
 routes' `data` is the Convex function's answer and has no declared shape
-yet. Workspace export and import speak the `canon` CLI's own protocol.
+yet. A method's arguments are in `GET /api/v1/objects`, not in the
+document. Workspace export and import speak the `canon` CLI's own protocol.
 
 `info.version` is the API's own version, `1.x` while the paths stay under
 `/api/v1`. It changes when the owner revises the contract. The data epoch and

@@ -13,6 +13,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { ConvexError, convexToJson, jsonToConvex, type Value } from "convex/values";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
+import { workspaceMode, type ApprovalMode } from "../convex/lib/mcpApproval.ts";
 import type { OrgObjectExtension } from "../convex/lib/objects/registry.ts";
 import { OPERATIONS } from "../src/app/api/v1/_contract.ts";
 
@@ -33,7 +34,7 @@ const PROJECT: OrgObjectExtension & { apiName: string } = {
 };
 
 let user = ADMIN;
-const FILES = ["ledgerFeed.ts", "objects.ts", "records.ts", "deals.ts", "customObjects.ts", "permissions.ts", "canon.ts", "activityTargets.ts", "apiIdempotency.ts", "leadConversion.ts"];
+const FILES = ["ledgerFeed.ts", "objects.ts", "records.ts", "deals.ts", "customObjects.ts", "permissions.ts", "canon.ts", "activityTargets.ts", "apiIdempotency.ts", "leadConversion.ts", "companyPeople.ts"];
 const M = loadConvex(FILES, { "lib.ts": (real) => ({ ...real, getCurrentUser: async () => user, requireUser: async () => user, currentMemberInOrg: async (_ctx: unknown, orgId: string) => (user.orgId === orgId ? user : null) }) });
 
 // ---- the workspace ----
@@ -47,8 +48,11 @@ const db = memoryDb({
 // ---- Convex over a fake HTTP transport ----
 
 const CONVEX_URL = "http://convex.test";
+/** Canned answers, also to the calls a handler makes; a function answers from the call's arguments. */
 const STUBS: Record<string, unknown> = {
   "mcpApprovals:restMode": "automatic",
+  // A find-people run is never started here: it would call providers. A test inserts the run this names.
+  "companyPeople:start": "companyPeopleRuns:none",
   "users:me": null,
   "duplicates:list": [{ ids: ["acc_a", "acc_b"] }],
   "duplicates:dismiss": null,
@@ -70,7 +74,9 @@ function serially<T>(run: () => Promise<T>): Promise<T> {
   mutations = result.then(() => undefined, () => undefined);
   return result;
 }
+const stubbed = (path: string, args: unknown) => (typeof STUBS[path] === "function" ? (STUBS[path] as (a: unknown) => unknown)(args) : STUBS[path]);
 const runner = (kind: Kind) => async (path: string, args: unknown): Promise<unknown> => {
+  if (path in STUBS) return stubbed(path, args);
   const [file, name] = path.split(":");
   const fn = M[`${file}.ts`]?.[name!];
   if (!fn) throw new Error(`no in-process handler for ${path}`);
@@ -79,7 +85,7 @@ const runner = (kind: Kind) => async (path: string, args: unknown): Promise<unkn
     const call = () => runner(as)(`${parts.slice(1, -1).join("/")}:${parts.at(-1)}`, a);
     return as === "mutation" && kind === "action" ? serially(call) : call();
   };
-  const ctx = { db, scheduler: { runAfter: async () => null }, runQuery: via("query"), runMutation: via("mutation"), runAction: via("action"), kind };
+  const ctx = { db, auth: { getUserIdentity: async () => null }, scheduler: { runAfter: async () => null }, runQuery: via("query"), runMutation: via("mutation"), runAction: via("action"), kind };
   return fn.handler(ctx, args);
 };
 
@@ -90,7 +96,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   const { path, args } = JSON.parse(String(init?.body));
   try {
     const run = () => runner(kind)(path, jsonToConvex(args[0]));
-    const value = path === "users:me" ? user : path in STUBS ? STUBS[path] : await (kind === "mutation" ? serially(run) : run());
+    const value = path === "users:me" ? user : path in STUBS ? stubbed(path, jsonToConvex(args[0])) : await (kind === "mutation" ? serially(run) : run());
     return Response.json({ status: "success", value: convexToJson(JSON.parse(JSON.stringify(value ?? null)) as Value), logLines: [] });
   } catch (error) {
     // By name: the handlers' ConvexError is another copy of the class than this file's.
@@ -107,7 +113,7 @@ for (const name of ["CANON_API_TOKEN_READS_PER_MINUTE", "CANON_API_TOKEN_WRITES_
 
 type Schema = Record<string, unknown>;
 type Doc = Schema & { paths: Record<string, Record<string, Schema>>; components: Record<string, Record<string, Schema>> };
-const KNOWN = new Set(["type", "properties", "required", "additionalProperties", "items", "enum", "const", "anyOf", "oneOf", "format", "pattern", "minimum", "maximum", "maxItems", "minLength", "uniqueItems", "$ref", "description", "title", "readOnly"]);
+const KNOWN = new Set(["type", "properties", "required", "additionalProperties", "items", "enum", "const", "anyOf", "oneOf", "format", "pattern", "minimum", "maximum", "maxItems", "minLength", "maxLength", "uniqueItems", "$ref", "description", "title", "readOnly"]);
 const typeOf = (x: unknown) => (x === null ? "null" : Array.isArray(x) ? "array" : Number.isInteger(x) ? "integer" : typeof x);
 
 function problems(doc: Doc, schema: Schema, value: unknown, at = "$"): string[] {
@@ -127,6 +133,7 @@ function problems(doc: Doc, schema: Schema, value: unknown, at = "$"): string[] 
   if (typeof value === "string") {
     if (typeof schema.pattern === "string" && !new RegExp(schema.pattern).test(value)) out.push(`${at}: does not match ${schema.pattern}`);
     if (typeof schema.minLength === "number" && value.length < schema.minLength) out.push(`${at}: too short`);
+    if (typeof schema.maxLength === "number" && value.length > schema.maxLength) out.push(`${at}: too long`);
     if (schema.format === "date" && !/^\d{4}-\d{2}-\d{2}$/.test(value)) out.push(`${at}: not a date`);
     if (schema.format === "date-time" && Number.isNaN(Date.parse(value))) out.push(`${at}: not a date-time`);
   }
@@ -239,8 +246,9 @@ test("every described operation answers as the document says, through the real r
   const live = (await call([staticDoc], "get", "/openapi.json")).body as Doc;
   assert.deepEqual(Object.keys(live.paths).filter((p) => p.includes("custom_project")).sort(), ["/records/custom_project", "/records/custom_project/groups", "/records/custom_project/{id}", "/records/custom_project/{id}/restore"]);
   const both = [live, staticDoc];
-  const objects = (await call(both, "get", "/objects")).body as { data: Array<{ object: string; fields: Array<{ apiName: string }> }> };
+  const objects = (await call(both, "get", "/objects")).body as { data: Array<{ object: string; fields: Array<{ apiName: string }>; methods: Array<{ name: string; allowed: boolean }> }> };
   assert.ok(objects.data.find((o) => o.object === "custom_project")!.fields.some((f) => f.apiName === "custom.budget"));
+  assert.deepEqual(objects.data.find((o) => o.object === "deal")!.methods.map((m) => [m.name, m.allowed]), [["setRole", true], ["removeRole", true], ["logActivity", true], ["regenerateState", true]]);
 
   // A ledger object, every verb.
   const lead = await call(both, "post", "/records/lead", { body: { values: { lastName: "Rivera", company: "Acme", status: "new" } } });
@@ -321,6 +329,31 @@ test("every described operation answers as the document says, through the real r
   await call(both, "post", "/records/contact/merge", { body: { survivorId: personId, loserIds: ["con_x"] } });
   await call(both, "get", `/records/contact/${personId}/activities`);
 
+  const role = (r: string) => call(both, "post", `/records/deal/${dealId}/methods/setRole`, { body: { args: { contactId: personId, role: r } } });
+  assert.deepEqual([(await role("champion")).status, (await role("champion")).body], [200, { status: "unchanged", id: dealId }]);
+  const wizard = await role("wizard");
+  assert.deepEqual([wizard.status, (wizard.body as { error: { code: string } }).error.code], [422, "validation_failed"]);
+  assert.equal((await call(both, "post", `/records/deal/${dealId}/methods/removeRole`, { body: { args: { contactId: personId } } })).status, 200);
+  for (const [object, id] of [["account", acc], ["contact", personId], ["deal", dealId]]) {
+    const logged = await call(both, "post", `/records/${object}/${id}/methods/logActivity`, { body: { args: { kind: "note", values: { body: "Pilot signed" } } }, idempotencyKey: `method-note-${object}` });
+    assert.equal(logged.status, 201, JSON.stringify(logged.body));
+  }
+  // The key in the body, trimmed as the header is: sent again with the same key as a header, it answers the first note.
+  const keyed = { args: { kind: "note", values: { body: "Kickoff booked" } }, idempotencyKey: "  method-note-body  " };
+  const noted = (headerKey?: string) => call(both, "post", `/records/deal/${dealId}/methods/logActivity`, { body: keyed, ...(headerKey ? { idempotencyKey: headerKey } : {}) });
+  const [first, again] = [await noted(), await noted("method-note-body")];
+  const made = (r: { body: unknown }) => (r.body as { created?: { id: string } }).created?.id;
+  assert.deepEqual([first.status, again.status, made(again)], [201, 201, made(first)]);
+  assert.equal((await noted("another-key")).status, 400);
+  const run = await peopleRun(acc);
+  const started = await call(both, "post", `/records/account/${acc}/methods/findPeople`, { body: { args: { maxCredits: 1_000_000 } } });
+  assert.deepEqual([started.status, started.body], [202, { status: "started", id: acc, job: { id: run, kind: "companyPeople" } }]);
+  assert.equal(((await call(both, "get", `/jobs/companyPeople/${run}`)).body as { data: { state: string } }).data.state, "running");
+  assert.equal((await call(both, "get", "/jobs/companyPeople/companyPeopleRuns:nowhere")).status, 404);
+  assert.equal((await call(both, "get", "/jobs/nightly/x", { invalid: true })).status, 404);
+  assert.equal((await call(both, "post", `/records/deal/${dealId}/methods/explode`, { body: {}, invalid: true })).status, 404);
+  assert.equal((await call([], "post", "/records/deal/methods/setRole", { body: { args: { contactId: personId, role: "champion" } } })).status, 405);
+
   await call(both, "get", "/records/deal", { query: [["filter", "amount:gte:1000"]] });
   await call(both, "patch", `/records/deal/${dealId}`, { body: { values: { nextStep: "Send the order form" } } });
   await call(both, "get", "/records/deal/groups", { query: [["field", "closeDate"], ["bucket", "quarter"]] });
@@ -349,6 +382,61 @@ test("every described operation answers as the document says, through the real r
   const missing = Object.entries(live.paths).flatMap(([template, ops]) =>
     Object.entries(ops).filter(([method, op]) => !protocol(op) && !covered.has(`${method} ${template} ok`)).map(([method]) => `${method} ${template}`));
   assert.deepEqual(missing, [], "operations no exchange succeeded on");
+});
+
+/** A find-people run on a company, as companyPeople.start would leave it queued; `companyPeople:start` answers it. */
+async function peopleRun(accountId: string): Promise<string> {
+  const run = await db.insert("companyPeopleRuns", { orgId: ORG, userId: ADMIN._id, accountId, domain: "a.example", jobId: "backgroundJobs:none", status: "queued", people: [], notes: [], sourceCounts: {}, spentCredits: 0, createdAt: 1 });
+  STUBS["companyPeople:start"] = run;
+  return run;
+}
+
+test("a method over HTTP is held, refused and hidden as the routes and canon_call are", async () => {
+  const company = ((await call([staticDoc], "post", "/records/account", { body: { values: { domain: "a.example", name: "Methods Co" } } })).body as { id: string }).id;
+  const person = ((await call([staticDoc], "post", "/records/contact", { body: { values: { fullName: "Mo Method", accountDomain: "a.example" } } })).body as { id: string }).id;
+  const deal = ((await call([staticDoc], "post", "/records/deal", { body: { values: { name: "Methods deal", closeDate: "2026-12-31", stage: "prospecting" } } })).body as { id: string }).id;
+  const people = () => db.rows("associations").filter((e) => e.association === "deal_contact" && e.active && e.fromId === deal).map((e) => e.toId);
+  assert.equal((await call([staticDoc], "post", `/records/deal/${deal}/methods/setRole`, { body: { args: { contactId: person, role: "champion" } } })).status, 200);
+  assert.deepEqual(people(), [person]);
+
+  // A workspace that holds the old tool's action holds the method for an agent (restMode answers as for one).
+  const held = { mode: "automatic" as ApprovalMode, overrides: { "canon_deal_roles.remove": "agent" as ApprovalMode } };
+  STUBS["mcpApprovals:restMode"] = ({ tool, action }: { tool: string; action?: string }) => workspaceMode(held, tool, action);
+  try {
+    const error = async (method: string, path: string, body?: unknown) => {
+      const res = await call([staticDoc], method, path, { ...(body ? { body } : {}), invalid: true });
+      return [res.status, (res.body as { error: { code: string; approval?: string } }).error.code, (res.body as { error: { approval?: string } }).error.approval];
+    };
+    const route = await error("delete", `/deals/${deal}/roles/${person}`);
+    assert.deepEqual(route, [403, "forbidden", "agent"]);
+    assert.deepEqual(await error("post", `/records/deal/${deal}/methods/removeRole`, { args: { contactId: person } }), route);
+    assert.deepEqual(people(), [person]);
+  } finally {
+    STUBS["mcpApprovals:restMode"] = "automatic";
+  }
+
+  // A refusal toV1Error has no rule for is still a 403 when the role may not run the method; no lookup runs.
+  const rules = structuredClone((await db.get("rolePermissions:rep"))!.rules);
+  await db.patch("rolePermissions:rep", { rules: [...rules as unknown[], { object: "contact", fields: [{ apiName: "email", level: "readOnly" }] }] });
+  user = REP;
+  try {
+    const locked = await call([staticDoc], "post", `/records/contact/${person}/methods/findEmail`, { body: { args: { accountId: company } }, invalid: true });
+    assert.deepEqual([locked.status, (locked.body as { error: { code: string } }).error.code], [403, "forbidden"], JSON.stringify(locked.body));
+  } finally {
+    user = ADMIN;
+    await db.patch("rolePermissions:rep", { rules });
+  }
+
+  // Another workspace's deal and job read as missing, never refused.
+  const run = await peopleRun(company);
+  user = OUTSIDER;
+  try {
+    assert.equal((await call([staticDoc], "post", `/records/deal/${deal}/methods/setRole`, { body: { args: { contactId: person, role: "signer" } }, invalid: true })).status, 404);
+    assert.equal((await call([staticDoc], "get", `/jobs/companyPeople/${run}`, { invalid: true })).status, 404);
+  } finally {
+    user = ADMIN;
+  }
+  assert.deepEqual(people(), [person]);
 });
 
 test("archiving a company or person through the API is the dashboard's archive (records.bulkRegister)", async () => {

@@ -733,9 +733,11 @@ export const callScoped = action({
     const of = (object: "account" | "contact") => ids.filter((id) => targetObjectOf(id) === object);
     const admitted = [...await visibleIds(client, caller.orgId, "account", of("account")), ...await visibleIds(client, caller.orgId, "contact", of("contact"))];
     if (method.decl.latency === "sync") return ctx.runMutation(internal.objects.callAdmitted, { ...call, admitted });
-    if (call.idempotencyKey !== undefined) throw new ConvexError(`${method.key} takes no idempotencyKey`);
     const invalid: Invalid | null = await ctx.runQuery(internal.objects.admitJob, { ...call, admitted });
-    return invalid ?? JOB_RUNNERS[method.key as JobMethodKey](ctx, { ...call, args: call.args ?? {} });
+    if (invalid) return invalid;
+    // After admission, so a caller the method refuses is told that and not that the key is unwelcome.
+    if (call.idempotencyKey !== undefined) throw new ConvexError(`${method.key} takes no idempotencyKey`);
+    return JOB_RUNNERS[method.key as JobMethodKey](ctx, { ...call, args: call.args ?? {} });
   },
 });
 
