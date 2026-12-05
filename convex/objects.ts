@@ -1086,7 +1086,31 @@ export const splitMembers = query({
   },
 });
 
-/** The current rows for a page of ids (a list view's overlay). Ids outside the caller's org come back null. */
+type Viewed = NonNullable<Awaited<ReturnType<typeof view>>>;
+
+/**
+ * What a company's or person's stream lays over its register row for the caller (docs/object-contract.md D7, W3): the
+ * fields a person edits that the stream resolved, a cleared one included, without the fields hidden from their role.
+ * A field the stream never resolved stays as the register has it, as the projector's write-back leaves it. Null when
+ * the stream's owner puts the record out of the caller's sight. A stream that names no owner leaves its owner to the
+ * register row: `admitted` says whether the caller's scoped client already admitted that row.
+ */
+function partyForCaller(access: Access, def: ResolvedObjectDef, record: Viewed, admitted: boolean): Viewed | null {
+  const object = record.object as "account" | "contact";
+  const seen = record.meta.ownerId?.factId ? canSeeRecord(access, object, true, record.values.ownerId ?? null) : admitted || ownerScope(access, object, true) === null;
+  if (!seen) return null;
+  const shown = forCaller(access, record);
+  const values = ledgerEditValues(object, def, shown) as Viewed["values"];
+  const meta = Object.fromEntries(Object.entries(shown.meta).filter(([field]) => Object.hasOwn(values, field))) as Viewed["meta"];
+  return { ...shown, title: shown.meta[def.titleFieldId]?.factId ? shown.title : "", values, meta };
+}
+
+/**
+ * The current rows for a page of ids (a list view's overlay). Ids outside the caller's org come back null. A company
+ * or person answers what partyForCaller lays over its register row, its title empty when the stream never resolved
+ * one, and null when its stream names no owner and the caller's role sees only some of them, or is longer than the
+ * fold cap with no hot row.
+ */
 export const hotRows = query({
   args: { streamIds: v.array(v.id("canonEntities")) },
   returns: v.array(v.union(recordView, v.null())),
@@ -1098,8 +1122,9 @@ export const hotRows = query({
     const access = await accessFor(ctx, user);
     const out = [];
     for (const id of args.streamIds) {
-      const record = await view(ctx, user.orgId, id, HOT_ROWS_FOLD_CAP, defs);
-      out.push(record && (await recordVisible(ctx, access, record)) ? forCaller(access, record) : null);
+      const record = await view(ctx, user.orgId, id, HOT_ROWS_FOLD_CAP, defs, true);
+      if (record?.object === "account" || record?.object === "contact") out.push(record.complete ? partyForCaller(access, defs.get(record.object)!, record, false) : null);
+      else out.push(record && (await recordVisible(ctx, access, record)) ? forCaller(access, record) : null);
     }
     return out;
   },
@@ -1131,12 +1156,9 @@ export const registerRowNow = internalQuery({
     const defs = new Map<string, ResolvedObjectDef>();
     const record = await view(ctx, user.orgId, streamId, GET_FOLD_CAP, defs, true);
     if (!record || record.object !== args.object) return null;
-    const access = await accessFor(ctx, user);
-    if (record.meta.ownerId?.factId && !canSeeRecord(access, args.object, true, record.values.ownerId ?? null)) return null;
-    const shown = forCaller(access, record);
-    const def = defs.get(args.object)!;
-    const values = ledgerEditValues(args.object, def, shown) as typeof shown.values;
-    return { version: record.version, title: record.meta[def.titleFieldId]?.factId ? record.title : null, updatedAt: record.updatedAt, values };
+    // The caller's scoped client listed the register row this read lays over.
+    const shown = partyForCaller(await accessFor(ctx, user), defs.get(args.object)!, record, true);
+    return shown && { version: shown.version, title: shown.title || null, updatedAt: shown.updatedAt, values: shown.values };
   },
 });
 

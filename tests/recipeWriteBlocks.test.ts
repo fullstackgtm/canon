@@ -37,7 +37,7 @@ test("form renders selected fields, conditions control writes, and board moves c
     "convex/react": { useConvex: () => ({ action: async (...args: unknown[]) => { calls.push(args); return { status: "conflict" }; } }), useQuery: () => undefined }, "../../../convex/_generated/api": { api: { users: { list: "team" }, objects: { writeScoped: "writeScoped" } } }, "../../../recipes/actions": { offered }, "../../../recipes/data": {},
     "./fields": { FieldInput: ({ field, disabled }: { field: { label: string }; disabled: boolean }) => createElement("input", { "aria-label": field.label, disabled }) },
     "./board-view": { BoardView: ({ writable, groupBy, onMove }: { writable: boolean; groupBy: { label: string }; onMove: typeof move }) => { move = onMove; return createElement("div", { role: "group", "aria-label": groupBy.label, "data-writable": writable }); } },
-    "./board-move": { saveOf, saveProblem }, "./data-create": {}, "./record-context": {}, "./record-target": {}, "./lookup-field": {}, "@/lib/utils": {},
+    "./board-move": { saveOf, saveProblem }, "./data-create": {}, "./record-context": {}, "./record-target": {}, "./lookup-field": {}, "@/lib/utils": {}, "./hot-overlay": {}, "./party-edit": {},
   }) as unknown as typeof import("../src/components/records/data-write-section.tsx");
   const form = validateDataQuery("form", { object: "deal", fields: ["name"] }, "account") as Extract<ReturnType<typeof validateDataQuery>, { fields: unknown }>;
   const html = renderToStaticMarkup(createElement(DataForm, { query: form, desc, initial: {}, buttons: [{ id: "create", label: "Create deal", disabled: false }], onSubmit: async () => {} }));

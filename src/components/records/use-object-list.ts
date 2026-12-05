@@ -5,9 +5,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAction, useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
-import { statusListed, type ListRow, type ListSort, type ProjectedThrough } from "../../../convex/lib/objects/listSpec";
+import type { ListRow, ListSort, ProjectedThrough } from "../../../convex/lib/objects/listSpec";
 import { projectedPast } from "../../../convex/lib/objects/views";
 import { useRecordsSaved } from "./record-context";
+import { overlaid, streamOf } from "./hot-overlay";
 import { getErrorMessage } from "@/lib/utils";
 
 export type ListedObject = "account" | "contact" | "deal" | "lead" | "task" | "note" | "call" | "meeting" | "product" | "lineItem";
@@ -147,24 +148,18 @@ export function useObjectList(
     }
   }, [key, cursor, loadingMore, list]);
 
-  // Register rows (accounts, contacts) carry record-service ids, not streams, and an edit returns once its row is written back.
-  const register = query?.object === "account" || query?.object === "contact";
-  const overlayIds = useMemo(() => (register ? [] : (rows ?? []).slice(0, OVERLAY_MAX).map((r) => r.id as Id<"canonEntities">)), [rows, register]);
+  const overlayIds = useMemo(() => [...new Set((rows ?? []).slice(0, OVERLAY_MAX).flatMap((r) => streamOf(r) ?? []))] as Id<"canonEntities">[], [rows]);
   const live = useQuery(api.objects.hotRows, overlayIds.length ? { streamIds: overlayIds } : "skip");
+  const hotOf = useMemo(() => {
+    const byStream = new Map((live ?? []).flatMap((r) => (r ? [[r.streamId as string, r] as const] : [])));
+    return (row: ListRow) => byStream.get(streamOf(row) ?? "");
+  }, [live]);
 
   const shown = useMemo(() => {
     if (!rows) return null;
-    const byId = new Map((live ?? []).flatMap((r) => (r ? [[r.streamId as string, r] as const] : [])));
-    const deleted = Boolean(query?.deleted);
-    return rows.flatMap((row) => {
-      const hot = byId.get(row.id);
-      if (!hot || hot.version < row.version) return [row];
-      // Deleted or restored since the page loaded: it leaves this list until the next reload.
-      if (!statusListed(hot.lifecycle.status, deleted)) return [];
-      // A hot row holds no formula or rollup values (CP7c): the listed row's stay until the next read.
-      return [{ ...row, version: hot.version, title: hot.title, values: { ...row.values, ...(hot.values as ListRow["values"]) }, updatedAt: hot.updatedAt, status: hot.lifecycle.status }];
-    });
-  }, [rows, live, query?.deleted]);
+    // Deleted or restored since the page loaded: it leaves this list until the next reload.
+    return rows.flatMap((row) => overlaid(row, hotOf(row), Boolean(query?.deleted)) ?? []);
+  }, [rows, hotOf, query?.deleted]);
 
   const firstPageOnly = rows !== null && rows.length <= (query?.limit ?? PAGE);
   useEffect(() => {
@@ -180,20 +175,17 @@ export function useObjectList(
   const stale = useMemo(() => {
     if (!rows || !live) return "";
     const watch = watchKey ? watchKey.split("|") : [];
-    const byId = new Map(live.flatMap((r) => (r ? [[r.streamId as string, r] as const] : [])));
-    const changed = rows.filter((row) => {
-      const hot = byId.get(row.id);
-      if (!hot || hot.version <= row.version) return false;
+    const valueOf = (row: ListRow, w: string) => (w === "$updatedAt" ? row.updatedAt : w === "$createdAt" ? row.createdAt : w === "$title" ? row.title : row.values[w] ?? null);
+    const changed = rows.flatMap((row) => {
+      const hot = hotOf(row);
+      if (!hot || hot.version <= row.version) return [];
+      const now = overlaid(row, hot, row.status === "deleted");
       // Deleted or restored elsewhere: the total and the page's fill change, whatever the sort.
-      if (hot.lifecycle.status !== row.status) return true;
-      return watch.some((w) => {
-        const before = w === "$updatedAt" ? row.updatedAt : w === "$createdAt" ? row.createdAt : w === "$title" ? row.title : row.values[w] ?? null;
-        const after = w === "$updatedAt" ? hot.updatedAt : w === "$createdAt" ? hot.createdAt : w === "$title" ? hot.title : (hot.values as ListRow["values"])[w] ?? null;
-        return JSON.stringify(before) !== JSON.stringify(after);
-      });
+      if (!now || now.status !== row.status) return [`${row.id}@${hot.version}`];
+      return watch.some((w) => JSON.stringify(valueOf(row, w)) !== JSON.stringify(valueOf(now, w))) ? [`${row.id}@${hot.version}`] : [];
     });
-    return changed.map((r) => `${r.id}@${byId.get(r.id)!.version}`).join(",");
-  }, [rows, live, watchKey]);
+    return changed.join(",");
+  }, [rows, live, hotOf, watchKey]);
   const onStale = useRef(opts.onStale);
   onStale.current = opts.onStale;
   // Refetch until the page reflects the edit: a reload before the projector applies it returns the same stale rows.

@@ -7,6 +7,8 @@ import { runInNewContext } from "node:vm";
 import * as React from "react";
 import ts from "typescript";
 import { inspectionHref, inspectionTarget, recordHref, recordListOf } from "../src/components/records/record-target.ts";
+import { overlaid } from "../src/components/records/hot-overlay.ts";
+import { editParty } from "../src/components/records/party-edit.ts";
 
 const require = createRequire(import.meta.url);
 const noop = () => undefined;
@@ -62,21 +64,34 @@ test("inspection preserves its first draft while identity loads and clears it on
   assert.notEqual(render().drafts, signedOut.drafts);
 });
 
-test("company and person field saves refuse a stale starting version before writing", async () => {
+test("company and person field saves send the version they started from, and a stale one writes nothing", async () => {
   for (const object of ["account", "contact"]) {
-    const row = { id: "party_1", version: 1, title: "Example", values: {} };
-    let freshVersion = 2, writes = 0, stateIndex = 0;
+    const row = { id: "party_1", version: 1, title: "Example", values: {}, stream: null };
+    let current = 2, writes = 0, stateIndex = 0;
     const errors: string[] = [];
+    const stale = (args: { expectedVersion?: number }) => args.expectedVersion !== current;
     const { RegisterRecordPage } = load("register-page", {
-      react: { ...React, useCallback: (fn: unknown) => fn, useEffect: noop, useState: (initial: unknown) => [stateIndex++ === 0 ? row : initial, noop] },
-      "../../../convex/_generated/api": { api: { objects: { describe: "describe", list: "list" }, records: { edit: "edit" }, recipes: { recordPage: "page" }, workspaceRecipes: { markdown: "markdown" }, users: { list: "team" }, permissions: { mine: "perms" }, fieldClaims: { forRecord: "claims" }, crmDisagreements: { follows: "follows" } } },
+      react: { ...React, useCallback: (fn: unknown) => fn, useMemo: (fn: () => unknown) => fn(), useEffect: noop, useState: (initial: unknown) => [stateIndex++ === 0 ? row : initial, noop] },
+      "../../../convex/_generated/api": { api: { objects: { describe: "describe", list: "list", writeScoped: "writeScoped", hotRows: "hotRows" }, records: { edit: "edit" }, recipes: { recordPage: "page" }, workspaceRecipes: { markdown: "markdown" }, users: { list: "team" }, permissions: { mine: "perms" }, fieldClaims: { forRecord: "claims" }, crmDisagreements: { follows: "follows" } } },
       "convex/react": {
-        useQuery: (name: string) => ({ describe: { fields: [], writable: true }, page: { sections: [] }, team: [], perms: { objects: { [object]: { visibility: "all" } } } })[name],
-        useAction: (name: string) => name === "list" ? async () => ({ rows: [{ ...row, version: freshVersion }] }) : async () => { writes++; },
+        useQuery: (name: string) => ({ describe: { fields: [], writable: true }, page: { sections: [] }, team: [], perms: { objects: { [object]: { visibility: "all" } } } } as Record<string, unknown>)[name],
+        useAction: (name: string) => ({
+          list: async () => ({ rows: [{ ...row, version: current }] }),
+          writeScoped: async (args: { expectedVersion?: number }) => stale(args)
+            ? { status: "conflict", id: row.id, streamId: "s", version: current, expectedVersion: args.expectedVersion }
+            : (writes++, { status: "applied", id: row.id, streamId: "s", version: current + 1, shard: 0, seq: 1 }),
+          edit: async (args: { expectedVersion?: number }) => {
+            if (stale(args)) throw Object.assign(new Error("conflict"), { data: { code: "version_conflict", currentVersion: current, expectedVersion: args.expectedVersion } });
+            writes++;
+            return { version: current + 1 };
+          },
+        } as Record<string, unknown>)[name],
       },
       "./record-parts": { Frame: "main" },
       "./shape/shape-mode": { useShapeMode: ({ base }: { base: unknown }) => ({ page: base, provider: (children: React.ReactNode) => children }) },
       "./record-target": { recordHref, recordListOf },
+      "./hot-overlay": { overlaid },
+      "./party-edit": { editParty },
       "./fields": { fieldPatch: (_: string, field: { apiName: string }, value: unknown) => ({ [field.apiName]: value }) },
       "@/lib/toast": { toast: { error: (message: string) => { errors.push(message); } } },
       "@/lib/utils": { getErrorMessage: String },
@@ -90,7 +105,7 @@ test("company and person field saves refuse a stale starting version before writ
     assert.equal(await save(field, "Draft", 1), false);
     assert.equal(writes, 0);
     assert.equal(errors.length, 1);
-    freshVersion = 1;
+    current = 1;
     assert.equal(await save(field, "Draft", 1), true);
     assert.equal(writes, 1);
   }

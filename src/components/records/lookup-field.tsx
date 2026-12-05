@@ -150,20 +150,22 @@ export function LookupField({ field, value, version, readOnly, onSave }: {
 }) {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
+  // The version the person saw when they began: a change someone else saved while the picker was open is a conflict.
+  const startedAt = useRef(version);
   if (!("lookupTo" in field)) return null;
   const object = field.lookupTo as ListedObject;
   const id = typeof value === "string" && value ? value : null;
 
-  async function save(next: string | null) {
+  async function save(next: string | null, expected: number) {
     setSaving(true);
-    const ok = await onSave(next, version).finally(() => setSaving(false));
+    const ok = await onSave(next, expected).finally(() => setSaving(false));
     if (ok) setEditing(false);
   }
 
   if (editing && !readOnly) {
     return (
       <div data-field-editor className="contents" onKeyDown={(event) => { if (event.key === "Escape") setEditing(false); }}>
-        <RecordPicker object={object} label={`Search ${field.label.toLowerCase()}`} autoFocus onCancel={() => setEditing(false)} onPick={(p) => void save(p.id)} />
+        <RecordPicker object={object} label={`Search ${field.label.toLowerCase()}`} autoFocus onCancel={() => setEditing(false)} onPick={(p) => void save(p.id, startedAt.current)} />
       </div>
     );
   }
@@ -172,8 +174,8 @@ export function LookupField({ field, value, version, readOnly, onSave }: {
       {id ? <LookupLink object={object} id={id} /> : <span className="px-2 py-1 record-value text-muted-foreground">—</span>}
       {!readOnly && (
         <>
-          <button type="button" disabled={saving} onClick={() => setEditing(true)} className={linkBtn}>{id ? "Change" : "Set"}</button>
-          {id && <button type="button" disabled={saving} onClick={() => void save(null)} className={linkBtn}>Clear</button>}
+          <button type="button" disabled={saving} onClick={() => { startedAt.current = version; setEditing(true); }} className={linkBtn}>{id ? "Change" : "Set"}</button>
+          {id && <button type="button" disabled={saving} onClick={() => void save(null, version)} className={linkBtn}>Clear</button>}
         </>
       )}
     </div>

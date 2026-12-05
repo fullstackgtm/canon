@@ -7,7 +7,7 @@ import { ArrowRightLeft, Lock } from "lucide-react";
 import type { ListRow, ListSort, Scalar } from "../../../convex/lib/objects/listSpec";
 import { boardColumns, type BoardColumnOf } from "../../../convex/lib/objects/views";
 import { ReadFailure } from "@/components/dashboard";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { formatValue, type FieldDescription, type TeamMember } from "./fields";
 import { useLookupTitles } from "./lookup-field";
 import { moneyText, useWorkspaceMoney } from "./money";
@@ -130,8 +130,10 @@ function BoardColumn({
                       <ArrowRightLeft className="h-3.5 w-3.5" />
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="max-h-80 overflow-y-auto">
-                      <DropdownMenuLabel className="text-xs">Move to</DropdownMenuLabel>
-                      {elsewhere.map((t) => <DropdownMenuItem key={keyId(t.key)} onSelect={() => moveTo(row, t.key)}>{t.label}</DropdownMenuItem>)}
+                      <DropdownMenuGroup>
+                        <DropdownMenuLabel className="text-xs">Move to</DropdownMenuLabel>
+                        {elsewhere.map((t) => <DropdownMenuItem key={keyId(t.key)} onSelect={() => moveTo(row, t.key)}>{t.label}</DropdownMenuItem>)}
+                      </DropdownMenuGroup>
                     </DropdownMenuContent>
                   </DropdownMenu>
                 )}

@@ -110,3 +110,14 @@ test("a stale board card cannot overwrite a newer ledger edit", async () => {
   assert.match(refused.problem ?? "", /changed/);
   assert.equal((await call("objects.ts", "get", { streamId: created.streamId })).values.status, "working");
 });
+
+test("a company card with no stream yet moves through records.edit, by its register id and the version it showed", async () => {
+  const edits: unknown[] = [];
+  const calls: MoveCalls = {
+    write: async () => { throw Object.assign(new Error("Write this account with records.edit"), { data: { code: "promotion_required", id: "acc_1" } }); },
+    edit: async (args) => { edits.push(args); return { version: 1 }; },
+  };
+  const out = await moveRecord(calls, { object: "account", register: true, field: "status" }, { id: "acc_1", version: 0 }, "working", "move-1");
+  assert.deepEqual(out, { saves: [], problem: null });
+  assert.deepEqual(edits, [{ object: "account", id: "acc_1", patch: { status: "working" }, idempotencyKey: "move-1", expectedVersion: 0 }]);
+});

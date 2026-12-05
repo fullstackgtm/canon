@@ -1,0 +1,39 @@
+/**
+ * A listed row with its live hot row (objects.hotRows) laid over it, so an edit shows at once and other people's
+ * edits arrive live. Pure of React, so a test drives it directly.
+ */
+import { statusListed, type ListRow } from "../../../convex/lib/objects/listSpec.ts";
+
+export type HotRow = { streamId: string; version: number; title: string; values: Record<string, unknown>; updatedAt: number; lifecycle: { status: ListRow["status"] } };
+
+/** The field that titles a company or person: its hot row's `title` is empty when the stream never resolved it. */
+const REGISTER_TITLE: Record<string, string> = { account: "name", contact: "fullName" };
+
+/** The stream a row's hot row is keyed by: a company's or person's `stream` (none until worked), any other record's id. */
+export const streamOf = (row: ListRow & { stream?: string | null }): string | null => (row.object in REGISTER_TITLE ? row.stream ?? null : row.id);
+
+/**
+ * `row` as its hot row has it, when the hot row is at least as new. A company's or person's hot row carries only the
+ * fields a person edits that its stream resolved (objects.hotRows), so the register keeps the rest: fit, ICPs, revenue,
+ * a contact's company, a country only an import gave. A formula or rollup is never on a hot row (CP7c): the listed
+ * row's stays until the next read. Null when the record left the list (archived or restored since the page loaded).
+ */
+export function overlaid<R extends ListRow>(row: R, hot: HotRow | null | undefined, deleted = false): R | null {
+  if (!hot || hot.version < row.version) return row;
+  if (!statusListed(hot.lifecycle.status, deleted)) return null;
+  const titled = REGISTER_TITLE[row.object];
+  const title = titled === undefined ? hot.title : Object.hasOwn(hot.values, titled) ? String(hot.values[titled] ?? "") : row.title;
+  return { ...row, version: hot.version, title, values: { ...row.values, ...(hot.values as ListRow["values"]) }, updatedAt: hot.updatedAt, status: hot.lifecycle.status };
+}
+
+/**
+ * A records.list company row, its fields flat on the row, with a newer hot row laid over it by the rule of `overlaid`.
+ * A hot row at the row's own version changes nothing: the row then already holds what a person just set on it, which
+ * the stream's last answer must not hide. A cleared status reads as `new`, as the register stores it.
+ */
+export function overlaidAccount<R extends { stream?: string; ledgerVersion?: number }>(row: R, hot: HotRow | null | undefined): R {
+  if (!hot || hot.version <= (row.ledgerVersion ?? 0)) return row;
+  const next: Record<string, unknown> = { ...row, ledgerVersion: hot.version };
+  for (const [field, value] of Object.entries(hot.values)) if (!field.startsWith("custom.")) next[field] = field === "status" ? value ?? "new" : value ?? undefined;
+  return next as R;
+}

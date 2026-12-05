@@ -3,6 +3,7 @@ import type { PageKind } from "../../../recipes/blocks";
 import { useState } from "react";
 import { useConvex, useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
+import type { Id } from "../../../convex/_generated/dataModel";
 import type { PageSection } from "../../../recipes/kernel";
 import type { Context } from "../../../recipes/conditions";
 import { offered } from "../../../recipes/actions";
@@ -11,6 +12,8 @@ import type { ListResponse } from "../../../convex/lib/objects/listSpec";
 import { FieldInput, InlineField, fieldPatch, type ObjectDescription, type CellValue, type TeamMember } from "./fields";
 import { BoardView, type BoardSaves } from "./board-view";
 import { saveOf, saveProblem } from "./board-move";
+import { overlaid } from "./hot-overlay";
+import { editParty, type Patch } from "./party-edit";
 import { createDataRecord } from "./data-create";
 import { announceRecordsSaved, RecordLink } from "./record-context";
 import type { ListedObject } from "./use-object-list";
@@ -43,6 +46,9 @@ export function DataWriteResult({ section, query: q, desc, rows, pageObject, con
   const team = useQuery(api.users.list, {}) as TeamMember[] | undefined;
   const [error, setError] = useState("");
   const [saves, setSaves] = useState<BoardSaves>({ n: 0, saves: [] });
+  // A detail's company or person as it stands: a save shows before the projector writes it back.
+  const listed = section.component === "detail" ? rows?.rows[0] as (ListResponse["rows"][number] & { stream?: string | null }) | undefined : undefined;
+  const hot = useQuery(api.objects.hotRows, desc.register && listed?.stream ? { streamIds: [listed.stream as Id<"canonEntities">] } : "skip");
   const changed = (saved: BoardSaves["saves"] = []) => { reload(); announceRecordsSaved(saved, [q.object]); };
   const offers = offered(section.actions ?? [], section.component, ["kernel.editField", "kernel.createRecord", "kernel.logActivity"], { deleted: false, ...context, canEdit: section.component === "form" ? desc.canCreate : desc.writable }, {}, pageObject);
   const edit = offers.find((o) => o.action.runs === "kernel.editField");
@@ -52,11 +58,10 @@ export function DataWriteResult({ section, query: q, desc, rows, pageObject, con
     try {
       let result: { problem: string | null; saves: BoardSaves["saves"] };
       if (desc.register) {
-        const fresh = await client.action(api.objects.list, { object: q.object, filter: [{ field: "id", op: "eq", value: row.id }], limit: 1 });
-        if (fresh.rows[0]?.version !== version) throw new Error("Someone else changed this record; reload and try again.");
         const definition = desc.fields.find((f) => f.apiName === field)!;
-        await client.action(api.records.edit, { object: q.object, id: row.id, patch: fieldPatch(q.object, definition, value), idempotencyKey: crypto.randomUUID() } as never);
-        result = { problem: null, saves: [] };
+        const out = await editParty({ write: (args) => client.action(api.objects.writeScoped, args), edit: (args) => client.action(api.records.edit, args) },
+          { object: q.object as "account" | "contact", id: row.id, values: fieldPatch(q.object, definition, value) as Patch, idempotencyKey: crypto.randomUUID(), expectedVersion: version });
+        result = { problem: saveProblem(out), saves: out.status === "applied" ? out.saves : [] };
       } else {
         const out = await client.action(api.objects.writeScoped, { object: q.object, streamId: row.id, values: { [field]: value }, expectedVersion: version } as never);
         result = { problem: saveProblem(out), saves: saveOf(out) };
@@ -92,7 +97,7 @@ export function DataWriteResult({ section, query: q, desc, rows, pageObject, con
     if (!group) return <p role="alert">Grouping field unavailable</p>;
     return <>{error && <p role="alert">{error}</p>}<BoardView object={q.object as ListedObject} limit={q.limit} groupBy={group} team={team} filter={q.filter as never} sort={q.sort} watch={[]} onStale={() => setSaves((s) => ({ n: s.n + 1, saves: [] }))} cardFields={chosen} writable={canEdit && !desc.register && !desc.readOnlyFields.includes(group.apiName)} readOnly={desc.register ? "Can’t move cards here yet: this object has no compare-and-set edit path." : "Cards are read-only for you here."} hrefOf={(row) => recordHref(q.object, row.id)} onMove={async (row, value) => { await save(row, group.apiName, value, row.version); }} saves={{ n: saves.n + (externalSaves?.n ?? 0), saves: [...saves.saves, ...(externalSaves?.saves ?? [])] }} /></>;
   }
-  const row = rows?.rows[0];
+  const row = listed && (overlaid(listed, hot?.[0]) ?? listed);
   if (!row) return <p>No matching record.</p>;
   return <div className="grid min-w-0 gap-2"><RecordLink object={q.object} id={row.id}>{row.title}</RecordLink>{error && <p role="alert">{error}</p>}{chosen.map((field) => <div key={`${row.id}:${field.fieldId}`} className="min-w-0 text-sm"><span className="text-muted-foreground">{field.label}</span>{field.type === "lookup" ? <LookupField field={field} value={row.values[field.fieldId] as CellValue} version={row.version} readOnly={!canEdit || desc.readOnlyFields.includes(field.apiName)} onSave={(value, version) => save(row, field.apiName, value, version)} /> : <InlineField team={team} field={field} value={row.values[field.fieldId] as CellValue} version={row.version} readOnly={!canEdit || desc.readOnlyFields.includes(field.apiName)} onSave={(value, version) => save(row, field.apiName, value, version)} />}</div>)}</div>;
 }
