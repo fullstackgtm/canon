@@ -238,6 +238,8 @@ export const ARCHIVE_TABLES = {
   marketRuns: data("by_orgId"),
   researchSessions: global("anonymous pre-signup research, copied into the workspace when claimed"),
   researchWaitlist: global("anonymous waitlist sign-ups"),
+  onboardingRuns: global("programmatic and X-mention onboarding runs and their stored snapshots"),
+  xMentionBotState: local("deployment-local cursor for the X mention polling cron"),
   researchFailures: local("a failure log"),
   tamSegments: data("by_orgId_and_key"),
   marketFacets: global("company counts shared by every workspace"),

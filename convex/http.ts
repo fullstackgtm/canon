@@ -14,6 +14,7 @@ import { registerModuleUploadRoute } from "./lib/modules/uploadRoute";
 import { registerPiRoute } from "./lib/research/piRoute";
 import { registerConnectorWebhookRoutes } from "./lib/connectors/webhookRoute";
 import { registerAutomationWebhookRoutes } from "./lib/automationWebhookRoute";
+import { registerProgrammaticOnboardingRoutes } from "./lib/programmaticOnboardingRoutes";
 import { registerUnsubscribeRoute } from "./lib/outbound/unsubscribeRoute";
 import { billingFromSubscription, invoiceSubscriptionId, stripeClient, verifyWebhook } from "./lib/stripeBilling";
 
@@ -338,6 +339,8 @@ registerConnectorWebhookRoutes(http);
 
 // Signed requests that start a webhook-triggered automation rule on the record they name.
 registerAutomationWebhookRoutes(http);
+// Programmatic domain onboarding API and X mention webhook/intake routes (docs/programmatic-onboarding.md).
+registerProgrammaticOnboardingRoutes(http);
 registerUnsubscribeRoute(http);
 
 export default http;

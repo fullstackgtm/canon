@@ -139,6 +139,14 @@ crons.interval("purge expired local sessions", { hours: 6 }, internal.memberCred
 
 crons.interval("refresh mapped LinkedIn networks", { hours: 24 }, internal.linkedinNetworkMap.refresh, {});
 
+// Programmatic onboarding via @canoncrm X mentions: polls Owned Reads when X_BOT_USER_ID and X_BOT_BEARER_TOKEN are set.
+crons.interval(
+  "poll x mentions for programmatic onboarding",
+  { minutes: 2 },
+  internal.programmaticOnboardingActions.pollXMentions,
+  {},
+);
+
 export default process.env.CANONCRM_LOCAL_STACK === "true" &&
   process.env.CANONCRM_LOCAL_CRONS !== "true"
   ? cronJobs()
