@@ -3,13 +3,15 @@
 /**
  * An account's or a contact's page, laid out by the workspace's account.page or contact.page recipe (docs/recipes.md,
  * "Record pages"): its sections in the recipe's order, each drawn by its kernel component, with the recipe's actions.
- * An edit goes through records.edit, which puts a row nobody has worked onto the ledger first, and returns once the
- * row shows it. History exists once the row is on the ledger.
+ * A worked company's edit commits in one transaction and shows at once: the page lays the record's live hot row over
+ * the register row, which trails until the projector writes the edit back. Any other edit goes through records.edit,
+ * which puts a row nobody has worked onto the ledger first and returns once the row shows it (party-edit.ts). History
+ * exists once the row is on the ledger.
  */
 import { RecordActionControl } from "@/components/ui/record-action-control";
 import { useRecordBlockRenderers, type RecordActionHost } from "./record-blocks";
 import { dataRenderers } from "./data-section";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { ModulePanels } from "../modules/module-panels";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -51,6 +53,8 @@ import { FieldGroups, Frame, History, btn, type InDialog } from "./record-parts"
 import { useRecordInspection } from "./record-context";
 import { recordHref, recordListOf } from "./record-target";
 import { RunRule } from "./run-rule";
+import { overlaid } from "./hot-overlay";
+import { editParty, type Patch } from "./party-edit";
 import { safeDomainUrl } from "@/lib/safeUrl";
 
 type Party = "account" | "contact";
@@ -96,13 +100,17 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
   const perms = useQuery(api.permissions.mine);
   const seesSome = Boolean(perms && perms.objects[object]?.visibility !== "all");
   const list = useAction(api.objects.list);
+  const writeScoped = useAction(api.objects.writeScoped);
   const edit = useAction(api.records.edit);
-  const [row, setRow] = useState<RegisterListRow | null | undefined>(undefined);
+  const [listed, setRow] = useState<RegisterListRow | null | undefined>(undefined);
   // A row in the recycle bin: shown read-only, with Restore, instead of as missing.
   const [deleted, setDeleted] = useState(false);
   const [generation, setGeneration] = useState(0);
   const [readError, setReadError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  // The record as it stands, live: its own saves and other people's show before the projector writes them back.
+  const hot = useQuery(api.objects.hotRows, listed?.stream ? { streamIds: [listed.stream as Id<"canonEntities">] } : "skip");
+  const row = useMemo(() => (listed ? overlaid(listed, hot?.[0], deleted) ?? listed : listed), [listed, hot, deleted]);
   const claims = useQuery(api.fieldClaims.forRecord, row?.stream ? { streamId: row.stream as Id<"canonEntities"> } : "skip");
   const follows = useQuery(api.crmDisagreements.follows, {});
 
@@ -153,25 +161,32 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
   }
   async function saveField(field: FieldDescription, value: CellValue, startedAt?: number): Promise<boolean> {
     try {
-      if (startedAt !== undefined) {
-        const fresh = await readRow();
-        if (fresh.row?.version !== startedAt) {
-          show(fresh);
-          void toast.error(`${field.label} wasn't saved: this record changed since you started editing. Press Escape to see the current value, then edit again.`);
-          return false;
-        }
-      }
-      const patch: Record<string, string | number | boolean | null | string[]> = {};
+      const patch: Patch = {};
       for (const [name, next] of Object.entries(fieldPatch(object, field, value))) {
         if (next !== null && typeof next === "object") {
           if (!next.every((v): v is string => typeof v === "string")) throw new Error("Credit splits belong to deals");
           patch[name] = next;
         } else patch[name] = next;
       }
-      await edit({ object, id, patch, idempotencyKey: crypto.randomUUID() });
-      // records.edit returns once the row shows the edit (and, for a row promoted by it, its stream).
-      show(await readRow());
-      inDialog?.onSaved([], [object]);
+      const out = await editParty({ write: (args) => writeScoped(args), edit: (args) => edit(args) },
+        { object, id, values: patch, idempotencyKey: crypto.randomUUID(), ...(startedAt !== undefined ? { expectedVersion: startedAt } : {}) });
+      if (out.status === "conflict") {
+        show(await readRow());
+        void toast.error(`${field.label} wasn't saved: this record changed since you started editing. Press Escape to see the current value, then edit again.`);
+        return false;
+      }
+      if (out.status === "invalid") throw new Error(out.errors.map((e) => e.message).join("; ") || "Invalid value");
+      if (out.settled) show(await readRow());
+      else {
+        // Shown at once and at the saved version, so the next edit starts from it; the hot row then brings the stored value.
+        const values = Object.fromEntries(Object.entries(patch).map(([name, next]) => [fields.find((f) => f.apiName === name)?.fieldId ?? name, next]));
+        // From the row as shown, so another person's edit the hot row already brought is not put back to the listed value.
+        setRow((r) => {
+          const base = r && (overlaid(r, hot?.[0], deleted) ?? r);
+          return base && { ...base, version: Math.max(base.version, out.version), values: { ...base.values, ...values } as RegisterListRow["values"] };
+        });
+      }
+      inDialog?.onSaved(out.saves, [object]);
       return true;
     } catch (cause) {
       void toast.error(getErrorMessage(cause));

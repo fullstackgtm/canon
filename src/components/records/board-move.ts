@@ -4,9 +4,10 @@
  * of the app's path aliases, so a test drives it against the real mutations.
  */
 import type { ListRow, Scalar } from "../../../convex/lib/objects/listSpec";
+import { editParty, type Patch, type PartyEditCalls } from "./party-edit.ts";
 
 export type Save = { shard: number; seq: number };
-export type SaveResult = { status: string; shard?: number; seq?: number; errors?: Array<{ field: string; message: string }> };
+export type SaveResult = { status: string; version?: number; expectedVersion?: number; shard?: number; seq?: number; errors?: Array<{ field: string; message: string }> };
 
 export const saveOf = (r: SaveResult): Save[] => (typeof r.shard === "number" && typeof r.seq === "number" ? [{ shard: r.shard, seq: r.seq }] : []);
 
@@ -32,10 +33,10 @@ function messageOf(cause: unknown): string {
   return cause instanceof Error ? cause.message : "Something went wrong";
 }
 
-/** The two edit endpoints the record pages call: `objects.write` for ledger records, `records.edit` for companies and people. */
+/** The edit endpoints the record pages call: `objects.write` for ledger records and worked companies, `records.edit` for the rest (party-edit.ts). */
 export type MoveCalls = {
-  write: (args: { object: string; streamId: string; values: Record<string, Scalar | null>; expectedVersion: number }) => Promise<SaveResult>;
-  edit: (args: { object: "account" | "contact"; id: string; patch: Record<string, Scalar | null>; idempotencyKey: string }) => Promise<unknown>;
+  write: (args: { object: string; streamId?: string; id?: string; values: Patch; expectedVersion?: number; idempotencyKey?: string }) => Promise<SaveResult>;
+  edit: PartyEditCalls["edit"];
 };
 
 export type MoveOutcome = { saves: Save[]; problem: string | null };
@@ -44,9 +45,9 @@ export type MoveOutcome = { saves: Save[]; problem: string | null };
 export async function moveRecord(calls: MoveCalls, target: { object: string; register: boolean; field: string }, row: Pick<ListRow, "id" | "version">, key: Scalar | null, idempotencyKey: string): Promise<MoveOutcome> {
   try {
     if (target.register) {
-      // records.edit returns once the row shows the move, so the columns reload straight away.
-      await calls.edit({ object: target.object as "account" | "contact", id: row.id, patch: { [target.field]: key }, idempotencyKey });
-      return { saves: [], problem: null };
+      // A worked company's move answers its save, so the columns reload once the projector passes it; records.edit returns once the row shows the move.
+      const r = await editParty(calls, { object: target.object as "account" | "contact", id: row.id, values: { [target.field]: key }, idempotencyKey, expectedVersion: row.version });
+      return { saves: r.status === "applied" ? r.saves : [], problem: saveProblem(r) };
     }
     const r = await calls.write({ object: target.object, streamId: row.id, values: { [target.field]: key }, expectedVersion: row.version });
     return { saves: saveOf(r), problem: saveProblem(r) };

@@ -8,6 +8,7 @@ import { useAction, useQueries, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { Building2, Loader2, RefreshCw } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
+import type { Id } from "../../../../convex/_generated/dataModel";
 import type { AccountRow, AccountStatus } from "../../../../convex/lib/recordContract";
 import { explainFit, explainGates } from "../../../../convex/lib/fitExplain";
 import { ViewFrame, ReadFailure, EmptyState, LoadingRows } from "@/components/dashboard";
@@ -36,6 +37,9 @@ import { formatUsd } from "@/components/tam/treemap";
 import { CallSuggestions } from "@/components/crm/call-suggestions";
 import { RecordLink, RecordQuickView, useRecordsSaved } from "@/components/records/record-context";
 import { refreshLimit, refreshRows, useKeepSettled } from "@/components/records/live-rows";
+import { overlaidAccount } from "@/components/records/hot-overlay";
+import { editParty } from "@/components/records/party-edit";
+import { saveProblem } from "@/components/records/board-move";
 
 /** A column pinned at the table's left edge while the rest scroll; its cell keeps the row's hover tint, opaquely. */
 const STICKY = "sticky z-10";
@@ -74,6 +78,7 @@ function AccountsView() {
   // Raw presence distinguishes an explicit empty key from ordinary Add records.
   const fillIcp = useSearchParams().get("fill") ?? undefined;
   const list = useAction(api.records.list);
+  const writeScoped = useAction(api.objects.writeScoped);
   const edit = useAction(api.records.edit);
   const session = useQuery(api.researchSessions.forMyOrg);
   // What the workspace last scored with (icpVersions): its saved ICPs' gates, or older weights, so the explanation matches the stored fit.
@@ -84,6 +89,13 @@ function AccountsView() {
   const team = useQuery(api.users.list);
 
   const [rows, setRows] = useState<AccountRow[] | null>(null);
+  // A worked company as it stands: a triage shows before the projector writes it back, and other people's edits arrive live.
+  const streams = useMemo(() => [...new Set((rows ?? []).slice(0, 100).flatMap((r) => r.stream ?? []))] as Id<"canonEntities">[], [rows]);
+  const live = useQuery(api.objects.hotRows, streams.length ? { streamIds: streams } : "skip");
+  const shownRows = useMemo(() => {
+    const byStream = new Map((live ?? []).flatMap((r) => (r ? [[r.streamId as string, r] as const] : [])));
+    return rows?.map((row) => overlaidAccount(row, row.stream ? byStream.get(row.stream) : undefined)) ?? null;
+  }, [rows, live]);
   const [total, setTotal] = useState(0);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const canArchive = useCanArchive("account");
@@ -219,7 +231,9 @@ function AccountsView() {
       current?.map((r) => (r.id === row.id ? { ...r, ...patch, ownerId: patch.ownerId === null ? undefined : patch.ownerId ?? r.ownerId } : r)) ?? null,
     );
     try {
-      await edit({ object: "account", id: row.id, patch, idempotencyKey: newIdempotencyKey() });
+      const out = await editParty({ write: (args) => writeScoped(args), edit: (args) => edit(args) }, { object: "account", id: row.id, values: patch, idempotencyKey: newIdempotencyKey() });
+      if (out.status === "invalid" || out.status === "conflict") throw new Error(saveProblem(out) ?? out.status);
+      setRows((current) => current?.map((r) => (r.id === row.id ? { ...r, ledgerVersion: Math.max(r.ledgerVersion ?? 0, out.version) } : r)) ?? null);
     } catch (cause) {
       setRows((current) => current?.map((r) => (r.id === row.id ? previous : r)) ?? null);
       toast.error(`Could not update ${row.name}: ${getErrorMessage(cause)}`);
@@ -429,7 +443,7 @@ function AccountsView() {
                 </tr>
               </thead>
               <tbody>
-                {rows.map((row) => (
+                {(shownRows ?? rows).map((row) => (
                   <tr
                     key={row.id}
                     className="group border-t border-border hover:bg-muted/30"
