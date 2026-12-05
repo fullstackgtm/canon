@@ -12,7 +12,7 @@ class TickingDate extends Date {
   static now() { return (clock += 1000); }
 }
 let signedIn: unknown = null;
-const files = loadConvex(["hubspot.ts", "canon.ts", "objects.ts"], {
+const files = loadConvex(["hubspot.ts", "canon.ts", "objects.ts", "recordWebhooks.ts", "automations.ts"], {
   "lib.ts": (real) => ({ ...real, getCurrentUser: async () => signedIn, requireUser: async () => signedIn }),
 }, { Date: TickingDate });
 
@@ -76,6 +76,110 @@ test("a member who no longer owns the company gets nothing laid over the row the
   await w.edit({ ownerId: "users:ben" });
   assert.equal(await w.now("users:ana"), null);
   assert.equal((await w.now("users:ben")).values.ownerId, "users:ben");
+});
+
+/**
+ * world() plus worked contacts from a HubSpot sync, each edited once, with a webhook endpoint and a "person updated"
+ * automation rule already caught up with the ledger: what either sees next is what came after.
+ */
+async function people(n: number) {
+  const w = await world();
+  const ctx = (): any => ({ db: w.db, scheduler: { runAfter: async () => null } });
+  const contacts = Array.from({ length: n }, (_, i) => ({ crmId: `P${i}`, firstName: "Ada", lastName: `L${i}` }));
+  await files["hubspot.ts"]!.upsertContacts!.handler(ctx(), { orgId: "org", contacts });
+  const streams: string[] = [];
+  for (const [i, c] of contacts.entries()) {
+    const ext = await w.db.query("canonExternalIds").withIndex("by_orgId_provider_externalId", (q: any) => q.eq("orgId", "org").eq("provider", "hubspot:contact").eq("externalId", c.crmId)).first();
+    streams.push(String(ext.entityId));
+    await files["canon.ts"]!.saveRecordEdit!.handler(ctx(), { orgId: "org", userId: "users:admin", object: "contact", recordId: `con_${i}`, patch: { title: "CTO" }, idempotencyKey: `t${i}`, streamId: ext.entityId });
+  }
+  await w.db.insert("recordWebhookEndpoints", { orgId: "org", url: "http://127.0.0.1:9/hook", objects: ["contact"], events: ["record.updated", "record.created"], enabled: true, createdBy: "users:admin", cursors: {}, secret: { v: 1, iv: "a", ct: "b" }, createdAt: 0 });
+  await w.db.insert("automationRules", {
+    orgId: "org", name: "Person updated", object: "contact", trigger: { kind: "updated" }, conditions: [], actions: [], status: "active", createdBy: "users:admin", activeSince: 0, startSeqs: {}, createdAt: 0, updatedAt: 0,
+  });
+  /** The webhook deliveries and automation runs the entries since the last call queue. */
+  const fanout = async () => {
+    const [deliveries, runs] = [w.db.rows("recordWebhookDeliveries").length, w.db.rows("automationRuns").length];
+    await files["recordWebhooks.ts"]!.fanout!.handler(ctx(), { orgId: "org" });
+    await files["automations.ts"]!.fanout!.handler(ctx(), { orgId: "org" });
+    return { deliveries: w.db.rows("recordWebhookDeliveries").slice(deliveries).map((d: any) => JSON.parse(d.payload)), runs: w.db.rows("automationRuns").length - runs };
+  };
+  await fanout();
+  await fanout();
+  const row = (i: number, emailStatus: string | null, at = Date.now()) => ({ recordId: `con_${i}`, streamId: streams[i], emailStatus, at });
+  const copy = (rows: unknown[]) => files["canon.ts"]!.copyRegisterEmailStatuses!.handler(ctx(), { orgId: "org", rows });
+  const check = (rows: unknown[]) => files["canon.ts"]!.compareRegisterEmailStatuses!.handler(ctx(), { orgId: "org", rows });
+  return { ...w, ctx, streams, fanout, row, copy, check };
+}
+
+const tally = (outcomes: Array<Record<string, string>>, key: string) => outcomes.reduce<Record<string, number>>((t, o) => ({ ...t, [o[key]]: (t[o[key]] ?? 0) + 1 }), {});
+
+test("a person's emailStatus stays the register's in a read, and the backfill copies it so the check reports it equal, with no record event", async () => {
+  const w = await people(1);
+  signedIn = await w.db.get("users:admin");
+  const read = () => files["objects.ts"]!.registerRowNow!.handler(w.ctx(), { object: "contact", id: "con_0", stream: w.streams[0], version: 0 });
+  assert.equal((await read()).values.title, "CTO");
+  const rows = [w.row(0, "valid")];
+  assert.deepEqual(tally((await w.check(rows)).outcomes, "verdict"), { missing: 1 });
+  assert.deepEqual(tally((await w.copy(rows)).outcomes, "outcome"), { copied: 1 });
+  assert.deepEqual(tally((await w.check(rows)).outcomes, "verdict"), { equal: 1 });
+  assert.equal(Object.hasOwn((await read()).values, "emailStatus"), false, "a copied status is still read from the register");
+  assert.deepEqual(await w.fanout(), { deliveries: [], runs: 0 }, "a copy is no change of the record to a webhook or a rule");
+  assert.deepEqual(tally((await w.copy(rows)).outcomes, "outcome"), { same: 1 }, "a second run copies nothing");
+});
+
+test("a lookup's ledger half queues the events it did before emailStatus reached the ledger: one update for a found email, none for a miss", async () => {
+  const w = await people(1);
+  const found = { provider: "treg:hunter", callId: "providerCalls:1" };
+  const lookup = (patch: Record<string, string>, key: string) => files["canon.ts"]!.saveRecordEdit!.handler(w.ctx(), {
+    orgId: "org", userId: "users:admin", object: "contact", recordId: "con_0", patch, idempotencyKey: key, streamId: w.streams[0], found, keptAt: Date.now(),
+  });
+  await lookup({ email: "ada.l@acme.test", emailStatus: "valid" }, "hit");
+  const hit = await w.fanout();
+  assert.deepEqual(hit.deliveries.map((d) => [d.event, d.changedFields]), [["record.updated", ["email"]]]);
+  assert.equal(hit.runs, 1);
+  await lookup({ emailStatus: "invalid" }, "miss");
+  assert.deepEqual(await w.fanout(), { deliveries: [], runs: 0 });
+});
+
+/** `n` more entries on a stream, and its hot row gone, so a read folds them all. */
+async function pad(w: Awaited<ReturnType<typeof people>>, stream: string, n: number) {
+  const { _id, _creationTime, ...last }: Record<string, any> = w.db.rows("ledgerEntries").filter((e: any) => e.streamId === stream).sort((a: any, b: any) => b.version - a.version)[0];
+  for (let i = 1; i <= n; i++) await w.db.insert("ledgerEntries", { ...last, version: last.version + i, seq: last.seq + 100_000 + i });
+  for (const r of w.db.rows("recordRows").filter((r: any) => r.streamId === stream)) await w.db.delete(r._id);
+}
+
+test("the backfill and the check stop at their read budget and hand back the rows they did not reach; a stream too long to fold is skipped and the rest copied", async () => {
+  const w = await people(5);
+  // Four streams of WRITE_FOLD_CAP entries fill a check's budget; the fifth is past the cap.
+  for (const stream of w.streams.slice(0, 4)) await pad(w, stream, 1_000 - w.db.rows("ledgerEntries").filter((e: any) => e.streamId === stream).length);
+  await pad(w, w.streams[4], 1_100);
+  const rows = w.streams.map((_, i) => w.row(i, "valid"));
+  const first = await w.check(rows);
+  assert.ok(first.unprocessed.length > 0 && first.outcomes.length + first.unprocessed.length === 5);
+  const second = await w.check(first.unprocessed);
+  const checked = tally([...first.outcomes, ...second.outcomes], "verdict");
+  assert.deepEqual(checked, { missing: 4, tooLong: 1 });
+
+  const copies: Array<Record<string, string>> = [];
+  let calls = 0;
+  for (let left = rows; left.length; calls++) {
+    const out = await w.copy(left);
+    assert.ok(out.outcomes.length > 0);
+    copies.push(...out.outcomes);
+    left = out.unprocessed;
+  }
+  assert.ok(calls > 1, "the copy stopped at its entry budget");
+  assert.deepEqual(tally(copies, "outcome"), { copied: 4, tooLong: 1 });
+  assert.equal(copies.find((o) => o.outcome === "tooLong")!.recordId, "con_4");
+  assert.deepEqual(tally((await w.check(rows.slice(0, 4))).outcomes, "verdict"), { equal: 4 });
+});
+
+test("a row read before its record was merged is skipped, not copied onto the survivor", async () => {
+  const w = await people(2);
+  await w.db.patch(w.streams[1], { mergedInto: w.streams[0] });
+  assert.deepEqual(tally((await w.copy([w.row(1, "invalid")])).outcomes, "outcome"), { merged: 1 });
+  assert.deepEqual(tally((await w.check([w.row(0, null)])).outcomes, "verdict"), { equal: 1 }, "the survivor's stream took nothing");
 });
 
 test("a listed row takes the fields its hot row resolved, a cleared one included, and keeps fit and what only the register holds", async () => {

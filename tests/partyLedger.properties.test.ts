@@ -5,8 +5,12 @@ import * as gs from "@hegeldev/hegel/generators";
 import { ConvexError } from "convex/values";
 import { accessOf, ownerScope, requireRowAccess, type Visibility } from "../convex/lib/access.ts";
 import { ensureEntity } from "../convex/lib/canon/ledger.ts";
-import { accountExternalIds } from "../convex/lib/canon/identity.ts";
-import { ledgerOwnerRow, standing, writeParty, writeRecordEdit, type PartyWriteResult, type RecordPatch } from "../convex/lib/canon/partyLedger.ts";
+import { accountExternalIds, contactExternalIds } from "../convex/lib/canon/identity.ts";
+import {
+  copyRegisterEmailStatus, emailStatusOn, ledgerOwnerRow, standing, streamState, writeParty, writeRecordEdit, type PartyWriteResult, type RecordPatch,
+} from "../convex/lib/canon/partyLedger.ts";
+import type { FoldState } from "../convex/lib/objects/fold.ts";
+import { EMAIL_STATUSES } from "../convex/lib/objects/registry.ts";
 import { memory, ORG, type Memory } from "./support/partyMemory.ts";
 
 // Appendix C of docs/object-contract.md: I2 to I5 and I8, over the account edit both write paths make (writeRecordEdit).
@@ -148,5 +152,62 @@ test("I8: the ledger path admits an account edit exactly when records.edit admit
       // A role that sees every company is judged without the owner, as the row with any owner would judge it.
       else if (ownerScope(access, "account", true) === null) assert.equal(verdict(access, {}), verdict(access, register));
     }
+  }, settings);
+});
+
+const statusOp = gs.record({
+  kind: gs.sampledFrom(["lookup", "person", "fill", "copy", "staleCopy"] as const),
+  status: gs.sampledFrom<string | null>([...EMAIL_STATUSES, null]),
+  /** A lookup's or a person's ledger write failed after the record service took it, and nobody retried. */
+  lost: gs.booleans(),
+});
+
+test("W4: a worked contact's emailStatus is the register's after every write that lands and every backfill copy, whatever failed before and however far apart the two clocks are", async () => {
+  await hegel.testAsync(async (tc) => {
+    const m = memory();
+    const recordId = "con_ada";
+    const streamId = await ensureEntity(m.factStore, { orgId: ORG, entityType: "contact", projectionTable: "recordContacts", projectionId: recordId, externalIds: contactExternalIds({ recordId }) });
+    // The record service's clock (`service`) stamps each write of the row; Convex's runs `offset` ms from it, either way.
+    const offset = tc.draw(gs.integers({ minValue: -1_000, maxValue: 1_000 }));
+    let service = 10_000;
+    const convex = () => service + offset;
+    await writeParty(m.stores, { orgId: ORG, object: "contact", streamId, now: convex(), values: { fullName: "Ada" }, source: { kind: "import", ref: `record:contact:${recordId}`, actorId: "record-service", validFrom: service } });
+    // The register row's emailStatus and when it last changed (its fieldUpdatedAt); every write reaches it before the ledger.
+    const row: { status: string | null; at: number } = { status: null, at: service };
+    const copy = (read = row) => copyRegisterEmailStatus(m.stores, { orgId: ORG, row: { recordId, streamId, emailStatus: read.status, at: read.at }, now: convex() });
+    /** A write as editPartyRecord makes it: the row first, then the ledger dated at the row's commit. */
+    const write = async (i: number, op: { kind: string; status: string | null; lost: boolean }) => {
+      const at = ++service;
+      if (row.status !== op.status) Object.assign(row, { status: op.status, at });
+      if (op.lost) return;
+      // A lookup always has a verdict; only a person clears one.
+      await writeRecordEdit(m.stores, {
+        orgId: ORG, object: "contact", recordId, streamId, patch: { emailStatus: op.status }, userId: "u1", key: `k${i}`, now: convex(), keptAt: at,
+        ...(op.kind === "lookup" ? { found: { provider: "treg", callId: `call${i}` } } : {}),
+      });
+      await agrees();
+    };
+    const agrees = async () => {
+      const on = emailStatusOn(await m.stores.defWith(ORG, "contact", {}), (await streamState(m.stores.objects, streamId)) as FoldState);
+      assert.equal(on.resolved ? on.value : null, row.status);
+    };
+    for (const [i, op] of tc.draw(gs.arrays(statusOp, { maxSize: 10 })).entries()) {
+      if (op.kind === "copy") {
+        await copy();
+        await agrees();
+      } else if (op.kind === "staleCopy") {
+        // The backfill read the row, then a write landed on both stores, then its copy ran.
+        const read = { ...row };
+        await write(i, { ...op, kind: "person", lost: false });
+        await copy(read);
+        await agrees();
+      } else if (op.kind === "fill") {
+        // An upsert fills an empty status on the row alone.
+        if (row.status === null && op.status !== null) Object.assign(row, { status: op.status, at: ++service });
+      } else if (op.kind === "person" || op.status !== null) await write(i, op);
+      service += tc.draw(gs.integers({ minValue: 0, maxValue: 3 }));
+    }
+    await copy();
+    await agrees();
   }, settings);
 });

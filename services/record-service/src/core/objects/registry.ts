@@ -197,6 +197,14 @@ const LEAD_STATUSES = options(["new", "New"], ["working", "Working"], ["nurturin
 
 const DIRECTION = options(["inbound", "Inbound"], ["outbound", "Outbound"]);
 
+/** What a work-email lookup said about a person's email (convex/records.ts findEmail, convex/companyPeopleWorker.ts). */
+export const EMAIL_STATUSES = ["found", "not_found", "valid", "catch_all", "invalid", "not_checked"] as const;
+export type EmailStatus = (typeof EMAIL_STATUSES)[number];
+export const isEmailStatus = (v: unknown): v is EmailStatus => (EMAIL_STATUSES as readonly unknown[]).includes(v);
+const EMAIL_STATUS_LABELS: Record<EmailStatus, string> = {
+  found: "Found", not_found: "Not found", valid: "Valid", catch_all: "Catch-all", invalid: "Invalid", not_checked: "Not checked",
+};
+
 /**
  * What an activity is about, as Salesforce's WhoId and WhatId. Account and
  * contact ids are the register's (`acc_…`, `con_…`): a row keeps its id when
@@ -236,6 +244,7 @@ export const STANDARD_OBJECTS = {
       { apiName: "email", label: "Email", type: "text", unique: true },
       // Every other email they use (PRIMARY_LISTS). Each one is claimed and identifies them as their primary does.
       { apiName: "additionalEmails", label: "Additional emails", type: "emails", unique: true },
+      { apiName: "emailStatus", label: "Email status", type: "picklist", options: options(...EMAIL_STATUSES.map((v): [string, string] => [v, EMAIL_STATUS_LABELS[v]])) },
       { apiName: "phone", label: "Phone", type: "text" },
       { apiName: "additionalPhones", label: "Additional phones", type: "phones" },
       { apiName: "linkedinUrl", label: "LinkedIn URL", type: "text" },

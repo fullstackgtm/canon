@@ -28,6 +28,7 @@ import {
   defaultPicks, MergeError, mergeableFields, mergeParties, MERGE_RECORDS_MAX, unmergeParties,
   type MergeCell, type MergeStores, type MergeUndo,
 } from "./lib/canon/partyMerge";
+import { isRegisterKept } from "./lib/canon/partyLedger";
 import type { RecordClient } from "./lib/recordClient";
 import type { AccountRow, ContactRow } from "./lib/recordContract";
 import type { RegisterListRow } from "./lib/objects/listSpec";
@@ -44,7 +45,7 @@ const accountSnapshot = v.object({
 });
 const contactSnapshot = v.object({
   id: v.string(), fullName: v.string(), updatedAt: v.number(),
-  email: v.optional(v.string()), title: v.optional(v.string()), linkedinUrl: v.optional(v.string()),
+  email: v.optional(v.string()), title: v.optional(v.string()), linkedinUrl: v.optional(v.string()), emailStatus: v.optional(v.string()),
 });
 const party = v.object({ recordId: v.string(), streamId: v.optional(v.string()), snapshot: v.optional(v.union(accountSnapshot, contactSnapshot)) });
 
@@ -222,7 +223,7 @@ export const preview = action({
       orgId: caller.orgId as Id<"organizations">, object: a.object, streams: rows.flatMap((r) => (r.stream ? [r.stream] : [])),
     });
     const def = resolveObjectDef(STANDARD_OBJECTS[a.object]);
-    const listed = def.fields.filter((f) => !f.system && f.type !== "formula");
+    const listed = def.fields.filter((f) => !f.system && f.type !== "formula" && !isRegisterKept(a.object, f.apiName));
     const records = rows.map((r) => ({
       id: r.id, title: r.title || r.id,
       // A row nobody has worked has no stream: its values are the register's, as an import from the row.

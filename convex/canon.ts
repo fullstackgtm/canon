@@ -33,7 +33,8 @@ import { CUSTOM_ATTRIBUTE, type EntityType } from "./lib/canon/attributes";
 import type { Decider } from "./lib/canon/decider";
 import { ID, accountExternalIds, contactExternalIds } from "./lib/canon/identity";
 import {
-  backfillPage, checkPartyEdit, compareParty, crmAccountValues, crmContactValues, ensurePartyStream, mirrorPartyDecisions, mirrorPartyProposal, PARTY_ATTRIBUTES_MAX, PARTY_CONVERSION_FACTS_MAX,
+  backfillPage, checkPartyEdit, compareParty, copyRegisterEmailStatus, crmAccountValues, crmContactValues, emailStatusVerdict, ensurePartyStream, mirrorPartyDecisions, mirrorPartyProposal, PARTY_ATTRIBUTES_MAX, PARTY_CONVERSION_FACTS_MAX,
+  streamState, syncPartyBatch, type EmailStatusOutcome, type EmailStatusVerdict, type RegisterEmailStatus,
   recordEditValues, recordHolds as recordHoldsIn, writeParty, writeRecordEdit, writeRecordLifecycle,
   type BackfillOutcome, type PartyLookup, type PartyMismatch, type PartyObject, type PartySeed, type PartySource, type PartyStores, type PartyValues, type PartyWriteResult, type RecordAccountSnapshot, type RecordContactSnapshot, type RecordPatch,
 } from "./lib/canon/partyLedger";
@@ -47,7 +48,7 @@ import { project } from "./lib/objects/fold";
 import { coerce, customFieldType, resolveObjectDef, STANDARD_OBJECTS, withCustomField, matchPicklistOption, withPicklistOption, type CoerceError, type OrgObjectExtension, type ResolvedObjectDef } from "./lib/objects/registry";
 import { partyFieldValue, fromStored, toStored as storedShape } from "./lib/objects/validators";
 import { afterDealWrite, projectedStage } from "./lib/agents/crmEvents";
-import { asState, convexObjectStore, recordLabel } from "./objects";
+import { asState, convexObjectStore, readStore, recordLabel } from "./objects";
 
 /** Facts read per (entity, attribute) when resolving; the write rule keeps this small. */
 const FACTS_PER_ATTRIBUTE = 200;
@@ -620,10 +621,11 @@ export const ensureCustomFields = internalMutation({
   },
 });
 
-export function partyStores(ctx: MutationCtx): PartyStores {
+/** `reads.entries` counts the ledger entries the stores read, for a batch that stops before Convex's read limit. */
+export function partyStores(ctx: MutationCtx, reads = { entries: 0 }): PartyStores {
   return {
     facts: convexLedgerStore(ctx),
-    objects: convexObjectStore(ctx),
+    objects: convexObjectStore(ctx, reads),
     conversionBudget: conversionBudgetFor(ctx),
     queueMirror: (job) => queuePartyMirror(ctx, job),
     async factAttributes(entityId, limit) {
@@ -886,7 +888,7 @@ const accountSnapshot = v.object({
 });
 const contactSnapshot = v.object({
   id: v.string(), fullName: v.string(), updatedAt: v.number(),
-  email: v.optional(v.string()), title: v.optional(v.string()), linkedinUrl: v.optional(v.string()),
+  email: v.optional(v.string()), title: v.optional(v.string()), linkedinUrl: v.optional(v.string()), emailStatus: v.optional(v.string()),
 });
 
 /** Whether a record-service account or contact already has a ledger stream (records.edit reads its row only when not). */
@@ -970,7 +972,7 @@ export const saveSyncedRecordPatch = internalMutation({
  * The stream a register row names, when it is this org's record of that object. A row merged into another
  * names its survivor (CP15a): a Salesforce change to the merged record lands on the record it became.
  */
-async function registerStream(ctx: MutationCtx, orgId: Id<"organizations">, object: "account" | "contact", streamId: string) {
+async function registerStream(ctx: QueryCtx, orgId: Id<"organizations">, object: "account" | "contact", streamId: string) {
   const named = ctx.db.normalizeId("canonEntities", streamId);
   const entityId = named ? await survivorOf(ctx, named) : null;
   const entity = entityId ? await ctx.db.get(entityId) : null;
@@ -987,6 +989,8 @@ const recordEditArgs = v.object({
   snapshot: v.optional(v.union(accountSnapshot, contactSnapshot)),
   idempotencyKey: v.string(),
   at: v.optional(v.number()),
+  /** The record service's commit time of this edit, which dates the fields it keeps too (writeRecordEdit `keptAt`). */
+  keptAt: v.optional(v.number()),
   /** The stream the record-service row is linked to (one register): the edit goes there, and the row's id becomes its identity. */
   streamId: v.optional(v.string()),
   /** The paid provider call that found the values, when the person ran a work-email lookup rather than typing them. */
@@ -1018,7 +1022,7 @@ export async function saveRecordEditIn(ctx: MutationCtx, args: RecordEditSave) {
     ...(args.evidence !== undefined ? { evidence: args.evidence } : {}), ...(streamId ? { streamId } : {}),
     orgId: args.orgId, object: args.object, recordId: args.recordId, patch: args.patch, userId: args.userId, key: args.idempotencyKey,
     now: Date.now(), ownership: await transactionOwnership(ctx, args.orgId), identitySeed: (entityId) => identitySeed(ctx, entityId as Id<"canonEntities">),
-    ...(args.at !== undefined ? { at: args.at } : {}), ...(args.snapshot ? { snapshot: args.snapshot } : {}), ...(args.found ? { found: args.found } : {}),
+    ...(args.at !== undefined ? { at: args.at } : {}), ...(args.keptAt !== undefined ? { keptAt: args.keptAt } : {}), ...(args.snapshot ? { snapshot: args.snapshot } : {}), ...(args.found ? { found: args.found } : {}),
   });
   if (out.result.status !== "invalid" && out.result.status !== "conflict") await letGoFollowed(ctx, args.orgId, args.object, out.entityId as Id<"canonEntities">, Object.keys(args.patch));
   return out;
@@ -1412,5 +1416,80 @@ export const checkAllAccountContactLedgers = internalAction({
       }
     }
     return total;
+  },
+});
+
+/** The next organization after `cursor`, for a run over every workspace. */
+export const nextOrganization = internalQuery({
+  args: { cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, a): Promise<{ orgId: Id<"organizations"> | null; cursor: string; done: boolean }> => {
+    const page = await ctx.db.query("organizations").paginate({ cursor: a.cursor, numItems: 1 });
+    return { orgId: page.page[0]?._id ?? null, cursor: page.continueCursor, done: page.isDone };
+  },
+});
+
+/** A worked contact's register row as the emailStatus backfill and check read it (lib/canon/partyLedger.ts RegisterEmailStatus). */
+const registerEmailStatus = v.object({ recordId: v.string(), streamId: v.string(), emailStatus: v.union(v.string(), v.null()), at: v.number() });
+
+/**
+ * One transaction's share of a page: at most this many rows, and no more rows once it has read this many ledger
+ * entries. A contact with no hot row folds up to WRITE_FOLD_CAP entries to read and again to write, so a few cold
+ * contacts fill it; the first row always runs.
+ */
+const EMAIL_STATUS_ROWS = 50;
+const EMAIL_STATUS_ENTRY_READS = 4_000;
+
+/**
+ * The stream `row` names, read for the emailStatus backfill and check, or why it is skipped: a row read just before its
+ * record was merged names the loser, whose status is not the survivor's.
+ */
+async function emailStatusStream(ctx: QueryCtx, orgId: Id<"organizations">, row: RegisterEmailStatus): Promise<{ streamId: string } | { skip: "merged" | "noStream" }> {
+  const streamId = await registerStream(ctx, orgId, "contact", row.streamId);
+  return !streamId ? { skip: "noStream" } : streamId !== row.streamId ? { skip: "merged" } : { streamId };
+}
+
+/**
+ * docs/object-contract.md W4 step 2: copy each row's emailStatus onto its contact's stream (lib/canon/partyLedger.ts
+ * copyRegisterEmailStatus). Rows past this transaction's budget come back to resubmit.
+ */
+export const copyRegisterEmailStatuses = internalMutation({
+  args: { orgId: v.id("organizations"), rows: v.array(registerEmailStatus) },
+  handler: async (ctx, a) => {
+    const reads = { entries: 0 };
+    const s = partyStores(ctx, reads);
+    const outcomes: Array<{ recordId: string; outcome: EmailStatusOutcome }> = [];
+    const { unprocessed } = await syncPartyBatch(a.rows, {
+      hasBudget: () => outcomes.length < EMAIL_STATUS_ROWS && reads.entries < EMAIL_STATUS_ENTRY_READS,
+      visit: async (row) => {
+        const stream = await emailStatusStream(ctx, a.orgId, row);
+        outcomes.push({ recordId: row.recordId, outcome: "skip" in stream ? stream.skip : await copyRegisterEmailStatus(s, { orgId: a.orgId, row, now: Date.now() }) });
+      },
+    });
+    return { outcomes, unprocessed };
+  },
+});
+
+/** Each worked contact's folded emailStatus against its register row's (docs/object-contract.md W4, the narrow step's gate). */
+export const compareRegisterEmailStatuses = internalQuery({
+  args: { orgId: v.id("organizations"), rows: v.array(registerEmailStatus) },
+  handler: async (ctx, a) => {
+    const def = resolveObjectDef(STANDARD_OBJECTS.contact, (await readPartyDef(ctx, a.orgId, "contact")).ext);
+    const reads = { entries: 0 };
+    const reader = readStore(ctx, new Map(), reads);
+    const outcomes: Array<{ recordId: string; verdict: EmailStatusVerdict | "merged" | "noStream" | "tooLong"; register: string | null; ledger: string | null; source: string | null }> = [];
+    const { unprocessed } = await syncPartyBatch(a.rows, {
+      hasBudget: () => outcomes.length < EMAIL_STATUS_ROWS && reads.entries < EMAIL_STATUS_ENTRY_READS,
+      visit: async (row) => {
+        const seen = { recordId: row.recordId, register: row.emailStatus, ledger: null, source: null };
+        const stream = await emailStatusStream(ctx, a.orgId, row);
+        const state = "skip" in stream ? stream.skip : await streamState(reader, stream.streamId);
+        if (typeof state === "string" || !state) {
+          outcomes.push({ ...seen, verdict: state ?? "noStream" });
+          return;
+        }
+        outcomes.push({ ...seen, ...emailStatusVerdict(def, state, row.emailStatus) });
+      },
+    });
+    return { outcomes, unprocessed };
   },
 });

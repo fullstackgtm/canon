@@ -19,6 +19,7 @@ import type { EntryBody, EntrySource, EntryActor, FoldState } from "./objects/fo
 import { compileListRequest, listRowOf, matchesFilter, type ListFilter, type ListRow } from "./objects/listSpec.ts";
 import { FILTER_OPS } from "../../modules/kernel/reportLanguage.ts";
 import type { FieldValue, ResolvedObjectDef } from "./objects/registry.ts";
+import { isRegisterKept, outwardBody } from "./objects/registerKept.ts";
 import { localTime } from "./linkedin/limits.ts";
 
 import {
@@ -74,8 +75,10 @@ export function eventKind(version: number, body: EntryBody): "created" | "update
 
 const fieldIdOf = (def: ResolvedObjectDef, apiName: string) => def.byApiName.get(apiName)?.fieldId ?? null;
 
-/** Whether an entry might be the trigger's change, from the entry alone. */
-export function mayTrigger(trigger: Trigger, def: ResolvedObjectDef, version: number, body: EntryBody): boolean {
+/** Whether an entry might be the trigger's change, from the entry alone. A change to a field the register still keeps is none. */
+export function mayTrigger(trigger: Trigger, def: ResolvedObjectDef, version: number, entry: EntryBody): boolean {
+  const body = outwardBody(def.apiName, entry);
+  if (!body) return false;
   const kind = eventKind(version, body);
   if (kind !== trigger.kind) return false;
   if (trigger.kind !== "updated" || !trigger.field) return true;
@@ -93,7 +96,7 @@ const inList = (list: readonly (string | number | boolean)[] | undefined, value:
  */
 export function triggerFires(trigger: Trigger, def: ResolvedObjectDef, before: Record<string, FieldValue> | null, after: Record<string, FieldValue>): { fires: boolean; from?: FieldValue; to?: FieldValue } {
   if (trigger.kind !== "updated") return { fires: true };
-  const fields = trigger.field ? [trigger.field] : def.fields.filter((f) => !f.system).map((f) => f.apiName);
+  const fields = trigger.field ? [trigger.field] : def.fields.filter((f) => !f.system && !isRegisterKept(def.apiName, f.apiName)).map((f) => f.apiName);
   for (const apiName of fields) {
     const fieldId = fieldIdOf(def, apiName);
     if (!fieldId) continue;
@@ -126,6 +129,9 @@ export function conditionsProblem(def: ResolvedObjectDef, conditions: readonly C
   if (conditions.length > CONDITIONS_MAX) return `At most ${CONDITIONS_MAX} conditions`;
   const bad = conditions.find((c) => !(FILTER_OPS as readonly string[]).includes(c.op));
   if (bad) return `Unknown condition ${bad.op}`;
+  // A field the register still keeps has no settled ledger value to judge a rule by (lib/objects/registerKept.ts).
+  const kept = conditions.find((c) => isRegisterKept(def.apiName, c.field));
+  if (kept) return `${def.label} has no field ${kept.field}`;
   try {
     compileListRequest(def, { filter: resolveConditions(def, conditions, 0, "UTC"), limit: 1 });
     return null;

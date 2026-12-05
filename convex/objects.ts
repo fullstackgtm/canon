@@ -29,7 +29,8 @@ import { BULK_MAX, GROUP_SUM_FIELD, groupsOf, type GroupsResponse } from "./lib/
 import { DEAL_READ_ONLY, describeObject, EDITABLE_OBJECTS, isGenericObject, LEAD_READ_ONLY, LINE_INPUT_FIELDS } from "./lib/objects/describe";
 import { activityReportDef } from "./lib/objects/reportSpec";
 import { ACTIVITY_OBJECT, isCustomObjectName } from "../modules/kernel/reportLanguage";
-import type { FoldState, LedgerEntry } from "./lib/objects/fold";
+import type { EntryBody, FoldState, LedgerEntry } from "./lib/objects/fold";
+import { outwardBody } from "./lib/objects/registerKept";
 import { project, titleOf } from "./lib/objects/fold";
 import { indexObjectDef, isLedgerObjectName, plainObjectDef, STANDARD_OBJECTS, type DealRole, type ResolvedObjectDef } from "./lib/objects/registry";
 import { archivedObjectNames, loadOrgObject } from "./lib/objects/orgDefs";
@@ -37,7 +38,7 @@ import * as objectValidators from "./lib/objects/validators";
 import { listFilter } from "../modules/kernel/reportValidators";
 import { fromStored, toStored } from "./lib/objects/validators";
 import { checkRecordEditIn, partyStores, partySyncHasBudget, saveDealLifecycle, saveRecordEditIn, survivorOf } from "./canon";
-import { findRecordStream, isLedgerEditField, isStandardEditField, ledgerEditValues, ledgerOwnerRow, standing, type RecordPatch } from "./lib/canon/partyLedger";
+import { findRecordStream, isLedgerEditField, isRegisterKept, isStandardEditField, ledgerEditValues, ledgerOwnerRow, standing, type RecordPatch } from "./lib/canon/partyLedger";
 import { ID } from "./lib/canon/identity";
 import { markOnboardingStep } from "./onboarding";
 import { saveDealEdit } from "./deals";
@@ -157,7 +158,7 @@ export const asState = (row: Doc<"recordRows">): FoldState => ({
 });
 
 /** `reads.entries` counts ledger entries read, so a batch can stop before Convex's read limit. */
-function readStore(ctx: QueryCtx, hotRowIds = new Map<string, Id<"recordRows">>(), reads = { entries: 0 }): ObjectReader {
+export function readStore(ctx: QueryCtx, hotRowIds = new Map<string, Id<"recordRows">>(), reads = { entries: 0 }): ObjectReader {
   return {
     async getStream(streamId) {
       const entity = await ctx.db.get(streamId as Id<"canonEntities">);
@@ -967,6 +968,13 @@ export async function view(ctx: QueryCtx, orgId: Id<"organizations">, streamId: 
   let def = defs.get(object);
   if (!def) defs.set(object, (def = await loadDef(ctx, orgId, object)));
   const row = project(def, record.state);
+  // A field the register still keeps (a contact's emailStatus) is read from the register row, not from here.
+  if (object === "account" || object === "contact") {
+    for (const f of def.fields.filter((f) => isRegisterKept(object, f.apiName))) {
+      delete row.values[f.fieldId];
+      delete row.meta[f.fieldId];
+    }
+  }
   // A deal's owner is its row's `primaryRepId` (lib/canon/dealLedger.ts); a CRM import sets it without a ledger fact.
   if (object === "deal" && entity.projectionTable === "deals") {
     const dealId = ctx.db.normalizeId("deals", entity.projectionId);
@@ -1271,9 +1279,11 @@ async function historyAs(ctx: QueryCtx, user: Doc<"users">, args: { streamId: Id
     value: {
       ...page,
       page: page.page.flatMap((e) => {
-        const body = hidden.size ? withoutHiddenEntry(fromStored<Record<string, unknown>>(e.body), hidden) : null;
-        if (hidden.size && !body) return [];
-        return [{ version: e.version, observedAt: e.observedAt, source: e.source, actor: e.actor, body: body ? toStored(body) : e.body, shard: e.shard, seq: e.seq }];
+        const stored = fromStored<EntryBody>(e.body);
+        const outward = outwardBody(e.object, stored);
+        const body = outward && hidden.size ? withoutHiddenEntry(outward as Record<string, unknown>, hidden) : outward;
+        if (!body) return [];
+        return [{ version: e.version, observedAt: e.observedAt, source: e.source, actor: e.actor, body: body === stored ? e.body : toStored(body), shard: e.shard, seq: e.seq }];
       }),
     },
   };
