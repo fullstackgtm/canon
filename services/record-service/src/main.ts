@@ -26,6 +26,8 @@ if (backup) {
   const hours = intervalMs / 3600_000;
   scheduleBackups(app.registry, backup, intervalMs, app.listWorkspaces);
   console.log(JSON.stringify({ msg: "backups enabled", bucket: backup.bucket, everyHours: hours }));
+} else if (process.env.APP_ENVIRONMENT === "selfhost") {
+  console.log("Back up this installation with node scripts/selfhost/backup.mjs from the host checkout. See docs/updating.md.");
 } else {
   const banner = "!".repeat(78);
   console.warn(`${banner}\n!!! WARNING: BACKUPS ARE DISABLED. Set BACKUP_S3_ENDPOINT, BACKUP_S3_BUCKET,\n!!! BACKUP_S3_ACCESS_KEY_ID and BACKUP_S3_SECRET_ACCESS_KEY (Cloudflare R2) to enable\n!!! nightly per-workspace backups. A lost volume currently means lost data.\n${banner}`);

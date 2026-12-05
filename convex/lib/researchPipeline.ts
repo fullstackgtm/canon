@@ -353,19 +353,29 @@ export class ResearchFailure extends Error {
   }
 }
 
+/** Message shown when website ICP research cannot run because no AI provider is configured. */
+export function researchMissingProviderMessage({ selfHost = false }: { selfHost?: boolean } = {}): string {
+  return selfHost
+    ? "Website research needs OPENROUTER_API_KEY, and this install has none. Add it to .env.integrations next to docker-compose.yml, then run docker compose up -d. To derive an ICP on your own ChatGPT plan instead, connect ChatGPT in Integrations and use New ICP on the ICPs page. We stopped rather than guess."
+    : "ICP research is unavailable right now. We stopped rather than guess, and logged it so we can fix it.";
+}
+
 /** The visitor-facing reason an ICP couldn't be derived, from icpDerive's error. */
-export function icpFailureMessage(domain: string, error: unknown): string {
+export function icpFailureMessage(domain: string, error: unknown, { selfHost = false }: { selfHost?: boolean } = {}): string {
   const text = error instanceof Error ? error.message : String(error);
+  if (/credential|not configured/i.test(text)) {
+    return researchMissingProviderMessage({ selfHost });
+  }
   const reason = /could not read/i.test(text)
     ? `We couldn't load ${domain}'s website.`
     : /too little readable content/i.test(text)
       ? `${domain}'s website has too little readable text to tell who it sells to.`
       : /evidence quotes/i.test(text)
         ? `We couldn't back an ICP for ${domain} with quotes from its website.`
-        : /credential|not configured/i.test(text)
-          ? "ICP research is unavailable right now."
-          : `The model that reads ${domain}'s website failed.`;
-  return `${reason} We stopped rather than guess, and logged it so we can fix it.`;
+        : `The model that reads ${domain}'s website failed.`;
+  return selfHost
+    ? `${reason} We stopped rather than guess.`
+    : `${reason} We stopped rather than guess, and logged it so we can fix it.`;
 }
 
 export async function runResearchPipeline(opts: {
@@ -382,6 +392,7 @@ export async function runResearchPipeline(opts: {
   now?: () => number;
   tamLimit?: number;
   minTam?: number;
+  selfHost?: boolean;
 }): Promise<PipelineResult> {
   const now = opts.now ?? (() => Date.now());
   const domain = normalizeDomain(opts.domain);
@@ -398,7 +409,7 @@ export async function runResearchPipeline(opts: {
   try {
     icp = await opts.deriveIcp(domain);
   } catch (error) {
-    throw new ResearchFailure("deriving", icpFailureMessage(domain, error), error instanceof Error ? error.message : String(error));
+    throw new ResearchFailure("deriving", icpFailureMessage(domain, error, { selfHost: opts.selfHost }), error instanceof Error ? error.message : String(error));
   }
   const icpSource: IcpSource = "llm";
   await opts.onStatus?.("building_tam", { icp, icpSource });

@@ -59,11 +59,9 @@ Email logging is off until the backend has both of these environment variables:
 | `EMAIL_LOG_DOMAIN` | The domain whose mail reaches Canon, such as `log.example.com`. Members' addresses are `log+<token>@` this domain. |
 | `EMAIL_LOG_SECRET` | A long random string, such as the output of `openssl rand -hex 32`. Only the adapter that delivers mail to Canon knows it. |
 
-With Docker Compose, add both to the `environment` of the `canoncrm` service,
-for example in a `docker-compose.override.yml`, and run
-`docker compose up -d`. The container passes them to its backend on start.
-`npm run selfhost:doctor` shows whether email logging is on. Settings hides the
-area while it is off.
+With Docker Compose, add both to the private `.env.integrations` file next to
+`docker-compose.yml` and run `docker compose up -d`. The Integrations page
+shows whether email logging is on.
 
 Use a domain or subdomain that receives no other mail, because every message
 sent to it goes to Canon. Point its MX records at the service that receives the

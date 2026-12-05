@@ -3,6 +3,7 @@ import { z } from "zod/v4";
 import { api } from "../../../convex/_generated/api.js";
 import type { Id } from "../../../convex/_generated/dataModel.js";
 import { approvalArgsJson, type ApprovalMode } from "../../../convex/lib/mcpApproval.ts";
+import { isSelfHost } from "../../../convex/lib/integrationsAvailable.ts";
 import { createMcpHandler, McpServer, isInputRequiredResult, inputRequired, acceptedContent, UrlElicitationRequiredError, type AuthInfo, type ServerContext, type ClientCapabilities } from "@modelcontextprotocol/server";
 import type { ConvexHttpClient } from "convex/browser";
 import type { RateKind } from "../api/v1/_rateLimit.ts";
@@ -20,12 +21,14 @@ function publicResult(text: string) {
   return { content: [{ type: "text" as const, text }], structuredContent: structuredResult(value) };
 }
 
-export function createCanonMcpHandler({ clientFor, budgetFor, requestedMode = "automatic", dangerousTools = true }: {
+export function createCanonMcpHandler({ clientFor, budgetFor, requestedMode = "automatic", dangerousTools = true, selfHost }: {
   requestedMode?: ApprovalMode;
   dangerousTools?: boolean;
+  selfHost?: boolean;
   clientFor: (caller: Caller | undefined) => ConvexHttpClient | Promise<ConvexHttpClient>;
   budgetFor: (caller: Caller | undefined, kind: RateKind) => Decision;
 }) {
+  const selfHosted = selfHost ?? isSelfHost();
   const rateLimited = (decision: ReturnType<typeof budgetFor>, kind: RateKind) => ({
     isError: true,
     content: [{ type: "text" as const, text: `Rate limited: ${decision.limit} ${kind}s a minute for this connection. Retry after ${decision.resetSeconds} s.` }],
@@ -112,17 +115,19 @@ export function createCanonMcpHandler({ clientFor, budgetFor, requestedMode = "a
         { name: "canon", version: process.env.RELEASE_GIT_SHA ?? "local" },
         { instructions: CANON_INSTRUCTIONS },
       );
-      server.registerTool(
-        "get_leaderboard",
-        {
-          title: "CRM Ops leaderboard",
-          inputSchema: z.object({}),
-          annotations: { readOnlyHint: true, destructiveHint: false },
-          description:
-            "CRM-Ops Bench results: per-model completion-under-policy (CuP), violations, and run counts across raw / informed / CanonCRM tool arms, with provenance (source commit of runs.jsonl). Same data as GET /api/public/leaderboard.",
-        },
-        readTool(tools.getLeaderboardText),
-      );
+      if (!selfHosted) {
+        server.registerTool(
+          "get_leaderboard",
+          {
+            title: "CRM Ops leaderboard",
+            inputSchema: z.object({}),
+            annotations: { readOnlyHint: true, destructiveHint: false },
+            description:
+              "CRM-Ops Bench results: per-model completion-under-policy (CuP), violations, and run counts across raw / informed / CanonCRM tool arms, with provenance (source commit of runs.jsonl). Same data as GET /api/public/leaderboard.",
+          },
+          readTool(tools.getLeaderboardText),
+        );
+      }
       server.registerTool(
         "get_docs",
         {
@@ -132,7 +137,7 @@ export function createCanonMcpHandler({ clientFor, budgetFor, requestedMode = "a
           description:
             "llms.txt-style summary of CanonCRM: what the product does and how agents get read or org access.",
         },
-        readTool(tools.getDocsText),
+        readTool(() => tools.getDocsText({ selfHost: selfHosted })),
       );
       for (const tool of [...canonTools, approvals].filter(t => dangerousTools || t.risk !== "dangerous" || (t.actionRisks && Object.values(t.actionRisks).some(r => r !== "dangerous")))) {
         server.registerTool(

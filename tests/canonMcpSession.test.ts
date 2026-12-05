@@ -146,3 +146,32 @@ test("modern tool context and input-required state survive the hosted boundary",
     assert.equal(body.result.structuredContent, undefined);
   } finally { tool.run = run; await handler.close(); }
 });
+
+test("self-host MCP omits get_leaderboard from tools/list and get_docs while hosted keeps it", async () => {
+  const interval = globalThis.setInterval;
+  globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => interval(...args).unref()) as typeof setInterval;
+  const call = async (handler: ReturnType<typeof createCanonMcpHandler>, id: number, method: string, params: object = {}) => {
+    const response = await handler.fetch(new Request("http://localhost/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+    }));
+    const text = await response.text();
+    assert.equal(response.status, 200, text);
+    return JSON.parse(text.startsWith("event:") ? text.split("\n").find((line) => line.startsWith("data: "))!.slice(6) : text).result;
+  };
+  const selfHosted = createCanonMcpHandler({ clientFor: () => ({} as never), budgetFor: () => ({ allowed: true, limit: 100, resetSeconds: 60 }), selfHost: true });
+  const hosted = createCanonMcpHandler({ clientFor: () => ({} as never), budgetFor: () => ({ allowed: true, limit: 100, resetSeconds: 60 }), selfHost: false });
+  try {
+    const selfHostTools = (await call(selfHosted, 1, "tools/list")).tools as Array<{ name: string }>;
+    assert.equal(selfHostTools.some((t) => t.name === "get_leaderboard"), false);
+    const selfHostDocs = await call(selfHosted, 2, "tools/call", { name: "get_docs", arguments: {} });
+    assert.doesNotMatch(selfHostDocs.content[0].text, /get_leaderboard|CRM-Ops Bench/);
+    const hostedTools = (await call(hosted, 3, "tools/list")).tools as Array<{ name: string }>;
+    assert.equal(hostedTools.some((t) => t.name === "get_leaderboard"), true);
+  } finally {
+    globalThis.setInterval = interval;
+    await selfHosted.close();
+    await hosted.close();
+  }
+});

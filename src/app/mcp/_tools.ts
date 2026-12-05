@@ -1,5 +1,6 @@
 import { siteUrl } from "../../lib/siteUrl.ts";
 import { crmOpsLeaderboard } from "../../data/crmOpsLeaderboard.ts";
+import { isSelfHost } from "../../../convex/lib/integrationsAvailable.ts";
 
 /**
  * Remote MCP tool implementations — READ-ONLY, and an exact mirror of the
@@ -18,7 +19,18 @@ export function getLeaderboardText(): string {
 }
 
 /** llms.txt-style product summary. Keep every claim factual and modest. */
-export function getDocsText(): string {
+export function getDocsText({ selfHost = isSelfHost() }: { selfHost?: boolean } = {}): string {
+  const accessSection = selfHost
+    ? `- Paired connections get canon_* tools that read and write the
+  user's organization with that user's rights. Details:
+  ${siteUrl()}/auth.md`
+    : `- CRM-Ops Bench leaderboard: the get_leaderboard tool here, or
+  GET ${siteUrl()}/api/public/leaderboard with a
+  self-registered agent token (POST /api/agents/register).
+- Signed-in connections (OAuth, or a paired CLI token) also get canon_*
+  tools that read and write the user's organization with that user's
+  rights. Self-registered agent tokens never do. Details:
+  ${siteUrl()}/auth.md`;
   return `# CanonCRM
 
 A CRM that fills itself and stays clean. When an organization signs up,
@@ -45,13 +57,7 @@ canon_reports.
 
 ## Agent access (this server's surface)
 
-- CRM-Ops Bench leaderboard: the get_leaderboard tool here, or
-  GET ${siteUrl()}/api/public/leaderboard with a
-  self-registered agent token (POST /api/agents/register).
-- Signed-in connections (OAuth, or a paired CLI token) also get canon_*
-  tools that read and write the user's organization with that user's
-  rights. Self-registered agent tokens never do. Details:
-  ${siteUrl()}/auth.md
+${accessSection}
 
 ## Links
 

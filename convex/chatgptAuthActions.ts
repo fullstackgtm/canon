@@ -47,8 +47,8 @@ export const poll = internalAction({
     if (!row || row.status !== "pending" || row.userCode !== args.userCode || !row.deviceAuthId) return null;
     const fail = (error: string) =>
       ctx.runMutation(internal.chatgptAuth.markError, { userId: args.userId, error, expectedUserCode: args.userCode });
-    if (Date.now() > (row.deviceExpiresAt ?? 0)) {
-      await fail("The sign-in code expired before it was approved. Start again.");
+    if (Date.now() >= (row.deviceExpiresAt ?? 0)) {
+      await ctx.runMutation(internal.chatgptAuth.expirePending, { userId: args.userId, expectedUserCode: args.userCode });
       return null;
     }
     let result: Awaited<ReturnType<typeof pollDeviceCode>>;

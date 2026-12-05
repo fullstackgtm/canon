@@ -1,6 +1,6 @@
 "use node";
 
-import { integrationEnabled } from "./lib/integrationsAvailable.ts";
+import { integrationEnabled, isSelfHost } from "./lib/integrationsAvailable.ts";
 
 import { v } from "convex/values";
 import type { FunctionArgs } from "convex/server";
@@ -67,31 +67,54 @@ export const run = internalAction({
   handler: async (ctx, args) => {
     const session = await ctx.runQuery(internal.researchSessions.getInternal, { sessionId: args.sessionId });
     if (!session || session.status === "ready" || session.status === "failed") return null;
-    const apiKey = process.env.OPENROUTER_API_KEY;
-    const jevKey = process.env.JEV_API_KEY;
+    const apiKey = process.env.OPENROUTER_API_KEY?.trim();
+    const jevKey = process.env.JEV_API_KEY?.trim();
     const tregToken = tregKey("people.search");
+    const selfHost = isSelfHost();
     const fetchPage = memoFetcher(ctx, `research:${args.sessionId}`, "onboarding_research");
     // Shared PDL search needs no workspace store; the fake reads the fixture.
     const client = recordClient({ store: createMemoryRecordStore() });
     let stage: ResearchStatus = "deriving";
-    const finding = async (patch: FunctionArgs<typeof internal.researchSessions.patchFromPipeline>) =>
-      ctx.runMutation(internal.researchSessions.patchFromPipeline, patch);
+    let finished = false;
+    // Serialize every write to this session row so concurrent background tasks (teamShape, progress, segments,
+    // and failure handling) never race on patchFromPipeline and trigger Convex OCC retries.
+    let patchQueue: Promise<unknown> = Promise.resolve();
+    const patchSession = (
+      patch: FunctionArgs<typeof internal.researchSessions.patchFromPipeline>,
+      { skipIfFinished = false } = {},
+    ) => {
+      const next = patchQueue.then(() => {
+        if (skipIfFinished && finished) return null;
+        return ctx.runMutation(internal.researchSessions.patchFromPipeline, patch);
+      });
+      patchQueue = next.then(() => undefined, () => undefined);
+      return next;
+    };
+    const finding = async (patch: FunctionArgs<typeof internal.researchSessions.patchFromPipeline>) => {
+      if (finished) return;
+      await patchSession(patch, { skipIfFinished: true });
+    };
     const homepage = apiKey ? fetchPage(`https://${session.domain}/`) : Promise.resolve(null);
-    const teamPromise = researchTeamShape({ domain: session.domain, homepage, fetchPage: directFetch }).then(async (teamShape) => {
-      const own = await client.searchShared({ q: session.domain }, 5).catch(() => null);
-      const company = own?.rows.find((r) => r.domain.replace(/^www\./, "") === session.domain);
-      if (company?.employees !== undefined) teamShape.sizeBand = {
-        value: `${company.employees} employees`,
-        evidence: [{ url: "", quote: `Prospect index: ${company.employees} employees` }],
-      };
-      await finding({ sessionId: args.sessionId, teamShape, event: { kind: "team", text: "Checked CRM fingerprints, pricing and public hiring." } });
-    }).catch(async () => {
-      await finding({ sessionId: args.sessionId, event: { kind: "team", text: "Using a simple account-first setup. You can adjust it later." } });
-    });
+    const teamPromise = apiKey
+      ? researchTeamShape({ domain: session.domain, homepage, fetchPage: directFetch }).then(async (teamShape) => {
+          if (finished) return;
+          const own = await client.searchShared({ q: session.domain }, 5).catch(() => null);
+          if (finished) return;
+          const company = own?.rows.find((r) => r.domain.replace(/^www\./, "") === session.domain);
+          if (company?.employees !== undefined) teamShape.sizeBand = {
+            value: `${company.employees} employees`,
+            evidence: [{ url: "", quote: `Prospect index: ${company.employees} employees` }],
+          };
+          await finding({ sessionId: args.sessionId, teamShape, event: { kind: "team", text: "Checked CRM fingerprints, pricing and public hiring." } });
+        }).catch(async () => {
+          await finding({ sessionId: args.sessionId, event: { kind: "team", text: "Using a simple account-first setup. You can adjust it later." } });
+        })
+      : Promise.resolve();
     try {
       await runResearchPipeline({
         domain: session.domain,
         client,
+        selfHost,
         // The free source is QuickEnrich (Leadsforge is paid now); the pipeline
         // falls back to the PDL index if it fails.
         searchTam: tregToken
@@ -133,7 +156,7 @@ export const run = internalAction({
         onStatus: async (status, patch) => {
           if (status === "ready") await teamPromise;
           stage = status;
-          await ctx.runMutation(internal.researchSessions.patchFromPipeline, {
+          await patchSession({
             sessionId: args.sessionId,
             status,
             ...patch,
@@ -141,12 +164,14 @@ export const run = internalAction({
           });
         },
       });
+      finished = true;
     } catch (error) {
+      finished = true;
       const message = error instanceof ResearchFailure
         ? error.message
-        : `Research for ${session.domain} failed while ${stage === "deriving" ? "deriving its ICP" : "finding the companies in its market"}. We logged it so we can fix it.`;
+        : `Research for ${session.domain} failed while ${stage === "deriving" ? "deriving its ICP" : "finding the companies in its market"}.${selfHost ? "" : " We logged it so we can fix it."}`;
       const detail = error instanceof ResearchFailure ? error.detail : error instanceof Error ? error.message : String(error);
-      await ctx.runMutation(internal.researchSessions.patchFromPipeline, { sessionId: args.sessionId, status: "failed", error: message, event: { kind: "failed", text: message } });
+      await patchSession({ sessionId: args.sessionId, status: "failed", error: message, event: { kind: "failed", text: message } });
       await ctx.runMutation(internal.researchSessions.logFailure, {
         domain: session.domain, stage: error instanceof ResearchFailure ? error.stage : stage, message, detail, sessionId: args.sessionId,
       });

@@ -7,11 +7,16 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { backup, restoreCompose } from "./backup.mjs";
 
+/**
+ * @param {{ restart?: () => Promise<void>, backupRestore?: () => Promise<void>, setupCode?: () => string, readOnly?: boolean }} [options]
+ */
 export async function verifyDeployment(site, backend = `${site}/convex`, bootstrapOwner = false, env = {
   SELFHOST_SMOKE_EMAIL: process.env.SELFHOST_SMOKE_EMAIL,
   SELFHOST_SMOKE_PASSWORD: process.env.SELFHOST_SMOKE_PASSWORD,
   SELFHOST_SETUP_CODE: process.env.SELFHOST_SETUP_CODE,
-}, { restart, backupRestore, setupCode } = {}) {
+}, options = {}) {
+  const { restart, backupRestore, setupCode, readOnly = false } = options;
+  assert.ok(!readOnly || !(bootstrapOwner || restart || backupRestore), "--read-only cannot be combined with owner setup, restart, or backup and restore");
   console.log("Email configuration note: outbound email requires CONVEX_PUBLIC_SITE_URL on a dedicated HTTPS origin serving the Convex HTTP endpoints; the default /convex-site proxy cannot serve trusted unsubscribe links. This smoke check does not verify email delivery.");
   const start = performance.now();
   const check = async (name, run) => {
@@ -65,6 +70,7 @@ export async function verifyDeployment(site, backend = `${site}/convex`, bootstr
     body: JSON.stringify(body),
   });
   let cookie;
+  let failed = false;
   try {
     const owner = await check(bootstrapOwner ? "first owner registration and local sign-in" : "owner local sign-in", async () => {
       if (bootstrapOwner) {
@@ -92,49 +98,6 @@ export async function verifyDeployment(site, backend = `${site}/convex`, bootstr
       assert.equal(user.role, "admin");
       return user;
     });
-    const marker = `selfhost-smoke-${randomUUID()}`;
-    const companyName = `Verification company ${marker}`;
-    const personName = `Verification person ${marker}`;
-    const dealName = `Verification deal ${marker}`;
-    const companyId = await check("company create and read back", async () => {
-      const result = await convex("action", "records:upsert", { object: "account", accounts: [{ domain: `${marker}.example.test`, name: companyName }], idempotencyKey: `${marker}-company` });
-      assert.equal(result.upserted, 1);
-      assert.equal(result.ids.length, 1);
-      assert.equal((await convex("action", "records:get", { id: result.ids[0] })).account.name, companyName);
-      return result.ids[0];
-    });
-    const personId = await check("person create and read back", async () => {
-      const result = await convex("action", "records:upsert", { object: "contact", contacts: [{ fullName: personName, email: `${marker}@example.test`, accountId: companyId }], idempotencyKey: `${marker}-person` });
-      assert.equal(result.upserted, 1);
-      assert.equal(result.ids.length, 1);
-      const company = await convex("action", "records:get", { id: companyId });
-      const person = company.contacts.find((contact) => contact.id === result.ids[0]);
-      assert.equal(person?.fullName, personName);
-      assert.equal(person.accountId, companyId);
-      return result.ids[0];
-    });
-    // The timeline reads the record service's projection of the ledger, so this proves the record service can pull from Convex.
-    await check("note shows on the company timeline", async () => {
-      const note = await convex("action", "activityTargets:logScoped", { object: "note", values: { body: `Verification note ${marker}` }, targets: [{ object: "account", id: companyId }] });
-      assert.equal(note.status, "applied", "Saving the note failed");
-      const deadline = Date.now() + 30_000;
-      for (;;) {
-        const timeline = await convex("action", "activityTargets:forRecord", { object: "account", id: companyId }).catch(() => null);
-        if (timeline?.activities.some((activity) => activity.id === note.streamId)) return;
-        assert.ok(Date.now() < deadline, "The note did not reach the company timeline within 30 s: the record service cannot read the ledger");
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-      }
-    });
-    const dealId = await check("deal create and read back", async () => {
-      const [pipeline] = await convex("query", "pipelines:list");
-      assert.ok(pipeline?.stages.length, "At least one deal stage required");
-      const result = await convex("action", "deals:createScoped", { name: dealName, companyId, amount: 12300, currency: "USD", closeDate: "2030-12-31", stage: pipeline.stages[0].value, pipelineId: pipeline.id });
-      const deal = await convex("query", "deals:get", { dealId: result.dealId });
-      assert.equal(deal.name, dealName);
-      assert.equal(deal.companyId, companyId);
-      assert.equal(deal.amount, 12300);
-      return result.dealId;
-    });
     await check("authenticated dashboard and WebSocket", async () => {
       const dashboard = await request(`${site}/dashboard`, { headers: { Cookie: cookie } });
       assert.equal(dashboard.status, 200);
@@ -146,27 +109,151 @@ export async function verifyDeployment(site, backend = `${site}/convex`, bootstr
         ws.addEventListener("error", () => { clearTimeout(timeout); reject(new Error("WebSocket upgrade failed")); }, { once: true });
       });
     });
-    const persisted = (name, interrupt) => check(`${name}: health, session, owner, company, person and deal persist`, async () => {
-      await interrupt();
-      const session = await request(`${site}/api/local-auth`, { headers: { Cookie: cookie } });
-      assert.equal(session.status, 200, "Session must survive restart");
-      ({ token } = await session.json());
-      assert.equal(typeof token, "string");
-      assert.equal((await convex("query", "users:me"))._id, owner._id);
-      const company = await convex("action", "records:get", { id: companyId });
-      assert.equal(company.account.name, companyName);
-      assert.equal(company.contacts.find((person) => person.id === personId)?.fullName, personName);
-      const deal = await convex("query", "deals:get", { dealId });
-      assert.equal(deal.name, dealName);
-      assert.equal(deal.companyId, companyId);
-      assert.equal(deal.amount, 12300);
-    });
-    if (restart) await persisted("container restart", restart);
-    if (backupRestore) await persisted("backup and restore", backupRestore);
+    if (readOnly) {
+      await check("deal pipelines readable", async () => assert.ok(Array.isArray(await convex("query", "pipelines:list"))));
+      await check("account register readable", async () => {
+        const page = await convex("action", "objects:list", { object: "account", limit: 1 });
+        assert.ok(Array.isArray(page.rows));
+      });
+    } else {
+      const verifyPersistence = async (verifyRecords) => {
+        const persisted = (name, interrupt) => check(`${name}: health, session, owner, company, person and deal persist`, async () => {
+          await interrupt();
+          const session = await request(`${site}/api/local-auth`, { headers: { Cookie: cookie } });
+          assert.equal(session.status, 200, "Session must survive restart");
+          ({ token } = await session.json());
+          assert.equal(typeof token, "string");
+          assert.equal((await convex("query", "users:me"))._id, owner._id);
+          await verifyRecords();
+        });
+        if (restart) await persisted("container restart", restart);
+        if (backupRestore) await persisted("backup and restore", backupRestore);
+      };
+      await verifyCrmWrites(convex, check, verifyPersistence);
+    }
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    if (cookie) await check("local sign-out", async () => assert.equal((await auth({ kind: "sign-out" }, cookie)).status, 200));
+    if (cookie) {
+      try {
+        await check("local sign-out", async () => assert.equal((await auth({ kind: "sign-out" }, cookie)).status, 200));
+      } catch (error) {
+        if (!failed) throw error;
+      }
+    }
   }
   console.log(`PASS verification complete (${((performance.now() - start) / 1000).toFixed(2)}s)`);
+}
+
+async function waitForTimeline(read, ready, message) {
+  const deadline = Date.now() + 30_000;
+  do {
+    const timeline = await read().catch(() => null);
+    if (timeline && ready(timeline)) return;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  } while (Date.now() < deadline);
+  throw new Error(message);
+}
+
+async function verifyCrmWrites(convex, check, verifyPersistence) {
+  const marker = `selfhost-smoke-${randomUUID()}`;
+  const companyName = `Verification company ${marker}`;
+  const personName = `Verification person ${marker}`;
+  const dealName = `Verification deal ${marker}`;
+  const cleanup = [];
+  const company = (id) => convex("action", "records:get", { id });
+  const deal = (dealId) => convex("query", "deals:get", { dealId });
+
+  const archiveRegister = async (object, id) => {
+    const result = await convex("action", "records:bulkRegister", { object, op: "delete", ids: [id], batchKey: `${marker}-archive-${object}` });
+    assert.equal(result.results.find((row) => row.streamId === id)?.result.status, "applied");
+  };
+
+  let failed = false;
+  try {
+    const companyId = await check("company create and read back", async () => {
+      const result = await convex("action", "records:upsert", { object: "account", accounts: [{ domain: `${marker}.example.test`, name: companyName }], idempotencyKey: `${marker}-company` });
+      const [id] = result.ids;
+      if (id) cleanup.push(["company", async () => {
+        await archiveRegister("account", id);
+        const active = await convex("action", "objects:list", { object: "account", filter: [{ field: "id", op: "eq", value: id }], limit: 1 });
+        assert.equal(active.rows.length, 0, "Company still appears in the active register");
+      }]);
+      assert.equal(result.upserted, 1);
+      assert.equal(result.ids.length, 1);
+      assert.equal((await company(id)).account.name, companyName);
+      return id;
+    });
+    const personId = await check("person create and read back", async () => {
+      const result = await convex("action", "records:upsert", { object: "contact", contacts: [{ fullName: personName, email: `${marker}@example.test`, accountId: companyId }], idempotencyKey: `${marker}-person` });
+      const [id] = result.ids;
+      if (id) cleanup.push(["person", async () => {
+        await archiveRegister("contact", id);
+        assert.ok(!(await company(companyId)).contacts.some((contact) => contact.id === id));
+      }]);
+      assert.equal(result.upserted, 1);
+      assert.equal(result.ids.length, 1);
+      const person = (await company(companyId)).contacts.find((contact) => contact.id === id);
+      assert.equal(person?.fullName, personName);
+      assert.equal(person.accountId, companyId);
+      return id;
+    });
+    await check("note shows on the company timeline", async () => {
+      const timeline = () => convex("action", "activityTargets:forRecord", { object: "account", id: companyId });
+      const note = await convex("action", "activityTargets:logScoped", { object: "note", values: { body: `Verification note ${marker}` }, targets: [{ object: "account", id: companyId }] });
+      const hasNote = (value) => value.activities.some((activity) => activity.id === note.streamId);
+      if (note.streamId) cleanup.push(["note", async () => {
+        const removal = await convex("mutation", "objects:remove", { object: "note", streamId: note.streamId });
+        assert.equal(removal.status, "applied");
+        await waitForTimeline(timeline,
+          (value) => value.projectedThrough[removal.shard] >= removal.seq && !hasNote(value),
+          "The note archive did not reach the company timeline within 30 s");
+      }]);
+      assert.equal(note.status, "applied", "Saving the note failed");
+      await waitForTimeline(timeline, hasNote, "The note did not reach the company timeline within 30 s: the record service cannot read the ledger");
+    });
+    const dealId = await check("deal create and read back", async () => {
+      const [pipeline] = await convex("query", "pipelines:list");
+      assert.ok(pipeline?.stages.length, "At least one deal stage required");
+      const result = await convex("action", "deals:createScoped", { name: dealName, companyId, amount: 12300, currency: "USD", closeDate: "2030-12-31", stage: pipeline.stages[0].value, pipelineId: pipeline.id });
+      cleanup.push(["deal", async () => {
+        const removal = await convex("mutation", "objects:remove", { object: "deal", streamId: result.streamId });
+        assert.equal(removal.status, "applied");
+        const archived = await deal(result.dealId);
+        assert.ok(archived === null || typeof archived.archivedAt === "number");
+      }]);
+      const saved = await deal(result.dealId);
+      assert.equal(saved.name, dealName);
+      assert.equal(saved.companyId, companyId);
+      assert.equal(saved.amount, 12300);
+      return result.dealId;
+    });
+    await verifyPersistence(async () => {
+      const saved = await company(companyId);
+      assert.equal(saved.account.name, companyName);
+      assert.equal(saved.contacts.find((person) => person.id === personId)?.fullName, personName);
+      const savedDeal = await deal(dealId);
+      assert.equal(savedDeal.name, dealName);
+      assert.equal(savedDeal.companyId, companyId);
+      assert.equal(savedDeal.amount, 12300);
+    });
+  } catch (error) {
+    failed = true;
+    console.error(`CRM write check failed for ${marker}`);
+    throw error;
+  } finally {
+    const failures = [];
+    for (const [name, archive] of cleanup.reverse()) {
+      try {
+        await check(`archive and verify test ${name}`, archive);
+      } catch (error) {
+        failures.push(name);
+        console.error(`Could not verify archive of test ${name} (${marker}): ${error.message}`);
+      }
+    }
+    if (failures.length && !failed) throw new Error(`Cleanup incomplete for ${marker}: ${failures.join(", ")}`);
+  }
 }
 
 function dockerOn(container, sshHost) {
@@ -212,29 +299,40 @@ export function composeBackupRestore(site) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const usage = "Usage: node scripts/selfhost/verify.mjs <site-url> [backend-url] [--read-only | --bootstrap-owner] [--restart-container <name> [--ssh <host>]] [--backup-restore]";
   try {
     const args = process.argv.slice(2);
-    const positional = [];
-    let bootstrapOwner = false, backupRestore = false, container, sshHost;
-    for (let i = 0; i < args.length; i++) {
-      if (args[i] === "--bootstrap-owner") bootstrapOwner = true;
-      else if (args[i] === "--backup-restore") backupRestore = true;
-      else if (["--restart-container", "--ssh"].includes(args[i])) {
-        const flag = args[i];
-        const value = args[++i];
-        assert.ok(value && !value.startsWith("-"), `Missing value for ${flag}`);
-        if (flag === "--ssh") sshHost = value;
-        else container = value;
+    if (args.length === 1 && ["--help", "-h"].includes(args[0])) {
+      console.log(usage);
+    } else {
+      const positional = [];
+      let bootstrapOwner = false, backupRestore = false, readOnly = false, container, sshHost;
+      for (let i = 0; i < args.length; i++) {
+        if (args[i] === "--bootstrap-owner") bootstrapOwner = true;
+        else if (args[i] === "--read-only") readOnly = true;
+        else if (args[i] === "--backup-restore") backupRestore = true;
+        else if (["--restart-container", "--ssh"].includes(args[i])) {
+          const flag = args[i];
+          const value = args[++i];
+          assert.ok(value && !value.startsWith("-"), `Missing value for ${flag}`);
+          if (flag === "--ssh") sshHost = value;
+          else container = value;
+        } else {
+          assert.ok(!args[i].startsWith("-"), "Unknown verification option");
+          positional.push(args[i]);
+        }
+      }
+      assert.ok(positional.length <= 2, "Pass site URL and optional backend URL");
+      assert.ok(!sshHost || container, "--ssh requires --restart-container");
+      const site = positional[0] ?? process.env.SITE_URL;
+      if (!site) {
+        console.error(usage);
+        process.exitCode = 1;
       } else {
-        assert.ok(!args[i].startsWith("-"), "Unknown verification option");
-        positional.push(args[i]);
+        await verifyDeployment(site, positional[1] ?? (positional[0] ? `${site}/convex` : process.env.NEXT_PUBLIC_CONVEX_URL ?? `${site}/convex`), bootstrapOwner, process.env,
+          { restart: container ? containerRestart(container, sshHost, site) : undefined, backupRestore: backupRestore ? composeBackupRestore(site) : undefined,
+            setupCode: container ? containerSetupCode(container, sshHost) : undefined, readOnly });
       }
     }
-    assert.ok(positional.length <= 2, "Pass site URL and optional backend URL");
-    assert.ok(!sshHost || container, "--ssh requires --restart-container");
-    const site = positional[0] ?? process.env.SITE_URL;
-    await verifyDeployment(site, positional[1] ?? (positional[0] ? `${site}/convex` : process.env.NEXT_PUBLIC_CONVEX_URL ?? `${site}/convex`), bootstrapOwner, process.env,
-      { restart: container ? containerRestart(container, sshHost, site) : undefined, backupRestore: backupRestore ? composeBackupRestore(site) : undefined,
-        setupCode: container ? containerSetupCode(container, sshHost) : undefined });
   } catch (error) { console.error(`FAIL verification: ${error.message}`); process.exitCode = 1; }
 }

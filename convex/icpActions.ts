@@ -13,6 +13,7 @@ import type { Id } from "./_generated/dataModel";
 import { deriveWebsiteIcp } from "../engine/src/icpDerive.ts";
 import { memoFetcher } from "./researchSessionActions";
 import { icpFailureMessage, normalizeDomain } from "./lib/researchPipeline";
+import { isSelfHost } from "./lib/integrationsAvailable";
 import { specFromIcp } from "./lib/icps";
 import { resolveLlm } from "./lib/llmResolver";
 
@@ -21,8 +22,15 @@ type Ctx = ActionCtx;
 /** The model call behind both a requested derivation and a suggestion; logs and throws a user-facing message on failure. */
 async function deriveFor(ctx: Ctx, orgId: Id<"organizations">, userId: Id<"users">, domain: string) {
   const llm = await resolveLlm(ctx, userId);
-  const apiKey = process.env.OPENROUTER_API_KEY;
-  if (!llm && !apiKey) throw new ConvexError("Connect your ChatGPT plan in Integrations → ChatGPT to derive an ICP.");
+  const apiKey = process.env.OPENROUTER_API_KEY?.trim();
+  const selfHost = isSelfHost();
+  if (!llm && !apiKey) {
+    throw new ConvexError(
+      selfHost
+        ? "Connect your ChatGPT plan in Integrations → ChatGPT or set OPENROUTER_API_KEY to derive an ICP."
+        : "Connect your ChatGPT plan in Integrations → ChatGPT to derive an ICP.",
+    );
+  }
   try {
     return await deriveWebsiteIcp({ domain, ...(llm ? { llm } : { apiKey }), fetchPages: memoFetcher(ctx, orgId, "icp_derive"),
       derive: async (prompt, model) => {
@@ -36,7 +44,7 @@ async function deriveFor(ctx: Ctx, orgId: Id<"organizations">, userId: Id<"users
         }
       } });
   } catch (error) {
-    const message = icpFailureMessage(domain, error);
+    const message = icpFailureMessage(domain, error, { selfHost });
     await ctx.runMutation(internal.researchSessions.logFailure, {
       domain, stage: "deriving", message, detail: error instanceof Error ? error.message : String(error), orgId,
     });
@@ -74,7 +82,7 @@ export const deriveSuggestion = internalAction({
         suggestionId, name: `${derived.company.name || row.domain}`, summary: derived.company.summary || undefined, spec: specFromIcp(derived.icp),
       });
     } catch (error) {
-      await ctx.runMutation(internal.icpSuggestions.settle, { suggestionId, error: error instanceof ConvexError ? String(error.data) : icpFailureMessage(row.domain, error) });
+      await ctx.runMutation(internal.icpSuggestions.settle, { suggestionId, error: error instanceof ConvexError ? String(error.data) : icpFailureMessage(row.domain, error, { selfHost: isSelfHost() }) });
     }
   },
 });

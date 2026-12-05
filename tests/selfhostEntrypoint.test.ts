@@ -53,6 +53,7 @@ const FULL_ENV: Record<string, string> = {
   NEXT_PUBLIC_AGENT_GATE: "true",
   NEXT_PUBLIC_SF_SYNC_FAKE: "true",
   RELEASE_GIT_SHA: "abcdef1234567890",
+  APP_ENVIRONMENT: "selfhost",
 };
 
 test("per-process env allowlists isolate secrets across record-service, Next, workerd, Convex, and Convex CLI", () => {
@@ -63,6 +64,7 @@ test("per-process env allowlists isolate secrets across record-service, Next, wo
   assert.equal(records.PORT, "8787");
   assert.equal(records.HOST, "127.0.0.1");
   assert.equal(records.GIT_SHA, FULL_ENV.RELEASE_GIT_SHA);
+  assert.equal(records.APP_ENVIRONMENT, "selfhost");
   for (const forbidden of [
     "CONVEX_SELF_HOSTED_ADMIN_KEY",
     "INSTANCE_SECRET",

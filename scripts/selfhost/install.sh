@@ -37,7 +37,16 @@ step() { echo "==> $*"; }
 step "Checking this machine"
 for tool in docker git ssh-keygen; do command -v "$tool" >/dev/null 2>&1 || fail "$tool is not installed. docs/self-hosting.md lists what to install."; done
 docker info >/dev/null 2>&1 || fail "Docker is not running, or this user cannot use it. Start Docker, or run as a user in the docker group."
-docker compose version >/dev/null 2>&1 || fail "Docker Compose v2 is missing. Install the docker-compose-plugin package, or Docker Desktop."
+compose_version=$(docker compose version --short 2>/dev/null) ||
+  fail "Docker Compose is missing. Install the docker-compose-plugin package or Docker Desktop."
+printf '%s\n' "$compose_version" | awk -F. '
+  /^v?[0-9]+\.[0-9]+(\.|$)/ {
+    sub(/^v/, "", $1)
+    major = $1 + 0
+    supported = (major > 2 || (major == 2 && $2 >= 24))
+  }
+  END { exit !supported }
+' || fail "Docker Compose v2.24 or later is required. Update Docker Compose or Docker Desktop."
 memory=$(docker info --format '{{.MemTotal}}')
 # A machine sold as 2 GB reports a little less. Canon idles at about 1.25 GiB.
 [ "$memory" -ge 1800000000 ] || fail "Docker has $((memory / 1048576)) MiB of memory; Canon needs 2 GiB. On Docker Desktop, raise it in Settings > Resources."

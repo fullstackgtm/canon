@@ -33,8 +33,9 @@ ignored.
 2. Take a backup and check it, as in [Back up and restore](#back-up-and-restore).
    Take one before every update.
 3. Check out the release: `git merge --ff-only refs/canon/releases/<date>`.
-4. Start the new release. On start, the container pushes the new backend
-   functions before it starts the web app.
+4. Check `docker compose version` and update to Compose v2.24 or later if needed.
+   Start the new release. The container pushes the new backend functions before
+   it starts the web app.
    - If `.env` names a published image (`CANON_IMAGE`, which
      `scripts/selfhost/install.sh` writes), set it to the release's image,
      `ghcr.io/fullstackgtm/canon:<date>`, then run
@@ -42,8 +43,18 @@ ignored.
      `org.opencontainers.image.revision` label must be the release's commit:
      `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' ghcr.io/fullstackgtm/canon:<date>`.
    - Otherwise rebuild from the checkout: `docker compose up -d --build`.
-5. Run the verifier again with the existing owner, as after installing, and
-   report its output.
+   - Keep the optional `.env.integrations` file next to `docker-compose.yml`
+     when updating the image or checkout.
+5. Run the verifier with the existing owner's credentials:
+
+   ```sh
+   node --env-file=../canon-owner.env scripts/selfhost/verify.mjs http://localhost:3000 --read-only
+   ```
+
+   Use the installation's origin and a private credentials file containing
+   `SELFHOST_SMOKE_EMAIL` and `SELFHOST_SMOKE_PASSWORD`. This checks sign-in,
+   the dashboard, the WebSocket, deal pipelines, and the account register
+   without creating CRM records.
 6. Once the container is healthy, it runs any migrations the release listed, in
    order, and then records the volume's new data epoch. Its log says which
    migration failed, if one did; restarting the container runs them again.
@@ -113,7 +124,7 @@ It also says whether this checkout can restore the archive. It changes nothing.
 After it passes, copy the archive to another machine.
 
 To prove a backup restores, run the verifier with `--backup-restore` from the
-checkout. It takes a backup, restores it over the running install, and reads
+checkout of a test installation. It takes a backup, restores it over the running install, and reads
 back the owner, company, person and deal it created:
 
 ```sh
@@ -142,9 +153,8 @@ decrypted, and without the signing key, every session ends.
 The archive does not hold:
 
 - The checkout and your changes to it.
-- Settings outside the volume: `SITE_URL`, `CANON_AUTH`, Clerk keys, and the
-  integration keys in your environment or `.env` file. Keep a copy with the
-  archive.
+- Settings outside the volume, including `.env` and `.env.integrations`.
+  Keep private copies with the archive.
 - `.canon/release-signers`, the release key you pinned. Copy `.canon/` to a
   new machine to keep it. The data epoch is in the manifest, and a restore
   writes it to `.canon/data-epoch`.
@@ -157,7 +167,9 @@ The archive does not hold:
 2. Set `SITE_URL` and the other settings the backed-up install used.
 3. Run `npm run selfhost:restore -- <archive>`. To restore over an existing
    install, add `--replace`.
-4. Run `node scripts/selfhost/verify.mjs` with the owner's credentials.
+4. Run the read-only verifier with the owner's credentials and the restored
+   installation's origin, as in step 5 under
+   [Update an installation without changes of your own](#update-an-installation-without-changes-of-your-own).
 5. If the restore listed migrations, run them in order, then run
    `node scripts/selfhost/releases.mjs --no-fetch --mark-data-current`.
 

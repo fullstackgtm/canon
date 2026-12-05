@@ -76,6 +76,7 @@ export const SETTINGS_GROUPS: { title: string; items: SettingsDef[] }[] = [
         description:
           "The workspace's credits, buying more, invoices and saved cards in Stripe, and what was spent this month: credits by day, paid email hits and provider spend.",
         href: "/dashboard/settings/billing",
+        feature: "billing",
       },
       {
         key: "providers",

@@ -29,7 +29,7 @@ to, and every integration stays off until you add its key
 ## One command on a machine you have
 
 This works on a Linux server, and on macOS or Windows with Docker Desktop. It
-needs Docker with Compose, git, and 2 GiB of memory for Docker. To back up and
+needs Docker with Compose v2.24 or later, git, and 2 GiB of memory for Docker. To back up and
 update it later, the machine also needs Node.js 22.6 or newer. On a Debian or
 Ubuntu server, [Prepare the machine](#prepare-the-machine) installs these.
 
@@ -142,7 +142,7 @@ Run the commands from the repository root. Leave `FSGTM_ENABLE_DEMO_DATA` unset.
 
 ### Prepare the machine
 
-For this machine, check `docker info` and `docker compose version`. If Docker
+Check `docker info` and `docker compose version`. Use Compose v2.24 or later. If Docker
 is missing, install Docker Engine with the Compose plugin on Linux, or Docker
 Desktop on macOS or Windows. Docker Desktop can run without signing in.
 Start Docker before continuing.
@@ -230,9 +230,12 @@ in `.env`. The container then starts none. To try a module you are building with
 choose **A module you're building** on Customization: see
 [Change it and install again](modules.md#change-it-and-install-again).
 
-Optional integrations need their own keys, listed in
-[Optional integrations](selfhost-integrations.md). To log members' email by BCC
-or forward, follow [Logging email by BCC or forward](email-logging.md).
+For optional integrations, create a private `.env.integrations` file with mode
+`0600` next to `docker-compose.yml`. Add the keys and run `docker compose up -d`.
+Check the Integrations page for status. See
+[Optional integrations](selfhost-integrations.md) for the key names.
+To log members' email by BCC or forward, follow
+[Logging email by BCC or forward](email-logging.md).
 
 ### Use a remote server privately through SSH
 
