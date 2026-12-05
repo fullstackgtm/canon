@@ -7,7 +7,7 @@
  * Pure: no database access, no Node-only imports.
  */
 import { can, refusal } from "../capabilities.ts";
-import { lockedFields, may, narrowsReads, type Access } from "../access.ts";
+import { isRestricted, lockedFields, may, narrowsReads, type Access, type RecordOp } from "../access.ts";
 import { ACTIVITY_OBJECTS } from "../activities.ts";
 import { DEAL_ROLES } from "./registry.ts";
 import { jsonSchema, type FieldSpec, type ObjectValidator, type ValidatorJSON } from "../../../modules/kernel/schema.ts";
@@ -23,7 +23,10 @@ export type MethodDecl = {
     may: "read" | "edit" | "create" | "delete";
     row: "visible" | "owner";
     unlocked?: readonly string[];
-    unrestricted?: true;
+    /** "reads" refuses a role that sees only some records; "rules" refuses a role with any record rule at all. */
+    unrestricted?: "reads" | "rules";
+    /** Another object whose records the method writes: the operations the role needs on it, and its fields that must not be locked. */
+    writes?: { object: string; may: readonly RecordOp[]; unlocked?: readonly string[] };
   };
   capability?: Capability;
   args?: ObjectValidator;
@@ -72,15 +75,50 @@ const logActivity: MethodDecl = {
   },
 };
 
+/** The kinds of job a `job` method starts, each read by objects.job from the store it already writes. */
+export const JOB_KINDS = ["companyPeople", "dealState"] as const;
+export type JobKind = (typeof JOB_KINDS)[number];
+
+const job = { target: "record", kind: "write", latency: "job", risk: "write", agent: "allowed", stability: "preview", since: "2026-12-05" } as const;
+const contactFind = (kind: "email" | "phone", noun: string, unlocked: readonly string[], cost: string) => ({
+  ...job, access: { may: "edit", row: "visible", unlocked }, cost,
+  label: `Find ${noun}`,
+  description: `Look up the person's ${noun} and write what is found onto them. Answers done with the lookup's result: found, not_found, already_has_${kind} or limit_reached.`,
+  args: { type: "object", value: { accountId: field({ type: "ref", to: "companies" }, "The person's company") } },
+}) satisfies MethodDecl;
+
+const findPeople = {
+  ...job, capability: "imports.run",
+  access: { may: "read", row: "visible", unrestricted: "reads", writes: { object: "contact", may: ["create", "edit"], unlocked: ["fullName", "title", "email", "emailStatus", "linkedinUrl"] } },
+  label: "Find people",
+  description: "Find up to five buyers at the company from its website and public sources, and add them as people. Starts a background run, or answers the run already going; read it with objects.job. The company needs a public website domain.",
+  cost: "Reserves up to five people's worth of credits (one per newly kept person, five more per valid work email) and returns what it does not spend. Pass maxCredits only after the person agrees to that reservation; a lower maxCredits answers invalid with the amount.",
+  args: { type: "object", value: { maxCredits: field({ type: "number" }, "Credits the person agreed to reserve"), icpId: field({ type: "string" }, "ICP to judge buyers by (default: the company's first)", true) } },
+} satisfies MethodDecl;
+
+const regenerateState = {
+  ...job, access: { may: "edit", row: "owner", unrestricted: "rules" }, capability: "deals.write",
+  label: "Regenerate deal state",
+  description: "Read the deal's calls, emails and facts again and rewrite its evidence-backed state. Starts a background run, or answers the run already going; read it with objects.job. Answers done with connected false when the caller has no ChatGPT plan connected.",
+  cost: "Runs on the caller's connected ChatGPT plan; spends no workspace credits.",
+} satisfies MethodDecl;
+
 /** The core registry: each object's methods by name. */
 export const CORE_METHODS = {
-  account: { logActivity },
-  contact: { logActivity },
-  deal: { setRole, removeRole, logActivity },
+  account: { logActivity, findPeople },
+  contact: {
+    logActivity,
+    findEmail: contactFind("email", "work email", ["email", "emailStatus"], "Billed only on a hit, within the workspace's daily and monthly lookup limits. A workspace that connected its own Deepline account is billed by Deepline first. A person who already has an email answers it without a lookup."),
+    findPhone: contactFind("phone", "phone number", ["phone"], "Billed only on a hit, within the workspace's daily and monthly phone lookup limits. A person who already has a phone answers it without a lookup."),
+  },
+  deal: { setRole, removeRole, logActivity, regenerateState },
 } as const satisfies Readonly<Record<string, Readonly<Record<string, MethodDecl>>>>;
 
 export type MethodObject = keyof typeof CORE_METHODS;
 export type MethodKey = { [O in MethodObject]: `${O}.${keyof (typeof CORE_METHODS)[O] & string}` }[MethodObject];
+type JobsOf<O extends MethodObject> = { [N in keyof (typeof CORE_METHODS)[O]]: (typeof CORE_METHODS)[O][N] extends { latency: "job" } ? `${O}.${N & string}` : never }[keyof (typeof CORE_METHODS)[O]];
+export type JobMethodKey = { [O in MethodObject]: JobsOf<O> }[MethodObject];
+export type SyncMethodKey = Exclude<MethodKey, JobMethodKey>;
 export type Method = { object: MethodObject; name: string; key: MethodKey; decl: MethodDecl };
 
 const isMethodObject = (object: string): object is MethodObject => Object.hasOwn(CORE_METHODS, object);
@@ -114,9 +152,13 @@ export function admitMethod(caller: MethodCaller, { object, decl }: Method): str
   const { access } = caller;
   if (decl.kind === "write" && access.preview) return `You are viewing as ${access.preview.asName}: changes are off until you exit the preview`;
   if (!may(access, object, decl.access.may)) return `Your role cannot ${decl.access.may} ${object} records`;
-  const locked = decl.access.unlocked?.find((f) => lockedFields(access, object).includes(f));
+  const { unlocked = [], unrestricted, writes } = decl.access;
+  const barred = writes?.may.find((op) => !may(access, writes.object, op));
+  if (writes && barred) return `Your role cannot ${barred} ${writes.object} records`;
+  const locked = unlocked.find((f) => lockedFields(access, object).includes(f)) ?? writes?.unlocked?.find((f) => lockedFields(access, writes.object).includes(f));
   if (locked) return `${locked} is hidden or read-only for your role`;
-  if (decl.access.unrestricted && narrowsReads(access)) return "Your role sees only some records, so this is not available to it; ask an admin";
+  if (unrestricted === "reads" && narrowsReads(access)) return "Your role sees only some records, so this is not available to it; ask an admin";
+  if (unrestricted === "rules" && isRestricted(access)) return "Your role sees only part of some records, so this is not available to it; ask an admin";
   if (decl.capability && decl.access.row !== "owner" && !holds(caller, decl.capability)) return refusal(decl.capability);
   if (caller.agent && decl.agent === "human") return `An agent can't ${decl.label.toLowerCase()}: ${decl.reason}`;
   return null;
@@ -132,12 +174,16 @@ export function admitRecord(caller: MethodCaller, { decl }: Method, record: Meth
 }
 
 /**
- * A sync method's answer. `id` is the target record. A method that makes a record names it in `created`. None of
- * today's methods appends to its target's own stream (a deal's roles are edges), so none answers a version.
+ * A method's answer. `id` is the target record. A sync method that makes a record names it in `created`. None of
+ * today's methods appends to its target's own stream (a deal's roles are edges), so none answers a version. A job
+ * method answers `started` with the job objects.job reads, or `done` with its action's result when it finished inside
+ * the call.
  */
 export type MethodResult =
   | { status: "applied" | "unchanged"; id: string; created?: { object: string; id: string } }
-  | { status: "invalid"; id: string; errors: Array<{ field?: string; message: string }> };
+  | { status: "invalid"; id: string; errors: Array<{ field?: string; message: string }> }
+  | { status: "started"; id: string; job: { id: string; kind: JobKind } }
+  | { status: "done"; id: string; value: unknown };
 
 export type DescribedMethod = Pick<MethodDecl, "label" | "description" | "target" | "kind" | "latency" | "risk" | "heldAs" | "agent" | "reason" | "cost" | "stability" | "since"> & {
   name: string;

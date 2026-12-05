@@ -8,7 +8,7 @@ import type { FunctionReference } from "convex/server";
 import { z } from "zod/v4";
 import { api } from "../../../convex/_generated/api.js";
 import { CALL_TOOL } from "../../../convex/lib/mcpApproval.ts";
-import { allMethods, CORE_METHODS, methodAction, methodOf, type MethodKey } from "../../../convex/lib/objects/methods.ts";
+import { allMethods, CORE_METHODS, JOB_KINDS, methodAction, methodOf, type MethodKey } from "../../../convex/lib/objects/methods.ts";
 import type { CanonTool } from "./_canonTools.ts";
 
 /**
@@ -21,6 +21,10 @@ export const METHOD_COVERS: Record<MethodKey, FunctionReference<"action">> = {
   "account.logActivity": api.activityTargets.logScoped,
   "contact.logActivity": api.activityTargets.logScoped,
   "deal.logActivity": api.activityTargets.logScoped,
+  "account.findPeople": api.companyPeople.start,
+  "deal.regenerateState": api.dealStateActions.regenerate,
+  "contact.findEmail": api.records.findEmail,
+  "contact.findPhone": api.records.findPhone,
 };
 
 const methods = allMethods();
@@ -31,8 +35,8 @@ const methodIn = (args: Record<string, unknown>) => methodOf(String(args.object)
 export const canonCallTool: CanonTool = {
   name: CALL_TOOL,
   title: "Call a record method",
-  description: "Preview. Run a method on one record: what a record can do beyond a field update. Read canon_describe_object for the object first: its methods list each one's arguments, risk, and whether your role may run it (allowed). id is a deal's stream id, or a company's or person's record id (acc_…, con_…). A dangerous method may wait for approval; confirm it with canon_approvals. Pass an idempotencyKey to retry a method that creates a record.\n"
-    + `Methods:\n${methods.map((m) => `- ${m.object}.${m.name} [${m.decl.risk}]: ${m.decl.label}`).join("\n")}`,
+  description: "Preview. Run a method on one record: what a record can do beyond a field update. Read canon_describe_object for the object first: its methods list each one's arguments, risk, and whether your role may run it (allowed). id is a deal's stream id, or a company's or person's record id (acc_…, con_…). A dangerous method may wait for approval; confirm it with canon_approvals. Pass an idempotencyKey to retry a method that creates a record. A job method answers started with a job to read with canon_job, or done with its result.\n"
+    + `Methods:\n${methods.map((m) => `- ${m.object}.${m.name} [${m.decl.risk}${m.decl.latency === "job" ? ", job" : ""}]: ${m.decl.label}`).join("\n")}`,
   inputSchema: {
     object: z.enum(OBJECTS),
     id: z.string().min(1),
@@ -53,4 +57,13 @@ export const canonCallTool: CanonTool = {
       ...(typeof args.idempotencyKey === "string" ? { idempotencyKey: args.idempotencyKey } : {}),
     });
   },
+};
+
+export const canonJobTool: CanonTool = {
+  name: "canon_job",
+  title: "Read a method's job",
+  description: "Preview. Read a job a canon_call method started: pass the job's kind and id from its started answer. state is running, done or failed; detail carries the run's notes or error, and result what it has kept so far. A find-people job lists the people it kept and the credits it charged; a deal-state job gives the state's summary (read the full state with canon_deal_play get).",
+  inputSchema: { kind: z.enum(JOB_KINDS), id: z.string().min(1) },
+  risk: "read",
+  run: (convex, args) => convex.action(api.objects.job, { kind: args.kind as (typeof JOB_KINDS)[number], id: String(args.id) }),
 };

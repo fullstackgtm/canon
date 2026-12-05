@@ -6,7 +6,7 @@ import { getFunctionName } from "convex/server";
 import { ConvexError } from "convex/values";
 import { actionArgumentText } from "../scripts/lib/mcp-action-description.ts";
 import { canonTools, toolResultText } from "../src/app/mcp/_canonTools.ts";
-import { canonCallTool, METHOD_COVERS } from "../src/app/mcp/_canonCallTool.ts";
+import { canonCallTool, canonJobTool, METHOD_COVERS } from "../src/app/mcp/_canonCallTool.ts";
 import { allMethods, methodAction } from "../convex/lib/objects/methods.ts";
 
 /** Records which Convex functions a tool calls, and how. */
@@ -37,6 +37,7 @@ const SAMPLE_ARGS: Record<string, Record<string, unknown>> = {
   canon_search_records: { q: "acme" },
   canon_get_record: { streamId: "s1" },
   canon_linkedin_network: { action: "summary", args: {} },
+  canon_job: { kind: "companyPeople", id: "r1" },
 };
 
 
@@ -48,7 +49,7 @@ const READ_ACTIONS = new Set([
   "dealPlays:get", "dealPlays:list", "duplicates:list", "githubRecipes:repositories",
   "icpTree:counts", "icpWinners:read", "icps:stats", "linkedinCadences:segments",
   "marketSources:read", "modules:pacing", "modules:previewInstall", "modules:records",
-  "modules:stageHistory", "objects:groups", "objects:historyScoped", "objects:list",
+  "modules:stageHistory", "objects:groups", "objects:historyScoped", "objects:job", "objects:list",
   "objects:read", "objects:search", "piRuntime:watch", "recipeAgent:proposeEdit",
   "recipes:checkUpgrade", "recipes:previewInstall", "recipes:runEvals", "recordMerges:preview",
   "records:get", "reportPacing:run", "reports:run", "researchAgents:answersScoped",
@@ -86,6 +87,12 @@ test("canon_call runs a method by its declared risk, holds its approval key, and
   await assert.rejects(canonCallTool.run(fakeConvex().client, unknown), /no method setRole/);
   assert.equal(z.object(canonCallTool.inputSchema).safeParse({ ...remove, method: "dropEverything" }).success, false);
   assert.deepEqual(Object.keys(METHOD_COVERS).sort(), allMethods().map((m) => m.key).sort());
+  const find = { object: "account", id: "acc_1", method: "findPeople", args: { maxCredits: 30 } };
+  const jobs = fakeConvex();
+  await canonCallTool.run(jobs.client, find);
+  await canonJobTool.run(jobs.client, { kind: "companyPeople", id: "r1" });
+  assert.deepEqual(jobs.calls, [{ kind: "action", name: "objects:callScoped", args: find }, { kind: "action", name: "objects:job", args: { kind: "companyPeople", id: "r1" } }]);
+  assert.equal(canonCallTool.riskFor!(find), "write");
 });
 
 test("record updates accept typed splits while fact proposals retain their scalar input contract", () => {

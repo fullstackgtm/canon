@@ -1,5 +1,5 @@
 import { ConvexError, v } from "convex/values";
-import { action, internalMutation, internalQuery, type QueryCtx } from "./_generated/server";
+import { action, internalMutation, internalQuery, type ActionCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { callerClient, requireCaller, type ActionCaller } from "./records";
@@ -25,6 +25,13 @@ export function requirePeopleAccess(caller: ActionCaller) {
   refuseNarrowed(caller.access, "Find people");
   refuseLockedWrite(caller.access, "contact", ["fullName", "title", "email", "emailStatus", "linkedinUrl"]);
 }
+/** Whether the caller's role may find people (requirePeopleAccess), as `read` reports it. */
+export function mayFindPeople(caller: ActionCaller): boolean {
+  try { requirePeopleAccess(caller); } catch { return false; }
+  return true;
+}
+/** The credits a run reserves when it starts. */
+export const peopleCapCredits = () => paidCallsAllowed() ? peopleEstimate() : PEOPLE_LIMIT * CREDIT_RATES.contact;
 async function principal(ctx: QueryCtx, run: Doc<"companyPeopleRuns">) {
   const original = await ctx.db.get(run.userId);
   const role = original && await roleIn(ctx, original, run.orgId);
@@ -40,10 +47,33 @@ export const read = action({
     const caller = await requireCaller(ctx, { read: true });
     const account = await callerClient(ctx, caller).get(caller.orgId, accountId);
     if (!account) throw new ConvexError("Company not found.");
-    let canFind = true;
-    try { requirePeopleAccess(caller); } catch { canFind = false; }
+    const canFind = mayFindPeople(caller);
     const history = canFind ? await ctx.runQuery(internal.companyPeople.latest, { orgId: caller.orgId as Id<"organizations">, accountId, domain: companyRootDomain(account.account.domain) ?? "" }) : null;
-    return { canFind, estimateCredits: paidCallsAllowed() ? peopleEstimate() : PEOPLE_LIMIT * CREDIT_RATES.contact, limit: PEOPLE_LIMIT, paid: paidCallsAllowed(), run: history?.run ?? null, contacts: (history?.contacts ?? []).filter((p) => account.contacts.some((c) => c.id === p.contactId)) };
+    return { canFind, estimateCredits: peopleCapCredits(), limit: PEOPLE_LIMIT, paid: paidCallsAllowed(), run: history?.run ?? null, contacts: (history?.contacts ?? []).filter((p) => account.contacts.some((c) => c.id === p.contactId)) };
+  },
+});
+/**
+ * One run by id, under `read`'s rules: a run on a company the caller sees at its current domain, to a role that may
+ * find people, without suppressed people or people the caller does not see on the company. Null otherwise.
+ */
+export async function readRun(ctx: ActionCtx, runId: string): Promise<Doc<"companyPeopleRuns"> | null> {
+  const caller = await requireCaller(ctx, { read: true });
+  const run = await ctx.runQuery(internal.companyPeople.runOf, { orgId: caller.orgId as Id<"organizations">, runId });
+  const account = run && mayFindPeople(caller) ? await callerClient(ctx, caller).get(caller.orgId, run.accountId) : null;
+  if (!run || !account || run.domain !== companyRootDomain(account.account.domain)) return null;
+  return { ...run, people: run.people.filter((p) => account.contacts.some((c) => c.id === p.contactId)) };
+}
+export const runOf = internalQuery({
+  args: { orgId: v.id("organizations"), runId: v.string() },
+  handler: async (ctx, a): Promise<Doc<"companyPeopleRuns"> | null> => {
+    const id = ctx.db.normalizeId("companyPeopleRuns", a.runId);
+    const run = id && await ctx.db.get(id);
+    if (!run || run.orgId !== a.orgId) return null;
+    const people: KeptPerson[] = [];
+    for (const person of run.people) {
+      if (!await ctx.db.query("webPeopleSuppressions").withIndex("by_domain_and_nameKey", (q) => q.eq("domain", run.domain).eq("nameKey", webPersonNameKey(person.fullName))).unique()) people.push(person);
+    }
+    return { ...run, people };
   },
 });
 export const start = action({
@@ -80,7 +110,7 @@ export const begin = internalMutation({
     const icps = await readIcps(ctx, user.orgId);
     const icp = a.icpId ? icps.find((i) => i.key === a.icpId) : icps.find((i) => i.active);
     if (a.icpId && !icp) throw new ConvexError("ICP not found.");
-    const now = Date.now(), cap = paidCallsAllowed() ? peopleEstimate() : PEOPLE_LIMIT * CREDIT_RATES.contact;
+    const now = Date.now(), cap = peopleCapCredits();
     const jobId = await ctx.db.insert("backgroundJobs", { orgId: user.orgId, kind: "contact_sweep", title: "Find people", detail: "Finding the company's buyers", href: `/dashboard/accounts/${encodeURIComponent(a.accountId)}`, status: "processing", phases: [], counters: { cap_micro: cap * MICRO, spent_micro: 0 }, startedAt: now, updatedAt: now });
     const runId = await ctx.db.insert("companyPeopleRuns", { accountId: a.accountId, domain: a.domain, ...(icp ? { icpId: icp.key } : {}), orgId: user.orgId, userId: user._id, jobId, status: "queued", people: [], notes: [], sourceCounts: {}, spentCredits: 0, createdAt: now });
     const run = (await ctx.db.get(runId))!;
