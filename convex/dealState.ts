@@ -1,4 +1,4 @@
-import { memberInOrg } from "./lib";
+import { getCurrentUser, memberInOrg } from "./lib";
 import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -10,7 +10,7 @@ import { fieldLevel, isRestricted, may } from "./lib/access";
 import { mayReadText, EXTRACT_QUIET_MS } from "./lib/conversations/intake";
 import { readableThread } from "./lib/conversations/store";
 import { isOurSide, teamOf } from "./lib/calls/suggestions";
-import { stateValidator, summarizeState, mergeConcerns, buyerCallTexts, type StateSource } from "./lib/plays/state";
+import { stateValidator, summarizeState, summaryForReader, mergeConcerns, buyerCallTexts, type StateSource } from "./lib/plays/state";
 import { sourceMatches } from "./lib/deals/gaps";
 import { asEntry, loadDef } from "./objects";
 import { stageVisits } from "./lib/objects/stageHistory";
@@ -107,6 +107,23 @@ export const claim = internalMutation({
     if (!args.force && (play.stateInputHash === args.inputHash || (play.stateDueAt ?? 0) > now)) return null;
     await ctx.db.patch(play._id, { stateRun: { status: "running", startedAt: now, startedBy: user._id } });
     return now;
+  },
+});
+
+/**
+ * The caller's read of a deal's latest state run, as dealPlays.get gives it: null when they do not see the deal or the
+ * workspace's recipe has no plays, and the state's summary hidden from a role that narrows anything.
+ */
+export const runFor = internalQuery({
+  args: { streamId: v.string() },
+  handler: async (ctx, { streamId }) => {
+    const user = await getCurrentUser(ctx);
+    const deal = user ? await dealOfStream(ctx, user.orgId, streamId) : null;
+    if (!user || !deal || deal.archivedAt !== undefined) return null;
+    const access = await accessFor(ctx, user);
+    if (!dealVisible(access, deal) || !(await orgRecipe(ctx, user.orgId)).plays) return null;
+    const play = await playOf(ctx, user.orgId, streamId);
+    return play?.stateRun ? { run: play.stateRun, ...summaryForReader(play.stateSummary ?? null, isRestricted(access)) } : null;
   },
 });
 

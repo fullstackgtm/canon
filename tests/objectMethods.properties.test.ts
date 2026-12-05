@@ -1,7 +1,8 @@
 /**
  * Invariant I1 (docs/object-contract.md): `describe` marks a method allowed exactly when admitMethod admits the
  * caller, and a call on a record that passes admitRecord then runs exactly when the method is allowed. The second half
- * runs the real handlers, so it also holds each declaration to the checks of the function it wraps.
+ * runs the real handlers and the job methods' real actions (providers stubbed), so it also holds each declaration to
+ * the checks of the function it wraps.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -51,11 +52,18 @@ test("a call on a record that passes admitRecord runs exactly when describe allo
       w.as(ME, agent);
       const caller = { access: accessOf({ userId: ME, role, rules }), member: { role, ...(capabilities ? { capabilities } : {}) }, agent };
       const owner = ownsDeal ? ME : OWNER;
-      const record = object === "deal" ? { seen: canSeeRecord(caller.access, "deal", true, owner), ownerId: owner } : { seen: true, ownerId: null };
+      // The register's company and person are unowned, so a role sees them unless its rules hide the object.
+      const record = object === "deal" ? { seen: canSeeRecord(caller.access, "deal", true, owner), ownerId: owner } : { seen: canSeeRecord(caller.access, object, true, null), ownerId: null };
       if (admitRecord(caller, { object, name, key, decl }, record) !== null) return;
+      // Arguments that name a company or person the role does not see are invalid, not a refused call.
+      const named = ({ setRole: "contact", removeRole: "contact", findEmail: "account", findPhone: "account" } as Record<string, string>)[name];
+      if (named && !canSeeRecord(caller.access, named, true, null)) return;
       const allowed = (await w.describe(object)).methods.find((m: { name: string }) => m.name === name).allowed;
       const id = object === "deal" ? DEAL : object === "account" ? "acc_1" : "con_1";
-      const args = name === "logActivity" ? { kind: "note", values: { body: "Called" } } : { contactId: "con_1", ...(name === "setRole" ? { role: "champion" } : {}) };
+      const args = ({
+        logActivity: { kind: "note", values: { body: "Called" } }, setRole: { contactId: "con_1", role: "champion" }, removeRole: { contactId: "con_1" },
+        findPeople: { maxCredits: 1000 }, findEmail: { accountId: "acc_1" }, findPhone: { accountId: "acc_1" }, regenerateState: {},
+      } as Record<string, Record<string, unknown>>)[name];
       const ran = await w.callScoped({ object, id, method: name, args }).then((answer: { status: string }) => answer.status !== "invalid", () => false);
       assert.equal(ran, allowed, `${role} ${JSON.stringify(rules)} ${object}.${name} owns=${ownsDeal}`);
     }

@@ -20,7 +20,7 @@ import { canonJobTools } from "./_canonJobTools.ts";
 import { canonModuleTools } from "./_canonModuleTools.ts";
 import { canonRelationTools } from "./_canonRelationTools.ts";
 import { canonReportTools } from "./_canonReportTools.ts";
-import { canonCallTool } from "./_canonCallTool.ts";
+import { canonCallTool, canonJobTool } from "./_canonCallTool.ts";
 import { explainConvexError } from "../../lib/convexErrorText.ts";
 import { setRecordLifecycle } from "./_recordLifecycle.ts";
 import { editParty } from "./_partyEdit.ts";
@@ -415,4 +415,4 @@ export const canonRecordTools: CanonTool[] = [
   },
 ];
 
-export const canonTools: CanonTool[] = [...canonRecordTools, canonCallTool, ...canonJobTools, ...canonSchemaTools, ...canonRelationTools, ...canonReportTools, ...canonModuleTools, ...canonConversationTools, ...canonLinkedinTools];
+export const canonTools: CanonTool[] = [...canonRecordTools, canonCallTool, canonJobTool, ...canonJobTools, ...canonSchemaTools, ...canonRelationTools, ...canonReportTools, ...canonModuleTools, ...canonConversationTools, ...canonLinkedinTools];
