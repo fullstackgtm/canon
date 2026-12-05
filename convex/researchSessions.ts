@@ -454,6 +454,18 @@ export const reserveBrief = internalMutation({
   },
 });
 
+async function scheduleOnboardingRunSync(ctx: MutationCtx, sessionId: Id<"researchSessions">) {
+  const linked =
+    (await ctx.db.query("onboardingRuns").withIndex("by_sessionId", (q) => q.eq("sessionId", sessionId)).first()) ??
+    (await ctx.db
+      .query("onboardingRuns")
+      .withIndex("by_briefSourceSessionId", (q) => q.eq("briefSourceSessionId", sessionId))
+      .first());
+  if (linked) {
+    await ctx.scheduler.runAfter(0, internal.programmaticOnboarding.syncFromSession, { sessionId });
+  }
+}
+
 export const saveBrief = internalMutation({
   args: {
     sessionId: v.id("researchSessions"),
@@ -471,6 +483,9 @@ export const saveBrief = internalMutation({
       briefStatus: args.status,
       ...(args.brief ? { brief: args.brief } : {}),
     });
+    if (args.status === "ready" || args.status === "unavailable") {
+      await scheduleOnboardingRunSync(ctx, args.sessionId);
+    }
     return null;
   },
 });
@@ -528,6 +543,9 @@ export const patchFromPipeline = internalMutation({
       await ctx.scheduler.runAfter(0, internal.recordActions.prepareSession, { sessionId });
     }
     if (patch.status === "ready") await ctx.scheduler.runAfter(0, internal.researchSessionActions.buildBrief, { sessionId });
+    if (patch.status === "ready" || patch.status === "failed") {
+      await scheduleOnboardingRunSync(ctx, sessionId);
+    }
     if (patch.status === "ready" && session.claimedByOrgId && session.importStatus === "pending") {
       await ctx.scheduler.runAfter(0, internal.recordActions.importSession, { sessionId });
     }

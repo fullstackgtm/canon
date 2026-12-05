@@ -7,6 +7,13 @@ import { companyWebFactsFields } from "./lib/tam/companyWebFactsValidator";
 import { companySystemsFields } from "./lib/companySystemsValidator";
 import { keptPerson } from "./lib/tam/companyPeopleValidator";
 import { briefValidator } from "./lib/onboardingBrief";
+import {
+  onboardingReplyStatusValidator,
+  onboardingRunResultValidator,
+  onboardingRunSourceValidator,
+  onboardingRunStatusValidator,
+  onboardingTriggerMetaValidator,
+} from "./lib/programmaticOnboarding";
 import { companyFindingValidator, teamShapeValidator, onboardingAnswersValidator, startingPlanValidator, researchEventValidator } from "./lib/startingPlan";
 import { v } from "convex/values";
 import { marketSegmentsValidator } from "./lib/segments/validator";
@@ -4105,6 +4112,48 @@ export default defineSchema({
     orgId: v.optional(v.id("organizations")),
     createdAt: v.number(),
   }).index("by_domain", ["domain", "createdAt"]),
+
+  // Programmatic onboarding runs (API, internal, X mentions, Grok Bot):
+  // links to the underlying researchSessions execution and persists a full
+  // structured snapshot of the company finding, ICP, top leads, brief and X reply.
+  onboardingRuns: defineTable({
+    domain: v.string(),
+    requestedLeadCount: v.number(),
+    forceRefresh: v.boolean(),
+    waitForBrief: v.boolean(),
+    status: onboardingRunStatusValidator,
+    source: onboardingRunSourceValidator,
+    sessionId: v.id("researchSessions"),
+    briefSourceSessionId: v.optional(v.id("researchSessions")),
+    sharePath: v.string(),
+    cachedSession: v.boolean(),
+    externalId: v.optional(v.string()),
+    triggerMeta: v.optional(onboardingTriggerMetaValidator),
+    result: v.optional(onboardingRunResultValidator),
+    error: v.optional(v.string()),
+    replyStatus: onboardingReplyStatusValidator,
+    replyTweetId: v.optional(v.string()),
+    replyError: v.optional(v.string()),
+    repliedAt: v.optional(v.number()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+    completedAt: v.optional(v.number()),
+  })
+    .index("by_sessionId", ["sessionId"])
+    .index("by_briefSourceSessionId", ["briefSourceSessionId"])
+    .index("by_externalId", ["externalId"])
+    .index("by_domain_and_createdAt", ["domain", "createdAt"])
+    .index("by_source_and_createdAt", ["source", "createdAt"])
+    .index("by_status_and_createdAt", ["status", "createdAt"]),
+
+  // Deployment-local cursor for X mention polling (convex/programmaticOnboardingActions.ts).
+  xMentionBotState: defineTable({
+    key: v.string(),
+    lastMentionId: v.optional(v.string()),
+    lastPolledAt: v.optional(v.number()),
+    lastError: v.optional(v.string()),
+    updatedAt: v.number(),
+  }).index("by_key", ["key"]),
 
   // ── TAM explorer (Accounts) ─────────────────────────────────
   // AI segments: Jev questions whose answers land on accounts as traits in the

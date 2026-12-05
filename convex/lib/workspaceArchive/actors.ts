@@ -435,10 +435,12 @@ export const QUIET: Readonly<Record<string, string>> = {
   "internal.apiIdempotency.purgeExpired": "deletes record creates' idempotency keys past their day",
   "internal.memberCredentials.purgeExpiredLocalSessions": "deletes self-hosted sign-in sessions past their expiry",
   "internal.staging.expire": "expires fills held for review, which never move",
+  "internal.programmaticOnboardingActions.pollXMentions": "polls @canoncrm X mentions for anonymous pre-signup onboarding runs",
   "/clerk-webhook": "sign-in",
   "/stripe/billing-webhook": "billing",
   ledgerFeedRoute: "reads the ledger for the record service",
   registerOperatorRoutes: "Canon's operator tools",
+  registerProgrammaticOnboardingRoutes: "programmatic onboarding API and X mention intake outside workspace records",
 };
 
 /** Field names that say a row is switched on, scheduled or due: an imported table with one has an arrival or is INERT. */
