@@ -2,161 +2,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   backfillPage, checkPartyEdit, resubmitUnprocessed, syncPartyBatch, compareParty, crmAccountValues, crmContactValues, editPartyRecord, ensurePartyStream, foundEmailEdit, mirrorPartyDecisions, mirrorPartyProposal,
-  recordAccountValues, recordEditTarget, recordEditValues, writeFoundEmail, writeParty, writeRecordEdit, writeRecordLifecycle,
-  type FoundBy, type PartyObject, type PartySeed, type PartySource, type PartyStores, type PartyValues, type RecordEditPorts,
+  findRecordStream, opClaimOf, recordAccountValues, standing, recordEditTarget, recordEditValues, writeFoundEmail, writeParty, writeRecordEdit, writeRecordLifecycle,
+  type FoundBy, type PartyObject, type PartySeed, type PartySource, type PartyValues, type RecordEditPorts, ledgerEditValues,
 } from "../convex/lib/canon/partyLedger.ts";
-import { decideFacts, ensureEntity, ingestObservations, type FieldStateRow, type LedgerStore, type StoredFact } from "../convex/lib/canon/ledger.ts";
+import { decideFacts, ensureEntity, ingestObservations } from "../convex/lib/canon/ledger.ts";
 import { accountExternalIds, contactExternalIds } from "../convex/lib/canon/identity.ts";
-import type { OwnershipOverride } from "../convex/lib/canon/gate.ts";
 import type { SourceKind } from "../convex/lib/canon/policy.ts";
-import { project, type FoldState, type ProjectedRow } from "../convex/lib/objects/fold.ts";
+import { project, type FoldState } from "../convex/lib/objects/fold.ts";
 import { mirrorAppended, type MirrorJob } from "../convex/lib/canon/streamLedger.ts";
-import { customFieldType, resolveObjectDef, STANDARD_OBJECTS, withCustomField, type OrgObjectExtension } from "../convex/lib/objects/registry.ts";
-import type { ObjectStore, Proposal, StoredEntry } from "../convex/lib/objects/write.ts";
+import { resolveObjectDef, STANDARD_OBJECTS, withCustomField } from "../convex/lib/objects/registry.ts";
 import { createFakeRecordClient, createHttpRecordClient, createMemoryRecordStore, type RecordClient } from "../convex/lib/recordClient.ts";
 import { autoMap, classify, parseCsv, readRows, writeImportRow, type ImportMatch } from "../convex/lib/objects/csvImport.ts";
+import { memory, ORG, type Memory } from "./support/partyMemory.ts";
 
-const ORG = "org1";
-
-/** In-memory stores with the semantics of convexLedgerStore, convexObjectStore and canonFieldState (convex/canon.ts). */
-function memory() {
-  let seq = 0;
-  const id = (p: string) => `${p}${++seq}`;
-  const entities: Array<{ _id: string; orgId: string; entityType: string; projectionId: string }> = [];
-  // canonExternalIds: identity and unique claims share one table, as in Convex.
-  const externalIds: Array<{ orgId: string; entityId: string; provider: string; externalId: string }> = [];
-  const findExt = (orgId: string, provider: string, externalId: string) =>
-    externalIds.find((x) => x.orgId === orgId && x.provider === provider && x.externalId === externalId)?.entityId ?? null;
-  const facts: StoredFact[] = [];
-  const fieldState = new Map<string, FieldStateRow>();
-  const factStore: LedgerStore = {
-    async findEntityByExternalId(orgId, provider, externalId) {
-      return findExt(orgId, provider, externalId);
-    },
-    async findEntityByProjection(orgId, projectionId) {
-      return entities.find((e) => e.orgId === orgId && e.projectionId === projectionId)?._id ?? null;
-    },
-    async createEntity(e) {
-      const _id = id("ent");
-      entities.push({ _id, orgId: e.orgId, entityType: e.entityType, projectionId: e.projectionId });
-      return _id;
-    },
-    async addExternalId(e) {
-      externalIds.push(e);
-    },
-    async latestBySourceRef(orgId, sourceRef) {
-      return facts.filter((f) => f.orgId === orgId && f.sourceRef === sourceRef).sort((a, b) => b.observedAt - a.observedAt)[0] ?? null;
-    },
-    async insertFact(f) {
-      const _id = id("fact");
-      facts.push({ ...f, _id });
-      return _id;
-    },
-    async confirmFact(factId, at) {
-      const f = facts.find((x) => x._id === factId);
-      if (f) f.lastConfirmedAt = at;
-    },
-    async getFact(factId) {
-      return facts.find((x) => x._id === factId) ?? null;
-    },
-    async decideFact(factId, d) {
-      const f = facts.find((x) => x._id === factId);
-      if (f) Object.assign(f, d);
-    },
-    async setLedgerFactId(factId, ledgerFactId) {
-      const f = facts.find((x) => x._id === factId);
-      if (f) f.ledgerFactId = ledgerFactId;
-    },
-    async factsFor(entityId, attribute) {
-      return facts.map((f, i) => ({ f, i })).filter(({ f }) => f.entityId === entityId && f.attribute === attribute)
-        .sort((a, b) => b.f.observedAt - a.f.observedAt || b.i - a.i).map(({ f }) => f);
-    },
-    async upsertFieldState(row) {
-      fieldState.set(`${row.entityId}:${row.attribute}`, row);
-    },
-    async recordShadowOutbound() {},
-    async hasStream(entityId) {
-      return entries.some((e) => e.streamId === entityId);
-    },
-  };
-
-  const entries: Array<StoredEntry & { orgId: string }> = [];
-  const heads = new Map<string, number>();
-  const hotRows = new Map<string, { state: FoldState; row: ProjectedRow }>();
-  const proposals = new Map<string, Proposal>();
-  const objectStore: ObjectStore = {
-    async getStream(streamId) {
-      const e = entities.find((x) => x._id === streamId);
-      return e ? { orgId: e.orgId, object: e.entityType } : null;
-    },
-    async getHotRow(streamId) {
-      return hotRows.get(streamId)?.state ?? null;
-    },
-    async readEntries(streamId, afterVersion, limit) {
-      return entries.filter((e) => e.streamId === streamId && e.version > afterVersion).sort((a, b) => a.version - b.version).slice(0, limit);
-    },
-    async createStream() {
-      throw new Error("account and contact streams are canonEntities rows");
-    },
-    async findByExternalId(orgId, provider, externalId) {
-      return findExt(orgId, provider, externalId);
-    },
-    async addExternalId(orgId, entityId, provider, externalId) {
-      externalIds.push({ orgId, entityId, provider, externalId });
-    },
-    async removeExternalId(orgId, entityId, provider, externalId) {
-      const i = externalIds.findIndex((x) => x.orgId === orgId && x.entityId === entityId && x.provider === provider && x.externalId === externalId);
-      if (i >= 0) externalIds.splice(i, 1);
-    },
-    async externalIdsOf(entityId, limit) {
-      return externalIds.filter((x) => x.entityId === entityId).slice(0, limit).map((x) => ({ provider: x.provider, externalId: x.externalId }));
-    },
-    async nextSeq(orgId, shard) {
-      const next = (heads.get(`${orgId}|${shard}`) ?? 0) + 1;
-      heads.set(`${orgId}|${shard}`, next);
-      return next;
-    },
-    async appendEntry(orgId, entry) {
-      entries.push({ ...entry, orgId });
-    },
-    async putHotRow(_orgId, _def, state, row) {
-      hotRows.set(state.streamId, { state, row });
-    },
-    async addProposal(_orgId, p) {
-      proposals.set(p.factId, p);
-    },
-    async removeProposal(_orgId, factId) {
-      proposals.delete(factId);
-    },
-  };
-  // objectDefs: the org's custom fields, registered as convex/canon.ts partyDef does (no research agents here, so typed by value).
-  const exts: Record<PartyObject, OrgObjectExtension | undefined> = {
-    account: withCustomField(STANDARD_OBJECTS.account, undefined, "custom.uses_salesforce", "text") ?? undefined,
-    contact: undefined,
-  };
-  // canonFieldOwnership: the org's overrides, which convex/canon.ts loads once per transaction.
-  const ownership: OwnershipOverride[] = [];
-  const stores: PartyStores = {
-    facts: factStore,
-    objects: objectStore,
-    async ownership() {
-      return ownership;
-    },
-    async factAttributes(entityId, limit) {
-      return [...fieldState.values()].filter((s) => s.entityId === entityId).map((s) => s.attribute).sort().slice(0, limit);
-    },
-    async defWith(_orgId, object, values) {
-      for (const [attribute, value] of Object.entries(values)) {
-        const type = attribute.startsWith("custom.") ? customFieldType(value) : null;
-        if (type) exts[object] = withCustomField(STANDARD_OBJECTS[object], exts[object], attribute, type) ?? exts[object];
-      }
-      return resolveObjectDef(STANDARD_OBJECTS[object], exts[object]);
-    },
-  };
-  return { stores, factStore, entities, externalIds, facts, fieldState, entries, hotRows, proposals, ownership };
-}
-
-type Memory = ReturnType<typeof memory>;
+/** Whether a person's operation is claimed (its idempotency key recorded with the ledger write). */
+const claimed = async (m: Memory, object: PartyObject, key: string) => (await opClaimOf({ ...m.factStore, firstUnder: m.stores.firstUnder }, ORG, object, key)) !== null;
 
 /** The account definition the stores start from. */
 const accountDef = resolveObjectDef(STANDARD_OBJECTS.account, withCustomField(STANDARD_OBJECTS.account, undefined, "custom.uses_salesforce", "text") ?? undefined);
@@ -474,11 +334,11 @@ test("an edit replayed under its idempotency key after a newer edit changes noth
   const m = memory();
   const streamId = await entityFor(m, { domain: TAM_ROW.domain, recordId: TAM_ROW.id }, TAM_ROW.id);
   const user = (userId: string, at: number): PartySource => ({ kind: "user", userId, at, key: `${userId}@${at}` });
-  await write(m, streamId, user("u1", 1000), { industry: "Edit A" }, 1000, tamSeed);
+  const first = await write(m, streamId, user("u1", 1000), { industry: "Edit A" }, 1000, tamSeed);
   await write(m, streamId, user("u1", 2000), { industry: "Edit B" }, 2000);
   const count = m.entries.length;
   const replay = await write(m, streamId, user("u1", 1000), { industry: "Edit A" }, 3000);
-  assert.equal(replay.result.status, "unchanged");
+  assert.deepEqual(replay.result, first.result, "the replay answers as its first call did");
   assert.equal(m.entries.length, count, "the replay appends nothing");
   assert.equal(m.hotRows.get(streamId)!.row.values.industry, "Edit B");
 
@@ -500,7 +360,7 @@ test("a person's edits are patches: an older edit recorded after a newer one by 
   assert.deepEqual(m.facts.filter((f) => f.sourceKind === "user").map((f) => f.sourceRef).sort(), [`user:u1:${streamId}:k1:industry`, `user:u1:${streamId}:k2:ownerId`]);
 
   const count = m.entries.length;
-  assert.equal((await write(m, streamId, op("k1", 1000), { industry: "Developer tools" }, 4000)).result.status, "unchanged", "a replay of one operation changes nothing");
+  assert.deepEqual((await write(m, streamId, op("k1", 1000), { industry: "Developer tools" }, 4000)).result, late.result, "a replay of one operation answers as its first call did");
   assert.equal(m.entries.length, count);
   await write(m, streamId, op("k3", 900), { industry: "Hardware" }, 5000);
   assert.equal(m.hotRows.get(streamId)!.row.values.industry, "Developer tools", "within a field the newer edit still wins");
@@ -760,10 +620,11 @@ test("an edit replayed after more than a field's worth of other edits still chan
   const m = memory();
   const streamId = await entityFor(m, { domain: TAM_ROW.domain, recordId: TAM_ROW.id }, TAM_ROW.id);
   const op = (i: number): PartySource => ({ kind: "user", userId: "u1", at: 1000 + i, key: `k${i}` });
-  for (let i = 0; i < 12; i++) await write(m, streamId, op(i), { industry: `Edit ${i}` }, 1000 + i, tamSeed);
+  const answers = [];
+  for (let i = 0; i < 12; i++) answers.push(await write(m, streamId, op(i), { industry: `Edit ${i}` }, 1000 + i, tamSeed));
   const count = m.entries.length;
   const replay = await write(m, streamId, op(0), { industry: "Edit 0" }, 5000);
-  assert.equal(replay.result.status, "unchanged");
+  assert.deepEqual(replay.result, answers[0]!.result);
   assert.equal(m.entries.length, count, "the replay appends nothing");
   assert.equal(m.facts.filter((f) => f.sourceRef === `user:u1:${streamId}:k0:industry`).length, 1);
   assert.equal(m.hotRows.get(streamId)!.row.values.industry, "Edit 11");
@@ -814,7 +675,7 @@ let editClock = 1_000;
 
 async function editPorts(
   m: Memory, client: RecordClient,
-  a: { object: PartyObject; id: string; patch: Record<string, string | number | null | string[]>; key: string; userId?: string; found?: FoundBy },
+  a: { object: PartyObject; id: string; patch: Record<string, string | number | null | string[]>; key: string; userId?: string; found?: FoundBy; expectedVersion?: number },
 ): Promise<RecordEditPorts> {
   const userId = a.userId ?? "u1";
   const provider = a.object === "account" ? "record:account" : "record:contact";
@@ -825,13 +686,17 @@ async function editPorts(
   return {
     object: a.object,
     register: true,
-    check: async () => checkPartyEdit(m.factStore, { orgId: ORG, object: a.object, def: await m.stores.defWith(ORG, a.object, {}), recordId: a.id, patch: a.patch, snapshot, key: a.key }),
+    ...(a.expectedVersion !== undefined ? { expectedVersion: a.expectedVersion } : {}),
+    check: async () => {
+      const { streamId, ...checked } = await checkPartyEdit({ ...m.factStore, firstUnder: m.stores.firstUnder }, { orgId: ORG, object: a.object, def: await m.stores.defWith(ORG, a.object, {}), recordId: a.id, patch: a.patch, snapshot, key: a.key });
+      return { ...checked, version: streamId ? (await standing(m.stores, ORG, a.object, streamId))?.version ?? 0 : 0 };
+    },
     ledger: async (patch, at) => {
       const out = await writeRecordEdit(m.stores, {
         orgId: ORG, object: a.object, recordId: a.id, patch, userId, key: a.key, now: ++editClock, snapshot,
-        ...(at !== undefined ? { at } : {}), ...(a.found ? { found: a.found } : {}),
+        ...(at !== undefined ? { at } : {}), ...(a.found ? { found: a.found } : {}), ...(a.expectedVersion !== undefined ? { expectedVersion: a.expectedVersion } : {}),
       });
-      return { rejected: out.rejected, deferred: out.result.status === "deferred", ...("version" in out.result ? { version: out.result.version } : {}) };
+      return { rejected: out.rejected, deferred: out.result.status === "deferred", conflict: out.result.status === "conflict", ...("version" in out.result ? { version: out.result.version } : {}) };
     },
     // The projector's write-back (services/record-service/src/register.ts), as the fake record service can take it: the stream's values onto the row.
     settle: async () => {
@@ -866,6 +731,19 @@ async function twoContacts() {
   return { m, client, ada, bob, edit, streamOf };
 }
 
+test("a person's edit at a stale version writes nothing and answers the stream's version; a field only the service keeps takes no version", async () => {
+  const { m, client, ada, streamOf } = await twoContacts();
+  const at = (await standing(m.stores, ORG, "contact", streamOf(ada)))!.version;
+  const count = m.entries.length;
+  const titled = (expectedVersion: number) => editPorts(m, client, { object: "contact", id: ada, patch: { title: "CEO" }, key: "a2", expectedVersion });
+  await assert.rejects(editPartyRecord(await titled(at - 1)), (e: { data?: { code?: string; currentVersion?: number } }) => e.data?.code === "version_conflict" && e.data.currentVersion === at);
+  assert.equal(m.entries.length, count, "nothing reached the ledger");
+  const triaged = { ...(await editPorts(m, client, { object: "contact", id: ada, patch: { status: "working" }, key: "a3", expectedVersion: at })), check: async () => ({ patch: { status: "working" }, refused: [], version: at }) };
+  await assert.rejects(editPartyRecord(triaged), /status cannot be sent with expectedVersion/);
+  assert.equal((await client.getContact(ORG, ada))!.status, "new", "the service was not written");
+  assert.equal((await editPartyRecord(await titled(at))).version, at + 1, "the same key at the current version lands");
+});
+
 test("an edit the ledger would refuse is refused before the record service is written: an email another contact holds", async () => {
   const { m, client, bob, edit, streamOf } = await twoContacts();
   const count = m.entries.length;
@@ -873,7 +751,7 @@ test("an edit the ledger would refuse is refused before the record service is wr
   assert.equal((await client.getContact(ORG, bob))!.email, undefined, "the record service was not written");
   assert.equal(m.entries.length, count, "nor the ledger");
   assert.equal(m.hotRows.get(streamOf(bob))!.row.values.email, null);
-  assert.equal(m.externalIds.some((x) => x.provider === "op:contact" && x.externalId === "b2"), false);
+  assert.equal(await claimed(m, "contact", "b2"), false);
 });
 
 test("a person's second email is theirs alone: making it primary keeps the record and both claims, and no one else can take it", async () => {
@@ -931,16 +809,16 @@ test("an import that names a person's other email finds them and leaves their pr
 test("a field the ledger still refuses after the record service took the edit (a race) leaves the operation unclaimed and fails, so a retry completes it", async () => {
   const { m, client, ada, bob, edit, streamOf } = await twoContacts();
   // Ada's claim landed between the check and the write: the check saw nothing to refuse.
-  const raced = { ...(await editPorts(m, client, { object: "contact", id: bob, patch: { email: "ada@atlascloud.example", title: "Head of Sales" }, key: "b2" })), check: async () => ({ patch: { email: "ada@atlascloud.example", title: "Head of Sales" }, refused: [] }) };
+  const raced = { ...(await editPorts(m, client, { object: "contact", id: bob, patch: { email: "ada@atlascloud.example", title: "Head of Sales" }, key: "b2" })), check: async () => ({ patch: { email: "ada@atlascloud.example", title: "Head of Sales" }, refused: [], version: 0 }) };
   await assert.rejects(editPartyRecord(raced), /already used by another person/);
-  assert.equal(m.externalIds.some((x) => x.provider === "op:contact" && x.externalId === "b2"), false, "the operation is not claimed");
+  assert.equal(await claimed(m, "contact", "b2"), false, "the operation is not claimed");
   assert.equal(m.hotRows.get(streamOf(bob))!.row.values.title, "Head of Sales", "the fields the ledger took stay");
 
   await edit(ada, { email: "ada.lovelace@atlascloud.example" }, "a2");
   await edit(bob, { email: "ada@atlascloud.example", title: "Head of Sales" }, "b2");
   assert.equal(m.hotRows.get(streamOf(bob))!.row.values.email, "ada@atlascloud.example", "the retry lands the field the race refused");
   assert.equal((await client.getContact(ORG, bob))!.email, "ada@atlascloud.example");
-  assert.equal(m.externalIds.some((x) => x.provider === "op:contact" && x.externalId === "b2"), true);
+  assert.equal(await claimed(m, "contact", "b2"), true);
   assert.equal(m.facts.filter((f) => f.entityId === streamOf(bob) && f.attribute === "title" && f.value === "Head of Sales").length, 1, "the retry did not repeat the title");
 });
 
@@ -1054,13 +932,13 @@ test("a deferred edit's fields the facts ledger does not track are reported, so 
   m.stores.conversionBudget = { remaining: 0 };
   const deferred = await write(m, streamId, op, { status: "working", industry: "Data" }, 1000, tamSeed);
   assert.deepEqual(deferred.rejected.map((e) => e.field), ["status"]);
-  assert.equal(m.externalIds.some((x) => x.provider === "op:account" && x.externalId === "k1"), false, "the operation is not claimed");
+  assert.equal(await claimed(m, "account", "k1"), false, "the operation is not claimed");
 
   m.stores.conversionBudget = { remaining: 3000, limit: 3000 };
   const retry = await write(m, streamId, op, { status: "working", industry: "Data" }, 2000, tamSeed);
   assert.deepEqual(retry.rejected, []);
   assert.deepEqual([m.hotRows.get(streamId)!.row.values.status, m.hotRows.get(streamId)!.row.values.industry], ["working", "Data"]);
-  assert.equal(m.externalIds.some((x) => x.provider === "op:account" && x.externalId === "k1"), true);
+  assert.equal(await claimed(m, "account", "k1"), true);
   assert.equal(m.facts.filter((f) => f.attribute === "industry" && f.value === "Data").length, 1, "the retry did not repeat the fact-tracked field");
 });
 
@@ -1192,7 +1070,7 @@ test("an edit's ledger fields go only to the ledger, normalized once; the HTTP r
 
   // A contact's triage status is the service's own: it goes there, the title to the ledger.
   const contactPorts = { ...(await editPorts(m, client, { object: "contact", id: "con_1", patch: { title: "CTO", status: "working" }, key: "k2" })), settle: async () => {} };
-  contactPorts.check = async () => ({ patch: { title: "CTO", status: "working" }, refused: [] });
+  contactPorts.check = async () => ({ patch: { title: "CTO", status: "working" }, refused: [], version: 0 });
   await editPartyRecord(contactPorts);
   assert.deepEqual(sent.slice(1), [{ patch: { status: "working" }, payload: true }]);
   const contact = m.externalIds.find((x) => x.provider === "record:contact" && x.externalId === "con_1")!.entityId;
@@ -1436,7 +1314,7 @@ test("an edit of a row the register links to a stream lands on that stream, even
 
 test("the record service claims a key for the whole edit: reusing it with another service-only field is refused before the ledger is written", async () => {
   const { m, client, ada, streamOf } = await twoContacts();
-  const ports = async (patch: Record<string, string | number | null>) => ({ ...(await editPorts(m, client, { object: "contact", id: ada, patch, key: "k9" })), check: async () => ({ patch, refused: [] }) });
+  const ports = async (patch: Record<string, string | number | null>) => ({ ...(await editPorts(m, client, { object: "contact", id: ada, patch, key: "k9" })), check: async () => ({ patch, refused: [], version: 0 }) });
   await editPartyRecord(await ports({ title: "CTO" }));
   const count = m.entries.length;
   await assert.rejects(editPartyRecord(await ports({ title: "CTO", status: "working" })), /already used for a different request/);
@@ -1509,6 +1387,29 @@ test("deleting an unworked TAM account promotes it first; restoring it brings it
   assert.equal(m.entities.length, 1, "restore found the same stream");
 });
 
+test("an edit an archived account refuses leaves its key unclaimed, so the retry after a restore lands", async () => {
+  const m = memory();
+  const lifecycle = (op: "delete" | "restore", now: number) =>
+    writeRecordLifecycle(m.stores, { orgId: ORG, object: "account", recordId: TAM_ROW.id, op, userId: "u1", now, snapshot: TAM_ROW });
+  const edit = (now: number) => writeRecordEdit(m.stores, { orgId: ORG, object: "account", recordId: TAM_ROW.id, patch: { industry: "Fintech" }, userId: "u1", key: "k1", now });
+  const { entityId } = await lifecycle("delete", 1000);
+  assert.equal((await edit(2000)).result.status, "invalid");
+  assert.equal((await edit(2500)).result.status, "invalid");
+  await lifecycle("restore", 3000);
+  assert.equal((await edit(4000)).result.status, "applied");
+  assert.equal(m.hotRows.get(entityId)!.row.values.industry, "Fintech");
+});
+
+test("a hot row lays over its register row only the fields the stream resolved, a cleared one included", () => {
+  const def = resolveObjectDef(STANDARD_OBJECTS.account);
+  const fact = { factId: "f1" };
+  const laid = ledgerEditValues("account", def, {
+    values: { name: "Atlas", industry: null, country: null, domain: "atlas.example" },
+    meta: { name: fact, industry: fact, country: { factId: null }, domain: fact },
+  });
+  assert.deepEqual(laid, { name: "Atlas", industry: null });
+});
+
 test("an edit made on a condition writes only while the record still holds it, checked in the write's own transaction", async () => {
   const m = memory();
   const snapshot = { ...TAM_ROW, ownerId: "u_ava" };
@@ -1521,6 +1422,61 @@ test("an edit made on a condition writes only while the record still holds it, c
   const count = m.entries.length;
   // The record moved on (now u_ben): a proposal that read u_ava writes nothing.
   assert.equal((await edit("e3", "u_cal", "u_ava", 3000)).result.status, "conflict");
+  assert.equal(m.entries.length, count);
+});
+
+/** A worked account the projector linked to a register row: a stream with entries, found by the row's id or by none. */
+async function workedAccount(m: Memory, ids: { recordId?: string } = { recordId: TAM_ROW.id }, projectionId = TAM_ROW.id) {
+  const streamId = await entityFor(m, { domain: TAM_ROW.domain, ...ids }, projectionId);
+  await write(m, streamId, { kind: "user", userId: "u0", key: "seed" }, { ownerId: "u_ava" }, 500, tamSeed);
+  return streamId;
+}
+const editWorked = (m: Memory, streamId: string, patch: Record<string, string | null>, key: string, extra: { expectedVersion?: number; recordId?: string } = {}) =>
+  writeRecordEdit(m.stores, { orgId: ORG, object: "account", recordId: extra.recordId ?? TAM_ROW.id, patch, userId: "u1", key, now: ++editClock, streamId, ...extra });
+
+test("a register row the projector linked is found by its projection even with no record:account id, and its first edit records that id", async () => {
+  const m = memory();
+  const streamId = await workedAccount(m, {}, "acc_linked");
+  assert.equal(m.externalIds.some((x) => x.provider === "record:account"), false);
+  assert.equal(await findRecordStream(m.stores, ORG, "account", "acc_linked"), streamId);
+  await editWorked(m, streamId, { industry: "Fintech" }, "k1", { recordId: "acc_linked" });
+  assert.equal(m.externalIds.find((x) => x.provider === "record:account" && x.externalId === "acc_linked")?.entityId, streamId);
+});
+
+test("a merged loser's register id resolves to its survivor", async () => {
+  const m = memory();
+  const loser = await workedAccount(m);
+  const survivor = await entityFor(m, { domain: "atlas.example" }, "acc_survivor");
+  await write(m, survivor, { kind: "user", userId: "u0", key: "s0" }, { name: "Atlas" }, 600);
+  m.entities.find((e) => e._id === loser)!.mergedInto = survivor;
+  assert.equal(await findRecordStream(m.stores, ORG, "account", TAM_ROW.id), survivor);
+  assert.equal(await findRecordStream(m.stores, ORG, "account", "acc_unworked"), null);
+});
+
+test("an account with no hot row stands as the fold of its stream: the same version, owner and resolved fields", async () => {
+  const m = memory();
+  const streamId = await workedAccount(m);
+  const hot = await standing(m.stores, ORG, "account", streamId);
+  m.hotRows.delete(streamId);
+  const folded = await standing(m.stores, ORG, "account", streamId);
+  assert.deepEqual(folded, hot);
+  assert.equal(folded!.values.ownerId, "u_ava");
+  assert.equal(folded!.resolved.has("ownerId"), true);
+});
+
+test("a key the old path claimed replays on the new path: a claim with its request, and one made before claims held one", async () => {
+  const m = memory();
+  const client = createFakeRecordClient({ store: createMemoryRecordStore(), now: () => 1_000 });
+  const { ids: [recordId] } = await client.upsertAccounts(ORG, { records: [{ domain: TAM_ROW.domain, name: TAM_ROW.name }], source: "pdl", idempotencyKey: "seed" });
+  const patch = { industry: "Fintech", status: "working" };
+  const old = await editPartyRecord(await editPorts(m, client, { object: "account", id: recordId!, patch, key: "k1" }));
+  const streamId = m.externalIds.find((x) => x.provider === "record:account" && x.externalId === recordId)!.entityId;
+  const count = m.entries.length;
+  const replay = await editWorked(m, streamId, patch, "k1", { recordId: recordId! });
+  assert.deepEqual([replay.result.status, "version" in replay.result && replay.result.version], ["applied", old.version]);
+  // A claim deployed before this one held no request: a replay of its key changes nothing.
+  m.externalIds.push({ orgId: ORG, entityId: streamId, provider: "op:account", externalId: "legacy" });
+  assert.equal((await editWorked(m, streamId, { industry: "Fintech" }, "legacy", { recordId: recordId! })).result.status, "unchanged");
   assert.equal(m.entries.length, count);
 });
 

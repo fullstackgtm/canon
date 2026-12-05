@@ -1,0 +1,63 @@
+/**
+ * Invariant I1 (docs/object-contract.md): `describe` marks a method allowed exactly when admitMethod admits the
+ * caller, and a call on a record that passes admitRecord then runs exactly when the method is allowed. The second half
+ * runs the real handlers, so it also holds each declaration to the checks of the function it wraps.
+ */
+import assert from "node:assert/strict";
+import test from "node:test";
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
+import { accessOf, canSeeRecord, type ObjectRule } from "../convex/lib/access.ts";
+import { describeObject } from "../convex/lib/objects/describe.ts";
+import { admitMethod, admitRecord, CORE_METHODS, methodsOf } from "../convex/lib/objects/methods.ts";
+import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
+import { DEAL, OWNER, world } from "./objectMethodsWorld.ts";
+
+const settings = { profile: "ci", testCases: Number(process.env.CANONCRM_HEGEL_CASES ?? 400), seed: 7 };
+const OBJECTS = Object.keys(CORE_METHODS) as Array<keyof typeof CORE_METHODS>;
+const ME = "users:me";
+
+/** A member's role, its workspace capabilities when it is a workspace role, and its record rules on the method objects. */
+function drawMember(tc: hegel.TestCase) {
+  const role = tc.draw(gs.sampledFrom(["admin", "manager", "rep", "other", "role_custom"]));
+  const capabilities = role === "role_custom" ? (tc.draw(gs.booleans()) ? ["deals.write"] : []) : undefined;
+  const rules: ObjectRule[] = OBJECTS.flatMap((object) => tc.draw(gs.booleans())
+    ? [{ object, read: tc.draw(gs.booleans()), edit: tc.draw(gs.booleans()), visibility: tc.draw(gs.sampledFrom(["all", "team", "own"] as const)) }]
+    : []);
+  return { role, capabilities, rules, agent: tc.draw(gs.sampledFrom([null, "claude"])) };
+}
+
+test("describe allows a method exactly when admitMethod admits the caller", () => {
+  hegel.test((tc) => {
+    const { role, capabilities, rules, agent } = drawMember(tc);
+    const preview = tc.draw(gs.booleans()) ? { adminId: "users:admin", asUserId: ME, asName: "Me" } : undefined;
+    const access = accessOf({ userId: ME, role, rules, ...(preview ? { preview } : {}) });
+    const member = { role, ...(capabilities ? { capabilities } : {}) };
+    for (const object of OBJECTS) {
+      const described = describeObject({ object, def: resolveObjectDef(STANDARD_OBJECTS[object]), access, member, agent, dealsWrite: false, icpOptions: [], aiSlugs: new Set() });
+      assert.deepEqual(described.methods.map((m) => [m.name, m.allowed]), methodsOf(object).map((m) => [m.name, admitMethod({ access, member, agent }, m) === null]));
+    }
+  }, settings);
+});
+
+test("a call on a record that passes admitRecord runs exactly when describe allows the method", async () => {
+  await hegel.testAsync(async (tc) => {
+    const { role, capabilities, rules, agent } = drawMember(tc);
+    const { object, name, key, decl } = tc.draw(gs.sampledFrom(OBJECTS.flatMap(methodsOf)));
+    const ownsDeal = tc.draw(gs.booleans());
+    {
+      const w = world([{ id: ME, role, ...(capabilities ? { capabilities } : {}), rules }]);
+      if (ownsDeal) await w.db.patch("deals:d", { primaryRepId: ME });
+      w.as(ME, agent);
+      const caller = { access: accessOf({ userId: ME, role, rules }), member: { role, ...(capabilities ? { capabilities } : {}) }, agent };
+      const owner = ownsDeal ? ME : OWNER;
+      const record = object === "deal" ? { seen: canSeeRecord(caller.access, "deal", true, owner), ownerId: owner } : { seen: true, ownerId: null };
+      if (admitRecord(caller, { object, name, key, decl }, record) !== null) return;
+      const allowed = (await w.describe(object)).methods.find((m: { name: string }) => m.name === name).allowed;
+      const id = object === "deal" ? DEAL : object === "account" ? "acc_1" : "con_1";
+      const args = name === "logActivity" ? { kind: "note", values: { body: "Called" } } : { contactId: "con_1", ...(name === "setRole" ? { role: "champion" } : {}) };
+      const ran = await w.callScoped({ object, id, method: name, args }).then((answer: { status: string }) => answer.status !== "invalid", () => false);
+      assert.equal(ran, allowed, `${role} ${JSON.stringify(rules)} ${object}.${name} owns=${ownsDeal}`);
+    }
+  }, settings);
+});

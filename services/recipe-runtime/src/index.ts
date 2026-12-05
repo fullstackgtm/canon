@@ -21,7 +21,8 @@ const CODES_KEPT = 16;
 /** Bundle code kept for restarts, in UTF-16 code units (about 2 bytes each): 8M units is about 16 MB. */
 const CODES_UNITS_MAX = 8_000_000;
 /** A shorter shared secret is refused: HMAC over a guessable key proves nothing. */
-export const SECRET_MIN_LENGTH = 16;
+// Not exported: workerd refuses to start a Worker whose entry module exports anything but a handler.
+const SECRET_MIN_LENGTH = 16;
 const COMPATIBILITY_DATE = "2026-09-01";
 
 /** The isolate's main module: an RPC entrypoint over the bundle's `run`. Trusted; the bundle is the recipe. */

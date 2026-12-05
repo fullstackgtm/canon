@@ -107,8 +107,10 @@ export const nudge = internalAction({
  * one, lists come from the fake over hot rows.
  */
 const nudged = new WeakMap<MutationCtx, Set<string>>();
+/** Whether a record service is configured, so a ledger entry reaches the register row through its projector. */
+export const hasRecordService = () => Boolean(process.env.RECORD_SERVICE_URL && process.env.RECORD_SERVICE_TOKEN);
 export async function scheduleNudge(ctx: MutationCtx, orgId: Id<"organizations">) {
-  if (!process.env.RECORD_SERVICE_URL || !process.env.RECORD_SERVICE_TOKEN) return;
+  if (!hasRecordService()) return;
   const orgs = nudged.get(ctx) ?? new Set<string>();
   nudged.set(ctx, orgs);
   if (orgs.has(orgId)) return;

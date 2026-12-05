@@ -20,7 +20,7 @@
  * - dealAsOf: replays a deal's facts through the policy at a point in time.
  */
 import { wakesHeld } from "./lib/heldWakes";
-import { ConvexError, v } from "convex/values";
+import { ConvexError, v, type Infer } from "convex/values";
 import { internalAction, internalMutation, internalQuery, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -35,7 +35,7 @@ import { ID, accountExternalIds, contactExternalIds } from "./lib/canon/identity
 import {
   backfillPage, checkPartyEdit, compareParty, crmAccountValues, crmContactValues, ensurePartyStream, mirrorPartyDecisions, mirrorPartyProposal, PARTY_ATTRIBUTES_MAX, PARTY_CONVERSION_FACTS_MAX,
   recordEditValues, recordHolds as recordHoldsIn, writeParty, writeRecordEdit, writeRecordLifecycle,
-  type BackfillOutcome, type PartyLookup, type PartyMismatch, type PartyObject, type PartySeed, type PartySource, type PartyStores, type PartyValues, type PartyWriteResult, type RecordPatch,
+  type BackfillOutcome, type PartyLookup, type PartyMismatch, type PartyObject, type PartySeed, type PartySource, type PartyStores, type PartyValues, type PartyWriteResult, type RecordAccountSnapshot, type RecordContactSnapshot, type RecordPatch,
 } from "./lib/canon/partyLedger";
 import { mirrorAppended, type MirrorJob } from "./lib/canon/streamLedger";
 import { groupOf, type HeldObject } from "./lib/canon/personHold";
@@ -636,7 +636,14 @@ export function partyStores(ctx: MutationCtx): PartyStores {
     ownership: (orgId) => transactionOwnership(ctx, orgId as Id<"organizations">),
     crmFollows: (orgId, provider, object) => transactionFollows(ctx, orgId as Id<"organizations">, provider, object),
     fieldClaims: fieldClaimStore(ctx),
+    firstUnder: (orgId, provider) => firstUnder(ctx, orgId as Id<"organizations">, provider),
   };
+}
+
+/** The first canonExternalIds row under `provider` (an operation's claim, lib/canon/partyLedger.ts opClaimOf). */
+async function firstUnder(ctx: { db: QueryCtx["db"] }, orgId: Id<"organizations">, provider: string) {
+  const row = await ctx.db.query("canonExternalIds").withIndex("by_orgId_provider_externalId", (q) => q.eq("orgId", orgId).eq("provider", provider)).first();
+  return row ? { entityId: await survivorOf(ctx, row.entityId) as string, externalId: row.externalId } : null;
 }
 
 /**
@@ -971,39 +978,51 @@ async function registerStream(ctx: MutationCtx, orgId: Id<"organizations">, obje
   return entity._id;
 }
 
+const recordEditArgs = v.object({
+  orgId: v.id("organizations"),
+  userId: v.id("users"),
+  object: v.union(v.literal("account"), v.literal("contact")),
+  recordId: v.string(),
+  patch: v.record(v.string(), partyFieldValue),
+  snapshot: v.optional(v.union(accountSnapshot, contactSnapshot)),
+  idempotencyKey: v.string(),
+  at: v.optional(v.number()),
+  /** The stream the record-service row is linked to (one register): the edit goes there, and the row's id becomes its identity. */
+  streamId: v.optional(v.string()),
+  /** The paid provider call that found the values, when the person ran a work-email lookup rather than typing them. */
+  found: v.optional(v.object({ provider: v.string(), callId: v.id("providerCalls") })),
+  /** Values the record must still hold when this writes (a module's approved proposal, CAS): else nothing is written. */
+  expect: v.optional(v.record(v.string(), v.union(v.string(), v.null()))),
+  /** The version the stream must be at when this writes, 0 for a row with no stream yet: else nothing is written. */
+  expectedVersion: v.optional(v.number()),
+  /** Why the person made the edit, kept on each value it writes (an approved account hierarchy fix's quotes). */
+  evidence: v.optional(v.string()),
+});
+
 export const saveRecordEdit = internalMutation({
-  args: {
-    orgId: v.id("organizations"),
-    userId: v.id("users"),
-    object: v.union(v.literal("account"), v.literal("contact")),
-    recordId: v.string(),
-    patch: v.record(v.string(), partyFieldValue),
-    snapshot: v.optional(v.union(accountSnapshot, contactSnapshot)),
-    idempotencyKey: v.string(),
-    at: v.optional(v.number()),
-    /** The stream the record-service row is linked to (one register): the edit goes there, and the row's id becomes its identity. */
-    streamId: v.optional(v.string()),
-    /** The paid provider call that found the values, when the person ran a work-email lookup rather than typing them. */
-    found: v.optional(v.object({ provider: v.string(), callId: v.id("providerCalls") })),
-    /** Values the record must still hold when this writes (a module's approved proposal, CAS): else nothing is written. */
-    expect: v.optional(v.record(v.string(), v.union(v.string(), v.null()))),
-    /** Why the person made the edit, kept on each value it writes (an approved account hierarchy fix's quotes). */
-    evidence: v.optional(v.string()),
-  },
+  args: recordEditArgs.fields,
   handler: async (ctx, args) => {
-    const streamId = args.streamId ? await registerStream(ctx, args.orgId, args.object, args.streamId) : undefined;
-    const out = await writeRecordEdit(partyStores(ctx), {
-      ...(args.expect ? { expect: args.expect } : {}), ...(args.evidence !== undefined ? { evidence: args.evidence } : {}),
-      ...(streamId ? { streamId } : {}),
-      orgId: args.orgId, object: args.object, recordId: args.recordId, patch: args.patch, userId: args.userId, key: args.idempotencyKey,
-      now: Date.now(), ownership: await transactionOwnership(ctx, args.orgId), identitySeed: (entityId) => identitySeed(ctx, entityId as Id<"canonEntities">),
-      ...(args.at !== undefined ? { at: args.at } : {}), ...(args.snapshot ? { snapshot: args.snapshot } : {}), ...(args.found ? { found: args.found } : {}),
-    });
-    if (out.result.status !== "invalid") await letGoFollowed(ctx, args.orgId, args.object, out.entityId as Id<"canonEntities">, Object.keys(args.patch));
+    const out = await saveRecordEditIn(ctx, args);
     const version = "version" in out.result ? out.result.version : undefined;
     return { entityId: out.entityId, status: out.result.status, rejected: out.rejected, ...(version !== undefined ? { version } : {}) };
   },
 });
+
+type RecordEditSave = Omit<Infer<typeof recordEditArgs>, "streamId"> & { streamId?: string };
+
+/** saveRecordEdit's write: the ledger's (writeRecordEdit), then a followed field let go, in the caller's transaction. */
+export async function saveRecordEditIn(ctx: MutationCtx, args: RecordEditSave) {
+  const streamId = args.streamId ? await registerStream(ctx, args.orgId, args.object, args.streamId) : undefined;
+  const out = await writeRecordEdit(partyStores(ctx), {
+    ...(args.expect ? { expect: args.expect } : {}), ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}),
+    ...(args.evidence !== undefined ? { evidence: args.evidence } : {}), ...(streamId ? { streamId } : {}),
+    orgId: args.orgId, object: args.object, recordId: args.recordId, patch: args.patch, userId: args.userId, key: args.idempotencyKey,
+    now: Date.now(), ownership: await transactionOwnership(ctx, args.orgId), identitySeed: (entityId) => identitySeed(ctx, entityId as Id<"canonEntities">),
+    ...(args.at !== undefined ? { at: args.at } : {}), ...(args.snapshot ? { snapshot: args.snapshot } : {}), ...(args.found ? { found: args.found } : {}),
+  });
+  if (out.result.status !== "invalid" && out.result.status !== "conflict") await letGoFollowed(ctx, args.orgId, args.object, out.entityId as Id<"canonEntities">, Object.keys(args.patch));
+  return out;
+}
 
 /**
  * Delete or restore a register row (records.bulkRegister): a `lifecycle` entry
@@ -1020,18 +1039,24 @@ export const saveRecordLifecycle = internalMutation({
     snapshot: v.optional(v.union(accountSnapshot, contactSnapshot)),
     /** The stream the record-service row is linked to, when it has one. */
     streamId: v.optional(v.string()),
+    /** The version the stream must be at, 0 for a row with no stream yet. */
+    expectedVersion: v.optional(v.number()),
   },
-  handler: async (ctx, args): Promise<{ status: string; message?: string }> => {
+  handler: async (ctx, args): Promise<{ status: string; message?: string; version?: number; expectedVersion?: number }> => {
     const streamId = args.streamId ? await registerStream(ctx, args.orgId, args.object, args.streamId) : undefined;
     const { result } = await writeRecordLifecycle(partyStores(ctx), {
-      ...(streamId ? { streamId } : {}),
+      ...(streamId ? { streamId } : {}), ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}),
       orgId: args.orgId, object: args.object, recordId: args.recordId, op: args.op, userId: args.userId, now: Date.now(),
       identitySeed: (entityId) => identitySeed(ctx, entityId as Id<"canonEntities">), ...(args.snapshot ? { snapshot: args.snapshot } : {}),
     });
     if (result.status === "deferred") return { status: "invalid", message: "This record's history is still being moved onto the ledger; try again in a moment" };
     if (result.status === "invalid") return { status: "invalid", message: result.errors.map((e) => e.message).join("; ") };
-    if (result.status === "conflict") return { status: "invalid", message: "Someone else changed this record; reload and try again" };
-    return { status: result.status };
+    if (result.status === "conflict") {
+      return args.expectedVersion === undefined
+        ? { status: "invalid", message: "Someone else changed this record; reload and try again" }
+        : { status: "conflict", version: result.version, expectedVersion: args.expectedVersion };
+    }
+    return { status: result.status, version: result.version };
   },
 });
 
@@ -1052,7 +1077,14 @@ export const checkRecordEdit = internalQuery({
     /** A person's edit: the members and records it names are checked as theirs to name, with these companies and people admitted. */
     references: v.optional(v.object({ userId: v.id("users"), admitted: v.array(v.string()) })),
   },
-  handler: async (ctx, args): Promise<{ patch: RecordPatch; refused: CoerceError[]; unnamed?: CoerceError[] }> => {
+  handler: (ctx, args) => checkRecordEditIn(ctx, args),
+});
+
+/** checkRecordEdit's checks, run in the caller's transaction. */
+export async function checkRecordEditIn(ctx: QueryCtx, args: {
+orgId: Id<"organizations">; object: PartyObject; recordId: string; patch: RecordPatch; idempotencyKey: string;
+snapshot?: RecordAccountSnapshot | RecordContactSnapshot; streamId?: string; references?: { userId: Id<"users">; admitted: readonly string[] };
+}): Promise<{ patch: RecordPatch; refused: CoerceError[]; version: number; unnamed?: CoerceError[] }> {
     const lookup: PartyLookup = {
       async findEntityByExternalId(orgId, provider, externalId) {
         const row = await ctx.db.query("canonExternalIds")
@@ -1067,20 +1099,23 @@ export const checkRecordEdit = internalQuery({
         return row ? survivorOf(ctx, row._id) : null;
       },
       labelOf: (entityId) => recordLabel(ctx, entityId),
+      firstUnder: (orgId, provider) => firstUnder(ctx, orgId as Id<"organizations">, provider),
     };
     // An edit's fields are standard ones (recordEditValues), so the stored definition is the one the save resolves.
     const def = resolveObjectDef(STANDARD_OBJECTS[args.object], (await readPartyDef(ctx, args.orgId, args.object)).ext);
-    const checked = await checkPartyEdit(lookup, {
+    const { streamId, ...edit } = await checkPartyEdit(lookup, {
       orgId: args.orgId, object: args.object, def, recordId: args.recordId, patch: args.patch, key: args.idempotencyKey,
       ownership: await orgOwnership(ctx, args.orgId), ...(args.snapshot ? { snapshot: args.snapshot } : {}),
       ...(args.streamId ? { streamId: args.streamId } : {}),
     });
+    const stream = streamId === null ? null : ctx.db.normalizeId("canonEntities", streamId);
+    const head = stream ? await ctx.db.query("ledgerEntries").withIndex("by_streamId_version", (q) => q.eq("streamId", stream)).order("desc").first() : null;
+    const checked = { ...edit, version: head?.version ?? 0 };
     if (!args.references) return checked;
     const access = (await principalAccess(ctx, args.orgId, [args.references.userId]))?.[0];
     if (!access) throw new ConvexError("You are no longer a member of this workspace");
     return { ...checked, unnamed: await referenceErrors(ctx, { orgId: args.orgId, access, admitted: new Set(args.references.admitted) }, def, args.patch) };
-  },
-});
+}
 
 /** A crmFieldFollows row's object: a deal's carries none, as every row before companies and people did. */
 export const followObject = (r: Pick<Doc<"crmFieldFollows">, "object">): HeldObject => r.object ?? "deal";

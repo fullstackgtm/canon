@@ -3,8 +3,11 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { z } from "zod/v4";
 import { getFunctionName } from "convex/server";
+import { ConvexError } from "convex/values";
 import { actionArgumentText } from "../scripts/lib/mcp-action-description.ts";
 import { canonTools, toolResultText } from "../src/app/mcp/_canonTools.ts";
+import { canonCallTool, METHOD_COVERS } from "../src/app/mcp/_canonCallTool.ts";
+import { allMethods, methodAction } from "../convex/lib/objects/methods.ts";
 
 /** Records which Convex functions a tool calls, and how. */
 function fakeConvex(recordRefs?: boolean) {
@@ -67,6 +70,24 @@ test("flat read tools dispatch only audited reads", async () => {
   }
 });
 
+test("canon_call runs a method by its declared risk, holds its approval key, and refuses an unknown method", async () => {
+  const f = fakeConvex();
+  const remove = { object: "deal", id: "s1", method: "removeRole", args: { contactId: "con_1" } };
+  await canonCallTool.run(f.client, remove);
+  assert.deepEqual(f.calls, [{ kind: "action", name: "objects:callScoped", args: remove }]);
+  assert.equal(canonCallTool.riskFor!(remove), "dangerous");
+  assert.equal(canonCallTool.actionFor!(remove), "deal_remove_role");
+  assert.equal(canonCallTool.riskFor!({ ...remove, method: "setRole" }), "write");
+  assert.deepEqual(canonCallTool.actionRisks, Object.fromEntries(allMethods().map((m) => [methodAction(m), m.decl.risk])));
+  assert.equal(new Set(allMethods().map(methodAction)).size, allMethods().length);
+  for (const action of Object.keys(canonCallTool.actionRisks!)) assert.match(action, /^[a-z_]+$/);
+  const unknown = { object: "account", id: "acc_1", method: "setRole" };
+  assert.equal(canonCallTool.riskFor!(unknown), "write");
+  await assert.rejects(canonCallTool.run(fakeConvex().client, unknown), /no method setRole/);
+  assert.equal(z.object(canonCallTool.inputSchema).safeParse({ ...remove, method: "dropEverything" }).success, false);
+  assert.deepEqual(Object.keys(METHOD_COVERS).sort(), allMethods().map((m) => m.key).sort());
+});
+
 test("record updates accept typed splits while fact proposals retain their scalar input contract", () => {
   const splits = [{ userId: "users:ada", percentage: 100, kind: "revenue" }];
   const update = canonTools.find((t) => t.name === "canon_update_record")!;
@@ -92,13 +113,23 @@ test("every tool has a title and every grouped action exposes its risk", () => {
   assert.deepEqual(duplicates.actionRisks, { list: "read", dismiss: "write", preview_merge: "read", merge: "dangerous", undo: "dangerous" });
 });
 
-test("update_record edits accounts through the register and other objects with a version check", async () => {
+test("update_record edits a worked account in one transaction, falls back to records.edit for the rest, and versions other objects", async () => {
   const tool = canonTools.find((t) => t.name === "canon_update_record")!;
-  const account = fakeConvex();
-  await tool.run(account.client, { object: "account", id: "r1", values: { industry: "Software" } });
-  const [edit] = account.calls as Array<{ kind: string; name: string; args: Record<string, unknown> }>;
-  assert.equal(edit.name, "records:edit");
-  assert.deepEqual({ ...edit.args, idempotencyKey: typeof edit.args.idempotencyKey }, { object: "account", id: "r1", patch: { industry: "Software" }, idempotencyKey: "string" });
+  // A worked account saves through writeScoped; one it cannot write there yet goes to records.edit under the same key.
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const account = (worked: boolean) => ({
+    action: async (ref: unknown, args: Record<string, unknown>) => {
+      calls.push({ name: getFunctionName(ref as never), args });
+      if (getFunctionName(ref as never) === "records:edit") return { version: 4 };
+      if (!worked) throw new ConvexError({ code: "promotion_required", message: "Write this account with records.edit", id: String(args.id) });
+      return { status: "applied", id: args.id, streamId: "s9", version: 7, shard: 2, seq: 40 };
+    },
+  }) as never;
+  assert.deepEqual(await tool.run(account(true), { object: "account", id: "r1", values: { industry: "Software" } }), { status: "applied", id: "r1", version: 7, shard: 2, seq: 40 });
+  assert.deepEqual(await tool.run(account(false), { object: "account", id: "r2", values: { industry: "Software" } }), { status: "applied", id: "r2", version: 4 });
+  assert.deepEqual(calls.map((c) => c.name), ["objects:writeScoped", "objects:writeScoped", "records:edit"]);
+  assert.equal(calls[1]!.args.idempotencyKey, calls[2]!.args.idempotencyKey);
+  assert.deepEqual(calls[2]!.args.patch, { industry: "Software" });
   const deal = fakeConvex();
   await tool.run(deal.client, { object: "deal", id: "s1", values: { stage: "Won" }, expectedVersion: 3 });
   assert.deepEqual(deal.calls, [{ kind: "action", name: "objects:writeScoped", args: { object: "deal", streamId: "s1", values: { stage: "Won" }, expectedVersion: 3 } }]);
@@ -134,6 +165,11 @@ test("grouped tools dispatch a named action to its function and refuse unknown o
 
 test("every grouped action calls its Convex function as the kind it is registered as", async () => {
   const kinds = new Map<string, string>();
+  for (const m of allMethods()) {
+    const f = fakeConvex();
+    await canonCallTool.run(f.client, { object: m.object, id: "s1", method: m.name });
+    for (const c of f.calls) kinds.set(c.name, c.kind);
+  }
   for (const tool of canonTools) {
     const options = (tool.inputSchema.action as { options?: string[] } | undefined)?.options;
     for (const action of options ?? []) {

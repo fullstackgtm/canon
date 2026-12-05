@@ -360,7 +360,6 @@ test("archiving a company or person through the API is the dashboard's archive (
     assert.equal((await call([staticDoc], "delete", `/records/${object}/${id}`)).body.status, "unchanged");
     const entries = (await db.query("ledgerEntries").collect()) as unknown as Array<{ object: string; actor: unknown; body: unknown }>;
     assert.equal(entries.filter((e) => e.object === object && JSON.stringify(e.body).includes('"delete"')).map((e) => JSON.stringify(e.actor)).at(-1), JSON.stringify({ kind: "user", id: "users:ada" }));
-    assert.equal((await call([staticDoc], "delete", `/records/${object}/${id}`, { query: [["expectedVersion", "1"]] })).status, 405);
     // A rep is refused as the dashboard refuses them, not told the verb does not exist.
     user = REP;
     try {
@@ -378,6 +377,32 @@ test("archiving a company or person through the API is the dashboard's archive (
     assert.equal((await call([staticDoc], "delete", `/records/deal/${dealId}`, { invalid: true })).status, 403);
   } finally {
     user = ADMIN;
+  }
+});
+
+test("a company or person has one version: the get's, the write's and expectedVersion's, 0 before its first edit", async () => {
+  for (const [object, values, edit] of [
+    ["account", { domain: "versioned.example", name: "Versioned Co" }, "industry"],
+    ["contact", { fullName: "Vera Version", accountDomain: "versioned.example" }, "title"],
+  ] as const) {
+    const id = ((await call([staticDoc], "post", `/records/${object}`, { body: { values } })).body as { id: string }).id;
+    const version = async () => ((await call([staticDoc], "get", `/records/${object}/${id}`)).body as { data: { version: number } }).data.version;
+    const patch = (value: string, expectedVersion: number) => call([staticDoc], "patch", `/records/${object}/${id}`, { body: { values: { [edit]: value }, expectedVersion } });
+    assert.equal(await version(), 0, `an unworked ${object} reads at version 0`);
+    assert.equal((await call([staticDoc], "delete", `/records/${object}/${id}`, { query: [["expectedVersion", "1"]] })).status, 409);
+    assert.equal(await version(), 0, "a refused archive does not promote the row");
+    const first = await patch("First", 0);
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    const written = (first.body as { version: number }).version;
+    const again = await patch("Second", 0);
+    assert.equal(again.status, 409, `expectedVersion 0 matches a ${object} with no stream only`);
+    assert.deepEqual((again.body as { error: { currentVersion: number } }).error.currentVersion, written);
+    assert.equal(await version(), written, "a get reports the version the write answered");
+    assert.equal((await patch("Second", written)).status, 200);
+    assert.equal((await patch("Third", written)).status, 409, `a stale expectedVersion on a ${object} answers 409`);
+    assert.equal((await call([staticDoc], "delete", `/records/${object}/${id}`, { query: [["expectedVersion", String(written)]] })).status, 409, "and so does a stale archive");
+    const archived = await call([staticDoc], "delete", `/records/${object}/${id}`, { query: [["expectedVersion", String(await version())]] });
+    assert.equal((archived.body as { status: string }).status, "applied");
   }
 });
 

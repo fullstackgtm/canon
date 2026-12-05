@@ -7423,6 +7423,10 @@
         "properties": {
           "values": {
             "$ref": "#/components/schemas/AccountUpdate"
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "minimum": 0
           }
         },
         "required": [
@@ -7845,6 +7849,10 @@
         "properties": {
           "values": {
             "$ref": "#/components/schemas/ContactUpdate"
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "minimum": 0
           }
         },
         "required": [

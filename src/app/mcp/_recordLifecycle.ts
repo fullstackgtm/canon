@@ -21,19 +21,22 @@ export type LifecycleResult =
 export const isRegisterObject = (object: string): object is "account" | "contact" => object === "account" || object === "contact";
 
 /**
- * `id` is a company's or person's register id, else the record's stream id. Companies and people have no version
- * check (as their update has none), so `expectedVersion` is refused for them rather than ignored.
+ * `id` is a company's or person's register id, else the record's stream id. A company's or person's
+ * `expectedVersion` is its stream's version, 0 for one with no stream yet, checked before the archive promotes it.
  */
 export async function setRecordLifecycle(
   convex: Pick<ConvexHttpClient, "mutation" | "action">,
   args: { object: string; id: string; op: LifecycleOp; expectedVersion?: number },
 ): Promise<LifecycleResult> {
   if (isRegisterObject(args.object)) {
-    if (args.expectedVersion !== undefined) throw new Error("Companies and people have no version check; omit expectedVersion");
-    const out = await convex.action(api.records.bulkRegister, { object: args.object, op: args.op, ids: [args.id], batchKey: globalThis.crypto.randomUUID() });
+    const out = await convex.action(api.records.bulkRegister, {
+      object: args.object, op: args.op, ids: [args.id], batchKey: globalThis.crypto.randomUUID(),
+      ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}),
+    });
     const result = out.results[0]?.result;
     if (!result || result.errors?.length) return { status: "invalid", errors: result?.errors ?? [{ field: "", message: "Not saved" }] };
-    return { status: result.status as "applied" | "unchanged", streamId: args.id };
+    if (result.status === "conflict") return { status: "conflict", streamId: args.id, version: result.version!, expectedVersion: result.expectedVersion! };
+    return { status: result.status as "applied" | "unchanged", streamId: args.id, ...(result.version !== undefined ? { version: result.version } : {}) };
   }
   return convex.mutation(args.op === "delete" ? api.objects.remove : api.objects.restore, {
     object: args.object, streamId: args.id as Id<"canonEntities">, ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}),

@@ -51,11 +51,20 @@ A write is applied as the user. To land it as a proposal for review, as an
 agent would, send `"source": "agent_run"` (or `enrichment`, `call`,
 `pipeline`) with `evidence` and optionally `confidence`: the response is `202`
 with `"status": "proposed"` and nothing changes until a reviewer approves it.
-`expectedVersion` makes an update fail with 409 instead of overwriting a
-concurrent change. Companies and people (`account`, `contact`) are register
-rows: they have no version check (an update, archive or restore sent
-`expectedVersion` answers 405), `source` does not apply, and create is
+`expectedVersion` makes an update, archive or restore fail with 409 instead
+of overwriting a concurrent change. Companies and people (`account`,
+`contact`) are register rows: `source` does not apply, and create is
 fill-only (dedupe by domain or person, like `canon_upsert_accounts`).
+
+A record has one version, its ledger stream's. A company or person nobody
+has edited yet has no stream and is at version 0: `expectedVersion: 0` holds
+only until the first edit, archive or restore gives it one. Send the version
+the last write answered, or a Get's. A List's versions can trail a write by a
+moment, so a version read from a List may answer 409 after your own write.
+A company's or person's version moves when a field people edit changes,
+from any source, and when it is archived or restored. Fill-only creates, ICP
+scores and a person's `emailStatus` do not move it, so `expectedVersion` does
+not guard them.
 
 A user field, such as `ownerId` or a deal's `primaryRepId`, takes the id of an
 active member of the workspace. A lookup takes the id of a record of its object
@@ -90,7 +99,7 @@ and update the deal projection without changing its amount.
 | `validation_failed` | 422 | values rejected by the object's fields |
 | `version_conflict` | 409 | `expectedVersion` is stale |
 | `idempotency_key_reused` | 422 | an `Idempotency-Key` sent again with a different request |
-| `unsupported` | 405 | the route or object has no such verb (the answer's `Allow` header lists the route's methods), or companies and people were sent `expectedVersion` |
+| `unsupported` | 405 | the route or object has no such verb (the answer's `Allow` header lists the route's methods) |
 | `rate_limited` | 429 | over a token's or workspace's budget; retry after `Retry-After` seconds |
 | `not_configured`, `internal` | 503, 500 | server side |
 
@@ -194,7 +203,7 @@ curl -X PATCH -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/js
   -d '{"values":{"company":"Acme Inc"},"expectedVersion":3}' "$BASE/api/v1/records/lead/$ID"
 ```
 
-**Delete** archives the record: it leaves lists, search, reports and agents until restored, and nothing is erased. It answers as an update does, with the record as it now is (`status: "deleted"`); archiving an archived record answers `unchanged`. `?expectedVersion=n` is optional for ledger records and deals, required for a line item, and refused (405) for companies and people. Companies, people and deals are archived and restored only by admins and managers (403 otherwise). A company or person is archived through the function its own page uses, so the archive shows in its history as the caller's and its Undo is Restore. Get still reads an archived record, with `status: "deleted"`; List leaves it out unless `deleted=true`.
+**Delete** archives the record: it leaves lists, search, reports and agents until restored, and nothing is erased. It answers as an update does, with the record as it now is (`status: "deleted"`); archiving an archived record answers `unchanged`. `?expectedVersion=n` is optional, and required for a line item. Companies, people and deals are archived and restored only by admins and managers (403 otherwise). A company or person is archived through the function its own page uses, so the archive shows in its history as the caller's and its Undo is Restore. Get still reads an archived record, with `status: "deleted"`; List leaves it out unless `deleted=true`.
 
 ```sh
 curl -X DELETE -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/records/lead/$ID"

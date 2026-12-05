@@ -40,7 +40,7 @@ const stubs: Record<string, unknown> = {
         case "objects:describe": {
           const object = args.object!;
           const rules = hiddenObject ? [{ object: hiddenObject, read: false }] : [];
-          return describeObject({ object, def: resolveObjectDef(STANDARD_OBJECTS[object]), access: accessOf({ role: "rep", userId: "u", rules }), dealsWrite: false, icpOptions: [], aiSlugs: new Set() });
+          return describeObject({ object, def: resolveObjectDef(STANDARD_OBJECTS[object]), access: accessOf({ role: "rep", userId: "u", rules }), member: { role: "rep" }, agent: null, dealsWrite: false, icpOptions: [], aiSlugs: new Set() });
         }
         case "savedViews:list": return [];
         case "users:list": case "modules:contributions": return [];

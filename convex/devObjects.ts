@@ -313,6 +313,50 @@ export const benchProjector = internalAction({
 });
 
 /**
+ * A worked account's field edit, timed as its caller sees it: `edits` edits of one field through records.edit (the
+ * old path), objects.writeScoped (the record API's path), its mutation alone, and a lead save for reference, taken in
+ * turn, after one untimed warm-up of each; the first works the account onto the ledger. Needs a record service
+ * (RECORD_SERVICE_URL), as benchProjector does.
+ */
+export const benchPartyEdit = internalAction({
+  args: { edits: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<{ edits: number; recordId: string; edit: Spread; write: Spread; mutation: Spread; lead: Spread; writeStatus: Record<string, number> }> => {
+    requireDev();
+    const client = recordClient();
+    if (client.mode !== "http") throw new ConvexError("Set RECORD_SERVICE_URL on this deployment first");
+    const { orgId }: { orgId: Id<"organizations"> } = await ctx.runQuery(internal.devObjects.devCaller, {});
+    const row = (await client.list(orgId, { limit: 1 })).rows[0];
+    if (!row) throw new ConvexError("No account to edit; seed the demo workspace first");
+    const run = Date.now().toString(36);
+    const n = args.edits ?? 30;
+    const edit: number[] = [];
+    const write: number[] = [];
+    const mutation: number[] = [];
+    const lead: number[] = [];
+    const writeStatus: Record<string, number> = {};
+    const created: SaveResult = await ctx.runMutation(api.objects.write, { object: "lead", values: { lastName: `Bench ${run}`, status: "new" } });
+    if (created.status !== "applied") throw new ConvexError(`lead create returned ${created.status}`);
+    const leadId = created.streamId as Id<"canonEntities">;
+    for (let i = 0; i <= n; i++) {
+      let t = Date.now();
+      await ctx.runAction(api.records.edit, { object: "account", id: row.id, patch: { industry: `Bench ${run} ${i}` }, idempotencyKey: `bench:${run}:${i}` });
+      if (i > 0) edit.push(Date.now() - t);
+      t = Date.now();
+      const saved = await ctx.runAction(api.objects.writeScoped, { object: "account", id: row.id, values: { industry: `Bench ${run} ${i} w` }, idempotencyKey: `bench:${run}:${i}:w` });
+      if (i > 0) write.push(Date.now() - t);
+      writeStatus[saved.status] = (writeStatus[saved.status] ?? 0) + 1;
+      t = Date.now();
+      await ctx.runMutation(api.objects.write, { object: "account", id: row.id, values: { industry: `Bench ${run} ${i} m` }, idempotencyKey: `bench:${run}:${i}:m` });
+      if (i > 0) mutation.push(Date.now() - t);
+      t = Date.now();
+      await ctx.runMutation(api.objects.write, { object: "lead", streamId: leadId, values: { company: `Bench ${run} ${i}` } });
+      if (i > 0) lead.push(Date.now() - t);
+    }
+    return { edits: n, recordId: row.id, edit: spread(edit), write: spread(write), mutation: spread(mutation), lead: spread(lead), writeStatus };
+  },
+});
+
+/**
  * Import `total` products in batches of 100, one batch at a time, with
  * families, prices and an active flag spread for list filters. Products are
  * the list bench's table because a fresh local stack has none, so p_product

@@ -79,3 +79,54 @@ test("an agent's dangerous record-API change is refused where the workspace hold
   await assert.rejects(() => mergeRecords(client as never, "account", { survivorId: "a", loserIds: ["b"] }), (e: { code?: string }) => e.code === "forbidden");
   assert.deepEqual(calls, []);
 });
+
+test("a method's key and the key of the tool it replaces hold each other, the stricter override winning", async () => {
+  const { workspaceMode } = await import("../convex/lib/mcpApproval.ts");
+  const mode = (overrides: Record<string, "automatic" | "agent" | "elicitation" | "browser">, tool: string, action: string, workspace: "automatic" | "browser" = "automatic") =>
+    workspaceMode({ mode: workspace, overrides }, tool, action);
+  assert.equal(mode({ "canon_call.deal_remove_role": "browser" }, "canon_deal_roles", "remove"), "browser");
+  assert.equal(mode({ canon_call: "browser" }, "canon_deal_roles", "remove"), "browser");
+  assert.equal(mode({ "canon_deal_roles.remove": "agent", "canon_call.deal_remove_role": "browser" }, "canon_call", "deal_remove_role"), "browser");
+  assert.equal(mode({ "canon_deal_roles.remove": "agent" }, "canon_call", "deal_remove_role", "browser"), "agent");
+  assert.equal(mode({ "canon_call.deal_remove_role": "browser" }, "canon_deal_roles", "set_role"), "automatic");
+});
+
+test("a workspace hold on canon_deal_roles.remove holds deal.removeRole through canon_call, and confirm replays it", async () => {
+  const { createCanonMcpHandler } = await import("../src/app/mcp/_handler.ts");
+  const { getFunctionName } = await import("convex/server");
+  const old = process.env.CANON_SERVICE_JWT_ISSUER;
+  process.env.CANON_SERVICE_JWT_ISSUER = "https://service.test";
+  const interval = globalThis.setInterval;
+  globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => interval(...args).unref()) as typeof setInterval;
+  try {
+    const db = memoryDb({ users: [{ _id: "ada", clerkUserId: "user_ada", orgId: "acme", role: "admin", isActive: true }],
+      organizations: [{ _id: "acme", clerkOrgId: "org_acme" }], orgMemberships: [{ _id: "member_ada", userId: "ada", orgId: "acme", role: "admin", isActive: true }],
+      mcpApprovalPolicy: [{ _id: "policy", orgId: "acme", mode: "automatic", overrides: { "canon_deal_roles.remove": "agent" } }] });
+    const ctx = { db, auth: { getUserIdentity: async () => ({ subject: "user_ada", issuer: "https://service.test", tokenIdentifier: "https://service.test|user_ada", azp: "test-client", org_id: "org_acme" }) } };
+    const methodCalls: unknown[] = [];
+    const approvals = (ref: never, args: Record<string, unknown>) => M[getFunctionName(ref).split(":")[1]!]!.handler(ctx, args);
+    const client = {
+      query: approvals, mutation: approvals,
+      action: async (ref: never, args: { id: string }) => { assert.equal(getFunctionName(ref), "objects:callScoped"); methodCalls.push(args); return { status: "applied", id: args.id }; },
+    };
+    const handler = createCanonMcpHandler({ clientFor: () => client as never, budgetFor: () => ({ allowed: true, limit: 100, resetSeconds: 60 }) });
+    let id = 0;
+    const tool = async (name: string, args: object) => {
+      const response = await handler.fetch(new Request("http://localhost/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name, arguments: args } }) }));
+      const text = await response.text();
+      return JSON.parse(text.startsWith("event:") ? text.split("\n").find((line) => line.startsWith("data: "))!.slice(6) : text).result.structuredContent;
+    };
+    const remove = { object: "deal", id: "s1", method: "removeRole", args: { contactId: "con_1" } };
+    const held = await tool("canon_call", remove);
+    assert.equal(held.status, "pending");
+    assert.equal((await tool("canon_call", { ...remove, method: "setRole", args: { contactId: "con_1", role: "champion" } })).status, "applied");
+    assert.equal(methodCalls.length, 1);
+    assert.deepEqual(await tool("canon_approvals", { action: "confirm", args: { id: held.pendingActionId } }), { status: "applied", id: "s1" });
+    assert.deepEqual(methodCalls[1], remove);
+    await handler.close();
+  } finally {
+    globalThis.setInterval = interval;
+    if (old === undefined) delete process.env.CANON_SERVICE_JWT_ISSUER; else process.env.CANON_SERVICE_JWT_ISSUER = old;
+  }
+});

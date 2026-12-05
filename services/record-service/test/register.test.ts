@@ -30,6 +30,8 @@ describe("one register of accounts and contacts", () => {
     if (!provisioned.has(id)) (provisioned.add(id), await ws(id).post("provision"));
     return ws(id).post("accounts/upsert", { records, source: "pdl", idempotencyKey: key, ...extra });
   };
+  const listedVersion = async (id: string, accountId: string) =>
+    (await ws(id).post("register/account/list", { filter: [{ field: "id", op: "eq", value: accountId }], limit: 1 })).json.rows[0].version;
   const changes = async (id: string) => (await ws(id).get("changes?after=0&limit=500")).json.changes as Array<{ id: string; op: string; origin: string; fields: unknown }>;
 
   it("links a stream seeded from a TAM row and writes the ledger's values back, with history and an outbox row", async () => {
@@ -40,6 +42,7 @@ describe("one register of accounts and contacts", () => {
     assert.equal((await ws(w).post("rescore", { icp: { industries: { software: 30 } } })).status, 200);
     const before = await account(w, id);
     assert.equal(before.fit, 0);
+    assert.equal(await listedVersion(w, id), 0, "a row with no stream lists version 0, whatever the service wrote to it");
 
     // Promoted by a person's edit: the stream starts from the row (record:account:<id>), then the edit.
     ledger.set(w, "account", "s-atlas", { name: "Atlas", domain: "atlas.example", industry: "Retail", employees: 40 }, 1000, { kind: "import", ref: `record:account:${id}` });
@@ -48,6 +51,7 @@ describe("one register of accounts and contacts", () => {
 
     const after = await account(w, id);
     assert.deepEqual([after.stream, after.ledgerVersion, after.industry, after.status, after.version], ["s-atlas", 2, "Software", "working", before.version + 1]);
+    assert.equal(await listedVersion(w, id), 2, "a linked row lists its stream's version");
     assert.equal(after.fit, 30, "fit follows the written-back industry");
     assert.equal(after.source, "ledger:user");
     const history = await sql(w, `SELECT field, oldValue, newValue, actorId FROM field_history WHERE id = '${id}' AND source = 'ledger:user' ORDER BY field`);

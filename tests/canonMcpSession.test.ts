@@ -114,6 +114,8 @@ test("all registered calls pass the dangerous gate, and confirm executes only st
     const filtered = make("agent", false);
     assert.ok(!(await call(filtered, "tools/list", {})).tools.some((t: { name: string }) => t.name === "canon_gate_probe"));
     assert.equal((await call(filtered, "tools/call", { name: "canon_duplicates", arguments: { action: "merge", args: {} } })).isError, true);
+    assert.ok((await call(filtered, "tools/list", {})).tools.some((t: { name: string }) => t.name === "canon_call"));
+    assert.match((await call(filtered, "tools/call", { name: "canon_call", arguments: { object: "deal", id: "s1", method: "removeRole", args: { contactId: "con_1" } } })).content[0].text, /dangerous_tools=false/);
     assert.equal(runs, 2);
   } finally { canonTools.pop(); globalThis.setInterval = interval; }
 });

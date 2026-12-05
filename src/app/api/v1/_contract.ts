@@ -236,7 +236,6 @@ const IDEMPOTENCY_KEY = {
 } as const;
 
 const RECORD_ERRORS = ["unknown_object", "not_found"] as const;
-/** 405: `expectedVersion` sent for a company or person, which have no version check. */
 const LIFECYCLE_ERRORS = [...RECORD_ERRORS, "invalid_request", "validation_failed", "version_conflict", "unsupported"] as const;
 const UNDESCRIBED_DATA = "`data` is what the Convex function behind the route returns; it has no declared validator yet.";
 

@@ -69,6 +69,7 @@ function memory() {
     async factAttributes() { return []; },
     async defWith(_o, object) { return resolveObjectDef(STANDARD_OBJECTS[object]); },
     async ownership() { return []; },
+    async firstUnder(_o, provider) { const x = ext.find((r) => r.provider === provider); return x ? { entityId: survivor(x.entityId)!, externalId: x.externalId } : null; },
     edges: undefined as never,
     async setMergedInto(entityId, into) {
       const e = entities.get(entityId)!;

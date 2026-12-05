@@ -13,6 +13,7 @@ import { EDITABLE_ACCOUNT_FIELDS, EDITABLE_CONTACT_FIELDS } from "../recordContr
 import { isStandardEditField } from "../canon/partyLedger.ts";
 import { LEDGER_OBJECTS } from "./write.ts";
 import { isCustomObjectName } from "../../../modules/kernel/reportLanguage.ts";
+import { describeMethods, type DescribedMethod } from "./methods.ts";
 
 /**
  * Objects whose records are created, deleted and restored by stream id: the generic standard ones and an org's own
@@ -50,6 +51,8 @@ export type DescribedObject = ObjectDef & {
   versionRequired: boolean;
   /** Fields the caller sees but may not write: computed, set by a conversion or the CRM, or locked for their role. */
   readOnlyFields: string[];
+  /** What its records can do beyond a field patch (lib/objects/methods.ts), each `allowed` for the caller's role. */
+  methods: DescribedMethod[];
 };
 
 export type DescribeInput = {
@@ -57,6 +60,10 @@ export type DescribeInput = {
   /** The org's definition: a standard object with its extension, or a custom object. Archived objects never get here. */
   def: ResolvedObjectDef;
   access: Access | null;
+  /** The caller as lib.ts withRole loads them, with a workspace role's capabilities. */
+  member: { role: string; capabilities?: readonly string[] } | null;
+  /** The agent client calling (lib.ts agentClientOf), null for a person. */
+  agent: string | null;
   /** The caller holds `deals.write` (admins and managers): deals, line items and register deletes follow it. */
   dealsWrite: boolean;
   /** The workspace's saved ICPs, the options of the register's ICP columns. */
@@ -66,7 +73,12 @@ export type DescribeInput = {
   withheld?: ReadonlySet<string>;
 };
 
-export function describeObject({ object, def: loaded, access, dealsWrite, icpOptions, aiSlugs, withheld }: DescribeInput): DescribedObject {
+export function describeObject(input: DescribeInput): DescribedObject {
+  const { object, access, member, agent } = input;
+  return { ...describeFields(input), methods: describeMethods(access && member && { access, member, agent }, object) };
+}
+
+function describeFields({ object, def: loaded, access, dealsWrite, icpOptions, aiSlugs, withheld }: DescribeInput): Omit<DescribedObject, "methods"> {
   // What the caller's role allows on the object (CP14); a page offers only that.
   const allows = (op: RecordOp) => access !== null && may(access, object, op);
   const hiddenSet = new Set([...(access ? hiddenFields(access, object) : []), ...(withheld ?? [])]);

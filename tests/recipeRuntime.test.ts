@@ -7,6 +7,7 @@ import { dealPageBatch } from "../scripts/recipe-check.ts";
 import { RECIPE_BUNDLES } from "../recipes/_bundles.generated.ts";
 import { runPlays, runSettled } from "../convex/lib/recipeRuntime.ts";
 import { handle, type Loader } from "../services/recipe-runtime/src/index.ts";
+import * as runtimeEntry from "../services/recipe-runtime/src/index.ts";
 import { SIGNATURE_HEADER, TIMESTAMP_HEADER, bundleHash, sign } from "../services/recipe-runtime/src/protocol.ts";
 
 const importCode = (code: string) => import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`) as Promise<{ run: (s: unknown, c: unknown) => unknown }>;
@@ -164,4 +165,9 @@ test("a module isolate keeps the clock setter and the module's code apart", asyn
   assert.deepEqual(Object.keys(modules).sort(), ["main.js", "module.js"], "no importable freeze module");
   assert.doesNotMatch(modules["main.js"], /export (const|function|let) /, "main.js exports only its entrypoint class");
   assert.match(modules["main.js"], /import\("\.\/module\.js"\)/, "the module loads after the freeze, not by a static import");
+});
+
+test("the runtime's entry module exports only handlers, because workerd refuses to start one that exports a value", () => {
+  const values = Object.entries(runtimeEntry).filter(([, value]) => typeof value !== "function" && (typeof value !== "object" || value === null)).map(([name]) => name);
+  assert.deepEqual(values, [], "keep constants unexported: self-hosted Canon runs this Worker in workerd, which exits on a non-handler export");
 });

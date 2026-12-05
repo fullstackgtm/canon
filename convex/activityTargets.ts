@@ -16,7 +16,7 @@ import { admitRegisterIds } from "./lib/recordReferences";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUser } from "./lib";
-import { asListError, saveAsCaller } from "./objects";
+import { asListError, requireWritable, saveAsCaller } from "./objects";
 import { callerClient, requireCaller } from "./records";
 import { edgeStore } from "./associations";
 import { applyEdgeCommand } from "./lib/objects/associations";
@@ -87,7 +87,8 @@ export const logScoped = action({
 
 type LogInput = { object: (typeof ACTIVITY_OBJECTS)[number]; values: Record<string, unknown>; targets: Array<{ object: string; id: string }> };
 
-async function logAs(ctx: MutationCtx, { idempotencyKey, ...args }: LogInput & { idempotencyKey?: string }, admitted: ReadonlySet<string>) {
+/** The one writer of a logged activity: `log`, `logScoped` and the records' logActivity method (objects.call). */
+export async function logAs(ctx: MutationCtx, { idempotencyKey, ...args }: LogInput & { idempotencyKey?: string }, admitted: ReadonlySet<string>) {
   const user = await requireUser(ctx);
   return createOnce(ctx, { orgId: user.orgId, userId: user._id }, idempotencyKey, { op: "activities.log", ...args }, () => logAsUser(ctx, user, args, admitted), createdOrProposed);
 }
@@ -96,6 +97,7 @@ async function logAsUser(ctx: MutationCtx, user: Doc<"users">, args: LogInput, a
   {
     // Every record the activity is about must be one the caller sees; a hidden one reads as missing (CP14).
     const access = await accessFor(ctx, user);
+    await requireWritable(ctx, user, access, args.object, "create", undefined, args.values);
     const judge = sightJudge(ctx, [access], admitted);
     if (args.targets.some((t) => !isStandardTarget(t.object) && !isCustomObjectName(t.object))) throw new ConvexError("Unsupported activity target");
     for (const t of args.targets.filter((t) => t.id)) {
@@ -103,7 +105,7 @@ async function logAsUser(ctx: MutationCtx, user: Doc<"users">, args: LogInput, a
         if (targetObjectOf(t.id) !== t.object || !judge.record(t.object, t.id)) throw new ConvexError(`${t.object === "account" ? "Company" : "Person"} not found`);
         continue;
       }
-      // A deal or lead by its stream; an id that names no record is the edge command's to refuse.
+      // A deal or lead by its stream. An id that names no record is refused here: the edge command writes any id it is given.
       const streamId = ctx.db.normalizeId("canonEntities", t.id);
       const entity = streamId ? await ctx.db.get(streamId) : null;
       if (isCustomObjectName(t.object)) {
@@ -111,10 +113,10 @@ async function logAsUser(ctx: MutationCtx, user: Doc<"users">, args: LogInput, a
         const def = await loadOrgObject(ctx, user.orgId, t.object);
         const row = await ctx.db.query("recordRows").withIndex("by_orgId_streamId", (q) => q.eq("orgId", user.orgId).eq("streamId", entity._id)).unique();
         if (!def || def.archivedAt !== undefined || row?.lifecycle.status !== "active") throw new ConvexError("Record not found");
-      } else if (entity && (entity.orgId !== user.orgId || (t.object === "deal" ? "opportunity" : t.object) !== entity.entityType)) {
+      } else if (!entity || entity.orgId !== user.orgId || (t.object === "deal" ? "opportunity" : t.object) !== entity.entityType) {
         throw new ConvexError("Record not found");
       }
-      if (entity && entity.orgId === user.orgId && !(await judge.entity(entity))) throw new ConvexError("Record not found");
+      if (!(await judge.entity(entity))) throw new ConvexError("Record not found");
     }
     const targets = args.targets.filter((t) => t.id);
     // The first company, person and deal fill the lookups (the last assignment below is the first target).
