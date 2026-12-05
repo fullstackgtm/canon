@@ -188,8 +188,8 @@ function namers(pattern: RegExp): string[] {
  * refuse. A sync method runs in callAs; a job method's action runs from callScoped only after admitJob.
  */
 const WAYS_IN = { call: "mutation", callScoped: "action" } as const;
-/** The surfaces that run a method through a way in: the MCP tool calls objects.callScoped. */
-const SURFACES = ["src/app/mcp/_canonCallTool.ts#canonCallTool"];
+/** The surfaces that run a method through a way in: the MCP tool and the record API's method routes call objects.callScoped. */
+const SURFACES = ["src/app/api/v1/_methods.ts#callMethod", "src/app/mcp/_canonCallTool.ts#canonCallTool"];
 const body = (name: string) => readFileSync("convex/objects.ts", "utf8").match(new RegExp(`(?:async function|export const) ${name}\\b[\\s\\S]*?\\n}\\)?;?\\n`))![0];
 
 test("every way to run a method passes admitMethod and admitRecord", async () => {

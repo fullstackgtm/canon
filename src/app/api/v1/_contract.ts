@@ -7,6 +7,7 @@
  */
 import { z } from "zod";
 import { AGENT_SOURCES } from "../../../../convex/lib/canon/gate.ts";
+import { JOB_KINDS } from "../../../../convex/lib/objects/methods.ts";
 import { DEAL_ROLES } from "../../../../convex/lib/objects/registry.ts";
 import { LIST_LIMIT_MAX } from "../../../../convex/lib/objects/listSpec.ts";
 import { FILTER_OPS, REPORT_BUCKETS } from "../../../../modules/kernel/reportLanguage.ts";
@@ -105,6 +106,11 @@ export const ActivityBody = z.object({
   values: z.record(z.string(), z.unknown()).optional().describe("The activity's field values by apiName"),
   targets: z.array(z.object({ object: z.enum(TIMELINE_OBJECTS), id: z.string() })).optional(),
 });
+/** A method call (docs/object-contract.md): the method's arguments, and a key that makes a retried create safe. */
+export const MethodCallBody = z.object({
+  args: z.record(z.string(), z.unknown()).optional().describe("The method's arguments: GET /api/v1/objects gives each method's `args` schema"),
+  idempotencyKey: z.string().min(1).max(200).optional().describe("Or the Idempotency-Key header; when both are sent they must match"),
+});
 export const SALESFORCE_OBJECTS = ["Account", "Contact", "Lead", "Opportunity", "Task", "Event", "Note", "ContentDocument"] as const;
 export const SpotCheckBody = z.object({ object: z.enum(SALESFORCE_OBJECTS), sfIds: z.array(z.string()) });
 
@@ -158,6 +164,25 @@ export const GroupsBody = z.object({
   summed: z.string().nullable(),
   truncated: z.boolean().describe("More than 100 groups matched"),
 });
+/** What a method declares (convex/lib/objects/methods.ts), and whether the caller's role may run it. */
+const MethodSchema = z.object({
+  name: z.string(),
+  label: z.string(),
+  description: z.string(),
+  target: z.enum(["record", "records", "object"]).describe("`record` runs on one record: POST /records/<object>/<id>/methods/<name>"),
+  kind: z.enum(["read", "write"]),
+  latency: z.enum(["sync", "job"]).describe("`job` answers 202 with a job to read at GET /jobs/<kind>/<id>, or 200 `done` when it finished inside the call"),
+  risk: z.enum(["read", "write", "dangerous"]).describe("A workspace can hold a dangerous method for approval; an agent's call is then refused with 403 and made through /mcp"),
+  heldAs: z.string().optional().describe("The older MCP action whose approval setting also holds this method"),
+  agent: z.enum(["allowed", "human"]),
+  reason: z.string().optional(),
+  cost: z.string().optional().describe("What a call spends"),
+  stability: z.enum(["preview", "stable"]),
+  since: z.string(),
+  allowed: z.boolean().describe("Whether the caller's role may run it; a record can still refuse a call (not the owner, not visible)"),
+  args: z.record(z.string(), z.unknown()).describe("The arguments as a JSON Schema 2020-12 document"),
+});
+
 /** `GET /objects`: each object the caller reads, its fields as their role sees them, and the verbs they may use. */
 export const ObjectsBody = z.object({
   data: z.array(z.object({
@@ -178,11 +203,30 @@ export const ObjectsBody = z.object({
       options: z.array(z.object({ value: z.string(), label: z.string(), active: z.boolean() })).optional(),
       lookupTo: z.string().optional(),
     })),
+    methods: z.array(MethodSchema).describe("What its records can do beyond a field update (preview)"),
   })),
 });
 
 /** A relationship route's answer: `data` is what the Convex function behind it returns. */
 export const DataBody = z.object({ data: z.unknown() });
+
+const MethodTarget = z.string().describe("The record the method ran on");
+/** A method's answer: 200 `applied`, `unchanged` or `done`, 201 `applied` with the record it `created`, 202 `started` with its job. */
+export const MethodAnswer = z.union([
+  z.object({ status: z.enum(["applied", "unchanged"]), id: MethodTarget, created: z.object({ object: z.string(), id: z.string() }).optional().describe("The record the method made (201)") }),
+  z.object({ status: z.literal("started"), id: MethodTarget, job: z.object({ id: z.string(), kind: z.enum(JOB_KINDS) }).describe("Read it at GET /jobs/<kind>/<id>") }),
+  z.object({ status: z.literal("done"), id: MethodTarget, value: z.unknown().describe("The method's result") }),
+]);
+
+export const JobBody = z.object({
+  data: z.object({
+    kind: z.enum(JOB_KINDS),
+    id: z.string(),
+    state: z.enum(["running", "done", "failed"]),
+    detail: z.string().optional().describe("The run's notes, or why it failed"),
+    result: z.record(z.string(), z.unknown()).describe("What the job has kept so far; its shape depends on `kind`"),
+  }),
+});
 
 export const ErrorBody = z.object({
   error: z.object({
@@ -192,6 +236,9 @@ export const ErrorBody = z.object({
     currentVersion: z.number().int().optional(),
     expectedVersion: z.number().int().optional(),
     requestId: z.string().optional().describe("Quote it when reporting an internal error"),
+    approval: z.enum(["agent", "elicitation", "browser"]).optional().describe("403: the workspace holds this action for approval; make the call through /mcp"),
+    tool: z.string().optional().describe("The held MCP tool"),
+    action: z.string().optional().describe("The held MCP tool's action"),
   }),
 });
 
@@ -200,7 +247,7 @@ export const ErrorBody = z.object({
 export type Stability = "stable" | "preview";
 
 /** Which objects a per-object operation exists for, by what `objects.describe` says the caller may do. */
-export type ObjectGate = "all" | "create" | "edit" | "delete" | "merge" | "timeline";
+export type ObjectGate = "all" | "create" | "edit" | "delete" | "merge" | "timeline" | "recordMethods" | "objectMethods";
 
 /**
  * One operation: its route (the folder under src/app/api/v1, Next's `[param]` form), method and shapes. `object` ops
@@ -227,6 +274,12 @@ export type Operation = {
   undescribed?: string;
   /** Another bearer than the API token. */
   security?: "exportKey" | "importKey";
+  /** The values a path parameter takes, where they are fixed. */
+  params?: Readonly<Record<string, readonly string[]>>;
+  /** What a 202 means, when it is not a write held for review. */
+  accepted?: string;
+  /** The tag of an operation not listed per object; Relationships by default. */
+  tag?: string;
 };
 
 /** Every create takes one (convex/lib/idempotency.ts). */
@@ -234,6 +287,11 @@ const IDEMPOTENCY_KEY = {
   name: "Idempotency-Key",
   description: "Up to 200 characters, unique per create: a UUID. A retry with the same key and body answers as the first request did and creates nothing; the same key with another body is refused with `idempotency_key_reused`. Kept for 24 hours, for your user in this workspace.",
 } as const;
+
+const METHOD_KEY = { name: "Idempotency-Key", description: "For a method that creates a record: a retry with the same key answers as the first call did. Or send idempotencyKey in the body." } as const;
+const METHOD_UNDESCRIBED = "Each method's `args`, and a `done` answer's `value`: GET /api/v1/objects gives each method's argument schema.";
+const METHOD_ERRORS = ["not_found", "invalid_request", "validation_failed", "idempotency_key_reused", "unsupported"] as const;
+const STARTED = "Started: a job method's run, to read at GET /jobs/<kind>/<id>";
 
 const RECORD_ERRORS = ["unknown_object", "not_found"] as const;
 const LIFECYCLE_ERRORS = [...RECORD_ERRORS, "invalid_request", "validation_failed", "version_conflict", "unsupported"] as const;
@@ -270,6 +328,18 @@ export const OPERATIONS: readonly Operation[] = [
   { id: "setDealRole", route: "deals/[id]/roles", method: "post", summary: "Set a person's role on a deal", stability: "stable", since: "2026-10-10", body: DealRoleBody, responses: { 200: DataBody }, errors: ["not_found", "invalid_request", "validation_failed"], undescribed: UNDESCRIBED_DATA },
   { id: "removeFromDeal", route: "deals/[id]/roles/[contactId]", method: "delete", summary: "Take a person off a deal", stability: "stable", since: "2026-10-10", responses: { 200: DataBody }, errors: ["not_found", "invalid_request"], undescribed: UNDESCRIBED_DATA },
   { id: "logActivity", route: "activities", method: "post", summary: "Log an activity about several records", stability: "stable", since: "2026-10-10", body: ActivityBody, headers: [IDEMPOTENCY_KEY], responses: { 201: DataBody }, errors: ["invalid_request", "validation_failed", "idempotency_key_reused", "not_found"], undescribed: UNDESCRIBED_DATA },
+  {
+    id: "callMethod", route: "records/[object]/[id]/methods/[method]", method: "post", object: "recordMethods", summary: "Run a method on a record", stability: "preview", since: "2026-12-05",
+    body: MethodCallBody, headers: [METHOD_KEY], responses: { 200: MethodAnswer, 201: MethodAnswer, 202: MethodAnswer }, accepted: STARTED, errors: METHOD_ERRORS, undescribed: METHOD_UNDESCRIBED,
+  },
+  {
+    id: "callObjectMethod", route: "records/[object]/methods/[method]", method: "post", object: "objectMethods", summary: "Run a method on several records or the object", stability: "preview", since: "2026-12-05",
+    body: MethodCallBody, headers: [METHOD_KEY], responses: { 200: MethodAnswer, 201: MethodAnswer, 202: MethodAnswer }, accepted: STARTED, errors: METHOD_ERRORS, undescribed: METHOD_UNDESCRIBED,
+  },
+  {
+    id: "job", route: "jobs/[kind]/[id]", method: "get", summary: "Read a method's job", stability: "preview", since: "2026-12-05", tag: "Jobs", params: { kind: JOB_KINDS },
+    responses: { 200: JobBody }, errors: ["not_found"], undescribed: "A job's `result`: its fields depend on its `kind`.",
+  },
   { id: "salesforceSpotCheck", route: "salesforce/spot-check", method: "post", summary: "What Canon holds for imported Salesforce records", stability: "preview", since: "2026-10-10", body: SpotCheckBody, responses: { 200: DataBody }, errors: ["invalid_request"], undescribed: UNDESCRIBED_DATA },
   { id: "objects", route: "objects", method: "get", summary: "The workspace's objects and their fields", stability: "preview", since: "2026-11-09", responses: { 200: ObjectsBody }, errors: [] },
   { id: "openapi", route: "openapi.json", method: "get", summary: "This document, for the caller's workspace", stability: "preview", since: "2026-11-09", responses: { 200: z.record(z.string(), z.unknown()) }, errors: [] },

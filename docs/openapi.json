@@ -50,6 +50,9 @@
       "name": "Relationships"
     },
     {
+      "name": "Jobs"
+    },
+    {
       "name": "Workspace"
     }
   ],
@@ -6782,6 +6785,1352 @@
         "x-canon-undescribed": "`data` is what the Convex function behind the route returns; it has no declared validator yet."
       }
     },
+    "/records/account/{id}/methods/{method}": {
+      "post": {
+        "operationId": "callMethodAccount",
+        "summary": "Run a method on a record: Accounts",
+        "tags": [
+          "Accounts"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "method",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "logActivity",
+                "findPeople"
+              ]
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "For a method that creates a record: a retry with the same key answers as the first call did. Or send idempotencyKey in the body.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "args": {
+                    "description": "The method's arguments: GET /api/v1/objects gives each method's `args` schema",
+                    "type": "object",
+                    "additionalProperties": {}
+                  },
+                  "idempotencyKey": {
+                    "description": "Or the Idempotency-Key header; when both are sent they must match",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "applied",
+                            "unchanged"
+                          ]
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "created": {
+                          "description": "The record the method made (201)",
+                          "type": "object",
+                          "properties": {
+                            "object": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "object",
+                            "id"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "started"
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "job": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "companyPeople",
+                                "dealState"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "kind"
+                          ],
+                          "description": "Read it at GET /jobs/<kind>/<id>"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id",
+                        "job"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "done"
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "value": {
+                          "description": "The method's result"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id",
+                        "value"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "applied",
+                            "unchanged"
+                          ]
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "created": {
+                          "description": "The record the method made (201)",
+                          "type": "object",
+                          "properties": {
+                            "object": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "object",
+                            "id"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "started"
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "job": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "companyPeople",
+                                "dealState"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "kind"
+                          ],
+                          "description": "Read it at GET /jobs/<kind>/<id>"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id",
+                        "job"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "done"
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "value": {
+                          "description": "The method's result"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id",
+                        "value"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Started: a job method's run, to read at GET /jobs/<kind>/<id>",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "applied",
+                            "unchanged"
+                          ]
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "created": {
+                          "description": "The record the method made (201)",
+                          "type": "object",
+                          "properties": {
+                            "object": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "object",
+                            "id"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "started"
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "job": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "companyPeople",
+                                "dealState"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "kind"
+                          ],
+                          "description": "Read it at GET /jobs/<kind>/<id>"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id",
+                        "job"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "done"
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "value": {
+                          "description": "The method's result"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id",
+                        "value"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "405": {
+            "$ref": "#/components/responses/405"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "500": {
+            "$ref": "#/components/responses/500"
+          },
+          "503": {
+            "$ref": "#/components/responses/503"
+          }
+        },
+        "x-stability": "preview",
+        "x-since": "2026-12-05",
+        "x-canon-undescribed": "Each method's `args`, and a `done` answer's `value`: GET /api/v1/objects gives each method's argument schema."
+      }
+    },
+    "/records/contact/{id}/methods/{method}": {
+      "post": {
+        "operationId": "callMethodContact",
+        "summary": "Run a method on a record: People",
+        "tags": [
+          "People"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "method",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "logActivity",
+                "findEmail",
+                "findPhone"
+              ]
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "For a method that creates a record: a retry with the same key answers as the first call did. Or send idempotencyKey in the body.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "args": {
+                    "description": "The method's arguments: GET /api/v1/objects gives each method's `args` schema",
+                    "type": "object",
+                    "additionalProperties": {}
+                  },
+                  "idempotencyKey": {
+                    "description": "Or the Idempotency-Key header; when both are sent they must match",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "applied",
+                            "unchanged"
+                          ]
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "created": {
+                          "description": "The record the method made (201)",
+                          "type": "object",
+                          "properties": {
+                            "object": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "object",
+                            "id"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "started"
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "job": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "companyPeople",
+                                "dealState"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "kind"
+                          ],
+                          "description": "Read it at GET /jobs/<kind>/<id>"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id",
+                        "job"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "done"
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "value": {
+                          "description": "The method's result"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id",
+                        "value"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "applied",
+                            "unchanged"
+                          ]
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "created": {
+                          "description": "The record the method made (201)",
+                          "type": "object",
+                          "properties": {
+                            "object": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "object",
+                            "id"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "started"
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "job": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "companyPeople",
+                                "dealState"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "kind"
+                          ],
+                          "description": "Read it at GET /jobs/<kind>/<id>"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id",
+                        "job"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "done"
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "value": {
+                          "description": "The method's result"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id",
+                        "value"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Started: a job method's run, to read at GET /jobs/<kind>/<id>",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "applied",
+                            "unchanged"
+                          ]
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "created": {
+                          "description": "The record the method made (201)",
+                          "type": "object",
+                          "properties": {
+                            "object": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "object",
+                            "id"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "started"
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "job": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "companyPeople",
+                                "dealState"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "kind"
+                          ],
+                          "description": "Read it at GET /jobs/<kind>/<id>"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id",
+                        "job"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "done"
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "value": {
+                          "description": "The method's result"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id",
+                        "value"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "405": {
+            "$ref": "#/components/responses/405"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "500": {
+            "$ref": "#/components/responses/500"
+          },
+          "503": {
+            "$ref": "#/components/responses/503"
+          }
+        },
+        "x-stability": "preview",
+        "x-since": "2026-12-05",
+        "x-canon-undescribed": "Each method's `args`, and a `done` answer's `value`: GET /api/v1/objects gives each method's argument schema."
+      }
+    },
+    "/records/deal/{id}/methods/{method}": {
+      "post": {
+        "operationId": "callMethodDeal",
+        "summary": "Run a method on a record: Opportunities",
+        "tags": [
+          "Opportunities"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "method",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "setRole",
+                "removeRole",
+                "logActivity",
+                "regenerateState"
+              ]
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "For a method that creates a record: a retry with the same key answers as the first call did. Or send idempotencyKey in the body.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "args": {
+                    "description": "The method's arguments: GET /api/v1/objects gives each method's `args` schema",
+                    "type": "object",
+                    "additionalProperties": {}
+                  },
+                  "idempotencyKey": {
+                    "description": "Or the Idempotency-Key header; when both are sent they must match",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "applied",
+                            "unchanged"
+                          ]
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "created": {
+                          "description": "The record the method made (201)",
+                          "type": "object",
+                          "properties": {
+                            "object": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "object",
+                            "id"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "started"
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "job": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "companyPeople",
+                                "dealState"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "kind"
+                          ],
+                          "description": "Read it at GET /jobs/<kind>/<id>"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id",
+                        "job"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "done"
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "value": {
+                          "description": "The method's result"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id",
+                        "value"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "applied",
+                            "unchanged"
+                          ]
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "created": {
+                          "description": "The record the method made (201)",
+                          "type": "object",
+                          "properties": {
+                            "object": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "object",
+                            "id"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "started"
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "job": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "companyPeople",
+                                "dealState"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "kind"
+                          ],
+                          "description": "Read it at GET /jobs/<kind>/<id>"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id",
+                        "job"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "done"
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "value": {
+                          "description": "The method's result"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id",
+                        "value"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Started: a job method's run, to read at GET /jobs/<kind>/<id>",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "applied",
+                            "unchanged"
+                          ]
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "created": {
+                          "description": "The record the method made (201)",
+                          "type": "object",
+                          "properties": {
+                            "object": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "object",
+                            "id"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "started"
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "job": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "companyPeople",
+                                "dealState"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "kind"
+                          ],
+                          "description": "Read it at GET /jobs/<kind>/<id>"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id",
+                        "job"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "done"
+                        },
+                        "id": {
+                          "type": "string",
+                          "description": "The record the method ran on"
+                        },
+                        "value": {
+                          "description": "The method's result"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "id",
+                        "value"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "405": {
+            "$ref": "#/components/responses/405"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "500": {
+            "$ref": "#/components/responses/500"
+          },
+          "503": {
+            "$ref": "#/components/responses/503"
+          }
+        },
+        "x-stability": "preview",
+        "x-since": "2026-12-05",
+        "x-canon-undescribed": "Each method's `args`, and a `done` answer's `value`: GET /api/v1/objects gives each method's argument schema."
+      }
+    },
+    "/jobs/{kind}/{id}": {
+      "get": {
+        "operationId": "job",
+        "summary": "Read a method's job",
+        "tags": [
+          "Jobs"
+        ],
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "companyPeople",
+                "dealState"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "companyPeople",
+                            "dealState"
+                          ]
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "running",
+                            "done",
+                            "failed"
+                          ]
+                        },
+                        "detail": {
+                          "description": "The run's notes, or why it failed",
+                          "type": "string"
+                        },
+                        "result": {
+                          "type": "object",
+                          "additionalProperties": {},
+                          "description": "What the job has kept so far; its shape depends on `kind`"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "id",
+                        "state",
+                        "result"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "500": {
+            "$ref": "#/components/responses/500"
+          },
+          "503": {
+            "$ref": "#/components/responses/503"
+          }
+        },
+        "x-stability": "preview",
+        "x-since": "2026-12-05",
+        "x-canon-undescribed": "A job's `result`: its fields depend on its `kind`."
+      }
+    },
     "/salesforce/spot-check": {
       "post": {
         "operationId": "salesforceSpotCheck",
@@ -6971,6 +8320,108 @@
                                 "readOnly"
                               ]
                             }
+                          },
+                          "methods": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "description": {
+                                  "type": "string"
+                                },
+                                "target": {
+                                  "type": "string",
+                                  "enum": [
+                                    "record",
+                                    "records",
+                                    "object"
+                                  ],
+                                  "description": "`record` runs on one record: POST /records/<object>/<id>/methods/<name>"
+                                },
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "read",
+                                    "write"
+                                  ]
+                                },
+                                "latency": {
+                                  "type": "string",
+                                  "enum": [
+                                    "sync",
+                                    "job"
+                                  ],
+                                  "description": "`job` answers 202 with a job to read at GET /jobs/<kind>/<id>, or 200 `done` when it finished inside the call"
+                                },
+                                "risk": {
+                                  "type": "string",
+                                  "enum": [
+                                    "read",
+                                    "write",
+                                    "dangerous"
+                                  ],
+                                  "description": "A workspace can hold a dangerous method for approval; an agent's call is then refused with 403 and made through /mcp"
+                                },
+                                "heldAs": {
+                                  "description": "The older MCP action whose approval setting also holds this method",
+                                  "type": "string"
+                                },
+                                "agent": {
+                                  "type": "string",
+                                  "enum": [
+                                    "allowed",
+                                    "human"
+                                  ]
+                                },
+                                "reason": {
+                                  "type": "string"
+                                },
+                                "cost": {
+                                  "description": "What a call spends",
+                                  "type": "string"
+                                },
+                                "stability": {
+                                  "type": "string",
+                                  "enum": [
+                                    "preview",
+                                    "stable"
+                                  ]
+                                },
+                                "since": {
+                                  "type": "string"
+                                },
+                                "allowed": {
+                                  "type": "boolean",
+                                  "description": "Whether the caller's role may run it; a record can still refuse a call (not the owner, not visible)"
+                                },
+                                "args": {
+                                  "type": "object",
+                                  "additionalProperties": {},
+                                  "description": "The arguments as a JSON Schema 2020-12 document"
+                                }
+                              },
+                              "required": [
+                                "name",
+                                "label",
+                                "description",
+                                "target",
+                                "kind",
+                                "latency",
+                                "risk",
+                                "agent",
+                                "stability",
+                                "since",
+                                "allowed",
+                                "args"
+                              ]
+                            },
+                            "description": "What its records can do beyond a field update (preview)"
                           }
                         },
                         "required": [
@@ -6981,7 +8432,8 @@
                           "writable",
                           "canCreate",
                           "canDelete",
-                          "fields"
+                          "fields",
+                          "methods"
                         ]
                       }
                     }
@@ -11788,6 +13240,23 @@
               "requestId": {
                 "description": "Quote it when reporting an internal error",
                 "type": "string"
+              },
+              "approval": {
+                "description": "403: the workspace holds this action for approval; make the call through /mcp",
+                "type": "string",
+                "enum": [
+                  "agent",
+                  "elicitation",
+                  "browser"
+                ]
+              },
+              "tool": {
+                "description": "The held MCP tool",
+                "type": "string"
+              },
+              "action": {
+                "description": "The held MCP tool's action",
+                "type": "string"
               }
             },
             "required": [
@@ -12118,6 +13587,21 @@
       "route": "/activities",
       "method": "post",
       "reason": "`data` is what the Convex function behind the route returns; it has no declared validator yet."
+    },
+    {
+      "route": "/records/{object}/{id}/methods/{method}",
+      "method": "post",
+      "reason": "Each method's `args`, and a `done` answer's `value`: GET /api/v1/objects gives each method's argument schema."
+    },
+    {
+      "route": "/records/{object}/methods/{method}",
+      "method": "post",
+      "reason": "Each method's `args`, and a `done` answer's `value`: GET /api/v1/objects gives each method's argument schema."
+    },
+    {
+      "route": "/jobs/{kind}/{id}",
+      "method": "get",
+      "reason": "A job's `result`: its fields depend on its `kind`."
     },
     {
       "route": "/salesforce/spot-check",

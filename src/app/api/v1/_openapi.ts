@@ -51,6 +51,7 @@ export function objectsBody(objects: readonly DescribedObject[]): z.infer<typeof
         ...("options" in f ? { options: f.options.map(({ value, label, active }) => ({ value, label, active })) } : {}),
         ...(f.type === "lookup" ? { lookupTo: f.lookupTo } : {}),
       })),
+      methods: d.methods,
     })),
   };
 }
@@ -191,7 +192,14 @@ const GATES: Record<ObjectGate, (d: DescribedObject) => boolean> = {
   delete: (d) => d.canDelete,
   merge: (d) => d.register,
   timeline: (d) => (TIMELINE_OBJECTS as readonly string[]).includes(d.apiName),
+  recordMethods: (d) => runnable(d, "recordMethods").length > 0,
+  objectMethods: (d) => runnable(d, "objectMethods").length > 0,
 };
+
+/** The methods of `d` the caller may run through the gate's route. */
+function runnable(d: DescribedObject, gate: "recordMethods" | "objectMethods"): string[] {
+  return d.methods.filter((m) => m.allowed && (m.target === "record") === (gate === "recordMethods")).map((m) => m.name);
+}
 
 /** The OpenAPI path of a route folder, with a per-object operation's object filled in. */
 const pathOf = (route: string, object?: string) => `/${route}`.replace(/\[([^\]]+)\]/g, (_, p: string) => (p === "object" && object ? object : `{${p}}`));
@@ -235,21 +243,26 @@ const errorResponses = (op: Operation): Record<string, Schema> =>
 
 const json = (schema: Schema) => ({ content: { "application/json": { schema } } });
 
+function pathValues(op: Operation, param: string, d?: DescribedObject): Schema {
+  const values = op.params?.[param] ?? (param === "method" && d && (op.object === "recordMethods" || op.object === "objectMethods") ? runnable(d, op.object) : null);
+  return values ? { enum: [...values] } : {};
+}
+
 function operation(op: Operation, shared: Record<string, Schema>, d?: DescribedObject): Schema {
   const name = d ? pascal(d.apiName) : "";
   const named = { record: `${name}Get`, list: `${name}Page`, write: `${name}WriteResult` } as const;
   const bodyOf = (s: NonNullable<Operation["responses"][number]>) => (typeof s === "string" ? ref(named[s]) : fromZod(s));
   const params = [
-    ...[...pathOf(op.route, d?.apiName).matchAll(/\{([^}]+)\}/g)].map(([, p]) => ({ name: p, in: "path", required: true, schema: { type: "string" } })),
+    ...[...pathOf(op.route, d?.apiName).matchAll(/\{([^}]+)\}/g)].map(([, p]) => ({ name: p, in: "path", required: true, schema: { type: "string", ...pathValues(op, p, d) } })),
     ...(op.query ?? []).map((p) => (d?.versionRequired && p.name === "expectedVersion" ? { ...parameter(p), required: true }
       : { $ref: `#/components/parameters/${shared[p.name] && JSON.stringify(shared[p.name]) === JSON.stringify(parameter(p)) ? p.name : `${op.id}.${p.name}`}` })),
     ...(op.headers ?? []).map((h) => ({ name: h.name, in: "header", description: h.description, schema: { type: "string" } })),
   ];
-  const success = Object.entries(op.responses).map(([status, s]) => [status, { description: Number(status) === 202 ? "Held for review" : "OK", ...json(bodyOf(s)) }]);
+  const success = Object.entries(op.responses).map(([status, s]) => [status, { description: Number(status) === 202 ? op.accepted ?? "Held for review" : "OK", ...json(bodyOf(s)) }]);
   return {
     operationId: `${op.id}${name}`,
     summary: d ? `${op.summary}: ${d.pluralLabel}` : op.summary,
-    tags: [d ? d.pluralLabel : op.security ? "Workspace" : "Relationships"],
+    tags: [d ? d.pluralLabel : op.security ? "Workspace" : op.tag ?? "Relationships"],
     ...(params.length ? { parameters: params } : {}),
     ...(op.body ? { requestBody: { required: true, ...json(typeof op.body === "string" ? ref(`${name}${op.body === "create" ? "Create" : "Update"}Body`) : fromZod(op.body)) } } : {}),
     responses: success.length ? { ...Object.fromEntries(success), ...errorResponses(op) } : { default: { description: "Not described yet (x-canon-undescribed)" } },
@@ -282,7 +295,7 @@ export function buildOpenApi(objects: readonly DescribedObject[], opts: { server
     },
     servers: [{ url: opts.server }],
     security: [{ bearer: [] }],
-    tags: [...readable.map((d) => ({ name: d.pluralLabel })), { name: "Relationships" }, { name: "Workspace" }],
+    tags: [...readable.map((d) => ({ name: d.pluralLabel })), { name: "Relationships" }, { name: "Jobs" }, { name: "Workspace" }],
     paths,
     components: {
       schemas: { ...Object.assign({}, ...readable.map(objectSchemas)), Error: fromZod(ErrorBody) },
