@@ -8,7 +8,7 @@ import { ConvexError, v, type Infer } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internal } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import { agentClientOf, currentMemberInOrg, getCurrentUser, memberInOrg, requireUser, userBelongsToOrg } from "./lib";
 import { accessFor, dealVisible, entitySight, recordVisible, requireWriteAccess, roleIn, sightJudge, workspaceMembers } from "./permissions";
 import { metadataFields } from "./lib/metadataFields";
@@ -49,12 +49,15 @@ import { currentLines, parentDeal } from "./lib/objects/lineItemRecords";
 import { lineProblem, lineTotal, MAX_DEAL_LINES, orderedProducts } from "./lib/objects/lineItems";
 import { createOnce, createdOrProposed } from "./lib/idempotency";
 import { admitRegisterIds, referenceErrors } from "./lib/recordReferences";
-import { admitMethod, admitRecord, methodOf, methodsOf, type Method, type MethodCaller, type MethodKey, type MethodObject, type MethodRecord, type MethodResult } from "./lib/objects/methods";
+import { admitMethod, admitRecord, JOB_KINDS, methodOf, methodsOf, type JobMethodKey, type Method, type MethodCaller, type MethodObject, type MethodRecord, type MethodResult, type SyncMethodKey } from "./lib/objects/methods";
 import { isRecordRef, refsIn, valueProblems } from "../modules/kernel/schema";
 import { targetObjectOf, type ActivityObject } from "./lib/activities";
 import { ACTIVITY_TARGETS_MAX } from "./lib/objects/associations";
 import { changeDealPeople, dealOfStream } from "./dealCommittee";
 import { logAs } from "./activityTargets";
+import { peopleCapCredits, readRun } from "./companyPeople";
+import { keptPerson } from "./lib/tam/companyPeopleValidator";
+import { stateRunOf, stateSummaryValidator } from "./lib/plays/state";
 
 /** Entries `get` folds for a record with no hot row. */
 const GET_FOLD_CAP = 1000;
@@ -565,9 +568,14 @@ export const writeScoped = action({
 
 const callArgs = { object: v.string(), id: v.string(), method: v.string(), args: v.optional(v.record(v.string(), v.any())), idempotencyKey: v.optional(v.string()) };
 type CallRequest = { object: string; id: string; method: string; args?: Record<string, unknown>; idempotencyKey?: string };
+type Invalid = Extract<MethodResult, { status: "invalid" }>;
+const invalidResult = v.object({ status: v.literal("invalid"), id: v.string(), errors: v.array(v.object({ field: v.optional(v.string()), message: v.string() })) });
+const jobKind = v.union(...JOB_KINDS.map((kind) => v.literal(kind)));
 const methodResult = v.union(
   v.object({ status: v.union(v.literal("applied"), v.literal("unchanged")), id: v.string(), created: v.optional(v.object({ object: v.string(), id: v.string() })) }),
-  v.object({ status: v.literal("invalid"), id: v.string(), errors: v.array(v.object({ field: v.optional(v.string()), message: v.string() })) }),
+  invalidResult,
+  v.object({ status: v.literal("started"), id: v.string(), job: v.object({ id: v.string(), kind: jobKind }) }),
+  v.object({ status: v.literal("done"), id: v.string(), value: v.any() }),
 );
 
 function requireMethod(object: string, name: string): Method {
@@ -588,7 +596,7 @@ const registerIdsOf = (method: Method, call: CallRequest) => [
   ...stringsIn(call.args?.values),
 ].map((id) => id.trim()).filter((id) => /^(acc|con)_/.test(id));
 
-async function seenDeals(ctx: MutationCtx, user: Caller, access: Access, ids: readonly string[]): Promise<Set<string>> {
+async function seenDeals(ctx: QueryCtx, user: Caller, access: Access, ids: readonly string[]): Promise<Set<string>> {
   const seen = new Set<string>();
   for (const id of new Set(ids)) {
     const deal = await dealOfStream(ctx, user.orgId, id);
@@ -606,7 +614,7 @@ export async function methodMember(ctx: QueryCtx, user: Caller & { capabilities?
   return (await memberInOrg(ctx, access.preview.asUserId as Id<"users">, user.orgId)) ?? { role: access.role, capabilities: [] };
 }
 
-const RECORD_OF: Record<MethodObject, (ctx: MutationCtx, user: Caller, access: Access, id: string, admitted: ReadonlySet<string>) => Promise<MethodRecord | null>> = {
+const RECORD_OF: Record<MethodObject, (ctx: QueryCtx, user: Caller, access: Access, id: string, admitted: ReadonlySet<string>) => Promise<MethodRecord | null>> = {
   deal: async (ctx, user, access, id) => {
     const deal = await dealOfStream(ctx, user.orgId, id);
     return deal && { seen: dealVisible(access, deal), ownerId: deal.primaryRepId ?? null };
@@ -637,7 +645,7 @@ const logActivity: Handler = async (ctx, user, { object, id, args, idempotencyKe
   return { status: "applied", id, created: { object: kind, id: result.streamId } };
 };
 
-const METHOD_HANDLERS: Record<MethodKey, Handler> = {
+const METHOD_HANDLERS: Record<SyncMethodKey, Handler> = {
   "deal.setRole": dealPeople("setRole"),
   "deal.removeRole": dealPeople("removeFromDeal"),
   "account.logActivity": logActivity,
@@ -645,7 +653,25 @@ const METHOD_HANDLERS: Record<MethodKey, Handler> = {
   "deal.logActivity": logActivity,
 };
 
-async function callAs(ctx: MutationCtx, call: CallRequest, admitted: ReadonlySet<string> | null): Promise<MethodResult> {
+type JobRunner = (ctx: ActionCtx, call: CallRequest & { args: Record<string, unknown> }) => Promise<MethodResult>;
+const JOB_RUNNERS: Record<JobMethodKey, JobRunner> = {
+  "account.findPeople": async (ctx, { id, args }) => {
+    const cap = peopleCapCredits();
+    if (!(typeof args.maxCredits === "number" && args.maxCredits >= cap)) return { status: "invalid", id, errors: [{ field: "maxCredits", message: `Finding people reserves up to ${cap} credits: show the person that, and pass maxCredits of at least ${cap} once they agree` }] };
+    const runId: Id<"companyPeopleRuns"> = await ctx.runAction(api.companyPeople.start, { accountId: id, ...(typeof args.icpId === "string" ? { icpId: args.icpId } : {}) });
+    return { status: "started", id, job: { id: runId, kind: "companyPeople" } };
+  },
+  "deal.regenerateState": async (ctx, { id }) => {
+    const out: { started: boolean; connected: boolean } = await ctx.runAction(api.dealStateActions.regenerate, { streamId: id });
+    return out.connected ? { status: "started", id, job: { id, kind: "dealState" } } : { status: "done", id, value: out };
+  },
+  "contact.findEmail": async (ctx, { id, args }) => ({ status: "done", id, value: await ctx.runAction(api.records.findEmail, { accountId: String(args.accountId), contactId: id }) }),
+  "contact.findPhone": async (ctx, { id, args }) => ({ status: "done", id, value: await ctx.runAction(api.records.findPhone, { accountId: String(args.accountId), contactId: id }) }),
+};
+
+type Admitted = { user: Caller; method: Method; args: Record<string, unknown>; seen: ReadonlySet<string> };
+
+async function admitCall(ctx: QueryCtx, call: CallRequest, admitted: ReadonlySet<string> | null): Promise<Admitted | Invalid> {
   const user = await requireUser(ctx);
   const method = requireMethod(call.object, call.method);
   if (admitted === null && registerIdsOf(method, call).length) throw new ConvexError("This call names a company or person: run it with objects.callScoped");
@@ -658,7 +684,14 @@ async function callAs(ctx: MutationCtx, call: CallRequest, admitted: ReadonlySet
   const deals = await seenDeals(ctx, user, access, refsIn(args, argsDecl(method)).filter((r) => r.ref.to === "deals").map((r) => r.id));
   const problems = valueProblems(args, argsDecl(method), "args", (ref, id) => ref.to === "deals" ? deals.has(id) : isRecordRef(ref.to) && targetObjectOf(id) === REF_OBJECT[ref.to] && seen.has(id));
   if (problems.length) return { status: "invalid", id: call.id, errors: problems.map((message) => ({ message })) };
-  return METHOD_HANDLERS[method.key](ctx, user, { ...call, args }, seen);
+  return { user, method, args, seen };
+}
+
+async function callAs(ctx: MutationCtx, call: CallRequest, admitted: ReadonlySet<string> | null): Promise<MethodResult> {
+  if (requireMethod(call.object, call.method).decl.latency === "job") throw new ConvexError(`${call.object}.${call.method} runs as a job: call it with objects.callScoped`);
+  const run = await admitCall(ctx, call, admitted);
+  if ("status" in run) return run;
+  return METHOD_HANDLERS[run.method.key as SyncMethodKey](ctx, run.user, { ...call, args: run.args }, run.seen);
 }
 
 /** Run a method that names no company or person, in one mutation. */
@@ -674,18 +707,64 @@ export const callAdmitted = internalMutation({
   handler: (ctx, { admitted, ...args }) => callAs(ctx, args, new Set(admitted)),
 });
 
-/** Run any method: the companies and people it names are admitted through the caller's scoped client, then one mutation runs it. */
+/** admitCall for a job method, as the signed-in caller, before its action runs: null when admitted. */
+export const admitJob = internalQuery({
+  args: { ...callArgs, admitted: v.array(v.string()) },
+  returns: v.union(v.null(), invalidResult),
+  handler: async (ctx, { admitted, ...call }): Promise<Invalid | null> => {
+    const run = await admitCall(ctx, call, new Set(admitted));
+    return "status" in run ? run : null;
+  },
+});
+
+/**
+ * Run any method: the companies and people it names are admitted through the caller's scoped client. Then one
+ * mutation runs a sync method, or admitJob admits a job method and its action runs.
+ */
 export const callScoped = action({
   args: callArgs,
   returns: methodResult,
   handler: async (ctx, args): Promise<MethodResult> => {
     const caller = await requireCaller(ctx);
     const call = { ...args, id: args.id.trim() };
-    const ids = registerIdsOf(requireMethod(call.object, call.method), call);
+    const method = requireMethod(call.object, call.method);
+    const ids = registerIdsOf(method, call);
     const client = callerClient(ctx, caller);
     const of = (object: "account" | "contact") => ids.filter((id) => targetObjectOf(id) === object);
     const admitted = [...await visibleIds(client, caller.orgId, "account", of("account")), ...await visibleIds(client, caller.orgId, "contact", of("contact"))];
-    return ctx.runMutation(internal.objects.callAdmitted, { ...call, admitted });
+    if (method.decl.latency === "sync") return ctx.runMutation(internal.objects.callAdmitted, { ...call, admitted });
+    if (call.idempotencyKey !== undefined) throw new ConvexError(`${method.key} takes no idempotencyKey`);
+    const invalid: Invalid | null = await ctx.runQuery(internal.objects.admitJob, { ...call, admitted });
+    return invalid ?? JOB_RUNNERS[method.key as JobMethodKey](ctx, { ...call, args: call.args ?? {} });
+  },
+});
+
+const jobState = v.union(v.literal("running"), v.literal("done"), v.literal("failed"));
+const jobDetail = v.optional(v.string());
+type JobRead =
+  | { kind: "companyPeople"; id: string; state: "running" | "done" | "failed"; detail?: string; result: { people: Doc<"companyPeopleRuns">["people"]; spentCredits: number } }
+  | { kind: "dealState"; id: string; state: "running" | "done" | "failed"; detail?: string; result: { stateSummary: Infer<typeof stateSummaryValidator> | null; stateHidden: boolean } };
+
+/**
+ * A job a method started, read from the store it writes: a find-people run by its id, or a deal's latest state run by
+ * the deal's stream id. A job on a record the caller does not see reads as not found, as its own reader answers.
+ */
+export const job = action({
+  args: { kind: jobKind, id: v.string() },
+  returns: v.union(
+    v.object({ kind: v.literal("companyPeople"), id: v.string(), state: jobState, detail: jobDetail, result: v.object({ people: v.array(keptPerson), spentCredits: v.number() }) }),
+    v.object({ kind: v.literal("dealState"), id: v.string(), state: jobState, detail: jobDetail, result: v.object({ stateSummary: v.union(stateSummaryValidator, v.null()), stateHidden: v.boolean() }) }),
+  ),
+  handler: async (ctx, { kind, id }): Promise<JobRead> => {
+    if (kind === "companyPeople") {
+      const run = await readRun(ctx, id);
+      if (!run) throw new ConvexError("Job not found");
+      return { kind, id, state: run.status === "queued" ? "running" : run.status, ...(run.notes.length ? { detail: run.notes.join(" ") } : {}), result: { people: run.people, spentCredits: run.spentCredits } };
+    }
+    const read: { run: NonNullable<Doc<"dealPlays">["stateRun"]>; stateSummary: Infer<typeof stateSummaryValidator> | null; stateHidden: boolean } | null = await ctx.runQuery(internal.dealState.runFor, { streamId: id });
+    const run = stateRunOf(read?.run, Date.now());
+    if (!read || !run) throw new ConvexError("Job not found");
+    return { kind, id, state: run.status, ...(run.error ? { detail: run.error } : {}), result: { stateSummary: read.stateSummary, stateHidden: read.stateHidden } };
   },
 });
 

@@ -7,7 +7,7 @@ import { admitMethod, type MethodDecl } from "../convex/lib/objects/methods.ts";
 import type { ModuleScope } from "../convex/lib/modules/scope.ts";
 import { ROLES } from "../modules/kernel/manifest.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
-import { DEAL, ORG, OWNER, world } from "./objectMethodsWorld.ts";
+import { DEAL, ORG, OWNER, providerCalls, stubs, world } from "./objectMethodsWorld.ts";
 
 const NO_DEAL_EDITS = [{ object: "deal", edit: false }];
 const setRole = (role: string) => ({ object: "deal", id: DEAL, method: "setRole", args: { contactId: "con_1", role } });
@@ -118,10 +118,56 @@ test("describe lists each object's methods, allowed by the caller's role", async
   const w = world([{ id: "users:admin", role: "admin" }, { id: "users:viewer", role: "role_viewer", capabilities: [], rules: NO_DEAL_EDITS }]);
   const allowed = async (object: string) => Object.fromEntries((await w.describe(object)).methods.map((m: { name: string; allowed: boolean }) => [m.name, m.allowed]));
   w.as("users:admin");
-  assert.deepEqual(await allowed("deal"), { setRole: true, removeRole: true, logActivity: true });
-  assert.deepEqual(await allowed("contact"), { logActivity: true });
+  assert.deepEqual(await allowed("deal"), { setRole: true, removeRole: true, logActivity: true, regenerateState: true });
+  assert.deepEqual(await allowed("contact"), { logActivity: true, findEmail: true, findPhone: true });
   w.as("users:viewer");
-  assert.deepEqual(await allowed("deal"), { setRole: false, removeRole: false, logActivity: true });
+  assert.deepEqual(await allowed("deal"), { setRole: false, removeRole: false, logActivity: true, regenerateState: false });
+});
+
+const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
+const findEmail = { object: "contact", id: "con_1", method: "findEmail", args: { accountId: "acc_1" } };
+const findPeople = (maxCredits: number) => ({ object: "account", id: "acc_1", method: "findPeople", args: { maxCredits } });
+
+test("findEmail answers done with the lookup's result, and a role with email locked is refused before any lookup", async () => {
+  const w = world([{ id: "users:locked", role: "role_locked", capabilities: [], rules: [{ object: "contact", fields: [{ apiName: "email", level: "readOnly" }] }] }]);
+  w.as("users:locked");
+  await assert.rejects(w.callScoped(findEmail), /email is hidden or read-only/);
+  assert.deepEqual(providerCalls, []);
+  w.as(OWNER);
+  stubs.email = "ada@atlas.example";
+  assert.deepEqual(plain(await w.callScoped(findEmail)), { status: "done", id: "con_1", value: { status: "found", email: "ada@atlas.example", paid: true } });
+});
+
+test("findPeople starts a run only within the credits the person agreed to, and objects.job reads it to members who see the company", async () => {
+  const w = world([{ id: "users:admin", role: "admin" }, { id: "users:narrow", role: "admin", hides: ["acc_1"] }]);
+  w.as("users:admin");
+  const short = await w.callScoped(findPeople(1));
+  assert.equal(short.status, "invalid");
+  assert.deepEqual(w.db.rows("companyPeopleRuns"), []);
+  const started = await w.callScoped(findPeople(1000));
+  assert.equal(started.status, "started");
+  assert.equal(started.job.kind, "companyPeople");
+  assert.equal((await w.callScoped(findPeople(1000))).job.id, started.job.id);
+  assert.equal((await w.job(started.job)).state, "running");
+  w.as("users:narrow");
+  await assert.rejects(w.job(started.job), /Job not found/);
+  await w.db.patch(started.job.id, { orgId: "organizations:other" });
+  w.as("users:admin");
+  await assert.rejects(w.job(started.job), /Job not found/);
+});
+
+test("regenerateState answers started, and objects.job reads the deal's state run only for a member who sees the deal", async () => {
+  const w = world([{ id: "users:peer", role: "role_peer", capabilities: [], rules: [{ object: "deal", visibility: "own" }] }]);
+  w.as(OWNER);
+  stubs.llm = true;
+  const started = await w.callScoped({ object: "deal", id: DEAL, method: "regenerateState" });
+  assert.deepEqual(plain(started), { status: "started", id: DEAL, job: { id: DEAL, kind: "dealState" } });
+  assert.equal((await w.job(started.job)).state, "running");
+  w.as("users:peer");
+  await assert.rejects(w.job(started.job), /Job not found/);
+  w.as(OWNER);
+  await w.db.patch("deals:d", { archivedAt: 1 });
+  await assert.rejects(w.job(started.job), /Job not found/);
 });
 
 /** Every top-level declaration in convex/ and src/ that names `pattern`, as `file#name`. */
@@ -137,28 +183,41 @@ function namers(pattern: RegExp): string[] {
   return [...out].sort();
 }
 
-/** I7: every way to run a method. A new one must be listed here, and must refuse what admitMethod and admitRecord refuse. */
+/**
+ * I7: every way to run a method. A new one must be listed here, and must refuse what admitMethod and admitRecord
+ * refuse. A sync method runs in callAs; a job method's action runs from callScoped only after admitJob.
+ */
 const WAYS_IN = { call: "mutation", callScoped: "action" } as const;
 /** The surfaces that run a method through a way in: the MCP tool calls objects.callScoped. */
 const SURFACES = ["src/app/mcp/_canonCallTool.ts#canonCallTool"];
+const body = (name: string) => readFileSync("convex/objects.ts", "utf8").match(new RegExp(`(?:async function|export const) ${name}\\b[\\s\\S]*?\\n}\\)?;?\\n`))![0];
 
 test("every way to run a method passes admitMethod and admitRecord", async () => {
+  assert.match(body("admitCall"), /admitMethod\(caller, method\) \?\? admitRecord\(caller, method,[\s\S]*throw new ConvexError\(refused\)/);
+  assert.deepEqual(namers(/(?<!function )\badmitCall\(/), ["convex/objects.ts#admitJob", "convex/objects.ts#callAs"]);
   assert.deepEqual(namers(/\bMETHOD_HANDLERS\b/), ["convex/objects.ts#METHOD_HANDLERS", "convex/objects.ts#callAs"]);
-  const callAs = readFileSync("convex/objects.ts", "utf8").match(/async function callAs[\s\S]*?\n}\n/)![0];
-  assert.match(callAs, /admitMethod\(caller, method\) \?\? admitRecord\(caller, method,[\s\S]*METHOD_HANDLERS\[/);
+  assert.match(body("callAs"), /await admitCall\([\s\S]*METHOD_HANDLERS\[/);
+  assert.deepEqual(namers(/\bJOB_RUNNERS\b/), ["convex/objects.ts#JOB_RUNNERS", "convex/objects.ts#callScoped"]);
+  assert.match(body("callScoped"), /await ctx\.runQuery\(internal\.objects\.admitJob[\s\S]*JOB_RUNNERS\[/);
   assert.deepEqual(namers(/(?<!function )\bcallAs\(/), ["convex/objects.ts#call", "convex/objects.ts#callAdmitted"]);
-  assert.deepEqual(namers(/\bobjects\.callAdmitted\b/), ["convex/objects.ts#callScoped"]);
+  assert.deepEqual(namers(/\bobjects\.(?:callAdmitted|admitJob)\b/), ["convex/objects.ts#callScoped"]);
   assert.deepEqual(namers(/\bapi\.objects\.call(?:Scoped)?\b/), SURFACES);
-  const w = world([{ id: "users:viewer", role: "role_viewer", capabilities: [], rules: NO_DEAL_EDITS }, { id: "users:rep", role: "rep" }]);
+  const w = world([
+    { id: "users:viewer", role: "role_viewer", capabilities: [], rules: [...NO_DEAL_EDITS, { object: "contact", edit: false }] },
+    { id: "users:rep", role: "rep", hides: ["con_1"] },
+  ]);
   const remove = { object: "deal", id: DEAL, method: "removeRole", args: { contactId: "con_1" } };
   for (const way of Object.keys(WAYS_IN) as Array<keyof typeof WAYS_IN>) {
     for (const member of ["users:viewer", "users:rep"]) {
       w.as(member);
-      await assert.rejects(way === "call" ? w.call(remove) : w.callScoped(remove), Error, `${way} as ${member}`);
+      for (const c of [remove, findEmail]) await assert.rejects(way === "call" ? w.call(c) : w.callScoped(c), Error, `${way} ${c.method} as ${member}`);
     }
   }
+  assert.deepEqual(providerCalls, []);
   w.as(OWNER);
   await assert.rejects(w.call(setRole("champion")));
+  await assert.rejects(w.call({ object: "deal", id: DEAL, method: "regenerateState" }), /objects\.callScoped/);
+  assert.deepEqual(providerCalls, []);
 });
 
 test("admitMethod agrees with module admission on capabilities and agent modes", async () => {
