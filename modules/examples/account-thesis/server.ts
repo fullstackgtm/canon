@@ -1,7 +1,8 @@
+import type { AdsResult } from "../../kernel/ads.ts";
 import type { CallContext, CallFunctions, Intent, ReadDoc } from "../../kernel/calls.ts";
 import { gateEvidence, checkOpener, personGrade, type Evidence, type Page, type Strength } from "./gates.ts";
 
-export const METHODS = ["executive-and-earnings", "own-job-posts", "trade-press"];
+export const METHODS = ["executive-and-earnings", "own-job-posts", "trade-press", "ad-library"];
 const owned = (ctx: CallContext, value: unknown): ReadDoc => {
   const doc = value as ReadDoc | null;
   if (!doc || doc.owner !== ctx.caller.userId) throw new Error("This thesis belongs to another member or no longer exists.");
@@ -34,14 +35,14 @@ export const calls: CallFunctions = {
     if (run.data.state !== "researching") throw new Error("This run is no longer researching.");
     const d = run.data;
     const pages = [...(d.pages as Page[] ?? []), ...(d.searchPages as Page[] ?? [])];
-    const checked = gateEvidence(d.evidence as Evidence[] ?? [], d.strength as Strength, pages);
+    const checked = gateEvidence(d.evidence as Evidence[] ?? [], d.strength as Strength, pages, (d.adResearch as AdsResult | undefined)?.pages ?? []);
     const productName = String(d.productName ?? "");
     const problems = checkOpener(String(d.observation ?? ""), String(d.question ?? ""), productName);
     const disproofs = d.disproofs as string[] ?? [], candidates = d.candidates as unknown[] ?? [];
     if (disproofs.length < 2 || disproofs.length > 3 || candidates.length < 1 || candidates.length > 3) problems.push("Research needs 2–3 disproofs and 1–3 alternate triggers.");
     if (problems.length) throw new Error(problems.join(" "));
     const key = String(d.companyId);
-    const data = { companyId: key, owner: ctx.caller.userId, runAt: d.runAt, runBy: ctx.caller.userId, version: Number(current?.data.version ?? 0) + 1, methods: METHODS, status: "untested", trigger: d.trigger, ownerPersona: d.ownerPersona, costOfInaction: d.costOfInaction, whyNow: d.whyNow, observation: d.observation, question: d.question, disproofs, candidates, ...checked };
+    const data = { companyId: key, owner: ctx.caller.userId, runAt: d.runAt, runBy: ctx.caller.userId, version: Number(current?.data.version ?? 0) + 1, methods: METHODS, adResearch: d.adResearch ?? { pages: [], skipped: "" }, status: "untested", trigger: d.trigger, ownerPersona: d.ownerPersona, costOfInaction: d.costOfInaction, whyNow: d.whyNow, observation: d.observation, question: d.question, disproofs, candidates, ...checked };
     const intents: Intent[] = [];
     if (current) intents.push({ op: "put", collection: "history", key: `${key}|${current.data.version}`, data: current.data, expect: [expect("history", `${key}|${current.data.version}`, null)] });
     intents.push({ op: "put", collection: "theses", key, data, expect: [expect("theses", key, current)] }, { op: "patch", collection: "runs", key: run.key, data: { error: "" }, expect: [expect("runs", run.key, run)] });
@@ -53,8 +54,8 @@ export const calls: CallFunctions = {
     return { intents: [{ op: "patch", collection: "theses", key: doc.key, data: { status: grade.status, grade }, expect: [expect("theses", doc.key, doc)] }] };
   },
   show(ctx, reads) {
-    if (!reads.current) return { value: { evidence: [], disproofs: [] } };
+    if (!reads.current) return { value: { evidence: [], disproofs: [], ads: [], adSkipped: "" } };
     const doc = owned(ctx, reads.current);
-    return { value: { evidence: doc.data.evidence, disproofs: (doc.data.disproofs as string[]).map((text) => ({ text })) } };
+    return { value: { evidence: doc.data.evidence, ads: (doc.data.adResearch as AdsResult | undefined)?.pages ?? [], adSkipped: (doc.data.adResearch as AdsResult | undefined)?.skipped ?? "", disproofs: (doc.data.disproofs as string[]).map((text) => ({ text })) } };
   },
 };

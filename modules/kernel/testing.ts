@@ -25,7 +25,7 @@ const EXTRA_FIELDS: Partial<Record<string, readonly string[]>> = {
   "suppression.check": ["email", "linkedin", "voice"],
 };
 /** Canon reads whose rows are not records of granted fields: `runCall` checks only that they are given. */
-const SHAPED = new Set(["deals.changesBetween", "audiences.snapshot", "people.snapshot", "people.count", "market.facets", "market.sample", "me.context", "me.status", "web.search", "web.pages", "social.search", "ai.plan", "research.signup", "match.inbound", "calls.transcript", "targets.forYear"]);
+const SHAPED = new Set(["deals.changesBetween", "audiences.snapshot", "people.snapshot", "people.count", "market.facets", "market.sample", "me.context", "me.status", "web.search", "web.pages", "ads.library", "social.search", "ai.plan", "research.signup", "match.inbound", "calls.transcript", "targets.forYear"]);
 const DOC_KEYS = new Set(["key", "version", "data", "owner", "parentKey", "createdAt", "updatedAt"]);
 
 /** What is wrong with `reads` as the reads of `call`: an empty list when Canon could have read them for it. */

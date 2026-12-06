@@ -301,6 +301,7 @@ export const CANON_FIELDS = {
   match: ["by", "personId", "leadId", "companyId", "accountOwner", "candidates"],
   market: ["facets", "sample"],
   web: ["url", "text", "search"],
+  ads: ["library"],
   social: ["search"],
   me: ["profile", "posts", "counterparts"],
   plan: ["status", "available"],
@@ -379,6 +380,7 @@ const WATCHABLE = [...new Set(Object.values(WATCHED_FIELDS).flat())];
 /** Canon's reads a read plan may name: each reads one granted object, as the caller sees it, by an index. */
 export const CANON_READS = {
   "match.inbound": { object: "match", args: { email: "string", companyName: "string" }, optional: ["companyName"] },
+  "ads.library": { object: "ads", args: { name: "string", domain: "string", pageIds: "string[]", country: "string" }, optional: ["name", "domain", "pageIds", "country"] },
   "social.search": { object: "social", args: { source: "string", query: "string", limit: "number" }, optional: ["limit"] },
   "me.context": { object: "me", args: { section: "string" }, optional: ["section"] },
   "me.status": { object: "me", args: {} },
@@ -505,7 +507,7 @@ export const isRecordServiceRead = (read: CanonRead) => read === "match.inbound"
  * Whether a page may bind a Canon read (docs/modules.md, "Pages"): one Canon answers in the page's query, so it updates
  * live. Record-service reads and deal company names need an action.
  */
-export const pageReadable = (read: CanonRead, manifest: ModuleManifest) => read !== "research.answers" && read !== "me.context" && read !== "web.pages" && read !== "web.search" && read !== "social.search" && read !== "market.sample" && read !== "deals.latestClosed" && !isRecordServiceRead(read) && !(CANON_READS[read].object === "deals" && manifest.reads?.deals?.includes("companyName"));
+export const pageReadable = (read: CanonRead, manifest: ModuleManifest) => read !== "research.answers" && read !== "me.context" && read !== "web.pages" && read !== "web.search" && read !== "ads.library" && read !== "social.search" && read !== "market.sample" && read !== "deals.latestClosed" && !isRecordServiceRead(read) && !(CANON_READS[read].object === "deals" && manifest.reads?.deals?.includes("companyName"));
 /**
  * People per page of an audience snapshot (docs/modules.md, "Audiences"): a job reads one page per key, so a
  * 25,000-person audience is 50 keys, each well under a read's limit.
@@ -2850,8 +2852,9 @@ function callChecks(m: ModuleManifest, e: string[]) {
       if ("canon" in r) {
         const object = CANON_READS[r.canon].object;
         if (r.canon === "match.inbound" && !call.system) e.push(`${rat}.canon match.inbound runs only in a system call`);
-        if ((object === "me" || object === "social" || object === "web" || object === "signup" || object === "plan" || r.canon === "market.sample" || r.canon === "deals.latestClosed" || r.canon === "companies.bestFit") && call.system) e.push(`${rat}.canon requires a member`);
+        if ((object === "ads" || object === "me" || object === "social" || object === "web" || object === "signup" || object === "plan" || r.canon === "market.sample" || r.canon === "deals.latestClosed" || r.canon === "companies.bestFit") && call.system) e.push(`${rat}.canon requires a member`);
         if (object === "me" && !["profile", "posts", "counterparts"].every((f) => m.reads?.me?.includes(f))) e.push(`${rat}.canon needs all reads.me grants`);
+        if (object === "ads" && !m.reads?.ads?.includes("library")) e.push(`${rat}.canon needs reads.ads library`);
         if (object === "social" && !m.reads?.social?.includes("search")) e.push(`${rat}.canon needs reads.social search`);
         if (object === "web" && !(m.reads?.web?.includes("url") && m.reads.web.includes("text"))) e.push(`${rat}.canon needs reads.web url and text`);
         if (r.canon === "web.search" && !m.reads?.web?.includes("search")) e.push(`${rat}.canon needs reads.web search`);
@@ -2899,7 +2902,7 @@ function callChecks(m: ModuleManifest, e: string[]) {
           if (!from) e.push(`${where} names ${x.read}, which is not an earlier read of ${name}`);
           else if ("report" in from || "aggregate" in from) e.push(`${where} names ${x.read}, ${"report" in from ? "a report" : "an aggregate"}: a read takes its values from docs or records`);
           // A record read may take ids from an earlier read of companies or people: both are read, in order, in the call's action.
-          else if ("canon" in from && !("canon" in r && RECORD_ROW_READS.includes(from.canon) && RECORD_IDS_ARG[r.canon] === k) && (isRecordServiceRead(from.canon) || from.canon === "research.answers" || from.canon === "me.context" || from.canon === "social.search" || from.canon === "web.pages" || from.canon === "web.search" || from.canon === "market.facets" || from.canon === "market.sample")) e.push(`${where} names ${x.read}, which Canon reads from the record service after the plan: a read takes its values from deals, members, teams or module docs`);
+          else if ("canon" in from && !("canon" in r && RECORD_ROW_READS.includes(from.canon) && RECORD_IDS_ARG[r.canon] === k) && (isRecordServiceRead(from.canon) || from.canon === "research.answers" || from.canon === "me.context" || from.canon === "ads.library" || from.canon === "social.search" || from.canon === "web.pages" || from.canon === "web.search" || from.canon === "market.facets" || from.canon === "market.sample")) e.push(`${where} names ${x.read}, which Canon reads from the record service after the plan: a read takes its values from deals, members, teams or module docs`);
           else if ("icpTree" in from) e.push(`${where} names an ICP tree counted after the read plan`);
           else if (x.field !== undefined && !("module" in from) && !("tree" in from) && !readFields(from).includes(x.field)) e.push(`${where}.field names ${x.field}, which ${x.read} doesn't read`);
           if (from && !isListArg(types[k]) && !one) e.push(`${where} takes one value: an earlier read gives one only when it reads one doc`);
@@ -3623,7 +3626,7 @@ function crossChecks(declared: ModuleManifest, e: string[]) {
       if (binding.call !== undefined) {
         const call = m.calls?.[binding.call];
         if (!call) { e.push(`${at}.bind.${b}.call names ${binding.call}, which is not a call`); continue; }
-        if (Object.values(call.reads).some((r) => "canon" in r && (r.canon === "me.context" || r.canon === "social.search" || r.canon === "web.pages" || r.canon === "web.search" || r.canon === "market.sample"))) e.push(`${at}.bind.${b}.call cannot fetch websites or free samples implicitly`);
+        if (Object.values(call.reads).some((r) => "canon" in r && (r.canon === "me.context" || r.canon === "ads.library" || r.canon === "social.search" || r.canon === "web.pages" || r.canon === "web.search" || r.canon === "market.sample"))) e.push(`${at}.bind.${b}.call cannot fetch websites or free samples implicitly`);
         if (call.canon || call.system || call.returns !== "value" || call.writes.length) e.push(`${at}.bind.${b}.call names ${binding.call}: a page loads only a person's call that writes nothing and returns its value`);
         for (const from of binding.refreshOn ?? []) if (binds[from]?.view === undefined) e.push(`${at}.bind.${b}.refreshOn names ${from}, which must bind an own-doc view`);
         const takes = call.args?.value ?? {};

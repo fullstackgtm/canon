@@ -5,10 +5,10 @@ function quoteFound(quote, text, minLength = QUOTE_MIN_CHARS) {
   return foldText(text).includes(foldText(quote));
 }
 
-function gateEvidence(evidence, strength, pages) {
-  const checked = evidence.map((e) => ({ ...e, verified: /^https:\/\//.test(e.url) && pages.some((p) => p.url === e.url && quoteFound(e.quote, p.text)) }));
-  if (!checked.some((e) => e.verified)) throw new Error("No verbatim evidence from a fetched page. No thesis was saved.");
-  return { evidence: checked, strength: strength === "strong" && checked.some((e) => !e.verified) ? "indirect" : strength };
+function gateEvidence(evidence, strength, pages, ads = []) {
+  const checked = evidence.map((e) => ({ ...e, verified: /^https:\/\//.test(e.url) && (e.sourceKind === "ad_library" ? ads.some((a) => a.sampled > 0 && a.url === e.url && a.metricLine === e.quote) : pages.some((p) => p.url === e.url && quoteFound(e.quote, p.text))) }));
+  if (!checked.some((e) => e.verified)) throw new Error("No verbatim evidence from a fetched page or recorded ad metric. No thesis was saved.");
+  return { evidence: checked, strength: strength === "strong" && (checked.some((e) => !e.verified) || !checked.some((e) => e.verified && e.sourceKind !== "ad_library")) ? "indirect" : strength };
 }
 function checkOpener(observation, question, productName) {
   const text = `${observation} ${question}`.toLowerCase();
@@ -27,7 +27,7 @@ function personGrade(status, note, userId, now) {
   return { status, note: note.trim(), by: userId, at: now };
 }
 
-var METHODS = ["executive-and-earnings", "own-job-posts", "trade-press"];
+var METHODS = ["executive-and-earnings", "own-job-posts", "trade-press", "ad-library"];
 var owned = (ctx, value) => {
   const doc = value;
   if (!doc || doc.owner !== ctx.caller.userId) throw new Error("This thesis belongs to another member or no longer exists.");
@@ -62,14 +62,14 @@ var calls = {
     if (run.data.state !== "researching") throw new Error("This run is no longer researching.");
     const d = run.data;
     const pages = [...d.pages ?? [], ...d.searchPages ?? []];
-    const checked = gateEvidence(d.evidence ?? [], d.strength, pages);
+    const checked = gateEvidence(d.evidence ?? [], d.strength, pages, d.adResearch?.pages ?? []);
     const productName = String(d.productName ?? "");
     const problems = checkOpener(String(d.observation ?? ""), String(d.question ?? ""), productName);
     const disproofs = d.disproofs ?? [], candidates = d.candidates ?? [];
     if (disproofs.length < 2 || disproofs.length > 3 || candidates.length < 1 || candidates.length > 3) problems.push("Research needs 2–3 disproofs and 1–3 alternate triggers.");
     if (problems.length) throw new Error(problems.join(" "));
     const key = String(d.companyId);
-    const data = { companyId: key, owner: ctx.caller.userId, runAt: d.runAt, runBy: ctx.caller.userId, version: Number(current?.data.version ?? 0) + 1, methods: METHODS, status: "untested", trigger: d.trigger, ownerPersona: d.ownerPersona, costOfInaction: d.costOfInaction, whyNow: d.whyNow, observation: d.observation, question: d.question, disproofs, candidates, ...checked };
+    const data = { companyId: key, owner: ctx.caller.userId, runAt: d.runAt, runBy: ctx.caller.userId, version: Number(current?.data.version ?? 0) + 1, methods: METHODS, adResearch: d.adResearch ?? { pages: [], skipped: "" }, status: "untested", trigger: d.trigger, ownerPersona: d.ownerPersona, costOfInaction: d.costOfInaction, whyNow: d.whyNow, observation: d.observation, question: d.question, disproofs, candidates, ...checked };
     const intents = [];
     if (current) intents.push({ op: "put", collection: "history", key: `${key}|${current.data.version}`, data: current.data, expect: [expect("history", `${key}|${current.data.version}`, null)] });
     intents.push({ op: "put", collection: "theses", key, data, expect: [expect("theses", key, current)] }, { op: "patch", collection: "runs", key: run.key, data: { error: "" }, expect: [expect("runs", run.key, run)] });
@@ -81,9 +81,9 @@ var calls = {
     return { intents: [{ op: "patch", collection: "theses", key: doc.key, data: { status: grade.status, grade }, expect: [expect("theses", doc.key, doc)] }] };
   },
   show(ctx, reads) {
-    if (!reads.current) return { value: { evidence: [], disproofs: [] } };
+    if (!reads.current) return { value: { evidence: [], disproofs: [], ads: [], adSkipped: "" } };
     const doc = owned(ctx, reads.current);
-    return { value: { evidence: doc.data.evidence, disproofs: doc.data.disproofs.map((text) => ({ text })) } };
+    return { value: { evidence: doc.data.evidence, ads: doc.data.adResearch?.pages ?? [], adSkipped: doc.data.adResearch?.skipped ?? "", disproofs: doc.data.disproofs.map((text) => ({ text })) } };
   }
 };
 export {

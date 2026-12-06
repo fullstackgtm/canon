@@ -165,6 +165,7 @@ import type * as lib_abm from "../lib/abm.js";
 import type * as lib_access from "../lib/access.js";
 import type * as lib_activities from "../lib/activities.js";
 import type * as lib_addRecords from "../lib/addRecords.js";
+import type * as lib_ads_library from "../lib/ads/library.js";
 import type * as lib_agentReads from "../lib/agentReads.js";
 import type * as lib_agents_attribution from "../lib/agents/attribution.js";
 import type * as lib_agents_crmEvents from "../lib/agents/crmEvents.js";
@@ -883,6 +884,7 @@ declare const fullApi: ApiFromModules<{
   "lib/access": typeof lib_access;
   "lib/activities": typeof lib_activities;
   "lib/addRecords": typeof lib_addRecords;
+  "lib/ads/library": typeof lib_ads_library;
   "lib/agentReads": typeof lib_agentReads;
   "lib/agents/attribution": typeof lib_agents_attribution;
   "lib/agents/crmEvents": typeof lib_agents_crmEvents;
