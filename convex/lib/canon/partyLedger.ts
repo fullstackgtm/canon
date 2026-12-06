@@ -32,7 +32,7 @@ import { project, type EntrySource, type FoldState, type ProjectedRow } from "..
 import { coerce, isEmailStatus, ruleModeFor, type CoerceError, type EmailStatus, type FieldValue, type ResolvedObjectDef } from "../objects/registry.ts";
 import type { CrmProvider } from "./personHold.ts";
 import { checkUnique, checkUpdate, foldStream, save, StreamTooLongError, type ObjectReader, type SaveResult } from "../objects/write.ts";
-import { isRegisterKept } from "../objects/registerKept.ts";
+import { isHandedOver, isRegisterKept } from "../objects/registerKept.ts";
 import { reusedEditKeyMessage, type EditResponse } from "../recordContract.ts";
 
 export type PartyObject = "account" | "contact";
@@ -311,7 +311,10 @@ async function followsOf(s: PartyStores, orgId: string, object: PartyObject, sou
   return follows.size ? (group) => follows.has(group) : undefined;
 }
 
-async function write(s: PartyStores, t: PartyTarget, source: PartySource, values: PartyValues, evidence?: string, ownership?: readonly OwnershipOverride[], partial?: boolean, reassert?: boolean, deferMirror?: boolean) {
+async function write(
+  s: PartyStores, t: PartyTarget, source: PartySource, values: PartyValues, evidence?: string, ownership?: readonly OwnershipOverride[], partial?: boolean,
+  reassert?: boolean, deferMirror?: boolean, validFromOf?: Readonly<Record<string, number>>,
+) {
   const def = await s.defWith(t.orgId, t.object, values);
   const crmFollows = await followsOf(s, t.orgId, t.object, source);
   const from = partySource(t.object, source, t.streamId);
@@ -323,6 +326,7 @@ async function write(s: PartyStores, t: PartyTarget, source: PartySource, values
     ...(reassert || ("takenBy" in source && source.takenBy) ? { reassert: true as const } : {}),
     ...(deferMirror ? { deferMirror: true as const } : {}),
     ...(crmFollows ? { crmFollows } : {}),
+    ...(validFromOf ? { validFromOf } : {}),
   });
 }
 
@@ -410,17 +414,17 @@ export async function writeParty(
     reassert?: true;
     /** Mirror into `facts` from the stores' queue, after this transaction (StreamWrite `deferMirror`): a CRM sync's bulk writes. */
     deferMirror?: true;
-    /** False for one write of an operation made of several: the caller checks the replay and claims the operation once, after the last. */
-    claim?: false;
+    /** A valid time for some fields in place of the source's (SaveCommand `validFromOf`). */
+    validFromOf?: Readonly<Record<string, number>>;
   },
 ): Promise<PartyWriteResult> {
   // A person's operation is claimed under its key in the transaction that records it, so a replay changes nothing however many edits came between.
-  const op = w.claim !== false && (w.source.kind === "user" || w.source.kind === "enrichment") && w.source.key !== undefined ? { ...w, key: w.source.key, values: w.values } : null;
+  const op = (w.source.kind === "user" || w.source.kind === "enrichment") && w.source.key !== undefined ? { ...w, key: w.source.key, values: w.values } : null;
   const replay = op && await replayOf(s, op);
   if (replay) return replay;
   const ownership = w.ownership ?? await s.ownership(w.orgId);
   const init = await ensurePartyStream(s, w, w.seed);
-  const out = init.status === "deferred" ? await writePartyFactsOnly(s, { ...w, ownership }, init.oversized) : await write(s, w, w.source, w.values, w.evidence, ownership, w.partial, w.reassert, w.deferMirror);
+  const out = init.status === "deferred" ? await writePartyFactsOnly(s, { ...w, ownership }, init.oversized) : await write(s, w, w.source, w.values, w.evidence, ownership, w.partial, w.reassert, w.deferMirror, w.validFromOf);
   // An operation the ledger took only in part, or refused whole (an archived record, a conflict), stays unclaimed, so its retry lands.
   if (op && !out.rejected.length && out.result.status !== "invalid" && out.result.status !== "conflict") await claimOp(s, op, out.result);
   return { result: out.result, resolved: out.resolved, rejected: out.rejected };
@@ -595,7 +599,7 @@ export async function writeRecordEdit(
   a: {
     orgId: string; object: PartyObject; recordId: string; patch: Readonly<RecordPatch>;
     userId: string; key: string; at?: number; found?: FoundBy; snapshot?: RecordAccountSnapshot | RecordContactSnapshot;
-    /** The record service's commit time of the fields it keeps too (isRegisterKept), which date their ledger copy. */
+    /** The record service's commit time of the edit, which dates an edit of a handed-over field (isHandedOver). */
     keptAt?: number;
     ownership?: readonly OwnershipOverride[]; now: number; identitySeed?: (streamId: string) => Promise<PartySeed | null>;
     /**
@@ -620,19 +624,13 @@ export async function writeRecordEdit(
     orgId: a.orgId, entityType: a.object, projectionTable: a.object === "account" ? "recordAccounts" : "recordContacts", projectionId: a.recordId,
     externalIds: edit.identity.externalIds, ...(edit.identity.label ? { label: edit.identity.label } : {}),
   });
-  // A field the register keeps too (a lookup's verdict, emailStatus) is a write of its own, dated at the record
-  // service's commit of it, so it orders against the row's copy on one clock (copyRegisterEmailStatus). It is filed as
-  // the person's own write, never enrichment: an import outranks enrichment, so a verdict filed as enrichment would lose
-  // to an older copy from the register.
-  const keptValues = Object.entries(edit.values).filter(([field]) => isRegisterKept(a.object, field));
-  const kept = keptValues.length ? Object.fromEntries(keptValues) : null;
-  const rest = kept ? Object.fromEntries(Object.entries(edit.values).filter(([field]) => !isRegisterKept(a.object, field))) : edit.values;
-  const both = kept !== null && Object.keys(rest).length > 0;
+  // A field the register kept until the projector took it over (emailStatus) is dated at the record service's commit of
+  // the edit, so the stream and the row order it on one clock (copyRegisterEmailStatus); every other field keeps its own
+  // time (`at`), so one field's clock never decides another's. A lookup's verdict is filed with its email as enrichment,
+  // in one entry: for emailStatus a check's verdict outranks a copy (lib/canon/policy.ts CHECK_VERDICT_POLICY).
   const keptAt = a.keptAt ?? a.at;
-  const writes = [
-    ...(kept && !both ? [] : [{ values: rest, found: a.found, key: a.key, at: a.at }]),
-    ...(kept ? [{ values: kept, found: undefined, key: both ? `${a.key}:verdict` : a.key, at: keptAt }] : []),
-  ];
+  const handed = keptAt === undefined ? [] : Object.keys(edit.values).filter((field) => isHandedOver(a.object, field));
+  const validFromOf = handed.length ? Object.fromEntries(handed.map((field) => [field, keptAt!])) : undefined;
   const replay = await replayOf(s, { orgId: a.orgId, object: a.object, streamId: entityId, key: a.key, values: edit.values });
   if (replay) return { ...replay, entityId };
   if (a.expect || a.expectedVersion !== undefined) {
@@ -643,29 +641,21 @@ export async function writeRecordEdit(
       return { result: { status: "conflict", streamId: entityId, version, expectedVersion: a.expectedVersion ?? version }, resolved: {}, rejected: [], entityId };
     }
   }
-  // An email the edit sets that names another record (a race past checkPartyEdit) is left out by the save, and the rest still lands.
-  const writeOne = (w: (typeof writes)[number]) => writeParty(s, {
-    orgId: a.orgId, object: a.object, streamId: entityId, now: a.now, values: w.values, ...(a.evidence !== undefined ? { evidence: a.evidence } : {}),
-    source: { ...(w.found ? { kind: "enrichment" as const, lookup: w.found } : { kind: "user" as const }), userId: a.userId, key: w.key, ...(w.at !== undefined ? { at: w.at } : {}) },
-    ...(a.ownership ? { ownership: a.ownership } : {}),
+  // A lookup's email and verdict land together or not at all: an email another record took since checkPartyEdit refuses
+  // the whole lookup, as a verdict about an address the record does not hold would mislead. A person's edit of other
+  // fields leaves such an email out, and the rest still lands.
+  if (a.found && typeof edit.values.email === "string") {
+    const def = await s.defWith(a.orgId, a.object, {});
+    const email = def.byApiName.get("email");
+    const taken = email ? await checkUnique(s.objects, { orgId: a.orgId, def }, [{ fieldId: email.fieldId, value: edit.values.email }], entityId) : [];
+    if (taken.length) return { result: { status: "invalid", errors: taken }, resolved: {}, rejected: taken, entityId };
+  }
+  const out = await writeParty(s, {
+    orgId: a.orgId, object: a.object, streamId: entityId, now: a.now, values: edit.values, ...(a.evidence !== undefined ? { evidence: a.evidence } : {}),
+    source: { ...(a.found ? { kind: "enrichment" as const, lookup: a.found } : { kind: "user" as const }), userId: a.userId, key: a.key, ...(a.at !== undefined ? { at: a.at } : {}) },
+    ...(a.ownership ? { ownership: a.ownership } : {}), ...(validFromOf ? { validFromOf } : {}),
     seed: async () => edit.seed ?? (a.identitySeed ? a.identitySeed(entityId) : null),
-    ...(writes.length > 1 ? { claim: false as const } : {}),
   });
-  let out = await writeOne(writes[0]);
-  for (const w of writes.slice(1)) {
-    if (out.result.status === "invalid" || out.result.status === "conflict") break;
-    const next = await writeOne(w);
-    out = {
-      result: next.result.status === "unchanged" && out.result.status === "applied" ? out.result : next.result,
-      resolved: { ...out.resolved, ...next.resolved }, rejected: [...out.rejected, ...next.rejected],
-    };
-  }
-  // An edit made of two writes is one operation: it is claimed once, with the answer the caller gets, and only when
-  // both landed whole. Claimed after the first, a replay would answer the version before the second, and a retry of
-  // an edit whose second write was refused would never write it.
-  if (writes.length > 1 && !out.rejected.length && out.result.status !== "invalid" && out.result.status !== "conflict") {
-    await claimOp(s, { orgId: a.orgId, object: a.object, streamId: entityId, key: a.key, values: edit.values }, out.result);
-  }
   // An edited email or domain becomes this stream's identity through its unique claim (syncUniqueClaims in
   // lib/objects/write.ts), from the value the record resolves to, so a replayed older edit never restores one.
   return { ...out, entityId };
@@ -785,8 +775,9 @@ export async function writeRecordLifecycle(
  * record-service row is the register's copy (docs/cp0-object-layer.md, "One
  * register"): fields the ledger tracks go only to the ledger, and the projector
  * writes them back to the row; a field only the service keeps (a contact's
- * triage status) goes to the service, and one both keep (a contact's
- * emailStatus) to both.
+ * triage status) goes to the service. A field the projector took over at
+ * HANDOVER_CONTRACT (a contact's emailStatus) goes to both while the service is
+ * older than that, and to the register alone on a row nobody has worked.
  */
 export interface RecordEditPorts {
   object: PartyObject;
@@ -796,6 +787,12 @@ export interface RecordEditPorts {
    * service mid-deploy, or the fake), the row is also sent the ledger's fields.
    */
   register: boolean;
+  /**
+   * Whether the record service's projector owns the handed-over fields (lib/objects/registerKept.ts, contract
+   * HANDOVER_CONTRACT): it refuses records/edit of them on a linked row, so a worked record's edit of one goes to the
+   * ledger alone.
+   */
+  handedOver?: boolean;
   /** The edit holds only while the record has the values it expects (`expect`): without the register, the ledger's check runs before the row is written. */
   conditional?: boolean;
   /** The version the record's stream must be at, 0 for none yet, compared in the ledger's transaction (docs/object-contract.md D7). */
@@ -830,13 +827,16 @@ export class EditConflictError extends Error {
 export const versionConflict = (currentVersion: number, expectedVersion: number) =>
   new ConvexError({ code: "version_conflict", message: `The record is at version ${currentVersion}, not ${expectedVersion}`, currentVersion, expectedVersion });
 
-/** A patch split into what the ledger tracks and what the record service keeps: a field both keep is in both. */
-export function splitRecordPatch(object: PartyObject, patch: Readonly<RecordPatch>): { ledger: RecordPatch; service: RecordPatch } {
+/**
+ * A patch split into what the ledger tracks and what the record service keeps. A ledger field `keptToo` names is in
+ * both (a handed-over field the register still takes). A Salesforce sync names none: no mapping carries one.
+ */
+export function splitRecordPatch(object: PartyObject, patch: Readonly<RecordPatch>, keptToo: (field: string) => boolean = () => false): { ledger: RecordPatch; service: RecordPatch } {
   const ledger: RecordPatch = {};
   const service: RecordPatch = {};
   for (const [field, value] of Object.entries(patch)) {
     if (isLedgerEditField(object, field)) ledger[field] = value;
-    if (!isLedgerEditField(object, field) || isRegisterKept(object, field)) service[field] = value;
+    if (!isLedgerEditField(object, field) || keptToo(field)) service[field] = value;
   }
   return { ledger, service };
 }
@@ -853,16 +853,21 @@ export function splitRecordPatch(object: PartyObject, patch: Readonly<RecordPatc
 export async function editPartyRecord(ports: RecordEditPorts): Promise<EditResponse> {
   const { patch, refused, version: current } = await ports.check();
   if (refused.length) throw new ConvexError(refusal(refused));
-  const split = splitRecordPatch(ports.object, patch);
-  // The projector writes back only `owned`. A register-kept field reaches the ledger only on a record already worked
-  // (version above 0), so on its own it never promotes a row.
-  const owned: RecordPatch = Object.fromEntries(Object.entries(split.ledger).filter(([field]) => !isRegisterKept(ports.object, field)));
+  const expected = ports.expectedVersion;
+  // A handed-over field (emailStatus) is the register's too while the service is older than HANDOVER_CONTRACT, and on a
+  // row nobody has worked when it is all the edit writes (a miss): an owning service is never sent it ahead of the ledger.
+  // A write that carries another ledger field promotes the row, so it is the ledger's whole: the projector writes both back.
+  const promotes = Object.keys(patch).some((field) => isLedgerEditField(ports.object, field) && !isHandedOver(ports.object, field));
+  const keptToo = (field: string) => isHandedOver(ports.object, field) && !(ports.handedOver && (current > 0 || expected !== undefined || promotes));
+  const split = splitRecordPatch(ports.object, patch, keptToo);
+  // The projector writes back only `owned`. A field the register keeps too reaches the ledger only on a record already
+  // worked (version above 0), so on its own it never promotes a row.
+  const owned: RecordPatch = Object.fromEntries(Object.entries(split.ledger).filter(([field]) => !keptToo(field)));
   const projected = Object.keys(owned).length > 0;
   const ledger = projected || current > 0 ? split.ledger : {};
   const ledgerFields = Object.keys(ledger).length > 0;
-  const expected = ports.expectedVersion;
   if (expected !== undefined) {
-    // A field the record service keeps (a contact's status, and its emailStatus until the projector owns it) is not checked against a version.
+    // A field the record service keeps (a contact's status; emailStatus on a service older than HANDOVER_CONTRACT) is not checked against a version.
     const unversioned = Object.keys(split.service);
     if (unversioned.length) throw new ConvexError(`${unversioned.join(", ")} cannot be sent with expectedVersion`);
     if (!ledgerFields && current !== expected) throw versionConflict(current, expected);
@@ -887,7 +892,7 @@ export async function editPartyRecord(ports: RecordEditPorts): Promise<EditRespo
   const { rejected: refusedNow, version, deferred, conflict } = await ports.ledger(ledger, ports.register ? undefined : response.at, response.at);
   if (conflict) throw conflicted(version);
   // A record whose history is still moving onto the ledger has no stream yet, and the row already holds its register-kept fields.
-  const rejected = deferred ? refusedNow.filter((e) => !isRegisterKept(ports.object, e.field)) : refusedNow;
+  const rejected = deferred ? refusedNow.filter((e) => !keptToo(e.field)) : refusedNow;
   if (rejected.length) throw new ConvexError(`Not saved: ${refusal(rejected)}. Resolve that and retry the edit.`);
   if (ports.register && projected) {
     // A deferred edit has no entry for the projector to write back: the row, still unlinked, takes it directly.
@@ -926,12 +931,14 @@ export async function streamState(objects: ObjectReader, streamId: string): Prom
 export type RegisterEmailStatus = { recordId: string; streamId: string; emailStatus: string | null; at: number };
 
 /**
- * What one row came to. `held`: the stream's value is dated at or after the row's change, so it stays. `unknown`: a
- * value the registry has no option for. `merged`, `noStream`, `tooLong` and `failed` are rows skipped and reported:
+ * What one row came to. `held`: the stream's value is dated at or after the row's change, so it stays. `checked`: the
+ * stream holds a lookup's verdict, which outranks any copy (lib/canon/policy.ts CHECK_VERDICT_POLICY), so a copy would
+ * never win and could only hand the field to an older verdict; it is sampled, since a newer row value means a lookup
+ * or edit whose ledger half failed, which its retry lands. `unknown`: a value the registry has no option for. `merged`, `noStream`, `tooLong` and `failed` are rows skipped and reported:
  * merged into another record since the row was read, no stream, a stream too long to fold in a transaction, or a row
  * whose transaction failed on its own.
  */
-export type EmailStatusOutcome = "copied" | "same" | "held" | "unknown" | "merged" | "noStream" | "tooLong" | "failed";
+export type EmailStatusOutcome = "copied" | "same" | "held" | "checked" | "unknown" | "merged" | "noStream" | "tooLong" | "failed";
 
 /**
  * Copy a worked contact's register emailStatus onto its stream (docs/object-contract.md W4 step 2), null included, as
@@ -952,6 +959,7 @@ export async function copyRegisterEmailStatus(
   const on = emailStatusOn(await s.defWith(a.orgId, "contact", {}), state);
   if ((on.resolved ? on.value : null) === row.emailStatus) return "same";
   if (on.resolved && (on.at ?? 0) >= row.at) return "held";
+  if (state.fields.emailStatus?.candidates.some((f) => f.sourceKind === "enrichment")) return "checked";
   const out = await writeParty(s, {
     // Reasserted: a copy of a value an earlier copy said is a new fact dated at the row's change, not a confirmation of the old one.
     orgId: a.orgId, object: "contact", streamId: row.streamId, now: a.now, values: { emailStatus: row.emailStatus }, partial: true, reassert: true,

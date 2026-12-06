@@ -75,9 +75,12 @@ export function eventKind(version: number, body: EntryBody): "created" | "update
 
 const fieldIdOf = (def: ResolvedObjectDef, apiName: string) => def.byApiName.get(apiName)?.fieldId ?? null;
 
-/** Whether an entry might be the trigger's change, from the entry alone. A change to a field the register still keeps is none. */
-export function mayTrigger(trigger: Trigger, def: ResolvedObjectDef, version: number, entry: EntryBody): boolean {
-  const body = outwardBody(def.apiName, entry);
+/**
+ * Whether an entry might be the trigger's change, from the entry alone. A copy of a register row's value, and a change
+ * to a field the register still keeps, is none (lib/objects/registerKept.ts outwardBody).
+ */
+export function mayTrigger(trigger: Trigger, def: ResolvedObjectDef, version: number, entry: EntryBody, source: Pick<EntrySource, "kind" | "ref">): boolean {
+  const body = outwardBody(def.apiName, entry, source);
   if (!body) return false;
   const kind = eventKind(version, body);
   if (kind !== trigger.kind) return false;

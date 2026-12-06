@@ -1,8 +1,9 @@
 /**
- * Census: until the narrow step of docs/object-contract.md W4, a change to a field the register still keeps (a contact's
- * emailStatus) is no change of the record to anything a workspace sees. One rule decides it, lib/objects/registerKept.ts
- * outwardBody. This lists every reader of ledger entries and fails on one that is neither routed through the rule nor
- * named here as internal, and checks that the rule's pure consumers drop such a change.
+ * Census: what a workspace sees of its ledger entries is decided by one rule, lib/objects/registerKept.ts outwardBody.
+ * A copy of a register row's value onto its stream (records:backfillContactEmailStatus) is no change of the record, and
+ * neither is a change to a field the register still keeps (none since W4's narrow step). This lists every reader of
+ * ledger entries and fails on one that is neither routed through the rule nor named here as internal, and checks what
+ * the rule's pure consumers see.
  */
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -63,25 +64,23 @@ test("every reader of ledger entries is routed through outwardBody or named as i
 });
 
 const def = resolveObjectDef(STANDARD_OBJECTS.contact);
-const verdict: EntryBody = { kind: "assert", status: "accepted", assertions: [{ fieldId: "emailStatus" as never, value: "valid" }] };
-const mixed: EntryBody = { kind: "assert", status: "accepted", assertions: [{ fieldId: "emailStatus" as never, value: "valid" }, { fieldId: "title" as never, value: "CTO" }] };
-const entry = (body: EntryBody) => ({ object: "contact", version: 4, seq: 9, shard: 1, observedAt: 1_000, body });
+const status = (value: string): EntryBody => ({ kind: "assert", status: "accepted", assertions: [{ fieldId: "emailStatus" as never, value }] });
+const copy = { kind: "import" as const, ref: "register:contact:con_1" };
+const lookup = { kind: "enrichment" as const, ref: "hunter:call_1" };
+const entry = (body: EntryBody, source: { kind: "import" | "enrichment"; ref: string }) => ({ object: "contact", version: 4, seq: 9, shard: 1, observedAt: 1_000, source, body });
 
-test("a change to a register-kept field alone is no event, trigger or history entry", () => {
-  assert.equal(outwardBody("contact", verdict), null);
-  assert.equal(eventOf(entry(verdict), def, "con_1"), null);
-  assert.equal(mayTrigger({ kind: "updated" }, def, 4, verdict), false);
-  assert.equal(mayTrigger({ kind: "updated", field: "emailStatus" }, def, 4, mixed), false);
-  const decided: EntryBody = { kind: "decide", decisions: [{ status: "accepted", fact: { fieldId: "emailStatus", value: "valid" } }] } as never;
-  assert.equal(outwardBody("contact", decided), null);
-  // An account or deal has no register-kept field: its body passes through as it is.
-  assert.equal(outwardBody("deal", verdict), verdict);
+test("a copy of the register's value onto a stream is no event, trigger or history entry", () => {
+  assert.equal(outwardBody("contact", status("valid"), copy), null);
+  assert.equal(eventOf(entry(status("valid"), copy), def, "con_1"), null);
+  assert.equal(mayTrigger({ kind: "updated" }, def, 4, status("valid"), copy), false);
+  // A promotion's seed from the row is an import too, but under `record:`: it opens the stream, a real creation.
+  assert.notEqual(outwardBody("contact", status("valid"), { kind: "import", ref: "record:contact:con_1" }), null);
 });
 
-test("beside other changes, a register-kept field is left out of the event and the trigger's comparison", () => {
-  const event = eventOf(entry(mixed), def, "con_1");
-  assert.deepEqual([event?.event, event?.changedFields, event?.values], ["record.updated", ["title"], { title: "CTO" }]);
-  assert.equal(mayTrigger({ kind: "updated" }, def, 4, mixed), true);
-  // The title was said again unchanged and only emailStatus moved: no field the rule compares changed.
-  assert.equal(triggerFires({ kind: "updated" }, def, { title: "CTO", emailStatus: "found" }, { title: "CTO", emailStatus: "valid" }).fires, false);
+test("after the narrow step, a lookup's emailStatus is a change of the record like any other field", () => {
+  const hit: EntryBody = { kind: "assert", status: "accepted", assertions: [{ fieldId: "email" as never, value: "a@b.co" }, { fieldId: "emailStatus" as never, value: "valid" }] };
+  const event = eventOf(entry(hit, lookup), def, "con_1");
+  assert.deepEqual([event?.event, event?.changedFields], ["record.updated", ["email", "emailStatus"]]);
+  assert.equal(mayTrigger({ kind: "updated", field: "emailStatus" }, def, 4, status("invalid"), lookup), true);
+  assert.equal(triggerFires({ kind: "updated" }, def, { emailStatus: "found" }, { emailStatus: "valid" }).fires, true);
 });

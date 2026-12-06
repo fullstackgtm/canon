@@ -8,7 +8,7 @@
  * (lib/agents/webhook.ts): `X-Canon-Timestamp` and
  * `X-Canon-Signature: v1=<hex HMAC-SHA256(secret, "<timestamp>.<raw body>")>`.
  */
-import type { EntryBody } from "./objects/fold.ts";
+import type { EntryBody, EntrySource } from "./objects/fold.ts";
 import type { ObjectDef } from "./objects/registry.ts";
 import { outwardBody } from "./objects/registerKept.ts";
 import { ipIsPrivate } from "../../engine/src/portable/ipAddress.ts";
@@ -16,7 +16,7 @@ import { ipIsPrivate } from "../../engine/src/portable/ipAddress.ts";
 export const RECORD_EVENTS = ["record.created", "record.updated", "record.deleted", "record.restored"] as const;
 export type RecordEvent = (typeof RECORD_EVENTS)[number];
 
-export type EventEntry = { object: string; version: number; seq: number; shard: number; observedAt: number; body: EntryBody; redactedAt?: number };
+export type EventEntry = { object: string; version: number; seq: number; shard: number; observedAt: number; source: EntrySource; body: EntryBody; redactedAt?: number };
 export type RecordEventBody = {
   event: RecordEvent;
   object: string;
@@ -33,15 +33,16 @@ export type RecordEventBody = {
 /**
  * The event a ledger entry is, or null when it is not one. Only accepted
  * changes count: a proposal waiting for review, a rejection, a re-observation
- * with no change, a merge, an erasure and a change to a field the register
- * still keeps (lib/objects/registerKept.ts) produce nothing. A record's first
+ * with no change, a merge, an erasure, a copy of a register row's value and a
+ * change to a field the register still keeps (lib/objects/registerKept.ts)
+ * produce nothing. A record's first
  * entry is its creation; later asserts and accepted decisions are updates.
  * `values` holds the new value of each changed field, by apiName.
  */
 export function eventOf(entry: EventEntry, def: ObjectDef | undefined, recordId: string): RecordEventBody | null {
   if (entry.redactedAt !== undefined || !def) return null;
   const apiName = (fieldId: string) => def.fields.find((f) => f.fieldId === fieldId)?.apiName ?? fieldId;
-  const body = outwardBody(entry.object, entry.body);
+  const body = outwardBody(entry.object, entry.body, entry.source);
   if (!body) return null;
   let event: RecordEvent;
   const values: Record<string, unknown> = {};

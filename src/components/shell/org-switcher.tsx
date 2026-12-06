@@ -2,10 +2,10 @@
 
 import { useOrganization, useOrganizationList, useUser } from "@clerk/nextjs";
 import { useRouter } from "next/navigation";
-import { useQuery } from "convex/react";
+import { useMutation, useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import { Building2, Check, ChevronsUpDown, Loader2, Plus } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { toast } from "@/lib/toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 import {
@@ -27,6 +27,62 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 
+/**
+ * Other pages (Settings → Workspace) open the switcher's New workspace dialog through this event, so the dialog
+ * and its Clerk calls live only here, where Clerk is known to be configured.
+ */
+const NEW_WORKSPACE_EVENT = "canon-new-workspace";
+// The shell mounts a switcher in the sidebar and another in the mobile drawer, which unmounts on close, so this
+// state is shared across instances: a count of switchers that can create, and the research waiting to start.
+const listeners = new Set<() => void>();
+const notify = () => listeners.forEach((listener) => listener());
+const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+let creators = 0;
+/** True when a mounted switcher can create a workspace: Clerk is configured and allows this user to create one. */
+export function useCanCreateWorkspace() {
+  return useSyncExternalStore(subscribe, () => creators > 0, () => false);
+}
+export function openNewWorkspaceDialog() {
+  window.dispatchEvent(new Event(NEW_WORKSPACE_EVENT));
+}
+
+/** A name that reads as a web domain ("thetradedesk.com", "https://www.acme.io/"); the server re-checks it. */
+export function domainFromWorkspaceName(name: string): string | null {
+  const host = name.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/+$/, "").replace(/^(www\.)+/, "");
+  return /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.[a-z]{2,}$/.test(host) ? host : null;
+}
+
+/** A new workspace named after a domain, waiting for its Canon row before its research starts. */
+type PendingResearch = { clerkOrgId: string; domain: string };
+const PENDING_KEY = "canon-new-workspace-research";
+let pendingLoaded = false;
+let pendingResearch: PendingResearch | null = null;
+/** Started once per workspace in this tab, whichever switcher sees its row first. */
+const researchStarted = new Set<string>();
+function getPending(): PendingResearch | null {
+  if (!pendingLoaded && typeof window !== "undefined") {
+    pendingLoaded = true;
+    try {
+      const raw = window.sessionStorage.getItem(PENDING_KEY);
+      pendingResearch = raw ? (JSON.parse(raw) as PendingResearch) : null;
+    } catch {
+      pendingResearch = null;
+    }
+  }
+  return pendingResearch;
+}
+function setPending(value: PendingResearch | null) {
+  pendingLoaded = true;
+  pendingResearch = value;
+  try {
+    if (value) window.sessionStorage.setItem(PENDING_KEY, JSON.stringify(value));
+    else window.sessionStorage.removeItem(PENDING_KEY);
+  } catch {
+    // Storage blocked: the research still starts while this tab stays open.
+  }
+  notify();
+}
+
 /** Workspace switcher. Only rendered when Clerk is configured. */
 export function OrgSwitcher({ collapsed }: { collapsed?: boolean }) {
   const { organization } = useOrganization();
@@ -40,6 +96,18 @@ export function OrgSwitcher({ collapsed }: { collapsed?: boolean }) {
   const [switching, setSwitching] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const canCreate = Boolean(createOrganization) && user?.createOrganizationEnabled !== false;
+  useEffect(() => {
+    if (!canCreate) return;
+    creators += 1;
+    notify();
+    return () => { creators -= 1; notify(); };
+  }, [canCreate]);
+  useEffect(() => {
+    if (!canCreate) return;
+    const open = () => setCreating(true);
+    window.addEventListener(NEW_WORKSPACE_EVENT, open);
+    return () => window.removeEventListener(NEW_WORKSPACE_EVENT, open);
+  }, [canCreate]);
   const handleSwitch = async (orgId: string) => {
     if (orgId === organization?.id || !setActive || switching) return;
     setSwitching(orgId);
@@ -58,6 +126,30 @@ export function OrgSwitcher({ collapsed }: { collapsed?: boolean }) {
   const canonName = canonOrg && canonOrg.clerkOrgId === organization?.id ? canonOrg.name : undefined;
   const nameFor = (id: string, clerkName: string) => (id === organization?.id && canonName) || clerkName;
   const label = organization ? nameFor(organization.id, organization.name) : "Select workspace";
+
+  // A workspace named after a domain researches that domain once Canon has its row (the Clerk webhook can lag a
+  // few seconds): save it as the company domain, so research doesn't fall back to the creator's email domain,
+  // then start the ICP suggestion from it.
+  const updateSettings = useMutation(api.organizations.updateSettings);
+  const requestIcp = useMutation(api.icpSuggestions.request);
+  const pending = useSyncExternalStore(subscribe, getPending, () => null);
+  useEffect(() => {
+    if (!pending || !canonOrg || canonOrg.clerkOrgId !== pending.clerkOrgId || researchStarted.has(pending.clerkOrgId)) return;
+    researchStarted.add(pending.clerkOrgId);
+    const { domain } = pending;
+    void (async () => {
+      try {
+        await updateSettings({ domain });
+        const suggestionId = await requestIcp({});
+        if (suggestionId) void toast.success(`Researching ${domain} to suggest an ICP.`);
+        router.push("/dashboard/icps");
+      } catch (e) {
+        void toast.error(getErrorMessage(e) || `Couldn't start research on ${domain}. Set the domain in Settings → Workspace.`);
+      } finally {
+        setPending(null);
+      }
+    })();
+  }, [pending, canonOrg, updateSettings, requestIcp, router]);
 
   return (
     <div className="border-b border-sidebar-border px-2 py-2">
@@ -125,6 +217,8 @@ export function OrgSwitcher({ collapsed }: { collapsed?: boolean }) {
           onCreate={async (name) => {
             // Only creation errors reach the dialog's retry; a failed switch must not create a second workspace.
             const org = await createOrganization({ name });
+            const domain = domainFromWorkspaceName(name);
+            if (domain) setPending({ clerkOrgId: org.id, domain });
             try {
               await setActive({ organization: org.id });
               router.push("/dashboard");
@@ -176,7 +270,8 @@ function NewWorkspaceDialog({
             <DialogTitle>New workspace</DialogTitle>
             <DialogDescription>
               A separate workspace with its own records, settings and integrations. Nothing is shared with
-              your current workspace, and you can switch back any time.
+              your current workspace, and you can switch back any time. Name it after a company domain, like
+              acme.com, and Canon researches that company to suggest an ICP.
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-2">

@@ -64,8 +64,9 @@ moment, so a version read from a List may answer 409 after your own write.
 A company's or person's version moves when a field people edit changes,
 from any source, and when it is archived or restored. Fill-only creates, ICP
 scores do not move it, so `expectedVersion` does not guard them. A person's
-`emailStatus` moves a worked one's version but cannot be sent with
-`expectedVersion` yet.
+`emailStatus` is a field like the others: it moves a worked one's version, may be
+sent with `expectedVersion`, and is listed and filtered on the people list. A
+work-email lookup changes it, and its email when one was found, in one write.
 
 A user field, such as `ownerId` or a deal's `primaryRepId`, takes the id of an
 active member of the workspace. A lookup takes the id of a record of its object

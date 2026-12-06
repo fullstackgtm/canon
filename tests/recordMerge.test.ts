@@ -196,4 +196,13 @@ test("each field keeps its most recent value by default, but never an agent's ov
     { id: "a", cells: { name: cell("Acme", "hubspot", 10), industry: cell("Software", "import", 10), title: cell(null, "import", 10) } },
     { id: "b", cells: { name: cell("Acme Inc.", "user", 20), industry: cell("SaaS", "agent_run", 30), title: cell("CTO", "agent_run", 5) } },
   ]), { name: "b", industry: "a", title: "b" });
+  // A check's verdict picks as it resolves: the newest lookup's over a newer copy, unless a person set it last.
+  assert.deepEqual(defaultPicks(["emailStatus"], [
+    { id: "a", cells: { emailStatus: cell("invalid", "enrichment", 10) } },
+    { id: "b", cells: { emailStatus: cell("valid", "import", 20) } },
+  ], "contact"), { emailStatus: "a" });
+  assert.deepEqual(defaultPicks(["emailStatus"], [
+    { id: "a", cells: { emailStatus: cell("invalid", "enrichment", 10) } },
+    { id: "b", cells: { emailStatus: cell("catch_all", "user", 20) } },
+  ], "contact"), { emailStatus: "b" });
 });

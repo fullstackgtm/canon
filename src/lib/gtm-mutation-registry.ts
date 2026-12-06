@@ -4,6 +4,8 @@ export const gtmMutationRegistry = {
   "api.modules.revokeLink": api.modules.revokeLink,
   "api.modules.extendLink": api.modules.extendLink,
   "api.abm.addAccount": api.abm.addAccount,
+  "api.signalBacktest.setStrong": api.signalBacktest.setStrong,
+  "api.signalBacktest.run": api.signalBacktest.run,
   "api.audiences.update": api.audiences.update,
   "api.audiences.createFromIcp": api.audiences.createFromIcp,
   "api.agents.setOwner": api.agents.setOwner,
@@ -137,6 +139,7 @@ type ActionName = {
 
 const actionNames: Record<ActionName, true> = {
   "api.dealGapActions.checkNow": true,
+  "api.signalBacktest.run": true,
   "api.dealGapActions.scanMine": true,
   "api.dealGapActions.search": true,
   "api.enrichFreeFill.coverage": true,

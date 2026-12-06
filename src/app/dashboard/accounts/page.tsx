@@ -11,6 +11,7 @@ import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
 import type { AccountRow, AccountStatus } from "../../../../convex/lib/recordContract";
 import { explainFit, explainGates } from "../../../../convex/lib/fitExplain";
+import { priorityTier, TIER_PLAY, type PriorityTier, type SignalClass } from "../../../../convex/lib/signalBacktest";
 import { ViewFrame, ReadFailure, EmptyState, LoadingRows } from "@/components/dashboard";
 import { useDebouncedFilter, useListFilters } from "@/lib/list-filters";
 import { GrowthBadge, HeatBadge } from "@/components/crm/signals-ui";
@@ -107,6 +108,10 @@ function AccountsView() {
   const icps = (icpResult instanceof Error ? null : icpResult)?.icps ?? [];
   const icpName = (id: string) => icps.find((i) => i.key === id)?.name ?? "an ICP";
   const team = useQuery(api.users.list);
+  // Priority needs gates: fit is the gate, so a workspace scored on older weights has no tiers.
+  const strong = useQuery(api.signalBacktest.strong);
+  const tierOf = (row: AccountRow): PriorityTier | null =>
+    scoredWith?.gates && strong ? priorityTier((row.fit ?? 0) > 0, heat[signalDomain(row.domain)]?.classes ?? [], strong.classes) : null;
 
   const [rows, setRows] = useState<AccountRow[] | null>(null);
   // A worked company as it stands: a triage shows before the projector writes it back, and other people's edits arrive live.
@@ -136,7 +141,7 @@ function AccountsView() {
   // A chunk answers null for a role that sees only some companies: its heat comes from the action that admits them (CP14).
   const heatScoped = useAction(api.signals.heatByDomainScoped);
   const nullChunks = Object.entries(heatResults).filter(([, r]) => r === null).map(([k]) => k).join(",");
-  const [scopedHeat, setScopedHeat] = useState<{ key: string; heat: Record<string, { score: number; label: string; count: number; growth: string[] }> }>();
+  const [scopedHeat, setScopedHeat] = useState<{ key: string; heat: Record<string, { score: number; label: string; count: number; growth: string[]; classes?: SignalClass[] }> }>();
   useEffect(() => {
     if (!nullChunks) return;
     let on = true;
@@ -147,7 +152,7 @@ function AccountsView() {
     return () => { on = false; };
   }, [nullChunks, heatKey, heatScoped]);
   const freshHeat = useMemo(() => {
-    const merged: Record<string, { score: number; label: string; count: number; growth: string[] }> = {};
+    const merged: Record<string, { score: number; label: string; count: number; growth: string[]; classes?: SignalClass[] }> = {};
     let settled = true;
     for (const r of Object.values(heatResults)) {
       if (r === undefined) settled = false;
@@ -477,6 +482,7 @@ function AccountsView() {
                   <th className="min-w-24 px-3 py-2">Country</th>
                   {shown("revenue") && <th className="min-w-20 px-3 py-2">Revenue</th>}
                   <th className="min-w-28 px-3 py-2">Fit</th>
+                  {scoredWith?.gates && <th className="min-w-28 px-3 py-2" title="Fit is the gate; signals raise priority (Signals and priorities on the ICPs page)">Priority</th>}
                   {shown("heat") && <th className="min-w-14 px-3 py-2">Heat</th>}
                   {shown("growth") && <th className="min-w-16 px-3 py-2" title="Growth signals: hiring, site updated, blogging, social">Growth</th>}
                   <th className="min-w-24 px-3 py-2">Status</th>
@@ -523,6 +529,7 @@ function AccountsView() {
                       {row.revenueSource === "estimate" && <span className="ml-1 text-xs font-medium text-muted-foreground">est.</span>}
                     </td>}
                     <td className="px-3 py-2"><FitBar fit={row.fit} explanation={scoredWith ? (scoredWith.gates ? explainGates(row, scoredWith.gates, row.fit, icpName) : explainFit(row, scoredWith.weights, row.fit)) : null} /></td>
+                    {scoredWith?.gates && <td className="px-3 py-2"><PriorityBadge tier={tierOf(row)} /></td>}
                     {shown("heat") && <td className="px-3 py-2"><HeatBadge heat={heat[signalDomain(row.domain)]} /></td>}
                     {shown("growth") && <td className="px-3 py-2"><GrowthBadge growth={heat[signalDomain(row.domain)]?.growth} /></td>}
                     <td className="px-3 py-2">
@@ -566,4 +573,17 @@ function AccountsView() {
       )}
     </ViewFrame>
   );
+}
+
+const TIER_TONE: Record<PriorityTier, string> = {
+  full: "border-emerald-600/40 text-emerald-700 dark:text-emerald-400",
+  light: "border-amber-500/50 text-amber-700 dark:text-amber-400",
+  nurture: "border-border text-foreground",
+  off: "border-transparent text-muted-foreground",
+};
+
+function PriorityBadge({ tier }: { tier: PriorityTier | null }) {
+  if (!tier) return <span className="text-muted-foreground">—</span>;
+  const { label, play } = TIER_PLAY[tier];
+  return <span title={play} className={`inline-block whitespace-nowrap border px-1.5 py-0.5 text-xs ${TIER_TONE[tier]}`}>{label}</span>;
 }

@@ -24,6 +24,7 @@ import {
   type RecordAccountSnapshot, type RecordContactSnapshot,
 } from "../canon/partyLedger.ts";
 import { planDealCreate, type DealCreateInput, type Pipeline } from "../pipelines.ts";
+import { isCheckVerdict } from "../canon/policy.ts";
 import { isCustomField, REGISTER_COLUMNS } from "./listSpec.ts";
 import { coerce, DEAL_ROLES, isMultiValueType, type CoerceError, type DealRole, type FieldDef, type ResolvedObjectDef } from "./registry.ts";
 
@@ -133,14 +134,15 @@ const IMPORT_LABELS: Readonly<Record<ImportObject, Readonly<Record<string, strin
 /**
  * The fields a CSV may fill: the register's columns (a deal's own) and the
  * object's custom fields that are not archived, less users (a Canon user, not
- * a CSV value) and lookups (a record id, not a CSV value).
+ * a CSV value), lookups (a record id, not a CSV value) and a check's verdict
+ * (a contact's emailStatus, which a lookup sets: lib/canon/policy.ts).
  */
 export function importableFields(object: ImportObject, def: ResolvedObjectDef): FieldDef[] {
   // Deals are written through their scalar writer (csvImports.ts factValues), so a deal import leaves list-valued fields out.
   const listValued = (f: FieldDef) => f.type === "multipicklist" || isMultiValueType(f.type);
   const has = (f: FieldDef) => (object === "deal" ? DEAL_FIELDS.has(f.apiName) : Object.hasOwn(REGISTER_COLUMNS[object], f.fieldId))
     || (isCustomField(f) && f.archivedAt === undefined && f.type !== "lookup" && f.type !== "formula" && !(object === "deal" && listValued(f)));
-  return def.fields.filter((f) => !f.system && f.type !== "user" && has(f));
+  return def.fields.filter((f) => !f.system && f.type !== "user" && !isCheckVerdict(object, f.apiName) && has(f));
 }
 
 /**

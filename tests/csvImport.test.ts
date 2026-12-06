@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { autoMap, classify, classifyDeals, cleanCell, companyCells, dayFirstColumn, matchCompanies, normalizeDay, parseCsv, readRows, summarize, type ImportMatch } from "../convex/lib/objects/csvImport.ts";
+import { autoMap, classify, classifyDeals, cleanCell, companyCells, dayFirstColumn, importColumns, matchCompanies, normalizeDay, parseCsv, readRows, summarize, type ImportMatch } from "../convex/lib/objects/csvImport.ts";
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
 import { resolvePipelines } from "../convex/lib/pipelines.ts";
 
@@ -185,4 +185,9 @@ test("a deal's close date imports from an Excel-saved file, and a day-first colu
   const euRows = readRows("deal", deal, autoMap("deal", deal, eu[0]), eu, pipelines);
   assert.deepEqual(euRows.map((r) => (r.kind === "read" ? r.values.closeDate : r.kind)), ["2026-04-03", "2026-04-25"]);
   assert.equal(cleanCell("deal", deal.byApiName.get("closeDate")!, "not a date"), "not a date");
+});
+
+test("a CSV fills a person's email but never their email status, which a lookup sets", () => {
+  const columns = importColumns("contact", resolveObjectDef(STANDARD_OBJECTS.contact)).map((c) => c.apiName);
+  assert.ok(columns.includes("email") && !columns.includes("emailStatus"), columns.join(", "));
 });

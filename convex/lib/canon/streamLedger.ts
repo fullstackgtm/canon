@@ -180,6 +180,8 @@ export type StreamWrite = Omit<StreamTarget, "attributes"> & {
   actor: FactActor;
   /** The source's snapshot time (a provider's last-modified stamp). */
   validFrom?: number;
+  /** A valid time for some fields (by apiName) in place of `validFrom` (SaveCommand `validFromOf`). */
+  validFromOf?: Readonly<Record<string, number>>;
   values: Record<string, unknown>;
   now: number;
   evidence?: string;
@@ -249,7 +251,7 @@ export async function appendWrite(s: StreamStores, w: StreamWrite): Promise<Stre
     orgId: w.orgId, def: w.def, source: w.source, actor: w.actor, now: w.now, ...(w.evidence !== undefined ? { evidence: w.evidence } : {}),
     ...(w.mayWrite ? { mayWrite: w.mayWrite } : {}), ...(w.acceptedBy ? { acceptedBy: w.acceptedBy } : {}), ...(w.crmFollows ? { crmFollows: w.crmFollows } : {}),
     ...(s.fieldClaims ? { fieldClaims: s.fieldClaims } : {}),
-  }, { op: "update", streamId: w.streamId, values, ...(w.validFrom !== undefined ? { validFrom: w.validFrom } : {}), ...(w.partial || rejected.some((e) => e.retryable) ? { partial: true as const } : {}), ...(w.reassert ? { reassert: true as const } : {}) });
+  }, { op: "update", streamId: w.streamId, values, ...(w.validFrom !== undefined ? { validFrom: w.validFrom } : {}), ...(w.validFromOf ? { validFromOf: w.validFromOf } : {}), ...(w.partial || rejected.some((e) => e.retryable) ? { partial: true as const } : {}), ...(w.reassert ? { reassert: true as const } : {}) });
   // Each stage (ownership, then unique claims) can refuse different fields; leave each out until the rest lands.
   let result = await run();
   while (result.status === "invalid" && result.errors.some((e) => e.field in values)) {

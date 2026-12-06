@@ -288,6 +288,7 @@ export const ARCHIVE_TABLES = {
   signalWatch: local(),
   signalBoards: local("a cache of each domain's job board"),
   accountSignals: data("by_orgId_and_domain_and_trigger"),
+  signalPriorities: data("by_orgId"),
   observations: ledger("by_orgId_subjectDomain_observedAt"),
   observationHeads: derived("replaying observations"),
   // The proposals and decisions behind field values, and the only place `verification` lives.

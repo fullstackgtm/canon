@@ -6,8 +6,8 @@
 // fields only from the ledger: the projector calls writeBackRegister in the same
 // transaction that applies the stream's entries, so the row, its field history
 // and the outbox move together. Derived and TAM-only columns (fit, segments,
-// revenue estimates, traits, sfId, emailStatus, a contact's status) stay the
-// service's own.
+// revenue estimates, traits, sfId, a contact's status) stay the service's own.
+// A contact's emailStatus became the ledger's at 1.58.0.
 import { createHash } from "node:crypto";
 import type { DuckDBConnection } from "@duckdb/node-api";
 import { project, type FoldState } from "./core/objects/fold.ts";
