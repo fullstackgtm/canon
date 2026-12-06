@@ -8,6 +8,7 @@ import { actionArgumentText } from "../scripts/lib/mcp-action-description.ts";
 import { canonTools, toolResultText } from "../src/app/mcp/_canonTools.ts";
 import { canonCallTool, canonJobTool, METHOD_COVERS } from "../src/app/mcp/_canonCallTool.ts";
 import { allMethods, CUSTOM, methodAction } from "../convex/lib/objects/methods.ts";
+import { RETIRED_TOOLS, retiredToolAnswer } from "../convex/lib/objects/retiredTools.ts";
 
 /** Records which Convex functions a tool calls, and how. */
 function fakeConvex(recordRefs?: boolean) {
@@ -58,9 +59,9 @@ const READ_ACTIONS = new Set([
 ]);
 
 test("the error probe still reads argument names from tier-tagged action descriptions", () => {
-  const duplicates = canonTools.find((t) => t.name === "canon_duplicates")!;
-  assert.match(actionArgumentText(duplicates.description, "preview_merge"), /object, ids/);
-  assert.match(actionArgumentText(duplicates.description, "merge"), /survivorId, loserIds/);
+  const activities = canonTools.find((t) => t.name === "canon_activities")!;
+  assert.match(actionArgumentText(activities.description, "for_record"), /object: .*, id/);
+  assert.match(actionArgumentText(activities.description, "log"), /object: .*values: /);
 });
 
 test("flat read tools dispatch only audited reads", async () => {
@@ -128,8 +129,48 @@ test("every tool has a title and every grouped action exposes its risk", () => {
       assert.equal(tool.riskFor!({ action }), risk);
     }
   }
-  const duplicates = canonTools.find((t) => t.name === "canon_duplicates")!;
-  assert.deepEqual(duplicates.actionRisks, { list: "read", dismiss: "write", preview_merge: "read", merge: "dangerous", undo: "dangerous" });
+  const play = canonTools.find((t) => t.name === "canon_deal_play")!;
+  assert.equal(play.actionRisks!.remove_step, "dangerous");
+});
+
+test("the retired tools are gone, and each of their actions maps to methods canon_call runs with the arguments they declare", () => {
+  const names = new Set(canonTools.map((t) => t.name));
+  for (const tool of Object.keys(RETIRED_TOOLS)) assert.equal(names.has(tool), false, tool);
+  // canon_activities keeps the actions no method covers (history; a log about several leads or custom records).
+  assert.ok(names.has("canon_activities"));
+  for (const [tool, actions] of Object.entries(RETIRED_TOOLS)) {
+    for (const [action, { methods, call }] of Object.entries(actions)) {
+      const label = `${tool} ${action}`;
+      assert.ok(methods.length > 0, label);
+      for (const key of methods) {
+        const method = allMethods().find((m) => m.key === key);
+        assert.ok(method, `${label}: ${key}`);
+        assert.equal(method!.name, call.method, `${label}: ${key}`);
+        // canon_call's arguments: an object the method is on, its target, and only arguments the method declares.
+        assert.equal(z.object(canonCallTool.inputSchema).safeParse({ ...call, object: method!.object, ...(typeof call.id === "string" ? { id: "x" } : {}), ...(call.ids ? { ids: ["a", "b"] } : {}), args: {} }).success, true, label);
+        assert.equal(method!.decl.target === "record", typeof call.id === "string", `${label}: target`);
+        assert.equal(method!.decl.target === "records", call.ids !== undefined, `${label}: ids`);
+        const declared = Object.keys((method!.decl.args?.value ?? {}) as Record<string, unknown>);
+        for (const arg of Object.keys((call.args ?? {}) as Record<string, unknown>)) assert.ok(declared.includes(arg), `${label}: ${key} declares ${arg}`);
+      }
+      if (typeof call.object === "string" && !call.object.startsWith("<")) assert.deepEqual(new Set(methods.map((k) => k.split(".")[0])), new Set([call.object]), label);
+    }
+  }
+  // Every dangerous method that did a retired action is held by that action's old key (mcpApprovals.test.ts).
+  assert.deepEqual(allMethods().filter((m) => m.decl.risk === "dangerous" && !m.decl.heldAs).map((m) => m.key).sort(),
+    ["account.merge", "account.undoMerge", "contact.merge", "contact.undoMerge", "contact.unlinkAccount", "deal.removeRole"]);
+  assert.deepEqual(allMethods().filter((m) => m.decl.heldAs).map((m) => [m.key, m.decl.heldAs]), [["deal.replaceLineItems", "canon_delete_record"]]);
+});
+
+test("a retired tool's answer names its methods and canon_call's arguments, the same whatever it is passed, and runs nothing", () => {
+  for (const tool of Object.keys(RETIRED_TOOLS)) {
+    const answer = retiredToolAnswer(tool)!;
+    assert.match(answer, /was retired/);
+    assert.match(answer, /Nothing ran/);
+    for (const { call } of Object.values(RETIRED_TOOLS[tool]!)) assert.ok(answer.includes(`canon_call ${JSON.stringify(call)}`), `${tool}: ${call.method}`);
+  }
+  assert.equal(retiredToolAnswer("canon_activities"), null);
+  assert.equal(retiredToolAnswer("canon_call"), null);
 });
 
 test("update_record edits a worked account in one transaction, falls back to records.edit for the rest, and versions other objects", async () => {

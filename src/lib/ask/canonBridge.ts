@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod/v4";
 import type { AskTool } from "../../../convex/lib/ask/askLoop.ts";
 import { approvalArgsJson } from "../../../convex/lib/mcpApproval.ts";
+import { retiredToolAnswer } from "../../../convex/lib/objects/retiredTools.ts";
 import { actionOf, toolErrorMessage, toolResultText, toolResultValue, type CanonTool, type ToolRisk } from "../../app/mcp/_canonTools.ts";
 
 /** A dangerous call the model made, held in mcpApprovals until the person decides. */
@@ -71,6 +72,9 @@ function parse(tool: CanonTool, args: unknown): Record<string, unknown> {
 
 function find(tools: readonly CanonTool[], name: unknown): CanonTool {
   const tool = typeof name === "string" ? tools.find((t) => t.name === name) : undefined;
+  // A retired tool, named by a model or by a call held before it was retired: its methods, and nothing run.
+  const retired = !tool && typeof name === "string" ? retiredToolAnswer(name) : null;
+  if (retired) throw new Error(retired);
   if (!tool) throw new Error(`No canon tool ${String(name).slice(0, 60)}. The tools are listed in ${RUN_TOOL}'s description.`);
   return tool;
 }
@@ -192,7 +196,8 @@ export async function runHeld(
     // Refused before the call started: nothing ran.
     const message = error instanceof Error ? error.message : String(error);
     await deps.finish(`Not run: ${message}`).catch(() => {});
-    return { ...named, status: "failed", error: message.slice(0, 300) };
+    // Longer than a run's error: a retired tool's refusal lists the method for each of its actions, which the model needs whole.
+    return { ...named, status: "failed", error: message.slice(0, 2000) };
   }
   try {
     const result = await runCall(tool, args, deps.run);

@@ -1,11 +1,11 @@
 /**
- * Canon tools for the writes a record page makes between records: merging
- * duplicates, links between people and companies, roles on a deal, and
- * activities logged against several records.
+ * Canon tools for the work a record page does across records: automations, customizations, a deal's play and chat,
+ * market research, and activities logged against several records. Merges, links between people and companies, roles
+ * on a deal and finding people are record methods (canon_call); the tools that did them were retired
+ * (convex/lib/objects/retiredTools.ts).
  *
- * Same Convex functions the dashboard calls, run as the caller, so their role
- * checks apply unchanged (merge, undo and dismiss are admin or manager; the
- * rest are the page's). `args` passes through to the function's validator.
+ * Same Convex functions the dashboard calls, run as the caller, so their role checks apply unchanged. `args` passes
+ * through to the function's validator.
  */
 import { api } from "../../../convex/_generated/api.js";
 import type { CanonTool } from "./_canonTools.ts";
@@ -57,28 +57,6 @@ const automationsTool = groupTool(
 const relationTools: CanonTool[] = [
   automationsTool,
   groupTool(
-    "canon_duplicates",
-    "Find and merge duplicate companies and people (object: \"account\" | \"contact\"). Merging, undoing and dismissing need an admin or manager. Call preview_merge first: it shows each record's values with their source and the default pick per field.",
-    {
-      list: readAction(api.duplicates.list, "{ object } -> groups of probable duplicates"),
-      dismiss: a(api.duplicates.dismiss, "{ object, ids: string[] (2 to 8 records that are not duplicates) } -> null"),
-      preview_merge: readAction(api.recordMerges.preview, "{ object, ids: string[] } -> { fields, records, picks }"),
-      merge: dangerous(a(api.recordMerges.merge, "{ object, survivorId, loserIds: string[], picks: { <field apiName>: <id of the record whose value survives> } } -> { mergeId, survivorId }")),
-      undo: dangerous(a(api.recordMerges.undo, "{ mergeId } -> { kept: string[] }")),
-    },
-  ),
-  groupTool(
-    "canon_associations",
-    "Links between people and companies, and a company's parent. The first company a person is linked to is their primary.",
-    {
-      related: readAction(api.associations.related, "{ object: \"account\" | \"contact\", id } -> the record's people, companies and parent"),
-      link: a(api.associations.link, "{ contactId, accountId, primary?: boolean }"),
-      unlink: dangerous(a(api.associations.unlink, "{ contactId, accountId }")),
-      make_primary: a(api.associations.makePrimary, "{ contactId, accountId }"),
-      set_parent: a(api.associations.setParent, "{ accountId, parentId: string | null (null removes the parent) }"),
-    },
-  ),
-  groupTool(
     "canon_icp_winners",
     "Check whether your ICPs rank the workspace's real winners near the top, using only accounts and won deals the caller can see. Free, no provider calls. Each company counts once, ties share the middle percentile of their rank range. With fewer than ten won accounts returns needs-ten and no statistics. Uses the first 500 distinct won accounts at most and reports sampled when capped. Below the 60th percentile, review your ICPs' criteria.",
     { read: readAction(api.icpWinners.read, "{} -> { sampled, check: { status: needs-ten, required: 10, wonAccounts } | { status: ready, wonAccounts, totalAccounts, medianPercentile, topQuarter, below60 } } | null (no active ICP)") },
@@ -102,14 +80,6 @@ const relationTools: CanonTool[] = [
     },
   ),
   groupTool(
-    "canon_company_people",
-    "Find contacts for an approved company, only when a person asks. Read the estimate before starting. Up to five people, one credit per newly kept contact and five per valid work email. Starts a held, capped background run. Free QuickEnrich buyer titles, then anyone at the domain, website staff, signed Google owner replies and an Exa owner answer when needed. Paid steps are skipped with a note on local deployments. Keyword-first buyer roles with model reasoning, source links and quotes. Suppressed people and duplicates are never kept or charged. Only valid emails are sendable. No automatic runs.",
-    {
-      read: readAction(api.companyPeople.read, "{ accountId } -> { canFind, estimateCredits, limit, paid, run: null | { status, people: [{ contactId, fullName, title?, role: decision_maker | champion | other, reasoning, source, url, quote?, email, emailStatus, sendable }], sourceCounts, spentCredits, notes } }"),
-      start: a(api.companyPeople.start, "{ accountId, icpId? } -> runId (call only after presenting the estimate and the person requests Find people; repeated calls while running return the same run)"),
-    },
-  ),
-  groupTool(
     "canon_website_facts",
     "Facts Canon read from a company's public website, each with the page it came from: LinkedIn URL, social profiles, addresses, founding year (or the first Wayback capture), size clues (RDAP domain registration year, first seen on the web, location count, open roles grouped by field/technician, sales, engineering, operations or other, and physical operations with verbatim website sentences), role mailboxes, and up to 25 staff names with stated titles, source URLs and verbatim quotes. Size clues are evidence, never inferred headcount. recordSize carries only existing private CRM headcount with its record URL; no paid size provider is called. Public website facts are shared across workspaces; suppressed names are excluded. Staff comes only from the team page, or the homepage when no team page is found. staffModelStatus reports complete, skipped-no-key or failed for the additional model extraction. discoverySources contains source URLs and verbatim quotes from this workspace's approved market investigations. Reading a company that has none or whose read is over 90 days old starts a read: call again until reading is false.",
     {
@@ -124,18 +94,8 @@ const relationTools: CanonTool[] = [
     },
   ),
   groupTool(
-    "canon_deal_roles",
-    "The people on a deal and the role each plays (the buying committee). A deal is named by its stream id (the id canon_list_records returns for object \"deal\"). Roles: executive, n1, champion, user, procurement, security, signer, involved.",
-    {
-      for_deal: readAction(api.dealCommittee.forDeal, "{ streamId } -> the deal's people and roles"),
-      for_company: readAction(api.dealCommittee.forCompany, "{ companyId, domain?, stream? } -> the company's people across its deals"),
-      set_role: a(api.dealCommittee.setRole, "{ streamId, contactId, role, reason? } (adds the person to the deal if needed)"),
-      remove: dangerous(a(api.dealCommittee.removeFromDeal, "{ streamId, contactId }")),
-    },
-  ),
-  groupTool(
     "canon_deal_play",
-    "A deal's play: the control plane for working a large account (docs/deal-plays.md). get returns the brief, its cited evidence, the decision window, the account map with each person's thread (untouched, waiting, replied, engaged, quiet), the outreach plan (steps a touch completed are marked) and the keeper's flags with a proposed step for each. Write research you did with add_items: give each fact a sourceUrl and a quote copied exactly from that page, and Canon marks it verified when the quote is there. Persona, angle, why-now and the alpha are hypotheses. A deal is named by its stream id; roles are set with canon_deal_roles. Channels: linkedin, email, call, meeting, task, other. Item kinds: timeline, signal, competitor, risk, gap, discovery.",
+    "A deal's play: the control plane for working a large account (docs/deal-plays.md). get returns the brief, its cited evidence, the decision window, the account map with each person's thread (untouched, waiting, replied, engaged, quiet), the outreach plan (steps a touch completed are marked) and the keeper's flags with a proposed step for each. Write research you did with add_items: give each fact a sourceUrl and a quote copied exactly from that page, and Canon marks it verified when the quote is there. Persona, angle, why-now and the alpha are hypotheses. A deal is named by its stream id; roles are set with canon_call (deal.setRole). Channels: linkedin, email, call, meeting, task, other. Item kinds: timeline, signal, competitor, risk, gap, discovery.",
     {
       list: readAction(api.dealPlays.list, "{} -> every play on a deal you see: health, window, coverage, engaged people, replies owed, next touch, ownerId, closeDate, lastTouch (date and channel, as of the keeper check), stateSummary (qualification completeness, stage label and mismatch, top open objection and risk, main issue, generatedAt). Restricted roles receive null stateSummary and lastTouch with stateHidden true."),
       get: readAction(api.dealPlays.get, "{ streamId } -> the control plane, including state (summary, stage read, cited qualification, concerns and coverage) and stateRun. Its actions are what the workspace's deal page customization offers a person at the deal's stage, in the page's order: each with its label, the method here that does the same (null when only a person can, such as sending from their Gmail), and the shows and enabled conditions the page checks"),

@@ -54,6 +54,10 @@ and picklist values are option values from canon_describe_object, not labels.
 Propose workflow rules with canon_automations: an agent proposes, a person
 approves on the Automations page. Build views and reports with canon_views and
 canon_reports.
+What a record can do beyond a field update (merge duplicates, link a person to
+a company, set a deal's roles, find people or a work email) is a method:
+canon_describe_object lists an object's methods and their arguments, and
+canon_call runs one.
 
 ## Agent access (this server's surface)
 

@@ -4,6 +4,7 @@ import { withMcpAuth } from "../src/app/mcp/_auth.ts";
 import { getFunctionName } from "convex/server";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import { createCanonMcpHandler } from "../src/app/mcp/_handler.ts";
+import { RETIRED_TOOLS, retiredToolAnswer } from "../convex/lib/objects/retiredTools.ts";
 
 for (const revision of ["2026-07-28", "2025-11-25", "2025-06-18"]) test(`streamable HTTP ${revision} advertises action risks and returns schema-valid structured results`, async () => {
   const interval = globalThis.setInterval;
@@ -13,13 +14,14 @@ for (const revision of ["2026-07-28", "2025-11-25", "2025-06-18"]) test(`streama
     const me = { _id: "u1", _creationTime: 1, orgId: "o1", clerkUserId: "user_1", name: "Ada", email: "ada@example.test", role: "admin", isActive: true, createdAt: 1, title: "Engineer" };
     const deals = [{ _id: "d1", name: "Renewal", amount: 12345, currency: "USD", closeDate: "2026-12-01", isClosed: false, isWon: false }];
     let missing = false;
+    const convexCalls: string[] = [];
     const handler = withMcpAuth(createCanonMcpHandler({
       clientFor(caller) {
         assert.equal(caller?.extra?.clerkUserId, "user_1");
         return {
-          query: async (ref: never) => getFunctionName(ref) === "users:me" ? (missing ? null : me) : deals,
-          action: async (_ref: never) => null,
-          mutation: async (_ref: never) => null,
+          query: async (ref: never) => (convexCalls.push(getFunctionName(ref)), getFunctionName(ref) === "users:me" ? (missing ? null : me) : deals),
+          action: async (ref: never) => (convexCalls.push(getFunctionName(ref)), null),
+          mutation: async (ref: never) => (convexCalls.push(getFunctionName(ref)), null),
         } as never;
       },
       budgetFor(_caller, kind) { budgets.push(kind); return { allowed: true, limit: 100, resetSeconds: 60 }; },
@@ -44,9 +46,23 @@ for (const revision of ["2026-07-28", "2025-11-25", "2025-06-18"]) test(`streama
     const docs = await request("tools/call", { name: "get_docs", arguments: {} });
     assert.equal(docs.isError, undefined);
     assert.ok(docs.content[0].text.length > 0);
-    const duplicates = listed.find((t: { name: string }) => t.name === "canon_duplicates");
-    assert.deepEqual(duplicates.annotations, { readOnlyHint: false, destructiveHint: true, openWorldHint: false });
-    assert.match(duplicates.description, /- preview_merge \[read\]:/);
+    const play = listed.find((t: { name: string }) => t.name === "canon_deal_play");
+    assert.deepEqual(play.annotations, { readOnlyHint: false, destructiveHint: true, openWorldHint: false });
+    assert.match(play.description, /- get \[read\]:/);
+    // The retired tools are not listed; a call to one answers with its methods, whatever it is passed, and runs nothing.
+    for (const name of Object.keys(RETIRED_TOOLS)) {
+      assert.equal(listed.some((t: { name: string }) => t.name === name), false, name);
+      const before = convexCalls.length;
+      const answers = [];
+      for (const args of [{}, { action: "merge", args: { object: "account", survivorId: "acc_1", loserIds: ["acc_2"] } }, { action: "merge", args: { object: "account", survivorId: "acc_404", loserIds: ["acc_9"] } }, { kind: "email", accountId: "acc_1", contactId: "con_1" }]) {
+        const result = await request("tools/call", { name, arguments: args });
+        assert.equal(result.isError, true, name);
+        answers.push(result.content[0].text);
+      }
+      assert.equal(new Set(answers).size, 1, name);
+      assert.equal(answers[0], retiredToolAnswer(name));
+      assert.equal(convexCalls.length, before, `${name} reached Convex`);
+    }
     const signals = listed.find((t: { name: string }) => t.name === "canon_signals");
     assert.equal(signals.annotations.destructiveHint, false);
     for (const name of ["canon_whoami", "canon_list_deals"]) {
@@ -62,11 +78,11 @@ for (const revision of ["2026-07-28", "2025-11-25", "2025-06-18"]) test(`streama
     const miss = await request("tools/call", { name: "canon_whoami", arguments: {} });
     assert.equal(miss.structuredContent.found, false);
     assert.deepEqual(miss.structuredContent, JSON.parse(miss.content[0].text));
-    for (const action of ["list", "preview_merge", "dismiss", "merge"]) {
-      const result = await request("tools/call", { name: "canon_duplicates", arguments: { action, args: {} } });
-      assert.equal(budgets.at(-1), ["list", "preview_merge"].includes(action) ? "read" : "write");
+    for (const action of ["list", "get", "set_brief", "remove_step"]) {
+      const result = await request("tools/call", { name: "canon_deal_play", arguments: { action, args: {} } });
+      assert.equal(budgets.at(-1), ["list", "get"].includes(action) ? "read" : "write");
       assert.deepEqual(result.structuredContent, JSON.parse(result.content[0].text));
-      assert.equal(result.structuredContent[["list", "preview_merge"].includes(action) ? "found" : "ok"], ["list", "preview_merge"].includes(action) ? false : true);
+      assert.equal(result.structuredContent[["list", "get"].includes(action) ? "found" : "ok"], ["list", "get"].includes(action) ? false : true);
     }
   } finally { globalThis.setInterval = interval; }
 });
@@ -113,7 +129,7 @@ test("all registered calls pass the dangerous gate, and confirm executes only st
     assert.equal((await call(agent, "tools/call", { name: "canon_approvals", arguments: { action: "confirm", args: { id: "pending1" } } })).isError, true);
     const filtered = make("agent", false);
     assert.ok(!(await call(filtered, "tools/list", {})).tools.some((t: { name: string }) => t.name === "canon_gate_probe"));
-    assert.equal((await call(filtered, "tools/call", { name: "canon_duplicates", arguments: { action: "merge", args: {} } })).isError, true);
+    assert.equal((await call(filtered, "tools/call", { name: "canon_deal_play", arguments: { action: "remove_step", args: {} } })).isError, true);
     assert.ok((await call(filtered, "tools/list", {})).tools.some((t: { name: string }) => t.name === "canon_call"));
     assert.match((await call(filtered, "tools/call", { name: "canon_call", arguments: { object: "deal", id: "s1", method: "removeRole", args: { contactId: "con_1" } } })).content[0].text, /dangerous_tools=false/);
     assert.equal(runs, 2);

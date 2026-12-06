@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
-import { approvalMode, workspaceMode } from "../convex/lib/mcpApproval.ts";
+import { approvalMode, retireOverrides, workspaceMode } from "../convex/lib/mcpApproval.ts";
 
 const M = loadConvex(["mcpApprovals.ts"])["mcpApprovals.ts"];
 test("workspace mode and URL form an ordered floor with action-specific overrides", () => {
@@ -57,7 +57,7 @@ test("pending calls bind user, workspace and stored args; human decisions, expir
   } finally { if (old === undefined) delete process.env.CANON_SERVICE_JWT_ISSUER; else process.env.CANON_SERVICE_JWT_ISSUER = old; }
 });
 
-test("an agent's dangerous record-API change is refused where the workspace holds it; a person's session is not", async () => {
+test("an agent's dangerous record-API change is refused where the workspace holds it, by an old key not yet moved too; a person's session is not", async () => {
   const old = process.env.CANON_SERVICE_JWT_ISSUER;
   process.env.CANON_SERVICE_JWT_ISSUER = "https://service.test";
   try {
@@ -66,18 +66,21 @@ test("an agent's dangerous record-API change is refused where the workspace hold
       mcpApprovalPolicy: [{ _id: "policy", orgId: "acme", mode: "automatic", overrides: { "canon_duplicates.merge": "browser" } }] });
     let issuer = "https://service.test";
     const ctx = { db, auth: { getUserIdentity: async () => ({ subject: "user_ada", issuer, tokenIdentifier: `${issuer}|user_ada`, azp: "canon-record-api", org_id: "org_acme" }) } };
-    assert.equal(await M.restMode.handler(ctx, { tool: "canon_duplicates", action: "merge" }), "browser");
+    // The merge route asks by the method's key; the workspace's setting is still stored under the retired tool's.
+    for (const action of ["account_merge", "contact_merge"]) assert.equal(await M.restMode.handler(ctx, { tool: "canon_call", action }), "browser");
+    assert.equal(await M.restMode.handler(ctx, { tool: "canon_call", action: "account_undo_merge" }), "automatic");
     assert.equal(await M.restMode.handler(ctx, { tool: "canon_delete_record" }), "automatic");
     issuer = "https://clerk.test";
-    assert.equal(await M.restMode.handler(ctx, { tool: "canon_duplicates", action: "merge" }), "automatic");
+    assert.equal(await M.restMode.handler(ctx, { tool: "canon_call", action: "account_merge" }), "automatic");
   } finally {
     if (old === undefined) delete process.env.CANON_SERVICE_JWT_ISSUER; else process.env.CANON_SERVICE_JWT_ISSUER = old;
   }
   const { mergeRecords } = await import("../src/app/api/v1/_relations.ts");
   const calls: string[] = [];
-  const client = { query: async () => "browser", action: async () => { calls.push("merge"); return {}; } };
-  await assert.rejects(() => mergeRecords(client as never, "account", { survivorId: "a", loserIds: ["b"] }), (e: { code?: string }) => e.code === "forbidden");
-  assert.deepEqual(calls, []);
+  const asked: unknown[] = [];
+  const client = { query: async (_ref: unknown, args: unknown) => (asked.push(args), "browser"), action: async () => { calls.push("merge"); return {}; } };
+  await assert.rejects(() => mergeRecords(client as never, "contact", { survivorId: "a", loserIds: ["b"] }), (e: { code?: string }) => e.code === "forbidden");
+  assert.deepEqual([calls, asked], [[], [{ tool: "canon_call", action: "contact_merge" }]]);
 });
 
 test("a method's key and the key of the tool it replaces hold each other, the stricter override winning", async () => {
@@ -144,41 +147,7 @@ test("a workspace hold on canon_deal_roles.remove holds deal.removeRole through 
 
 const MODES = ["automatic", "agent", "elicitation", "browser"] as const;
 type Mode = (typeof MODES)[number];
-/** The approval keys M5b's methods are held under, each with its methods' canon_call keys. */
-const HELD = [
-  { tool: "canon_duplicates", action: "merge", methods: ["account_merge", "contact_merge"] },
-  { tool: "canon_duplicates", action: "undo", methods: ["account_undo_merge", "contact_undo_merge"] },
-  { tool: "canon_associations", action: "unlink", methods: ["contact_unlink_account"] },
-] as const;
-
-test("every stored setting holds the old tools' merge, undo and unlink as before, or stricter by a whole canon_call override, and their methods exactly as them", () => {
-  for (const { tool, action, methods } of HELD) {
-    /** Every shape a stored setting can take for this action: none, the action's, its tool's, another action's, another method's, canon_call's, and pairs of them. */
-    const one = (mode: Mode): Array<Record<string, Mode>> => [
-      {}, { [`${tool}.${action}`]: mode }, { [tool]: mode }, { [`${tool}.other`]: mode }, { canon_call: mode },
-      { "canon_call.deal_remove_role": mode }, { canon_deal_roles: mode }, { canon_delete_record: mode },
-    ];
-    const shapes = MODES.flatMap((a) => one(a).flatMap((x) => [x, ...MODES.flatMap((b) => one(b).map((y) => ({ ...y, ...x })))]));
-    for (const workspace of MODES) {
-      for (const overrides of shapes) {
-        const policy = { mode: workspace, overrides };
-        // Before M5b no method was held as this action: an override on its key, else its tool's, else the default.
-        const before = overrides[`${tool}.${action}`] ?? overrides[tool] ?? workspace;
-        const now = workspaceMode(policy, tool, action);
-        const label = `${tool}.${action} under ${workspace} ${JSON.stringify(overrides)}`;
-        assert.equal(now, overrides.canon_call ? approvalMode(before, overrides.canon_call) : before, label);
-        for (const method of methods) assert.equal(workspaceMode(policy, "canon_call", method), now, `canon_call.${method}: ${label}`);
-      }
-    }
-    // An override on one method's key is the admin's word on the action: it holds the old key and the method's twin too.
-    for (const method of methods) {
-      for (const mode of MODES) {
-        const policy = { mode: "browser" as const, overrides: { [`canon_call.${method}`]: mode } };
-        assert.equal(workspaceMode(policy, tool, action), mode);
-        for (const twin of methods) assert.equal(workspaceMode(policy, "canon_call", twin), mode, `${method} ${mode} holds ${twin}`);
-      }
-    }
-  }
+test("a whole canon_call override does not release an action an older key holds, and the link writes are held by no key", () => {
   // A whole canon_call override looser than the default no longer releases an old tool's action a method is held as:
   // canon_deal_roles.remove reads the default here, as it did before M1 added deal.removeRole.
   assert.equal(workspaceMode({ mode: "browser", overrides: { canon_call: "automatic" } }, "canon_deal_roles", "remove"), "browser");
@@ -190,12 +159,12 @@ test("every stored setting holds the old tools' merge, undo and unlink as before
 });
 
 /** /mcp over the real handler, its approvals in memory under `overrides`; objects.callScoped answers `answer`. */
-async function mcpWorkspace(overrides: Record<string, Mode>, answer: (args: Record<string, unknown>) => unknown = (args) => ({ status: "applied", id: args.id })) {
+async function mcpWorkspace(overrides: Record<string, Mode>, answer: (args: Record<string, unknown>) => unknown = (args) => ({ status: "applied", id: args.id }), workspace: Mode = "automatic") {
   const { createCanonMcpHandler } = await import("../src/app/mcp/_handler.ts");
   const { getFunctionName } = await import("convex/server");
   const db = memoryDb({ users: [{ _id: "ada", clerkUserId: "user_ada", orgId: "acme", role: "admin", isActive: true }],
     organizations: [{ _id: "acme", clerkOrgId: "org_acme" }], orgMemberships: [{ _id: "member_ada", userId: "ada", orgId: "acme", role: "admin", isActive: true }],
-    mcpApprovalPolicy: [{ _id: "policy", orgId: "acme", mode: "automatic", overrides }] });
+    mcpApprovalPolicy: [{ _id: "policy", orgId: "acme", mode: workspace, overrides }] });
   const ctx = { db, auth: { getUserIdentity: async () => ({ subject: "user_ada", issuer: "https://service.test", tokenIdentifier: "https://service.test|user_ada", azp: "test-client", org_id: "org_acme" }) } };
   const ran: Array<Record<string, unknown>> = [];
   const approvals = (ref: never, args: Record<string, unknown>) => M[getFunctionName(ref).split(":")[1]!]!.handler(ctx, args);
@@ -293,10 +262,10 @@ test("replaceLineItems held as canon_delete_record runs only its stored lines on
   }
 }));
 
-test("Ask Canon holds merge as /mcp does: the workspace's hold on canon_duplicates.merge holds it, and no hold runs it", () => withServiceIssuer(async () => {
+test("Ask Canon holds every dangerous method for the person's approval, as production asks (requested browser), whatever the workspace allows (#1569)", () => withServiceIssuer(async () => {
   const { canonBridge, argsHash } = await import("../src/lib/ask/canonBridge.ts");
   const { canonTools } = await import("../src/app/mcp/_canonTools.ts");
-  for (const [overrides, held] of [[{ "canon_duplicates.merge": "browser" }, true], [{ "canon_duplicates.undo": "browser" }, false]] as const) {
+  for (const overrides of [{ "canon_duplicates.merge": "automatic" }, { "canon_call.account_merge": "automatic", "canon_call.contact_merge": "automatic" }, {}] as Array<Record<string, Mode>>) {
     const db = memoryDb({ users: [{ _id: "ada", clerkUserId: "user_ada", orgId: "acme", role: "admin", isActive: true }],
       organizations: [{ _id: "acme", clerkOrgId: "org_acme" }], orgMemberships: [{ _id: "member_ada", userId: "ada", orgId: "acme", role: "admin", isActive: true }],
       mcpApprovalPolicy: [{ _id: "policy", orgId: "acme", mode: "automatic", overrides }] });
@@ -304,12 +273,209 @@ test("Ask Canon holds merge as /mcp does: the workspace's hold on canon_duplicat
     const ran: unknown[] = [];
     const bridge = canonBridge(canonTools, {
       run: async (_tool, args) => (ran.push(args), { status: "applied" }),
-      hold: (call) => M.hold.handler(ctx, call),
+      // As src/app/api/ask/route.ts holds a call.
+      hold: (call) => M.hold.handler(ctx, { ...call, requested: "browser", canElicit: false }),
     });
     const merge = { object: "account", id: "acc_1", method: "merge", args: { loserIds: ["acc_3"], picks: {} } };
     const out = await bridge.tools[1]!.run({ tool: "canon_call", args: merge }, new Map());
-    assert.equal((out as { status: string }).status, held ? "awaiting_approval" : "applied", JSON.stringify(overrides));
-    assert.equal(ran.length, held ? 0 : 1);
-    if (held) assert.deepEqual([bridge.pending()?.action, (await db.get(bridge.pending()!.id))!.argsHash], ["account_merge", argsHash(merge)]);
+    assert.equal((out as { status: string }).status, "awaiting_approval", JSON.stringify(overrides));
+    assert.equal(ran.length, 0);
+    const row = (await db.get(bridge.pending()!.id))!;
+    assert.deepEqual([bridge.pending()?.action, row.argsHash, row.mode], ["account_merge", argsHash(merge), "browser"]);
+    // A retired tool, named by the model, answers with its methods and runs nothing.
+    await assert.rejects(bridge.tools[1]!.run({ tool: "canon_duplicates", args: { action: "merge", args: {} } }, new Map()), /canon_duplicates was retired[\s\S]*"method":"merge"/);
+    assert.equal(ran.length, 0);
   }
 }));
+
+/** The pre-M6 rule for one dangerous retired action (#1569, M5b): what a stored policy held, by any key the action had. */
+function heldBeforeM6(policy: { mode: Mode; overrides: Record<string, Mode> }, tool: string, action: string, methods: readonly string[]): Mode {
+  const o = policy.overrides;
+  const keys: Array<[specific: Mode | undefined, fallback: Mode | undefined]> = [[o[`${tool}.${action}`], o[tool]], ...methods.map((m): [Mode | undefined, Mode | undefined] => [o[`canon_call.${m}`], o.canon_call])];
+  if (keys.some(([specific]) => specific !== undefined)) return keys.flatMap(([specific, fallback]) => specific ?? fallback ?? []).reduce((a, m) => approvalMode(a, m));
+  const old = o[`${tool}.${action}`] ?? o[tool] ?? policy.mode;
+  return o.canon_call ? approvalMode(old, o.canon_call) : old;
+}
+
+/** Every dangerous action a retired tool had, with its methods' canon_call keys (twins for merge and undo). */
+const RETIRED_HELD = [
+  { tool: "canon_duplicates", action: "merge", methods: ["account_merge", "contact_merge"] },
+  { tool: "canon_duplicates", action: "undo", methods: ["account_undo_merge", "contact_undo_merge"] },
+  { tool: "canon_associations", action: "unlink", methods: ["contact_unlink_account"] },
+  { tool: "canon_deal_roles", action: "remove", methods: ["deal_remove_role"] },
+] as const;
+const OPTIONAL = [undefined, ...MODES] as const;
+/** Every value of `keys`, each unset or one of the modes. */
+function* settings(keys: readonly string[]): Generator<Record<string, Mode>> {
+  if (!keys.length) { yield {}; return; }
+  for (const rest of settings(keys.slice(1))) for (const mode of OPTIONAL) yield mode ? { ...rest, [keys[0]!]: mode } : rest;
+}
+
+test("M6 moves every stored shape of a retired action's settings to its methods' keys, and every surface holds it exactly as before", () => {
+  // Settings on kept tools and other keys ride along, and come out untouched.
+  const kept = { canon_delete_record: "agent", "canon_activities.log": "browser", "canon_call.deal_replace_line_items": "elicitation" } as const;
+  let shapes = 0;
+  for (const { tool, action, methods } of RETIRED_HELD) {
+    const keys = [tool, `${tool}.${action}`, "canon_call", ...methods.map((m) => `canon_call.${m}`)];
+    for (const workspace of MODES) {
+      for (const stored of settings(keys)) {
+        for (const extra of [{}, kept]) {
+          shapes++;
+          const policy = { mode: workspace, overrides: { ...extra, ...stored } };
+          const label = `${tool}.${action} under ${workspace} ${JSON.stringify(policy.overrides)}`;
+          const before = heldBeforeM6(policy, tool, action, methods);
+          const moved = { mode: workspace, overrides: retireOverrides(policy).overrides };
+          // Between the deploy and the migration, and after it: the old key (a call held before M6, the HTTP routes as they
+          // were), canon_call by each twin's key (MCP, HTTP methods), and Ask Canon, which asks for browser approval.
+          for (const p of [policy, moved]) {
+            assert.equal(workspaceMode(p, tool, action), before, `${label}: old key`);
+            for (const m of methods) {
+              assert.equal(workspaceMode(p, "canon_call", m), before, `${label}: canon_call.${m}`);
+              assert.equal(approvalMode(workspaceMode(p, "canon_call", m), "browser"), "browser");
+            }
+          }
+          assert.ok(Object.keys(moved.overrides).every((k) => !k.startsWith(`${tool}.`) && k !== tool), `${label}: moved`);
+          for (const [key, mode] of Object.entries(extra)) assert.equal(moved.overrides[key], mode, `${label}: ${key} untouched`);
+          assert.equal(workspaceMode(moved, "canon_call", "deal_replace_line_items"), workspaceMode(policy, "canon_call", "deal_replace_line_items"), `${label}: replaceLineItems`);
+          // Idempotent: a second run changes nothing.
+          assert.deepEqual(retireOverrides(moved), { overrides: moved.overrides, moved: 0, written: 0 });
+          // With no old key stored, nothing is moved.
+          if (stored[tool] === undefined && stored[`${tool}.${action}`] === undefined) assert.deepEqual(moved.overrides, policy.overrides, label);
+        }
+      }
+    }
+  }
+  assert.ok(shapes > 20000, String(shapes));
+});
+
+test("M6's move keeps every other action of a retired tool on its methods, where no setting of their own is", () => {
+  const policy = { mode: "automatic" as const, overrides: { canon_duplicates: "agent", "canon_duplicates.dismiss": "browser", canon_find_contact_info: "elicitation", "canon_company_people.start": "agent", "canon_call.account_related": "browser", "canon_associations.related": "automatic", canon_reports: "agent" } as Record<string, Mode> };
+  const { overrides, moved, written } = retireOverrides(policy);
+  assert.deepEqual(overrides, {
+    canon_reports: "agent",
+    "canon_call.account_related": "browser", "canon_call.contact_related": "automatic",
+    "canon_call.account_duplicates": "agent", "canon_call.contact_duplicates": "agent",
+    "canon_call.account_preview_merge": "agent", "canon_call.contact_preview_merge": "agent",
+    "canon_call.account_dismiss_duplicates": "browser", "canon_call.contact_dismiss_duplicates": "browser",
+    "canon_call.account_merge": "agent", "canon_call.contact_merge": "agent",
+    "canon_call.account_undo_merge": "agent", "canon_call.contact_undo_merge": "agent",
+    "canon_call.contact_find_email": "elicitation", "canon_call.contact_find_phone": "elicitation",
+    "canon_call.account_find_people": "agent",
+  });
+  assert.deepEqual([moved, written], [5, 14]);
+});
+
+test("a twin's override alone holds both twins: the stricter of the two keys applies, and the twin left unset falls back to canon_call (#1569)", () => {
+  const mode = (overrides: Record<string, Mode>, action: string, workspace: Mode = "automatic") => workspaceMode({ mode: workspace, overrides }, "canon_call", action);
+  // Under canon_call=browser, releasing one twin releases neither: the other falls back to canon_call.
+  for (const twin of ["account_merge", "contact_merge"]) assert.equal(mode({ canon_call: "browser", "canon_call.account_merge": "automatic" }, twin), "browser");
+  for (const twin of ["account_merge", "contact_merge"]) assert.equal(mode({ canon_call: "browser", "canon_call.account_merge": "automatic", "canon_call.contact_merge": "automatic" }, twin), "automatic");
+  // Without one, an override on either twin is the admin's word on both, and may be looser than the default.
+  for (const twin of ["account_merge", "contact_merge"]) assert.equal(mode({ "canon_call.contact_merge": "automatic" }, twin, "browser"), "automatic");
+  for (const twin of ["account_undo_merge", "contact_undo_merge"]) assert.equal(mode({ "canon_call.account_undo_merge": "agent", "canon_call.contact_undo_merge": "browser" }, twin), "browser");
+  // A twin's override reaches no other action.
+  assert.equal(mode({ "canon_call.account_merge": "browser" }, "account_undo_merge"), "automatic");
+});
+
+test("deal.replaceLineItems stays held under default=browser and canon_call=automatic, as canon_delete_record holds it (#1569)", () => withServiceIssuer(async () => {
+  assert.equal(workspaceMode({ mode: "browser", overrides: { canon_call: "automatic" } }, "canon_call", "deal_replace_line_items"), "browser");
+  const w = await mcpWorkspace({ canon_call: "automatic" }, undefined, "browser");
+  try {
+    const held = await w.tool("canon_call", { object: "deal", id: "s1", method: "replaceLineItems", args: { expected: [], lines: [] } });
+    assert.deepEqual([held.status, held.mode], ["pending", "browser"]);
+    // A whole canon_call override releases no dangerous method below the default: each has an older key that falls back
+    // to it. A method's own key does; writes are never held.
+    assert.equal((await w.tool("canon_call", { object: "deal", id: "s1", method: "removeRole", args: { contactId: "con_1" } })).status, "pending");
+    assert.equal((await w.tool("canon_call", { object: "deal", id: "s1", method: "setRole", args: { contactId: "con_1", role: "champion" } })).status, "applied");
+    assert.equal(w.ran.length, 1);
+  } finally {
+    await w.close();
+  }
+}));
+
+test("a call held as a retired tool before M6 is refused on confirm, never run as a method, and a held method runs only itself", () => withServiceIssuer(async () => {
+  const { approvalArgsJson } = await import("../convex/lib/mcpApproval.ts");
+  const { createHash } = await import("node:crypto");
+  const { runHeld } = await import("../src/lib/ask/canonBridge.ts");
+  const { canonTools } = await import("../src/app/mcp/_canonTools.ts");
+  const w = await mcpWorkspace({ "canon_duplicates.merge": "agent" });
+  try {
+    const old = { action: "merge", args: { object: "account", survivorId: "acc_1", loserIds: ["acc_3"], picks: {} } };
+    const hash = createHash("sha256").update(approvalArgsJson(old)).digest("hex");
+    const stored = { orgId: "acme", userId: "ada", clientId: "test-client", tool: "canon_duplicates", action: "merge", args: old, argsHash: hash, mode: "agent", status: "pending", createdAt: Date.now(), expiresAt: Date.now() + 600000 };
+    const id = await w.db.insert("pendingActions", stored);
+    const refused = await w.tool("canon_approvals", { action: "confirm", args: { id } });
+    assert.match(refused.error, /canon_duplicates, which was retired before it ran[\s\S]*Nothing ran[\s\S]*"method":"merge"/);
+    assert.deepEqual(w.ran, []);
+    const row = (await w.db.get(id))!;
+    assert.equal(row.status, "executed");
+    assert.match(String(row.result), /^Not run: /);
+    // The same stored call, approved in Ask Canon's panel: refused before anything runs.
+    const ask = await w.db.insert("pendingActions", { ...stored, mode: "browser", status: "approved" });
+    const ran: unknown[] = [];
+    const outcome = await runHeld(canonTools, { ready: () => {}, claim: async () => (await w.db.get(ask)) as never, finish: async () => null, run: async (_t, args) => (ran.push(args), {}) });
+    assert.equal(outcome.status, "failed");
+    assert.match((outcome as { error: string }).error, /canon_duplicates was retired/);
+    assert.deepEqual(ran, []);
+    // A merge held through canon_call (the old key still holds it here) confirms only that merge.
+    const merge = { object: "account", id: "acc_1", method: "merge", args: { loserIds: ["acc_3"], picks: {} } };
+    const held = await w.tool("canon_call", merge);
+    assert.equal(held.status, "pending");
+    await w.tool("canon_approvals", { action: "confirm", args: { id: held.pendingActionId } });
+    assert.deepEqual(w.ran, [merge]);
+  } finally {
+    await w.close();
+  }
+}));
+
+test("retireApprovalKeys moves every workspace's settings once, resumes from its cursor, and logs its counts", async () => {
+  const policies = [
+    { _id: "p1", orgId: "o1", mode: "automatic", overrides: { "canon_duplicates.merge": "browser" } },
+    { _id: "p2", orgId: "o2", mode: "browser", overrides: { canon_delete_record: "agent" } },
+    { _id: "p3", orgId: "o3", mode: "automatic", overrides: { canon_deal_roles: "agent", "canon_associations.unlink": "elicitation", canon_call: "agent" } },
+  ];
+  const db = memoryDb({ mcpApprovalPolicy: policies.map((p) => ({ ...p, overrides: { ...p.overrides } })) });
+  const scheduled: Array<Record<string, unknown>> = [];
+  const ctx = { db, scheduler: { runAfter: async (_ms: number, _fn: unknown, args: Record<string, unknown>) => { scheduled.push(args); } } };
+  const logs: string[] = [];
+  const log = console.log;
+  console.log = (line: string) => { logs.push(line); };
+  try {
+    let page = await M.retireApprovalKeys.handler(ctx, { batchSize: 2 });
+    while (!page.done) page = await M.retireApprovalKeys.handler(ctx, scheduled.at(-1)!);
+    assert.deepEqual({ ...page }, { policies: 3, changed: 2, keysMoved: 3, keysWritten: 7, done: true });
+    assert.equal(scheduled.length, 1);
+    assert.deepEqual(logs, [`retireApprovalKeys done ${JSON.stringify({ policies: 3, changed: 2, keysMoved: 3, keysWritten: 7 })}`]);
+    const after = JSON.parse(JSON.stringify(Object.fromEntries(db.rows("mcpApprovalPolicy").map((p) => [p._id, p.overrides]))));
+    assert.deepEqual(after.p1, { "canon_call.account_merge": "browser", "canon_call.contact_merge": "browser" });
+    assert.deepEqual(after.p2, { canon_delete_record: "agent" });
+    assert.equal(after.p3["canon_call.deal_remove_role"], "agent");
+    assert.equal(after.p3["canon_call.contact_unlink_account"], "elicitation");
+    assert.equal(after.p3.canon_call, "agent");
+    for (const p of policies) {
+      for (const { tool, action, methods } of RETIRED_HELD) {
+        for (const m of methods) assert.equal(workspaceMode(db.rows("mcpApprovalPolicy").find((r) => r._id === p._id) as never, "canon_call", m), workspaceMode(p as never, tool, action), `${p._id} ${m}`);
+      }
+    }
+    // A second run, or one resumed after a crash, changes nothing.
+    const again = await M.retireApprovalKeys.handler(ctx, {});
+    assert.deepEqual({ ...again }, { policies: 3, changed: 0, keysMoved: 0, keysWritten: 0, done: true });
+    assert.deepEqual(JSON.parse(JSON.stringify(Object.fromEntries(db.rows("mcpApprovalPolicy").map((p) => [p._id, p.overrides])))), after);
+  } finally {
+    console.log = log;
+  }
+});
+
+test("saving the policy with a retired tool's name stores it under the methods", async () => {
+  const old = process.env.CANON_SERVICE_JWT_ISSUER;
+  process.env.CANON_SERVICE_JWT_ISSUER = "https://service.test";
+  try {
+    const db = memoryDb({ users: [{ _id: "ada", clerkUserId: "user_ada", orgId: "acme", role: "admin", isActive: true }],
+      organizations: [{ _id: "acme", clerkOrgId: "org_acme" }], orgMemberships: [{ _id: "member_ada", userId: "ada", orgId: "acme", role: "admin", isActive: true }] });
+    const ctx = { db, auth: { getUserIdentity: async () => ({ subject: "user_ada", issuer: "https://clerk.test", tokenIdentifier: "https://clerk.test|user_ada", org_id: "org_acme" }) } };
+    await M.savePolicy.handler(ctx, { mode: "automatic", overrides: { "canon_duplicates.undo": "browser", canon_reports: "agent" } });
+    assert.deepEqual({ ...(await M.policy.handler(ctx, {})).overrides }, { canon_reports: "agent", "canon_call.account_undo_merge": "browser", "canon_call.contact_undo_merge": "browser" });
+  } finally {
+    if (old === undefined) delete process.env.CANON_SERVICE_JWT_ISSUER; else process.env.CANON_SERVICE_JWT_ISSUER = old;
+  }
+});

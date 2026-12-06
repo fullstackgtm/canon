@@ -1,8 +1,9 @@
 import { ConvexError, v } from "convex/values";
-import { query, mutation, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { internalMutation, query, mutation, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { agentClientOf, requireCap, requireUser } from "./lib";
-import { approvalMode, workspaceMode } from "./lib/mcpApproval";
+import { approvalMode, retireOverrides, workspaceMode } from "./lib/mcpApproval";
 
 const mode = v.union(v.literal("automatic"), v.literal("agent"), v.literal("elicitation"), v.literal("browser"));
 const idArgs = { id: v.id("pendingActions") };
@@ -23,10 +24,41 @@ export const savePolicy = mutation({ args: { mode, overrides: v.record(v.string(
   const user = await requireCap(ctx, "permissions.manage");
   if (user.role !== "admin" || await agentClientOf(ctx)) throw new ConvexError("Only a signed-in admin changes MCP approval policy.");
   if (Object.keys(args.overrides).length > 200 || Object.keys(args.overrides).some(k => !/^canon_[a-z_]+(?:\.[a-z_]+)?$/.test(k))) throw new ConvexError("Use up to 200 tool or tool.action overrides.");
+  // A setting named after a retired tool is saved under the methods that replaced it, as retireApprovalKeys moves it.
+  const saved = { mode: args.mode, overrides: retireOverrides(args).overrides };
   const before = await policyFor(ctx, user.orgId);
-  if (before) await ctx.db.patch(before._id, args);
-  else await ctx.db.insert("mcpApprovalPolicy", { orgId: user.orgId, ...args });
+  if (before) await ctx.db.patch(before._id, saved);
+  else await ctx.db.insert("mcpApprovalPolicy", { orgId: user.orgId, ...saved });
 } });
+const retireTotals = v.object({ policies: v.number(), changed: v.number(), keysMoved: v.number(), keysWritten: v.number() });
+/**
+ * M6: move every workspace's approval settings named after a retired MCP tool to the keys of the methods that replaced
+ * it (lib/mcpApproval.ts retireOverrides), so no call is held less or more than before. Idempotent: a policy with no
+ * retired key is left as it is, so a run cut short resumes from its cursor or starts over. Reschedules itself and logs
+ * `retireApprovalKeys done {…}` with its counts. Run once after the deploy that carries it; until it runs, workspaceMode
+ * still reads the old keys, so holds are the same either way.
+ */
+export const retireApprovalKeys = internalMutation({
+  args: { cursor: v.optional(v.union(v.string(), v.null())), batchSize: v.optional(v.number()), totals: v.optional(retireTotals) },
+  returns: v.object({ policies: v.number(), changed: v.number(), keysMoved: v.number(), keysWritten: v.number(), done: v.boolean() }),
+  handler: async (ctx, args) => {
+    const totals = { ...(args.totals ?? { policies: 0, changed: 0, keysMoved: 0, keysWritten: 0 }) };
+    const batchSize = Math.max(1, Math.min(args.batchSize ?? 100, 500));
+    const page = await ctx.db.query("mcpApprovalPolicy").paginate({ cursor: args.cursor ?? null, numItems: batchSize });
+    for (const policy of page.page) {
+      totals.policies++;
+      const { overrides, moved, written } = retireOverrides(policy);
+      if (!moved) continue;
+      await ctx.db.patch(policy._id, { overrides });
+      totals.changed++;
+      totals.keysMoved += moved;
+      totals.keysWritten += written;
+    }
+    if (!page.isDone) await ctx.scheduler.runAfter(0, internal.mcpApprovals.retireApprovalKeys, { cursor: page.continueCursor, batchSize, totals });
+    else console.log(`retireApprovalKeys done ${JSON.stringify(totals)}`);
+    return { ...totals, done: page.isDone };
+  },
+});
 export const hold = mutation({ args: { tool: v.string(), action: v.optional(v.string()), args: v.any(), argsHash: v.string(), requested: v.optional(mode), continuationHash: v.optional(v.string()), canElicit: v.optional(v.boolean()) }, handler: async (ctx, args) => {
   const user = await requireUser(ctx);
   const clientId = await agentClientOf(ctx);

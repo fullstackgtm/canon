@@ -394,17 +394,6 @@ export const canonRecordTools: CanonTool[] = [
     },
   },
   {
-    name: "canon_find_contact_info", title: "Find contact info",
-    description:
-      "Look up a person's work email or phone number and write what is found onto the contact. Email tries the workspace's own Deepline account first when one is connected (Deepline bills it; no Canon limit applies), then Canon's paid providers. accountId is the person's company record id (acc_…) and contactId their record id (con_…). Billed only on a hit, within the workspace's daily and monthly lookup limits; a person who already has one returns it without a lookup.",
-    inputSchema: { kind: z.enum(["email", "phone"]), accountId: z.string(), contactId: z.string() },
-    risk: "write",
-    run: (convex, args) => {
-      const ids = { accountId: String(args.accountId), contactId: String(args.contactId) };
-      return args.kind === "phone" ? convex.action(api.records.findPhone, ids) : convex.action(api.records.findEmail, ids);
-    },
-  },
-  {
     name: "canon_delete_record", title: "Delete record",
     description: "Archive a company, person, deal, lead, task, note, call, meeting, product or custom object record (restore: true brings it back). An archived record leaves lists, search, reports and agents; nothing is erased. Only admins and managers archive companies, people and deals. expectedVersion fails a stale archive (status conflict); 0 for a company or person not yet edited.",
     inputSchema: {

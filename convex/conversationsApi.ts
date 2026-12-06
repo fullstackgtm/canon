@@ -20,7 +20,7 @@ import { accessFor, sightJudge } from "./permissions";
 import { callerClient, requireCaller } from "./records";
 
 const LIST_MAX = 50;
-/** People one list reads at a time: a company's or a deal's, from canon_associations or canon_deal_roles. */
+/** People one list reads at a time: a company's or a deal's, from account.related or deal.roles. */
 const CONTACTS_MAX = 50;
 /** Conversations read per person, most recently linked first, before the newest are picked. */
 const PER_CONTACT_READ = 200;

@@ -1,8 +1,8 @@
 /**
  * canon_call: run one of a record's methods (convex/lib/objects/methods.ts) through objects.callScoped, which admits
  * the caller by role and by record before the method runs. The method's declared risk sets the call's risk, and its
- * approval key is `canon_call.<object>_<method in snake case>`. A method that replaces an older tool's action is
- * also held by that action's key (lib/mcpApproval.ts workspaceMode).
+ * approval key is `canon_call.<object>_<method in snake case>`. A dangerous method that does a retired tool's action
+ * is also held by that action's old key while a workspace still stores one (lib/mcpApproval.ts workspaceMode).
  */
 import { getFunctionName, type FunctionReference } from "convex/server";
 import { z } from "zod/v4";
@@ -38,6 +38,7 @@ export const METHOD_COVERS: Record<MethodKey, FunctionReference<"action" | "muta
   "account.dismissDuplicates": api.duplicates.dismiss,
   "contact.dismissDuplicates": api.duplicates.dismiss,
   "account.findPeople": api.companyPeople.start,
+  "account.findPeopleStatus": api.companyPeople.read,
   "deal.regenerateState": api.dealStateActions.regenerate,
   "contact.findEmail": api.records.findEmail,
   "contact.findPhone": api.records.findPhone,
