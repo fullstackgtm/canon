@@ -4,12 +4,14 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { RecordLink } from "./record-context";
 import { useAction, useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
-import type { Related, RelatedCompany } from "../../../convex/associations";
+import type { Related, RelatedCompany, RelatedPerson } from "../../../convex/associations";
 import { DEAL_ROLES, ROLE_LABEL, seniorityLabel, type DealRole } from "../../../convex/lib/committee";
 import { DealCommittee } from "@/components/crm/deal-committee";
 import { toast } from "@/lib/toast";
 import { getErrorMessage } from "@/lib/utils";
-import { RecordPicker } from "./lookup-field";
+import { RecordPicker, type PickedRecord } from "./lookup-field";
+import { withChanges, type RelatedChange } from "./pending-edits";
+import { useRelatedChanges, type ChangeOf, type RelatedLists } from "./use-related-changes";
 import { CRM_NAME, CrmNote, CrmParentNote, CrmRoleNotes } from "./crm-note";
 import { FindContactInfo } from "@/components/crm/find-contact-info";
 import { AiCell, useContactAiFields, useContactAnswers } from "@/components/research/ai-cell";
@@ -50,7 +52,33 @@ function useLoaded<T>(load: () => Promise<T>) {
   return { value, busy, run };
 }
 
-type Run = (change: () => Promise<unknown>, done?: string) => Promise<void>;
+/** An item of a related list as the page draws it: a company or a person, `pending` while only a change of the person's shows it. */
+type Shown = { id: string; primary: boolean; name: string; pending?: true } & Partial<Omit<RelatedCompany, "id" | "primary" | "name">> & Partial<Omit<RelatedPerson, "id" | "primary" | "name">>;
+/** Run one action, with the change it makes to the lists shown from the click on, then read the lists again. */
+type Run = (action: () => Promise<unknown>, change?: ChangeOf<Shown>, done?: string) => Promise<void>;
+
+/** As associations.related orders a company's people: those whose primary company it is first, then by name. */
+const byPrimaryThenName = <P extends { primary: boolean; name: string }>(people: P[]) => [...people].sort((a, b) => Number(b.primary) - Number(a.primary) || a.name.localeCompare(b.name));
+
+/** How a company's or person's related lists take their pending changes (pending-edits.ts withChanges). */
+const RELATED_RULES: RelatedLists<Related, Shown> = {
+  lists: (v) => (name) => {
+    if (v.object === "contact") return name === "companies" ? v.companies : undefined;
+    return name === "people" ? v.people : name === "children" ? v.children : name === "parent" ? (v.parent ? [v.parent] : []) : undefined;
+  },
+  overlay: (v, changes: readonly RelatedChange<Shown>[]) => {
+    if (v.object === "contact") return { ...v, companies: withChanges(v.companies as Shown[], "companies", changes) as RelatedCompany[] };
+    return {
+      ...v,
+      people: byPrimaryThenName(withChanges(v.people as Shown[], "people", changes)) as RelatedPerson[],
+      children: withChanges(v.children as Shown[], "children", changes) as RelatedCompany[],
+      parent: (withChanges((v.parent ? [v.parent] : []) as Shown[], "parent", changes)[0] as RelatedCompany | undefined) ?? null,
+    };
+  },
+};
+const NOTIFY = { onError: (cause: unknown) => void toast.error(getErrorMessage(cause)), onDone: (message: string) => void toast.success(message) };
+/** A company the person picked, drawn until a read brings its own row. */
+const pickedCompany = (p: PickedRecord): Shown => ({ id: p.id, name: p.title || p.id, domain: null, primary: false });
 
 /** The recipe's actions in a person's or company's related section, and what the page reads (recipes/actions.ts). */
 type Placed = { actions: readonly PageAction[]; ctx: Context };
@@ -61,8 +89,8 @@ const offerIn = (object: "account" | "contact", { actions, ctx }: Placed, runs: 
 function useRelated(object: "account" | "contact", id: string) {
   const read = useAction(api.associations.related);
   const load = useCallback(() => read({ object, id }), [read, object, id]);
-  const { value: related, busy, run } = useLoaded(load);
-  return { related, busy, run };
+  const { related, busy, run } = useRelatedChanges(`${object}:${id}`, load, RELATED_RULES, NOTIFY);
+  return { related, busy, run: run as Run };
 }
 
 function Panel({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
@@ -79,13 +107,13 @@ function Panel({ title, action, children }: { title: string; action?: ReactNode;
 }
 
 /** "Add …": a button that opens a search of one object, and runs `onPick` with the record chosen. Absent when the page leaves it out. */
-function AddRecord({ object, offer, disabled, onPick }: { object: "account" | "contact"; offer: Pick<Offer, "label" | "disabled"> | null; disabled: boolean; onPick: (id: string) => void }) {
+function AddRecord({ object, offer, disabled, onPick }: { object: "account" | "contact"; offer: Pick<Offer, "label" | "disabled"> | null; disabled: boolean; onPick: (picked: PickedRecord) => void }) {
   const [open, setOpen] = useState(false);
   if (!offer) return null;
   if (!open) return <button type="button" disabled={disabled || offer.disabled} onClick={() => setOpen(true)} className={linkBtn}>{offer.label}</button>;
   return (
     <div className="w-64">
-      <RecordPicker object={object} label={`Search ${object === "account" ? "companies" : "people"}`} autoFocus onCancel={() => setOpen(false)} onPick={(p) => { setOpen(false); onPick(p.id); }} />
+      <RecordPicker object={object} label={`Search ${object === "account" ? "companies" : "people"}`} autoFocus onCancel={() => setOpen(false)} onPick={(p) => { setOpen(false); onPick(p); }} />
     </div>
   );
 }
@@ -168,15 +196,18 @@ function ContactCompanies({ contactId, related, busy, run, placed }: { contactId
   return (
     <Panel
       title={`Companies (${companies.length})`}
-      action={<AddRecord object="account" offer={linkOffer} disabled={busy} onPick={(accountId) => void run(() => link({ contactId, accountId }))} />}
+      // Whether it becomes their primary is the server's to say (a company this person is at that the caller cannot see,
+      // or one deleted, still counts there): shown without a mark until a read has it.
+      action={<AddRecord object="account" offer={linkOffer} disabled={busy} onPick={(p) => void run(() => link({ contactId, accountId: p.id }),
+        { list: "companies", add: { ...pickedCompany(p), pending: true } })} />}
     >
       {related === undefined ? <p className="text-sm text-muted-foreground">Loading…</p> : companies.length === 0 ? (
         <p className="text-sm text-muted-foreground">Not linked to a company yet.</p>
       ) : (
         <ul className="divide-y divide-border text-sm">
-          {companies.map((c) => {
+          {(companies as Shown[]).map((c) => {
             const row = { "row.primary": c.primary };
-            const primary = offerIn("contact", placed, "kernel.makePrimary", row), remove = offerIn("contact", placed, "kernel.unlink", row);
+            const primary = c.pending ? null : offerIn("contact", placed, "kernel.makePrimary", row), remove = c.pending ? null : offerIn("contact", placed, "kernel.unlink", row);
             return (
               <li key={c.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                 <span className="flex items-baseline gap-2">
@@ -185,8 +216,10 @@ function ContactCompanies({ contactId, related, busy, run, placed }: { contactId
                   {c.primary && <PrimaryBadge />}
                 </span>
                 <span className="flex items-center gap-3">
-                  {primary && <button type="button" disabled={busy || primary.disabled} onClick={() => void run(() => makePrimary({ contactId, accountId: c.id }), `${c.name} is now the primary company`)} className={linkBtn}>{primary.label}</button>}
-                  {remove && <button type="button" disabled={busy || remove.disabled} onClick={() => void run(() => unlink({ contactId, accountId: c.id }))} className={linkBtn}>{remove.label}</button>}
+                  {primary && <button type="button" disabled={busy || primary.disabled} onClick={() => void run(() => makePrimary({ contactId, accountId: c.id }), { list: "companies", primary: c.id }, `${c.name} is now the primary company`)} className={linkBtn}>{primary.label}</button>}
+                  {/* Removing the primary makes the oldest remaining company primary, which may be one the caller cannot see:
+                      the new primary is the read's to show. */}
+                  {remove && <button type="button" disabled={busy || remove.disabled} onClick={() => void run(() => unlink({ contactId, accountId: c.id }), { list: "companies", remove: c.id })} className={linkBtn}>{remove.label}</button>}
                 </span>
               </li>
             );
@@ -233,7 +266,9 @@ export function CompanyRelations({ accountId, placed }: { accountId: string; pla
     <div className="grid grid-cols-[minmax(0,1fr)] content-start gap-6">
       <Panel
         title={`People (${people.length})`}
-        action={<AddRecord object="contact" offer={offer("kernel.link")} disabled={busy} onPick={(contactId) => void run(() => link({ contactId, accountId }))} />}
+        action={<AddRecord object="contact" offer={offer("kernel.link")} disabled={busy} onPick={(p) => void run(() => link({ contactId: p.id, accountId }),
+          // Whether this becomes their primary company is the read's to say: shown without a mark until then.
+          { list: "people", add: { id: p.id, name: p.title || p.id, title: null, email: null, phone: null, linkedinUrl: null, primary: false, pending: true } })} />}
       >
         {related === undefined ? <p className="text-sm text-muted-foreground">Loading…</p> : people.length === 0 ? (
           <p className="text-sm text-muted-foreground">No people at this company yet.</p>
@@ -243,9 +278,9 @@ export function CompanyRelations({ accountId, placed }: { accountId: string; pla
               <tr><th className="py-1">Name</th><th className="py-1">Title</th><th className="py-1">Level</th><th className="py-1">Email</th><th className="py-1">Phone</th><th className="py-1">LinkedIn</th><th className="py-1">Company</th><th /></tr>
             </thead>
             <tbody>
-              {people.map((p) => {
+              {(people as Shown[]).map((p) => {
                 const row = { "row.primary": p.primary, "row.email": Boolean(p.email), "row.phone": Boolean(p.phone) };
-                const remove = offer("kernel.unlink", row);
+                const remove = p.pending ? null : offer("kernel.unlink", row);
                 return (
                 <tr key={p.id} className="border-t border-border">
                   <td className="py-2"><RecordLink object={"contact"} id={p.id} className="underline">{p.name}</RecordLink></td>
@@ -253,7 +288,7 @@ export function CompanyRelations({ accountId, placed }: { accountId: string; pla
                   <td className="py-2">{seniorityLabel(p.title ?? undefined) || "—"}</td>
                   {(["email", "phone"] as const).map((kind) => {
                     // A lookup reads the person's domain from their primary company, so it runs from that company's page.
-                    const find = offer(kind === "email" ? "kernel.findEmail" : "kernel.findPhone", row);
+                    const find = p.pending ? null : offer(kind === "email" ? "kernel.findEmail" : "kernel.findPhone", row);
                     return (
                       <td key={kind} className="py-2">
                         {p[kind] ?? (find
@@ -263,8 +298,8 @@ export function CompanyRelations({ accountId, placed }: { accountId: string; pla
                     );
                   })}
                   <td className="py-2">{p.linkedinUrl ? <a href={p.linkedinUrl} target="_blank" rel="noreferrer" className="underline">profile</a> : "—"}</td>
-                  <td className="py-2">{p.primary ? <PrimaryBadge /> : <span className="text-xs text-muted-foreground">Also here</span>}</td>
-                  <td className="py-2 text-right">{remove && <button type="button" disabled={busy || remove.disabled} onClick={() => void run(() => unlink({ contactId: p.id, accountId }))} className={linkBtn}>{remove.label}</button>}</td>
+                  <td className="py-2">{p.pending ? null : p.primary ? <PrimaryBadge /> : <span className="text-xs text-muted-foreground">Also here</span>}</td>
+                  <td className="py-2 text-right">{remove && <button type="button" disabled={busy || remove.disabled} onClick={() => void run(() => unlink({ contactId: p.id, accountId }), { list: "people", remove: p.id })} className={linkBtn}>{remove.label}</button>}</td>
                 </tr>
                 );
               })}
@@ -274,12 +309,12 @@ export function CompanyRelations({ accountId, placed }: { accountId: string; pla
       </Panel>
       <Panel
         title="Parent company"
-        action={<AddRecord object="account" offer={setParentOffer} disabled={busy} onPick={(parentId) => void run(() => setParent({ accountId, parentId }))} />}
+        action={<AddRecord object="account" offer={setParentOffer} disabled={busy} onPick={(p) => void run(() => setParent({ accountId, parentId: p.id }), { list: "parent", replace: true, add: pickedCompany(p) })} />}
       >
         {account?.parent ? (
           <div className="flex items-center justify-between gap-2 text-sm">
             <CompanyLink company={account.parent} />
-            {removeParent && <button type="button" disabled={busy || removeParent.disabled} onClick={() => void run(() => setParent({ accountId, parentId: null }))} className={linkBtn}>{removeParent.label}</button>}
+            {removeParent && <button type="button" disabled={busy || removeParent.disabled} onClick={() => void run(() => setParent({ accountId, parentId: null }), { list: "parent", replace: true })} className={linkBtn}>{removeParent.label}</button>}
           </div>
         ) : <p className="text-sm text-muted-foreground">No parent company.</p>}
         {setParentOffer && account?.crmParents.map((c) => (
@@ -296,14 +331,14 @@ export function CompanyRelations({ accountId, placed }: { accountId: string; pla
       </Panel>
       <Panel
         title={`Child companies (${account?.children.length ?? 0})`}
-        action={<AddRecord object="account" offer={offer("kernel.addChild")} disabled={busy} onPick={(childId) => void run(() => setParent({ accountId: childId, parentId: accountId }))} />}
+        action={<AddRecord object="account" offer={offer("kernel.addChild")} disabled={busy} onPick={(p) => void run(() => setParent({ accountId: p.id, parentId: accountId }), { list: "children", add: pickedCompany(p) })} />}
       >
         {account?.children.length ? (
           <ul className="divide-y divide-border text-sm">
             {account.children.map((c) => (
               <li key={c.id} className="flex items-center justify-between gap-2 py-2">
                 <CompanyLink company={c} />
-                {removeChild && <button type="button" disabled={busy || removeChild.disabled} onClick={() => void run(() => setParent({ accountId: c.id, parentId: null }))} className={linkBtn}>{removeChild.label}</button>}
+                {removeChild && <button type="button" disabled={busy || removeChild.disabled} onClick={() => void run(() => setParent({ accountId: c.id, parentId: null }), { list: "children", remove: c.id })} className={linkBtn}>{removeChild.label}</button>}
               </li>
             ))}
           </ul>
@@ -339,7 +374,7 @@ export function DealRelations({ streamId }: { streamId: string }) {
         action={<div className="flex flex-wrap items-center gap-3">
           {contactIds.length > 0 && <ContactResearchMenu selectedIds={contactIds} />}
           <button type="button" className={linkBtn} onClick={() => setFieldOpen(true)}>Add AI column</button>
-          {data.canEdit && <AddRecord object="contact" offer={{ label: "Add person", disabled: false }} disabled={busy} onPick={(contactId) => void onSet("involved", contactId)} />}
+          {data.canEdit && <AddRecord object="contact" offer={{ label: "Add person", disabled: false }} disabled={busy} onPick={(p) => void onSet("involved", p.id)} />}
         </div>}
       >
         {data.members.length === 0 ? <p className="text-sm text-muted-foreground">No one on this deal yet.</p> : (

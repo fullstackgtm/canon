@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import * as pendingEdits from "../src/components/records/pending-edits.ts";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
@@ -53,6 +54,8 @@ function renderAccounts(query = "") {
     "@/components/records/object-labels": { useObjectLabels: () => () => ({ label: "Account", pluralLabel: "Accounts" }) },
     "@/components/records/live-rows": { refreshLimit: () => 50, refreshRows: empty, useKeepSettled: (value: unknown) => value },
     "@/components/records/hot-overlay": { overlaidParty: (row: unknown) => row },
+    "@/components/records/pending-edits": pendingEdits,
+    "@/components/records/use-due-reads": { useDueReads: empty },
     "@/components/records/party-edit": {},
     "@/components/records/board-move": {},
     "@/components/crm/crm-ui": { ACCOUNT_STATUSES: [], PdlAttribution: empty },

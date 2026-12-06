@@ -303,7 +303,11 @@ async function lifecycle(client: V1Client, object: string, id: string, searchPar
     throw /not found/i.test(message) ? new V1Error("not_found", `No ${object} ${id}`) : new V1Error("validation_failed", message, { errors: result.errors });
   }
   const record = await fetchRecord(client, def, object, id, op === "delete");
-  return { status: 200, body: { status: result.status, id, version: record.version, data: record } };
+  // The register row can trail the write (its projector wait failed and was logged): answer the version the write
+  // returned, never an older one, so a client's next expectedVersion matches the record.
+  const written = "version" in result && typeof result.version === "number" ? result.version : 0;
+  const version = Math.max(record.version, written);
+  return { status: 200, body: { status: result.status, id, version, data: { ...record, version } } };
 }
 
 export const deleteRecord = async (client: V1Client, object: string, id: string, params: URLSearchParams) => {

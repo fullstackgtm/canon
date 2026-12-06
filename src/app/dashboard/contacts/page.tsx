@@ -41,7 +41,11 @@ const SENIORITY_RINGS = [
 ];
 import { refreshLimit, refreshRows } from "@/components/records/live-rows";
 import { overlaidParty } from "@/components/records/hot-overlay";
-import { addPending, afterRead, flatRow, needsReread, nextExpiry, stillPending, takeSaved, withPendingFlat, type PendingEdit } from "@/components/records/pending-edits";
+import {
+  addPending, addRereads, adoptStreams, afterRead, afterReread, flatRow, needsReread, nextExpiry, settleRereads, stillPending, streamOfRow, takeSaved, withPendingFlat,
+  type PendingEdit, type Reread,
+} from "@/components/records/pending-edits";
+import { useDueReads } from "@/components/records/use-due-reads";
 import { SafeExternalLink } from "@/components/ui/safe-external-link";
 
 const DEFAULT_FILTERS = { q: "", sort: "", descending: "", field: "", query: "", missing: "" };
@@ -99,17 +103,19 @@ function ContactsView() {
   // A worked person as they stand: an edit or a lookup shows before the projector writes it back, and other people's edits arrive live.
   // Edits and lookups shown before the live rows or a re-read have them (pending-edits.ts).
   const [pending, setPending] = useState<PendingEdit[]>([]);
+  // Streams a save started for people listed with none (a first edit of a person nobody worked): followed live from its answer.
+  const [adopted, setAdopted] = useState<ReadonlyMap<string, string>>(new Map());
   // Rows with a pending edit subscribe first, so one past the first 100 still gets its live row.
   const streams = useMemo(() => {
     const waiting = new Set(pending.map((e) => e.id));
     const first = (rows ?? []).filter((r) => waiting.has(r.id));
-    return [...new Set([...first, ...(rows ?? []).slice(0, 100)].flatMap((r) => r.stream ?? []))].slice(0, 100) as Id<"canonEntities">[];
-  }, [rows, pending]);
+    return [...new Set([...first, ...(rows ?? []).slice(0, 100)].flatMap((r) => streamOfRow(r, adopted) ?? []))].slice(0, 100) as Id<"canonEntities">[];
+  }, [rows, pending, adopted]);
   const live = useQuery(api.objects.hotRows, streams.length ? { streamIds: streams } : "skip");
   const overlay = useCallback((list: ContactRow[]) => {
     const byStream = new Map((live ?? []).flatMap((r) => (r ? [[r.streamId as string, r] as const] : [])));
-    return list.map((row) => overlaidParty(row, row.stream ? byStream.get(row.stream) : undefined));
-  }, [live]);
+    return list.map((row) => { const stream = streamOfRow(row, adopted); return overlaidParty(row, stream ? byStream.get(stream) : undefined); });
+  }, [live, adopted]);
   const liveRows = useMemo(() => (rows ? overlay(rows) : null), [rows, overlay]);
   const shownRows = useMemo(() => liveRows?.map((row) => withPendingFlat(row, pending)) ?? null, [liveRows, pending]);
   const [names, setNames] = useState<Record<string, string>>({});
@@ -175,6 +181,9 @@ function ContactsView() {
   // A person's edit in a quick view arrives when its save starts, in flight, and again when the save answers: shown at
   // once. A confirmed edit the list can show from its values needs no re-read before the projector has it; one that
   // changes what the server lists (a company, an owner, a searched field) is read again quietly, the edit holding meanwhile.
+  // Such a read can come before the record service has the save, so the row stays where the search no longer finds it:
+  // the list reads again until the register has the saved version or drops the row (pending-edits.ts Reread).
+  const [rereads, setRereads] = useState<Reread[]>([]);
   useRecordsSaved((saved) => {
     const mine = (saved.edits ?? []).filter((e) => e.object === "contact");
     if (saved.provisional) {
@@ -184,7 +193,14 @@ function ContactsView() {
     if (!mine.length) { void load(true); return; }
     const at = performance.now();
     setPending((p) => takeSaved(p, mine, "contact", at));
-    if (needsReread(mine, { searching: Boolean(q) })) void load(true, true);
+    setAdopted((a) => adoptStreams(a, mine, "contact"));
+    if (needsReread(mine, { searching: Boolean(q) })) {
+      setRereads((r) => addRereads(r, mine, at));
+      // A save this read already shows needs no second one.
+      void load(true, true).then((rows) => {
+        if (rows) setRereads((r) => settleRereads(r, (rid) => { const row = rows.find((x) => x.id === rid); return row && { version: row.ledgerVersion ?? 0 }; }));
+      });
+    }
   }, { provisionalFor: "contact" });
   // A lookup retires once its row as read shows it.
   useEffect(() => {
@@ -193,26 +209,20 @@ function ContactsView() {
     const left = stillPending(pending, (id) => { const row = byId.get(id); return row && flatRow(row); });
     if (left.length !== pending.length) setPending(left);
   }, [liveRows, pending]);
-  // An edit the reads have not shown is read again when due; a read that trails it or fails keeps it and backs off. The
-  // timer follows only the next due time, and a read already sent is not dropped when the pending edits or live rows change.
+  // An edit the reads have not shown is read again when due; a read that trails it or fails keeps it and backs off
+  // (use-due-reads.ts: one timer that follows only the next due time).
   const overlayRef = useRef(overlay);
   overlayRef.current = overlay;
-  // Set on every mount: React runs an effect's cleanup and the effect again on a remount that keeps state (Strict Mode does on mount).
-  const mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const due = nextExpiry(pending);
-  useEffect(() => {
-    if (due === null) return;
-    const timer = setTimeout(() => {
-      void load(true, true).then((read) => {
-        if (!mounted.current) return;
-        const byId = new Map((read ? overlayRef.current(read) : []).map((row) => [row.id, row]));
-        // Never before `due`: a timer can fire a fraction of a millisecond early, and an edit not yet due would keep its time and never be read again.
-        setPending((p) => afterRead(p, (id) => { const row = byId.get(id); return row && flatRow(row); }, Math.max(performance.now(), due)));
-      });
-    }, Math.ceil(Math.max(0, due - performance.now())));
-    return () => clearTimeout(timer);
-  }, [due, load]);
+  useDueReads(nextExpiry(pending), "contacts", () => load(true, true),
+    (read, now) => {
+      const byId = new Map((read ? overlayRef.current(read) : []).map((row) => [row.id, row]));
+      setPending((p) => afterRead(p, (id) => { const row = byId.get(id); return row && flatRow(row); }, now));
+    },
+    (now) => setPending((p) => afterRead(p, () => undefined, now)));
+  // A searched list reads again until the register has each save: the row as read, not as the live row shows it.
+  useDueReads(nextExpiry(rereads), q, () => load(true, true),
+    (read, now) => setRereads((r) => afterReread(r, read && ((id) => { const row = read.find((x) => x.id === id); return row && { version: row.ledgerVersion ?? 0 }; }), now)),
+    (now) => setRereads((r) => afterReread(r, null, now)));
 
   // Population progress: its count, and its note (which also changes when the
   // job finishes, e.g. after company names were resolved). The first value of

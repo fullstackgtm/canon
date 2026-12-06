@@ -93,6 +93,9 @@ test("company and person field saves send the version they started from, and a s
       "./record-target": { recordHref, recordListOf },
       "./hot-overlay": { overlaid },
       "./pending-edits": pendingEdits,
+      // Its timer is an effect, and this page runs without effects.
+      "./use-due-reads": { useDueReads: noop },
+      "./use-settled-read": { useSettledRead: () => ({ applyRead: noop, settling: false }) },
       "./party-edit": { editParty },
       "./fields": { fieldPatch: (_: string, field: { apiName: string }, value: unknown) => ({ [field.apiName]: value }) },
       "@/lib/toast": { toast: { error: (message: string) => { errors.push(message); } } },

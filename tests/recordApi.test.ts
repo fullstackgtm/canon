@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { getFunctionName } from "convex/server";
 import { authenticate, toV1Error, type V1Client } from "../src/app/api/v1/_lib.ts";
-import { createRecord, deleteRecord, listRecords, updateRecord } from "../src/app/api/v1/_records.ts";
+import { createRecord, deleteRecord, listRecords, restoreRecord, updateRecord } from "../src/app/api/v1/_records.ts";
 
 const FIELDS = [
   { fieldId: "company", apiName: "company", type: "text" },
@@ -92,4 +92,20 @@ test("company edits: a field the register does not edit, and a rule refusal, are
     assert.equal((err.details?.errors as Array<{ field: string }>)[0].field, Object.keys(values)[0]);
   }
   assert.equal((await rejects(updateRecord(client, "account", "acc_1", { values: { name: "" } }))).code, "validation_failed");
+});
+
+test("archiving or restoring a company answers the version the write returned, though the register row read after it trails", async () => {
+  // The archive committed at version 7; the record service's row still reads 6 (its projector wait failed and was logged).
+  const row = { id: "acc_1", object: "account", version: 6, status: "deleted", title: "Acme", values: { name: "Acme" }, createdAt: 0, updatedAt: 0, deletedAt: 0, stream: "s1" };
+  for (const [op, run] of [["delete", deleteRecord], ["restore", restoreRecord]] as const) {
+    const f = fake({
+      "records:bulkRegister": { results: [{ id: "acc_1", result: { status: "applied", version: 7 } }] },
+      "objects:list": { rows: [{ ...row, status: op === "delete" ? "deleted" : "active" }], total: 1, nextCursor: null },
+    }, { register: true, fields: [{ fieldId: "name", apiName: "name", type: "text" }] });
+    const out = await run(f.client, "account", "acc_1", new URLSearchParams());
+    const body = out.body as { status: string; version: number; data: { version: number } };
+    assert.equal(body.status, "applied", op);
+    assert.equal(body.version, 7, `${op} answers the written version, not the row's`);
+    assert.equal(body.data.version, 7, op);
+  }
 });

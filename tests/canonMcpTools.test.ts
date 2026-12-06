@@ -312,3 +312,9 @@ test("feedback validates bounded input and dispatches as a caller mutation", asy
   await canonTools.find(t => t.name === "canon_admin")!.run(admin.client, { action: "feedback", args: {} });
   assert.deepEqual(admin.calls, [{ kind: "query", name: "agentFeedback:list", args: {} }]);
 });
+
+test("canon_list_records answers records as the list has them, without the dashboard's register-trails marker", async () => {
+  const tool = canonTools.find((t) => t.name === "canon_list_records")!;
+  const client = { action: async () => ({ rows: [{ id: "acc_1", version: 4, registerVersion: 2, values: {} }], total: 1, nextCursor: null }) } as never;
+  assert.deepEqual(await tool.run(client, { object: "account" }), { rows: [{ id: "acc_1", version: 4, values: {} }], total: 1, nextCursor: null });
+});

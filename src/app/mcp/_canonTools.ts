@@ -287,7 +287,12 @@ export const canonRecordTools: CanonTool[] = [
       deleted: z.boolean().optional().describe("List archived records instead"),
     },
     risk: "read",
-    run: (convex, args) => convex.action(api.objects.list, args as never),
+    // `registerVersion` tells the dashboard's record page that the register trails a write it just read ahead of
+    // (objects.ts registerRowAsOf); it is no part of a record, and its value follows the projector's timing.
+    run: async (convex, args) => {
+      const page = await convex.action(api.objects.list, args as never) as { rows?: unknown };
+      return Array.isArray(page?.rows) ? { ...page, rows: (page.rows as Array<Record<string, unknown>>).map(({ registerVersion: _register, ...row }) => row) } : page;
+    },
   },
   {
     name: "canon_search_records", title: "Search records",

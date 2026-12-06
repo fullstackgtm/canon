@@ -40,6 +40,7 @@ import { fromStored, toStored } from "./lib/objects/validators";
 import { checkRecordEditIn, orgOwnership, partyStores, partySyncHasBudget, registerStream, saveDealLifecycle, saveRecordEditIn, saveRecordLifecycleIn, survivorOf } from "./canon";
 import { findRecordStream, lookupDenied, PROMOTION_REQUIRED, isLedgerEditField, isRegisterKept, isStandardEditField, ledgerEditValues, ledgerOwnerRow, registerTakes, standing, type RecordPatch, type RegisterRead } from "./lib/canon/partyLedger";
 import { ID } from "./lib/canon/identity";
+import { mergedAway, mergedAwayEntity, mergedAwayMessage } from "./lib/mergedAway";
 import { markOnboardingStep } from "./onboarding";
 import { saveDealEdit } from "./deals";
 import type { FactValue } from "./lib/canon/policy";
@@ -525,11 +526,39 @@ async function registerRowNeeded(ctx: QueryCtx, orgId: Id<"organizations">, acce
   if (!lifecycle && !hasRecordService()) return false;
   if (ctx.db.normalizeId("canonEntities", id)) return false;
   const named = await registerStreamOf(ctx, orgId, object, id);
-  const streamId = named && await survivorOf(ctx, named);
+  // A record merged away is judged by its own stream (refuseMergedAway), never by its survivor's.
+  const streamId = named && ((await ctx.db.get(named))?.mergedInto ? named : await survivorOf(ctx, named));
   if (!streamId || !(await ctx.db.query("ledgerEntries").withIndex("by_streamId_version", (q) => q.eq("streamId", streamId)).first())) return true;
   if (!access || ownerScope(access, object, true) === null) return false;
   const record = await view(ctx, orgId, streamId, GET_FOLD_CAP, new Map(), true);
   return !record?.complete || !record.meta.ownerId?.factId;
+}
+
+/** Whether the company or person a write names was merged into another (records.edit's path asks, after its row check). */
+export const isMergedAway = internalQuery({
+  args: { orgId: v.id("organizations"), object: v.union(v.literal("account"), v.literal("contact")), id: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, a) => (await mergedAwayEntity(ctx, a.orgId, a.object, a.id)) !== null,
+});
+
+/**
+ * A write naming a company or person that was merged into another (lib/mergedAway.ts): the caller is judged on the named
+ * record itself, by its own stream's owner, else the register row the action read, so a hidden one answers "not found"
+ * as a missing one does; then it is refused, before anything is written. Its survivor is never touched through it.
+ */
+async function refuseMergedAway(ctx: QueryCtx, orgId: Id<"organizations">, access: Access | null, object: Party, id: string, op: "edit" | "delete", row?: { ownerId?: string } | null) {
+  const gone = await mergedAwayEntity(ctx, orgId, object, id);
+  if (!gone) return;
+  if (access) {
+    const own = await view(ctx, orgId, gone._id, GET_FOLD_CAP, new Map(), true);
+    const ledgerOwner = own?.meta.ownerId?.factId ? { ...(own.values.ownerId ? { ownerId: String(own.values.ownerId) } : {}) } : null;
+    const owner = ledgerOwner ?? (row ? (row.ownerId ? { ownerId: row.ownerId } : {}) : ownerScope(access, object, true) === null ? {} : null);
+    if (!owner) throw new ConvexError(`${object === "account" ? "Account" : "Contact"} not found`);
+    requireRowAccess(access, object, op, owner);
+  }
+  const ids = await ctx.db.query("canonExternalIds").withIndex("by_entityId", (q) => q.eq("entityId", gone._id)).take(50);
+  const provider = object === "account" ? ID.recordAccount : ID.recordContact;
+  throw new ConvexError(mergedAwayMessage(ctx.db.normalizeId("canonEntities", id) ? ids.find((x) => x.provider === provider)?.externalId ?? gone.projectionId : id));
 }
 
 /**
@@ -557,6 +586,12 @@ async function writeParty(ctx: MutationCtx, who: PartyWriter, object: Party, arg
     requireRowAccess(access, object, "edit", null);
     refuseLockedWrite(access, object, Object.keys(args.values));
   }
+  // What only records.edit's path writes (no record service, or a field the register takes) is sent there before the
+  // record is looked at, a merged one included: named by its register id, a missing, a hidden and a hidden and merged
+  // record then answer alike here, and records.edit judges the record. A stream id keeps the order below, so a merged
+  // stream never resolves through its survivor into a refusal that names the survivor.
+  if (!ctx.db.normalizeId("canonEntities", id) && (!hasRecordService() || Object.keys(args.values).some((field) => registerTakes(object, field, opts.handedOver === true)))) throw promotionRequired(id);
+  await refuseMergedAway(ctx, orgId, access, object, id, "edit", opts.row ?? null);
   // Every refusal below names the register id, which records.edit takes, even when the caller named the stream.
   const resolved = await partyStream(ctx, orgId, object, id);
   // A stream id that is none of this workspace's answers as a hidden record does (requireRowAccess), so the two can't be told apart.
@@ -727,6 +762,7 @@ export const lifecycleFor = internalMutation({
   handler: async (ctx, a): Promise<{ status: string; message?: string; version?: number; expectedVersion?: number }> => {
     const access = await memberAccess(ctx, a.orgId, a.userId);
     requireRowAccess(access, a.object, "delete", null);
+    await refuseMergedAway(ctx, a.orgId, access, a.object, a.id, "delete", a.row ?? null);
     const resolved = await partyStream(ctx, a.orgId, a.object, a.id);
     // A stream id that is none of this workspace's answers as a hidden record does (requireRowAccess), so the two can't be told apart.
     if (!resolved) throw new ConvexError(`${a.object === "account" ? "Account" : "Contact"} not found`);
@@ -1009,6 +1045,11 @@ async function admitCall(ctx: QueryCtx, call: CallRequest, admitted: ReadonlySet
   // Each record the method runs on must pass, one it does not see reading as missing; a method on the object has none.
   for (const id of targetsOf(call)) refused ??= admitRecord(caller, method, await RECORD_OF[method.of](ctx, user, access, id, seen, method.object));
   if (refused) throw new ConvexError(refused);
+  // A company or person merged a moment ago still lists in the register: a method on it never runs on its survivor.
+  if (method.of === "account" || method.of === "contact") {
+    const gone = await mergedAway(ctx, user.orgId, method.of, targetsOf(call));
+    if (gone.length) throw new ConvexError(mergedAwayMessage(gone[0]!));
+  }
   const args = call.args ?? {};
   const deals = await seenDeals(ctx, user, access, refsIn(args, argsDecl(method)).filter((r) => r.ref.to === "deals").map((r) => r.id));
   const problems = valueProblems(args, argsDecl(method), "args", (ref, id) => ref.to === "deals" ? deals.has(id) : isRecordRef(ref.to) && targetObjectOf(id) === REF_OBJECT[ref.to] && seen.has(id));
@@ -1510,7 +1551,7 @@ export const hotRows = query({
 });
 
 const partyObject = v.union(v.literal("account"), v.literal("contact"));
-const registerNow = v.union(v.null(), v.object({ version: v.number(), title: v.union(v.string(), v.null()), updatedAt: v.number(), values: v.record(v.string(), objectValidators.fieldValue) }));
+const registerNow = v.union(v.null(), v.object({ stream: v.string(), version: v.number(), title: v.union(v.string(), v.null()), updatedAt: v.number(), values: v.record(v.string(), objectValidators.fieldValue) }));
 
 /**
  * A company or person read by its register id, as Convex has it (docs/object-contract.md D7). The register reports the
@@ -1537,12 +1578,12 @@ export const registerRowNow = internalQuery({
     if (!record || record.object !== args.object) return null;
     // The caller's scoped client listed the register row this read lays over.
     const shown = partyForCaller(await accessFor(ctx, user), defs.get(args.object)!, record, true);
-    return shown && { version: shown.version, title: shown.title || null, updatedAt: shown.updatedAt, values: shown.values };
+    return shown && { stream: streamId, version: shown.version, title: shown.title || null, updatedAt: shown.updatedAt, values: shown.values };
   },
 });
 
 /** The stream a register row with no `stream` on it may still have: the projector has not linked it, or there is no record service. */
-async function registerStreamOf(ctx: QueryCtx, orgId: Id<"organizations">, object: "account" | "contact", id: string): Promise<Id<"canonEntities"> | null> {
+export async function registerStreamOf(ctx: QueryCtx, orgId: Id<"organizations">, object: "account" | "contact", id: string): Promise<Id<"canonEntities"> | null> {
   const projected = await ctx.db.query("canonEntities").withIndex("by_orgId_projectionId", (q) => q.eq("orgId", orgId).eq("projectionId", id)).first();
   if (projected) return projected.entityType === object ? projected._id : null;
   const named = await ctx.db.query("canonExternalIds")
@@ -1551,10 +1592,15 @@ async function registerStreamOf(ctx: QueryCtx, orgId: Id<"organizations">, objec
   return named?.entityId ?? null;
 }
 
-/** A register row with registerRowNow's answer laid over it. */
-async function registerRowAsOf<R extends { id: string; version: number; stream: string | null; title: string; updatedAt: number; values: ListRow["values"] }>(ctx: ActionCtx, object: "account" | "contact", row: R): Promise<R> {
+/**
+ * A register row with registerRowNow's answer laid over it, the stream included: a row the projector has not linked yet
+ * (a merge or a first write just promoted it) reads with the stream it is written on, so a page follows its live row.
+ * `registerVersion` is the version the register row itself reports, present only while it trails: what the register
+ * alone derives from a write (a company's fit, rescored as the projector writes it back) is not in this read yet.
+ */
+async function registerRowAsOf<R extends { id: string; version: number; stream: string | null; title: string; updatedAt: number; values: ListRow["values"] }>(ctx: ActionCtx, object: "account" | "contact", row: R): Promise<R & { registerVersion?: number }> {
   const now = await ctx.runQuery(internal.objects.registerRowNow, { object, id: row.id, stream: row.stream, version: row.version });
-  return now ? { ...row, version: now.version, title: now.title ?? row.title, updatedAt: now.updatedAt, values: { ...row.values, ...now.values } } : row;
+  return now ? { ...row, stream: row.stream ?? now.stream, version: now.version, registerVersion: row.version, title: now.title ?? row.title, updatedAt: now.updatedAt, values: { ...row.values, ...now.values } } : row;
 }
 
 /**

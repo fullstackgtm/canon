@@ -113,7 +113,7 @@ test("a stale board card cannot overwrite a newer ledger edit", async () => {
   assert.equal((await call("objects.ts", "get", { streamId: created.streamId })).values.status, "working");
 });
 
-test("a company card with no stream yet moves through records.edit, by its register id and the version it showed", async () => {
+test("a company card the one transaction cannot write moves through records.edit, by its register id and the version it showed", async () => {
   const edits: unknown[] = [];
   const calls: MoveCalls = {
     write: async () => { throw Object.assign(new Error("Write this account with records.edit"), { data: { code: "promotion_required", id: "acc_1" } }); },
@@ -122,10 +122,18 @@ test("a company card with no stream yet moves through records.edit, by its regis
   const out = await moveRecord(calls, { object: "account", register: true, field: "status" }, { id: "acc_1", version: 0 }, "working", "move-1");
   assert.deepEqual(out, { saves: [], problem: null, version: 1 });
   assert.deepEqual(edits, [{ object: "account", id: "acc_1", patch: { status: "working" }, idempotencyKey: "move-1", expectedVersion: 0 }]);
-  // A card listed with no stream goes straight to records.edit.
-  calls.write = async () => assert.fail("a company with no stream has no one-transaction path");
-  await moveRecord(calls, { object: "account", register: true, field: "status" }, { id: "acc_1", version: 0, stream: null }, "new", "move-2");
-  assert.equal(edits.length, 2);
+});
+
+test("a company card listed with no stream moves in the one transaction, which starts its stream, and answers its save", async () => {
+  // W5b: objects.writeScoped promotes a row nobody worked (W5a), so a card with no stream no longer goes to records.edit first.
+  const writes: unknown[] = [];
+  const calls: MoveCalls = {
+    write: async (args) => { writes.push(args); return { status: "applied", id: "acc_1", streamId: "s1", version: 2, shard: 3, seq: 9 }; },
+    edit: async () => assert.fail("records.edit is only for what the one transaction refuses"),
+  };
+  const out = await moveRecord(calls, { object: "account", register: true, field: "status" }, { id: "acc_1", version: 0, stream: null }, "working", "move-2");
+  assert.deepEqual(out, { saves: [{ shard: 3, seq: 9 }], problem: null, version: 2 });
+  assert.deepEqual(writes, [{ object: "account", id: "acc_1", values: { status: "working" }, idempotencyKey: "move-2", expectedVersion: 0 }]);
 });
 
 // A deal pipeline as BoardView runs it, through the functions it calls: a move begins from where the card is drawn,

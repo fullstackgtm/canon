@@ -26,7 +26,13 @@ const nouns = (object: PartyObject, n: number) => (object === "account" ? (n ===
  * The person picks the record that survives and, per field, the value it keeps; the default is the most
  * recent value, never an agent's over a person's, a CRM's or an import's. A domain or email stays the survivor's.
  */
-export function MergeDialog({ object, ids, onClose, onMerged }: { object: PartyObject; ids: readonly string[]; onClose: () => void; onMerged: (survivorId: string) => void }) {
+/**
+ * What a merge did, for the page that shows it before its reads do: the losers, which leave every list, and the values
+ * the survivor took from them, by field api name (the merge answers no version, so these retire by value).
+ */
+export type Merged = { loserIds: string[]; values: Record<string, unknown>; version: number };
+
+export function MergeDialog({ object, ids, onClose, onMerged }: { object: PartyObject; ids: readonly string[]; onClose: () => void; onMerged: (survivorId: string, merged: Merged) => void }) {
   const preview = useAction(api.recordMerges.preview);
   const merge = useAction(api.recordMerges.merge);
   const desc = useQuery(api.objects.describe, { object });
@@ -63,9 +69,12 @@ export function MergeDialog({ object, ids, onClose, onMerged }: { object: PartyO
     try {
       // Only the fields whose kept value is another record's: the rest are the survivor's already.
       const chosen = Object.fromEntries(data.fields.filter((f) => !f.fixed && picks[f.apiName] && picks[f.apiName] !== survivor).map((f) => [f.apiName, picks[f.apiName]]));
-      const out = await merge({ object, survivorId: survivor, loserIds: ids.filter((id) => id !== survivor), picks: chosen });
+      const loserIds = ids.filter((id) => id !== survivor);
+      const out = await merge({ object, survivorId: survivor, loserIds, picks: chosen });
       void toast.success(`Merged ${ids.length} ${nouns(object, ids.length)}. Undo it from the record's history.`);
-      onMerged(out.survivorId);
+      const values = Object.fromEntries(Object.entries(chosen).map(([field, from]) => [field, data.records.find((r) => r.id === from)?.cells[field]?.value ?? null]));
+      // The survivor's version as the preview read it: the values hold by value until a read shows them or a newer write.
+      onMerged(out.survivorId, { loserIds, values, version: data.records.find((r) => r.id === survivor)?.version ?? 0 });
     } catch (cause) {
       void toast.error(getErrorMessage(cause));
     } finally {
@@ -157,7 +166,7 @@ export function MergeDialog({ object, ids, onClose, onMerged }: { object: PartyO
 }
 
 /** "Merge with…" on a record page: find the duplicates of this record, then open the merge dialog with them. */
-export function MergeWith({ object, id, title, onMerged, label = "Merge with…", disabled, menu }: { menu?: boolean; object: PartyObject; id: string; title: string; onMerged: (survivorId: string) => void; label?: string; disabled?: boolean }) {
+export function MergeWith({ object, id, title, onMerged, label = "Merge with…", disabled, menu }: { menu?: boolean; object: PartyObject; id: string; title: string; onMerged: (survivorId: string, merged: Merged) => void; label?: string; disabled?: boolean }) {
   const list = useAction(api.objects.list);
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState(title);
@@ -182,7 +191,7 @@ export function MergeWith({ object, id, title, onMerged, label = "Merge with…"
     };
   }, [open, q, list, object, id]);
 
-  if (merging) return <MergeDialog object={object} ids={[id, ...chosen]} onClose={() => setMerging(false)} onMerged={(s) => { setMerging(false); setOpen(false); onMerged(s); }} />;
+  if (merging) return <MergeDialog object={object} ids={[id, ...chosen]} onClose={() => setMerging(false)} onMerged={(s, merged) => { setMerging(false); setOpen(false); onMerged(s, merged); }} />;
   return (
     <>
       <RecordActionControl menu={menu} disabled={disabled} onClick={() => { setOpen(true); setChosen([]); }} className={btn}><GitMerge className="h-3 w-3" /> {label}</RecordActionControl>

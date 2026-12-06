@@ -14,6 +14,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser } from "./lib";
 import { accessFor } from "./permissions";
 import { permissionOf, refuseLockedWrite, requireRowAccess, type Access, type RecordOp } from "./lib/access";
+import { mergedAwayMessage } from "./lib/mergedAway";
 
 export { requireRowAccess };
 import { scopedRecordClient } from "./lib/scopedRecordClient";
@@ -733,6 +734,9 @@ export async function recordEditPorts(
   let references: { userId: Id<"users">; admitted: string[] } | undefined;
   if (op && caller.access) {
     requireRowAccess(caller.access, args.object, op, row);
+    // Judged on the row they named: a record merged into another a moment ago still lists, and this path's ledger write
+    // would land on its survivor (lib/mergedAway.ts).
+    if (await ctx.runQuery(internal.objects.isMergedAway, { orgId: caller.orgId as Id<"organizations">, object: args.object, id: args.id })) throw new ConvexError(mergedAwayMessage(args.id));
     // A field hidden or read-only for the caller's role is not changed by them (CP14).
     refuseLockedWrite(caller.access, args.object, Object.keys(args.patch));
     // The members and records the edit names are theirs to name (lib/recordReferences.ts).

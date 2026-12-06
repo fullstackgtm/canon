@@ -1,7 +1,7 @@
 "use client";
 
 import { useObjectLabels } from "@/components/records/object-labels";
-import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAction } from "convex/react";
 import { Copy, GitMerge, X } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
@@ -9,6 +9,7 @@ import type { DuplicateCard, DuplicatesView } from "../../../../convex/duplicate
 import { EmptyState, LoadingRows, ViewFrame } from "@/components/dashboard";
 import { MergeDialog } from "@/components/records/merge-dialog";
 import { RecordLink } from "@/components/records/record-context";
+import { useHeldRemovals } from "@/components/records/use-related-changes";
 import { toast } from "@/lib/toast";
 import { useUrlState } from "@/lib/url-state";
 import { cn, getErrorMessage } from "@/lib/utils";
@@ -65,6 +66,13 @@ function DuplicatesPage() {
     return () => { counter.current++; };
   }, [load]);
 
+  // Groups a merge took, held off the page until a read no longer lists them: the read that follows a merge can still
+  // list its losers until the record service has it (pending-edits.ts).
+  const listed = useMemo(() => (view ? view.cards.map((card) => ({ id: card.ids.join("|"), card })) : null), [view]);
+  const held = useHeldRemovals("cards", listed, object, load);
+  const cards = (held.shown ?? []).map((c) => c.card);
+  const count = Math.max(0, (view?.count ?? 0) - held.removed);
+
   async function dismissGroup(card: DuplicateCard) {
     const key = card.ids.join("|");
     setBusy(key);
@@ -105,15 +113,15 @@ function DuplicatesPage() {
         <p className="text-sm text-destructive">{error}</p>
       ) : view === null ? (
         <LoadingRows />
-      ) : view.cards.length === 0 ? (
+      ) : cards.length === 0 ? (
         <EmptyState icon={Copy} title={`No duplicate ${noun}`} description={`Nothing in your ${noun} looks like the same record twice. This list updates as records come in.`} />
       ) : (
         <>
           <p className="mb-4 text-xs font-medium text-muted-foreground" aria-live="polite">
-            {view.count.toLocaleString()}{view.exact ? "" : "+"} {view.count === 1 ? "group" : "groups"} to review
+            {count.toLocaleString()}{view.exact ? "" : "+"} {count === 1 ? "group" : "groups"} to review
           </p>
           <ul className="space-y-3">
-            {view.cards.map((card) => {
+            {cards.map((card) => {
               const key = card.ids.join("|");
               return (
                 <li key={key} className="border border-border p-4" aria-label={`Duplicate group: ${card.members.map((m) => m.title).join(", ")}`}>
@@ -157,6 +165,7 @@ function DuplicatesPage() {
           ids={merging}
           onClose={() => setMerging(null)}
           onMerged={() => {
+            held.remove([merging.join("|")]);
             setMerging(null);
             void load();
           }}

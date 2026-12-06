@@ -9,6 +9,7 @@ import type { ListRow, ListSort, ProjectedThrough } from "../../../convex/lib/ob
 import { projectedPast } from "../../../convex/lib/objects/views";
 import { useRecordsSaved } from "./record-context";
 import { overlaid, streamOf } from "./hot-overlay";
+import { useHeldRemovals } from "./use-related-changes";
 import { getErrorMessage } from "@/lib/utils";
 
 export type ListedObject = "account" | "contact" | "deal" | "lead" | "task" | "note" | "call" | "meeting" | "product" | "lineItem";
@@ -121,8 +122,6 @@ export function useObjectList(
     }
   }, [fetchFirst]);
 
-  useRecordsSaved((saves) => void reload(saves));
-
   const pastSaves = useRef(opts.pastSaves);
   pastSaves.current = opts.pastSaves;
   useEffect(() => {
@@ -164,11 +163,21 @@ export function useObjectList(
     return (row: ListRow) => byStream.get(streamOf(row) ?? "");
   }, [live]);
 
-  const shown = useMemo(() => {
+  const overlaidRows = useMemo(() => {
     if (!rows) return null;
     // Deleted or restored since the page loaded: it leaves this list until the next reload.
     return rows.flatMap((row) => overlaid(row, hotOf(row), Boolean(query?.deleted)) ?? []);
   }, [rows, hotOf, query?.deleted]);
+  // Records a merge removed (its losers), held off the list until a read no longer lists them.
+  const { shown, removed, remove: hide, restore } = useHeldRemovals("rows", overlaidRows, key ?? "", () => reload(), { firstPage: query?.limit ?? PAGE });
+  // A save anywhere reloads the list; an undo that brought records back (a merge undone in a quick view) shows them at once.
+  useRecordsSaved((saves) => {
+    if (saves.restored && saves.restored.object === query?.object) restore(saves.restored.ids);
+    // A merge made in a quick view over this list: its losers leave at once, as this list's own merge does.
+    if (saves.removed && saves.removed.object === query?.object) hide(saves.removed.ids);
+    void reload(saves);
+  });
+  const shownTotal = Math.max(0, total - removed);
 
   const firstPageOnly = rows !== null && rows.length <= (query?.limit ?? PAGE);
   useEffect(() => {
@@ -211,5 +220,5 @@ export function useObjectList(
   }, [stale, tries, reload]);
 
   const shownRead = useMemo(() => (read && read.key === key ? { at: read.at, through: read.through } : null), [read, key]);
-  return { rows: shown, total, hasMore: cursor !== null, loadMore, loadingMore, reload, error, read: shownRead };
+  return { rows: shown, total: shownTotal, hasMore: cursor !== null, loadMore, loadingMore, reload, error, read: shownRead, hide };
 }

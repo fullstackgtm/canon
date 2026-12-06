@@ -12,6 +12,7 @@ import { ConvexError, v } from "convex/values";
 import { action, internalMutation, internalQuery, mutation, type ActionCtx, type MutationCtx } from "./_generated/server";
 import { accessFor, sightJudge } from "./permissions";
 import { visibleIds } from "./lib/scopedRecordClient";
+import { mergedAwayEntity, mergedAwayMessage } from "./lib/mergedAway";
 import { admitRegisterIds } from "./lib/recordReferences";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -103,6 +104,8 @@ async function logAsUser(ctx: MutationCtx, user: Doc<"users">, args: LogInput, a
     for (const t of args.targets.filter((t) => t.id)) {
       if (t.object === "account" || t.object === "contact") {
         if (targetObjectOf(t.id) !== t.object || !judge.record(t.object, t.id)) throw new ConvexError(`${t.object === "account" ? "Company" : "Person"} not found`);
+        // Merged a moment ago, still listed: an activity on it would hang off a record no read shows.
+        if (await mergedAwayEntity(ctx, user.orgId, t.object, t.id)) throw new ConvexError(mergedAwayMessage(t.id));
         continue;
       }
       // A deal or lead by its stream. An id that names no record is refused here: the edge command writes any id it is given.

@@ -46,8 +46,9 @@ export type MoveOutcome = { saves: Save[]; problem: string | null; version?: num
 export async function moveRecord(calls: MoveCalls, target: { object: string; register: boolean; field: string }, row: Pick<ListRow, "id" | "version"> & { stream?: string | null }, key: Scalar | null, idempotencyKey: string): Promise<MoveOutcome> {
   try {
     if (target.register) {
-      // A worked company's move answers its save, so the columns reload once the projector passes it; records.edit returns once the row shows the move.
-      const r = await editParty(calls, { object: target.object as "account" | "contact", id: row.id, values: { [target.field]: key }, idempotencyKey, expectedVersion: row.version, ...(row.stream !== undefined ? { stream: row.stream } : {}) });
+      // A company's move answers its save, a first move of one nobody worked included, so the columns reload once the
+      // projector passes it; records.edit (a field only the register takes) returns once the row shows the move.
+      const r = await editParty(calls, { object: target.object as "account" | "contact", id: row.id, values: { [target.field]: key }, idempotencyKey, expectedVersion: row.version });
       return { saves: r.status === "applied" ? r.saves : [], problem: saveProblem(r), ...("version" in r ? { version: r.version } : {}) };
     }
     const r = await calls.write({ object: target.object, streamId: row.id, values: { [target.field]: key }, expectedVersion: row.version });
