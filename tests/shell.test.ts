@@ -14,7 +14,7 @@ import {
   type NavModule,
 } from "../src/components/shell/nav.ts";
 import { NAV_SLOTS } from "../modules/kernel/manifest.ts";
-import { NAV_PAGES } from "../recipes/models.ts";
+import { NAV_ADDABLE, NAV_PAGES } from "../recipes/models.ts";
 import { parseUrlState, serializeUrlState } from "../src/lib/url-state-core.ts";
 
 import { reportsModuleTarget } from "../src/components/shell/nav.ts";
@@ -60,6 +60,23 @@ test("workspace.nav hides pages by id, drops an emptied section, keeps Settings 
   assert.equal(homeHref(left, "deals"), "/dashboard/accounts");
   const visits = { slug: "visit-log", nav: { label: "Visits", icon: "map" as const, section: "Work", href: "/dashboard/m/visit-log/visits" } };
   assert.deepEqual(visibleSections(all, [visits, WORK]).map((s) => s.label), ["Work", "Admin"], "a module keeps its section when workspace.nav hides the rest of it");
+});
+
+test("a page the workspace adds joins its section in order, once, and workspace.nav can still hide it", () => {
+  const labels = (sections: ReturnType<typeof visibleSections>, section: string) => sections.find((s) => s.label === section)?.items.map((i) => i.label);
+  const added = visibleSections([], [], ["icps", "runs", "linkedin", "integrations", "automations"]);
+  assert.deepEqual(labels(added, "CRM"), ["Accounts", "People", "ICPs"]);
+  assert.deepEqual(labels(added, "Activity"), ["Opportunities", "LinkedIn", "Runs"]);
+  assert.deepEqual(labels(added, "Admin"), ["Settings", "Customization", "Integrations", "Automations"]);
+  assert.deepEqual(labels(visibleSections(["runs"], [], ["runs"]), "Activity"), ["Opportunities"], "hidden wins over added");
+  // Every addable page is one the sidebar knows, and adding all of them never lists a page twice, modules on or not.
+  assert.deepEqual([...NAV_ADDABLE].sort(), MORE_TOOLS.map((t) => t.id).sort());
+  for (const modules of [[], [WORK, REPORTS, DIALER]]) {
+    const hrefs = visibleSections([], modules, NAV_ADDABLE).flatMap((s) => s.items.map((i) => i.href));
+    assert.equal(new Set(hrefs).size, hrefs.length);
+    const ids = visibleSections([], modules, NAV_ADDABLE).flatMap((s) => s.items.flatMap((i) => (i.id ? [i.id] : [])));
+    assert.equal(new Set(ids).size, ids.length);
+  }
 });
 
 test("a module's entry takes its page's place and id in the nav, and the page's old URLs open the module", () => {

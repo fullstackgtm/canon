@@ -138,7 +138,7 @@ Nothing the archive brings sends, writes to a CRM, fires a rule or acts until a 
 run counts the rows of each section that arrive changed, and the import's summary lists every way Canon can send or
 act, with what is connected on this deployment.
 
-After the import, **Settings > Workspace > Arrived off** (`/dashboard/settings/imported`, admins only) lists every
+After the import, **Settings > Workspace > Import and export > Arrived off** (`/dashboard/settings/imported`, admins only) lists every
 thing the import brought that is still off: modules, automation and routing rules, agents, AI field refreshes, deal
 play keepers, sequence launches and call recording. Each says what it does and why it arrived off, and turns on
 through its own switch: **Turn on** calls the switch its own page calls, and the rest link to the page that holds the

@@ -7,7 +7,7 @@ import { NAV_PAGES, type NavPage } from "../../../recipes/models.ts";
 import { NAV_SECTIONS as SECTION_ORDER, type NavIcon } from "../../../modules/kernel/manifest.ts";
 
 export type NavItem = {
-  /** How workspace.nav names it to hide it or open on it; Settings, Customization, Automations and Canon fields have none, so they always show. */
+  /** How workspace.nav names it to add it, hide it or open on it; Settings and Customization have none, so they always show. */
   id?: string;
   label: string;
   href: string;
@@ -56,24 +56,27 @@ export const NAV_SECTIONS: readonly NavSection[] = [
   },
 ];
 
+/** A Canon page a workspace adds to its sidebar: where it sits there, and what Customization says it is. */
+export type NavTool = NavItem & { id: NavPage; section: string; about: string };
+
 /**
  * Canon pages off the fixed sidebar (2026-12-05: the default nav is Accounts, People, Opportunities, Settings and
- * Customization). Each stays routable, listed on Settings and in the command palette; a module that is on still adds
- * its own entry for its place.
+ * Customization). Customization lists each to add to the sidebar (workspace.nav's navShown) and the command palette
+ * always lists them; a module that is on still adds its own entry for its place.
  */
-export const MORE_TOOLS: readonly NavItem[] = [
-  { id: "icps", label: "ICPs", href: "/dashboard/icps", icon: Target },
-  { id: "audiences", label: "Audiences", href: "/dashboard/audiences", icon: Send },
-  { id: "linkedin", label: "LinkedIn", href: "/dashboard/linkedin", icon: Linkedin },
-  { id: "runs", label: "Runs", href: "/dashboard/runs", icon: Radio },
-  { id: "agents", label: "Agents", href: "/dashboard/agents", icon: Bot },
-  { id: "reports", label: "Reports", href: "/dashboard/dashboards", icon: ChartColumn },
-  { label: "Automations", href: "/dashboard/automations", icon: Zap },
-  { id: "integrations", label: "Integrations", href: "/dashboard/integrations", icon: Plug },
-  { label: "Canon fields", href: "/dashboard/canon-fields", icon: Combine },
-  { label: "Account hierarchy", href: "/dashboard/account-hierarchy", icon: Network },
-  { id: "ai-fields", label: "AI fields", href: "/dashboard/fields", icon: Sparkles },
-  { id: "cli-pairing", label: "CLI Pairing", href: "/dashboard/cli-auth", icon: KeyRound },
+export const MORE_TOOLS: readonly NavTool[] = [
+  { id: "icps", label: "ICPs", href: "/dashboard/icps", icon: Target, section: "CRM", about: "Ideal customer profiles: who you sell to, as segments and personas that size your market and gate fit." },
+  { id: "audiences", label: "Audiences", href: "/dashboard/audiences", icon: Send, section: "CRM", about: "Saved sets of people for outbound, kept by each rep and shared with the team." },
+  { id: "linkedin", label: "LinkedIn", href: "/dashboard/linkedin", icon: Linkedin, section: "Activity", about: "LinkedIn invites and messages from connected accounts, with sender health." },
+  { id: "runs", label: "Runs", href: "/dashboard/runs", icon: Radio, section: "Activity", about: "What Canon ran: research, CLI runs, syncs and jobs, with their evidence." },
+  { id: "agents", label: "Agents", href: "/dashboard/agents", icon: Bot, section: "Activity", about: "Agents that watch for signals and fill fields, with what each did last." },
+  { id: "reports", label: "Reports", href: "/dashboard/dashboards", icon: ChartColumn, section: "Activity", about: "Reports over Canon records, pinned to dashboards." },
+  { id: "automations", label: "Automations", href: "/dashboard/automations", icon: Zap, section: "Admin", about: "Rules that act when a record changes: assign, notify, update a field." },
+  { id: "integrations", label: "Integrations", href: "/dashboard/integrations", icon: Plug, section: "Admin", about: "Connections to your CRM, email, calendar and data providers. Settings opens it too." },
+  { id: "canon-fields", label: "Canon fields", href: "/dashboard/canon-fields", icon: Combine, section: "Admin", about: "One field from many sources: which CRM or provider wins for each Canon field." },
+  { id: "account-hierarchy", label: "Account hierarchy", href: "/dashboard/account-hierarchy", icon: Network, section: "Admin", about: "Parent and child accounts as one tree, with moves to review." },
+  { id: "ai-fields", label: "AI fields", href: "/dashboard/fields", icon: Sparkles, section: "Admin", about: "Research questions answered on every account or person, with cited answers." },
+  { id: "cli-pairing", label: "CLI Pairing", href: "/dashboard/cli-auth", icon: KeyRound, section: "Admin", about: "Pair the canon CLI and agents with this workspace, and revoke them. Settings opens it too." },
 ];
 
 /** The palette's extra group: the off-nav tools whose page a module's own entry doesn't already list. */
@@ -174,12 +177,19 @@ export function movedTo(pathname: string, modules: readonly NavModule[]): string
   return m?.nav ? m.nav.href : null;
 }
 
+/** The fixed sections with the Canon pages a workspace added (workspace.nav's navShown), each where it sits in its section. */
+export function withTools(sections: readonly NavSection[], shown: readonly string[]): readonly NavSection[] {
+  const added = MORE_TOOLS.filter((t) => shown.includes(t.id));
+  if (!added.length) return sections;
+  return sections.map((s) => ({ ...s, items: added.filter((t) => t.section === s.label).reduce<NavItem[]>((items, { section: _s, about: _a, ...item }) => placed(items, item), [...s.items]) }));
+}
+
 /**
- * The built-in sections with the workspace's modules, less the pages workspace.nav hides. Modules join first, so a
- * section whose built-in pages are all hidden keeps its modules.
+ * The built-in sections, with the Canon pages the workspace added and its modules, less the pages workspace.nav
+ * hides. Modules join first, so a section whose built-in pages are all hidden keeps its modules.
  */
-export function visibleSections(hidden: readonly string[], modules: readonly NavModule[]): readonly NavSection[] {
-  return withoutHidden(withModules(NAV_SECTIONS, modules), hidden);
+export function visibleSections(hidden: readonly string[], modules: readonly NavModule[], shown: readonly string[] = []): readonly NavSection[] {
+  return withoutHidden(withModules(withTools(NAV_SECTIONS, shown), modules), hidden);
 }
 
 /** The sections without the pages workspace.nav hides from the viewer; a section left empty goes too. */

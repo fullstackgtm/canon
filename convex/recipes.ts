@@ -29,6 +29,7 @@ import { parseRecipe } from "../recipes/md/parse.ts";
 import { WORKSPACE_SCOPE, isWorkspaceId } from "../recipes/workspace.ts";
 import { upgradeDiff, upgradedOverrides, type UpgradeLine } from "../recipes/upgrade.ts";
 import { slowPattern } from "../recipes/regex.ts";
+import { NAV_ADDABLE } from "../recipes/models.ts";
 import { declaredTheme, themeProblems } from "../recipes/theme.ts";
 import { bundleHash } from "../services/recipe-runtime/src/protocol.ts";
 
@@ -480,8 +481,31 @@ export const nav = query({
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
     if (!user) return null;
-    const { hidden, repHidden, home } = await modelSettings(ctx, user.orgId, "workspace.nav");
-    return { hidden: user.role === "admin" || user.role === "manager" ? hidden : [...hidden, ...repHidden], home };
+    const { shown, hidden, repHidden, home } = await modelSettings(ctx, user.orgId, "workspace.nav");
+    return { shown, hidden: user.role === "admin" || user.role === "manager" ? hidden : [...hidden, ...repHidden], home };
+  },
+});
+
+/**
+ * Add one of Canon's off-sidebar pages to the workspace's sidebar, or take it back off: one page in the navShown
+ * setting of the customization in force at workspace.nav, saved as a revision like any other settings change.
+ */
+export const setNavShown = mutation({
+  args: { page: v.string(), shown: v.boolean() },
+  handler: async (ctx, args) => {
+    const user = await requireDecider(ctx);
+    if (!(NAV_ADDABLE as readonly string[]).includes(args.page)) throw new ConvexError(`${args.page} is not a page the sidebar can add. Pages: ${NAV_ADDABLE.join(", ")}.`);
+    const [{ recipe }] = await enabledFor(ctx, user.orgId, "workspace.nav");
+    if (!recipe.settingsSchema.some((d) => d.key === "navShown")) {
+      throw new ConvexError(`${recipe.title} sets this workspace's navigation and has no navShown setting. Add one to it (rules, from ${NAV_ADDABLE.join(", ")}), or turn Navigation back to Canon's default.`);
+    }
+    const before = storedOverrides(recipe, await currentRevision(ctx, user.orgId, recipe.id));
+    const was = ((before.navShown ?? recipe.settings.navShown ?? []) as readonly string[]).filter((p) => p !== args.page);
+    // Kept in the order the setting lists its options, which is how a saved rules setting reads.
+    const next = NAV_ADDABLE.filter((p) => was.includes(p) || (args.shown && p === args.page));
+    const { overrides, errors } = parseOverrides(recipe, { ...before, navShown: next });
+    if (errors.length) throw new ConvexError(errors.map((e) => e.error).join(". "));
+    return writeRevision(ctx, user, recipe, overrides, `${args.shown ? "Added" : "Removed"} ${args.page} ${args.shown ? "to" : "from"} the sidebar`);
   },
 });
 

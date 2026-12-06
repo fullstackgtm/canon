@@ -12,6 +12,7 @@ import { INTEGRATION_GROUPS, INTEGRATIONS, isIntegrationKey, type IntegrationKey
 import { FirstSyncModal } from "./first-sync-modal";
 import { IntegrationMark, StatusDot, statusTextClass, useIntegrationStatuses } from "./integration-ui";
 import { IntegrationRail } from "./integration-rail";
+import { SettingsTabs } from "../settings/settings-ui";
 
 const OAUTH_ERRORS: Record<string, string> = {
   invalid_callback: "CRM returned an invalid callback",
@@ -85,6 +86,7 @@ function IntegrationsContent() {
     <ViewFrame
       title="Integrations"
       description={`${connectedCount} connected${attentionCount ? ` · ${attentionCount} need${attentionCount === 1 ? "s" : ""} attention` : ""}`}
+      controls={<SettingsTabs current="connections" />}
     >
       <FirstSyncModal />
       <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">

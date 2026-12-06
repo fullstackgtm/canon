@@ -7,7 +7,8 @@ import { useMailboxGrantsAvailable, useOutboundAvailable } from "@/hooks/use-out
 import { ArrowLeft } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import { ViewFrame } from "@/components/dashboard";
-import { settingsDef, type SettingsKey } from "./catalog";
+import { cn } from "@/lib/utils";
+import { areaOf, settingsDef, visibleTabs, type SettingsAreaKey, type SettingsKey, type SettingsViewer } from "./catalog";
 import { fiscalQuarterLabel, fiscalYearLabel } from "./workspace-form";
 import { money } from "@/components/reports/pacing-chart";
 import { fiscalYearName } from "../../../../modules/kernel/pacing";
@@ -22,11 +23,9 @@ export type SettingsSummary = {
   value?: string;
   /** Facts for the rail. */
   facts: SettingsFact[];
-  /** The workspace already uses this area, so it shows on Settings without opening More settings. */
-  inUse?: boolean;
 };
 
-/** Who's looking: admins see every area, admins and managers edit the workspace. */
+/** Who's looking: admins see every page, admins and managers edit the workspace. */
 export function useSettingsAccess() {
   const org = useQuery(api.organizations.context)?.organization;
   const role = org?.currentUserRole;
@@ -34,30 +33,51 @@ export function useSettingsAccess() {
   return { loading: org === undefined, isAdmin: role === "admin", canEdit: role === "admin" || role === "manager", features };
 }
 
-/** One line per area for the table, and the facts its rail shows. */
-export function useSettingsSummaries(): Record<SettingsKey, SettingsSummary> {
+/**
+ * Who's looking and what the workspace needs, which together decide the pages they see (catalog.ts visibleTabs). A
+ * page marked whenNeeded shows once a module that is on calls for it, or the workspace already set it up, so turning
+ * a module off never strands what was configured.
+ */
+export function useSettingsViewer(): SettingsViewer {
+  const { isAdmin, features } = useSettingsAccess();
   const outboundAvailable = useOutboundAvailable();
-  const mailboxGrantsAvailable = useMailboxGrantsAvailable();
+  const needs = useQuery(api.organizations.settingsNeeds);
+  const targets = useQuery(api.targets.get, {});
+  const feeds = useQuery(api.connectors.health);
+  const outbound = useQuery(api.outbound.settings, outboundAvailable ? {} : "skip");
+  // Consent a person gave to send from their own mailbox stays theirs to find and revoke after the module is off.
+  const grantsAvailable = useMailboxGrantsAvailable();
+  const me = useQuery(api.users.me, grantsAvailable ? {} : "skip");
+  const grants = useQuery(api.mailboxGrants.mine, me ? { scope: { orgId: me.orgId, userId: me._id } } : "skip");
+  const needed = (key: SettingsKey) => {
+    if (key === "targets") return needs?.targets === true || !!targets?.plan;
+    if (key === "feeds") return needs?.feeds === true || (feeds?.links?.length ?? 0) > 0 || (feeds?.personal?.length ?? 0) > 0;
+    if (key === "outbound") return needs?.outbound === true || (outbound?.modules.length ?? 0) > 0 || (outbound?.slack.length ?? 0) > 0 || (outbound?.webhooks.length ?? 0) > 0 || (outbound?.rows.length ?? 0) > 0 || (grants?.grants.length ?? 0) > 0;
+    return true;
+  };
+  return { isAdmin, features, needed };
+}
+
+/** One line per area for the Settings table, and the facts its rail shows. */
+export function useSettingsSummaries(viewer: SettingsViewer): Record<SettingsAreaKey, SettingsSummary> {
   const org = useQuery(api.organizations.context)?.organization;
   const users = useQuery(api.users.context)?.users;
   const permissions = useQuery(api.permissions.settings);
   const credits = useQuery(api.credits.summary);
   const webhooks = useQuery(api.recordWebhooks.list);
-  const feeds = useQuery(api.connectors.health);
-  const outbound = useQuery(api.outbound.settings, outboundAvailable ? {} : "skip");
   const tokens = useQuery(api.cliAuth.list);
   const targets = useQuery(api.targets.get, {});
-  const emailLog = useQuery(api.emailLog.mine);
+  const crm = useQuery(api.integrations.context);
   const providers = useQuery(api.providers.settings);
   const liveTokens = (tokens ?? []).filter((t) => !t.revokedAt && !t.expired);
 
   const members = users?.filter((u) => u.isActive && !u.isHidden);
-  const customized = permissions?.roles.filter((r) => r.rules.length > 0) ?? [];
+  const narrowed = permissions?.roles.filter((r) => r.rules.length > 0) ?? [];
   const endpoints = webhooks?.endpoints ?? [];
   const failing = endpoints.filter((e) => e.enabled && e.lastDelivery?.status === "failed").length;
+  const connected = [crm?.hubspot?.isActive && "HubSpot", crm?.salesforce?.isActive && "Salesforce"].filter((x): x is string => !!x);
 
   return {
-    audit: { value: "Read history", facts: [] },
     workspace: org
       ? {
           value: `${fiscalYearLabel(org.fiscalYearStartMonth)} ${fiscalQuarterLabel(org.fiscalYearStartMonth)} · ${org.defaultCurrency}`,
@@ -66,16 +86,8 @@ export function useSettingsSummaries(): Record<SettingsKey, SettingsSummary> {
             ["Fiscal year", `${fiscalYearLabel(org.fiscalYearStartMonth)} ${fiscalQuarterLabel(org.fiscalYearStartMonth)}`],
             ["Currency", org.defaultCurrency],
             ["Timezone", org.timezone.replace(/_/g, " ")],
+            ...(viewer.needed("targets") && targets ? [[`${fiscalYearName(targets.year, targets.fyStart)} target`, targets.plan ? money(targets.plan.total) : "Not set"] as SettingsFact] : []),
           ],
-        }
-      : { facts: [] },
-    targets: targets
-      ? {
-          inUse: !!targets.plan,
-          value: targets.plan ? `${fiscalYearName(targets.year, targets.fyStart)} target ${money(targets.plan.total)}` : `No targets for ${fiscalYearName(targets.year, targets.fyStart)}`,
-          facts: targets.plan
-            ? [["Year total", money(targets.plan.total)], ["Pipeline coverage", `${targets.plan.coverage}x`], ["Set by", targets.canEdit ? "You can change it" : "Admins and managers"]]
-            : [["Set by", targets.canEdit ? "You can set it" : "Admins and managers"]],
         }
       : { facts: [] },
     team: members
@@ -86,20 +98,10 @@ export function useSettingsSummaries(): Record<SettingsKey, SettingsSummary> {
             ["Admins", num(members.filter((m) => m.role === "admin").length)],
             ["Managers", num(members.filter((m) => m.role === "manager").length)],
             ["Reps", num(members.filter((m) => m.role === "rep").length)],
-            ...(permissions ? [["Teams", num(permissions.teams.length)] as SettingsFact] : []),
+            ...(permissions ? [["Teams", num(permissions.teams.length)] as SettingsFact, ["Access", narrowed.length ? `${plural(narrowed.length, "role")} narrowed` : "Everyone sees everything"] as SettingsFact] : []),
           ],
         }
       : { facts: [] },
-    permissions: permissions
-      ? {
-          inUse: customized.length > 0,
-          value: customized.length ? `${plural(customized.length, "role")} narrowed` : "Everyone sees everything",
-          facts: permissions.roles.map((r): SettingsFact => [
-            r.role === "other" ? "Other roles" : `${r.role[0].toUpperCase()}${r.role.slice(1)}s`,
-            r.rules.length ? `${plural(r.rules.length, "object")} narrowed` : "Full access",
-          ]),
-        }
-      : { value: permissions === null ? "" : undefined, facts: [] },
     billing: credits
       ? {
           value: `${num(credits.spendable)} credits`,
@@ -110,74 +112,64 @@ export function useSettingsSummaries(): Record<SettingsKey, SettingsSummary> {
           ],
         }
       : { value: credits === null ? "" : undefined, facts: [] },
-    providers: providers
+    integrations: crm
       ? {
-          // A workspace key someone brought makes the area theirs; the deployment's own keys don't.
-          inUse: providers.capabilities.some((c) => c.providers.some((p) => p.keys.some((k) => k.source === "workspace" && k.set))),
-          value: `${num(providers.capabilities.filter((c) => c.ready).length)} of ${num(providers.capabilities.length)} ready`,
-          facts: providers.capabilities.map((c): SettingsFact => [c.label, c.providers.find((p) => p.serving)?.label ?? "Bring your own key"]),
-        }
-      : { value: providers === null ? "" : undefined, facts: [] },
-    api: tokens
-      ? {
-          inUse: liveTokens.length > 0,
-          value: liveTokens.length ? plural(liveTokens.length, "paired CLI") : "None paired",
-          facts: [["Paired", num(liveTokens.length)], ["Revoked or expired", num(tokens.length - liveTokens.length)]],
+          value: connected.length ? `${connected.join(" and ")} connected` : "No CRM connected",
+          facts: [
+            ["CRM", connected.length ? connected.join(", ") : "None connected"],
+            ...(providers ? providers.capabilities.map((c): SettingsFact => [c.label, c.providers.find((p) => p.serving)?.label ?? "Bring your own key"]) : []),
+          ],
         }
       : { facts: [] },
-    webhooks: webhooks
+    agents: tokens
       ? {
-          inUse: endpoints.length > 0,
-          value: endpoints.length ? plural(endpoints.length, "endpoint") + (failing ? ` · ${num(failing)} failing` : "") : "None yet",
+          value: liveTokens.length ? plural(liveTokens.length, "agent") + " paired" : "None paired",
           facts: [
-            ["Endpoints", num(endpoints.length)],
-            ["Enabled", num(endpoints.filter((e) => e.enabled).length)],
-            ...(failing ? [["Last delivery failed", num(failing)] as SettingsFact] : []),
+            ["Paired", num(liveTokens.length)],
+            ...(webhooks ? [["Webhook endpoints", num(endpoints.length)] as SettingsFact, ...(failing ? [["Last delivery failed", num(failing)] as SettingsFact] : [])] : []),
           ],
         }
-      : { value: webhooks === null ? "" : undefined, facts: [] },
-    feeds: feeds
-      ? feeds.canManage === false
-        ? { inUse: (feeds.personal?.length ?? 0) > 0, value: plural(feeds.personal?.length ?? 0, "personal link"), facts: [["Your connected accounts", num(feeds.personal?.length ?? 0)]] }
-        : {
-          inUse: feeds.links.length > 0,
-          value: feeds.links.length ? plural(feeds.links.length, "link") + (feeds.links.some((l) => l.status !== "ok") ? ` · ${num(feeds.links.filter((l) => l.status !== "ok").length)} need attention` : "") : "None yet",
-          facts: [
-            ["Links", num(feeds.links.length)],
-            ["Items in the last day", num(feeds.links.reduce((n, l) => n + l.items24h, 0))],
-          ],
-        }
-      : { value: feeds === null ? "" : undefined, facts: [] },
-    emailLog: emailLog
-      ? { inUse: !!emailLog.address, value: emailLog.address ? "Address ready" : "No address yet", facts: [["Address", emailLog.address ?? "Not made yet"], ["Not logged lately", num(emailLog.held.length)]] }
-      : { value: emailLog === null ? "" : undefined, facts: [] },
-    outbound: outbound
-      ? {
-          inUse: outbound.modules.some((m) => m.channels.some((c) => c.on)) || outbound.slack.length > 0 || outbound.webhooks.length > 0,
-          value: `${plural(outbound.modules.reduce((n, m) => n + m.channels.filter((c) => c.on).length, 0), "channel")} on${outbound.local ? " · local sink" : ""}`,
-          facts: [
-            ["Slack channels mapped", num(outbound.slack.length)],
-            ["Webhook endpoints", num(outbound.webhooks.length)],
-            ["Failed recently", num(outbound.rows.filter((r) => r.state === "failed" || r.state === "unknown").length)],
-          ],
-        }
-      : outbound === null && mailboxGrantsAvailable ? { value: "My mailbox grants", facts: [["Mailbox consent", "Only you manage grants for your mailbox"]] }
-        : { value: !outboundAvailable || outbound === null ? "" : undefined, facts: [] },
+      : { facts: [] },
   };
 }
 
-/** The top of a settings area's own page: back to the table, its name and what it covers. */
+/** An area's pages as tabs, the current one marked. With one page to show, there is nothing to switch between. */
+export function SettingsTabs({ current }: { current: SettingsKey }) {
+  const viewer = useSettingsViewer();
+  const area = areaOf(current);
+  const tabs = visibleTabs(area, viewer);
+  // The page being looked at keeps its tab, whatever the viewer's role or the workspace's modules say.
+  const shown = tabs.some((tab) => tab.key === current) ? tabs : area.tabs.filter((tab) => tab.key === current || tabs.includes(tab));
+  if (shown.length < 2) return null;
+  return (
+    <nav aria-label={area.name} className="flex flex-wrap gap-x-5 gap-y-1" data-testid="settings-tabs">
+      {shown.map((tab) => (
+        <Link key={tab.key} href={tab.href} aria-current={tab.key === current ? "page" : undefined}
+          className={cn("border-b-2 pb-1 text-sm", tab.key === current ? "border-primary font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}>
+          {tab.name}
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
+/** The way back to Settings, with the page's area selected. */
+export function SettingsBack({ current }: { current: SettingsKey }) {
+  return (
+    <Link href={`/dashboard/settings?selected=${areaOf(current).key}`} className="eyebrow inline-flex items-center gap-1.5 text-muted-foreground hover:text-foreground">
+      <ArrowLeft className="h-3.5 w-3.5" /> Settings
+    </Link>
+  );
+}
+
+/** The top of a settings page: its area's name, what the page covers, the way back and the area's other pages. */
 export function SettingsPage({ area, children }: { area: SettingsKey; children: ReactNode }) {
   const def = settingsDef(area);
   return (
     <ViewFrame
-      title={def.name}
+      title={areaOf(area).name}
       description={def.description}
-      controls={
-        <Link href={`/dashboard/settings?selected=${area}`} className="eyebrow inline-flex items-center gap-1.5 text-muted-foreground hover:text-foreground">
-          <ArrowLeft className="h-3.5 w-3.5" /> Settings
-        </Link>
-      }
+      controls={<div className="flex flex-wrap items-center gap-x-6 gap-y-2"><SettingsBack current={area} /><SettingsTabs current={area} /></div>}
     >
       {children}
     </ViewFrame>

@@ -69,6 +69,7 @@ test("Your workspace stacks its layers and lets a rep open, edit and delete thei
     "@/lib/toast": { toast: {} },
     "@/lib/utils": { cn: (...values: unknown[]) => values.filter(Boolean).join(" "), getErrorMessage: String },
     "./page-map": { pageRows, personalPageRows, standaloneHref },
+    "./built-in-pages": { AddablePages: empty, AddedPages: empty },
     "./point-row": { PointRow: empty },
     "./recipe-github": { GithubConnections: empty },
     "./recipe-modules": { CanonModules: empty, InstallModuleSheet: empty, InstalledModules: empty },

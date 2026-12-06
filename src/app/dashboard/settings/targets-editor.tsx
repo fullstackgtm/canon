@@ -7,6 +7,7 @@ import { ArrowLeft, Check, Lock, Unlock } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import { buildPlan, parseAmount, parseTargets, planInput, type PlanChoices } from "../../../../modules/kernel/targets";
 import { LoadingRows, ViewFrame } from "@/components/dashboard";
+import { SettingsTabs } from "./settings-ui";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { money } from "@/components/reports/pacing-chart";
 import { fiscalYearName } from "../../../../modules/kernel/pacing";
@@ -80,6 +81,7 @@ export function TargetsEditor({ year, fyStart, saved, roster, canEdit, onDone }:
     <ViewFrame
       title={`Targets for ${name(year)}`}
       description={canEdit ? "Set one number for the year. Canon splits it into teams, reps, quarters and months; lock any number you already know and the rest rebalance." : "Your workspace's plan for the year. Admins and managers set it."}
+      controls={<SettingsTabs current="targets" />}
       actions={[
         { id: "targets-back", label: canEdit ? "Cancel" : "Back to Settings", icon: <ArrowLeft className="size-3.5" />, onClick: onDone },
         ...(canEdit ? [{ id: "targets-save", label: save?.saving ? "Saving…" : "Save targets", icon: <Check className="size-3.5" />, primary: true, disabled: !save || save.disabled, onClick: () => save?.run() }] : []),

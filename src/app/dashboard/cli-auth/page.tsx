@@ -6,6 +6,7 @@ import { useMutation, useQuery } from "convex/react";
 import { AlertTriangle, Loader2, ShieldCheck, ShieldX, TerminalSquare } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import { ViewFrame } from "@/components/dashboard";
+import { SettingsTabs } from "../settings/settings-ui";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import type { Id } from "../../../../convex/_generated/dataModel";
 
@@ -181,7 +182,7 @@ function CliAuthForm() {
 
 export default function CliAuthPage() {
   return (
-    <ViewFrame title="CLI Pairing">
+    <ViewFrame title="CLI Pairing" controls={<SettingsTabs current="api" />}>
       <div className="space-y-6">
         <Suspense fallback={null}>
           <CliAuthForm />

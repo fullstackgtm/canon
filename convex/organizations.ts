@@ -6,6 +6,7 @@ import { internal } from "./_generated/api";
 import { getCurrentUser, requireUser } from "./lib";
 import { seedEnablements } from "./lib/recipes";
 import { seedDefaultModules } from "./moduleDefaults";
+import { enabledModules } from "./lib/modules/packages";
 import { companyDomain, resolveWorkspaceDomain } from "./lib/workspaceDomain";
 import { twinFetch } from "./lib/twins";
 
@@ -105,6 +106,25 @@ export const domain = query({
       .order("desc")
       .first();
     return resolveWorkspaceDomain({ stored: org, researchDomain: session?.domain, email: user.email });
+  },
+});
+
+/**
+ * Which settings pages the workspace's modules call for, so Settings shows a tab once a module that is on needs it and
+ * not before: targets a module reads, connector feeds a module imports from, and messages a module sends. It reads
+ * each module's manifest and none of its data.
+ */
+export const settingsNeeds = query({
+  args: {},
+  handler: async (ctx) => {
+    const user = await getCurrentUser(ctx);
+    if (!user) return null;
+    const manifests = (await enabledModules(ctx, user.orgId)).map(({ manifest }) => manifest);
+    return {
+      targets: manifests.some((m) => !!m.reads?.targets?.length),
+      feeds: manifests.some((m) => !!m.feeds && Object.keys(m.feeds).length > 0),
+      outbound: manifests.some((m) => !!m.outbound || (!!m.templates && Object.keys(m.templates).length > 0)),
+    };
   },
 });
 

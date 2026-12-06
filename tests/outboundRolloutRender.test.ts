@@ -78,8 +78,9 @@ function render(available: boolean, mailboxGrants = false, role = "admin", email
     } });
     return exports;
   }
-  const { useSettingsSummaries } = load("src/app/dashboard/settings/settings-ui.tsx");
-  const Summary = () => createElement("p", null, (useSettingsSummaries as unknown as () => { outbound: { value?: string } })().outbound.value);
+  // Outbound is a tab of Integrations now: what the old row's summary said, the tab's presence says.
+  const { useSettingsViewer } = load("src/app/dashboard/settings/settings-ui.tsx");
+  const Summary = () => createElement("p", null, String((useSettingsViewer as unknown as () => { needed(key: string): boolean })().needed("outbound")));
   const { NotificationsBell } = load("src/components/shell/notifications-bell.tsx");
   const { OutboundTab } = load("src/app/dashboard/settings/outbound-tab.tsx");
   const { ModuleOutbox, SendPreview } = load("src/components/modules/module-outbox.tsx");
@@ -100,7 +101,8 @@ test("existing views survive an older backend and expose outbound after it adver
   assert.doesNotMatch(before.settings, /Slack webhook URL/);
   assert.equal(before.preview, "");
   const after = render(true);
-  assert.equal(after.summary, "<p>1 channel on · local sink</p>");
+  assert.equal(before.summary, "<p>false</p>");
+  assert.equal(after.summary, "<p>true</p>");
   assert.match(after.bell, /Email Visit log notices/);
   assert.match(after.settings, /aria-label="Slack webhook URL"/);
   assert.match(after.settings, /aria-label="Visit log Slack"/);

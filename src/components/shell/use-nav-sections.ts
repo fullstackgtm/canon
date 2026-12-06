@@ -23,7 +23,7 @@ export function useNav(): { sections: readonly NavSection[]; home: string | null
   const modules = useQuery(api.modules.list);
   const names = useObjectLabels();
   return useMemo(() => {
-    const named = withObjectLabels(visibleSections(nav?.hidden ?? [], modules ?? []), (o) => names(o)?.pluralLabel);
+    const named = withObjectLabels(visibleSections(nav?.hidden ?? [], modules ?? [], nav?.shown ?? []), (o) => names(o)?.pluralLabel);
     const sections = withRecordObjects(named, objects ?? []).map((section) => ({ ...section, items: section.items.filter((item) => {
       if (item.id === "linkedin") return available?.unipile === true;
       if (item.id === "agents") return available?.chatgpt === true;
