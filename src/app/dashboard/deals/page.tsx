@@ -449,6 +449,19 @@ function DealsView() {
         title={dealTime.touched ? "Going cold" : "Closing"}
         note={dealTime.touched ? undefined : "Days until each deal's close date. Once your plays record touches, this shows days since the last one."}
         time={dealTime.touched ? { mode: "since", label: "last touch" } : { mode: "until", label: "closes" }}
+        // A bubble lists its deals: its stage (or won/lost) and its close-date range.
+        // Going cold buckets by last touch, which the list can't filter on: those bubbles only open a single deal.
+        pickLane={dealTime.touched ? undefined : (ring, days) => {
+          const label = dealRings.rings[ring]?.label;
+          const stage = (pipelines ?? []).flatMap((p) => p.stages).find((st) => stageLabel(st.value) === label);
+          const day = (offset: number) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + offset); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+          const dates = days ? { from: days.from === undefined ? "" : day(days.from), to: days.to === undefined ? "" : day(days.to - 1), range: "" } : {};
+          setState({
+            ...(label === "Closed won" ? { status: "won", stage: "" } : label === "Closed lost" ? { status: "lost", stage: "" } : stage ? { status: "open", stage: stage.value } : {}),
+            ...dates,
+          });
+          setShown(PAGE);
+        }}
         rings={dealRings.rings}
         // Deal records open by their ledger stream, as the table's links do; a deal not yet on the ledger has no record page.
         points={rows.flatMap((d) => !d.streamId ? [] : [{

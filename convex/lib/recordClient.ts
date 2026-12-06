@@ -167,6 +167,7 @@ export function facetKeys(row: Partial<AccountRow>, dim: FacetDimension): string
     case "industry": return [row.industry?.trim() ? industryKey(row.industry) : NONE];
     case "country": return [row.country ? row.country.toLowerCase() : NONE];
     case "sizeBand": return [sizeBandOf(row.employees)];
+    case "fitChart": return [`${row.fit === undefined || row.fit === null ? NONE : Math.min(Math.floor(row.fit * 10), 9)}|${sizeBandOf(row.employees)}|${row.status ?? "new"}`];
     case "region": return [regionOf(row.country)];
     case "segment": return row.segmentIds?.length ? row.segmentIds : [NONE];
     // The fake keeps no AI-field answers on rows: every account is "not answered".
@@ -232,6 +233,7 @@ export function matchesFilter(row: AccountRow | (AccountInput & { fit?: number }
   if (filter.ownerId && r.ownerId !== filter.ownerId) return false;
   if (filter.scope && !ownerAdmitted(filter.scope, r.ownerId)) return false;
   if (filter.minFit !== undefined && (r.fit ?? 0) < filter.minFit) return false;
+  if (filter.maxFit !== undefined && (r.fit ?? 0) >= filter.maxFit) return false;
   if (filter.q) {
     const q = filter.q.toLowerCase();
     if (!lower(row.name).includes(q) && !lower(row.domain).includes(q)) return false;
@@ -845,7 +847,9 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
   // The service scores 0..100; the app (UI, sorting, minFit) works in 0..1.
   const toUnit = <T extends { fit?: number }>(row: T): T => (row.fit === undefined || row.fit === null ? row : { ...row, fit: row.fit / 100 });
   const withFilterFit = (filter: AccountsFilter | undefined) =>
-    filter?.minFit === undefined ? filter : { ...filter, minFit: filter.minFit * 100 };
+    filter?.minFit === undefined && filter?.maxFit === undefined ? filter : {
+      ...filter, ...(filter.minFit !== undefined ? { minFit: filter.minFit * 100 } : {}), ...(filter.maxFit !== undefined ? { maxFit: filter.maxFit * 100 } : {}),
+    };
   const contractVersion = async () => {
     try {
       const res = await fetchImpl(`${base}/healthz`, { method: "GET", signal: AbortSignal.timeout(10_000) });

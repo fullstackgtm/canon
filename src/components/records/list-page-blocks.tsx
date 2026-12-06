@@ -25,10 +25,10 @@ export function useListPageBlocks(object: ListPage, defaultPlaceholder: string) 
       return <ToolbarEditor key={JSON.stringify(section.props)} props={section.props} catalogue={catalogue} defaultPlaceholder={defaultPlaceholder} apply={apply} />;
     }
     if (section.component === "listChart") {
-      return <ChartEditor key={JSON.stringify(section.props)} props={section.props} accounts={object === "accounts"} apply={apply} />;
+      return <ChartEditor key={JSON.stringify(section.props)} props={section.props} apply={apply} />;
     }
     return null;
-  }, [object, catalogue, defaultPlaceholder]);
+  }, [catalogue, defaultPlaceholder]);
   const shape = useShapeMode({
     object,
     base: spec?.sections ?? pageOf(RECIPES["canon-base"], object),
@@ -115,24 +115,15 @@ function ToolbarEditor({ props, catalogue, defaultPlaceholder, apply }: {
   </form>;
 }
 
-function ChartEditor({ props, accounts, apply }: { props: ChartProps; accounts: boolean; apply: (props: ChartProps) => void }) {
+function ChartEditor({ props, apply }: { props: ChartProps; apply: (props: ChartProps) => void }) {
   const [enabled, setEnabled] = useState(props.enabled !== false);
   return <form className="space-y-3 text-xs" onSubmit={(event) => {
     event.preventDefault();
-    const axis = new FormData(event.currentTarget).get("axis");
-    apply({ enabled, ...(axis === "auto" || axis === "size" || axis === "heat" ? { axis } : {}) });
+    apply({ enabled });
   }}>
     <label className="flex items-center gap-2">
       <input autoFocus type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} /> Show chart
     </label>
-    {accounts && <label className="block space-y-1">
-      <span>Vertical axis</span>
-      <select className={inputClass} name="axis" defaultValue={props.axis ?? "auto"}>
-        <option value="auto">Automatic</option>
-        <option value="size">Company size</option>
-        <option value="heat">Heat</option>
-      </select>
-    </label>}
     <button type="submit" className={applyClass}>Apply chart changes</button>
   </form>;
 }

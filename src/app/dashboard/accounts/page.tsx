@@ -15,7 +15,7 @@ import { ViewFrame, ReadFailure, EmptyState, LoadingRows } from "@/components/da
 import { useDebouncedFilter, useListFilters } from "@/lib/list-filters";
 import { GrowthBadge, HeatBadge } from "@/components/crm/signals-ui";
 import { heatChunks, signalDomain } from "../../../../convex/lib/signals/heat";
-import { FIT_BANDS, HEAT_BANDS, SIZE_BANDS } from "../../../../convex/lib/chartBins";
+import { FIT_BANDS, SIZE_BANDS } from "../../../../convex/lib/chartBins";
 import { ResearchClaimFallback } from "@/components/crm/research-claim-fallback";
 import { AddRecordsDialog, useFillTick } from "@/components/crm/add-records-dialog";
 import { CsvImport } from "@/components/records/csv-import";
@@ -60,7 +60,7 @@ const ACCOUNT_RINGS: { status: AccountStatus; ring: UniverseRing }[] = [
   { status: "disqualified", ring: { label: "Disqualified", color: "var(--stage-lost)" } },
 ];
 
-const DEFAULTS = { segment: "", status: "", icp: "", q: "", minFit: "", sort: "fit", dir: "desc", pv: DEFAULT_PV, line: "", of: "", fill: "" };
+const DEFAULTS = { segment: "", status: "", icp: "", q: "", minFit: "", cell: "", sort: "fit", dir: "desc", pv: DEFAULT_PV, line: "", of: "", fill: "" };
 const ICP_QUERIES = { icps: { query: api.icpsInterface.list, args: {} } };
 /** The row owner picker uses a nonempty value for its Unassigned option. */
 const ANY = "any";
@@ -74,10 +74,10 @@ const SORTS = [
 
 /** Under the legend: how many accounts the bubbles hold, and which ones they leave out. */
 function chartNote(c: FunctionReturnType<typeof api.records.chart>): string {
-  const drawn = c.counted - c.skipped;
-  const parts = [`${drawn.toLocaleString()} of ${c.total.toLocaleString()} matching accounts, grouped by fit and ${c.axis === "heat" ? "heat" : "size"}.`];
-  if (c.skipped) parts.push(`${c.skipped.toLocaleString()} without ${c.axis === "heat" ? "a fit score" : "a fit score or size"} are left out.`);
-  if (c.truncated) parts.push(`Only the ${c.counted.toLocaleString()} best fits are counted.`);
+  const drawn = c.total - c.unscored - c.unsized;
+  const parts = [`${drawn.toLocaleString()} of ${c.total.toLocaleString()} matching accounts, grouped by fit and size. Click a bubble to list its accounts.`];
+  if (c.unscored) parts.push(`${c.unscored.toLocaleString()} without a fit score left out.`);
+  if (c.unsized) parts.push(`${c.unsized.toLocaleString()} without a size left out.`);
   return parts.join(" ");
 }
 
@@ -162,8 +162,12 @@ function AccountsView() {
   // Re-keyed chunks are briefly undefined: keep the badges already shown until they resolve.
   const heat = useKeepSettled(freshHeat.merged, freshHeat.settled) ?? freshHeat.merged;
   const pivot = useMemo(() => parsePivot(state.pv), [state.pv]);
-  const listAxis = listBlocks.axis;
   const pathFilterKey = JSON.stringify(pivotFilter(pivot));
+  const cell = useMemo(() => {
+    const [fit, size] = state.cell.split(":");
+    const band = SIZE_BANDS.find((b) => b.key === size);
+    return /^\d$/.test(fit ?? "") && band ? { fit: Number(fit), size: band } : null;
+  }, [state.cell]);
 
   const request = useCallback(
     (after?: string, limit = 50) => ({
@@ -173,14 +177,16 @@ function AccountsView() {
         ...(state.status ? { status: state.status as AccountStatus } : {}),
         ...(state.icp ? { icpId: state.icp } : {}),
         ...(q ? { q } : {}),
-        ...(state.minFit ? { minFit: Number(state.minFit) / 100 } : {}),
+        // A chart bubble (`cell`, "fitBand:sizeBand"): one fit tenth and one size band, inside the Min fit pick.
+        ...(state.minFit || cell ? { minFit: Math.max(state.minFit ? Number(state.minFit) / 100 : 0, cell ? cell.fit / 10 : 0) } : {}),
+        ...(cell ? { maxFit: cell.fit === 9 ? 1.01 : (cell.fit + 1) / 10, sizeBand: [cell.size.key] } : {}),
       },
       sort: { field: (state.sort || "fit") as SortField, dir: (state.dir === "asc" ? "asc" : "desc") as "asc" | "desc" },
       limit,
       ...(after ? { cursor: after } : {}),
       ...(state.line ? { lines: state.line.split(";").map((l) => l.trim()).filter(Boolean) } : {}),
     }),
-    [pathFilterKey, state.segment, state.status, state.icp, q, state.minFit, state.sort, state.dir, state.line],
+    [pathFilterKey, state.segment, state.status, state.icp, q, state.minFit, cell, state.sort, state.dir, state.line],
   );
 
   const importStatus = session?.importStatus;
@@ -227,9 +233,18 @@ function AccountsView() {
   useRecordsSaved(() => setChartTick((n) => n + 1));
   useEffect(() => {
     let on = true;
-    const { filter, lines } = request();
+    const { filter: listed, lines } = request();
+    // The bubbles show the list without a picked bubble's own cell, so the others stay in view to pick from.
+    const filter = { ...listed };
+    delete filter.maxFit;
+    delete filter.sizeBand;
+    // A Market pivot's size bands stay: only the bubble's own cell is taken off.
+    const pivotSize = (JSON.parse(pathFilterKey) as { sizeBand?: string[] }).sizeBand;
+    if (pivotSize) filter.sizeBand = pivotSize;
+    if (state.minFit) filter.minFit = Number(state.minFit) / 100;
+    else delete filter.minFit;
     setChartError(false);
-    chartAction({ filter, ...(lines ? { lines } : {}), axis: listAxis === "heat" || listAxis === "size" ? listAxis : "auto" })
+    chartAction({ filter, ...(lines ? { lines } : {}) })
       .then((result) => { if (on) setFitChart(result); })
       .catch((cause: unknown) => {
         console.warn("Accounts chart:", cause);
@@ -237,7 +252,7 @@ function AccountsView() {
         if (on) { setFitChart(null); setChartError(true); }
       });
     return () => { on = false; };
-  }, [chartAction, request, listAxis, total, chartTick, fillTick, importStatus]);
+  }, [chartAction, request, state.minFit, pathFilterKey, total, chartTick, fillTick, importStatus]);
   useRecordsSaved(() => load(true));
 
   // Fill progress, the TAM import and a hand-added record; the first value of each is not a change.
@@ -312,7 +327,7 @@ function AccountsView() {
   const emptyCount = Object.values(empty).filter(Boolean).length;
   const shown = (col: keyof typeof empty) => showEmpty || !empty[col];
   const segments = session?.segments ?? [];
-  const hasFilters = Boolean(state.q.trim() || state.segment || state.status || state.icp || state.minFit || state.line || pathFilterKey !== "{}");
+  const hasFilters = Boolean(state.q.trim() || state.segment || state.status || state.icp || state.minFit || state.cell || state.line || pathFilterKey !== "{}");
   const importing = importStatus === "pending" || importStatus === "running";
   const ownerName = (id?: string) => team?.find((u) => u._id === id)?.name;
 
@@ -344,13 +359,19 @@ function AccountsView() {
             setState({ sort, dir });
           } },
         ],
-        extras: state.line && (
+        extras: (state.line || cell) && <>{cell && (
+          <div role="status" className="flex min-h-8 max-w-full items-center gap-2 border border-border bg-background px-2.5 py-1">
+            <span className="text-muted-foreground">Chart:</span>
+            <span>fit {FIT_BANDS[cell.fit].label} · {cell.size.label} employees</span>
+            <button type="button" className="shrink-0 underline underline-offset-2 hover:text-foreground" onClick={() => setState({ cell: "" })}>Clear</button>
+          </div>
+        )}{state.line && (
           <div role="status" className="flex min-h-8 max-w-full items-center gap-2 border border-border bg-background px-2.5 py-1">
             <span className="min-w-0 break-words text-muted-foreground">{state.of ? `${state.of}:` : "On the line"}</span>
             <code className="break-all">{state.line}</code>
             <button type="button" className="shrink-0 underline underline-offset-2 hover:text-foreground" onClick={() => setState({ line: "", of: "" })}>Clear</button>
           </div>
-        ),
+        )}</>,
       })
     )}>
       <CallSuggestions kind="account" className="mb-4" />
@@ -380,13 +401,13 @@ function AccountsView() {
       {listBlocks.chart(<UniverseChart
         object="account"
         view="fit"
-        title={fitChart?.axis === "heat" ? "Fit × heat" : "Fit × size"}
-        axis={fitChart?.axis === "heat"
-          ? { label: "Heat", corners: ["Hot, poor fit", "Work now", "Let go", "Wake up"] }
-          : { label: "Company size", corners: ["Big, poor fit", "Big bets", "Let go", "Quick wins"] }}
+        title="Fit × size"
+        axis={{ label: "Company size", corners: ["Big, poor fit", "Big bets", "Let go", "Quick wins"] }}
         rings={ACCOUNT_RINGS.map((r) => r.ring)}
         points={[]}
-        bins={fitChart ? { bins: fitChart.bins, x: FIT_BANDS, y: fitChart.axis === "heat" ? HEAT_BANDS : SIZE_BANDS, yUnit: fitChart.axis === "heat" ? "heat" : "employees", noun: "accounts" } : { bins: [], x: FIT_BANDS, y: SIZE_BANDS, yUnit: "employees", noun: "accounts" }}
+        bins={{ bins: fitChart?.bins ?? [], x: FIT_BANDS, y: SIZE_BANDS, yUnit: "employees", noun: "accounts",
+          selected: cell ? { x: cell.fit, y: SIZE_BANDS.indexOf(cell.size) } : undefined,
+          pick: (x, y) => setState({ cell: cell && cell.fit === x && SIZE_BANDS.indexOf(cell.size) === y ? "" : `${x}:${SIZE_BANDS[y].key}` }) }}
         note={fitChart ? chartNote(fitChart) : chartError ? "The chart could not load. Change a filter or refresh to try again." : "Loading the chart…"}
         extra={{ id: "market", label: "Market", node: (
           <TamExplorer pivot={pivot} onPivot={(next) => setState({ pv: serializePivot(next) })} starterSegments={segments} />
