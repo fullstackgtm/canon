@@ -7,6 +7,7 @@ import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import * as catalog from "../src/app/dashboard/settings/catalog.ts";
+import { MORE_TOOLS } from "../src/components/shell/nav.ts";
 
 const require = createRequire(import.meta.url);
 
@@ -19,6 +20,7 @@ function renderSettingsPage(features?: Record<string, boolean>) {
     "@/components/dashboard": { ViewFrame: ({ title, secondaryActions, children }: { title: string; secondaryActions?: ReactNode; children: ReactNode }) => createElement("div", null, createElement("h1", null, title), secondaryActions, children) },
     "@/lib/utils": { cn: (...classes: unknown[]) => classes.filter(Boolean).join(" ") },
     "./catalog": catalog,
+    "@/components/shell/use-nav-sections": { useNav: () => ({ tools: { label: "More tools", items: MORE_TOOLS } }) },
     "./settings-ui": {
       useSettingsAccess: () => ({ isAdmin: true, features }),
       useSettingsSummaries: () => Object.fromEntries(catalog.SETTINGS_GROUPS.flatMap((group) =>
@@ -48,7 +50,11 @@ test("settings renders its areas and detail rail without the relocated-area foot
   assert.match(html, /data-testid="settings-row-workspace"/);
   assert.match(html, /data-testid="settings-rail"/);
   assert.match(html, /href="\/dashboard\/settings\/workspace"/);
-  assert.doesNotMatch(html, /href="\/dashboard\/(?:integrations|recipes|agents)(?:[?"#])/);
+  // The tools off the fixed sidebar (2026-12-05) are listed in their own More tools block; the areas and rail stay clear of them.
+  const more = html.match(/<nav aria-label="More tools"[\s\S]*?<\/nav>/)?.[0];
+  assert.ok(more, "More tools renders");
+  for (const item of MORE_TOOLS) assert.ok(more.includes(`href="${item.href}"`), `${item.label} opens from Settings`);
+  assert.doesNotMatch(html.replace(more, ""), /href="\/dashboard\/(?:integrations|recipes|agents)(?:[?"#])/);
 });
 
 test("settings hides billing when the billing integration is unavailable and shows it when enabled", () => {

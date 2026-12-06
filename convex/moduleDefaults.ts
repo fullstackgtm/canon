@@ -6,9 +6,11 @@ import { internalAction, internalMutation, internalQuery, type MutationCtx, type
 import { MODULE_EXAMPLES } from "../modules/examples/_examples.generated.ts";
 import { moduleSlug, type ModuleManifest } from "../modules/kernel/manifest.ts";
 import { compareVersions, defaultSlots, planUpgrade } from "../modules/kernel/upgrade.ts";
-import { applyModule, checkModule, setModuleEnabled } from "./modules";
+import { applyModule, checkModule, setModuleEnabled, switchModule } from "./modules";
 import { enablementRow, manifestOf, packageRow, MODULE_CONTRIBUTION, MODULE_POINT } from "./lib/modules/packages";
 import { hasDocs } from "./lib/modules/scope";
+import { interfaceOwner } from "./lib/modules/interfaceOwnership";
+import { sq1Launches } from "./lib/sequences/bindings";
 import { ensureCursors } from "./lib/modules/jobs";
 import { bundleHash } from "../services/recipe-runtime/src/protocol.ts";
 
@@ -149,10 +151,44 @@ export const reconcile = internalAction({
 export const sweep = internalMutation({
   args: { cursor: v.optional(v.union(v.string(), v.null())) },
   handler: async (ctx, args): Promise<null> => {
-    if (!canonExamples().length) return null;
     const page = await ctx.db.query("organizations").paginate({ cursor: args.cursor ?? null, numItems: SWEEP_BATCH });
-    for (const org of page.page) await seedDefaultModules(ctx, org._id);
+    for (const org of page.page) {
+      await stripSeededOnce(ctx, org._id);
+      if (canonExamples().length) await seedDefaultModules(ctx, org._id);
+    }
     if (!page.isDone) await ctx.scheduler.runAfter(0, internal.moduleDefaults.sweep, { cursor: page.continueCursor });
     return null;
   },
 });
+
+const STRIP_ROWS = 100;
+/** The marker row (in recipeEnablements, at a point no reader lists) that says a workspace has had the strip. */
+const STRIP_MARKER = { point: "migration", recipeId: "strip-seeded-modules", contributionKey: "2026-12-05" } as const;
+
+/**
+ * Once per workspace (2026-12-05: every module is opt-in), switch off each module Canon turned on: an on row with no
+ * member `by`, on a package Canon installed. Member choices and the modules the workspace's starting plan picked stay
+ * as they are; nothing is uninstalled and no data goes. A module that owns a Canon interface or has sequence launches
+ * stays on. The hourly sweep runs it before seeding; a marker row makes every later run a no-op. Returns how many it
+ * switched off, or null when the workspace already had it.
+ */
+export async function stripSeededOnce(ctx: MutationCtx, orgId: Id<"organizations">): Promise<number | null> {
+  const marker = await ctx.db.query("recipeEnablements").withIndex("by_orgId_and_point_and_recipeId_and_contributionKey", (q) =>
+    q.eq("orgId", orgId).eq("point", STRIP_MARKER.point).eq("recipeId", STRIP_MARKER.recipeId).eq("contributionKey", STRIP_MARKER.contributionKey)).first();
+  if (marker) return null;
+  const org = await ctx.db.get(orgId);
+  const planned = new Set(org?.startingPlan?.modules.map((m) => m.id) ?? []);
+  const rows = await ctx.db.query("recipeEnablements").withIndex("by_orgId_and_point_and_enabled", (q) => q.eq("orgId", orgId).eq("point", MODULE_POINT).eq("enabled", true)).take(STRIP_ROWS);
+  let off = 0;
+  for (const row of rows) {
+    if (row.by || row.contributionKey !== MODULE_CONTRIBUTION || planned.has(row.recipeId)) continue;
+    const pkg = await packageRow(ctx, orgId, row.recipeId);
+    if (pkg?.status !== "installed" || pkg.source.kind !== "canon" || pkg.installedBy) continue;
+    if ((await interfaceOwner(ctx, orgId, row.recipeId)) || (await sq1Launches(ctx, orgId, row.recipeId)).length) continue;
+    await switchModule(ctx, orgId, { moduleId: row.recipeId, enabled: false });
+    off++;
+  }
+  await ctx.db.insert("recipeEnablements", { orgId, ...STRIP_MARKER, enabled: true, at: Date.now() });
+  if (off) console.log(`stripSeededModules: ${orgId} switched ${off} Canon-seeded modules off`);
+  return off;
+}

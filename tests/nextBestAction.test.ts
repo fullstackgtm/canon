@@ -99,7 +99,7 @@ test("Work's hosted steps validate, use retained evidence and drop invented quot
   const draft = manifest.calls!.draftGoal;
   assert.deepEqual(aiProblems(manifest, "draftGoal", { ...draft, ai: draft.ai! }), []);
   assert.equal(draft.ai!.credits, false);
-  assert.equal(manifest.default, true);
+  assert.equal(manifest.default, false, "every module is opt-in (2026-12-05)");
   assert.equal(manifest.contributes?.dealPage?.panels?.length, 1);
   for (const change of [{ retainedEvidence: { deal: "goal" } }, { report: { dimensions: ["status"] } }]) {
     const invalid = JSON.parse(raw);

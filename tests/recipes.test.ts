@@ -243,7 +243,7 @@ test("parseRecipe times phrases defaults only when asked: a Convex query or muta
   assert.ok(reads > 0, "a script's parse times them");
 });
 
-test("a Clerk workspace starts on plain fields with default modules, and an untouched workspace keeps FSGTM's", async () => {
+test("a Clerk workspace starts on plain fields with no modules, and an untouched workspace keeps FSGTM's", async () => {
   const loaded = loadConvex(["organizations.ts", "lib/recipes.ts"]);
   const db = memoryDb({ organizations: [{ _id: "existing", clerkOrgId: "org_existing", name: "Old", slug: "old" }] });
   const scheduled: Array<[number, string, unknown]> = [];
@@ -258,14 +258,10 @@ test("a Clerk workspace starts on plain fields with default modules, and an unto
   const orgRecipe = loaded["lib/recipes.ts"].orgRecipe as unknown as (ctx: unknown, orgId: string) => Promise<{ recipe: { id: string } }>;
   assert.equal((await orgRecipe({ db }, created)).recipe.id, "canon-base");
   assert.equal((await orgRecipe({ db }, "existing")).recipe.id, "fsgtm-enterprise-deal");
-  assert.deepEqual(plain(scheduled), [
-    [0, "internal.modules.installShipped", { orgId: created, moduleId: "@canon/reports" }],
-    [0, "internal.modules.importStep", { orgId: created, moduleId: "@canon/reports", name: "reports.legacy", cursor: null }],
-    [0, "internal.moduleDefaults.reconcile", { orgId: created }],
-  ]);
-  assert.deepEqual(plain(publications), [[0, "internal.moduleActivityPublications.run", { orgId: created }]]);
-  // Work ships server code (0.2.0), so the scheduled reconcile above installs it with its bundle, not workspace creation.
-  assert.deepEqual(db.rows("modulePackages").map((p) => [p.orgId, p.moduleId, p.status]), [[created, "@canon/reports", "installed"]]);
+  // Every module is opt-in since 2026-12-05: a new workspace installs and schedules none.
+  assert.deepEqual(plain(scheduled), []);
+  assert.deepEqual(plain(publications), []);
+  assert.deepEqual(db.rows("modulePackages"), []);
 });
 
 test("switching the deal page leaves exactly one recipe on, an additive point keeps many and refuses a conflict, and an agent can't switch", async () => {

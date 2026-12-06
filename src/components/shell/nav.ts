@@ -39,18 +39,12 @@ export const NAV_SECTIONS: readonly NavSection[] = [
     items: [
       { id: "accounts", label: "Accounts", href: "/dashboard/accounts", icon: Building2, object: "account" },
       { id: "people", label: "People", href: "/dashboard/contacts", icon: Users, object: "contact" },
-      { id: "icps", label: "ICPs", href: "/dashboard/icps", icon: Target },
-      { id: "audiences", label: "Audiences", href: "/dashboard/audiences", icon: Send },
     ],
   },
   {
     label: "Activity",
     items: [
       { id: "deals", label: "Opportunities", href: "/dashboard/deals", icon: TrendingUp, object: "deal" },
-      { id: "linkedin", label: "LinkedIn", href: "/dashboard/linkedin", icon: Linkedin },
-      { id: "runs", label: "Runs", href: "/dashboard/runs", icon: Radio },
-      { id: "agents", label: "Agents", href: "/dashboard/agents", icon: Bot },
-      { id: "reports", label: "Reports", href: "/dashboard/dashboards", icon: ChartColumn },
     ],
   },
   {
@@ -58,17 +52,38 @@ export const NAV_SECTIONS: readonly NavSection[] = [
     items: [
       { label: "Settings", href: "/dashboard/settings", icon: Settings },
       { label: "Customization", href: "/dashboard/customization", icon: Package },
-      { label: "Automations", href: "/dashboard/automations", icon: Zap },
-      { id: "integrations", label: "Integrations", href: "/dashboard/integrations", icon: Plug },
-      { label: "Canon fields", href: "/dashboard/canon-fields", icon: Combine },
-      { label: "Account hierarchy", href: "/dashboard/account-hierarchy", icon: Network },
-      { id: "ai-fields", label: "AI fields", href: "/dashboard/fields", icon: Sparkles },
-      { id: "cli-pairing", label: "CLI Pairing", href: "/dashboard/cli-auth", icon: KeyRound },
     ],
   },
 ];
 
-export const PALETTE_SECTIONS: readonly NavSection[] = NAV_SECTIONS;
+/**
+ * Canon pages off the fixed sidebar (2026-12-05: the default nav is Accounts, People, Opportunities, Settings and
+ * Customization). Each stays routable, listed on Settings and in the command palette; a module that is on still adds
+ * its own entry for its place.
+ */
+export const MORE_TOOLS: readonly NavItem[] = [
+  { id: "icps", label: "ICPs", href: "/dashboard/icps", icon: Target },
+  { id: "audiences", label: "Audiences", href: "/dashboard/audiences", icon: Send },
+  { id: "linkedin", label: "LinkedIn", href: "/dashboard/linkedin", icon: Linkedin },
+  { id: "runs", label: "Runs", href: "/dashboard/runs", icon: Radio },
+  { id: "agents", label: "Agents", href: "/dashboard/agents", icon: Bot },
+  { id: "reports", label: "Reports", href: "/dashboard/dashboards", icon: ChartColumn },
+  { label: "Automations", href: "/dashboard/automations", icon: Zap },
+  { id: "integrations", label: "Integrations", href: "/dashboard/integrations", icon: Plug },
+  { label: "Canon fields", href: "/dashboard/canon-fields", icon: Combine },
+  { label: "Account hierarchy", href: "/dashboard/account-hierarchy", icon: Network },
+  { id: "ai-fields", label: "AI fields", href: "/dashboard/fields", icon: Sparkles },
+  { id: "cli-pairing", label: "CLI Pairing", href: "/dashboard/cli-auth", icon: KeyRound },
+];
+
+/** The palette's extra group: the off-nav tools whose page a module's own entry doesn't already list. */
+export function moreToolsSection(sections: readonly NavSection[]): NavSection | null {
+  const shown = new Set(sections.flatMap((s) => s.items.flatMap((i) => [i.href, ...(i.id ? [`id:${i.id}`] : [])])));
+  const items = MORE_TOOLS.filter((i) => !shown.has(i.href) && !(i.id && shown.has(`id:${i.id}`)));
+  return items.length ? { label: "More tools", items } : null;
+}
+
+export const PALETTE_SECTIONS: readonly NavSection[] = [...NAV_SECTIONS, { label: "More tools", items: MORE_TOOLS }];
 
 /** Longest-prefix match so nested items don't double-highlight. */
 export function isNavItemActive(pathname: string, href: string): boolean {
@@ -134,6 +149,8 @@ export function withModules(sections: readonly NavSection[], modules: readonly N
   }
   // The ICPs module owns ICPs once it is on (Canon's page turns read-only): its entry takes the ICPs place, so the
   // nav shows one ICPs link, the module's, where Canon's sat.
+  // Reports on before it takes over shows Canon's Reports page in its place (it is off the fixed nav).
+  modules = modules.map((m) => (m.moduleId === "@canon/reports" && !m.reportsTakeover && m.nav?.id === "reports" ? { ...m, nav: { ...m.nav, href: "/dashboard/dashboards" } } : m));
   const icpsModule = modules.some((m) => m.moduleId === "@canon/icps" && m.nav);
   if (icpsModule) sections = sections.map((s) => ({ ...s, items: s.items.filter((i) => i.id !== "icps") }));
   // While Canon's own page still holds a place, it keeps it, and a module entry for that place waits for its retirement.

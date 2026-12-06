@@ -39,14 +39,24 @@ const loaded = loadConvex(["modules.ts", "inboundForms.ts", "lib/modules/intake.
 }, { process: configuration });
 const fn: (typeof loaded)[string] = { ...loaded["modules.ts"], ...loaded["moduleDefaults.ts"], ...loaded["researchSessions.ts"], examples: loaded["modules.ts"].examples };
 const shipped = loaded["../modules/examples/_examples.generated.ts"] as unknown as { MODULE_EXAMPLES: Record<string, Example> };
-const originalExamples = shipped.MODULE_EXAMPLES;
+const shippedExamples = shipped.MODULE_EXAMPLES;
+// Every module is opt-in since 2026-12-05. The seeding machinery still drives starting plans, so these tests keep
+// exercising it on Canon's former default set (Work, Dialer, Reports) switched back on as a fixture.
+const FORMER_DEFAULTS = ["work", "dialer", "reports"];
+const originalExamples: Record<string, Example> = Object.fromEntries(Object.entries(shippedExamples).map(([slug, ex]) =>
+  [slug, FORMER_DEFAULTS.includes(slug) ? { ...ex, manifest: ex.manifest.replace(/^( {2}"default": )false,/m, "$1true,") } : ex]));
+/** A former default's module.json, on by default again as a fixture. */
+const formerDefault = (slug: string) => ({ ...JSON.parse(readFileSync(`modules/examples/${slug}/module.json`, "utf8")), default: true });
 
+let harnessStripped = true;
 function harness(examples?: Record<string, Example>, imports: Record<string, ModuleImport> = {}, env: Record<string, string> = {}) {
   configuration.env = env;
   shipped.MODULE_EXAMPLES = examples ?? originalExamples;
   for (const name of Object.keys(fixtureImports)) delete fixtureImports[name];
   Object.assign(fixtureImports, canonImports, imports);
-  const db = memoryDb({ organizations: [{ _id: "org", createdAt: Date.now() }, { _id: "org2", createdAt: Date.now() }], users: [admin] });
+  // The fixture workspaces have had the 2026-12-05 strip, so the sweep only seeds; the strip's own test clears this.
+  const marker = (orgId: string) => ({ _id: `strip-${orgId}`, orgId, point: "migration", recipeId: "strip-seeded-modules", contributionKey: "2026-12-05", enabled: true, at: 1 });
+  const db = memoryDb({ organizations: [{ _id: "org", createdAt: Date.now() }, { _id: "org2", createdAt: Date.now() }], users: [admin], recipeEnablements: harnessStripped ? [marker("org"), marker("org2")] : [] });
   const scheduled: Array<{ name: string; args: Record<string, unknown>; delay: number }> = [], publications: typeof scheduled = [];
   const files = new Map<string, string>();
   let stored = 0;
@@ -103,7 +113,8 @@ function harness(examples?: Record<string, Example>, imports: Record<string, Mod
   };
   const next = async () => { const entry = scheduled.shift(); assert.ok(entry, "Expected scheduled work"); assert.equal(entry.delay, 0, "Do not advance retry time"); const result = await task(entry.name, entry.args); await advancePublications(); return result; };
   const drain = async () => { await advancePublications(); let count = 0; while (scheduled.length) { assert.ok(count++ < 100, "scheduled work terminates"); await next(); } };
-  const rows = (table: string) => db.query(table).collect() as Promise<Array<Record<string, any>>>;
+  // The strip's marker rows are bookkeeping, not module state: left out unless asked for.
+  const rows = async (table: string, markers = false) => ((await db.query(table).collect()) as Array<Record<string, any>>).filter((r) => markers || table !== "recipeEnablements" || r.point !== "migration");
   const install = async () => { const p = await run("previewInstall", { source: "canon:fixture" }); return run("install", { source: p.source, sha: p.pinned.sha, manifestHash: p.manifestHash }); };
   return { run, rows, db, files, storage, scheduled, next, drain, install, seed: loaded["moduleDefaults.ts"].seedDefaultModules as unknown as (ctx: unknown, org: string) => Promise<number>, ctx };
 }
@@ -129,7 +140,7 @@ test("Work is on in a workspace that never had it, is installed there once, and 
 });
 
 test("Work upgrades coaching with a new conversation read receipt, preserving opt-outs", async () => {
-  const next = JSON.parse(readFileSync("modules/examples/work/module.json", "utf8"));
+  const next = formerDefault("work");
   const bundle = readFileSync("modules/examples/work/dist/module.js", "utf8");
   const previous = structuredClone(next);
   previous.version = "0.2.0";
@@ -149,7 +160,7 @@ test("Work upgrades coaching with a new conversation read receipt, preserving op
 });
 
 test("Dialer defaults into its Activity slot, preserves opt-outs and automatically approves new task reads", async () => {
-  const dialer = JSON.parse(readFileSync("modules/examples/dialer/module.json", "utf8"));
+  const dialer = formerDefault("dialer");
   const bundle = readFileSync("modules/examples/dialer/dist/module.js", "utf8");
   const catalog = { dialer: example(dialer, "d", bundle) };
   const env = { RECIPE_RUNTIME_URL: "https://runtime.test", RECIPE_RUNTIME_SECRET: "test-runtime-secret" };
@@ -391,7 +402,7 @@ test("the default sweep drops empty collections but leaves populated drops for a
 
 
 test("Reports upgrades without consent, adopts Canon rows and template deletion receipts, and resumes its import", async () => {
-  const reports = JSON.parse(readFileSync("modules/examples/reports/module.json", "utf8"));
+  const reports = formerDefault("reports");
   const old = { ...reports, version: "0.3.0", reads: { ...reports.reads } };
   delete old.reads.targets; delete old.reads.stageHistory;
   old.pages = reports.pages.filter((p: { path: string }) => p.path === "builder");
@@ -459,7 +470,7 @@ test("Reports upgrades without consent, adopts Canon rows and template deletion 
 });
 
 test("Reports leaves unmappable reports, and dashboards showing them, untouched and reports them while finishing the rest", async () => {
-  const reports = JSON.parse(readFileSync("modules/examples/reports/module.json", "utf8"));
+  const reports = formerDefault("reports");
   const h = harness({ reports: example(reports, "a") });
   const spec = { object: "unknown_object", filter: [], groupBy: [], measures: [{ fn: "count" }], chart: "number" };
   const custom = newObject({ label: "Project", pluralLabel: "Projects", icon: "briefcase", titleLabel: "Project name" }, []);
@@ -698,4 +709,39 @@ test("Inbound same-version upgrades preserve forms and submissions through the g
   assert.equal(automatic.source.sha, current.sha);
   assert.equal(automatic.pending, undefined);
   assert.ok(automatic.autoUpgrade);
+});
+
+test("every shipped module is opt-in: a new workspace seeds none of them", async () => {
+  for (const [slug, ex] of Object.entries(shippedExamples)) assert.notEqual(JSON.parse(ex.manifest).default, true, `${slug} is opt-in`);
+  const h = harness(shippedExamples);
+  assert.equal(await h.seed(h.ctx(), "org"), 0);
+  await h.drain();
+  assert.deepEqual(await h.rows("modulePackages"), []);
+  assert.deepEqual(await h.rows("recipeEnablements"), []);
+});
+
+test("the sweep strips modules Canon turned on once per workspace, keeping member choices, starting plans and data", async () => {
+  harnessStripped = false;
+  const h = harness();
+  harnessStripped = true;
+  for (const org of ["org", "org2"]) await h.seed(h.ctx(), org);
+  await h.drain();
+  const on = async (org: string) => (await h.rows("recipeEnablements")).filter((r) => r.orgId === org && r.point === "module" && r.enabled).map((r) => r.recipeId).sort();
+  const seeded = await on("org");
+  assert.ok(seeded.includes("@canon/work") && seeded.includes("@canon/reports"), "Canon seeded its former defaults");
+  // org2: a member chose Work, and its starting plan picked Reports.
+  const row = (await h.rows("recipeEnablements")).find((r) => r.orgId === "org2" && r.recipeId === "@canon/work")!;
+  h.db.patch(row._id, { by: "admin" });
+  h.db.patch("org2", { startingPlan: { modules: [{ id: "@canon/reports" }] } });
+  const packages = (await h.rows("modulePackages")).length;
+  await h.run("sweep"); await h.drain();
+  assert.deepEqual(await on("org"), []);
+  assert.deepEqual(await on("org2"), seeded.filter((id) => id === "@canon/work" || id === "@canon/reports"));
+  assert.equal((await h.rows("modulePackages")).length, packages, "nothing is uninstalled");
+  assert.ok((await h.rows("recipeEnablements")).filter((r) => r.orgId === "org" && r.point === "module").every((r) => !r.by), "the off rows still read as Canon's");
+  // Once per workspace: a module turned back on after the strip stays on through later sweeps.
+  await h.run("setEnabled", { moduleId: "@canon/work", enabled: true });
+  await h.run("sweep"); await h.drain();
+  assert.deepEqual(await on("org"), ["@canon/work"]);
+  assert.equal((await h.rows("recipeEnablements", true)).filter((r) => r.point === "migration").length, 2, "one marker per workspace");
 });

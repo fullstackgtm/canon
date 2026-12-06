@@ -11,7 +11,7 @@
   "engines": {
     "moduleApi": "1"
   },
-  "default": true,
+  "default": false,
   "links": [
     "my-work",
     "review"

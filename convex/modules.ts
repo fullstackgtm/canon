@@ -37,7 +37,7 @@ import { orgConnections } from "./lib/recipes";
 import { enabledModules, enablementRow, installedModule, isEnabled, manifestOf, packageRow, storePendingManifest, MODULE_CONTRIBUTION, MODULE_POINT } from "./lib/modules/packages";
 import { assertOwnedPackageChange } from "./lib/modules/interfaceOwnership";
 import { assertCollectionLimits, startImports, expectEpoch, refKey, personScope, applyMigration, rebuildProjection, servesNewVersion, seedDocs, unseedDocs, ticketOpen, recordUpload as recordUploadOf, cuttingOver, hasDocs, migrationBatch, moduleScope, moduleScopeCaller, readsOnly, stopUpgrade, systemScope, tamperDoc, upgradeBatch, type AppliedIntent, type ModuleDoc, type ModuleEvent, type ModuleScope, type Retired, type Snapshot, type Verified, type BulkInfo, type Admit, type AdmitAsk } from "./lib/modules/scope";
-import { assertSq1PackageUpgrade } from "./lib/sequences/bindings";
+import { assertSq1PackageUpgrade, sq1Launches } from "./lib/sequences/bindings";
 import { pauseSq1Package } from "./lib/sequences/lifecycle";
 import { superseded, isSuperseded, moduleErrorMessage } from "./lib/modules/revision";
 import { isMissingBundle, runModuleCall } from "./lib/recipeRuntime";
@@ -3200,23 +3200,35 @@ export const setEnabled = mutation({
 });
 
 export async function setModuleEnabled(ctx: MutationCtx, user: Doc<"users">, args: { moduleId: string; enabled: boolean }): Promise<null> {
+  return switchModule(ctx, user.orgId, args, user._id);
+}
+
+/**
+ * Turn a module on or off in a workspace. `by` is the member who chose it; absent, Canon set it (a default, or the
+ * 2026-12-05 strip of seeded modules), which leaves the row reading as Canon's so later choices still tell apart.
+ * Without a member, a switch-off that would pause sequence launches is refused: the pause needs an actor.
+ */
+export async function switchModule(ctx: MutationCtx, orgId: Id<"organizations">, args: { moduleId: string; enabled: boolean }, by?: Id<"users">): Promise<null> {
   return withModulePublication(ctx, async () => {
-    if (!args.enabled) await assertOwnedPackageChange(ctx, user.orgId, args.moduleId);
-    const pkg = await installedModule(ctx, user.orgId, args.moduleId);
+    if (!args.enabled) await assertOwnedPackageChange(ctx, orgId, args.moduleId);
+    const pkg = await installedModule(ctx, orgId, args.moduleId);
     if (!pkg) throw new ConvexError(`${args.moduleId} isn't installed.`);
     // A module with a deal feed reads the ledger from the moment it is first on.
-    if (args.enabled) await ensureCursors(ctx, user.orgId, pkg.moduleId, manifestOf(pkg), manifestOf(pkg));
-    const row = await enablementRow(ctx, user.orgId, args.moduleId);
+    if (args.enabled) await ensureCursors(ctx, orgId, pkg.moduleId, manifestOf(pkg), manifestOf(pkg));
+    const row = await enablementRow(ctx, orgId, args.moduleId);
     const changed = row?.enabled !== args.enabled;
     const source = moduleSource(pkg, row?.enabled === true);
     if (changed) await capturePackageState(ctx, source, async () => null);
-    if (!args.enabled && changed) await pauseSq1Package(ctx, user.orgId, pkg.moduleId, user._id);
+    if (!args.enabled && changed) {
+      if (by) await pauseSq1Package(ctx, orgId, pkg.moduleId, by);
+      else if ((await sq1Launches(ctx, orgId, pkg.moduleId)).length) throw new ConvexError(`${args.moduleId} has sequence launches; a member turns it off.`);
+    }
     // Turned on, its reported docs go to the record service whole: writes while it was off weren't sent.
-    if (args.enabled && !row?.enabled) await rebuildProjection(ctx, user.orgId, pkg.moduleId, manifestOf(pkg));
-    const change = { enabled: args.enabled, by: user._id, at: Date.now() };
+    if (args.enabled && !row?.enabled) await rebuildProjection(ctx, orgId, pkg.moduleId, manifestOf(pkg));
+    const change = { enabled: args.enabled, ...(by ? { by } : {}), at: Date.now() };
     if (row) { if (row.enabled !== args.enabled) await capturePackageState(ctx, source, () => ctx.db.patch(row._id, change)); }
-    else await capturePackageState(ctx, source, () => ctx.db.insert("recipeEnablements", { orgId: user.orgId, point: MODULE_POINT, recipeId: args.moduleId, contributionKey: MODULE_CONTRIBUTION, ...change }));
-    if (changed) await providedCollectionsReset(ctx, user.orgId, [manifestOf(pkg)]);
+    else await capturePackageState(ctx, source, () => ctx.db.insert("recipeEnablements", { orgId: orgId, point: MODULE_POINT, recipeId: args.moduleId, contributionKey: MODULE_CONTRIBUTION, ...change }));
+    if (changed) await providedCollectionsReset(ctx, orgId, [manifestOf(pkg)]);
     return null;
   });
 }
