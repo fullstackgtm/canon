@@ -24,13 +24,18 @@ import { AddRecordsDialog, useFillTick } from "@/components/crm/add-records-dial
 import { CsvImport } from "@/components/records/csv-import";
 import { RecordLink, RecordQuickView, useRecordsSaved } from "@/components/records/record-context";
 import { UniverseChart } from "@/components/records/universe-chart";
+import { seniorityRank } from "../../../../convex/lib/committee";
 
-/** Orbit rings and Going cold lanes, closest first; people share the account statuses. */
-const PERSON_RINGS = [
-  { status: "qualified", ring: { label: "Qualified", color: "var(--stage-won)" } },
-  { status: "working", ring: { label: "Working", color: "var(--stage-4)" } },
-  { status: "new", ring: { label: "New", color: "var(--stage-1)" } },
-  { status: "disqualified", ring: { label: "Disqualified", color: "var(--stage-lost)" } },
+/**
+ * Orbit rings, centre outward: how senior a title reads (lib/committee.ts). Titles arrive with the first import, so a
+ * fresh workspace already shows who in its book can sign and who can only use.
+ */
+const SENIORITY_RINGS = [
+  { rank: 5, ring: { label: "C-level & founders", color: "var(--stage-6)" } },
+  { rank: 4, ring: { label: "VPs", color: "var(--stage-5)" } },
+  { rank: 3, ring: { label: "Directors & heads", color: "var(--stage-4)" } },
+  { rank: 2, ring: { label: "Managers", color: "var(--stage-3)" } },
+  { rank: 1, ring: { label: "Others", color: "var(--stage-1)" } },
 ];
 import { refreshLimit, refreshRows } from "@/components/records/live-rows";
 import { SelectField } from "@/components/ui/select";
@@ -214,11 +219,12 @@ function ContactsView() {
         <>
           <UniverseChart
             object="contact"
-            defaultView="orbit"
-            touchLabel="last update"
-            fitNote="People have no fit or heat score of their own yet. Open Accounts to see fit against heat."
-            rings={PERSON_RINGS.map((r) => r.ring)}
-            points={visibleRows.map((c) => ({ id: c.id, name: c.fullName, ring: Math.max(0, PERSON_RINGS.findIndex((r) => r.status === c.status)), touchedAt: c.updatedAt }))}
+            view="orbit"
+            title="People by seniority"
+            rings={SENIORITY_RINGS.map((r) => r.ring)}
+            points={visibleRows.map((c) => ({
+              id: c.id, name: c.fullName, ring: Math.max(0, SENIORITY_RINGS.findIndex((r) => r.rank === seniorityRank(c.title))), detail: c.title,
+            }))}
           />
           <SelectionBar count={selectedRows.length} summary={`${visibleRows.length} shown · ${rows.length} loaded of ${total} people`} onClear={() => setSelected(new Set())}>
             {selectedRows.length > 0 && (

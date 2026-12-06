@@ -52,6 +52,7 @@ const stubs: Record<string, unknown> = {
   "@/components/crm/call-suggestions": { CallSuggestions: empty },
   "@/components/records/record-context": { RecordLink: empty, RecordQuickView: empty, useRecordsSaved: empty },
   "@/components/records/universe-chart": { UniverseChart: empty },
+  "../../../../convex/lib/committee": { seniorityRank: () => 1 },
     "@/components/records/object-labels": { useObjectLabels: () => () => ({ label: "Person", pluralLabel: "People" }) },
     "@/components/records/live-rows": { refreshLimit: () => 50, refreshRows: empty, useKeepSettled: (value: unknown) => value },
 };

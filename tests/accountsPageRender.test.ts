@@ -61,7 +61,7 @@ function renderAccounts(query = "") {
     "@/components/tam/tam-explorer": { TamExplorer: () => createElement("div", { "data-tam-explorer": true }) },
     "@/components/tam/treemap": {},
     "@/components/records/universe-chart": {
-      UniverseChart: ({ defaultView, extra }: { defaultView: string; extra?: { id: string; node: ReactNode } }) => createElement("div", { "data-universe": defaultView, "data-extra": extra?.id }, extra?.node),
+      UniverseChart: ({ view, extra }: { view: string; extra?: { id: string; node: ReactNode } }) => createElement("div", { "data-universe": view, "data-extra": extra?.id }, extra?.node),
     },
   };
   const source = readFileSync(new URL("../src/app/dashboard/accounts/page.tsx", import.meta.url), "utf8");
