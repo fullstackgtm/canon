@@ -161,7 +161,6 @@ function AccountsView() {
       axis: useHeat
         ? { label: "Heat", corners: ["Hot, poor fit", "Work now", "Let go", "Wake up"] as [string, string, string, string] }
         : { label: "Company size", corners: ["Big, poor fit", "Big bets", "Let go", "Quick wins"] as [string, string, string, string] },
-      note: useHeat ? undefined : "Height is company size until your accounts show signals; then it switches to heat.",
       points: list.map((row) => ({
         id: row.id, name: row.name, ring: Math.max(0, ACCOUNT_RINGS.findIndex((r) => r.status === row.status)),
         fit: row.fit, y: useHeat ? heatOf(row) : size(row), weight: row.employees,
@@ -396,7 +395,6 @@ function AccountsView() {
         object="account"
         view="fit"
         title={fitChart.axis.label === "Heat" ? "Fit × heat" : "Fit × size"}
-        note={fitChart.note}
         axis={fitChart.axis}
         rings={ACCOUNT_RINGS.map((r) => r.ring)}
         points={fitChart.points}

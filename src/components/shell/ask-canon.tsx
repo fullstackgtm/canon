@@ -95,6 +95,8 @@ function AskCanonEnabled() {
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [lostPlan, setLostPlan] = useState(false);
+  // A question typed in ⌘K, sent once the connection status is known.
+  const [pending, setPending] = useState<string | null>(null);
   const send = useAction(api.askCanon.send);
   const status = useQuery(api.chatgptAuth.status);
   // The active workspace: a conversation belongs to one, so switching drops it and any reply still in flight.
@@ -116,10 +118,10 @@ function AskCanonEnabled() {
         setOpen((o) => !o);
       }
     };
-    // The ⌘K palette opens Ask with what was typed there as the draft question.
+    // The ⌘K palette opens Ask and sends what was typed there.
     const onOpen = (e: Event) => {
       const question = (e as CustomEvent<{ question?: string } | undefined>).detail?.question?.trim();
-      if (question) setDraft(question);
+      if (question) setPending(question);
       setOpen(true);
       window.setTimeout(() => promptRef.current?.focus(), 0);
     };
@@ -154,6 +156,15 @@ function AskCanonEnabled() {
   useEffect(() => {
     if (status?.status === "connected") setLostPlan(false);
   }, [status?.status]);
+
+  useEffect(() => {
+    if (pending === null || status === undefined || busy) return;
+    setPending(null);
+    // Without a connection, keep the question as the draft for after they connect.
+    if (connected) void submit(pending);
+    else setDraft(pending);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- submit reads current turns; runs once per pending question.
+  }, [pending, status, connected, busy]);
 
   async function submit(text: string) {
     const question = text.trim();
