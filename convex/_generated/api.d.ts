@@ -340,6 +340,7 @@ import type * as lib_modules_factProposals from "../lib/modules/factProposals.js
 import type * as lib_modules_fileSecurity from "../lib/modules/fileSecurity.js";
 import type * as lib_modules_freePopulation from "../lib/modules/freePopulation.js";
 import type * as lib_modules_grants from "../lib/modules/grants.js";
+import type * as lib_modules_heft from "../lib/modules/heft.js";
 import type * as lib_modules_icpTrees from "../lib/modules/icpTrees.js";
 import type * as lib_modules_importKeys from "../lib/modules/importKeys.js";
 import type * as lib_modules_imports from "../lib/modules/imports.js";
@@ -1046,6 +1047,7 @@ declare const fullApi: ApiFromModules<{
   "lib/modules/fileSecurity": typeof lib_modules_fileSecurity;
   "lib/modules/freePopulation": typeof lib_modules_freePopulation;
   "lib/modules/grants": typeof lib_modules_grants;
+  "lib/modules/heft": typeof lib_modules_heft;
   "lib/modules/icpTrees": typeof lib_modules_icpTrees;
   "lib/modules/importKeys": typeof lib_modules_importKeys;
   "lib/modules/imports": typeof lib_modules_imports;

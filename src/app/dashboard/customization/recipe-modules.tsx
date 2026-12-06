@@ -159,29 +159,67 @@ export function CanonModules({ onUpgrade }: { onUpgrade: (source: string) => voi
     } catch (e) { toast.error(getErrorMessage(e)); } finally { setBusy(null); }
   }
 
+  // Heaviest first, so the dense grid packs the large and medium tiles above the small ones.
+  const examples = [...view.examples].sort((a, b) => SIZE_ORDER[a.heft.size] - SIZE_ORDER[b.heft.size] || b.heft.pages - a.heft.pages);
   return (
-    <ul className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-      {view.examples.map((x) => (
-        <li key={x.slug} className="flex flex-col gap-2 border border-border bg-card p-4">
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="text-sm font-semibold">{x.title}{x.catalog === "beta" && <span className={cn(tag, "ml-2")}>Beta</span>}</span>
-            <span className="text-xs tabular-nums text-muted-foreground">v{x.version}</span>
-          </div>
-          <p className="line-clamp-3 text-xs leading-5 text-muted-foreground" title={x.description}>{x.description}</p>
-          <div className="mt-auto flex items-center justify-between gap-2 pt-2">
-            <span className="text-xs text-muted-foreground">{navEntries(x).map((n) => `${n.section} · ${n.label}`).join(", ")}{x.default ? " · on in every workspace" : ""}</span>
-            {!x.installed && view.canEdit && (
-              <button type="button" className={primary} disabled={busy !== null} onClick={() => void installNow(x.source)}>{busy === x.source ? "Installing…" : "Install"}</button>
-            )}
-            {x.installed && !x.installed.fromCanon && <span className={tag} title="Uninstall the GitHub copy (its data stays), then install Canon's build here.">Installed from GitHub</span>}
-            {x.installed?.fromCanon && x.installed.current && <span className={cn(tag, "border-primary text-primary")}>Installed</span>}
-            {x.installed?.fromCanon && !x.installed.current && view.canEdit && (
-              <button type="button" className={primary} onClick={() => onUpgrade(x.source)}><ArrowUpCircle className="h-3.5 w-3.5" />Update to v{x.version}</button>
-            )}
-          </div>
-        </li>
+    <ul className="grid grid-flow-row-dense grid-cols-2 gap-3 md:grid-cols-4">
+      {examples.map((x) => (
+        <ModuleTile key={x.slug} x={x}>
+          {!x.installed && view.canEdit && (
+            <button type="button" className={primary} disabled={busy !== null} onClick={() => void installNow(x.source)}>{busy === x.source ? "Installing…" : "Install"}</button>
+          )}
+          {x.installed && !x.installed.fromCanon && <span className={tag} title="Uninstall the GitHub copy (its data stays), then install Canon's build here.">Installed from GitHub</span>}
+          {x.installed?.fromCanon && x.installed.current && <span className={cn(tag, "border-primary text-primary")}>Installed</span>}
+          {x.installed?.fromCanon && !x.installed.current && view.canEdit && (
+            <button type="button" className={primary} onClick={() => onUpgrade(x.source)}><ArrowUpCircle className="h-3.5 w-3.5" />Update to v{x.version}</button>
+          )}
+        </ModuleTile>
       ))}
     </ul>
+  );
+}
+
+const SIZE_ORDER = { large: 0, medium: 1, small: 2 } as const;
+/** A nav section's colour, on the tile's top edge and its page ticks. */
+const SECTION_TONE: Record<string, string> = { CRM: "border-t-chart-1 text-chart-1", Activity: "border-t-chart-2 text-chart-2", Work: "border-t-chart-3 text-chart-3" };
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * One module in the Browse grid, sized by how much it adds (convex/lib/modules/heft.ts): a tick per page, then its
+ * data stores and automations, the Canon pages it adds to, and on the largest tile the names of its pages.
+ */
+function ModuleTile({ x, children }: { x: Example; children: ReactNode }) {
+  const h = x.heft;
+  const large = h.size === "large";
+  const tone = SECTION_TONE[x.nav?.section ?? ""] ?? "border-t-chart-4 text-chart-4";
+  const facts = [plural(h.pages, "page"), h.stores > 0 && plural(h.stores, "data store"), h.automations > 0 && plural(h.automations, "automation")].filter(Boolean);
+  const shownPages = h.pageNames.slice(0, 14);
+  return (
+    <li className={cn("flex min-w-0 flex-col gap-2 border border-t-2 border-border bg-card p-4", tone, large ? "col-span-2 row-span-2" : h.size === "medium" ? "col-span-2" : "col-span-1")}>
+      <div className="flex items-start justify-between gap-2">
+        <span className={cn("min-w-0 font-semibold text-foreground", large ? "font-display text-lg" : "text-sm")}>
+          {x.title}{x.catalog === "beta" && <span className={cn(tag, "ml-2 align-middle")}>Beta</span>}
+        </span>
+        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">v{x.version}</span>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        {navEntries(x).map((n) => `${n.section} › ${n.label}`).join(", ")}{h.ai ? " · uses AI" : ""}{h.sends ? " · sends as you" : ""}{x.default ? " · on in every workspace" : ""}
+      </p>
+      <div className="flex flex-wrap gap-0.5" aria-hidden="true" title={plural(h.pages, "page")}>
+        {Array.from({ length: h.pages }, (_, i) => <span key={i} className="h-2 w-1.5 bg-current opacity-80" />)}
+      </div>
+      <p className="text-xs text-foreground">{facts.join(" · ")}</p>
+      {h.surfaces.length > 0 && h.size !== "small" && <p className="text-xs text-muted-foreground">Adds to {h.surfaces.join(", ")}</p>}
+      <p className={cn("text-xs leading-5 text-muted-foreground", large ? "line-clamp-4" : "line-clamp-2")} title={x.description}>{x.description}</p>
+      {large && shownPages.length > 0 && (
+        <div className="flex flex-wrap gap-1">
+          {shownPages.map((p) => <span key={p} className={tag}>{p}</span>)}
+          {h.pageNames.length > shownPages.length && <span className="self-center text-xs text-muted-foreground">+{h.pageNames.length - shownPages.length} more</span>}
+        </div>
+      )}
+      {large && <p className="text-xs text-muted-foreground">{plural(h.actions, "action")} people can take{h.exports > 0 ? ` · ${plural(h.exports, "export")}` : ""}</p>}
+      <div className="mt-auto flex flex-wrap items-center justify-end gap-2 pt-1">{children}</div>
+    </li>
   );
 }
 

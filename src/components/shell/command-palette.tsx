@@ -4,7 +4,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import { useRouter } from "next/navigation";
 import { useAction, useConvex, useQuery } from "convex/react";
 import { Command, defaultFilter } from "cmdk";
-import { CornerDownLeft, FileText, Search } from "lucide-react";
+import { CornerDownLeft, FileText, MessageSquare, Search } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { useNav } from "./use-nav-sections";
@@ -12,6 +12,8 @@ import { groupActivitySearchHits, groupSearchHits, type PaletteRecordGroup } fro
 import type { ModuleActivitySearchResult } from "../../../modules/kernel/activities";
 import { RecordDraftContext, useRecordInspection } from "@/components/records/record-context";
 import { getErrorMessage } from "@/lib/utils";
+import { useIntegrationAvailable } from "@/components/integration-gate";
+import { OPEN_ASK_EVENT } from "./ask-canon";
 
 const SEARCH_DEBOUNCE_MS = 150;
 
@@ -144,6 +146,7 @@ export function CommandPalette() {
     if (first) setSelected(`${RECORD}${first.key}`);
   }, []);
   const nav = useNav();
+  const askAvailable = useIntegrationAvailable("chatgpt");
   // The sidebar's sections, then the tools off the fixed nav, so every Canon page stays one search away.
   const sections = useMemo(() => (nav.tools ? [...nav.sections, nav.tools] : nav.sections), [nav.sections, nav.tools]);
   // An org's own objects are named in its registry, not in code: their plural labels head their search groups.
@@ -284,6 +287,17 @@ export function CommandPalette() {
                 ))}
               </Command.Group>
             ))}
+            {/* Last, so a matching record, command or page wins Enter; it stays as the fallback when nothing matches. */}
+            {askAvailable && (
+              <Command.Group heading="Ask Canon" className={headingClass} forceMount>
+                <Command.Item forceMount value="ask-canon" className={itemClass}
+                  onSelect={() => { const question = query.trim(); execute({ id: "ask-canon", label: "Ask Canon", run: () => window.dispatchEvent(new CustomEvent(OPEN_ASK_EVENT, { detail: { question } })) }); }}>
+                  <MessageSquare className="size-4 shrink-0 text-muted-foreground" />
+                  <span className="truncate">{query.trim() ? <>Ask Canon: <span className="text-foreground">{query.trim()}</span></> : "Ask Canon a question"}</span>
+                  <kbd className="ml-auto shrink-0 pl-3 font-mono text-[10px] text-muted-foreground">⌘J</kbd>
+                </Command.Item>
+              </Command.Group>
+            )}
           </Command.List>
         </Command>
       </DialogContent>
