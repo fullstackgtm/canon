@@ -57,6 +57,7 @@ export type ConversationFactsContext = {
   askOutcome?: boolean;
   /** The other company's messages alone, as `threadText` writes them: what an outcome must quote. */
   theirText?: string;
+  thesis?: { companyId: string; version: number; observation: string; question: string } | null;
 };
 
 /** One message of an email thread or LinkedIn conversation. */
@@ -74,6 +75,7 @@ export const CONVERSATION_FACTS_SCHEMA = {
   type: "object",
   additionalProperties: false,
   properties: {
+    thesisGrade: { type: ["object", "null"], additionalProperties: false, properties: { status: { type: "string", enum: ["confirmed", "disproved"] }, evidence: { type: "string" } }, required: ["status", "evidence"] },
     nextStep: {
       type: ["object", "null"],
       additionalProperties: false,
@@ -142,7 +144,7 @@ export const CONVERSATION_FACTS_SCHEMA = {
       required: ["value", "evidence"],
     },
   },
-  required: ["nextStep", "closeDate", "titles", "companyNames", "opportunity", "otherCompany", "mentionedPeople", "outcome"],
+  required: ["nextStep", "closeDate", "titles", "companyNames", "opportunity", "otherCompany", "mentionedPeople", "outcome", "thesisGrade"],
 } as const;
 
 /** How the prompt names each kind of conversation and its parts. A call's wording is the prompt calls have always had. */
@@ -182,6 +184,7 @@ export function conversationFactsPrompt(c: ConversationFactsContext, define: Cal
   const call = c.source.kind === "call";
   return [
     w.intro(c.day, c.title),
+    c.thesis ? `- thesisGrade: Does the buyer explicitly confirm or disprove this hypothesis? ${JSON.stringify(c.thesis)}. Quote only the buyer’s own words. A hypothesis, inference, or our own statement is not confirmation. Null when unclear. This only proposes a grade for a person to decide.` : "",
     deal,
     people ? `People from the other company ${w.on}:\n${people}` : "",
     w.layout ? `${w.layout} ${c.owner?.name ? `${c.owner.name} and their team` : "our team"}; "them" is the other company.` : "",
@@ -343,4 +346,12 @@ export function groundedSuggestionRead(raw: unknown, c: ConversationFactsContext
     };
   }
   return { companyNames, titles, opportunity, mentioned };
+}
+
+export function groundedThesisGrade(raw: unknown, c: ConversationFactsContext): { status: "confirmed" | "disproved"; evidence: string } | null {
+  if (!c.thesis) return null;
+  const grade = rec(rec(raw).thesisGrade);
+  const evidence = str(grade.evidence);
+  if ((grade.status !== "confirmed" && grade.status !== "disproved") || !evidence || evidence.length > 2000 || !quoteFound(evidence, fold(c.theirText ?? ""))) return null;
+  return { status: grade.status, evidence };
 }

@@ -15,7 +15,7 @@ import { internal } from "./_generated/api";
 import { DEFAULT_MODELS, forcedToolCall } from "../engine/src/llm.ts";
 import { resolveLlm } from "./lib/llmResolver";
 import { clientFor, principalClient } from "./records";
-import { CONVERSATION_FACTS_SCHEMA, conversationFactsPrompt, groundedFacts, groundedOutcome, groundedSuggestionRead, threadText, type ConversationFactsContext } from "./lib/conversations/facts";
+import { CONVERSATION_FACTS_SCHEMA, conversationFactsPrompt, groundedFacts, groundedOutcome, groundedThesisGrade, groundedSuggestionRead, threadText, type ConversationFactsContext } from "./lib/conversations/facts";
 import { contactBySlug } from "./lib/conversations/intake";
 import { mentionResearcher } from "./callSuggestionActions";
 import { conversationSuggestions, personKey, slugOfCounterpart, unknownCounterpart } from "./lib/conversations/extract";
@@ -84,7 +84,10 @@ export const extract = internalAction({
       return key ? [[key, x] as const] : [];
     }));
 
+    const thesisCompany = deal?.companyId ?? (companies.length === 1 ? companies[0].id : null);
+    const thesis = c.thesisEnabled && thesisCompany && await client.get(c.orgId, thesisCompany) ? await ctx.runQuery(internal.accountThesis.current, { orgId: c.orgId, userId: c.ownerUserId, companyId: thesisCompany }) : null;
     const context: ConversationFactsContext = {
+      thesis,
       source: { kind: c.channel, id: args.conversationId }, title: c.title, day: c.day, summary: null,
       text: threadText(c.messages), owner: c.owner,
       deal: deal ? { name: deal.name, stage: deal.stage, nextStep: deal.nextStep, closeDate: deal.closeDate } : null,
@@ -115,6 +118,8 @@ export const extract = internalAction({
       ...(c.firstPass ? { fromUs: c.messages.filter((m) => m.direction === "us").length, fromThem: c.messages.filter((m) => m.direction === "them").length } : {}),
       customer: related.customer, openDeal: Boolean(deal),
     }, jevKey ? jevClassifier(jevKey) : null);
+    const grade = groundedThesisGrade(raw, context);
+    if (grade && thesis) await ctx.runMutation(internal.accountThesis.suggest, { orgId: c.orgId, userId: c.ownerUserId, companyId: thesis.companyId, thesisVersion: thesis.version, sourceId: args.conversationId, sourceKind: c.channel, day: c.day, ...grade, buyerText: context.theirText ?? "" });
     const read = groundedSuggestionRead(raw, context);
     // A LinkedIn person has no work address: the company they say they work at, placed through public sources, is
     // their company, so accepting them needs nothing more.

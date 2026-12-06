@@ -124,6 +124,8 @@ export type CollectionDecl = {
   /** Per role. Admins always read every doc; a role left out reads none. */
   access: Partial<Record<Role, ReadScope>>;
   retainedEvidence?: { deal: string };
+  /** Company-scoped evidence is available only inside guarded module calls, never raw query surfaces. */
+  companyAccess?: string;
   /** Docs that belong to one doc of `parent`: readable only while that doc is, for the same caller. */
   setOf?: { parent: string };
   /** The text field a picker and a ref show a doc by (its first required text field when left out, else its key). */
@@ -589,6 +591,7 @@ export type CallDecl = {
   /** A proposed run's summary on Patch plans: a text over its arguments and value, `{$args.call|money}`, `{$value.count}`. */
   proposal?: { summary: Text };
   reason?: string;
+  companyRead?: string;
   reads: Record<string, ReadDecl>;
   /** The collections its writes may touch. Anything else refuses the whole call. */
   writes: readonly string[];
@@ -2115,6 +2118,7 @@ const MANIFEST = obj({
     indexes: dict(list(str(1, 40), MAX_INDEX_FIELDS, 1), MAX_INDEXES),
     access: obj(Object.fromEntries(ROLES.map((r) => [r, scopeCheck])), ROLES),
     retainedEvidence: obj({ deal: fieldName }),
+    companyAccess: fieldName,
     setOf: obj({ parent: str(1, 40) }),
     title: either(str(1, 40, FIELD, "a field name"), str(1, 200, /\{\$doc\./, "a field name, or a text over {$doc.<field>}")),
     activity: obj({
@@ -2126,7 +2130,7 @@ const MANIFEST = obj({
     label: text(40),
     report: obj({ dimensions: list(str(1, 81, /^[a-zA-Z][a-zA-Z0-9_]{0,39}(?:\.[a-zA-Z][a-zA-Z0-9_]{0,39})?$/, "a field, or a ref field's record's field (deal.stage)"), MAX_DIMENSIONS, 1), measures: list(fieldName, MAX_MEASURES, 1), members: fieldName,
       memberLatest: obj({ by: fieldName, fields: list(fieldName, 10, 1), upTo: oneOf(["today"]), where: list(obj({ field: fieldName, op: oneOf(REPORT_READ_OPS), value: either(scalar, list(scalar, 50)) }, ["value"]), 5, 1) }, ["upTo", "where"]) }, ["measures", "members", "memberLatest"]),
-  }, ["max", "owner", "retainedEvidence", "setOf", "title", "activity", "integrity", "report", "label"]), MAX_COLLECTIONS),
+  }, ["max", "owner", "companyAccess", "retainedEvidence", "setOf", "title", "activity", "integrity", "report", "label"]), MAX_COLLECTIONS),
   views: dict(either(
     obj({
       kind: oneOf(["list"]), collection: str(1, 40), args: dict(oneOf(ARG_TYPES), 10), parent: expr,
@@ -2188,6 +2192,7 @@ const MANIFEST = obj({
         filter: list(obj({ field: dimName, op: oneOf(REPORT_READ_OPS), value: callExpr }, ["value"]), 8, 1), minOwners: num(MIN_AGGREGATE_OWNERS, 1000),
       }, ["filter", "minOwners"]) }),
     ), MAX_READS),
+    companyRead: fieldName,
     writes: list(str(1, 40), MAX_COLLECTIONS), returns: oneOf(["none", "value"]), result: callResult, confirm: text(300),
     step: obj({ key: str(1, 40, FIELD), machine: str(1, 40, NAME), fail: str(1, 40, NAME), logFailure: obj({ domain: str(1, 40, FIELD), stage: oneOf(["deriving"]) }) }, ["logFailure"]),
     ai: obj({
@@ -2202,7 +2207,7 @@ const MANIFEST = obj({
       budget: obj({ inputChars: num(1, AI_INPUT_MAX), perDay: num(1, AI_PER_DAY_MAX) }, ["inputChars", "perDay"]),
       queue: obj({ machine: str(1, 40, NAME, "a machine name"), then: str(1, 40, NAME, "a transition name"), fail: str(1, 40, NAME, "a transition name"), next: str(1, 60, DOTTED, "a call name"), logFailure: obj({ domain: str(1, 40, FIELD), stage: oneOf(["deriving"]) }) }, ["then", "next", "logFailure"]),
     }, ["choices", "evidence", "budget", "queue", "credits", "evidencePolicy", "sources"]),
-  }, ["capability", "args", "reason", "system", "result", "confirm", "ai", "step", "proposal", "canon"]), MAX_CALLS, DOTTED),
+  }, ["capability", "companyRead", "args", "reason", "system", "result", "confirm", "ai", "step", "proposal", "canon"]), MAX_CALLS, DOTTED),
   jobs: dict(obj({
     label: text(60), call: str(1, 60, DOTTED, "a call name"), key: list(str(1, 40, NAME, "a key part's name"), MAX_KEY_PARTS, 1),
     batchBy: num(0, MAX_KEY_PARTS), order: str(1, 40, NAME, "a key part's name"), batch: num(1, MAX_JOB_BATCH), attempts: num(1, 10),
@@ -2755,6 +2760,12 @@ function callChecks(m: ModuleManifest, e: string[]) {
   };
   for (const [name, call] of calls) {
     const at = `calls.${name}`;
+    const protectedReads = Object.values(call.reads).some(r => "view" in r && m.collections[m.views[r.view]?.collection]?.companyAccess);
+    if (!call.system && (protectedReads || call.writes.some(c => m.collections[c]?.companyAccess)) && !call.companyRead) e.push(`${at} requires companyRead for company-scoped documents`);
+    if (call.companyRead) {
+      const read = call.reads[call.companyRead];
+      if (!read || !("canon" in read) || read.canon !== "companies.byIds") e.push(`${at}.companyRead must name a companies.byIds read`);
+    }
     if (call.canon) e.push(...canonCallProblems(m, name, call));
     if (call.canon && (call.agent !== "human" || call.system || call.ai || call.step || call.proposal || Object.keys(call.reads).length || (!call.canon.then && call.writes.length) || implicitArgs(m, name))) e.push(`${at}.canon is a human-only write with no reads, module writes, AI, proposals or background execution`);
     if (call.step) { e.push(...stepProblems(m, name, call)); if (implicitArgs(m, name)) e.push(`${at}.step cannot run as a job, watch, feed or schedule`); }
@@ -3360,6 +3371,11 @@ function crossChecks(declared: ModuleManifest, e: string[]) {
       const t = fields[c.owner]?.fieldType;
       const users = (x: ValidatorJSON) => x.type === "ref" && x.to === "users";
       if (!t || !(users(t) || (t.type === "union" && t.value.some(users) && t.value.every((x) => users(x) || x.type === "null")))) e.push(`${at}.owner must name a field of type ref users`);
+    }
+    if (c.companyAccess) {
+      const f = fields[c.companyAccess];
+      if (!f || f.optional || f.fieldType.type !== "string") e.push(`${at}.companyAccess must name a required company id string`);
+      if (c.report || c.activity || Object.keys(m.shares ?? {}).length) e.push(`${at}.companyAccess does not support reports, activities or visitor shares`);
     }
     if (c.retainedEvidence) {
       const f = fields[c.retainedEvidence.deal];

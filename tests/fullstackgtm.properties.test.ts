@@ -1,3 +1,4 @@
+import { groundedThesisGrade } from "../convex/lib/conversations/facts.ts";
 import { canReserveNetwork, needsNetworkHistory, NETWORK_STALE_MS } from "../convex/lib/linkedin/networkMap.ts";
 import { companySize, warmPaths } from "../convex/lib/linkedin/warmPaths.ts";
 import assert from "node:assert/strict";
@@ -617,5 +618,18 @@ test("credit reservations and charges never exceed the monthly cap; releasing a 
       const debits = db.rows("creditLedger").reduce((sum, r) => sum - Number(r.amountMicro), 0);
       assert.equal(debits, (await db.get("org"))!.creditSpendMicro ?? 0);
     }
+  }, settings);
+});
+
+test("thesis suggestions require a buyer quote and never carry an applied grade", () => {
+  hegel.test(tc => {
+    const evidence = tc.draw(label);
+    const status = tc.draw(gs.booleans()) ? "confirmed" : "disproved";
+    const c = { source: { kind: "email" as const, id: "conversation" }, title: "Meeting", day: "2026-12-06", text: evidence, summary: null, deal: null, people: [], thesis: { companyId: "company", version: 1, observation: "A handoff is blocked", question: "Is it blocked?" }, theirText: "" };
+    assert.equal(groundedThesisGrade({ thesisGrade: { status, evidence } }, c), null);
+    const quote = `Our inventory handoff is blocked ${evidence} every Monday.`;
+    const proposal = groundedThesisGrade({ thesisGrade: { status, evidence: quote } }, { ...c, theirText: quote });
+    assert.deepEqual(proposal, { status, evidence: quote });
+    assert.equal(groundedThesisGrade({ thesisGrade: { status, evidence: quote } }, { ...c, thesis: null, theirText: quote }), null);
   }, settings);
 });

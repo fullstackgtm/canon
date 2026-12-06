@@ -20,10 +20,12 @@ async function desk(adRefuses = false) {
     recipeEnablements: [{ _id: "on", orgId: "org", point: "module", recipeId: manifest.id, contributionKey: "nav", enabled: true }],
   });
   let agent: string | null = null;
+  let hidden = false;
+  const scoped = { ...client, listRegister: async (...args: Parameters<typeof client.listRegister>) => hidden ? { rows: [], total: 0, nextCursor: null } : client.listRegister(...args) };
   const queued: Array<{ ref: unknown; args: Record<string, unknown> }> = [];
   const f = loadConvex(["modules.ts", "moduleWebActions.ts", "moduleAi.ts", "moduleSocialActions.ts", "moduleJobs.ts", "records.ts", "permissions.ts"], {
     "lib/ads/library.ts": (real) => adRefuses ? { ...real, readAdLibrary: async () => { throw new Error("fixture provider refusal"); } } : real,
-    "records.ts": (real) => ({ ...real, clientFor: () => client, callerClient: () => client }),
+    "records.ts": (real) => ({ ...real, clientFor: () => client, callerClient: () => scoped }),
     "lib.ts": (real) => ({ ...real, getCurrentUser: async () => user, agentClientOf: async () => agent }),
     "lib/recipeRuntime.ts": (real) => ({ ...real, runModuleCall: async (_ctx: unknown, _bundle: unknown, input: { call: string; ctx: CallContext; reads: Record<string, ReadValue> }) => ({ ok: true, value: await calls[input.call](input.ctx, input.reads) }) }),
   }, { fetch: async () => { throw new Error("Network forbidden"); } });
@@ -33,9 +35,14 @@ async function desk(adRefuses = false) {
   };
   const ctx = { db, scheduler: { runAfter: async (_delay: number, ref: unknown, args: Record<string, unknown>) => { queued.push({ ref, args }); return "queued"; } }, auth: { getUserIdentity: async () => null }, runQuery: dispatch, runMutation: dispatch, runAction: dispatch };
   const call = (name: string, args: Record<string, unknown>) => f["modules.ts"].call.handler(ctx, { module: manifest.id, call: name, args });
-  const view = (name: string, args: Record<string, unknown> = {}) => f["modules.ts"].view.handler(ctx, { module: manifest.id, view: name, args });
+  const rawView = (name: string, args: Record<string, unknown> = {}) => f["modules.ts"].view.handler(ctx, { module: manifest.id, view: name, args });
+  const view = async (name: string, args: Record<string, unknown> = {}) => {
+    if (name !== "theses.one" && name !== "runs.one") return rawView(name, args);
+    const shown = await call("show", { companyId: args.key });
+    return { data: shown.value[name === "theses.one" ? "thesis" : "run"] };
+  };
   const drain = async () => { for (let n = 0; queued.length; n++) { assert.ok(n < 20); const next = queued.shift()!; await dispatch(next.ref, next.args); } };
-  return { db, store, user, call, view, drain, ctx, f, asAgent: (value: string | null) => { agent = value; } };
+  return { db, store, user, call, view, rawView, hide: () => { hidden = true; }, drain, ctx, f, asAgent: (value: string | null) => { agent = value; } };
 }
 
 test("queued account research applies its evidence gate before publishing and keeps grading human-only", async (t) => {
@@ -69,8 +76,14 @@ test("queued account research applies its evidence gate before publishing and ke
   assert.equal((await h.view("theses.one", { key: "acc_1" })).data.version, 2);
   assert.ok(h.db.rows("researchFailures").length);
   h.user._id = "other";
-  assert.equal(await h.view("theses.one", { key: "acc_1" }), null);
-  await assert.rejects(h.call("grade", { companyId: "acc_1", status: "disproved", note: "Other member" }));
+  assert.equal((await h.view("theses.one", { key: "acc_1" })).data.version, 2);
+  await h.call("grade", { companyId: "acc_1", status: "disproved", note: "Other member confirmed it is solved" });
+  h.hide();
+  assert.equal(await h.rawView("theses.one", { key: "acc_1" }), null);
+  assert.equal((await h.rawView("theses.all")).length, 0);
+  await assert.rejects(h.call("show", { companyId: "acc_1" }), /cannot see/);
+  await assert.rejects(h.call("checkNow", { companyId: "acc_1" }), /cannot see/);
+  await assert.rejects(h.call("grade", { companyId: "acc_1", status: "confirmed", note: "Hidden" }), /cannot see/);
 });
 
 

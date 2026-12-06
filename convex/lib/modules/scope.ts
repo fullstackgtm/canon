@@ -386,6 +386,7 @@ export type Snapshot = {
   ai?: AiRun;
   /** The plan's companies, people and activities reads, which the call's action reads from the record service (recordReads.ts). */
   records?: Record<string, RecordReadSpec>;
+  companyAccess?: { read: string; ids: string[] };
   researchAnswers?: Record<string, { slug: string; limit: number; fields: string[] }>;
   markets?: Record<string, MarketReadSpec>;
   /** The plan's territory trees (docs/modules.md, "Territories"), which the call's action counts in the record service. */
@@ -790,12 +791,12 @@ type Principal =
  * The caller's scope on `module` (its slug or id), or null when the caller is signed out or the module isn't
  * installed and on in their workspace.
  */
-export async function moduleScope(ctx: QueryCtx | MutationCtx, module: string, admit?: Admit): Promise<ModuleScope | null> {
+export async function moduleScope(ctx: QueryCtx | MutationCtx, module: string, admit?: Admit, callData = false): Promise<ModuleScope | null> {
   const caller = await moduleScopeCaller(ctx);
   if (!caller) return null;
   const pkg = await installedModule(ctx, caller.user.orgId, module);
   if (!pkg || !(await isEnabled(ctx, caller.user.orgId, pkg.moduleId))) return null;
-  return caller.enabledScope(pkg, admit);
+  return caller.enabledScope(pkg, admit, callData);
 }
 
 /** A transaction's caller context, shared by scopes for packages already read by enabledModules. */
@@ -814,13 +815,13 @@ export async function moduleScopeCaller(ctx: QueryCtx | MutationCtx) {
   })();
   return {
     user,
-    enabledScope: async (pkg: Doc<"modulePackages">, admit?: Admit): Promise<ModuleScope | null> => {
+    enabledScope: async (pkg: Doc<"modulePackages">, admit?: Admit, callData = false): Promise<ModuleScope | null> => {
       if (pkg.orgId !== user.orgId || pkg.status !== "installed") return null;
       if (cuttingOver(pkg)) refuse(`${manifestOf(pkg).title} is finishing its upgrade to v${pkg.pending!.version}. Try again in a moment.`);
       const caller = await principalOf();
       const owners = usesHier(manifestOf(pkg)) ? await (hierOwners ??= managerChainOwners(ctx, user.orgId, caller.access.userId)) : caller.hierOwners;
       const ownsIcps = pkg.moduleId !== ICPS_MODULE || (await (icpsOwner ??= interfaceOwner(ctx, user.orgId)))?.packageId === pkg._id;
-      return scopeOf(ctx, { ...caller, hierOwners: owners }, pkg, await pendingManifestOf(ctx, pkg), admit, ownsIcps, true);
+      return scopeOf(ctx, { ...caller, hierOwners: owners }, pkg, await pendingManifestOf(ctx, pkg), admit, ownsIcps, true, callData);
     },
   };
 }
@@ -838,7 +839,7 @@ export async function personScope(ctx: QueryCtx | MutationCtx, orgId: Id<"organi
   if (!access || !user) return null;
   const role = baseRole(access.role, await roleBasesOf(ctx, orgId)) as Role;
   const hierOwners = usesHier(manifestOf(pkg)) ? await managerChainOwners(ctx, orgId, access.userId) : [access.userId];
-  return scopeOf(ctx, { kind: "user", user: { ...user, orgId }, access, role, agent, hierOwners, capabilities: (await withRole(ctx, { ...user, orgId, role: access.role }))?.capabilities }, pkg, await pendingManifestOf(ctx, pkg), admit, pkg.moduleId !== ICPS_MODULE || (await interfaceOwner(ctx, pkg.orgId))?.packageId === pkg._id, true);
+  return scopeOf(ctx, { kind: "user", user: { ...user, orgId }, access, role, agent, hierOwners, capabilities: (await withRole(ctx, { ...user, orgId, role: access.role }))?.capabilities }, pkg, await pendingManifestOf(ctx, pkg), admit, pkg.moduleId !== ICPS_MODULE || (await interfaceOwner(ctx, pkg.orgId))?.packageId === pkg._id, true, true);
 }
 
 /** Read as an exact internal Access snapshot, including previews and intersected background principals. */
@@ -916,7 +917,7 @@ async function managerChainOwners(ctx: QueryCtx | MutationCtx, orgId: Id<"organi
   return [...out];
 }
 
-function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"modulePackages">, nextManifest: ModuleManifest | null, admit?: Admit, definitionsOwned = true, enabled: boolean | null = null): ModuleScope {
+function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"modulePackages">, nextManifest: ModuleManifest | null, admit?: Admit, definitionsOwned = true, enabled: boolean | null = null, callData = false): ModuleScope {
   const system = principal.kind === "system";
   const orgId = system ? principal.orgId : principal.user.orgId;
   const moduleId = pkg.moduleId;
@@ -983,7 +984,7 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
   };
   const whereHolds = (c: CollectionDecl, w: RowWhere, data: Record<string, unknown>) => rowWhereHolds(w, data, relatedOf(c));
   const effectiveOwnerScope = narrowsReads(access) ? "own" : "all";
-  const collectionReadAllowed = (c: CollectionDecl) => system || !c.retainedEvidence || !isRestricted(access);
+  const collectionReadAllowed = (c: CollectionDecl) => system || ((!c.companyAccess || callData) && (!c.retainedEvidence || !isRestricted(access)));
   const evidenceReadAllowed = async (c: CollectionDecl, data: Record<string, unknown>): Promise<boolean> => {
     if (!collectionReadAllowed(c)) return false;
     if (system || !c.retainedEvidence) return true;
@@ -2522,6 +2523,13 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
       reads[key] = rows.map(toDoc);
     }
     return {
+      ...(call.companyRead ? { companyAccess: { read: call.companyRead, ids: Object.entries(call.reads).flatMap(([key, r]) => {
+        if (!("view" in r)) return [];
+        const field = manifest.collections[manifest.views[r.view]?.collection]?.companyAccess;
+        if (!field) return [];
+        const value = reads[key];
+        return (Array.isArray(value) ? value : value ? [value] : []).flatMap(d => d && typeof d === "object" && "data" in d ? [String((d.data as Record<string, unknown>)[field])] : []);
+      }) } } : {}),
       label: call.label, returns: call.returns, caller: { userId: system ? "system" : access.userId, role: callerRole }, reads, reports, aggregates, companyNames, records, researchAnswers, markets, trees, icpTrees, meContexts, adLibraries, socialSearches, webWatches, webPages, webSearches, marketSamples, dealCompanies, principalFence: canonicalJson({ access, agent, capabilities: principal.kind === "user" ? principal.capabilities ?? [] : [] }), revision, ...(agent && call.agent === "propose" ? { propose: { summary: call.proposal?.summary ?? call.label } } : {}), bundle,
       canonFence: Object.fromEntries(Object.entries(call.reads).filter(([, r]) => "canon" in r && r.canon === "research.signup").map(([key]) => [key, reads[key]])),
       isolate: system ? `${orgId}:system` : `${orgId}:user:${access.userId}`, epoch, workspace: ws,

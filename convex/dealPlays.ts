@@ -41,7 +41,7 @@ import { rankBuyers, rankingInput } from "./lib/plays/prospectSelection";
 import { JEV_MODEL, jevSystemOne } from "./lib/segments/jev";
 import { PEOPLE_RESEARCH_MAX, PEOPLE_RESEARCH_WAIT_MS } from "./lib/plays/peopleResearch";
 import { RESEARCH_STALL_MS } from "./lib/plays/runs";
-import { isNoPlays, orgRecipe, playsFor, requirePlays } from "./lib/recipes";
+import { installedAndEnabled, isNoPlays, orgRecipe, playsFor, requirePlays } from "./lib/recipes";
 import type { Plays, RecipeRef } from "../recipes/index.ts";
 import { agentActions, type AgentAction } from "../recipes/actions.ts";
 import { runPlays } from "./lib/recipeRuntime";
@@ -83,6 +83,7 @@ export const load = internalQuery({
     ]) : [[], [], []];
     const owner = deal.primaryRepId ? await ctx.db.get(deal.primaryRepId) : null;
     return {
+      thesisEnabled: await installedAndEnabled(ctx, args.orgId, "@canon/account-thesis"),
       recipe, page: dealPage, canEdit: mayEdit(user, deal),
       deal: {
         name: deal.name, stage: deal.stage ?? null, amount: deal.amount ?? null, currency: deal.currency ?? null, closeDate: deal.closeDate ?? null,
@@ -406,6 +407,7 @@ export type ControlPlane = {
   prospects: Prospect[];
   /** The ICP whose point of view drafts use: null when the account is in no ICP, `text` null when it has none. */
   pointOfView: PointOfView | null;
+  thesisCompanyId?: string | null;
   items: PlayItem[];
   steps: PlayStep[];
   touches: Touch[];
@@ -570,6 +572,7 @@ export async function buildPlane(ctx: ActionCtx, caller: PlaneCaller, streamId: 
       person: i.person ? { name: i.person.name, title: i.person.title ?? null, role: i.person.role ?? null } : null,
     })).sort((a, b) => (b.occurredOn ?? "").localeCompare(a.occurredOn ?? "") || b.createdAt - a.createdAt);
     const company = companyId ? companyRows.get(companyId) : undefined;
+    const thesis = loaded.thesisEnabled && company && companyId ? await ctx.runQuery(internal.accountThesis.current, { orgId, userId, companyId }) : null;
     const icpIds = company && Array.isArray(company.values.icpIds) ? company.values.icpIds.filter((x: unknown): x is string => typeof x === "string") : [];
     /** The fan-out's rows when `buyer` is who counts as a buyer here: the buyer of the ICP whose point of view the recipe picks. */
     const rowsFor = (buyer: (typeof icps)[number]["buyer"] | null): Array<Omit<Prospect, "suggested">> => [
@@ -652,8 +655,9 @@ export async function buildPlane(ctx: ActionCtx, caller: PlaneCaller, streamId: 
       }),
       items, touches: touches.slice(0, 50), keeper, stage, prospects,
       steps: steps.map((s): PlayStep => ({ ...s, draft: s.draft && { ...s.draft, checks: checks.get(s.id) ?? [] } })),
-      prep: withAnswers(prep, play?.answers ?? []),
-      pointOfView: company ? pov : null,
+      prep: withAnswers(thesis ? { ...prep, questions: [thesis.question, ...prep.questions.filter(q => q !== thesis.question)] } : prep, play?.answers ?? []),
+      thesisCompanyId: thesis?.companyId ?? null,
+      pointOfView: thesis ? { icpId: "account-thesis", icpName: "Account thesis", text: [thesis.observation, thesis.question, thesis.buyerPremise].filter(Boolean).join("\n"), offer: pov?.offer ?? null } : company ? pov : null,
     };
   }
 }

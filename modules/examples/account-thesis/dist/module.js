@@ -137,15 +137,16 @@ var owned = (ctx, value) => {
   if (!doc || doc.owner !== ctx.caller.userId) throw new Error("This thesis belongs to another member or no longer exists.");
   return doc;
 };
+var visibleCompany = (reads, key) => {
+  if (!(reads.company ?? []).some((c) => c.id === key)) throw new Error("You cannot see this company.");
+};
 var expect = (collection, key, doc) => ({ collection, key, version: doc?.version ?? null });
 var calls = {
   writeThesis(ctx, reads) {
     const company = reads.company[0];
     if (!company?.name || !company.domain) throw new Error("A visible company name and domain are required.");
     const current = reads.current, run = reads.run;
-    if (current) owned(ctx, current);
     if (run) {
-      owned(ctx, run);
       if (["researching", "readingWeb", "readingJobs", "readingAds"].includes(String(run.data.state))) throw new Error("Research is already running.");
     }
     const signup = reads.signup[0];
@@ -223,7 +224,6 @@ var calls = {
   },
   keepThesis(ctx, reads) {
     const run = owned(ctx, reads.run), current = reads.current;
-    if (current) owned(ctx, current);
     if (run.data.state !== "researching") throw new Error("This run is no longer researching.");
     const d = run.data;
     const pages = [...d.pages ?? [], ...d.searchPages ?? []];
@@ -244,10 +244,24 @@ var calls = {
     intents.push({ op: "put", collection: "theses", key, data, expect: [expect("theses", key, current)] }, { op: "patch", collection: "runs", key: run.key, data: { error: "" }, expect: [expect("runs", run.key, run)] });
     return { intents };
   },
+  acceptGrade(ctx, reads) {
+    const suggestion = owned(ctx, reads.suggestion);
+    const doc = reads.current;
+    if (!doc || suggestion.data.companyId !== doc.key || suggestion.data.thesisVersion !== doc.data.version || suggestion.data.decision !== "pending") throw new Error("This suggestion is no longer current.");
+    const result = calls.grade({ ...ctx, args: { status: suggestion.data.status, note: suggestion.data.evidence } }, reads);
+    if (result instanceof Promise) throw new Error("Grade must be synchronous.");
+    return { intents: [...result.intents ?? [], { op: "patch", collection: "gradeSuggestions", key: suggestion.key, data: { decision: "accepted" }, expect: [expect("gradeSuggestions", suggestion.key, suggestion)] }] };
+  },
+  dismissGrade(ctx, reads) {
+    const suggestion = owned(ctx, reads.suggestion);
+    return { intents: [{ op: "patch", collection: "gradeSuggestions", key: suggestion.key, data: { decision: "dismissed" }, expect: [expect("gradeSuggestions", suggestion.key, suggestion)] }] };
+  },
   grade(ctx, reads) {
-    const doc = owned(ctx, reads.current);
+    const doc = reads.current;
+    if (!doc) throw new Error("Thesis no longer exists.");
+    visibleCompany(reads, doc.key);
     const grade = personGrade(ctx.args.status, ctx.args.note, ctx.caller.userId, ctx.now);
-    return { intents: [{ op: "patch", collection: "theses", key: doc.key, data: { status: grade.status, grade, needsReview: false, reviewChanges: "", stale: false, ...grade.status === "disproved" ? { watches: lifecycle(doc.data.watches ?? [], Number(doc.data.version), true), checkUrls: [], checkDomain: "" } : {} }, expect: [expect("theses", doc.key, doc)] }] };
+    return { intents: [{ op: "patch", collection: "theses", key: doc.key, data: { status: grade.status, grade, ...grade.status === "confirmed" ? { buyerPremise: grade.note } : {}, needsReview: false, reviewChanges: "", stale: false, ...grade.status === "disproved" ? { watches: lifecycle(doc.data.watches ?? [], Number(doc.data.version), true), checkUrls: [], checkDomain: "" } : {} }, expect: [expect("theses", doc.key, doc)] }] };
   },
   scheduleChecks(ctx, reads) {
     const due = docs(reads.theses).filter((d) => d.data.status !== "disproved" && (d.data.watches ?? []).some((w) => w.active) && Number(d.data.checkedAt ?? 0) <= ctx.now - 7 * 864e5).sort((a, b) => Number(a.data.checkedAt ?? 0) - Number(b.data.checkedAt ?? 0)).slice(0, 10);
@@ -258,14 +272,18 @@ var calls = {
     return { byKey: Object.fromEntries(ctx.args.keys.map((key) => [key, current?.key === key ? check(ctx, current, reads.sources) : []])) };
   },
   checkNow(ctx, reads) {
-    const doc = owned(ctx, reads.current);
+    visibleCompany(reads, String(ctx.args.companyId));
+    const doc = reads.current;
+    if (!doc) throw new Error("Thesis no longer exists.");
     if (!(doc.data.watches ?? []).some((w) => w.active)) return { value: { message: "No active watches. Run the thesis again to derive watches." } };
     return { intents: check(ctx, doc, reads.sources), value: { message: "Watch checks completed." } };
   },
   show(ctx, reads) {
-    if (!reads.current) return { value: { evidence: [], disproofs: [], ads: [], adSkipped: "", methods: [] } };
-    const doc = owned(ctx, reads.current);
-    return { value: { watchNote: doc.data.watchNote || (!(doc.data.watches ?? []).some((w) => w.active) ? "No active watches. Run the thesis again to derive watches." : ""), review: doc.data.needsReview ? `Needs review: ${doc.data.reviewChanges}` : "", status: doc.data.status !== "disproved" && (doc.data.stale || expired(String(doc.data.whyNow), ctx.now)) ? "stale" : doc.data.status, watches: (doc.data.watches ?? []).map((w) => ({ ...w, paramsText: w.params.join("; "), checked: w.lastChecked ? new Date(w.lastChecked).toISOString() : "Not checked yet", cadence: !w.active ? "Stopped" : w.source === "ads.library" ? "Checked when you run the thesis again" : "Weekly, free" })), methods: (doc.data.researchPlan ?? []).map((m) => ({ ...m, params: m.params.join("; "), outcome: m.skipped || "Ran" })), evidence: doc.data.evidence, ads: doc.data.adResearch?.pages ?? [], adSkipped: doc.data.adResearch?.skipped ?? "", disproofs: doc.data.disproofs.map((text) => ({ text })) } };
+    visibleCompany(reads, String(ctx.args.companyId));
+    if (!reads.current) return { value: { thesis: null, run: reads.run?.data ?? {}, suggestions: [], evidence: [], disproofs: [], ads: [], adSkipped: "", methods: [] } };
+    const doc = reads.current;
+    if (!doc) throw new Error("Thesis no longer exists.");
+    return { value: { thesis: doc.data, run: reads.run?.data ?? {}, suggestions: docs(reads.suggestions).map((s) => ({ key: s.key, ...s.data })), watchNote: doc.data.watchNote || (!(doc.data.watches ?? []).some((w) => w.active) ? "No active watches. Run the thesis again to derive watches." : ""), review: doc.data.needsReview ? `Needs review: ${doc.data.reviewChanges}` : "", status: doc.data.status !== "disproved" && (doc.data.stale || expired(String(doc.data.whyNow), ctx.now)) ? "stale" : doc.data.status, watches: (doc.data.watches ?? []).map((w) => ({ ...w, paramsText: w.params.join("; "), checked: w.lastChecked ? new Date(w.lastChecked).toISOString() : "Not checked yet", cadence: !w.active ? "Stopped" : w.source === "ads.library" ? "Checked when you run the thesis again" : "Weekly, free" })), methods: (doc.data.researchPlan ?? []).map((m) => ({ ...m, params: m.params.join("; "), outcome: m.skipped || "Ran" })), evidence: doc.data.evidence, ads: doc.data.adResearch?.pages ?? [], adSkipped: doc.data.adResearch?.skipped ?? "", disproofs: doc.data.disproofs.map((text) => ({ text })) } };
   }
 };
 function retain(ctx, reads, source, data) {
