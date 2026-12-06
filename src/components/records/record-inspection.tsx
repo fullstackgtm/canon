@@ -49,7 +49,7 @@ export function RecordInspection({ children }: { children: ReactNode }) {
   return <RecordInspectionContext.Provider value={context}>
     {children}
     {target && <RecordDraftContext.Provider value={drafts}>
-      <RecordDialog key={`${owner.generation}:${recordKey}`} {...target} onClose={close} onSaved={(saves, objects) => announceRecordsSaved(saves, objects)} />
+      <RecordDialog key={`${owner.generation}:${recordKey}`} {...target} onClose={close} onSaved={(saves, objects, edits, provisional) => announceRecordsSaved(saves, objects, edits, provisional)} />
     </RecordDraftContext.Provider>}
   </RecordInspectionContext.Provider>;
 }

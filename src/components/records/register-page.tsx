@@ -3,15 +3,15 @@
 /**
  * An account's or a contact's page, laid out by the workspace's account.page or contact.page recipe (docs/recipes.md,
  * "Record pages"): its sections in the recipe's order, each drawn by its kernel component, with the recipe's actions.
- * A worked company's edit commits in one transaction and shows at once: the page lays the record's live hot row over
- * the register row, which trails until the projector writes the edit back. Any other edit goes through records.edit,
- * which puts a row nobody has worked onto the ledger first and returns once the row shows it (party-edit.ts). History
- * exists once the row is on the ledger.
+ * A worked company's or person's edit commits in one transaction and shows at once: the page lays the record's live
+ * hot row over the register row, which trails until the projector writes the edit back, and the saved edit over both
+ * until they show it (pending-edits.ts). Any other edit goes through records.edit, which puts a row nobody has worked
+ * onto the ledger first and returns once the row shows it (party-edit.ts). History exists once the row is on the ledger.
  */
 import { RecordActionControl } from "@/components/ui/record-action-control";
 import { useRecordBlockRenderers, type RecordActionHost } from "./record-blocks";
 import { dataRenderers } from "./data-section";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ModulePanels } from "../modules/module-panels";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -54,6 +54,7 @@ import { useRecordInspection } from "./record-context";
 import { recordHref, recordListOf } from "./record-target";
 import { RunRule } from "./run-rule";
 import { overlaid } from "./hot-overlay";
+import { addPending, afterRead, nextExpiry, stillPending, withPending, type PendingEdit, type SavedEdit } from "./pending-edits";
 import { editParty, type Patch } from "./party-edit";
 import { safeDomainUrl } from "@/lib/safeUrl";
 
@@ -110,7 +111,10 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
   const [attempt, setAttempt] = useState(0);
   // The record as it stands, live: its own saves and other people's show before the projector writes them back.
   const hot = useQuery(api.objects.hotRows, listed?.stream ? { streamIds: [listed.stream as Id<"canonEntities">] } : "skip");
-  const row = useMemo(() => (listed ? overlaid(listed, hot?.[0], deleted) ?? listed : listed), [listed, hot, deleted]);
+  const live = useMemo(() => (listed ? overlaid(listed, hot?.[0], deleted) ?? listed : listed), [listed, hot, deleted]);
+  // Saves shown before the live row or a re-read has them, each for at most PENDING_EDIT_MS.
+  const [pending, setPending] = useState<PendingEdit[]>([]);
+  const row = useMemo(() => (live ? withPending(live, id, pending, object === "account" ? "name" : "fullName") : live), [live, id, pending, object]);
   const claims = useQuery(api.fieldClaims.forRecord, row?.stream ? { streamId: row.stream as Id<"canonEntities"> } : "skip");
   const follows = useQuery(api.crmDisagreements.follows, {});
 
@@ -140,6 +144,32 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
       current = false;
     };
   }, [readRow, attempt]);
+  // A save retires once the row as read shows it.
+  useEffect(() => {
+    if (!live || !pending.length) return;
+    const left = stillPending(pending, (rid) => (rid === id ? live : undefined));
+    if (left.length !== pending.length) setPending(left);
+  }, [live, pending, id]);
+  // A save the live row has not shown is read again when due; a read that trails it or fails keeps it and backs off. The
+  // timer follows only the next due time, so a read already sent is not dropped when another edit or the live row changes.
+  // Set on every mount: React runs an effect's cleanup and the effect again on a remount that keeps state (Strict Mode does on mount).
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const due = nextExpiry(pending);
+  useEffect(() => {
+    if (due === null) return;
+    // Never before `due`: a timer can fire a fraction of a millisecond early, and an edit not yet due would keep its time and never be read again.
+    const now = () => Math.max(performance.now(), due);
+    const timer = setTimeout(() => {
+      void readRow().then((read) => {
+        if (!mounted.current) return;
+        setRow(read.row);
+        setDeleted(read.binned);
+        setPending((p) => afterRead(p, (rid) => (rid === id && read.row ? read.row : undefined), now()));
+      }, () => { if (mounted.current) setPending((p) => afterRead(p, () => undefined, now())); });
+    }, Math.ceil(Math.max(0, due - performance.now())));
+    return () => clearTimeout(timer);
+  }, [due, readRow, id]);
 
   if (readError && row === undefined) return <div className="p-4 sm:p-8"><ReadFailure message={readError} retry={() => { setReadError(""); setAttempt((n) => n + 1); }} /></div>;
   if (desc === undefined || row === undefined || layout === undefined) return <div className="p-4 sm:p-8"><LoadingCards /></div>;
@@ -160,6 +190,7 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
     inDialog?.onSaved([]);
   }
   async function saveField(field: FieldDescription, value: CellValue, startedAt?: number): Promise<boolean> {
+    let handedOver: SavedEdit | null = null;
     try {
       const patch: Patch = {};
       for (const [name, next] of Object.entries(fieldPatch(object, field, value))) {
@@ -168,27 +199,33 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
           patch[name] = next;
         } else patch[name] = next;
       }
+      // The list under a quick view shows the edit from now on, in flight until the save answers: confirmed then, or
+      // withdrawn if it fails. Only lists that take provisional edits hear of it before the save is confirmed.
+      const started: SavedEdit = { object, id, values: patch, version: row?.version ?? 0, inFlight: true };
+      handedOver = started;
+      inDialog?.onSaved([], [object], [started], true);
       const out = await editParty({ write: (args) => writeScoped(args), edit: (args) => edit(args) },
         { object, id, values: patch, idempotencyKey: crypto.randomUUID(), ...(startedAt !== undefined ? { expectedVersion: startedAt } : {}) });
       if (out.status === "conflict") {
-        show(await readRow());
+        handedOver = null;
+        inDialog?.onSaved([], [object], [{ ...started, withdrawn: true }], true);
+        await readRow().then(show, () => undefined);
         void toast.error(`${field.label} wasn't saved: this record changed since you started editing. Press Escape to see the current value, then edit again.`);
         return false;
       }
       if (out.status === "invalid") throw new Error(out.errors.map((e) => e.message).join("; ") || "Invalid value");
-      if (out.settled) show(await readRow());
-      else {
-        // Shown at once and at the saved version, so the next edit starts from it; the hot row then brings the stored value.
-        const values = Object.fromEntries(Object.entries(patch).map(([name, next]) => [fields.find((f) => f.apiName === name)?.fieldId ?? name, next]));
-        // From the row as shown, so another person's edit the hot row already brought is not put back to the listed value.
-        setRow((r) => {
-          const base = r && (overlaid(r, hot?.[0], deleted) ?? r);
-          return base && { ...base, version: Math.max(base.version, out.version), values: { ...base.values, ...values } as RegisterListRow["values"] };
-        });
-      }
-      inDialog?.onSaved(out.saves, [object]);
+      handedOver = null;
+      // Confirmed at the version the save answered, before anything else can fail: the save is committed.
+      inDialog?.onSaved(out.saves, [object], [{ object, id, values: patch, version: out.version }]);
+      const values = Object.fromEntries(Object.entries(patch).map(([name, next]) => [fields.find((f) => f.apiName === name)?.fieldId ?? name, next]));
+      // Shown at once and at the saved version, so the next edit starts from it; the hot row or a re-read then brings the stored value.
+      // `from`: a save that answers at the version the row already showed (the register alone took it) is shown by its values.
+      setPending((p) => addPending(p, { id, values, version: out.version, at: performance.now(), from: started.version }));
+      // records.edit answered once the row shows the edit: read it now. A failed read leaves the edit pending, which reads again.
+      if (out.settled) await readRow().then(show, () => undefined);
       return true;
     } catch (cause) {
+      if (handedOver) inDialog?.onSaved([], [object], [{ ...handedOver, withdrawn: true }], true);
       void toast.error(getErrorMessage(cause));
       return false;
     }

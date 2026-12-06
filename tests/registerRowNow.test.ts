@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
-import { overlaid, overlaidAccount, type HotRow } from "../src/components/records/hot-overlay.ts";
+import { overlaid, overlaidParty, type HotRow } from "../src/components/records/hot-overlay.ts";
 
 /** A clock that moves a second each time it is read, so every write is newer than the last. */
 let clock = Date.UTC(2026, 11, 5);
@@ -203,9 +203,9 @@ test("a listed row takes the fields its hot row resolved, a cleared one included
 test("an accounts row keeps what a person just set until a newer hot row arrives, and a cleared status reads as new", () => {
   const hot = (version: number, values: Record<string, unknown>): HotRow => ({ streamId: "s", version, title: "Acme", values, updatedAt: 0, lifecycle: { status: "active" } });
   const row = { stream: "s", ledgerVersion: 3, status: "qualified", industry: "Software" };
-  assert.equal(overlaidAccount(row, hot(3, { status: "working" })).status, "qualified");
-  assert.deepEqual(overlaidAccount(row, hot(4, { status: "working" })), { ...row, ledgerVersion: 4, status: "working" });
-  assert.equal(overlaidAccount(row, hot(4, { status: null })).status, "new");
+  assert.equal(overlaidParty(row, hot(3, { status: "working" })).status, "qualified");
+  assert.deepEqual(overlaidParty(row, hot(4, { status: "working" })), { ...row, ledgerVersion: 4, status: "working" });
+  assert.equal(overlaidParty(row, hot(4, { status: null })).status, "new");
 });
 
 test("a list's live rows show a company only as the member's role sees it", async () => {

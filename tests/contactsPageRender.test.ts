@@ -9,6 +9,9 @@ import ts from "typescript";
 import { listPageBlocks } from "./support/listToolbar.ts";
 import * as contactTable from "../src/lib/contact-table.ts";
 import { SAFE_STUBS } from "./support/safeStubs.ts";
+import * as hotOverlay from "../src/components/records/hot-overlay.ts";
+import * as pendingEdits from "../src/components/records/pending-edits.ts";
+import * as bulkReveal from "../src/lib/bulkReveal.ts";
 
 const require = createRequire(import.meta.url);
 const empty = () => null;
@@ -23,7 +26,8 @@ const stubs: Record<string, unknown> = {
   "next/link": { default: empty },
   "convex/react": {
     useAction: () => async () => undefined,
-    useQuery: (ref: unknown) => ref === "describe" ? { canCreate: false } : { contactsSampled: 25, contactsNote: legacyNote },
+    // As Convex's: a skipped query (the live rows of a list with no worked people) answers nothing.
+    useQuery: (ref: unknown, args?: unknown) => args === "skip" ? undefined : ref === "describe" ? { canCreate: false } : { contactsSampled: 25, contactsNote: legacyNote },
   },
   "../../../../convex/_generated/api": {
     api: { objects: { describe: "describe" }, records: {}, usage: {}, researchSessions: {}, users: {} },
@@ -56,6 +60,9 @@ const stubs: Record<string, unknown> = {
   "../../../../convex/lib/committee": { seniorityRank: () => 1 },
     "@/components/records/object-labels": { useObjectLabels: () => () => ({ label: "Person", pluralLabel: "People" }) },
     "@/components/records/live-rows": { refreshLimit: () => 50, refreshRows: empty, useKeepSettled: (value: unknown) => value },
+  "@/components/records/hot-overlay": hotOverlay,
+  "@/components/records/pending-edits": pendingEdits,
+  "@/lib/bulkReveal": bulkReveal,
 };
 const exports: { default?: () => ReactNode } = {};
 runInNewContext(outputText, {

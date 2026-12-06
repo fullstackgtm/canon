@@ -135,7 +135,7 @@ test("findEmail answers done with the lookup's result, and a role with email loc
   assert.deepEqual(providerCalls, []);
   w.as(OWNER);
   stubs.email = "ada@atlas.example";
-  assert.deepEqual(plain(await w.callScoped(findEmail)), { status: "done", id: "con_1", value: { status: "found", email: "ada@atlas.example", paid: true } });
+  assert.deepEqual(plain(await w.callScoped(findEmail)), { status: "done", id: "con_1", value: { status: "found", email: "ada@atlas.example", paid: true, emailStatus: "valid" } });
 });
 
 test("findPeople starts a run only within the credits the person agreed to, and objects.job reads it to members who see the company", async () => {

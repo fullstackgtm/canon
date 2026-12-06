@@ -18,9 +18,9 @@ import { permissionOf, refuseLockedWrite, requireRowAccess, type Access, type Re
 export { requireRowAccess };
 import { scopedRecordClient } from "./lib/scopedRecordClient";
 import { peopleFilterClient } from "./lib/peopleFilterClient";
-import { editPartyRecord, foundEmailEdit, isLedgerEditField, resubmitSplitting, type RecordAccountSnapshot, type RegisterEmailStatus, type RowOutcome, type RecordContactSnapshot, type RecordEditPorts, type RecordPatch } from "./lib/canon/partyLedger";
+import { editPartyRecord, foundEmailEdit, isLedgerEditField, PROMOTION_REQUIRED, resubmitSplitting, type RecordAccountSnapshot, type RegisterEmailStatus, type RowOutcome, type RecordContactSnapshot, type RecordEditPorts, type RecordPatch } from "./lib/canon/partyLedger";
 import { partyFieldValue as fieldValue } from "./lib/objects/validators";
-import { HANDOVER_CONTRACT } from "./lib/objects/registerKept";
+import { HANDOVER_CONTRACT, isHandedOver } from "./lib/objects/registerKept";
 import { TREG_PHONE_ENDPOINT } from "./lib/phoneFinder";
 import { paidLookupReservationId, reservePhoneLookupSpend, reservePaidEmailLookupSpend, settlePaidLookupSpend, type PhoneLookupReservation } from "./lib/spendLimits";
 import { TregRefusal } from "./lib/treg";
@@ -698,6 +698,15 @@ type RecordEditArgs = {
   evidence?: string;
 };
 
+/**
+ * Whether the record service's projector owns `object`'s handed-over fields, asked only when `fields` names one: a
+ * worked person's edit of one then goes to the ledger alone (objects.ts writeParty). Unknown reads as not yet.
+ */
+export async function handedOverFor(client: Pick<RecordClient, "mode" | "contractVersion">, object: string, fields: readonly string[]): Promise<boolean | undefined> {
+  if (!fields.some((field) => isHandedOver(object, field))) return undefined;
+  return client.mode === "http" && atLeastVersion(await client.contractVersion(), HANDOVER_CONTRACT);
+}
+
 /** The record-service contract that keeps one register: rows on the ledger take its values from the projector. */
 const REGISTER_CONTRACT = "1.8.0";
 
@@ -744,7 +753,7 @@ export async function recordEditPorts(
     conditional: args.expect !== undefined,
     ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}),
     check: async () => {
-      const { unnamed, ...checked } = await ctx.runQuery(internal.canon.checkRecordEdit, { orgId, ...edit, ...(references ? { references } : {}) });
+      const { unnamed, ...checked } = await ctx.runQuery(internal.canon.checkRecordEdit, { orgId, ...edit, ...(references ? { references } : {}), ...(args.found ? { found: true } : {}) });
       // Named by field, so the record API answers 422 for it (src/app/api/v1/_lib.ts toV1Error).
       if (unnamed?.length) throw new ConvexError({ code: "validation_failed", message: unnamed.map((e) => e.message).join("; "), errors: unnamed });
       return checked;
@@ -825,14 +834,66 @@ export const recordProviderCall = internalMutation({
 
 /** What one lookup did. `paid` is true when a Hunter hit spent a slot of the monthly allowance; `limit_reached` means nothing was looked up. */
 export type FindEmailOutcome =
-  | { status: "found" | "not_found" | "already_has_email"; email: string | null; paid?: boolean }
+  | { status: "found" | "not_found" | "already_has_email"; email: string | null; paid?: boolean; version?: number; emailStatus?: string }
   | { status: "limit_reached"; email: null; limit: "daily" | "monthly"; message: string };
+
+/**
+ * What a paid lookup reads before it spends (objects.lookupTarget): refused here when the workspace denies a lookup any
+ * of `fields`, or the person was archived or merged on the ledger since the register row was read, since the write
+ * would refuse it after the provider charged. The write's own refusal stays as the backstop for a race.
+ */
+async function lookupPreflight(ctx: ActionCtx, contact: { id: string; stream?: string }, fields: string[]) {
+  const live = await ctx.runQuery(internal.objects.lookupTarget, { id: contact.id, ...(contact.stream ? { stream: contact.stream } : {}), fields });
+  if (live.status === "unreadable") throw new ConvexError("This person's history is too long to check before a lookup; nothing was looked up.");
+  if (live.status !== "active") throw new ConvexError(`This person was ${live.status === "deleted" ? "archived" : live.status}; nothing was looked up.`);
+  return live;
+}
+
+/** After the answer the stream already holds: a lookup the workspace denies is refused before anything is spent. */
+function refuseDenied(live: { denied: string[] }) {
+  if (live.denied.length) throw new ConvexError(`This workspace does not let a lookup fill ${live.denied.join(" or ")}; nothing was looked up.`);
+}
+
+/**
+ * A lookup's answer written to the contact, after the provider was paid for it: a worked contact's in one Convex
+ * transaction (objects.writeAdmitted, docs/object-contract.md W4), else, or for a field the register still takes, by
+ * records.edit's path (`promotion_required`). Nothing is caught and dropped: a write that fails or is refused throws an
+ * error that names what the lookup found, so the person who paid for it sees it. Returns the record's version after it.
+ */
+async function writeLookup(
+  ctx: ActionCtx, caller: ActionCaller, contact: { id: string; stream?: string },
+  edit: { patch: Record<string, string | number | null>; idempotencyKey: string; found: { provider: string; callId: Id<"providerCalls"> } },
+  found: string,
+): Promise<number> {
+  const failed = (message: string) => new ConvexError(`${found}, but it was not saved: ${message}`);
+  try {
+    if (contact.stream) {
+      try {
+        const handedOver = await handedOverFor(clientFor(ctx), "contact", Object.keys(edit.patch));
+        const out = await ctx.runMutation(internal.objects.writeAdmitted, {
+          object: "contact", id: contact.id, values: edit.patch, idempotencyKey: edit.idempotencyKey, found: edit.found, admitted: [],
+          ...(handedOver !== undefined ? { handedOver } : {}),
+        });
+        if (out.status === "invalid") throw failed(out.errors.map((e) => e.message).join("; ") || "refused");
+        if (out.status === "conflict" || out.status === "proposed") throw failed(`the write answered ${out.status}`);
+        return out.version;
+      } catch (cause) {
+        const data = cause instanceof ConvexError && typeof cause.data === "object" && cause.data !== null ? (cause.data as { code?: unknown }) : null;
+        if (data?.code !== PROMOTION_REQUIRED) throw cause;
+      }
+    }
+    return (await editPartyRecord(await recordEditPorts(ctx, caller, { object: "contact", id: contact.id, ...edit }, "edit"))).version;
+  } catch (cause) {
+    if (cause instanceof ConvexError && typeof cause.data === "string" && cause.data.startsWith(found)) throw cause;
+    throw failed(cause instanceof ConvexError && typeof cause.data === "string" ? cause.data : cause instanceof Error ? cause.message : String(cause));
+  }
+}
 
 /**
  * Find a contact's work email when a rep acts on it. The contact and its
  * employer domain are read from the caller's workspace (never trusted from the
  * client); the result is written back as email + emailStatus in one entry, enrichment under its providerCalls row,
- * accepted by the rep. A contact nobody has worked keeps a miss's status in the record service only
+ * accepted by the rep (writeLookup). A contact nobody has worked keeps a miss's status in the record service only
  * (lib/canon/partyLedger.ts editPartyRecord).
  *
  * The lookup itself runs through the provider registry (lib/providers/emailFind.ts): the workspace's own Deepline
@@ -851,7 +912,11 @@ export const findEmail = action({
     requireRowAccess(caller.access, "contact", "edit", contact);
     // A role that may not write the field neither reads it here nor fills it (CP14).
     refuseLockedWrite(caller.access, "contact", ["email", "emailStatus"]);
-    if (contact.email) return { status: "already_has_email", email: contact.email };
+    // The person as the ledger has them now, before any spend: a second click right after a first finds its answer.
+    const live = await lookupPreflight(ctx, contact, ["email", "emailStatus"]);
+    const email = live.resolved.includes("email") ? live.values.email ?? null : contact.email ?? null;
+    if (email) return { status: "already_has_email", email, version: live.version };
+    refuseDenied(live);
     let found: FoundEmail;
     try { found = await findWorkEmail(ctx, { orgId: caller.orgId, fullName: contact.fullName, domain: detail.account.domain }); }
     catch (error) {
@@ -864,8 +929,9 @@ export const findEmail = action({
     // A found email is enrichment from the call, accepted by the rep who ran it: it fills an empty email and loses to
     // a CRM's, and an email another contact holds is refused in the ledger and the record service alike.
     const edit = foundEmailEdit(contact.id, new Date().toISOString().slice(0, 10), found.email, { provider: found.provider, callId: call }, found.emailStatus);
-    await editPartyRecord(await recordEditPorts(ctx, caller, { object: "contact", id: contact.id, ...edit }, "edit"));
-    return { status: found.email ? "found" : "not_found", email: found.email, paid: found.paid };
+    const version = await writeLookup(ctx, caller, contact, edit, found.email ? `Found ${found.email}` : `No work email found for ${contact.fullName}`);
+    // The verdict the lookup stored (a miss may be `not_found`, or `not_checked` when nothing could check it), so a page shows what the record holds.
+    return { status: found.email ? "found" : "not_found", email: found.email, paid: found.paid, version, emailStatus: String(edit.patch.emailStatus) };
   },
 });
 
@@ -900,7 +966,7 @@ export const settlePaidLookup = internalMutation({
 });
 
 export type FindPhoneOutcome =
-  | { status: "found" | "not_found" | "already_has_phone"; phone: string | null }
+  | { status: "found" | "not_found" | "already_has_phone"; phone: string | null; version?: number }
   | { status: "limit_reached"; phone: null; limit: "daily" | "monthly"; message: string };
 
 /**
@@ -921,7 +987,10 @@ export const findPhone = action({
     requireRowAccess(caller.access, "contact", "edit", contact);
     // A role that may not write the field neither reads it here nor fills it (CP14).
     refuseLockedWrite(caller.access, "contact", ["phone"]);
-    if (contact.phone) return { status: "already_has_phone", phone: contact.phone };
+    const live = await lookupPreflight(ctx, contact, ["phone"]);
+    const phone = live.resolved.includes("phone") ? live.values.phone ?? null : contact.phone ?? null;
+    if (phone) return { status: "already_has_phone", phone, version: live.version };
+    refuseDenied(live);
     const resolution = await resolveFor(ctx, caller.orgId, "phone.find");
     if (!resolution.chain.length) throw new ConvexError("Phone lookup is not configured on this deployment.");
     const reservation = await ctx.runMutation(internal.records.reservePhoneLookup, { orgId: caller.orgId });
@@ -945,8 +1014,8 @@ export const findPhone = action({
     const call = result.call;
     if (result.phone) {
       // Enrichment the rep accepted: it fills the empty phone and loses to a CRM's.
-      const edit = { patch: { phone: result.phone }, idempotencyKey: `find-phone:${contact.id}:${day}:${result.phone}` };
-      await editPartyRecord(await recordEditPorts(ctx, caller, { object: "contact", id: contact.id, ...edit, found: { provider: result.provider, callId: call } }, "edit"));
+      const edit = { patch: { phone: result.phone }, idempotencyKey: `find-phone:${contact.id}:${day}:${result.phone}`, found: { provider: result.provider, callId: call } };
+      return { status: result.status, phone: result.phone, version: await writeLookup(ctx, caller, contact, edit, `Found ${result.phone}`) };
     }
     return { status: result.status, phone: result.phone };
   },
@@ -970,10 +1039,12 @@ async function readAgain<T>(read: () => Promise<T>): Promise<T> {
   }
 }
 
-export async function workedEmailStatuses(client: RecordClient, orgId: string, cursor?: string): Promise<{ rows: RegisterEmailStatus[]; nextCursor: string | null }> {
+export async function workedEmailStatuses(client: RecordClient, orgId: string, cursor?: string): Promise<{ rows: RegisterEmailStatus[]; nextCursor: string | null; statusNotNew: number }> {
   const listed = await readAgain(() => client.listRegister(orgId, "contact", { sort: { field: "id", dir: "asc" }, limit: 200, ...(cursor ? { cursor } : {}) }));
   const worked = listed.rows.filter((r) => r.stream);
   const rows: RegisterEmailStatus[] = [];
+  // A person's triage status, which only the register keeps (docs/object-contract.md W4): the read of a worked row carries it.
+  let statusNotNew = 0;
   for (let i = 0; i < worked.length; i += 10) {
     // Settled, so a failed read leaves no request of its batch running when the action ends.
     const settled = await Promise.allSettled(worked.slice(i, i + 10).map((r) => readAgain(() => client.getContact(orgId, r.id))));
@@ -982,9 +1053,10 @@ export async function workedEmailStatuses(client: RecordClient, orgId: string, c
     const got = settled.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
     for (const c of got) {
       if (c?.stream) rows.push({ recordId: c.id, streamId: c.stream, emailStatus: c.emailStatus ?? null, at: c.fieldUpdatedAt?.emailStatus ?? c.updatedAt });
+      if (c && (c.status ?? "new") !== "new") statusNotNew++;
     }
   }
-  return { rows, nextCursor: listed.nextCursor };
+  return { rows, nextCursor: listed.nextCursor, statusNotNew };
 }
 
 /** Rows a run samples by id: ones it did not find equal, copy or leave to a newer write. */
@@ -1046,6 +1118,7 @@ async function runEmailStatuses(
     // Counted only once the page is through, so a page run again is counted once.
     cursor = page.nextCursor;
     totals.counts.contacts = (totals.counts.contacts ?? 0) + page.rows.length;
+    totals.counts.workedStatusNotNew = (totals.counts.workedStatusNotNew ?? 0) + page.statusNotNew;
     for (const row of outcomes) {
       totals.counts[row.outcome] = (totals.counts[row.outcome] ?? 0) + 1;
       if (!SETTLED.has(row.outcome) && totals.samples.length < EMAIL_STATUS_SAMPLES) totals.samples.push({ orgId: org, ...row });
@@ -1085,7 +1158,9 @@ export const backfillContactEmailStatus = internalAction({
 /**
  * The narrow step's gate (docs/object-contract.md W4): every live worked contact's folded emailStatus against its
  * register row's, run as the backfill is. Zero `missing`, `differs` and `extra` unblocks it; a skipped row is counted
- * under its reason (`merged`, `noStream`, `tooLong`, `failed`) and sampled by id.
+ * under its reason (`merged`, `noStream`, `tooLong`, `failed`) and sampled by id. `workedStatusNotNew` counts worked
+ * contacts whose triage `status` is not `new`, the first half of what decides whether `status` stays editable: the
+ * register list page carries no `status`, so contacts nobody has worked are not counted here.
  */
 export const checkContactEmailStatus = internalAction({
   args: emailStatusRunArgs,

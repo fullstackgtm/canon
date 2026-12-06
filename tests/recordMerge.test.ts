@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { defaultPicks, mergeParties, unmergeParties, type MergeStores, type MergeUndo } from "../convex/lib/canon/partyMerge.ts";
 import { ensureEntity, type FieldStateRow, type LedgerStore, type StoredFact } from "../convex/lib/canon/ledger.ts";
-import { accountExternalIds } from "../convex/lib/canon/identity.ts";
+import { accountExternalIds, contactExternalIds } from "../convex/lib/canon/identity.ts";
 import { writeParty, type PartyObject } from "../convex/lib/canon/partyLedger.ts";
 import { applyEdgeCommand, type EdgeRow } from "../convex/lib/objects/associations.ts";
 import { project, type FoldState } from "../convex/lib/objects/fold.ts";
@@ -205,4 +205,22 @@ test("each field keeps its most recent value by default, but never an agent's ov
     { id: "a", cells: { emailStatus: cell("invalid", "enrichment", 10) } },
     { id: "b", cells: { emailStatus: cell("catch_all", "user", 20) } },
   ], "contact"), { emailStatus: "b" });
+});
+
+test("a merge that picks a person's emailStatus lands it over the survivor's, even one the record service's clock dated after the merge", async () => {
+  const m = memory();
+  const person = (recordId: string) => ensureEntity(m.s.facts, { orgId: ORG, entityType: "contact", projectionTable: "recordContacts", projectionId: recordId, externalIds: contactExternalIds({ recordId }) });
+  const [a, b] = [await person("con_a"), await person("con_b")];
+  // The survivor's status was copied from its register row, dated on the record service's clock, ahead of Convex's.
+  await writeParty(m.s, { orgId: ORG, object: "contact", streamId: a, now: 40, values: { fullName: "Ada", emailStatus: "valid" }, source: { kind: "import", ref: "register:contact:con_a", actorId: "record-service", validFrom: 5_000 } });
+  await writeParty(m.s, { orgId: ORG, object: "contact", streamId: b, now: 50, values: { fullName: "Ada L.", emailStatus: "invalid" }, source: { kind: "user", userId: "u1", key: "k0" } });
+  await mergeParties(m.s, {
+    orgId: ORG, object: "contact", userId: "u1", now: 1_000, mergeId: "m2",
+    survivor: { recordId: "con_a", snapshot: { id: "con_a", fullName: "Ada", updatedAt: 100 } },
+    losers: [{ recordId: "con_b", snapshot: { id: "con_b", fullName: "Ada L.", updatedAt: 100 } }],
+    picks: { emailStatus: "con_b" }, seeds: [], activityIds: [],
+  });
+  const def = resolveObjectDef(STANDARD_OBJECTS.contact);
+  const state = (await m.s.objects.getHotRow(a))!;
+  assert.equal(project(def, state).values.emailStatus, "invalid");
 });

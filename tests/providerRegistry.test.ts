@@ -86,7 +86,8 @@ const edits: unknown[] = [];
 const fakeClient = { mode: "fake", get: async () => ({ account: { id: "a1", domain: "acme.example", name: "Acme" }, contacts: [contact] }), getContact: async () => contact, contractVersion: async () => null };
 const Paths = loadConvex(["records.ts", "lib/researchEnrich.ts"], {
   "lib/recordClient.ts": (real) => ({ ...real, recordClient: () => fakeClient }),
-  "lib/canon/partyLedger.ts": (real) => ({ ...real, editPartyRecord: async (ports: unknown) => { edits.push(ports); } }),
+  // As the real one, it answers the record's version after the edit, which a lookup returns.
+  "lib/canon/partyLedger.ts": (real) => ({ ...real, editPartyRecord: async (ports: unknown) => { edits.push(ports); return { version: 0 }; } }),
   "records.ts": (real) => ({ ...real, recordEditPorts: async (_ctx: unknown, _caller: unknown, args: unknown) => args }),
 }, { fetch: treg.fetchImpl });
 
@@ -94,6 +95,8 @@ function pathCtx(db: ReturnType<typeof memoryDb>, extra: Record<string, (args: a
   const R = Paths["records.ts"];
   const answers: Record<string, (args: any) => unknown> = {
     "internal.records.callerContext": () => ({ orgId: "org", userId: "u1", name: "Ada", role: "admin", access: { userId: "u1", role: "admin", teamOwners: ["u1"], rules: {} } }),
+    // The person has no stream, so the ledger holds nothing to answer from before the spend (objects.lookupTarget).
+    "internal.objects.lookupTarget": () => ({ denied: [], status: "active", version: 0, values: {}, resolved: [] }),
     "internal.records.phoneLookupUsage": (a) => R.phoneLookupUsage.handler({ db }, a),
     "internal.records.reservePhoneLookup": (a) => R.reservePhoneLookup.handler({ db }, a),
     "internal.records.settlePaidLookup": (a) => R.settlePaidLookup.handler({ db }, a),
@@ -123,7 +126,8 @@ test("Find phone looks up what is known on the deployment's treg key, files one 
     treg.seen.length = 0; edits.length = 0;
     const db = memoryDb({ providerCalls: [] });
     const out = await Paths["records.ts"].findPhone.handler(pathCtx(db), { accountId: "a1", contactId: "c1" });
-    assert.deepEqual(plain(out), { status: "found", phone: "+1 415 555 0123" });
+    // A hit answers the version the write left the person at, so a page shows it until its reads catch up.
+    assert.deepEqual(plain(out), { status: "found", phone: "+1 415 555 0123", version: 0 });
     const [call] = treg.seen;
     assert.deepEqual([treg.seen.length, call.endpoint, call.headers["X-Treg-Token"], call.headers["X-Treg-Meta"], call.headers["X-Treg-Route-Max-Cost"]], [1, "treg.people.phone.find", "t", "customer=org, feature=find_phone", "0.3"]);
     assert.match(call.headers["Idempotency-Key"], /^find-phone:org:c1:\d{4}-\d\d-\d\d$/);

@@ -1080,6 +1080,8 @@ export const checkRecordEdit = internalQuery({
     streamId: v.optional(v.string()),
     /** A person's edit: the members and records it names are checked as theirs to name, with these companies and people admitted. */
     references: v.optional(v.object({ userId: v.id("users"), admitted: v.array(v.string()) })),
+    /** A lookup's answer, judged as the enrichment it is written as (lib/canon/partyLedger.ts checkPartyEdit). */
+    found: v.optional(v.boolean()),
   },
   handler: (ctx, args) => checkRecordEditIn(ctx, args),
 });
@@ -1087,7 +1089,7 @@ export const checkRecordEdit = internalQuery({
 /** checkRecordEdit's checks, run in the caller's transaction. */
 export async function checkRecordEditIn(ctx: QueryCtx, args: {
 orgId: Id<"organizations">; object: PartyObject; recordId: string; patch: RecordPatch; idempotencyKey: string;
-snapshot?: RecordAccountSnapshot | RecordContactSnapshot; streamId?: string; references?: { userId: Id<"users">; admitted: readonly string[] };
+snapshot?: RecordAccountSnapshot | RecordContactSnapshot; streamId?: string; references?: { userId: Id<"users">; admitted: readonly string[] }; found?: boolean;
 }): Promise<{ patch: RecordPatch; refused: CoerceError[]; version: number; unnamed?: CoerceError[] }> {
     const lookup: PartyLookup = {
       async findEntityByExternalId(orgId, provider, externalId) {
@@ -1110,7 +1112,7 @@ snapshot?: RecordAccountSnapshot | RecordContactSnapshot; streamId?: string; ref
     const { streamId, ...edit } = await checkPartyEdit(lookup, {
       orgId: args.orgId, object: args.object, def, recordId: args.recordId, patch: args.patch, key: args.idempotencyKey,
       ownership: await orgOwnership(ctx, args.orgId), ...(args.snapshot ? { snapshot: args.snapshot } : {}),
-      ...(args.streamId ? { streamId: args.streamId } : {}),
+      ...(args.streamId ? { streamId: args.streamId } : {}), ...(args.found ? { found: true } : {}),
     });
     const stream = streamId === null ? null : ctx.db.normalizeId("canonEntities", streamId);
     const head = stream ? await ctx.db.query("ledgerEntries").withIndex("by_streamId_version", (q) => q.eq("streamId", stream)).order("desc").first() : null;

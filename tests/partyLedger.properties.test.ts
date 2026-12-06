@@ -174,7 +174,7 @@ test("W4: a worked contact's emailStatus is the register's once every write that
     const convex = () => service + offset;
     await writeParty(m.stores, { orgId: ORG, object: "contact", streamId, now: convex(), values: { fullName: "Ada" }, source: { kind: "import", ref: `record:contact:${recordId}`, actorId: "record-service", validFrom: service } });
     // The register row's emailStatus and when it last changed (its fieldUpdatedAt). While the record service is older than
-    // 1.57.0 every write reaches it before the ledger; after, the projector writes the stream's value back.
+    // 1.58.0 (HANDOVER_CONTRACT) every write reaches it before the ledger; after, the projector writes the stream's value back.
     const row: { status: string | null; at: number } = { status: null, at: service };
     const copy = (read = row) => copyRegisterEmailStatus(m.stores, { orgId: ORG, row: { recordId, streamId, emailStatus: read.status, at: read.at }, now: convex() });
     /** Writes the person was told failed, which they retry: the record service replays its first answer, the ledger lands it. */

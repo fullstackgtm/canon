@@ -52,7 +52,7 @@ function renderAccounts(query = "") {
     "@/components/records/record-context": { RecordLink: empty, RecordQuickView: empty, useRecordsSaved: empty },
     "@/components/records/object-labels": { useObjectLabels: () => () => ({ label: "Account", pluralLabel: "Accounts" }) },
     "@/components/records/live-rows": { refreshLimit: () => 50, refreshRows: empty, useKeepSettled: (value: unknown) => value },
-    "@/components/records/hot-overlay": { overlaidAccount: (row: unknown) => row },
+    "@/components/records/hot-overlay": { overlaidParty: (row: unknown) => row },
     "@/components/records/party-edit": {},
     "@/components/records/board-move": {},
     "@/components/crm/crm-ui": { ACCOUNT_STATUSES: [], PdlAttribution: empty },

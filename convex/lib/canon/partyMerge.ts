@@ -24,7 +24,7 @@ import { repointEdges, restoreEdges, type EdgeContext, type EdgeStore, type Touc
 import { save, WRITE_FOLD_CAP, type SaveResult } from "../objects/write.ts";
 import type { FieldValue, ResolvedObjectDef } from "../objects/registry.ts";
 import { isCheckVerdict, resolveAttribute } from "./policy.ts";
-import { isRegisterKept, promoteRecord, writeParty, type PartyObject, type PartyStores, type RecordAccountSnapshot, type RecordContactSnapshot } from "./partyLedger.ts";
+import { handedOverDates, isRegisterKept, promoteRecord, writeParty, type PartyObject, type PartyStores, type RecordAccountSnapshot, type RecordContactSnapshot } from "./partyLedger.ts";
 
 /** Records one merge takes: the survivor and at most eight others. */
 export const MERGE_RECORDS_MAX = 9;
@@ -170,8 +170,12 @@ export async function mergeParties(s: MergeStores, c: MergeCommand): Promise<Mer
   }
   const pickKey = `merge:${c.mergeId}`;
   if (Object.keys(values).length) {
+    // A picked handed-over field (a person's emailStatus) is dated after the survivor's own value, which the record
+    // service's clock may have dated ahead of Convex's: a merge has no record-service commit to date it by.
+    const validFromOf = await handedOverDates(s, { object: c.object, streamId: survivorStream, fields: Object.keys(values), now: c.now });
     const out = await writeParty(s, {
       orgId: c.orgId, object: c.object, streamId: survivorStream, now: c.now, values, source: { kind: "user", userId: c.userId, key: pickKey }, reassert: true,
+      ...(validFromOf ? { validFromOf } : {}),
     });
     if (out.rejected.length) throw new MergeError(`Not merged: ${out.rejected.map((e) => e.message).join("; ")}`);
   }

@@ -556,6 +556,12 @@ export async function findRecordStream(s: { facts: Pick<LedgerStore, "findEntity
 export const opProvider = (object: PartyObject) => `op:${object}`;
 
 /**
+ * objects.write's refusal of a company's or person's edit that records.edit must make (convex/objects.ts writeParty):
+ * a record with no stream yet, one whose owner only its register row knows, or a field the register still takes.
+ */
+export const PROMOTION_REQUIRED = "promotion_required";
+
+/**
  * Would the ledger take this records.edit whole? Normalizes the patch
  * (normalizeRecordEdit), resolves the record's stream as saveRecordEdit does
  * (none yet for a record worked for the first time) and runs the save's own
@@ -573,6 +579,8 @@ export async function checkPartyEdit(
     key?: string; ownership?: readonly OwnershipOverride[];
     /** The stream the register links the record's row to, when it has one. */
     streamId?: string;
+    /** A lookup's answer (writeRecordEdit `found`): its fields are judged as enrichment, which is how they are written. */
+    found?: boolean;
   },
 ): Promise<{ patch: RecordPatch; refused: CoerceError[]; streamId: string | null }> {
   const patch = normalizeRecordEdit(a.def, a.object, a.patch);
@@ -580,10 +588,52 @@ export async function checkPartyEdit(
   const streamId = a.streamId ?? await findEntity(lookup, { orgId: a.orgId, projectionId: a.recordId, externalIds: edit.identity.externalIds });
   const claim = a.key === undefined ? null : await opClaimOf(lookup, a.orgId, a.object, a.key);
   if (claim) return { patch, refused: sameRequest(claim, streamId, opRequest(edit.values)) ? [] : [reusedKey(a.key!)], streamId };
+  const kind = a.found ? "enrichment" : "user";
   const refused = await checkUpdate({ findByExternalId: (orgId, provider, id) => lookup.findEntityByExternalId(orgId, provider, id), ...(lookup.labelOf ? { labelOf: lookup.labelOf } : {}) }, {
-    orgId: a.orgId, def: a.def, source: { kind: "user", ref: "check" }, mayWrite: (apiName) => mayWrite("user", apiName, a.ownership, a.object),
+    orgId: a.orgId, def: a.def, source: { kind, ref: "check" }, mayWrite: (apiName) => mayWrite(kind, apiName, a.ownership, a.object),
   }, edit.values, streamId);
   return { patch, refused, streamId };
+}
+
+/** The fields of a lookup's answer the workspace's field ownership denies enrichment: a lookup lands whole or not at all. */
+export function lookupDenied(object: PartyObject, values: Readonly<Record<string, unknown>>, ownership: readonly OwnershipOverride[] = []): CoerceError[] {
+  return Object.keys(values)
+    .filter((field) => !mayWrite("enrichment", field, ownership, object))
+    .map((field) => ({ field, message: `This workspace does not let a lookup fill ${field}` }));
+}
+
+/**
+ * When a write of a handed-over field that no record-service commit dates (objects.write, a merge's pick) takes
+ * effect: now, or just after the newest value any source gave one of `fields`, whichever is later. The stream dates
+ * the field's other values on the record service's clock, which can run ahead of Convex's, so a write dated `now`
+ * alone could lose to the value it replaces. Writes in one stream commit in order, so each lands after the last.
+ */
+export function handedOverAt(state: FoldState | null, fields: Iterable<string>, now: number): number {
+  let at = now;
+  for (const field of fields) {
+    for (const fact of state?.fields[field]?.candidates ?? []) at = Math.max(at, (fact.validFrom ?? fact.observedAt) + 1);
+  }
+  return at;
+}
+
+/**
+ * How a write of handed-over fields (lib/objects/registerKept.ts, a contact's emailStatus) dates them: the one rule every
+ * writer of them follows (writeRecordEdit, so records.edit and objects.write; a merge's pick). When the record service
+ * took the field in this write (`keptAt`, its commit time: a service older than HANDOVER_CONTRACT, or a row nobody has
+ * worked), the stream dates it on the service's clock, as the row does. Every other write reaches the ledger alone and
+ * dates it after every value the stream holds for it (handedOverAt), read in the writing transaction, and after the
+ * row a stream this write starts takes (`seedAt`), so it lands whatever clock dated the rest. Undefined when `fields`
+ * names none.
+ */
+export async function handedOverDates(
+  s: Pick<PartyStores, "objects">, a: { object: PartyObject; streamId: string; fields: readonly string[]; now: number; keptAt?: number; seedAt?: number },
+): Promise<Record<string, number> | undefined> {
+  const handed = a.fields.filter((field) => isHandedOver(a.object, field));
+  if (!handed.length) return undefined;
+  if (a.keptAt !== undefined) return Object.fromEntries(handed.map((field) => [field, a.keptAt!]));
+  const state = await streamState(s.objects, a.streamId);
+  const floor = a.seedAt === undefined ? a.now : Math.max(a.now, a.seedAt + 1);
+  return Object.fromEntries(handed.map((field) => [field, handedOverAt(state === "tooLong" ? null : state, [field], floor)]));
 }
 
 /**
@@ -624,13 +674,17 @@ export async function writeRecordEdit(
     orgId: a.orgId, entityType: a.object, projectionTable: a.object === "account" ? "recordAccounts" : "recordContacts", projectionId: a.recordId,
     externalIds: edit.identity.externalIds, ...(edit.identity.label ? { label: edit.identity.label } : {}),
   });
-  // A field the register kept until the projector took it over (emailStatus) is dated at the record service's commit of
-  // the edit, so the stream and the row order it on one clock (copyRegisterEmailStatus); every other field keeps its own
-  // time (`at`), so one field's clock never decides another's. A lookup's verdict is filed with its email as enrichment,
-  // in one entry: for emailStatus a check's verdict outranks a copy (lib/canon/policy.ts CHECK_VERDICT_POLICY).
-  const keptAt = a.keptAt ?? a.at;
-  const handed = keptAt === undefined ? [] : Object.keys(edit.values).filter((field) => isHandedOver(a.object, field));
-  const validFromOf = handed.length ? Object.fromEntries(handed.map((field) => [field, keptAt!])) : undefined;
+  // A field the register kept until the projector took it over (emailStatus) is dated by handedOverDates: at the record
+  // service's commit when the service took it in this write, else after every value the stream holds for it. Every
+  // other field keeps its own time (`at`), so one field's clock never decides another's. A lookup's verdict is filed
+  // with its email as enrichment, in one entry: for emailStatus a check's verdict outranks a copy
+  // (lib/canon/policy.ts CHECK_VERDICT_POLICY).
+  const validFromOf = await handedOverDates(s, {
+    object: a.object, streamId: entityId, fields: Object.keys(edit.values), now: a.now,
+    ...((a.keptAt ?? a.at) !== undefined ? { keptAt: (a.keptAt ?? a.at)! } : {}),
+    // A stream this write starts takes the row as it was, dated at the row's last change on the service's clock.
+    ...(edit.seed?.source.kind === "import" && edit.seed.source.validFrom !== undefined ? { seedAt: edit.seed.source.validFrom } : {}),
+  });
   const replay = await replayOf(s, { orgId: a.orgId, object: a.object, streamId: entityId, key: a.key, values: edit.values });
   if (replay) return { ...replay, entityId };
   if (a.expect || a.expectedVersion !== undefined) {
@@ -644,6 +698,9 @@ export async function writeRecordEdit(
   // A lookup's email and verdict land together or not at all: an email another record took since checkPartyEdit refuses
   // the whole lookup, as a verdict about an address the record does not hold would mislead. A person's edit of other
   // fields leaves such an email out, and the rest still lands.
+  // A field the workspace denies enrichment would be left out of the entry, landing the rest alone: refuse the lookup.
+  const denied = a.found ? lookupDenied(a.object, edit.values, a.ownership) : [];
+  if (denied.length) return { result: { status: "invalid", errors: denied }, resolved: {}, rejected: denied, entityId };
   if (a.found && typeof edit.values.email === "string") {
     const def = await s.defWith(a.orgId, a.object, {});
     const email = def.byApiName.get("email");
@@ -889,7 +946,10 @@ export async function editPartyRecord(ports: RecordEditPorts): Promise<EditRespo
   if (!ledgerFields) return { ...response, version: current };
   // Without the register the row took the whole patch first: the service's commit time orders the ledger's
   // copy of it, so concurrent edits resolve in the order the row applied them.
-  const { rejected: refusedNow, version, deferred, conflict } = await ports.ledger(ledger, ports.register ? undefined : response.at, response.at);
+  // The service's commit time dates a handed-over field only when the service took it in this write (handedOverDates).
+  const sent = ports.register ? split.service : patch;
+  const tookHanded = Object.keys(sent).some((field) => isHandedOver(ports.object, field));
+  const { rejected: refusedNow, version, deferred, conflict } = await ports.ledger(ledger, ports.register ? undefined : response.at, tookHanded ? response.at : undefined);
   if (conflict) throw conflicted(version);
   // A record whose history is still moving onto the ledger has no stream yet, and the row already holds its register-kept fields.
   const rejected = deferred ? refusedNow.filter((e) => !keptToo(e.field)) : refusedNow;

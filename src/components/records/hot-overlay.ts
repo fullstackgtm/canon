@@ -27,11 +27,12 @@ export function overlaid<R extends ListRow>(row: R, hot: HotRow | null | undefin
 }
 
 /**
- * A records.list company row, its fields flat on the row, with a newer hot row laid over it by the rule of `overlaid`.
- * A hot row at the row's own version changes nothing: the row then already holds what a person just set on it, which
- * the stream's last answer must not hide. A cleared status reads as `new`, as the register stores it.
+ * A records.list company or person row, its fields flat on the row, with a newer hot row laid over it by the rule of
+ * `overlaid`. A hot row at the row's own version changes nothing: the row then already holds what a person just set on
+ * it, which the stream's last answer must not hide. A company's cleared status reads as `new`, as the register stores
+ * it (a person's triage status is the register's alone, so no hot row carries it).
  */
-export function overlaidAccount<R extends { stream?: string; ledgerVersion?: number }>(row: R, hot: HotRow | null | undefined): R {
+export function overlaidParty<R extends { stream?: string; ledgerVersion?: number }>(row: R, hot: HotRow | null | undefined): R {
   if (!hot || hot.version <= (row.ledgerVersion ?? 0)) return row;
   const next: Record<string, unknown> = { ...row, ledgerVersion: hot.version };
   for (const [field, value] of Object.entries(hot.values)) if (!field.startsWith("custom.")) next[field] = field === "status" ? value ?? "new" : value ?? undefined;
