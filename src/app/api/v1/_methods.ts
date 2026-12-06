@@ -35,13 +35,17 @@ async function refusalOf(client: V1Client, method: Method, error: unknown): Prom
 function answer(result: MethodResult): V1Result {
   switch (result.status) {
     case "invalid": throw new V1Error("validation_failed", "Some arguments were rejected", { errors: result.errors.map((e) => ({ field: e.field ?? "args", message: e.message })) });
+    // Something the call said it read has changed: the record's version, or (a deal's lines) what is current in `current`.
+    case "conflict": throw new V1Error("version_conflict", result.errors.map((e) => e.message).join("; "), {
+      ...(result.version !== undefined ? { currentVersion: result.version } : {}), ...(result.value !== undefined ? { current: result.value } : {}),
+    });
     case "started": return { status: 202, body: result };
     case "done": return { status: 200, body: result };
     case "applied": case "unchanged": return { status: result.created ? 201 : 200, body: result };
   }
 }
 
-/** `{ args?, idempotencyKey? }`, or the key as the Idempotency-Key header; both may be sent only with one value. */
+/** `{ ids?, args?, idempotencyKey? }`, or the key as the Idempotency-Key header; both may be sent only with one value. */
 export async function callMethod(client: V1Client, request: Request, params: MethodParams): Promise<V1Result> {
   const method = methodFor(params);
   const body = parseBody(MethodCallBody, await jsonBody(request));
@@ -52,12 +56,13 @@ export async function callMethod(client: V1Client, request: Request, params: Met
     throw new V1Error("invalid_request", "The Idempotency-Key header and the body's idempotencyKey differ; send the key once, or the same key in both");
   }
   const idempotencyKey = inBody ?? header;
-  if (params.id === undefined) throw new V1Error("unsupported", `${method.key} cannot run over HTTP yet`);
+  if (method.decl.target === "records" && !body.ids?.length) throw new V1Error("invalid_request", `${method.key} runs on several records: send their ids`);
+  if (method.decl.target !== "records" && body.ids !== undefined) throw new V1Error("invalid_request", `${method.key} takes no ids`);
   if (method.decl.risk === "dangerous") await requireUnheld(client, CALL_TOOL, methodAction(method));
   let result: MethodResult;
   try {
     result = await client.action(api.objects.callScoped, {
-      object: method.object, id: params.id, method: method.name,
+      object: method.object, method: method.name, ...(params.id !== undefined ? { id: params.id } : {}), ...(body.ids ? { ids: body.ids } : {}),
       ...(body.args ? { args: body.args } : {}), ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
     });
   } catch (error) {

@@ -7,9 +7,12 @@
  * Pure: no database access, no Node-only imports.
  */
 import { can, refusal } from "../capabilities.ts";
-import { isRestricted, lockedFields, may, narrowsReads, type Access, type RecordOp } from "../access.ts";
+import { hiddenFields, isRestricted, lockedFields, may, narrowsReads, type Access, type RecordOp } from "../access.ts";
 import { ACTIVITY_OBJECTS } from "../activities.ts";
 import { DEAL_ROLES } from "./registry.ts";
+import { GROUP_IDS_MAX } from "./duplicates.ts";
+import { LINE_EDIT_FIELDS, MAX_DEAL_LINES } from "./lineItems.ts";
+import { isCustomObjectName } from "../../../modules/kernel/reportLanguage.ts";
 import { jsonSchema, type FieldSpec, type ObjectValidator, type ValidatorJSON } from "../../../modules/kernel/schema.ts";
 import type { Capability } from "../../../modules/kernel/capabilities.ts";
 
@@ -22,11 +25,14 @@ export type MethodDecl = {
   access: {
     may: "read" | "edit" | "create" | "delete";
     row: "visible" | "owner";
-    unlocked?: readonly string[];
+    /** Fields that must not be hidden or read-only for the caller's role; "all": every field of the object. */
+    unlocked?: readonly string[] | "all";
     /** "reads" refuses a role that sees only some records; "rules" refuses a role with any record rule at all. */
     unrestricted?: "reads" | "rules";
     /** Another object whose records the method writes: the operations the role needs on it, and its fields that must not be locked. */
     writes?: { object: string; may: readonly RecordOp[]; unlocked?: readonly string[] };
+    /** Another object the method reads: whether the role must read its records, and its fields that must not be hidden. */
+    reads?: { object: string; records?: true; visible?: readonly string[] };
   };
   capability?: Capability;
   args?: ObjectValidator;
@@ -75,6 +81,82 @@ const logActivity: MethodDecl = {
   },
 };
 
+const readOne = { target: "record", kind: "read", latency: "sync", risk: "read", access: { may: "read", row: "visible" }, agent: "allowed", stability: "preview", since: "2026-12-06" } as const;
+const writeOne = { ...preview, since: "2026-12-06" } as const;
+const stream: ValidatorJSON = { type: "string" };
+const lineVersions = field({ type: "array", value: { type: "object", value: { id: field(stream, "Line item"), version: field({ type: "number" }, "Its version") } } }, "Every line the deal has now, each with the version you read (forDeal's lines)");
+
+const replaceLineItems: MethodDecl = {
+  ...writeOne, capability: "deals.write",
+  // Lines left out are archived, which canon_delete_record holds as dangerous: so is this, under that tool's hold too.
+  risk: "dangerous", heldAs: "canon_delete_record",
+  access: { may: "edit", row: "visible", writes: { object: "lineItem", may: ["create", "edit", "delete"], unlocked: LINE_EDIT_FIELDS }, reads: { object: "lineItem", records: true } },
+  label: "Replace the deal's line items",
+  description: `Set the deal's products: the lines given, in order, become its lines, and any line left out is archived. Keep a line by passing its id and version; a line without an id is new. At most ${MAX_DEAL_LINES} lines. expected must list every current line with the version you read: if any changed, the call answers conflict with the current versions and changes nothing.`,
+  args: {
+    type: "object", value: {
+      expected: lineVersions,
+      lines: field({
+        type: "array", value: {
+          type: "object", value: {
+            id: field(stream, "Line item to keep", true), version: field({ type: "number" }, "Its version", true),
+            productId: field(stream, "Product"), quantity: field({ type: "number" }, "Quantity"),
+            unitPrice: field({ type: "union", value: [{ type: "number" }, { type: "null" }] }, "Unit price, in cents"), totalPrice: field({ type: "number" }, "Total price, in cents"),
+          },
+        },
+      }, "The deal's lines, in order"),
+    },
+  },
+};
+
+const applyLineItemsAmount: MethodDecl = {
+  ...writeOne, capability: "deals.write", risk: "write",
+  access: { may: "edit", row: "visible", unlocked: ["amount"], reads: { object: "lineItem", records: true, visible: ["totalPrice"] } },
+  label: "Use the line items total as the amount",
+  description: "Set the deal's amount to the total of its line items. expected lists every current line with the version you read, and expectedVersion is the deal's: if either changed, the call answers conflict and changes nothing.",
+  args: { type: "object", value: { expectedVersion: field({ type: "number" }, "The deal's version you read"), expected: lineVersions } },
+};
+
+const roles: MethodDecl = {
+  ...readOne,
+  label: "Read the deal's people",
+  description: "The people on the deal and the role each plays (the buying committee), the company's other people, whether you may change roles (canEdit), and the roles its CRM lists.",
+};
+
+const dealRoles: MethodDecl = {
+  ...readOne, access: { may: "read", row: "visible", reads: { object: "deal", visible: ["companyId"] } },
+  label: "Read the company's deal roles",
+  description: "The roles the company's people play across its deals, each with the deal's name, outcome and close date.",
+  args: { type: "object", value: { domain: field({ type: "string" }, "The company's domain, to include deals that name it", true), stream: field(stream, "The company's stream id", true) } },
+};
+
+const related: MethodDecl = {
+  ...readOne,
+  label: "Read related records",
+  description: "A company's people, parent and child companies, or a person's companies (primary first) and deals, with the links a CRM lists that Canon does not.",
+};
+
+const duplicates: MethodDecl = {
+  ...readOne, target: "object",
+  label: "List duplicates",
+  description: "Groups of records that look like the same company or person, strongest first, each with why, among the records you see. Groups someone dismissed are left out. canAct says whether you may merge and dismiss.",
+};
+
+const previewMerge: MethodDecl = {
+  ...readOne, target: "records", capability: "cleanup.run", access: { may: "read", row: "visible", unlocked: "all" },
+  label: "Preview a merge",
+  description: `Each record's values with their source, and the default pick per field, for merging the 2 to ${GROUP_IDS_MAX} records named in ids. Merging is still canon_duplicates merge.`,
+};
+
+const dismissDuplicates: MethodDecl = {
+  ...writeOne, target: "records", capability: "cleanup.run", risk: "write", access: { may: "read", row: "visible" },
+  label: "Dismiss duplicates",
+  description: `Mark the 2 to ${GROUP_IDS_MAX} records named in ids as not duplicates of each other, so none of them is offered again, even in a bigger group.`,
+};
+
+/** logActivity on a lead or a custom object: a record of its own kind, read where the activity's form saves it. */
+const logActivityOn = (may: "read" | "edit"): MethodDecl => ({ ...logActivity, access: { may, row: "visible" }, since: "2026-12-06" });
+
 /** The kinds of job a `job` method starts, each read by objects.job from the store it already writes. */
 export const JOB_KINDS = ["companyPeople", "dealState"] as const;
 export type JobKind = (typeof JOB_KINDS)[number];
@@ -105,13 +187,17 @@ const regenerateState = {
 
 /** The core registry: each object's methods by name. */
 export const CORE_METHODS = {
-  account: { logActivity, findPeople },
+  account: { logActivity, findPeople, related, dealRoles, duplicates, previewMerge, dismissDuplicates },
   contact: {
-    logActivity,
+    logActivity, related, duplicates, previewMerge, dismissDuplicates,
     findEmail: contactFind("email", "work email", ["email", "emailStatus"], "Billed only on a hit, within the workspace's daily and monthly lookup limits. A workspace that connected its own Deepline account is billed by Deepline first. A person who already has an email answers it without a lookup."),
     findPhone: contactFind("phone", "phone number", ["phone"], "Billed only on a hit, within the workspace's daily and monthly phone lookup limits. A person who already has a phone answers it without a lookup."),
   },
-  deal: { setRole, removeRole, logActivity, regenerateState },
+  deal: { setRole, removeRole, logActivity, regenerateState, roles, replaceLineItems, applyLineItemsAmount },
+  // An activity about a lead names it by its edge alone; activityTargets.logAs checks that the caller sees the lead.
+  lead: { logActivity: logActivityOn("read") },
+  // Every custom object (an org's own, `custom_…`), under this one key; logAs needs edit on the record it is about.
+  custom: { logActivity: logActivityOn("edit") },
 } as const satisfies Readonly<Record<string, Readonly<Record<string, MethodDecl>>>>;
 
 export type MethodObject = keyof typeof CORE_METHODS;
@@ -119,18 +205,25 @@ export type MethodKey = { [O in MethodObject]: `${O}.${keyof (typeof CORE_METHOD
 type JobsOf<O extends MethodObject> = { [N in keyof (typeof CORE_METHODS)[O]]: (typeof CORE_METHODS)[O][N] extends { latency: "job" } ? `${O}.${N & string}` : never }[keyof (typeof CORE_METHODS)[O]];
 export type JobMethodKey = { [O in MethodObject]: JobsOf<O> }[MethodObject];
 export type SyncMethodKey = Exclude<MethodKey, JobMethodKey>;
-export type Method = { object: MethodObject; name: string; key: MethodKey; decl: MethodDecl };
+/** The registry key a custom object's methods sit under: `Method.of` for one, while `object` is its own name. */
+export const CUSTOM = "custom";
+/** `object` is the record's object; `of` its key in CORE_METHODS, the same but for a custom object (CUSTOM). */
+export type Method = { object: string; of: MethodObject; name: string; key: MethodKey; decl: MethodDecl };
 
-const isMethodObject = (object: string): object is MethodObject => Object.hasOwn(CORE_METHODS, object);
+const registryOf = (object: string): MethodObject | null =>
+  object === CUSTOM ? null : isCustomObjectName(object) ? CUSTOM : Object.hasOwn(CORE_METHODS, object) ? object as MethodObject : null;
 
 export function methodsOf(object: string): Method[] {
-  if (!isMethodObject(object)) return [];
-  return Object.entries(CORE_METHODS[object]).map(([name, decl]) => ({ object, name, key: `${object}.${name}` as MethodKey, decl }));
+  const of = registryOf(object);
+  if (!of) return [];
+  return Object.entries(CORE_METHODS[of]).map(([name, decl]) => ({ object, of, name, key: `${of}.${name}` as MethodKey, decl }));
 }
 
 export const methodOf = (object: string, name: string): Method | null => methodsOf(object).find((m) => m.name === name) ?? null;
 
-export const allMethods = (): Method[] => Object.keys(CORE_METHODS).flatMap(methodsOf);
+/** Every declared method: a custom object's once, under CUSTOM. */
+export const allMethods = (): Method[] => (Object.keys(CORE_METHODS) as MethodObject[]).flatMap((of) =>
+  Object.entries(CORE_METHODS[of]).map(([name, decl]) => ({ object: of, of, name, key: `${of}.${name}` as MethodKey, decl })));
 
 /** A method's action in an MCP approval key, `canon_call.<action>`: `<object>_<method in snake case>`, as deal_remove_role. */
 export const methodAction = ({ object, name }: { object: string; name: string }) => `${object}_${name.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)}`;
@@ -152,11 +245,15 @@ export function admitMethod(caller: MethodCaller, { object, decl }: Method): str
   const { access } = caller;
   if (decl.kind === "write" && access.preview) return `You are viewing as ${access.preview.asName}: changes are off until you exit the preview`;
   if (!may(access, object, decl.access.may)) return `Your role cannot ${decl.access.may} ${object} records`;
-  const { unlocked = [], unrestricted, writes } = decl.access;
+  const { unlocked = [], unrestricted, writes, reads } = decl.access;
   const barred = writes?.may.find((op) => !may(access, writes.object, op));
   if (writes && barred) return `Your role cannot ${barred} ${writes.object} records`;
-  const locked = unlocked.find((f) => lockedFields(access, object).includes(f)) ?? writes?.unlocked?.find((f) => lockedFields(access, writes.object).includes(f));
+  if (reads?.records && !may(access, reads.object, "read")) return `Your role cannot read ${reads.object} records`;
+  const ownLocked = lockedFields(access, object);
+  const locked = (unlocked === "all" ? ownLocked[0] : unlocked.find((f) => ownLocked.includes(f))) ?? writes?.unlocked?.find((f) => lockedFields(access, writes.object).includes(f));
   if (locked) return `${locked} is hidden or read-only for your role`;
+  const hidden = reads?.visible?.find((f) => hiddenFields(access, reads.object).includes(f));
+  if (reads && hidden) return `${reads.object} ${hidden} is hidden for your role`;
   if (unrestricted === "reads" && narrowsReads(access)) return "Your role sees only some records, so this is not available to it; ask an admin";
   if (unrestricted === "rules" && isRestricted(access)) return "Your role sees only part of some records, so this is not available to it; ask an admin";
   if (decl.capability && decl.access.row !== "owner" && !holds(caller, decl.capability)) return refusal(decl.capability);
@@ -174,16 +271,20 @@ export function admitRecord(caller: MethodCaller, { decl }: Method, record: Meth
 }
 
 /**
- * A method's answer. `id` is the target record. A sync method that makes a record names it in `created`. None of
- * today's methods appends to its target's own stream (a deal's roles are edges), so none answers a version. A job
- * method answers `started` with the job objects.job reads, or `done` with its action's result when it finished inside
- * the call.
+ * A method's answer. `id` is the target record; a method on an object or on several records has none. A sync method
+ * that makes a record names it in `created`. A write that appends to its target's own stream answers the stream's
+ * `version` (deal.applyLineItemsAmount); a deal's roles and lines are edges and records of their own, so the rest
+ * answer none. `conflict`: something the call said it read has changed, and nothing was written; `value` carries
+ * what is current where the method can say (a deal's line versions). A read method answers `done` with its value. A
+ * job method answers `started` with the job objects.job reads, or `done` with its action's result when it finished
+ * inside the call.
  */
 export type MethodResult =
-  | { status: "applied" | "unchanged"; id: string; created?: { object: string; id: string } }
-  | { status: "invalid"; id: string; errors: Array<{ field?: string; message: string }> }
+  | { status: "applied" | "unchanged"; id?: string; version?: number; created?: { object: string; id: string } }
+  | { status: "invalid"; id?: string; errors: Array<{ field?: string; message: string }> }
+  | { status: "conflict"; id?: string; version?: number; errors: Array<{ field?: string; message: string }>; value?: unknown }
   | { status: "started"; id: string; job: { id: string; kind: JobKind } }
-  | { status: "done"; id: string; value: unknown };
+  | { status: "done"; id?: string; value: unknown };
 
 export type DescribedMethod = Pick<MethodDecl, "label" | "description" | "target" | "kind" | "latency" | "risk" | "heldAs" | "agent" | "reason" | "cost" | "stability" | "since"> & {
   name: string;

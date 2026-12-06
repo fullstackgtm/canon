@@ -108,6 +108,7 @@ export const ActivityBody = z.object({
 });
 /** A method call (docs/object-contract.md): the method's arguments, and a key that makes a retried create safe. */
 export const MethodCallBody = z.object({
+  ids: z.array(z.string().min(1)).min(1).max(100).optional().describe("The records a method on several records runs on; send none to a method on the object"),
   args: z.record(z.string(), z.unknown()).optional().describe("The method's arguments: GET /api/v1/objects gives each method's `args` schema"),
   idempotencyKey: z.string().min(1).max(200).optional().describe("Or the Idempotency-Key header; when both are sent they must match"),
 });
@@ -210,12 +211,12 @@ export const ObjectsBody = z.object({
 /** A relationship route's answer: `data` is what the Convex function behind it returns. */
 export const DataBody = z.object({ data: z.unknown() });
 
-const MethodTarget = z.string().describe("The record the method ran on");
+const MethodTarget = z.string().optional().describe("The record the method ran on; absent for a method on several records or on the object");
 /** A method's answer: 200 `applied`, `unchanged` or `done`, 201 `applied` with the record it `created`, 202 `started` with its job. */
 export const MethodAnswer = z.union([
-  z.object({ status: z.enum(["applied", "unchanged"]), id: MethodTarget, created: z.object({ object: z.string(), id: z.string() }).optional().describe("The record the method made (201)") }),
+  z.object({ status: z.enum(["applied", "unchanged"]), id: MethodTarget, version: z.number().int().optional().describe("The record's version after a method that writes the record itself"), created: z.object({ object: z.string(), id: z.string() }).optional().describe("The record the method made (201)") }),
   z.object({ status: z.literal("started"), id: MethodTarget, job: z.object({ id: z.string(), kind: z.enum(JOB_KINDS) }).describe("Read it at GET /jobs/<kind>/<id>") }),
-  z.object({ status: z.literal("done"), id: MethodTarget, value: z.unknown().describe("The method's result") }),
+  z.object({ status: z.literal("done"), id: MethodTarget, value: z.unknown().describe("The method's result, or what a read method read") }),
 ]);
 
 export const JobBody = z.object({
@@ -235,6 +236,7 @@ export const ErrorBody = z.object({
     errors: z.array(z.object({ field: z.string(), message: z.string() })).optional().describe("422: each rejected field and what it takes"),
     currentVersion: z.number().int().optional(),
     expectedVersion: z.number().int().optional(),
+    current: z.unknown().optional().describe("409 from a method: what is current now, such as a deal's line items and their versions"),
     requestId: z.string().optional().describe("Quote it when reporting an internal error"),
     approval: z.enum(["agent", "elicitation", "browser"]).optional().describe("403: the workspace holds this action for approval; make the call through /mcp"),
     tool: z.string().optional().describe("The held MCP tool"),
@@ -290,7 +292,7 @@ const IDEMPOTENCY_KEY = {
 
 const METHOD_KEY = { name: "Idempotency-Key", description: "For a method that creates a record: a retry with the same key answers as the first call did. Or send idempotencyKey in the body." } as const;
 const METHOD_UNDESCRIBED = "Each method's `args`, and a `done` answer's `value`: GET /api/v1/objects gives each method's argument schema.";
-const METHOD_ERRORS = ["not_found", "invalid_request", "validation_failed", "idempotency_key_reused", "unsupported"] as const;
+const METHOD_ERRORS = ["not_found", "invalid_request", "validation_failed", "version_conflict", "idempotency_key_reused", "unsupported"] as const;
 const STARTED = "Started: a job method's run, to read at GET /jobs/<kind>/<id>";
 
 const RECORD_ERRORS = ["unknown_object", "not_found"] as const;

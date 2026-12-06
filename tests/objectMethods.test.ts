@@ -4,6 +4,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { accessOf } from "../convex/lib/access.ts";
 import { admitMethod, type MethodDecl } from "../convex/lib/objects/methods.ts";
+import { newObject } from "../convex/lib/objects/customObjects.ts";
+import { METHOD_COVERS, methodCoverGaps } from "../src/app/mcp/_canonCallTool.ts";
 import type { ModuleScope } from "../convex/lib/modules/scope.ts";
 import { ROLES } from "../modules/kernel/manifest.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
@@ -111,17 +113,20 @@ test("an admin viewing as a member is judged by that member's capabilities", asy
   w.as("users:admin");
   const access = accessOf({ userId: "users:viewer", role: "role_viewer" as never, preview: { adminId: "users:admin", asUserId: "users:viewer", asName: "Viewer" } });
   const decl: MethodDecl = { label: "Read", description: "", target: "record", kind: "read", latency: "sync", access: { may: "read", row: "visible" }, capability: "deals.write", risk: "read", agent: "allowed", stability: "preview", since: "test" };
-  assert.notEqual(admitMethod({ access, member: await w.methodMember(access), agent: null }, { object: "deal", name: "read", key: "deal.setRole", decl }), null);
+  assert.notEqual(admitMethod({ access, member: await w.methodMember(access), agent: null }, { object: "deal", of: "deal", name: "read", key: "deal.setRole", decl }), null);
 });
 
 test("describe lists each object's methods, allowed by the caller's role", async () => {
   const w = world([{ id: "users:admin", role: "admin" }, { id: "users:viewer", role: "role_viewer", capabilities: [], rules: NO_DEAL_EDITS }]);
   const allowed = async (object: string) => Object.fromEntries((await w.describe(object)).methods.map((m: { name: string; allowed: boolean }) => [m.name, m.allowed]));
   w.as("users:admin");
-  assert.deepEqual(await allowed("deal"), { setRole: true, removeRole: true, logActivity: true, regenerateState: true });
-  assert.deepEqual(await allowed("contact"), { logActivity: true, findEmail: true, findPhone: true });
+  assert.deepEqual(await allowed("deal"), { setRole: true, removeRole: true, logActivity: true, regenerateState: true, roles: true, replaceLineItems: true, applyLineItemsAmount: true });
+  assert.deepEqual(await allowed("contact"), { logActivity: true, related: true, duplicates: true, previewMerge: true, dismissDuplicates: true, findEmail: true, findPhone: true });
+  assert.deepEqual(await allowed("account"), { logActivity: true, findPeople: true, related: true, dealRoles: true, duplicates: true, previewMerge: true, dismissDuplicates: true });
+  assert.deepEqual(await allowed("lead"), { logActivity: true });
   w.as("users:viewer");
-  assert.deepEqual(await allowed("deal"), { setRole: false, removeRole: false, logActivity: true, regenerateState: false });
+  assert.deepEqual(await allowed("deal"), { setRole: false, removeRole: false, logActivity: true, regenerateState: false, roles: true, replaceLineItems: false, applyLineItemsAmount: false });
+  assert.deepEqual(await allowed("account"), { logActivity: true, findPeople: false, related: true, dealRoles: true, duplicates: true, previewMerge: false, dismissDuplicates: false });
 });
 
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
@@ -170,6 +175,217 @@ test("regenerateState answers started, and objects.job reads the deal's state ru
   await assert.rejects(w.job(started.job), /Job not found/);
 });
 
+const ADMIN = { id: "users:admin", role: "admin" };
+/**
+ * What a call came to, for comparing a method with the function it wraps: denied, or the value it read. A read function
+ * answers null for a record the caller does not see, where a method refuses; both are denied.
+ */
+const outcome = (p: Promise<unknown>, unwrap: (v: any) => unknown = (v) => v) => p.then((v) => (v === null ? "denied" : plain(unwrap(v))), () => "denied");
+/** The method's answer as the member signed in, and the wrapped function's, compared: the same value, or both denied. */
+async function sameAsWrapped(w: ReturnType<typeof world>, call: Record<string, unknown>, fn: string, args: Record<string, unknown>) {
+  const direct = await outcome(w.fn(fn, args));
+  assert.deepEqual(await outcome(w.callScoped(call), (r) => r.value), direct, `${String(call.object)}.${String(call.method)} as the wrapped ${fn}`);
+  return direct;
+}
+
+async function withLines(w: ReturnType<typeof world>) {
+  w.as(ADMIN.id);
+  const product = await w.fn("objects.write", { object: "product", values: { name: "Seat", unitPrice: 500, active: true } });
+  const line = { productId: product.streamId, quantity: 2, unitPrice: 500, totalPrice: 1000 };
+  assert.deepEqual(plain(await w.callScoped({ object: "deal", id: DEAL, method: "replaceLineItems", args: { expected: [], lines: [line] } })), { status: "applied", id: DEAL });
+  const lines = async () => (await w.fn("dealLineItems.forDeal", { deal: DEAL })).lines.map((l: { id: string; version: number; totalPrice: number }) => ({ id: l.id, version: l.version, totalPrice: l.totalPrice }));
+  return { line, lines };
+}
+
+test("replaceLineItems sets the deal's lines, and a stale line version answers conflict with the current versions and writes nothing", async () => {
+  const w = world([ADMIN]);
+  const { line, lines } = await withLines(w);
+  const now = await lines();
+  assert.equal(now.length, 1);
+  const before = w.written();
+  const stale = plain(await w.callScoped({ object: "deal", id: DEAL, method: "replaceLineItems", args: { expected: [], lines: [line, line] } }));
+  assert.deepEqual(stale, { status: "conflict", id: DEAL, errors: [{ message: "The line items changed. Reload them before saving" }], value: { expected: now.map(({ id, version }: { id: string; version: number }) => ({ id, version })) } });
+  assert.deepEqual(w.written(), before);
+  // The dashboard's mutation refuses the same stale save with the same words.
+  await assert.rejects(w.fn("dealLineItems.replace", { deal: DEAL, expected: [], lines: [line] }), /The line items changed/);
+  // A kept line read at another version is stale too.
+  const kept = { ...line, id: now[0].id, version: now[0].version + 1 };
+  assert.equal((await w.callScoped({ object: "deal", id: DEAL, method: "replaceLineItems", args: { expected: [{ id: now[0].id, version: now[0].version }], lines: [kept] } })).status, "conflict");
+  assert.deepEqual(await lines(), now);
+});
+
+test("applyLineItemsAmount sets the amount from the lines and answers the deal's version; stale lines or a stale deal version answer conflict", async () => {
+  const w = world([ADMIN]);
+  const { lines } = await withLines(w);
+  const expected = (await lines()).map(({ id, version }: { id: string; version: number }) => ({ id, version }));
+  const applied = await w.callScoped({ object: "deal", id: DEAL, method: "applyLineItemsAmount", args: { expectedVersion: 0, expected } });
+  assert.equal(applied.status, "applied");
+  assert.equal(typeof applied.version, "number");
+  assert.equal((await w.fn("objects.get", { streamId: DEAL }))?.values.amount, 1000);
+  const staleDeal = await w.callScoped({ object: "deal", id: DEAL, method: "applyLineItemsAmount", args: { expectedVersion: applied.version - 1, expected } });
+  assert.deepEqual([staleDeal.status, staleDeal.version], ["conflict", applied.version]);
+  const staleLines = await w.callScoped({ object: "deal", id: DEAL, method: "applyLineItemsAmount", args: { expectedVersion: applied.version, expected: [] } });
+  assert.deepEqual(plain(staleLines.value), { expected });
+});
+
+test("the line-item methods admit exactly the roles the Products section's mutations admit", async () => {
+  const members = [
+    ADMIN,
+    { id: "users:ops", role: "role_ops", capabilities: ["deals.write"] },
+    { id: "users:nototal", role: "role_nototal", capabilities: ["deals.write"], rules: [{ object: "lineItem", fields: [{ apiName: "totalPrice", level: "hidden" as const }] }] },
+    { id: "users:noread", role: "role_noread", capabilities: ["deals.write"], rules: [{ object: "lineItem", read: false }] },
+    { id: "users:noamount", role: "role_noamount", capabilities: ["deals.write"], rules: [{ object: "deal", fields: [{ apiName: "amount", level: "readOnly" as const }] }] },
+    { id: "users:rep", role: "rep" },
+  ];
+  /** In a deal with one line, as `member`: whether the method (or the mutation it wraps) saved, and what describe said. */
+  const attempt = async (member: string, way: "method" | "mutation", method: "replaceLineItems" | "applyLineItemsAmount") => {
+    const w = world(members);
+    const { line, lines } = await withLines(w);
+    const expected = (await lines()).map(({ id, version }: { id: string; version: number }) => ({ id, version }));
+    const expectedVersion = (await w.fn("objects.get", { streamId: DEAL }))?.version ?? 0;
+    w.as(member);
+    const allowed = (await w.describe("deal")).methods.find((d: { name: string }) => d.name === method).allowed as boolean;
+    const replace = { expected, lines: [{ ...line, id: expected[0].id, version: expected[0].version, quantity: 3, totalPrice: 1500 }] };
+    const saved = (r: { status?: string } | null) => r === null || r.status === "applied" || r.status === "unchanged";
+    const ran = way === "method"
+      ? w.callScoped({ object: "deal", id: DEAL, method, args: method === "replaceLineItems" ? replace : { expectedVersion, expected } })
+      : method === "replaceLineItems" ? w.fn("dealLineItems.replace", { deal: DEAL, ...replace }) : w.fn("dealLineItems.useAsAmount", { deal: DEAL, expectedVersion, expected });
+    return { allowed, saved: await ran.then(saved, () => false) };
+  };
+  for (const m of members) for (const method of ["replaceLineItems", "applyLineItemsAmount"] as const) {
+    const byMethod = await attempt(m.id, "method", method);
+    const byMutation = await attempt(m.id, "mutation", method);
+    assert.equal(byMethod.saved, byMutation.saved, `${method} as ${m.id}`);
+    assert.equal(byMethod.allowed, byMutation.saved, `describe ${method} as ${m.id}`);
+  }
+});
+
+test("deal.roles and account.dealRoles read what forDeal and forCompany read, to the same members", async () => {
+  const w = world([
+    { id: "users:peer", role: "role_peer", capabilities: [], rules: [{ object: "deal", visibility: "own" }] },
+    { id: "users:nocompany", role: "role_nocompany", capabilities: [], rules: [{ object: "deal", fields: [{ apiName: "companyId", level: "hidden" }] }] },
+    { id: "users:narrow", role: "role_narrow", capabilities: [], rules: [{ object: "account", visibility: "own", unowned: false }, { object: "contact", visibility: "own", unowned: false }] },
+  ]);
+  await w.db.patch("deals:d", { companyId: "acc_1" });
+  w.as(OWNER);
+  assert.equal((await w.callScoped(setRole("champion"))).status, "applied");
+  for (const member of [OWNER, "users:peer", "users:nocompany", "users:narrow"]) {
+    w.as(member);
+    await sameAsWrapped(w, { object: "deal", id: DEAL, method: "roles" }, "dealCommittee.forDeal", { streamId: DEAL });
+    if (member !== "users:narrow") await sameAsWrapped(w, { object: "account", id: "acc_1", method: "dealRoles", args: { domain: "atlas.example" } }, "dealCommittee.forCompany", { companyId: "acc_1", domain: "atlas.example" });
+  }
+  // forCompany answers a company the caller does not see with no roles; the method refuses it as not found (D4).
+  w.as("users:narrow");
+  assert.deepEqual(plain(await w.fn("dealCommittee.forCompany", { companyId: "acc_1" })), []);
+  await assert.rejects(w.callScoped({ object: "account", id: "acc_1", method: "dealRoles" }), /Record not found/);
+  w.as(OWNER);
+  const roles = await w.callScoped({ object: "deal", id: DEAL, method: "roles" });
+  assert.deepEqual(roles.value.members.map((m: { contactId: string; role: string }) => `${m.contactId}:${m.role}`), ["con_1:champion"]);
+  w.as("users:nocompany");
+  await assert.rejects(w.callScoped({ object: "account", id: "acc_1", method: "dealRoles" }), /companyId is hidden/);
+});
+
+test("related reads a company's and a person's related records as associations.related does, and a hidden record reads as missing", async () => {
+  const w = world([{ id: "users:narrow", role: "rep", hides: ["con_1"] }, { id: "users:nocontacts", role: "role_nocontacts", capabilities: [], rules: [{ object: "contact", read: false }] }]);
+  for (const member of [OWNER, "users:narrow", "users:nocontacts"]) {
+    w.as(member);
+    await sameAsWrapped(w, { object: "account", id: "acc_1", method: "related" }, "associations.related", { object: "account", id: "acc_1" });
+    await sameAsWrapped(w, { object: "contact", id: "con_1", method: "related" }, "associations.related", { object: "contact", id: "con_1" });
+  }
+  w.as("users:narrow");
+  await assert.rejects(w.callScoped({ object: "contact", id: "con_1", method: "related" }), /Record not found/);
+});
+
+test("duplicates, previewMerge and dismissDuplicates answer as the duplicates view does, to the same members", async () => {
+  const w = world([
+    ADMIN,
+    { id: "users:narrow", role: "admin", hides: ["acc_2"] },
+    { id: "users:cleaner", role: "role_cleaner", capabilities: ["cleanup.run"], rules: [{ object: "account", fields: [{ apiName: "industry", level: "readOnly" }] }] },
+  ]);
+  const pair = ["acc_1", "acc_2"];
+  for (const member of [ADMIN.id, "users:narrow", "users:cleaner", OWNER]) {
+    w.as(member);
+    await sameAsWrapped(w, { object: "account", method: "duplicates" }, "duplicates.list", { object: "account" });
+    // A member who sees both records gets the preview; previewMerge refuses one it does not see where the view leaves it out.
+    if (member !== "users:narrow") await sameAsWrapped(w, { object: "account", ids: pair, method: "previewMerge" }, "recordMerges.preview", { object: "account", ids: pair });
+  }
+  w.as(ADMIN.id);
+  assert.deepEqual((await w.callScoped({ object: "account", method: "duplicates" })).value.cards.map((c: { ids: string[] }) => c.ids), [pair]);
+  w.as("users:narrow");
+  await assert.rejects(w.callScoped({ object: "account", ids: pair, method: "previewMerge" }), /Record not found/);
+  w.as("users:cleaner");
+  await assert.rejects(w.callScoped({ object: "account", ids: pair, method: "previewMerge" }), /industry is hidden or read-only/);
+  w.as(OWNER);
+  await assert.rejects(w.callScoped({ object: "account", ids: pair, method: "dismissDuplicates" }), /cleanup|admins and managers|can't/i);
+  await assert.rejects(w.fn("duplicates.dismiss", { object: "account", ids: pair }), /admins and managers/);
+  w.as(ADMIN.id);
+  assert.deepEqual(plain(await w.callScoped({ object: "account", ids: pair, method: "dismissDuplicates" })), { status: "applied" });
+  assert.deepEqual((await w.callScoped({ object: "account", method: "duplicates" })).value.cards, []);
+});
+
+test("a method's target is the one its declaration names: an object method takes no id, a records method takes ids", async () => {
+  const w = world([ADMIN]);
+  w.as(ADMIN.id);
+  await assert.rejects(w.callScoped({ object: "account", id: "acc_1", method: "duplicates" }), /runs on the object/);
+  await assert.rejects(w.callScoped({ object: "account", method: "previewMerge" }), /runs on several records/);
+  await assert.rejects(w.callScoped({ object: "account", ids: ["acc_1"], method: "related" }), /runs on one record/);
+  await assert.rejects(w.call({ object: "deal", id: DEAL, method: "roles" }), /runs in an action/);
+});
+
+async function leadOf(w: ReturnType<typeof world>) {
+  w.as(OWNER);
+  return (await w.fn("objects.write", { object: "lead", values: { lastName: "Byron", company: "Analytical", ownerId: OWNER } })).streamId as string;
+}
+const note = (object: string, id: string, values: Record<string, unknown> = { body: "Met at the conference" }, kind = "note") => ({ object, id, method: "logActivity", args: { kind, values } });
+
+test("logActivity on a lead saves the note about the lead, and holds to the same create permission, field locks and sight as logScoped", async () => {
+  const w = world([
+    { id: "users:quiet", role: "role_quiet", capabilities: [], rules: [{ object: "note", create: false }, { object: "task", fields: [{ apiName: "subject", level: "readOnly" }] }] },
+    { id: "users:peer", role: "role_peer", capabilities: [], rules: [{ object: "lead", visibility: "own", unowned: false }] },
+  ]);
+  const lead = await leadOf(w);
+  const answer = await w.callScoped(note("lead", lead));
+  assert.equal(answer.status, "applied");
+  assert.deepEqual(w.db.rows("associations").filter((e) => e.association === "activity_target" && e.fromId === answer.created.id).map((e) => e.toId), [lead]);
+  const before = w.written();
+  for (const [member, call, refusal] of [
+    ["users:quiet", note("lead", lead), /cannot create note/],
+    ["users:quiet", note("lead", lead, { subject: "Send the deck" }, "task"), /read-only/],
+    ["users:peer", note("lead", lead), /Record not found/],
+  ] as const) {
+    w.as(member);
+    await assert.rejects(w.callScoped(call), refusal, `${member} ${call.args.kind}`);
+    await assert.rejects(w.fn("activityTargets.logScoped", { object: call.args.kind, values: call.args.values, targets: [{ object: "lead", id: lead }] }), Error, `logScoped as ${member}`);
+  }
+  assert.deepEqual(w.written(), before);
+});
+
+test("logActivity on a custom object's record needs edit on the object, as logScoped does, and describe says so", async () => {
+  const w = world([{ id: "users:readonly", role: "role_readonly", capabilities: [], rules: [{ object: "custom_project", edit: false }] }]);
+  const { apiName, ext } = newObject({ label: "Project", pluralLabel: "Projects", icon: "briefcase", titleLabel: "Name" }, []);
+  await w.db.insert("objectDefs", { orgId: ORG, apiName, ...ext });
+  w.as(OWNER);
+  const record = (await w.fn("objects.write", { object: apiName, values: { "custom.name": "Relaunch" } })).streamId as string;
+  const answer = await w.callScoped(note(apiName, record));
+  assert.deepEqual([answer.status, answer.created.object], ["applied", "note"]);
+  assert.deepEqual(plain((await w.describe(apiName)).methods.map((m: { name: string; allowed: boolean }) => [m.name, m.allowed])), [["logActivity", true]]);
+  w.as("users:readonly");
+  assert.deepEqual(plain((await w.describe(apiName)).methods.map((m: { name: string; allowed: boolean }) => [m.name, m.allowed])), [["logActivity", false]]);
+  const before = w.written();
+  await assert.rejects(w.callScoped(note(apiName, record)), /cannot edit custom_project/);
+  await assert.rejects(w.fn("activityTargets.logScoped", { object: "note", values: { body: "Kickoff" }, targets: [{ object: apiName, id: record }] }), /unavailable for editing/);
+  assert.deepEqual(w.written(), before);
+  // A custom object the workspace never made has no methods to call.
+  w.as(OWNER);
+  await assert.rejects(w.callScoped(note("custom_missing", record)), /Record not found/);
+});
+
+test("the parity list counts a function covered only where a method reaches it on every object it acts on", () => {
+  assert.deepEqual(methodCoverGaps(), []);
+  const withoutLeads = Object.fromEntries(Object.entries(METHOD_COVERS).filter(([key]) => key !== "lead.logActivity" && key !== "custom.logActivity"));
+  assert.deepEqual(methodCoverGaps(withoutLeads), ["activityTargets:logScoped on lead", "activityTargets:logScoped on custom"]);
+});
+
 /** Every top-level declaration in convex/ and src/ that names `pattern`, as `file#name`. */
 function namers(pattern: RegExp): string[] {
   const out = new Set<string>();
@@ -185,7 +401,7 @@ function namers(pattern: RegExp): string[] {
 
 /**
  * I7: every way to run a method. A new one must be listed here, and must refuse what admitMethod and admitRecord
- * refuse. A sync method runs in callAs; a job method's action runs from callScoped only after admitJob.
+ * refuse. A method runs in callAs, or its action (ACTION_RUNNERS) runs from callScoped only after admitAction.
  */
 const WAYS_IN = { call: "mutation", callScoped: "action" } as const;
 /** The surfaces that run a method through a way in: the MCP tool and the record API's method routes call objects.callScoped. */
@@ -193,14 +409,14 @@ const SURFACES = ["src/app/api/v1/_methods.ts#callMethod", "src/app/mcp/_canonCa
 const body = (name: string) => readFileSync("convex/objects.ts", "utf8").match(new RegExp(`(?:async function|export const) ${name}\\b[\\s\\S]*?\\n}\\)?;?\\n`))![0];
 
 test("every way to run a method passes admitMethod and admitRecord", async () => {
-  assert.match(body("admitCall"), /admitMethod\(caller, method\) \?\? admitRecord\(caller, method,[\s\S]*throw new ConvexError\(refused\)/);
-  assert.deepEqual(namers(/(?<!function )\badmitCall\(/), ["convex/objects.ts#admitJob", "convex/objects.ts#callAs"]);
+  assert.match(body("admitCall"), /let refused = admitMethod\(caller, method\);\n.*\n  for \(const id of targetsOf\(call\)\) refused \?\?= admitRecord\(caller, method,[\s\S]*throw new ConvexError\(refused\)/);
+  assert.deepEqual(namers(/(?<!function )\badmitCall\(/), ["convex/objects.ts#admitAction", "convex/objects.ts#callAs"]);
   assert.deepEqual(namers(/\bMETHOD_HANDLERS\b/), ["convex/objects.ts#METHOD_HANDLERS", "convex/objects.ts#callAs"]);
   assert.match(body("callAs"), /await admitCall\([\s\S]*METHOD_HANDLERS\[/);
-  assert.deepEqual(namers(/\bJOB_RUNNERS\b/), ["convex/objects.ts#JOB_RUNNERS", "convex/objects.ts#callScoped"]);
-  assert.match(body("callScoped"), /await ctx\.runQuery\(internal\.objects\.admitJob[\s\S]*JOB_RUNNERS\[/);
+  assert.deepEqual(namers(/\bACTION_RUNNERS\b/), ["convex/objects.ts#ACTION_RUNNERS", "convex/objects.ts#callScoped", "convex/objects.ts#inAction"]);
+  assert.match(body("callScoped"), /await ctx\.runQuery\(internal\.objects\.admitAction[\s\S]*ACTION_RUNNERS\[/);
   assert.deepEqual(namers(/(?<!function )\bcallAs\(/), ["convex/objects.ts#call", "convex/objects.ts#callAdmitted"]);
-  assert.deepEqual(namers(/\bobjects\.(?:callAdmitted|admitJob)\b/), ["convex/objects.ts#callScoped"]);
+  assert.deepEqual(namers(/\bobjects\.(?:callAdmitted|admitAction)\b/), ["convex/objects.ts#callScoped"]);
   assert.deepEqual(namers(/\bapi\.objects\.call(?:Scoped)?\b/), SURFACES);
   const w = world([
     { id: "users:viewer", role: "role_viewer", capabilities: [], rules: [...NO_DEAL_EDITS, { object: "contact", edit: false }] },
@@ -217,6 +433,7 @@ test("every way to run a method passes admitMethod and admitRecord", async () =>
   w.as(OWNER);
   await assert.rejects(w.call(setRole("champion")));
   await assert.rejects(w.call({ object: "deal", id: DEAL, method: "regenerateState" }), /objects\.callScoped/);
+  await assert.rejects(w.call({ object: "deal", id: DEAL, method: "roles" }), /objects\.callScoped/);
   assert.deepEqual(providerCalls, []);
 });
 
@@ -235,7 +452,7 @@ test("admitMethod agrees with module admission on capabilities and agent modes",
   for (const m of members) for (const agent of [null, "claude"]) for (const mode of ["allowed", "human"] as const) {
     const decl: MethodDecl = { label: "Act", description: "", target: "record", kind: "write", latency: "sync", access: { may: "read", row: "visible" }, capability: "deals.write", risk: "write", agent: mode, ...(mode === "human" ? { reason: "a person decides" } : {}), stability: "preview", since: "test" };
     const scope = (await scopes.personScope({ db, scheduler: { runAfter: async () => null } }, org, m.id, "work", undefined, agent))!;
-    const core = admitMethod({ access: accessOf({ userId: m.id, role: m.role }), member: m, agent }, { object: "deal", name: "act", key: "deal.setRole", decl });
+    const core = admitMethod({ access: accessOf({ userId: m.id, role: m.role }), member: m, agent }, { object: "deal", of: "deal", name: "act", key: "deal.setRole", decl });
     assert.equal(core === null, scope.admission({ roles: ROLES, capability: "deals.write", agent: mode, label: "Act", ...(decl.reason ? { reason: decl.reason } : {}) }) === null, `${m.id} ${agent} ${mode}`);
   }
 });

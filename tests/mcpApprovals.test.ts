@@ -89,6 +89,11 @@ test("a method's key and the key of the tool it replaces hold each other, the st
   assert.equal(mode({ "canon_deal_roles.remove": "agent", "canon_call.deal_remove_role": "browser" }, "canon_call", "deal_remove_role"), "browser");
   assert.equal(mode({ "canon_deal_roles.remove": "agent" }, "canon_call", "deal_remove_role", "browser"), "agent");
   assert.equal(mode({ "canon_call.deal_remove_role": "browser" }, "canon_deal_roles", "set_role"), "automatic");
+  // Replacing a deal's lines archives the lines it leaves out, as canon_delete_record does: a hold on that tool holds it.
+  assert.equal(mode({ canon_delete_record: "browser" }, "canon_call", "deal_replace_line_items"), "browser");
+  assert.equal(mode({ "canon_call.deal_replace_line_items": "browser" }, "canon_delete_record", ""), "automatic");
+  // Dismissing duplicates is a write under canon_duplicates too; only the dangerous merge and undo are held there.
+  assert.equal(mode({ "canon_duplicates.merge": "browser" }, "canon_call", "account_dismiss_duplicates"), "automatic");
 });
 
 test("a workspace hold on canon_deal_roles.remove holds deal.removeRole through canon_call, and confirm replays it", async () => {
@@ -101,7 +106,7 @@ test("a workspace hold on canon_deal_roles.remove holds deal.removeRole through 
   try {
     const db = memoryDb({ users: [{ _id: "ada", clerkUserId: "user_ada", orgId: "acme", role: "admin", isActive: true }],
       organizations: [{ _id: "acme", clerkOrgId: "org_acme" }], orgMemberships: [{ _id: "member_ada", userId: "ada", orgId: "acme", role: "admin", isActive: true }],
-      mcpApprovalPolicy: [{ _id: "policy", orgId: "acme", mode: "automatic", overrides: { "canon_deal_roles.remove": "agent" } }] });
+      mcpApprovalPolicy: [{ _id: "policy", orgId: "acme", mode: "automatic", overrides: { "canon_deal_roles.remove": "agent", canon_delete_record: "agent" } }] });
     const ctx = { db, auth: { getUserIdentity: async () => ({ subject: "user_ada", issuer: "https://service.test", tokenIdentifier: "https://service.test|user_ada", azp: "test-client", org_id: "org_acme" }) } };
     const methodCalls: unknown[] = [];
     const approvals = (ref: never, args: Record<string, unknown>) => M[getFunctionName(ref).split(":")[1]!]!.handler(ctx, args);
@@ -124,6 +129,12 @@ test("a workspace hold on canon_deal_roles.remove holds deal.removeRole through 
     assert.equal(methodCalls.length, 1);
     assert.deepEqual(await tool("canon_approvals", { action: "confirm", args: { id: held.pendingActionId } }), { status: "applied", id: "s1" });
     assert.deepEqual(methodCalls[1], remove);
+    // A workspace that holds archiving records holds replacing a deal's line items, which archives the lines left out.
+    const replace = { object: "deal", id: "s1", method: "replaceLineItems", args: { expected: [], lines: [] } };
+    assert.equal((await tool("canon_call", replace)).status, "pending");
+    // Reads run without a hold; the duplicates view's methods reach callScoped with their ids.
+    assert.equal((await tool("canon_call", { object: "account", ids: ["acc_1", "acc_2"], method: "previewMerge" })).status, "applied");
+    assert.deepEqual(methodCalls.slice(2), [{ object: "account", ids: ["acc_1", "acc_2"], method: "previewMerge" }]);
     await handler.close();
   } finally {
     globalThis.setInterval = interval;

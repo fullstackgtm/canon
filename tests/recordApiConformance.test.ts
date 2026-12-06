@@ -244,11 +244,11 @@ test("every route method is an operation in the contract, and every operation a 
 
 test("every described operation answers as the document says, through the real routes", async () => {
   const live = (await call([staticDoc], "get", "/openapi.json")).body as Doc;
-  assert.deepEqual(Object.keys(live.paths).filter((p) => p.includes("custom_project")).sort(), ["/records/custom_project", "/records/custom_project/groups", "/records/custom_project/{id}", "/records/custom_project/{id}/restore"]);
+  assert.deepEqual(Object.keys(live.paths).filter((p) => p.includes("custom_project")).sort(), ["/records/custom_project", "/records/custom_project/groups", "/records/custom_project/{id}", "/records/custom_project/{id}/methods/{method}", "/records/custom_project/{id}/restore"]);
   const both = [live, staticDoc];
   const objects = (await call(both, "get", "/objects")).body as { data: Array<{ object: string; fields: Array<{ apiName: string }>; methods: Array<{ name: string; allowed: boolean }> }> };
   assert.ok(objects.data.find((o) => o.object === "custom_project")!.fields.some((f) => f.apiName === "custom.budget"));
-  assert.deepEqual(objects.data.find((o) => o.object === "deal")!.methods.map((m) => [m.name, m.allowed]), [["setRole", true], ["removeRole", true], ["logActivity", true], ["regenerateState", true]]);
+  assert.deepEqual(objects.data.find((o) => o.object === "deal")!.methods.map((m) => [m.name, m.allowed]), [["setRole", true], ["removeRole", true], ["logActivity", true], ["regenerateState", true], ["roles", true], ["replaceLineItems", true], ["applyLineItemsAmount", true]]);
 
   // A ledger object, every verb.
   const lead = await call(both, "post", "/records/lead", { body: { values: { lastName: "Rivera", company: "Acme", status: "new" } } });
@@ -256,6 +256,7 @@ test("every described operation answers as the document says, through the real r
   const leadId = (lead.body as { id: string }).id;
   await call(both, "get", "/records/lead", { query: [["filter", "company:contains:acme"], ["sort", "updatedAt:desc"], ["limit", "10"]] });
   await call(both, "get", `/records/lead/${leadId}`);
+  assert.equal((await call(both, "post", `/records/lead/${leadId}/methods/logActivity`, { body: { args: { kind: "note", values: { body: "Asked for a demo" } } } })).status, 201);
   const updated = await call(both, "patch", `/records/lead/${leadId}`, { body: { values: { company: "Acme Inc" }, expectedVersion: (lead.body as { version: number }).version } });
   assert.equal(updated.status, 200);
   const proposed = await call(both, "patch", `/records/lead/${leadId}`, { body: { values: { title: "CTO" }, source: "agent_run", evidence: "https://acme.example/team", confidence: 0.8 } });
@@ -276,6 +277,8 @@ test("every described operation answers as the document says, through the real r
   await call([live], "get", `/records/custom_project/${projectId}`);
   await call([live], "get", "/records/custom_project");
   await call([live], "get", "/records/custom_project/groups", { query: [["field", "custom.phase"]] });
+  // A custom object's records take logActivity, as leads, companies, people and deals do.
+  assert.equal((await call([live], "post", `/records/custom_project/${projectId}/methods/logActivity`, { body: { args: { kind: "note", values: { body: "Kickoff" } } } })).status, 201);
   await call([live], "delete", `/records/custom_project/${projectId}`);
   await call([live], "post", `/records/custom_project/${projectId}/restore`);
   assert.equal((await call([live], "patch", `/records/custom_project/${projectId}`, { body: { values: { "custom.phase": "ship" } }, invalid: true })).status, 422);
@@ -352,6 +355,10 @@ test("every described operation answers as the document says, through the real r
   assert.equal((await call(both, "get", "/jobs/companyPeople/companyPeopleRuns:nowhere")).status, 404);
   assert.equal((await call(both, "get", "/jobs/nightly/x", { invalid: true })).status, 404);
   assert.equal((await call(both, "post", `/records/deal/${dealId}/methods/explode`, { body: {}, invalid: true })).status, 404);
+  // A read method answers done; a method on the object takes no id, and one on several records takes ids in the body.
+  assert.equal((await call(both, "post", `/records/deal/${dealId}/methods/roles`, { body: {} })).status, 200);
+  for (const object of ["account", "contact"]) assert.equal((await call(both, "post", `/records/${object}/methods/duplicates`, { body: {} })).status, 200);
+  assert.equal((await call(both, "post", "/records/account/methods/previewMerge", { body: {}, invalid: true })).status, 400);
   assert.equal((await call([], "post", "/records/deal/methods/setRole", { body: { args: { contactId: personId, role: "champion" } } })).status, 405);
 
   await call(both, "get", "/records/deal", { query: [["filter", "amount:gte:1000"]] });
@@ -361,6 +368,10 @@ test("every described operation answers as the document says, through the real r
   await call(both, "delete", `/records/deal/${dealId}`);
   await call(both, "post", `/records/deal/${dealId}/restore`);
   const product = (await call(both, "post", "/records/product", { body: { values: { name: "Seat", active: true, unitPrice: 1200 } } })).body as { id: string };
+  // Lines read at another version answer 409 with the deal's lines as they are now; nothing is saved.
+  const stale = await call(both, "post", `/records/deal/${dealId}/methods/replaceLineItems`, { body: { args: { expected: [{ id: product.id, version: 1 }], lines: [] } }, invalid: true });
+  const conflict = (stale.body as { error: { code: string; current?: unknown } }).error;
+  assert.deepEqual([stale.status, conflict.code, conflict.current], [409, "version_conflict", { expected: [] }]);
   const created: Record<string, Record<string, unknown>> = {
     task: { subject: "Call back", dueDate: "2026-11-20", status: "not_started" }, note: { body: "Met at the fair" }, call: { subject: "Intro", callAt: "2026-11-09T15:00:00Z", durationSeconds: 300 },
     meeting: { title: "Kickoff", startAt: Date.UTC(2026, 10, 12, 16) }, lineItem: { dealId, productId: product.id, quantity: 2, unitPrice: 1200, totalPrice: 2400 },

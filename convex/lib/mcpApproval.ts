@@ -12,12 +12,14 @@ type ApprovalPolicy = { mode: ApprovalMode; overrides: Record<string, ApprovalMo
 /**
  * The other keys that name the same action. A method called through canon_call and the action of the tool it replaces
  * (methods.ts `heldAs`, such as canon_deal_roles.remove) are one action under two keys until the old tool is retired.
+ * A `heldAs` that names a whole tool (canon_delete_record, which a line-item replacement does part of) holds the method
+ * wherever that tool is held; a hold on the method does not hold the rest of that tool.
  */
-function sameAction(tool: string, action?: string): Array<[tool: string, action: string]> {
+function sameAction(tool: string, action?: string): Array<[tool: string, action?: string]> {
   if (!action) return [];
   if (tool === CALL_TOOL) {
     const [oldTool, oldAction] = methodOfAction(action)?.decl.heldAs?.split(".") ?? [];
-    return oldTool && oldAction ? [[oldTool, oldAction]] : [];
+    return oldTool ? [[oldTool, oldAction]] : [];
   }
   return allMethods().filter((m) => m.decl.heldAs === `${tool}.${action}`).map((m) => [CALL_TOOL, methodAction(m)]);
 }

@@ -10,6 +10,8 @@ export type DealLine = {
 };
 
 export const MAX_DEAL_LINES = 100;
+/** The line-item fields replacing a deal's lines writes: a role must hold every one editable (dealLineItems.replace). */
+export const LINE_EDIT_FIELDS = ["name", "dealId", "productId", "quantity", "unitPrice", "totalPrice", "position", "source"] as const;
 
 export function parseLineMoney(text: string, decimals: number): number {
   if (!/^\d+(?:\.\d+)?$/.test(text) || !Number.isInteger(decimals) || decimals < 0 || decimals > 4) throw new Error("Enter a nonnegative amount");

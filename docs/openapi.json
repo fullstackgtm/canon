@@ -6809,7 +6809,9 @@
               "type": "string",
               "enum": [
                 "logActivity",
-                "findPeople"
+                "findPeople",
+                "related",
+                "dealRoles"
               ]
             }
           },
@@ -6829,6 +6831,16 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "ids": {
+                    "description": "The records a method on several records runs on; send none to a method on the object",
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
                   "args": {
                     "description": "The method's arguments: GET /api/v1/objects gives each method's `args` schema",
                     "type": "object",
@@ -6863,8 +6875,12 @@
                           ]
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "version": {
+                          "description": "The record's version after a method that writes the record itself",
+                          "type": "integer"
                         },
                         "created": {
                           "description": "The record the method made (201)",
@@ -6884,8 +6900,7 @@
                         }
                       },
                       "required": [
-                        "status",
-                        "id"
+                        "status"
                       ]
                     },
                     {
@@ -6896,8 +6911,8 @@
                           "const": "started"
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
                         },
                         "job": {
                           "type": "object",
@@ -6922,7 +6937,6 @@
                       },
                       "required": [
                         "status",
-                        "id",
                         "job"
                       ]
                     },
@@ -6934,16 +6948,15 @@
                           "const": "done"
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
                         },
                         "value": {
-                          "description": "The method's result"
+                          "description": "The method's result, or what a read method read"
                         }
                       },
                       "required": [
                         "status",
-                        "id",
                         "value"
                       ]
                     }
@@ -6969,8 +6982,12 @@
                           ]
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "version": {
+                          "description": "The record's version after a method that writes the record itself",
+                          "type": "integer"
                         },
                         "created": {
                           "description": "The record the method made (201)",
@@ -6990,8 +7007,7 @@
                         }
                       },
                       "required": [
-                        "status",
-                        "id"
+                        "status"
                       ]
                     },
                     {
@@ -7002,8 +7018,8 @@
                           "const": "started"
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
                         },
                         "job": {
                           "type": "object",
@@ -7028,7 +7044,6 @@
                       },
                       "required": [
                         "status",
-                        "id",
                         "job"
                       ]
                     },
@@ -7040,16 +7055,15 @@
                           "const": "done"
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
                         },
                         "value": {
-                          "description": "The method's result"
+                          "description": "The method's result, or what a read method read"
                         }
                       },
                       "required": [
                         "status",
-                        "id",
                         "value"
                       ]
                     }
@@ -7075,8 +7089,12 @@
                           ]
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "version": {
+                          "description": "The record's version after a method that writes the record itself",
+                          "type": "integer"
                         },
                         "created": {
                           "description": "The record the method made (201)",
@@ -7096,8 +7114,7 @@
                         }
                       },
                       "required": [
-                        "status",
-                        "id"
+                        "status"
                       ]
                     },
                     {
@@ -7108,8 +7125,8 @@
                           "const": "started"
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
                         },
                         "job": {
                           "type": "object",
@@ -7134,7 +7151,6 @@
                       },
                       "required": [
                         "status",
-                        "id",
                         "job"
                       ]
                     },
@@ -7146,16 +7162,15 @@
                           "const": "done"
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
                         },
                         "value": {
-                          "description": "The method's result"
+                          "description": "The method's result, or what a read method read"
                         }
                       },
                       "required": [
                         "status",
-                        "id",
                         "value"
                       ]
                     }
@@ -7178,6 +7193,9 @@
           },
           "405": {
             "$ref": "#/components/responses/405"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
           },
           "422": {
             "$ref": "#/components/responses/422"
@@ -7221,6 +7239,7 @@
               "type": "string",
               "enum": [
                 "logActivity",
+                "related",
                 "findEmail",
                 "findPhone"
               ]
@@ -7242,6 +7261,16 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "ids": {
+                    "description": "The records a method on several records runs on; send none to a method on the object",
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
                   "args": {
                     "description": "The method's arguments: GET /api/v1/objects gives each method's `args` schema",
                     "type": "object",
@@ -7276,8 +7305,12 @@
                           ]
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "version": {
+                          "description": "The record's version after a method that writes the record itself",
+                          "type": "integer"
                         },
                         "created": {
                           "description": "The record the method made (201)",
@@ -7297,8 +7330,7 @@
                         }
                       },
                       "required": [
-                        "status",
-                        "id"
+                        "status"
                       ]
                     },
                     {
@@ -7309,8 +7341,8 @@
                           "const": "started"
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
                         },
                         "job": {
                           "type": "object",
@@ -7335,7 +7367,6 @@
                       },
                       "required": [
                         "status",
-                        "id",
                         "job"
                       ]
                     },
@@ -7347,16 +7378,15 @@
                           "const": "done"
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
                         },
                         "value": {
-                          "description": "The method's result"
+                          "description": "The method's result, or what a read method read"
                         }
                       },
                       "required": [
                         "status",
-                        "id",
                         "value"
                       ]
                     }
@@ -7382,8 +7412,12 @@
                           ]
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "version": {
+                          "description": "The record's version after a method that writes the record itself",
+                          "type": "integer"
                         },
                         "created": {
                           "description": "The record the method made (201)",
@@ -7403,8 +7437,7 @@
                         }
                       },
                       "required": [
-                        "status",
-                        "id"
+                        "status"
                       ]
                     },
                     {
@@ -7415,8 +7448,8 @@
                           "const": "started"
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
                         },
                         "job": {
                           "type": "object",
@@ -7441,7 +7474,6 @@
                       },
                       "required": [
                         "status",
-                        "id",
                         "job"
                       ]
                     },
@@ -7453,16 +7485,15 @@
                           "const": "done"
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
                         },
                         "value": {
-                          "description": "The method's result"
+                          "description": "The method's result, or what a read method read"
                         }
                       },
                       "required": [
                         "status",
-                        "id",
                         "value"
                       ]
                     }
@@ -7488,8 +7519,12 @@
                           ]
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "version": {
+                          "description": "The record's version after a method that writes the record itself",
+                          "type": "integer"
                         },
                         "created": {
                           "description": "The record the method made (201)",
@@ -7509,8 +7544,7 @@
                         }
                       },
                       "required": [
-                        "status",
-                        "id"
+                        "status"
                       ]
                     },
                     {
@@ -7521,8 +7555,8 @@
                           "const": "started"
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
                         },
                         "job": {
                           "type": "object",
@@ -7547,7 +7581,6 @@
                       },
                       "required": [
                         "status",
-                        "id",
                         "job"
                       ]
                     },
@@ -7559,16 +7592,15 @@
                           "const": "done"
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
                         },
                         "value": {
-                          "description": "The method's result"
+                          "description": "The method's result, or what a read method read"
                         }
                       },
                       "required": [
                         "status",
-                        "id",
                         "value"
                       ]
                     }
@@ -7591,6 +7623,9 @@
           },
           "405": {
             "$ref": "#/components/responses/405"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
           },
           "422": {
             "$ref": "#/components/responses/422"
@@ -7636,7 +7671,10 @@
                 "setRole",
                 "removeRole",
                 "logActivity",
-                "regenerateState"
+                "regenerateState",
+                "roles",
+                "replaceLineItems",
+                "applyLineItemsAmount"
               ]
             }
           },
@@ -7656,6 +7694,16 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "ids": {
+                    "description": "The records a method on several records runs on; send none to a method on the object",
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
                   "args": {
                     "description": "The method's arguments: GET /api/v1/objects gives each method's `args` schema",
                     "type": "object",
@@ -7690,8 +7738,12 @@
                           ]
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "version": {
+                          "description": "The record's version after a method that writes the record itself",
+                          "type": "integer"
                         },
                         "created": {
                           "description": "The record the method made (201)",
@@ -7711,8 +7763,7 @@
                         }
                       },
                       "required": [
-                        "status",
-                        "id"
+                        "status"
                       ]
                     },
                     {
@@ -7723,8 +7774,8 @@
                           "const": "started"
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
                         },
                         "job": {
                           "type": "object",
@@ -7749,7 +7800,6 @@
                       },
                       "required": [
                         "status",
-                        "id",
                         "job"
                       ]
                     },
@@ -7761,16 +7811,15 @@
                           "const": "done"
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
                         },
                         "value": {
-                          "description": "The method's result"
+                          "description": "The method's result, or what a read method read"
                         }
                       },
                       "required": [
                         "status",
-                        "id",
                         "value"
                       ]
                     }
@@ -7796,8 +7845,12 @@
                           ]
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "version": {
+                          "description": "The record's version after a method that writes the record itself",
+                          "type": "integer"
                         },
                         "created": {
                           "description": "The record the method made (201)",
@@ -7817,8 +7870,7 @@
                         }
                       },
                       "required": [
-                        "status",
-                        "id"
+                        "status"
                       ]
                     },
                     {
@@ -7829,8 +7881,8 @@
                           "const": "started"
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
                         },
                         "job": {
                           "type": "object",
@@ -7855,7 +7907,6 @@
                       },
                       "required": [
                         "status",
-                        "id",
                         "job"
                       ]
                     },
@@ -7867,16 +7918,15 @@
                           "const": "done"
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
                         },
                         "value": {
-                          "description": "The method's result"
+                          "description": "The method's result, or what a read method read"
                         }
                       },
                       "required": [
                         "status",
-                        "id",
                         "value"
                       ]
                     }
@@ -7902,8 +7952,12 @@
                           ]
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "version": {
+                          "description": "The record's version after a method that writes the record itself",
+                          "type": "integer"
                         },
                         "created": {
                           "description": "The record the method made (201)",
@@ -7923,8 +7977,7 @@
                         }
                       },
                       "required": [
-                        "status",
-                        "id"
+                        "status"
                       ]
                     },
                     {
@@ -7935,8 +7988,8 @@
                           "const": "started"
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
                         },
                         "job": {
                           "type": "object",
@@ -7961,7 +8014,6 @@
                       },
                       "required": [
                         "status",
-                        "id",
                         "job"
                       ]
                     },
@@ -7973,16 +8025,15 @@
                           "const": "done"
                         },
                         "id": {
-                          "type": "string",
-                          "description": "The record the method ran on"
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
                         },
                         "value": {
-                          "description": "The method's result"
+                          "description": "The method's result, or what a read method read"
                         }
                       },
                       "required": [
                         "status",
-                        "id",
                         "value"
                       ]
                     }
@@ -8005,6 +8056,1278 @@
           },
           "405": {
             "$ref": "#/components/responses/405"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "500": {
+            "$ref": "#/components/responses/500"
+          },
+          "503": {
+            "$ref": "#/components/responses/503"
+          }
+        },
+        "x-stability": "preview",
+        "x-since": "2026-12-05",
+        "x-canon-undescribed": "Each method's `args`, and a `done` answer's `value`: GET /api/v1/objects gives each method's argument schema."
+      }
+    },
+    "/records/lead/{id}/methods/{method}": {
+      "post": {
+        "operationId": "callMethodLead",
+        "summary": "Run a method on a record: Leads",
+        "tags": [
+          "Leads"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "method",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "logActivity"
+              ]
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "For a method that creates a record: a retry with the same key answers as the first call did. Or send idempotencyKey in the body.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ids": {
+                    "description": "The records a method on several records runs on; send none to a method on the object",
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "args": {
+                    "description": "The method's arguments: GET /api/v1/objects gives each method's `args` schema",
+                    "type": "object",
+                    "additionalProperties": {}
+                  },
+                  "idempotencyKey": {
+                    "description": "Or the Idempotency-Key header; when both are sent they must match",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "applied",
+                            "unchanged"
+                          ]
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "version": {
+                          "description": "The record's version after a method that writes the record itself",
+                          "type": "integer"
+                        },
+                        "created": {
+                          "description": "The record the method made (201)",
+                          "type": "object",
+                          "properties": {
+                            "object": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "object",
+                            "id"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "status"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "started"
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "job": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "companyPeople",
+                                "dealState"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "kind"
+                          ],
+                          "description": "Read it at GET /jobs/<kind>/<id>"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "job"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "done"
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "value": {
+                          "description": "The method's result, or what a read method read"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "value"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "applied",
+                            "unchanged"
+                          ]
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "version": {
+                          "description": "The record's version after a method that writes the record itself",
+                          "type": "integer"
+                        },
+                        "created": {
+                          "description": "The record the method made (201)",
+                          "type": "object",
+                          "properties": {
+                            "object": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "object",
+                            "id"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "status"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "started"
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "job": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "companyPeople",
+                                "dealState"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "kind"
+                          ],
+                          "description": "Read it at GET /jobs/<kind>/<id>"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "job"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "done"
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "value": {
+                          "description": "The method's result, or what a read method read"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "value"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Started: a job method's run, to read at GET /jobs/<kind>/<id>",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "applied",
+                            "unchanged"
+                          ]
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "version": {
+                          "description": "The record's version after a method that writes the record itself",
+                          "type": "integer"
+                        },
+                        "created": {
+                          "description": "The record the method made (201)",
+                          "type": "object",
+                          "properties": {
+                            "object": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "object",
+                            "id"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "status"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "started"
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "job": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "companyPeople",
+                                "dealState"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "kind"
+                          ],
+                          "description": "Read it at GET /jobs/<kind>/<id>"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "job"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "done"
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "value": {
+                          "description": "The method's result, or what a read method read"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "value"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "405": {
+            "$ref": "#/components/responses/405"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "500": {
+            "$ref": "#/components/responses/500"
+          },
+          "503": {
+            "$ref": "#/components/responses/503"
+          }
+        },
+        "x-stability": "preview",
+        "x-since": "2026-12-05",
+        "x-canon-undescribed": "Each method's `args`, and a `done` answer's `value`: GET /api/v1/objects gives each method's argument schema."
+      }
+    },
+    "/records/account/methods/{method}": {
+      "post": {
+        "operationId": "callObjectMethodAccount",
+        "summary": "Run a method on several records or the object: Accounts",
+        "tags": [
+          "Accounts"
+        ],
+        "parameters": [
+          {
+            "name": "method",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "duplicates",
+                "previewMerge",
+                "dismissDuplicates"
+              ]
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "For a method that creates a record: a retry with the same key answers as the first call did. Or send idempotencyKey in the body.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ids": {
+                    "description": "The records a method on several records runs on; send none to a method on the object",
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "args": {
+                    "description": "The method's arguments: GET /api/v1/objects gives each method's `args` schema",
+                    "type": "object",
+                    "additionalProperties": {}
+                  },
+                  "idempotencyKey": {
+                    "description": "Or the Idempotency-Key header; when both are sent they must match",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "applied",
+                            "unchanged"
+                          ]
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "version": {
+                          "description": "The record's version after a method that writes the record itself",
+                          "type": "integer"
+                        },
+                        "created": {
+                          "description": "The record the method made (201)",
+                          "type": "object",
+                          "properties": {
+                            "object": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "object",
+                            "id"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "status"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "started"
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "job": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "companyPeople",
+                                "dealState"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "kind"
+                          ],
+                          "description": "Read it at GET /jobs/<kind>/<id>"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "job"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "done"
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "value": {
+                          "description": "The method's result, or what a read method read"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "value"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "applied",
+                            "unchanged"
+                          ]
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "version": {
+                          "description": "The record's version after a method that writes the record itself",
+                          "type": "integer"
+                        },
+                        "created": {
+                          "description": "The record the method made (201)",
+                          "type": "object",
+                          "properties": {
+                            "object": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "object",
+                            "id"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "status"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "started"
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "job": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "companyPeople",
+                                "dealState"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "kind"
+                          ],
+                          "description": "Read it at GET /jobs/<kind>/<id>"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "job"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "done"
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "value": {
+                          "description": "The method's result, or what a read method read"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "value"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Started: a job method's run, to read at GET /jobs/<kind>/<id>",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "applied",
+                            "unchanged"
+                          ]
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "version": {
+                          "description": "The record's version after a method that writes the record itself",
+                          "type": "integer"
+                        },
+                        "created": {
+                          "description": "The record the method made (201)",
+                          "type": "object",
+                          "properties": {
+                            "object": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "object",
+                            "id"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "status"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "started"
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "job": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "companyPeople",
+                                "dealState"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "kind"
+                          ],
+                          "description": "Read it at GET /jobs/<kind>/<id>"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "job"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "done"
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "value": {
+                          "description": "The method's result, or what a read method read"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "value"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "405": {
+            "$ref": "#/components/responses/405"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "500": {
+            "$ref": "#/components/responses/500"
+          },
+          "503": {
+            "$ref": "#/components/responses/503"
+          }
+        },
+        "x-stability": "preview",
+        "x-since": "2026-12-05",
+        "x-canon-undescribed": "Each method's `args`, and a `done` answer's `value`: GET /api/v1/objects gives each method's argument schema."
+      }
+    },
+    "/records/contact/methods/{method}": {
+      "post": {
+        "operationId": "callObjectMethodContact",
+        "summary": "Run a method on several records or the object: People",
+        "tags": [
+          "People"
+        ],
+        "parameters": [
+          {
+            "name": "method",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "duplicates",
+                "previewMerge",
+                "dismissDuplicates"
+              ]
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "For a method that creates a record: a retry with the same key answers as the first call did. Or send idempotencyKey in the body.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ids": {
+                    "description": "The records a method on several records runs on; send none to a method on the object",
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "args": {
+                    "description": "The method's arguments: GET /api/v1/objects gives each method's `args` schema",
+                    "type": "object",
+                    "additionalProperties": {}
+                  },
+                  "idempotencyKey": {
+                    "description": "Or the Idempotency-Key header; when both are sent they must match",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "applied",
+                            "unchanged"
+                          ]
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "version": {
+                          "description": "The record's version after a method that writes the record itself",
+                          "type": "integer"
+                        },
+                        "created": {
+                          "description": "The record the method made (201)",
+                          "type": "object",
+                          "properties": {
+                            "object": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "object",
+                            "id"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "status"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "started"
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "job": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "companyPeople",
+                                "dealState"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "kind"
+                          ],
+                          "description": "Read it at GET /jobs/<kind>/<id>"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "job"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "done"
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "value": {
+                          "description": "The method's result, or what a read method read"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "value"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "applied",
+                            "unchanged"
+                          ]
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "version": {
+                          "description": "The record's version after a method that writes the record itself",
+                          "type": "integer"
+                        },
+                        "created": {
+                          "description": "The record the method made (201)",
+                          "type": "object",
+                          "properties": {
+                            "object": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "object",
+                            "id"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "status"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "started"
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "job": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "companyPeople",
+                                "dealState"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "kind"
+                          ],
+                          "description": "Read it at GET /jobs/<kind>/<id>"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "job"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "done"
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "value": {
+                          "description": "The method's result, or what a read method read"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "value"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Started: a job method's run, to read at GET /jobs/<kind>/<id>",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "applied",
+                            "unchanged"
+                          ]
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "version": {
+                          "description": "The record's version after a method that writes the record itself",
+                          "type": "integer"
+                        },
+                        "created": {
+                          "description": "The record the method made (201)",
+                          "type": "object",
+                          "properties": {
+                            "object": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "object",
+                            "id"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "status"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "started"
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "job": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "companyPeople",
+                                "dealState"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "kind"
+                          ],
+                          "description": "Read it at GET /jobs/<kind>/<id>"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "job"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "done"
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "value": {
+                          "description": "The method's result, or what a read method read"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "value"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "405": {
+            "$ref": "#/components/responses/405"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
           },
           "422": {
             "$ref": "#/components/responses/422"
@@ -13268,6 +14591,9 @@
               },
               "expectedVersion": {
                 "type": "integer"
+              },
+              "current": {
+                "description": "409 from a method: what is current now, such as a deal's line items and their versions"
               },
               "requestId": {
                 "description": "Quote it when reporting an internal error",
