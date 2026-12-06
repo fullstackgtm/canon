@@ -12,6 +12,7 @@ export const filterValidator = v.object({
   status: v.optional(statusValidator),
   ownerId: v.optional(v.string()),
   minFit: v.optional(v.number()),
+  maxFit: v.optional(v.number()),
   q: v.optional(v.string()),
   industry: v.optional(v.array(v.string())),
   country: v.optional(v.array(v.string())),

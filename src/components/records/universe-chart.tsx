@@ -37,7 +37,13 @@ export type FitAxis = { label: string; corners: [string, string, string, string]
 export type TimeAxis = { mode: "since" | "until"; label: string };
 type Extra = { id: string; label: string; node: ReactNode };
 /** A whole list already folded into cells (lib/chartBins.ts): Fit draws one bubble per cell instead of a dot per record. */
-export type FitBins = { bins: ChartBin[]; x: Band[]; y: Band[]; yUnit: string; noun: string };
+export type FitBins = {
+  bins: ChartBin[]; x: Band[]; y: Band[]; yUnit: string; noun: string;
+  /** The bubble the list is filtered to, if any: it is outlined and the rest fade. */
+  selected?: { x: number; y: number };
+  /** Filter the list to a bubble's records (pressing the selected one again clears it). */
+  pick?: (x: number, y: number) => void;
+};
 
 const DAY = 86_400_000;
 const MAX_DAYS = 365;
@@ -50,7 +56,7 @@ function spin(id: string, salt = 0): number {
   return ((h >>> 0) % 10_000) / 10_000;
 }
 
-export function UniverseChart({ object, view, title, note, points, bins, rings, axis, time, extra }: {
+export function UniverseChart({ object, view, title, note, points, bins, rings, axis, time, pickLane, extra }: {
   object: "account" | "contact" | "deal";
   view: UniverseView;
   /** The chart's name, shown as its tab beside `extra`. */
@@ -63,6 +69,11 @@ export function UniverseChart({ object, view, title, note, points, bins, rings, 
   rings: UniverseRing[];
   axis?: FitAxis;
   time?: TimeAxis;
+  /**
+   * Going cold: filter the list to a bubble's records, by its ring and its time bucket as whole days from today
+   * (`from` inclusive, `to` exclusive; either open). Without it, a bubble of one record opens that record.
+   */
+  pickLane?: (ring: number, days: { from?: number; to?: number } | null) => void;
   extra?: Extra;
 }) {
   const key = `canon.universe.${object}`;
@@ -132,7 +143,7 @@ export function UniverseChart({ object, view, title, note, points, bins, rings, 
               {width > 0 && (
                 view === "orbit" ? <Orbit {...{ points, rings, width, open }} />
                 : view === "fit" ? <Fit {...{ points, bins, rings, width, open, axis: axis ?? { label: "Heat", corners: ["Hot, poor fit", "Work now", "Let go", "Wake up"] } }} />
-                : <Cold {...{ points, rings, width, open, now, time: time ?? { mode: "since", label: "last touch" } }} />
+                : <Cold {...{ points, rings, width, open, now, pickLane, time: time ?? { mode: "since", label: "last touch" } }} />
               )}
             </div>
           </>
@@ -182,10 +193,11 @@ function bubbleRadius(count: number, max: number, room: number) {
   return Math.max(3.5, Math.min(room, 4 + Math.sqrt(count / Math.max(max, 1)) * (room - 4)));
 }
 
-function Bubble({ x, y, r, color, title, count, onOpen }: { x: number; y: number; r: number; color: string; title: string; count: number; onOpen?: () => void }) {
+function Bubble({ x, y, r, color, title, count, onOpen, selected, faded }: { x: number; y: number; r: number; color: string; title: string; count: number; onOpen?: () => void; selected?: boolean; faded?: boolean }) {
   return (
     <g>
-    <circle cx={x} cy={y} r={r} fill={color} fillOpacity={0.7} stroke={color} strokeWidth={1}
+    <circle cx={x} cy={y} r={r} fill={color} fillOpacity={faded ? 0.25 : 0.7} stroke={selected ? "var(--foreground)" : color} strokeWidth={selected ? 2.5 : 1}
+      aria-pressed={onOpen && selected !== undefined ? selected : undefined}
       className={cn("outline-none hover:stroke-foreground focus-visible:stroke-foreground", onOpen && "cursor-pointer")}
       tabIndex={0} role={onOpen ? "button" : "img"} aria-label={title} onClick={onOpen}
       onKeyDown={onOpen ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(); } } : undefined}>
@@ -222,9 +234,11 @@ function Fit({ points, bins, rings, width, open, axis }: DrawProps & { bins?: Fi
       <text x={l + w - 4} y={t + h - 6} textAnchor="end" className={strong}>{br}</text>
       {bins ? [...bins.bins].sort((a, c) => c.count - a.count).map((c) => {
         const ring = majorityRing(c);
-        return <Bubble key={`${c.x}:${c.y}`} x={l + ((c.x + 0.5) / bins.x.length) * w} y={t + (1 - (c.y + 0.5) / bins.y.length) * h}
+        const on = bins.selected?.x === c.x && bins.selected?.y === c.y;
+        return <Bubble key={`${c.x}:${c.y}`} selected={on} faded={Boolean(bins.selected) && !on}
+          onOpen={bins.pick ? () => bins.pick!(c.x, c.y) : undefined} x={l + ((c.x + 0.5) / bins.x.length) * w} y={t + (1 - (c.y + 0.5) / bins.y.length) * h}
           r={bubbleRadius(c.count, max, room)} count={c.count} color={rings[ring]?.color ?? "var(--muted-foreground)"}
-          title={`${c.count.toLocaleString()} ${bins.noun} · fit ${bins.x[c.x]?.label} · ${bins.y[c.y]?.label} ${bins.yUnit} · ${ringSplit(c.rings, rings)}`} />;
+          title={`${c.count.toLocaleString()} ${bins.noun} · fit ${bins.x[c.x]?.label} · ${bins.y[c.y]?.label} ${bins.yUnit} · ${ringSplit(c.rings, rings)}${bins.pick ? (on ? " · click to clear" : " · click to list them") : ""}`} />;
       }) : placed.map((p) => <Dot key={p.id} p={p} x={l + p.fit! * w} y={t + (1 - p.y!) * h} r={radius(p, 0.7)} color={rings[p.ring]?.color ?? "var(--muted-foreground)"} open={open}
         title={`${p.name} · fit ${pct(p.fit)}${p.detail ? ` · ${p.detail}` : ""}`} />)}
       <text x={l + w} y={HEIGHT - 4} textAnchor="end" className={corner}>ICP fit →</text>
@@ -237,7 +251,7 @@ function Fit({ points, bins, rings, width, open, axis }: DrawProps & { bins?: Fi
 const SINCE_BUCKETS: [number, number, string][] = [[0, 1, "under a day"], [1, 7, "1–7 days"], [7, 30, "7–30 days"], [30, 90, "30–90 days"], [90, 365, "90 days–1 year"], [365, Infinity, "over a year"]];
 const UNTIL_BUCKETS: [number, number, string][] = [[-Infinity, 0, "overdue"], [0, 7, "0–7 days"], [7, 30, "7–30 days"], [30, 90, "30–90 days"], [90, 365, "90 days–1 year"], [365, Infinity, "over a year"]];
 
-function Cold({ points, rings, width, open, now, time }: DrawProps & { now: number; time: TimeAxis }) {
+function Cold({ points, rings, width, open, now, time, pickLane }: DrawProps & { now: number; time: TimeAxis; pickLane?: (ring: number, days: { from?: number; to?: number } | null) => void }) {
   // Only rings that hold a record get a lane, so a long pipeline with a few deals stays readable.
   const used = rings.map((_, i) => i).filter((i) => points.some((p) => p.ring === i));
   const laneOf = new Map(used.map((ring, lane) => [ring, lane]));
@@ -298,8 +312,11 @@ function Cold({ points, rings, width, open, now, time }: DrawProps & { now: numb
         const only = n === 1 ? c.members[0] : undefined;
         return <Bubble key={`${c.ring}:${c.bucket}`} x={centre(c.bucket)} y={lane * (laneOf.get(c.ring) ?? 0) + lane / 2}
           r={bubbleRadius(n, max, room)} count={n} color={rings[c.ring]?.color ?? "var(--muted-foreground)"}
-          title={only ? `${only.name} · ${rings[c.ring]?.label ?? ""} · ${when}` : `${n} · ${rings[c.ring]?.label ?? ""} · ${when}: ${names}`}
-          onOpen={only ? () => open(only.id) : undefined} />;
+          title={`${only ? only.name : `${n} · ${names}`} · ${rings[c.ring]?.label ?? ""} · ${when}${pickLane ? " · click to list them" : ""}`}
+          onOpen={pickLane ? () => {
+            const [from, to] = c.bucket < 0 ? [undefined, undefined] : buckets[c.bucket];
+            pickLane(c.ring, c.bucket < 0 ? null : { ...(Number.isFinite(from) ? { from } : {}), ...(Number.isFinite(to) ? { to } : {}) });
+          } : only ? () => open(only.id) : undefined} />;
       })}
     </svg>
   );

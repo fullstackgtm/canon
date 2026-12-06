@@ -1,48 +1,47 @@
 /**
- * List charts as bubbles (#universe-views): a list's whole filtered set folded into a few cells, so a 10,000-account
- * TAM draws as a few dozen bubbles instead of a page of dots. Pure, shared by the accounts action and the deals page.
+ * List charts as bubbles (#universe-views): a list's whole filtered set folded into a few cells, so a 100,000-account
+ * TAM draws as a few dozen bubbles instead of a page of dots. The record service counts the cells in one query
+ * (account facets grouped by `fitChart`); this folds its groups into bubbles. Pure, shared by Convex and the page.
  */
+import { NONE, SIZE_BANDS as KERNEL_SIZE_BANDS } from "../../modules/kernel/dimensions";
 
 /** One cell: where it sits on each axis (band index), how many records it holds, and how they split by ring. */
-export type ChartBin = { x: number; y: number; count: number; weight: number; rings: number[] };
+export type ChartBin = { x: number; y: number; count: number; rings: number[] };
 
-/** A band on an axis: its label and the half-open range [from, to) of the axis value it holds. */
-export type Band = { label: string; from: number; to: number };
+/** A band on an axis: its label, and the filter that lists its records. */
+export type Band = { label: string; key: string };
 
-/** ICP fit in tenths (0–1); the last band takes 1.0 too. */
-export const FIT_BANDS: Band[] = Array.from({ length: 10 }, (_, i) => ({ label: `${i * 10}–${i * 10 + 10}`, from: i / 10, to: i === 9 ? 1.0001 : (i + 1) / 10 }));
-/** Employees, in the bands people say out loud. */
-export const SIZE_BANDS: Band[] = [
-  { label: "1–10", from: 1, to: 11 }, { label: "11–50", from: 11, to: 51 }, { label: "51–200", from: 51, to: 201 },
-  { label: "201–1k", from: 201, to: 1001 }, { label: "1k–5k", from: 1001, to: 5001 }, { label: "5k–10k", from: 5001, to: 10_001 },
-  { label: "10k+", from: 10_001, to: Infinity },
-];
-/** Heat (0–100) in fifths. */
-export const HEAT_BANDS: Band[] = Array.from({ length: 5 }, (_, i) => ({ label: `${i * 20}–${i * 20 + 20}`, from: i * 20, to: i === 4 ? 100.0001 : (i + 1) * 20 }));
+/** ICP fit in tenths; the top band takes 100 too. `key` is the band's index, as the service keys it. */
+export const FIT_BANDS: Band[] = Array.from({ length: 10 }, (_, i) => ({ label: `${i * 10}–${i * 10 + 10}`, key: String(i) }));
+/** Employees, by the kernel's size bands (the accounts list filters on the same keys). */
+export const SIZE_BANDS: Band[] = KERNEL_SIZE_BANDS.map((b) => ({ label: b.label, key: b.key }));
 
-export function bandOf(bands: readonly Band[], value: number | undefined): number {
-  if (value === undefined || !Number.isFinite(value)) return -1;
-  return bands.findIndex((b) => value >= b.from && value < b.to);
-}
+/** Account statuses in ring order, closest first (the accounts chart's legend order). */
+export const ACCOUNT_RING_STATUSES = ["qualified", "working", "new", "disqualified"] as const;
+
+export type AccountsChart = { bins: ChartBin[]; total: number; unscored: number; unsized: number };
 
 /**
- * Fold records into cells by their two band indexes. A record with either index below 0 is left out and counted in
- * `skipped`. Cells come in a stable order (x, then y).
+ * Fold `fitChart` facet groups ("fitBand|sizeBand|status" → count) into bubbles. Accounts with no fit score or no
+ * size have no place on the chart and are counted apart.
  */
-export function binRecords<T>(rows: Iterable<T>, of: (row: T) => { x: number; y: number; ring: number; weight?: number }, rings: number): { bins: ChartBin[]; skipped: number } {
+export function foldFitChart(groups: readonly { key: string; count: number }[], total: number): AccountsChart {
   const cells = new Map<string, ChartBin>();
-  let skipped = 0;
-  for (const row of rows) {
-    const { x, y, ring, weight } = of(row);
-    if (x < 0 || y < 0) { skipped++; continue; }
-    const key = `${x}:${y}`;
-    let cell = cells.get(key);
-    if (!cell) cells.set(key, cell = { x, y, count: 0, weight: 0, rings: Array.from({ length: rings }, () => 0) });
-    cell.count++;
-    cell.weight += weight ?? 0;
-    if (ring >= 0 && ring < rings) cell.rings[ring]++;
+  let unscored = 0, unsized = 0;
+  for (const { key, count } of groups) {
+    const [fit, size, status] = key.split("|");
+    const x = fit === NONE ? -1 : Number(fit);
+    const y = SIZE_BANDS.findIndex((b) => b.key === size);
+    if (x < 0 || !Number.isInteger(x) || x > 9) { unscored += count; continue; }
+    if (y < 0) { unsized += count; continue; }
+    const id = `${x}:${y}`;
+    let cell = cells.get(id);
+    if (!cell) cells.set(id, cell = { x, y, count: 0, rings: ACCOUNT_RING_STATUSES.map(() => 0) });
+    cell.count += count;
+    const ring = ACCOUNT_RING_STATUSES.indexOf(status as (typeof ACCOUNT_RING_STATUSES)[number]);
+    cell.rings[ring < 0 ? 2 : ring] += count;
   }
-  return { bins: [...cells.values()].sort((a, b) => a.x - b.x || a.y - b.y), skipped };
+  return { bins: [...cells.values()].sort((a, b) => a.x - b.x || a.y - b.y), total, unscored, unsized };
 }
 
 /** The ring most of a cell's records are in (the lowest index on a tie). */
@@ -51,6 +50,3 @@ export function majorityRing(bin: ChartBin): number {
   bin.rings.forEach((n, i) => { if (n > bin.rings[best]) best = i; });
   return best;
 }
-
-/** Account statuses in ring order, closest first (the accounts chart's legend order). */
-export const ACCOUNT_RING_STATUSES = ["qualified", "working", "new", "disqualified"] as const;

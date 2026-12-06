@@ -173,9 +173,9 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
     ...(f?.criteria ?? []).flatMap(accountCriterionFields),
     ...(f?.industry?.length ? ["industry"] : []), ...(f?.country?.length || f?.region?.length ? ["country"] : []),
     ...(f?.employeeMin !== undefined || f?.employeeMax !== undefined || f?.sizeBand?.length ? ["employees"] : []),
-    ...(f?.status ? ["status"] : []), ...(f?.ownerId ? ["ownerId"] : []), ...(f?.q ? ["name", "domain"] : []),
+    ...(f?.status ? ["status"] : []), ...(f?.minFit !== undefined || f?.maxFit !== undefined ? ["fit"] : []), ...(f?.ownerId ? ["ownerId"] : []), ...(f?.q ? ["name", "domain"] : []),
     ...Object.keys(f?.custom ?? {}).map((slug) => `custom.${slug}`),
-    ...(groupBy === "industry" ? ["industry"] : groupBy === "country" || groupBy === "region" ? ["country"] : groupBy === "sizeBand" ? ["employees"] : groupBy?.startsWith("field:") ? [`custom.${groupBy.slice(6)}`] : []),
+    ...(groupBy === "industry" ? ["industry"] : groupBy === "country" || groupBy === "region" ? ["country"] : groupBy === "sizeBand" ? ["employees"] : groupBy === "fitChart" ? ["fit", "employees", "status"] : groupBy?.startsWith("field:") ? [`custom.${groupBy.slice(6)}`] : []),
   ];
   const listFields = (req: ListRequest) => [...(req.filter ?? []).map((f) => f.field), req.sort?.field];
   const companyScope = accesses.map((a) => scopeFor(a, "account")).reduce(intersectScopes, null);

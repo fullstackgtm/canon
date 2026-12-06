@@ -76,6 +76,7 @@ export function whereFor(f: AccountFilter = {}): { sql: string; params: Params }
   if (f.ownerId) (parts.push(`ownerId = $owner`), (params.owner = f.ownerId));
   if (f.scope) parts.push(legacyScopeSql(f.scope, params));
   if (f.minFit !== undefined) (parts.push(`fit >= $minFit`), (params.minFit = f.minFit));
+  if (f.maxFit !== undefined) (parts.push(`fit < $maxFit`), (params.maxFit = f.maxFit));
   if (f.q) (parts.push(`(contains(lower(name), $q) OR contains(domain, $q))`), (params.q = f.q.toLowerCase()));
   if (f.sfId) (parts.push(`sfId = $sfId`), (params.sfId = f.sfId));
   if (f.industry?.length) {
@@ -166,6 +167,8 @@ function groupExpr(dim: FacetDimension): string {
     case "country": return `coalesce(lower(country), '${NONE}')`;
     case "sizeBand": return SIZE_BAND_SQL;
     case "region": return REGION_SQL;
+    // The accounts list chart (1.57.0): fit in tenths (0-9, 100 in the top one), size band and status as one key.
+    case "fitChart": return `concat(CASE WHEN fit IS NULL THEN '${NONE}' ELSE CAST(least(floor(fit / 10), 9) AS INTEGER)::VARCHAR END, '|', ${SIZE_BAND_SQL}, '|', coalesce(status, 'new'))`;
     case "segment": return `unnest(CASE WHEN len(segmentIds) = 0 THEN ['${NONE}'] ELSE segmentIds END)`;
     default: return dim.startsWith("field:") ? fieldSql(dim.slice("field:".length)) : traitSql(dim.slice("trait:".length));
   }

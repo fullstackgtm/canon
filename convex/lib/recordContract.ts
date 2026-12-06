@@ -122,6 +122,8 @@ export const AccountsFilter = z.object({
   status: AccountStatus.optional(),
   ownerId: z.string().optional(),
   minFit: z.number().optional(),
+  /** Service 1.57.0+: fit strictly below this (0–1 in the app). */
+  maxFit: z.number().optional(),
   q: z.string().optional(),
   industry: z.array(z.string()).optional(),
   country: z.array(z.string()).optional(),
@@ -160,7 +162,7 @@ export const AccountsListRequest = z.object({
 export type AccountsListRequest = z.infer<typeof AccountsListRequest>;
 
 /** Service 1.4.0: `trait:<key>` groups by a trait's value. */
-export type FacetDimension = "industry" | "sizeBand" | "region" | "country" | "segment" | `trait:${string}` | `field:${string}`;
+export type FacetDimension = "industry" | "sizeBand" | "region" | "country" | "segment" | "fitChart" | `trait:${string}` | `field:${string}`;
 export type FacetsRequest = { filter?: AccountsFilter; groupBy: FacetDimension; limit?: number };
 /** Service 1.19.0: market sizes, the shared prospect index grouped on the same keys workspace facets use. */
 export type MarketDimension = "industry" | "country" | "region" | "sizeBand";
