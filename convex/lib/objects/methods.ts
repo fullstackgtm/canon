@@ -38,6 +38,7 @@ export type MethodDecl = {
   args?: ObjectValidator;
   returns?: ValidatorJSON;
   risk: "read" | "write" | "dangerous";
+  /** A kept tool's approval key that holds this method too: canon_delete_record, which a line-item replacement does part of. */
   heldAs?: string;
   agent: "allowed" | "human";
   reason?: string;
@@ -60,7 +61,7 @@ const setRole: MethodDecl = {
 };
 
 const removeRole: MethodDecl = {
-  ...preview, ...dealPeople, risk: "dangerous", heldAs: "canon_deal_roles.remove",
+  ...preview, ...dealPeople, risk: "dangerous",
   label: "Take a person off the deal",
   description: "Remove a person and their role from the deal.",
   args: { type: "object", value: { contactId: field({ type: "string" }, "Person") } },
@@ -172,7 +173,7 @@ const personCompany = (label: string, description: string, extra: Record<string,
 const linkAccount = personCompany("Link a company", "Add a company the person is at. Their first company is their primary; primary: true makes this one primary.", { primary: field({ type: "boolean" }, "Make it their primary company", true) });
 const unlinkAccount: MethodDecl = {
   ...personCompany("Unlink a company", "Remove a company from the person's companies. Removing their primary makes the oldest remaining company primary."),
-  risk: "dangerous", heldAs: "canon_associations.unlink",
+  risk: "dangerous",
 };
 const makePrimaryAccount = personCompany("Make a company primary", "Make one of the person's companies their primary, and the others not.");
 
@@ -185,7 +186,7 @@ const setParent: MethodDecl = {
 
 /** Merging edits the survivor and deletes the rest, showing and picking every field (recordMerges.mergeAs). */
 const mergeInto = (object: "account" | "contact", ref: ValidatorJSON): MethodDecl => ({
-  ...writeOne, capability: "cleanup.run", risk: "dangerous", heldAs: "canon_duplicates.merge",
+  ...writeOne, capability: "cleanup.run", risk: "dangerous",
   access: { may: "edit", row: "visible", unlocked: "all", writes: { object, may: ["delete"] } },
   label: "Merge duplicates into this record",
   // GROUP_IDS_MAX is the merge dialog's limit, recordMerges' MERGE_RECORDS_MAX (objectMethods.test.ts holds them equal).
@@ -193,7 +194,7 @@ const mergeInto = (object: "account" | "contact", ref: ValidatorJSON): MethodDec
   args: { type: "object", value: { loserIds: field({ type: "array", value: ref }, "The records merged into this one"), picks: field({ type: "record", keys: { type: "string" }, values: field({ type: "string" }, "Record") }, "Field apiName to the id of the record whose value it keeps") } },
 });
 const undoMerge: MethodDecl = {
-  ...writeOne, capability: "cleanup.run", risk: "dangerous", heldAs: "canon_duplicates.undo", access: { may: "read", row: "visible" },
+  ...writeOne, capability: "cleanup.run", risk: "dangerous", access: { may: "read", row: "visible" },
   label: "Undo a merge",
   description: "Undo a merge into this record: the merged records, their links and this record's values come back. A value changed since the merge is kept, and named in kept.",
   args: { type: "object", value: { mergeId: field({ type: "string" }, "The merge's id, from merge") } },
@@ -220,6 +221,13 @@ const findPeople = {
   args: { type: "object", value: { maxCredits: field({ type: "number" }, "Credits the person agreed to reserve"), icpId: field({ type: "string" }, "ICP to judge buyers by (default: the company's first)", true) } },
 } satisfies MethodDecl;
 
+/** What findPeople's panel reads before a run (companyPeople.read): whether the role may run it, its reservation, and the latest run. */
+const findPeopleStatus: MethodDecl = {
+  ...readOne, since: "2026-12-06",
+  label: "Read find people",
+  description: "Whether your role may find people at the company (canFind), the credits a run reserves (estimateCredits, which findPeople takes as maxCredits once the person agrees), the most people one run keeps (limit), whether paid sources run here (paid), the company's latest run, and the people its runs kept that you see (contacts).",
+};
+
 const regenerateState = {
   ...job, access: { may: "edit", row: "owner", unrestricted: "rules" }, capability: "deals.write",
   label: "Regenerate deal state",
@@ -229,7 +237,7 @@ const regenerateState = {
 
 /** The core registry: each object's methods by name. */
 export const CORE_METHODS = {
-  account: { logActivity, findPeople, related, dealRoles, duplicates, previewMerge, dismissDuplicates, setParent, merge: mergeInto("account", companies), undoMerge, activities },
+  account: { logActivity, findPeople, findPeopleStatus, related, dealRoles, duplicates, previewMerge, dismissDuplicates, setParent, merge: mergeInto("account", companies), undoMerge, activities },
   contact: {
     logActivity, related, duplicates, previewMerge, dismissDuplicates, linkAccount, unlinkAccount, makePrimaryAccount, merge: mergeInto("contact", people), undoMerge, activities,
     findEmail: contactFind("email", "work email", ["email", "emailStatus"], "Billed only on a hit, within the workspace's daily and monthly lookup limits. A workspace that connected its own Deepline account is billed by Deepline first. A person who already has an email answers it without a lookup."),

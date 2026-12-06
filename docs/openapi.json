@@ -6810,6 +6810,7 @@
               "enum": [
                 "logActivity",
                 "findPeople",
+                "findPeopleStatus",
                 "related",
                 "dealRoles",
                 "setParent",

@@ -231,9 +231,9 @@ object's fields.
 The writes a record page makes, over the same Convex functions the dashboard
 calls and as the token's user, so the dashboard's role checks apply: merging,
 undoing a merge and dismissing duplicates need an admin or manager (403
-otherwise). Each is also an MCP tool (`canon_duplicates`, `canon_associations`,
-`canon_deal_roles`, `canon_activities`; `canon call <tool> --args ...`). All
-answer `{data}`. Companies and people are named by register id; a deal by its
+otherwise). Each is also a record method (`merge`, `linkAccount`, `setRole`
+and the rest; see "Methods" below), which MCP runs with `canon_call`, and
+activities about several records are `canon_activities`. All answer `{data}`. Companies and people are named by register id; a deal by its
 stream id (the `id` a deal record returns).
 
 **Duplicates and merges** (`<object>` is `account` or `contact`). Preview shows
@@ -335,14 +335,14 @@ arguments as a company's. Every one of them, and every company, person and deal,
 reads its activities with `activities`.
 
 A `dangerous` method is held as `canon_call` holds it: when the workspace holds
-`canon_call.deal_remove_role` or the older `canon_deal_roles.remove` for
-approval, a paired token's call answers `403` with `approval`, and the agent
-makes the change through `/mcp`. `deal.replaceLineItems` archives the lines it
-leaves out, so it is `dangerous` too, and a hold on `canon_delete_record` holds
-it. `merge`, `undoMerge` and `contact.unlinkAccount` are held wherever
-`canon_duplicates.merge`, `canon_duplicates.undo` and
-`canon_associations.unlink` are. A person's own
-session is never held. A method that reads counts against the read budget;
+`canon_call.deal_remove_role` for approval, a paired token's call answers `403`
+with `approval`, and the agent makes the change through `/mcp`.
+`deal.replaceLineItems` archives the lines it leaves out, so it is `dangerous`
+too, and a hold on `canon_delete_record` holds it. A company's and a person's
+`merge` are one action for approvals, as are their `undoMerge`s: an override
+on either holds both, and the stricter applies. The merge, undo, unlink and
+deal-role routes above are held under the same keys as these methods. A
+person's own session is never held. A method that reads counts against the read budget;
 every other call counts as a write.
 
 `GET /api/v1/jobs/<kind>/<id>` reads a job a method started, with the `kind`

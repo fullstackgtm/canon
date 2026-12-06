@@ -458,6 +458,9 @@ const USAGE = `canon ${VERSION} — Canon from the command line (talks to <url>/
   canon tools                          list every hosted tool
   canon call <tool> [--args <json>]    call any hosted tool; --args @file.json reads a file
                                        e.g. canon call canon_research --args '{"action":"start","args":{"domain":"acme.com"}}'
+  canon call canon_call --args <json>   run a record's method (merge, linkAccount, setRole, findPeople, ...);
+                                       canon call canon_describe_object --args '{"object":"deal"}' lists them, e.g.
+                                       canon call canon_call --args '{"object":"deal","id":"<stream id>","method":"roles"}'
 
 Environment: CANON_URL (default ${DEFAULT_URL}; inside a self-hosted container, its SITE_URL);
 CANON_INTERNAL_URL overrides the request address only; CANON_HOME sets the credentials directory; CANON_TOKEN to use a paired CLI

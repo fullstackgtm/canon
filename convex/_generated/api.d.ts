@@ -400,6 +400,7 @@ import type * as lib_objects_peopleFilters from "../lib/objects/peopleFilters.js
 import type * as lib_objects_registerKept from "../lib/objects/registerKept.js";
 import type * as lib_objects_registry from "../lib/objects/registry.js";
 import type * as lib_objects_reportSpec from "../lib/objects/reportSpec.js";
+import type * as lib_objects_retiredTools from "../lib/objects/retiredTools.js";
 import type * as lib_objects_rules from "../lib/objects/rules.js";
 import type * as lib_objects_stageHistory from "../lib/objects/stageHistory.js";
 import type * as lib_objects_tail from "../lib/objects/tail.js";
@@ -1117,6 +1118,7 @@ declare const fullApi: ApiFromModules<{
   "lib/objects/registerKept": typeof lib_objects_registerKept;
   "lib/objects/registry": typeof lib_objects_registry;
   "lib/objects/reportSpec": typeof lib_objects_reportSpec;
+  "lib/objects/retiredTools": typeof lib_objects_retiredTools;
   "lib/objects/rules": typeof lib_objects_rules;
   "lib/objects/stageHistory": typeof lib_objects_stageHistory;
   "lib/objects/tail": typeof lib_objects_tail;

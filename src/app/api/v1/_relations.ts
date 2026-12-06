@@ -4,9 +4,11 @@
  * Each calls the Convex function the dashboard calls, as the token's user, so
  * role checks are the dashboard's (merge, undo and dismiss: admins and
  * managers). Bodies are parsed with their schemas in _contract.ts, which the
- * OpenAPI document describes.
+ * OpenAPI document describes. A dangerous write is held as the method that does it is
+ * (canon_call.<object>_<method>, lib/mcpApproval.ts workspaceMode).
  */
 import { api } from "../../../../convex/_generated/api.js";
+import { CALL_TOOL } from "../../../../convex/lib/mcpApproval.ts";
 import { requireUnheld, V1Error, type V1Client, type V1Result } from "./_lib.ts";
 import { getRecord } from "./_records.ts";
 import { ActivityBody, AssociationBody, DealRoleBody, DismissBody, MergeBody, MergePreviewBody, parseBody, readQuery, OPERATIONS, TIMELINE_OBJECTS } from "./_contract.ts";
@@ -38,12 +40,13 @@ export async function previewMerge(client: V1Client, object: string, raw: unknow
 export async function mergeRecords(client: V1Client, object: string, raw: unknown): Promise<V1Result> {
   const merged = mergeObject(object);
   const b = parseBody(MergeBody, raw);
-  await requireUnheld(client, "canon_duplicates", "merge");
+  await requireUnheld(client, CALL_TOOL, `${merged}_merge`);
   return ok(await client.action(api.recordMerges.merge, { object: merged, survivorId: b.survivorId, loserIds: b.loserIds, picks: b.picks ?? {} }));
 }
 
 export async function undoMerge(client: V1Client, mergeId: string): Promise<V1Result> {
-  await requireUnheld(client, "canon_duplicates", "undo");
+  // The route names no object: a company's and a person's undoMerge are one action for approvals.
+  await requireUnheld(client, CALL_TOOL, "account_undo_merge");
   return ok(await client.action(api.recordMerges.undo, { mergeId }));
 }
 
@@ -54,7 +57,7 @@ export async function changeAssociation(client: V1Client, raw: unknown): Promise
   const b = parseBody(AssociationBody, raw);
   switch (b.op) {
     case "link": return ok(await client.action(api.associations.link, { contactId: b.contactId, accountId: b.accountId, ...(b.primary === true ? { primary: true } : {}) }));
-    case "unlink": await requireUnheld(client, "canon_associations", "unlink"); return ok(await client.action(api.associations.unlink, { contactId: b.contactId, accountId: b.accountId }));
+    case "unlink": await requireUnheld(client, CALL_TOOL, "contact_unlink_account"); return ok(await client.action(api.associations.unlink, { contactId: b.contactId, accountId: b.accountId }));
     case "make_primary": return ok(await client.action(api.associations.makePrimary, { contactId: b.contactId, accountId: b.accountId }));
     case "set_parent": return ok(await client.action(api.associations.setParent, { accountId: b.accountId, parentId: b.parentId ?? null }));
   }
@@ -79,7 +82,7 @@ export async function setDealRole(client: V1Client, streamId: string, raw: unkno
 }
 
 export async function removeFromDeal(client: V1Client, streamId: string, contactId: string): Promise<V1Result> {
-  await requireUnheld(client, "canon_deal_roles", "remove");
+  await requireUnheld(client, CALL_TOOL, "deal_remove_role");
   return ok(await client.action(api.dealCommittee.removeFromDeal, { streamId, contactId }));
 }
 

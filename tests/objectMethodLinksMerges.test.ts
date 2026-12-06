@@ -133,7 +133,7 @@ test("one case per method through objects.callScoped: each answers at commit, a 
   // A method that makes no record takes no idempotency key, and says so only once the call is admitted.
   await assert.rejects(w.callScoped({ object: "contact", id: "con_1", method: "linkAccount", args: { accountId: "acc_3" }, idempotencyKey: "k" }), /takes no idempotencyKey/);
   for (const [object, id] of [["account", "acc_1"], ["contact", "con_1"], ["deal", DEAL]] as const) {
-    assert.deepEqual(await call({ object, id, method: "activities" }), { status: "done", id, value: { activities: [], projectedThrough: {} } });
+    assert.deepEqual(await call({ object, id, method: "activities" }), { status: "done", id, value: plain(await w.fn("activityTargets.forRecord", { object, id })) });
   }
   const lead = await w.leadOf(OWNER);
   w.as(ADMIN);
@@ -156,6 +156,41 @@ test("activities reads what forRecord reads, to members who see the record, and 
   await assert.rejects(w.callScoped({ object: "account", id: "acc_1", method: "activities" }), /Record not found/);
 });
 
+test("activities show a non-empty timeline as forRecord does: each activity names only the records the caller sees, without the fields their role hides (#1569)", async () => {
+  const w = world([
+    { id: ADMIN, role: "admin" },
+    { id: "users:hidesAda", role: "admin", hides: ["con_1"] },
+    { id: "users:noBody", role: "role_nobody", rules: [{ object: "note", fields: [{ apiName: "body", level: "hidden" }] }] },
+    { id: "users:noNotes", role: "role_nonotes", rules: [{ object: "note", read: false }] },
+    { id: "users:ownDeals", role: "role_owndeals", rules: [{ object: "deal", visibility: "own", unowned: false }] },
+  ]);
+  w.as(ADMIN);
+  await w.db.patch("deals:d", { companyId: "acc_1" });
+  /** The timeline by method, checked against forRecord's, as `who id body [targets]` lines. */
+  const timeline = async (member: string, object: string, id: string) => {
+    w.as(member);
+    const byMethod = plain((await w.callScoped({ object, id, method: "activities" })).value);
+    assert.deepEqual(byMethod, plain(await w.fn("activityTargets.forRecord", { object, id })), `${object} ${id} as ${member}`);
+    return byMethod.activities.map((a: { id: string; body: string; targets: Array<{ name: string }> }) => `${a.id} ${a.body} [${a.targets.map((t) => t.name).join(", ")}]`);
+  };
+  assert.deepEqual(await timeline(ADMIN, "account", "acc_1"), ["note_1 Kickoff with Ada [Atlas, Ada Lovelace]", "note_2 Pricing call [Ada Lovelace, Atlas renewal]"]);
+  assert.deepEqual(await timeline(ADMIN, "contact", "con_1"), ["note_1 Kickoff with Ada [Atlas, Ada Lovelace]", "note_2 Pricing call [Ada Lovelace, Atlas renewal]"]);
+  assert.deepEqual(await timeline(ADMIN, "deal", DEAL), ["note_2 Pricing call [Ada Lovelace, Atlas renewal]"]);
+  // A person the caller does not see is left out of every activity's records.
+  assert.deepEqual(await timeline("users:hidesAda", "account", "acc_1"), ["note_1 Kickoff with Ada [Atlas]", "note_2 Pricing call [Atlas renewal]"]);
+  assert.deepEqual(await timeline("users:hidesAda", "deal", DEAL), ["note_2 Pricing call [Atlas renewal]"]);
+  // A hidden field comes back without its value: the note reads as its title.
+  assert.deepEqual(await timeline("users:noBody", "account", "acc_1"), ["note_1 Kickoff [Atlas, Ada Lovelace]", "note_2 Pricing [Ada Lovelace, Atlas renewal]"]);
+  assert.deepEqual(await timeline("users:noNotes", "account", "acc_1"), []);
+  // A deal the caller does not see reads as a deal that does not exist.
+  w.as("users:hidesAda");
+  const missing = await answer(w.callScoped({ object: "deal", id: "canonEntities:nothing", method: "activities" }));
+  await w.db.patch("deals:d", { primaryRepId: "users:someoneElse" });
+  w.as("users:ownDeals");
+  assert.equal(await answer(w.callScoped({ object: "deal", id: DEAL, method: "activities" })), await answer(w.callScoped({ object: "deal", id: "canonEntities:nothing", method: "activities" })));
+  assert.equal(missing, "error:Record not found");
+});
+
 /**
  * A caller who may not see a record learns nothing from naming it: missing, hidden, and hidden after a merge answer
  * alike, by register id and by stream id, as the record a method runs on and as the one it names.
@@ -172,6 +207,8 @@ test("missing, hidden and hidden-and-merged records answer the same, for every n
     { key: "account.undoMerge", target: "account", call: (t) => ({ object: "account", id: t, method: "undoMerge", args: { mergeId: "m" } }) },
     { key: "contact.undoMerge", target: "contact", call: (t) => ({ object: "contact", id: t, method: "undoMerge", args: { mergeId: "m" } }) },
     { key: "account.activities", target: "account", call: (t) => ({ object: "account", id: t, method: "activities" }) },
+    { key: "contact.activities", target: "contact", call: (t) => ({ object: "contact", id: t, method: "activities" }) },
+    { key: "account.findPeopleStatus", target: "account", call: (t) => ({ object: "account", id: t, method: "findPeopleStatus" }) },
   ];
   const kinds = { account: { visible: "acc_1", other: "acc_3", merged: "acc_3", into: "acc_1" }, contact: { visible: "con_1", other: "con_2", merged: "con_2", into: "con_1" } } as const;
   /**
@@ -286,6 +323,7 @@ test("an admin viewing as a member reads as that member through callScoped, and 
     [{ object: "deal", id: DEAL, method: "roles" }, "dealCommittee.forDeal", { streamId: DEAL }],
     [{ object: "account", id: "acc_1", method: "dealRoles" }, "dealCommittee.forCompany", { companyId: "acc_1" }],
     [{ object: "account", id: "acc_1", method: "activities" }, "activityTargets.forRecord", { object: "account", id: "acc_1" }],
+    [{ object: "account", id: "acc_1", method: "findPeopleStatus" }, "companyPeople.read", { accountId: "acc_1" }],
   ];
   for (const [call, fn, args] of reads) {
     const direct = await w.fn(fn, args).then(plain, () => "denied");
@@ -319,17 +357,17 @@ test("describe refuses a method on an object the role cannot read, even where it
   await assert.rejects(w.callScoped({ object: "deal", id: DEAL, method: "setRole", args: { contactId: "con_1", role: "champion" } }), /cannot read deal/);
 });
 
-test("describe lists the new methods with their risk and the approval key each is held under", async () => {
+test("describe lists the new methods with their risk, and only replaceLineItems names an older approval key (M6)", async () => {
   const w = world([{ id: ADMIN, role: "admin" }]);
   w.as(ADMIN);
   const listed = async (object: string) => Object.fromEntries((await w.describe(object)).methods.map((m: { name: string; risk: string; heldAs?: string; allowed: boolean }) => [m.name, [m.risk, m.heldAs ?? null, m.allowed]]));
   const contact = await listed("contact");
   assert.deepEqual([contact.linkAccount, contact.unlinkAccount, contact.makePrimaryAccount, contact.merge, contact.undoMerge, contact.activities], [
-    ["write", null, true], ["dangerous", "canon_associations.unlink", true], ["write", null, true],
-    ["dangerous", "canon_duplicates.merge", true], ["dangerous", "canon_duplicates.undo", true], ["read", null, true],
+    ["write", null, true], ["dangerous", null, true], ["write", null, true], ["dangerous", null, true], ["dangerous", null, true], ["read", null, true],
   ]);
   const account = await listed("account");
-  assert.deepEqual([account.setParent, account.merge, account.undoMerge, account.activities], [["write", null, true], ["dangerous", "canon_duplicates.merge", true], ["dangerous", "canon_duplicates.undo", true], ["read", null, true]]);
+  assert.deepEqual([account.setParent, account.merge, account.undoMerge, account.activities, account.findPeopleStatus], [["write", null, true], ["dangerous", null, true], ["dangerous", null, true], ["read", null, true], ["read", null, true]]);
+  assert.deepEqual((await listed("deal")).replaceLineItems, ["dangerous", "canon_delete_record", true]);
   assert.equal(methodOf("deal", "activities")?.decl.risk, "read");
   assert.ok(Object.hasOwn(CORE_METHODS.lead, "activities") && Object.hasOwn(CORE_METHODS.custom, "activities"));
 });

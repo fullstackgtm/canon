@@ -4,6 +4,7 @@ import { api } from "../../../convex/_generated/api.js";
 import type { Id } from "../../../convex/_generated/dataModel.js";
 import { approvalArgsJson, type ApprovalMode } from "../../../convex/lib/mcpApproval.ts";
 import { isSelfHost } from "../../../convex/lib/integrationsAvailable.ts";
+import { isRetiredTool, RETIRED_TOOLS, retiredToolAnswer } from "../../../convex/lib/objects/retiredTools.ts";
 import { createMcpHandler, McpServer, isInputRequiredResult, inputRequired, acceptedContent, UrlElicitationRequiredError, type AuthInfo, type ServerContext, type ClientCapabilities } from "@modelcontextprotocol/server";
 import type { ConvexHttpClient } from "convex/browser";
 import type { RateKind } from "../api/v1/_rateLimit.ts";
@@ -11,7 +12,7 @@ import * as tools from "./_tools.ts";
 import { actionOf, canonTools, structuredResult, toolResultText, toolResultValue, toolErrorMessage, type CanonTool } from "./_canonTools.ts";
 
 export const CANON_INSTRUCTIONS = `This connection acts as its authenticated user in their workspace; call canon_whoami to identify the user, organization and role. Money is in cents; dates are YYYY-MM-DD. Picklists take option values from canon_describe_object, not labels. Grouped tools take { action, args }; each action is tagged [read], [write] or [dangerous]. Reuse idempotencyKey when retrying writes that accept it. Automation and customization proposals wait for a human to approve them in the app. If a tool error, unclear docs or a missing capability blocks you, report it with canon_feedback.
-Setting up a workspace: use canon_data_model to define objects, fields and pipelines (admin role), canon_members for owner ids, then record tools to create records. Set ownerId explicitly: only deals default to their creator. Propose workflows with canon_automations; build views and reports with canon_views and canon_reports. See get_docs and docs/remote-mcp.md, "Setting up a workspace".`;
+Setting up a workspace: use canon_data_model to define objects, fields and pipelines (admin role), canon_members for owner ids, then record tools to create records. Set ownerId explicitly: only deals default to their creator. Propose workflows with canon_automations; build views and reports with canon_views and canon_reports. Merges, links between people and companies, deal roles and finding people are record methods: canon_describe_object lists them, canon_call runs them. See get_docs and docs/remote-mcp.md, "Setting up a workspace".`;
 
 type Caller = Partial<Pick<AuthInfo, "token" | "clientId" | "extra">>;
 type Decision = { allowed: boolean; limit: number; resetSeconds: number };
@@ -95,9 +96,14 @@ export function createCanonMcpHandler({ clientFor, budgetFor, requestedMode = "a
       const stored = await convex.mutation(api.mcpApprovals.claim, { id, requested: requestedMode,
         ...(typeof input.continuationHash === "string" ? { continuationHash: input.continuationHash, approve: input.approve === true } : {}) });
       if (!stored) return { status: "denied", pendingActionId: id };
+      const target = canonTools.find(t => t.name === stored.tool);
+      if (!target) {
+        // A call held before its tool was retired: refused, never run as a method.
+        const message = isRetiredTool(stored.tool) ? `This approval was for ${stored.tool}, which was retired before it ran. ${retiredToolAnswer(stored.tool)}` : "Stored tool is no longer available; nothing ran.";
+        await convex.mutation(api.mcpApprovals.finish, { id, result: `Not run: ${message}` });
+        throw new Error(message);
+      }
       try {
-        const target = canonTools.find(t => t.name === stored.tool);
-        if (!target) throw new Error("Stored tool is no longer available.");
         if (createHash("sha256").update(approvalArgsJson(stored.args)).digest("hex") !== stored.argsHash) throw new Error("Stored arguments failed integrity verification.");
         const args = z.object(target.inputSchema).parse(stored.args);
         const result = await execute(target, convex, args, request, ctx, true);
@@ -186,6 +192,19 @@ export function createCanonMcpHandler({ clientFor, budgetFor, requestedMode = "a
           },
         );
       }
+      // A retired tool (convex/lib/objects/retiredTools.ts) is left out of tools/list. A call to one answers with the
+      // methods that replaced it, whatever it is passed, and runs nothing.
+      for (const name of Object.keys(RETIRED_TOOLS)) {
+        server.registerTool(name, { title: "Retired", description: "Retired: use canon_call.", inputSchema: z.looseObject({}), annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false } },
+          async () => ({ isError: true, content: [{ type: "text" as const, text: retiredToolAnswer(name)! }] }));
+      }
+      const handlers = server.server as unknown as { _getRequestHandler(method: "tools/list"): ((request: never, ctx: never) => Promise<{ tools: Array<{ name: string }> }>) | undefined };
+      const list = handlers._getRequestHandler("tools/list");
+      if (!list) throw new Error("The MCP server registered no tools/list handler.");
+      server.server.setRequestHandler("tools/list", async (request, ctx) => {
+        const listed = await list(request as never, ctx as never);
+        return { ...listed, tools: listed.tools.filter((t) => !isRetiredTool(t.name)) } as never;
+      });
       return server;
     },
     { legacy: "stateless", responseMode: "auto" },

@@ -3,7 +3,7 @@
  * and one person in the register, and the members a test names. `as` signs in as one of them. The job methods run
  * their real actions; every provider and model call is a stub that records what it was asked (`providerCalls`).
  */
-import { canSeeRecord, type Access, type ObjectRule } from "../convex/lib/access.ts";
+import { canSeeRecord, hiddenFields, may, type Access, type ObjectRule } from "../convex/lib/access.ts";
 import { findDuplicates } from "../convex/lib/objects/duplicates.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
@@ -41,6 +41,33 @@ const registerRow = (id: string) => {
   return { id, title: c.fullName, values: { fullName: c.fullName, title: c.title, accountId: c.accountId }, accountId: c.accountId, stream: null, updatedAt: c.updatedAt };
 };
 
+/**
+ * Activities the record service holds, found by their lookups: a note about Atlas and Ada, and one about the deal and
+ * Ada. None names a record a merge takes, so a merge moves none. Each row is the caller's: a role that cannot read
+ * notes sees none, and a field its role hides comes back without its value, as the scoped client returns them.
+ */
+const ACTIVITIES = [
+  { object: "note", id: "note_1", title: "Kickoff", createdAt: 3, updatedAt: "2026-12-01T00:00:00Z", values: { body: "Kickoff with Ada", accountId: "acc_1", contactId: "con_1", ownerId: OWNER } },
+  { object: "note", id: "note_2", title: "Pricing", createdAt: 2, updatedAt: "2026-12-01T00:00:00Z", values: { body: "Pricing call", dealId: DEAL, contactId: "con_1", ownerId: OWNER } },
+];
+/** The workspace a world() made last, for the record service's deal list. */
+let worldDb: ReturnType<typeof memoryDb> | null = null;
+type Filter = { field: string; op: string; value?: unknown };
+const matches = (f: Filter | undefined, value: unknown) => !f || (f.op === "in" ? (f.value as unknown[]).includes(value) : f.value === value);
+/** listObjects for the objects a timeline reads: the deal, as its row reads, and the activities above. */
+function objectRows(access: Access, object: string, filter: Filter | undefined) {
+  if (object === "deal") {
+    const deal = worldDb?.rows("deals").find((d) => d._id === "deals:d");
+    if (!deal || !may(access, "deal", "read") || !canSeeRecord(access, "deal", true, deal.primaryRepId)) return [];
+    const row = { id: DEAL, title: String(deal.name), values: { name: deal.name, ...(deal.companyId ? { companyId: deal.companyId } : {}) }, createdAt: 1, updatedAt: "2026-12-01T00:00:00Z" };
+    return matches(filter, filter?.field === "companyId" ? row.values.companyId : row.id) ? [row] : [];
+  }
+  if (!may(access, object, "read")) return [];
+  const hidden = hiddenFields(access, object);
+  return ACTIVITIES.filter((a) => a.object === object && canSeeRecord(access, object, true, a.values.ownerId) && matches(filter, filter?.field === "id" ? a.id : (a.values as Record<string, unknown>)[filter?.field ?? ""]))
+    .map(({ object: _object, values, ...row }) => ({ ...row, values: Object.fromEntries(Object.entries(values).filter(([k]) => !hidden.includes(k))) }));
+}
+
 /** What a test sets for the stubs: the email or phone a lookup finds, and whether the caller has ChatGPT connected. */
 export const stubs = { email: null as string | null, phone: null as string | null, llm: false };
 /** Every provider or model call the stubs answered. */
@@ -66,8 +93,8 @@ const M = loadConvex(["objects.ts", "records.ts", "dealCommittee.ts", "activityT
         const groups = findDuplicates(object as "account" | "contact", rows);
         return { groups: groups.slice(0, limit), total: groups.length };
       },
-      // No activity rows: an activity logged here is read from its edges, and a merge finds none to move.
-      listObjects: async () => read("listObjects", { rows: [], nextCursor: null, total: 0, projectedThrough: {} }),
+      // An activity logged here is not in this list: it is read from its edges.
+      listObjects: async (_ws: string, object: string, req: { filter?: Filter[] }) => read("listObjects", { rows: objectRows(caller.access, object, req.filter?.[0]), nextCursor: null, total: 0, projectedThrough: {} }),
       get: async (_ws: string, id: string) => {
         serviceReads.push("get");
         const account = ACCOUNTS.find((a) => a.id === id);
@@ -106,6 +133,7 @@ export function world(members: readonly Member[]) {
     canonEntities: [{ _id: DEAL, orgId: ORG, entityType: "opportunity", projectionTable: "deals", projectionId: "deals:d" }],
     deals: [{ _id: "deals:d", orgId: ORG, name: "Atlas renewal", primaryRepId: OWNER }],
   });
+  worldDb = db;
   const run = (ref: unknown, args: unknown): Promise<any> => {
     const parts = String(ref).split(".");
     return M[`${parts.slice(1, -1).join("/")}.ts`]![parts.at(-1)!]!.handler(ctx, args);

@@ -1,4 +1,5 @@
-import { allMethods, methodAction, methodOfAction } from "./objects/methods.ts";
+import { allMethods, methodAction, methodOfAction, type MethodKey } from "./objects/methods.ts";
+import { actionOfKey, isRetiredTool, RETIRED_TOOLS, retiredActionKey, retiredKeyOf, retiredMethodsOf } from "./objects/retiredTools.ts";
 
 export const APPROVAL_MODES = ["automatic", "agent", "elicitation", "browser"] as const;
 export type ApprovalMode = typeof APPROVAL_MODES[number];
@@ -9,21 +10,24 @@ export const CALL_TOOL = "canon_call";
 
 type ApprovalPolicy = { mode: ApprovalMode; overrides: Record<string, ApprovalMode> } | null;
 
+const dangerous = (key: MethodKey) => allMethods().find((m) => m.key === key)?.decl.risk === "dangerous";
+
 /**
- * The keys that name one action, when a method replaces an older tool's action (methods.ts `heldAs`, such as
- * canon_duplicates.merge): the old key, and the canon_call key of every method held as it (account.merge and
- * contact.merge are both canon_duplicates.merge). One action under several keys until the old tool is retired. A
- * `heldAs` that names a whole tool (canon_delete_record, which a line-item replacement does part of) holds the method
- * wherever that tool is held; a hold on the method does not hold the rest of that tool. Null for an action no method
- * is held as.
+ * The keys that name one dangerous action: its methods' canon_call keys, and an older key that holds them too. A
+ * method that does a retired tool's action (retiredTools.ts) is held by that action's old key, and by the key of every
+ * method that does the same action: account.merge and contact.merge are one action for approvals, as their old
+ * tool's merge was. A method whose declaration names a kept tool's key (heldAs: canon_delete_record) is held wherever that
+ * tool is; a hold on the method does not hold the rest of that tool. Null for an action no other key holds.
  */
 function actionKeys(tool: string, action?: string): { old: [tool: string, action?: string]; methods: string[] } | null {
-  if (!action) return null;
-  const heldAs = tool === CALL_TOOL ? methodOfAction(action)?.decl.heldAs : `${tool}.${action}`;
-  const methods = heldAs ? allMethods().filter((m) => m.decl.heldAs === heldAs).map(methodAction) : [];
-  if (!heldAs || !methods.length) return null;
-  const [oldTool, oldAction] = heldAs.split(".");
-  return { old: [oldTool!, oldAction], methods };
+  const method = tool === CALL_TOOL && action ? methodOfAction(action) : null;
+  if (method?.decl.heldAs) {
+    const [oldTool, oldAction] = method.decl.heldAs.split(".");
+    return { old: [oldTool!, oldAction], methods: allMethods().filter((m) => m.decl.heldAs === method.decl.heldAs).map(methodAction) };
+  }
+  const retired = method ? retiredKeyOf(method.key) : isRetiredTool(tool) ? { tool, action, methods: retiredMethodsOf(tool, action) } : null;
+  if (!retired || !retired.methods.length || !retired.methods.every(dangerous)) return null;
+  return { old: [retired.tool, retired.action], methods: retired.methods.map(actionOfKey) };
 }
 
 /** The override an admin set on one key's action alone; a key with no action is a whole tool, and its own key. */
@@ -36,9 +40,12 @@ const strictest = (modes: readonly ApprovalMode[]) => modes.reduce((a, m) => app
  * The workspace's mode for a tool call: the override on its action, else on its tool, else the workspace's default.
  * An action under several keys (actionKeys) has one mode, whichever key the call came by, so no key is a way around
  * another's hold. An override on the action itself, under any of its keys, is the admin's word on it: the strictest of
- * those wins, and may be looser than the default. With none, the old tool's settings stand as they did before any
- * method was held as it, and a whole canon_call override only tightens them: canon_call=browser holds the old action
- * too, and canon_call=automatic releases nothing the old tool's settings hold.
+ * those wins, and may be looser than the default. With none, the old key's settings stand as they did before any
+ * method did its action, and a whole canon_call override only tightens them: canon_call=browser holds the action too,
+ * and canon_call=automatic releases nothing the old key's settings hold.
+ *
+ * The retired tools' keys are read here as long as a workspace may still store one: a policy saved before M6 and not
+ * yet moved by retireOverrides holds exactly what it held.
  */
 export function workspaceMode(policy: ApprovalPolicy, tool: string, action?: string): ApprovalMode {
   const fallback = policy?.mode ?? "automatic";
@@ -49,6 +56,41 @@ export function workspaceMode(policy: ApprovalPolicy, tool: string, action?: str
   const old = override(policy, ...keys.old) ?? fallback;
   const call = policy?.overrides[CALL_TOOL];
   return call ? approvalMode(old, call) : old;
+}
+
+/** Whether an override key names a retired tool: the tool's own key, or one of its actions'. */
+const retiredKey = (key: string) => isRetiredTool(key.split(".")[0]!);
+
+/**
+ * A policy's overrides with every key that names a retired tool moved to the methods' keys (M6), and what moved.
+ * Each dangerous action takes the mode workspaceMode gives it under the old policy, on every method that does it, so
+ * no call is held less or more than before. Any other action of a retired tool, which no approval ever held, keeps its
+ * old setting on its methods' keys where they have none of their own. Keys that name no retired tool are untouched,
+ * and a policy with none comes back unchanged. Running it again changes nothing.
+ */
+export function retireOverrides(policy: NonNullable<ApprovalPolicy>): { overrides: Record<string, ApprovalMode>; moved: number; written: number } {
+  const old = Object.keys(policy.overrides).filter(retiredKey);
+  if (!old.length) return { overrides: policy.overrides, moved: 0, written: 0 };
+  const next: Record<string, ApprovalMode> = Object.fromEntries(Object.entries(policy.overrides).filter(([key]) => !retiredKey(key)));
+  let written = 0;
+  const write = (key: MethodKey, mode: ApprovalMode, force: boolean) => {
+    const name = `${CALL_TOOL}.${actionOfKey(key)}`;
+    if (!force && next[name] !== undefined) return;
+    if (next[name] !== mode) written++;
+    next[name] = mode;
+  };
+  for (const [tool, actions] of Object.entries(RETIRED_TOOLS)) {
+    const own = policy.overrides[tool];
+    for (const [action, { methods }] of Object.entries(actions)) {
+      const set = policy.overrides[retiredActionKey(tool, action)] ?? own;
+      if (set === undefined) continue;
+      if (methods.every(dangerous)) {
+        const mode = workspaceMode(policy, CALL_TOOL, actionOfKey(methods[0]!));
+        for (const key of methods) write(key, mode, true);
+      } else for (const key of methods) write(key, set, false);
+    }
+  }
+  return { overrides: next, moved: old.length, written };
 }
 
 export function approvalArgsJson(value: unknown): string {

@@ -9,7 +9,7 @@ import { METHOD_COVERS, methodCoverGaps } from "../src/app/mcp/_canonCallTool.ts
 import type { ModuleScope } from "../convex/lib/modules/scope.ts";
 import { ROLES } from "../modules/kernel/manifest.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
-import { DEAL, ORG, OWNER, providerCalls, stubs, world } from "./objectMethodsWorld.ts";
+import { DEAL, ORG, OWNER, providerCalls, stubs, world, type Member } from "./objectMethodsWorld.ts";
 
 const NO_DEAL_EDITS = [{ object: "deal", edit: false }];
 const setRole = (role: string) => ({ object: "deal", id: DEAL, method: "setRole", args: { contactId: "con_1", role } });
@@ -124,11 +124,11 @@ test("describe lists each object's methods, allowed by the caller's role", async
   assert.deepEqual(await allowed("contact"), {
     logActivity: true, related: true, duplicates: true, previewMerge: true, dismissDuplicates: true, linkAccount: true, unlinkAccount: true, makePrimaryAccount: true, merge: true, undoMerge: true, activities: true, findEmail: true, findPhone: true,
   });
-  assert.deepEqual(await allowed("account"), { logActivity: true, findPeople: true, related: true, dealRoles: true, duplicates: true, previewMerge: true, dismissDuplicates: true, setParent: true, merge: true, undoMerge: true, activities: true });
+  assert.deepEqual(await allowed("account"), { logActivity: true, findPeople: true, findPeopleStatus: true, related: true, dealRoles: true, duplicates: true, previewMerge: true, dismissDuplicates: true, setParent: true, merge: true, undoMerge: true, activities: true });
   assert.deepEqual(await allowed("lead"), { logActivity: true, activities: true });
   w.as("users:viewer");
   assert.deepEqual(await allowed("deal"), { setRole: false, removeRole: false, logActivity: true, regenerateState: false, roles: true, replaceLineItems: false, applyLineItemsAmount: false, activities: true });
-  assert.deepEqual(await allowed("account"), { logActivity: true, findPeople: false, related: true, dealRoles: true, duplicates: true, previewMerge: false, dismissDuplicates: false, setParent: true, merge: false, undoMerge: false, activities: true });
+  assert.deepEqual(await allowed("account"), { logActivity: true, findPeople: false, findPeopleStatus: true, related: true, dealRoles: true, duplicates: true, previewMerge: false, dismissDuplicates: false, setParent: true, merge: false, undoMerge: false, activities: true });
 });
 
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
@@ -260,6 +260,48 @@ test("the line-item methods admit exactly the roles the Products section's mutat
     assert.equal(byMethod.saved, byMutation.saved, `${method} as ${m.id}`);
     assert.equal(byMethod.allowed, byMutation.saved, `describe ${method} as ${m.id}`);
   }
+});
+
+test("findPeopleStatus reads what companyPeople.read reads, to the same members, before and after a run, and a hidden company as missing", async () => {
+  const members: Member[] = [
+    { id: "users:admin", role: "admin" }, { id: "users:rep", role: "rep" },
+    { id: "users:finder", role: "role_finder", capabilities: ["imports.run"] },
+    { id: "users:narrow", role: "role_narrow", capabilities: ["imports.run"], rules: [{ object: "contact", visibility: "own", unowned: false }] },
+    { id: "users:locked", role: "role_locked", capabilities: ["imports.run"], rules: [{ object: "contact", fields: [{ apiName: "email", level: "readOnly" }] }] },
+    { id: "users:noAccounts", role: "role_noaccounts", capabilities: ["imports.run"], rules: [{ object: "account", read: false }] },
+    { id: "users:hides", role: "admin", hides: ["acc_1"] },
+  ];
+  const w = world(members);
+  const status = { object: "account", id: "acc_1", method: "findPeopleStatus" };
+  const compare = async () => {
+    for (const { id } of members) {
+      for (const agent of [null, "claude"]) {
+        w.as(id, agent);
+        const direct = await outcome(w.fn("companyPeople.read", { accountId: "acc_1" }));
+        const byMethod = await outcome(w.callScoped(status), (r) => r.value);
+        // A company the caller does not see is refused by both, and the method says so as every method does (D4).
+        if (direct === "denied") assert.equal(byMethod, "denied", `${id} ${agent}`);
+        else assert.deepEqual(byMethod, direct, `findPeopleStatus as ${id} ${agent}`);
+        // describe never allows what the read refuses for the role.
+        if (direct === "denied" && id !== "users:hides") assert.equal((await w.describe("account")).methods.find((m: { name: string }) => m.name === "findPeopleStatus").allowed, false, id);
+      }
+    }
+  };
+  await compare();
+  w.as("users:admin");
+  assert.equal((await w.callScoped(findPeople(1000))).status, "started");
+  await compare();
+  w.as("users:admin");
+  const read = await w.callScoped(status);
+  assert.deepEqual([read.status, read.id, read.value.canFind, read.value.run?.status], ["done", "acc_1", true, "queued"]);
+  w.as("users:hides");
+  await assert.rejects(w.callScoped(status), /Record not found/);
+  // An admin viewing as a member reads it as that member.
+  await w.preview("users:admin", "users:rep");
+  w.as("users:admin");
+  const asRep = await w.callScoped(status);
+  assert.equal(asRep.value.canFind, false);
+  assert.equal(asRep.value.run, null);
 });
 
 test("deal.roles and account.dealRoles read what forDeal and forCompany read, to the same members", async () => {

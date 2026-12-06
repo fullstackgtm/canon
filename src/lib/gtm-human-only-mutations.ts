@@ -40,9 +40,9 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.accountHierarchy.undoFields": "undoing an applied field fix reverses a person's approval; it stays with the person who decides",
   "api.accountHierarchy.approveMerge": "approving a merge merges two companies in Canon as the approver; the hierarchy page is its only approval, and an agent never approves its own research",
   "api.accountHierarchy.undoMerge": "undoing an applied merge reverses a person's approval; it stays with the person who decides",
-  "api.associations.useCrmParent": "taking a CRM's parent over the one a person set in Canon is that person's call on the record page or the hierarchy page; an agent sets parents with set_parent",
-  "api.associations.useCrmCompany": "taking a CRM's company over what a person chose for someone in Canon is that person's call on the record page; an agent links a person's companies with canon_associations",
-  "api.dealCommittee.useCrmRole": "taking a CRM's deal role over the one a person set in Canon is that person's call on the deal page; an agent sets deal roles with canon_deal_roles",
+  "api.associations.useCrmParent": "taking a CRM's parent over the one a person set in Canon is that person's call on the record page or the hierarchy page; an agent sets parents with the account.setParent method",
+  "api.associations.useCrmCompany": "taking a CRM's company over what a person chose for someone in Canon is that person's call on the record page; an agent links a person's companies with the contact.linkAccount method",
+  "api.dealCommittee.useCrmRole": "taking a CRM's deal role over the one a person set in Canon is that person's call on the deal page; an agent sets deal roles with the deal.setRole method",
   "api.fieldClaims.useCrmValue": "taking a CRM's value over the one a person set on a deal field in Canon is that person's call on the deal page; an agent sets deal fields with canon_update_record",
   "api.fieldClaims.useCrmRecordValue": "taking a CRM's value over the one a person set on a company or person in Canon is that person's call on the record page; an agent sets their fields with canon_update_record",
   "api.crmDisagreements.useCrmValues": "handing fields people set in Canon back to a CRM is an admin's call on the write gate, made in the app",
@@ -176,7 +176,7 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.stripeActions.getAuthUrl": "starts the Stripe App install in a person's browser, where they approve read access on Stripe's own page",
   "api.stripeBookings.approve": "a person's approval of the closed-won deals a Stripe import proposes; agents read the proposal with api.stripeBookings.preview",
   "api.stripeActions.connect": "stores the workspace's Stripe key, which reads its billing data; an admin or manager pastes it",
-  // Deepline is the workspace's own account: agents use it through canon_find_contact_info, never connect it.
+  // Deepline is the workspace's own account: agents use it through the contact.findEmail method, never connect it.
   "api.deepline.connect": "stores the workspace's Deepline API key, which spends that Deepline account's credits; an admin or manager pastes it",
   "api.deepline.disconnect": "turns off Deepline for the workspace's email lookups and drops its key; an admin or manager's call",
 };

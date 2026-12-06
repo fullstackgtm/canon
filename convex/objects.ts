@@ -982,7 +982,7 @@ const party = (call: Run) => call.object as Party;
  * The methods that run in an action after admitAction admits them: each job, and each read or write whose function is
  * an action. Every other method runs in one mutation, in callAs.
  */
-type InAction = JobMethodKey | "deal.roles" | "account.dealRoles" | `${MethodObject}.activities`
+type InAction = JobMethodKey | "deal.roles" | "account.dealRoles" | "account.findPeopleStatus" | `${MethodObject}.activities`
   | `${Party}.${"related" | "duplicates" | "previewMerge" | "dismissDuplicates" | "merge" | "undoMerge"}`
   | "contact.linkAccount" | "contact.unlinkAccount" | "contact.makePrimaryAccount" | "account.setParent";
 const related: Runner = async (ctx, call) => ({ status: "done", id: recordOf(call), value: await ctx.runAction(api.associations.related, { object: party(call), id: recordOf(call) }) });
@@ -1049,6 +1049,7 @@ const ACTION_RUNNERS: Record<InAction, Runner> = {
   "contact.findEmail": async (ctx, call) => ({ status: "done", id: recordOf(call), value: await ctx.runAction(api.records.findEmail, { accountId: String(call.args.accountId), contactId: recordOf(call) }) }),
   "contact.findPhone": async (ctx, call) => ({ status: "done", id: recordOf(call), value: await ctx.runAction(api.records.findPhone, { accountId: String(call.args.accountId), contactId: recordOf(call) }) }),
   "deal.roles": async (ctx, call) => ({ status: "done", id: recordOf(call), value: await ctx.runAction(api.dealCommittee.forDeal, { streamId: recordOf(call) }) }),
+  "account.findPeopleStatus": async (ctx, call) => ({ status: "done", id: recordOf(call), value: await ctx.runAction(api.companyPeople.read, { accountId: recordOf(call) }) }),
   "account.dealRoles": async (ctx, call) => ({
     status: "done", id: recordOf(call),
     value: await ctx.runAction(api.dealCommittee.forCompany, {
