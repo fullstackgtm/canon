@@ -9,8 +9,9 @@ import { accountExternalIds, contactExternalIds } from "../convex/lib/canon/iden
 import {
   copyRegisterEmailStatus, emailStatusOn, ledgerOwnerRow, standing, streamState, writeParty, writeRecordEdit, type PartyWriteResult, type RecordPatch,
 } from "../convex/lib/canon/partyLedger.ts";
-import type { FoldState } from "../convex/lib/objects/fold.ts";
-import { EMAIL_STATUSES } from "../convex/lib/objects/registry.ts";
+import { project, type FoldState } from "../convex/lib/objects/fold.ts";
+import { EMAIL_STATUSES, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
+import { DEFAULT_POLICY, policyFor } from "../convex/lib/canon/policy.ts";
 import { memory, ORG, type Memory } from "./support/partyMemory.ts";
 
 // Appendix C of docs/object-contract.md: I2 to I5 and I8, over the account edit both write paths make (writeRecordEdit).
@@ -156,13 +157,13 @@ test("I8: the ledger path admits an account edit exactly when records.edit admit
 });
 
 const statusOp = gs.record({
-  kind: gs.sampledFrom(["lookup", "person", "fill", "copy", "staleCopy"] as const),
+  kind: gs.sampledFrom(["lookup", "person", "copy", "staleCopy", "retry"] as const),
   status: gs.sampledFrom<string | null>([...EMAIL_STATUSES, null]),
-  /** A lookup's or a person's ledger write failed after the record service took it, and nobody retried. */
+  /** A lookup's or a person's ledger write failed after the record service took it: the person was told it was not saved. */
   lost: gs.booleans(),
 });
 
-test("W4: a worked contact's emailStatus is the register's after every write that lands and every backfill copy, whatever failed before and however far apart the two clocks are", async () => {
+test("W4: a worked contact's emailStatus is the register's once every write that failed is retried, after any backfill copies and however far apart the two clocks are", async () => {
   await hegel.testAsync(async (tc) => {
     const m = memory();
     const recordId = "con_ada";
@@ -172,42 +173,95 @@ test("W4: a worked contact's emailStatus is the register's after every write tha
     let service = 10_000;
     const convex = () => service + offset;
     await writeParty(m.stores, { orgId: ORG, object: "contact", streamId, now: convex(), values: { fullName: "Ada" }, source: { kind: "import", ref: `record:contact:${recordId}`, actorId: "record-service", validFrom: service } });
-    // The register row's emailStatus and when it last changed (its fieldUpdatedAt); every write reaches it before the ledger.
+    // The register row's emailStatus and when it last changed (its fieldUpdatedAt). While the record service is older than
+    // 1.57.0 every write reaches it before the ledger; after, the projector writes the stream's value back.
     const row: { status: string | null; at: number } = { status: null, at: service };
     const copy = (read = row) => copyRegisterEmailStatus(m.stores, { orgId: ORG, row: { recordId, streamId, emailStatus: read.status, at: read.at }, now: convex() });
-    /** A write as editPartyRecord makes it: the row first, then the ledger dated at the row's commit. */
+    /** Writes the person was told failed, which they retry: the record service replays its first answer, the ledger lands it. */
+    const failed: Array<() => Promise<void>> = [];
     const write = async (i: number, op: { kind: string; status: string | null; lost: boolean }) => {
       const at = ++service;
       if (row.status !== op.status) Object.assign(row, { status: op.status, at });
-      if (op.lost) return;
-      // A lookup always has a verdict; only a person clears one.
-      await writeRecordEdit(m.stores, {
-        orgId: ORG, object: "contact", recordId, streamId, patch: { emailStatus: op.status }, userId: "u1", key: `k${i}`, now: convex(), keptAt: at,
-        ...(op.kind === "lookup" ? { found: { provider: "treg", callId: `call${i}` } } : {}),
-      });
-      await agrees();
+      const land = async () => {
+        await writeRecordEdit(m.stores, {
+          orgId: ORG, object: "contact", recordId, streamId, patch: { emailStatus: op.status }, userId: "u1", key: `k${i}`, now: convex(), keptAt: at,
+          ...(op.kind === "lookup" ? { found: { provider: "treg", callId: `call${i}` } } : {}),
+        });
+      };
+      if (op.lost) failed.push(land);
+      else await land();
     };
     const agrees = async () => {
+      if (failed.length) return;
       const on = emailStatusOn(await m.stores.defWith(ORG, "contact", {}), (await streamState(m.stores.objects, streamId)) as FoldState);
       assert.equal(on.resolved ? on.value : null, row.status);
     };
+    const retry = async () => {
+      for (const land of failed.splice(0)) await land();
+    };
     for (const [i, op] of tc.draw(gs.arrays(statusOp, { maxSize: 10 })).entries()) {
-      if (op.kind === "copy") {
-        await copy();
-        await agrees();
-      } else if (op.kind === "staleCopy") {
+      if (op.kind === "copy") await copy();
+      else if (op.kind === "retry") await retry();
+      else if (op.kind === "staleCopy") {
         // The backfill read the row, then a write landed on both stores, then its copy ran.
         const read = { ...row };
         await write(i, { ...op, kind: "person", lost: false });
         await copy(read);
-        await agrees();
-      } else if (op.kind === "fill") {
-        // An upsert fills an empty status on the row alone.
-        if (row.status === null && op.status !== null) Object.assign(row, { status: op.status, at: ++service });
-      } else if (op.kind === "person" || op.status !== null) await write(i, op);
+      } else if (op.kind === "person" || op.status !== null) await write(i, op); // a lookup always has a verdict; only a person clears one
+      await agrees();
       service += tc.draw(gs.integers({ minValue: 0, maxValue: 3 }));
     }
+    await retry();
     await copy();
     await agrees();
   }, settings);
+});
+
+const factOp = gs.record({
+  kind: gs.sampledFrom(["person", "lookup", "seed", "copy"] as const),
+  status: gs.sampledFrom<string | null>([...EMAIL_STATUSES, null]),
+  /** Valid time, in any order: a copy is dated at its row's change, which can be older than what the stream holds. */
+  at: gs.integers({ minValue: 0, maxValue: 20 }),
+});
+
+test("W4: a contact's emailStatus is a person's edit while it is the newest fact, else the newest lookup's verdict, else the newest copy; with no lookup it resolves as every other field does", async () => {
+  await hegel.testAsync(async (tc) => {
+    const m = memory();
+    const recordId = "con_ada";
+    const streamId = await ensureEntity(m.factStore, { orgId: ORG, entityType: "contact", projectionTable: "recordContacts", projectionId: recordId, externalIds: contactExternalIds({ recordId }) });
+    await writeParty(m.stores, { orgId: ORG, object: "contact", streamId, now: 1, values: { fullName: "Ada" }, source: { kind: "import", ref: "csv:seed", actorId: "u1", validFrom: 0 } });
+    const facts: Array<{ kind: "person" | "lookup" | "seed" | "copy"; status: string | null; at: number; seen: number }> = [];
+    let now = 1;
+    let seeded = false;
+    for (const [i, op] of tc.draw(gs.arrays(factOp, { minSize: 1, maxSize: 8 })).entries()) {
+      // A lookup always has a verdict, and a stream is seeded from its row once.
+      if ((op.kind === "lookup" && op.status === null) || (op.kind === "seed" && seeded)) continue;
+      seeded ||= op.kind === "seed";
+      const values = { emailStatus: op.status };
+      const source = op.kind === "person" ? { kind: "user" as const, userId: "u1", key: `p${i}`, at: op.at }
+        : op.kind === "lookup" ? { kind: "enrichment" as const, lookup: { provider: "treg", callId: `call${i}` }, userId: "u1", key: `l${i}`, at: op.at }
+          : { kind: "import" as const, ref: op.kind === "seed" ? `record:contact:${recordId}` : `register:contact:${recordId}`, actorId: "record-service", validFrom: op.at };
+      await writeParty(m.stores, { orgId: ORG, object: "contact", streamId, now: ++now, values, source, partial: true, reassert: true });
+      facts.push({ ...op, seen: now });
+    }
+    const newer = (a: { at: number; seen: number }, b: { at: number; seen: number }) => a.at - b.at || a.seen - b.seen;
+    const newest = (kinds: readonly string[]) => facts.filter((f) => kinds.includes(f.kind)).sort((a, b) => newer(b, a))[0];
+    const top = newest(["person", "lookup", "seed", "copy"]);
+    const expected = !top ? null : top.kind === "person" ? top.status : (newest(["lookup"]) ?? newest(["seed", "copy"]))!.status;
+    const state = (await streamState(m.stores.objects, streamId)) as FoldState;
+    const def = await m.stores.defWith(ORG, "contact", {});
+    const on = emailStatusOn(def, state);
+    assert.equal(on.resolved ? on.value : null, expected);
+    // With no lookup on the stream, the field resolves exactly as it does under the default policy, as on main.
+    if (!facts.some((f) => f.kind === "lookup")) {
+      // The same fold under another object's name takes the default policy for every field.
+      assert.equal(project({ ...def, apiName: "anyOther" }, state).values.emailStatus, on.value);
+    }
+  }, settings);
+});
+
+test("only a contact's emailStatus resolves by a policy of its own", () => {
+  for (const [object, def] of Object.entries(STANDARD_OBJECTS)) {
+    for (const f of def.fields) assert.equal(policyFor(object, f.apiName) === DEFAULT_POLICY, !(object === "contact" && f.apiName === "emailStatus"), `${object}.${f.apiName}`);
+  }
 });

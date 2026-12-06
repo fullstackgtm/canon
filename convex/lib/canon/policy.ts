@@ -104,6 +104,27 @@ export const DEFAULT_POLICY: AttributePolicy = {
   contestWindowMs: 30 * 24 * 60 * 60 * 1000,
 };
 
+/**
+ * A field whose value is the verdict of a check (a contact's emailStatus, from a work-email lookup): the newest
+ * check's verdict wins over a value copied from elsewhere. A check files its verdict as `enrichment`, and copies of
+ * the field are `import` (a stream's seed from its register row, records:backfillContactEmailStatus), so for this
+ * field enrichment ranks above import. The whole order: a person's edit while it is the newest fact (rule 1), else the
+ * newest check's verdict, else the newest copy. Between two checks the newer valid time wins (one source kind).
+ */
+export const CHECK_VERDICT_POLICY: AttributePolicy = { ...DEFAULT_POLICY, tier: { enrichment: SOURCE_TIER.import + 5 } };
+
+/** Fields resolved by a policy of their own, by object and field apiName (a standard field's fieldId). Every other field takes DEFAULT_POLICY. */
+const FIELD_POLICIES: Readonly<Record<string, Readonly<Record<string, AttributePolicy>>>> = {
+  contact: { emailStatus: CHECK_VERDICT_POLICY },
+};
+
+/** The policy a field of `object` resolves by (lib/objects/fold.ts project). */
+export const policyFor = (object: string, field: string): AttributePolicy =>
+  (Object.hasOwn(FIELD_POLICIES, object) && Object.hasOwn(FIELD_POLICIES[object], field) ? FIELD_POLICIES[object][field] : DEFAULT_POLICY);
+
+/** Whether a field's value is the verdict of a check (CHECK_VERDICT_POLICY): a lookup sets it, a spreadsheet does not. */
+export const isCheckVerdict = (object: string, field: string): boolean => policyFor(object, field) === CHECK_VERDICT_POLICY;
+
 const tierOf = (p: AttributePolicy, k: SourceKind) => p.tier?.[k] ?? SOURCE_TIER[k];
 /** When the fact became true (valid time), else when Canon learned it. */
 export const effectiveTime = (f: Pick<FactLike, "validFrom" | "observedAt">) => f.validFrom ?? f.observedAt;

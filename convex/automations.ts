@@ -844,7 +844,7 @@ async function judge(
   access: () => Promise<Access | null>, now: number,
 ): Promise<Verdict> {
   const def = await r.defOf(rule.object);
-  if (!mayTrigger(rule.trigger, def, row.version, body)) return { kind: "none" };
+  if (!mayTrigger(rule.trigger, def, row.version, body, row.source)) return { kind: "none" };
   const st = await r.statesAt(row.streamId, row.version, row.observedAt);
   if (!st) return { kind: "none" };
   if (st === "too_long") return { kind: "skipped", reason: TOO_LONG };
@@ -1492,7 +1492,7 @@ export const replayPage = internalQuery({
       const origin = entryOrigin(row.source, row.actor);
       if (!origin.ok) {
         // Only an entry that is the trigger's kind of change is worth saying was skipped.
-        if (mayTrigger(args.trigger, def, row.version, body)) out.skipped.push({ reason: origin.reason === "depth" ? "depth" : "integration", at: row.observedAt });
+        if (mayTrigger(args.trigger, def, row.version, body, row.source)) out.skipped.push({ reason: origin.reason === "depth" ? "depth" : "integration", at: row.observedAt });
         continue;
       }
       // A rule's own writes never start it again.

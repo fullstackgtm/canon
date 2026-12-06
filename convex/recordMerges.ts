@@ -236,7 +236,7 @@ export const preview = action({
       object: a.object,
       fields: listed.map((f) => ({ apiName: f.apiName, label: f.label, fixed: !pickable.includes(f.apiName) })),
       records,
-      picks: defaultPicks(pickable, records),
+      picks: defaultPicks(pickable, records, a.object),
     };
   },
 });

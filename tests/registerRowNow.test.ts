@@ -114,32 +114,40 @@ async function people(n: number) {
 
 const tally = (outcomes: Array<Record<string, string>>, key: string) => outcomes.reduce<Record<string, number>>((t, o) => ({ ...t, [o[key]]: (t[o[key]] ?? 0) + 1 }), {});
 
-test("a person's emailStatus stays the register's in a read, and the backfill copies it so the check reports it equal, with no record event", async () => {
-  const w = await people(1);
+test("a backfill run over worked contacts after the narrow step queues no webhook delivery and no rule run, and a read takes the copied status", async () => {
+  const w = await people(3);
   signedIn = await w.db.get("users:admin");
   const read = () => files["objects.ts"]!.registerRowNow!.handler(w.ctx(), { object: "contact", id: "con_0", stream: w.streams[0], version: 0 });
   assert.equal((await read()).values.title, "CTO");
-  const rows = [w.row(0, "valid")];
-  assert.deepEqual(tally((await w.check(rows)).outcomes, "verdict"), { missing: 1 });
-  assert.deepEqual(tally((await w.copy(rows)).outcomes, "outcome"), { copied: 1 });
-  assert.deepEqual(tally((await w.check(rows)).outcomes, "verdict"), { equal: 1 });
-  assert.equal(Object.hasOwn((await read()).values, "emailStatus"), false, "a copied status is still read from the register");
-  assert.deepEqual(await w.fanout(), { deliveries: [], runs: 0 }, "a copy is no change of the record to a webhook or a rule");
-  assert.deepEqual(tally((await w.copy(rows)).outcomes, "outcome"), { same: 1 }, "a second run copies nothing");
+  const rows = w.streams.map((_, i) => w.row(i, "valid"));
+  assert.deepEqual(tally((await w.check(rows)).outcomes, "verdict"), { missing: 3 });
+  assert.deepEqual(tally((await w.copy(rows)).outcomes, "outcome"), { copied: 3 });
+  assert.deepEqual(tally((await w.check(rows)).outcomes, "verdict"), { equal: 3 });
+  assert.equal((await read()).values.emailStatus, "valid", "the stream's status is read like any other field");
+  assert.deepEqual(await w.fanout(), { deliveries: [], runs: 0 }, "a copy of the register's value is no change of the record to a webhook or a rule");
+  assert.deepEqual(tally((await w.copy(rows)).outcomes, "outcome"), { same: 3 }, "a second run copies nothing");
 });
 
-test("a lookup's ledger half queues the events it did before emailStatus reached the ledger: one update for a found email, none for a miss", async () => {
+test("a lookup is one entry under its provider call: a hit sends one update naming the email and its status, a miss one naming the status, each one rule run", async () => {
   const w = await people(1);
   const found = { provider: "treg:hunter", callId: "providerCalls:1" };
   const lookup = (patch: Record<string, string>, key: string) => files["canon.ts"]!.saveRecordEdit!.handler(w.ctx(), {
     orgId: "org", userId: "users:admin", object: "contact", recordId: "con_0", patch, idempotencyKey: key, streamId: w.streams[0], found, keptAt: Date.now(),
   });
+  const entries = () => w.db.rows("ledgerEntries").filter((e: any) => e.streamId === w.streams[0]).length;
+  const before = entries();
   await lookup({ email: "ada.l@acme.test", emailStatus: "valid" }, "hit");
+  assert.equal(entries(), before + 1);
   const hit = await w.fanout();
-  assert.deepEqual(hit.deliveries.map((d) => [d.event, d.changedFields]), [["record.updated", ["email"]]]);
+  assert.deepEqual(hit.deliveries.map((d) => [d.event, d.changedFields]), [["record.updated", ["email", "emailStatus"]]]);
   assert.equal(hit.runs, 1);
   await lookup({ emailStatus: "invalid" }, "miss");
-  assert.deepEqual(await w.fanout(), { deliveries: [], runs: 0 });
+  const miss = await w.fanout();
+  assert.deepEqual(miss.deliveries.map((d) => [d.event, d.changedFields]), [["record.updated", ["emailStatus"]]]);
+  assert.equal(miss.runs, 1);
+  // A record's history names the provider call, not the person's own edit.
+  const last: any = w.db.rows("ledgerEntries").filter((e: any) => e.streamId === w.streams[0]).sort((x: any, y: any) => y.version - x.version)[0];
+  assert.deepEqual([last.source.kind, last.source.ref], ["enrichment", "treg:hunter:providerCalls:1"]);
 });
 
 /** `n` more entries on a stream, and its hot row gone, so a read folds them all. */

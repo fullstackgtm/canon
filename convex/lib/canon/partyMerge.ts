@@ -23,7 +23,7 @@ import { foldAll, project, type FieldFold, type FoldState, type MergedRecord, ty
 import { repointEdges, restoreEdges, type EdgeContext, type EdgeStore, type TouchedEdge } from "../objects/associations.ts";
 import { save, WRITE_FOLD_CAP, type SaveResult } from "../objects/write.ts";
 import type { FieldValue, ResolvedObjectDef } from "../objects/registry.ts";
-import { resolveAttribute } from "./policy.ts";
+import { isCheckVerdict, resolveAttribute } from "./policy.ts";
 import { isRegisterKept, promoteRecord, writeParty, type PartyObject, type PartyStores, type RecordAccountSnapshot, type RecordContactSnapshot } from "./partyLedger.ts";
 
 /** Records one merge takes: the survivor and at most eight others. */
@@ -102,19 +102,26 @@ const AGENT_KINDS: ReadonlySet<string> = new Set(["agent_run", "enrichment", "ca
 /**
  * The record whose value each field keeps by default: the most recent non-empty value, except that an
  * agent's value never wins over a person's, a CRM's or an import's. Ties go to the earlier record (the
- * survivor first). Returns field -> record id.
+ * survivor first). A check's verdict (CHECK_VERDICT_POLICY, a contact's emailStatus) picks as it resolves: the newest value
+ * when a person set it, else the newest lookup's, else the newest. Returns field -> record id.
  */
-export function defaultPicks(fields: readonly string[], records: ReadonlyArray<{ id: string; cells: Readonly<Record<string, MergeCell>> }>): Record<string, string> {
+export function defaultPicks(fields: readonly string[], records: ReadonlyArray<{ id: string; cells: Readonly<Record<string, MergeCell>> }>, object?: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const field of fields) {
     const filled = records.flatMap((r) => {
       const cell = r.cells[field];
       return cell && cell.value !== null && cell.value !== "" ? [{ id: r.id, cell }] : [];
     });
-    const trusted = filled.filter((c) => !AGENT_KINDS.has(c.cell.sourceKind ?? ""));
-    const pool = trusted.length ? trusted : filled;
-    let best = pool[0];
-    for (const c of pool) if ((c.cell.at ?? 0) > (best.cell.at ?? 0)) best = c;
+    const newest = (pool: typeof filled) => pool.reduce<(typeof filled)[number] | undefined>((b, c) => (!b || (c.cell.at ?? 0) > (b.cell.at ?? 0) ? c : b), undefined);
+    let best: (typeof filled)[number] | undefined;
+    if (object !== undefined && isCheckVerdict(object, field)) {
+      const top = newest(filled);
+      const checks = filled.filter((c) => c.cell.sourceKind === "enrichment");
+      best = top?.cell.sourceKind === "user" || !checks.length ? top : newest(checks);
+    } else {
+      const trusted = filled.filter((c) => !AGENT_KINDS.has(c.cell.sourceKind ?? ""));
+      best = newest(trusted.length ? trusted : filled);
+    }
     if (best) out[field] = best.id;
   }
   return out;

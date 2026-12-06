@@ -9,7 +9,7 @@
  * pending proposals. That is everything `resolveAttribute` reads, so a save
  * costs work proportional to the fields it touches, not to their history.
  */
-import { AUTO_ACCEPT, effectiveTime, resolveAttribute, sameValue, type FactLike, type FieldState, type SourceKind } from "../canon/policy.ts";
+import { AUTO_ACCEPT, effectiveTime, policyFor, resolveAttribute, sameValue, type FactLike, type FieldState, type SourceKind } from "../canon/policy.ts";
 import type { FieldId, FieldValue, ResolvedObjectDef } from "./registry.ts";
 
 export type EntrySource = { kind: SourceKind; ref: string };
@@ -332,7 +332,7 @@ export type ProjectedRow = {
 
 /**
  * The row a user reads. Each field resolves with `resolveAttribute` over its
- * candidates. System fields are the row's own timestamps; formula fields are
+ * candidates, by its own policy when it has one (policyFor). System fields are the row's own timestamps; formula fields are
  * computed elsewhere (CP7), so neither appears in `values`.
  */
 export function project(def: ResolvedObjectDef, state: FoldState): ProjectedRow {
@@ -340,7 +340,7 @@ export function project(def: ResolvedObjectDef, state: FoldState): ProjectedRow 
   const meta: Record<string, FieldMeta> = {};
   for (const field of def.fields) {
     if (field.system || field.type === "formula") continue;
-    const resolution = resolveAttribute((state.fields[field.fieldId]?.candidates ?? []).map(asFactLike));
+    const resolution = resolveAttribute((state.fields[field.fieldId]?.candidates ?? []).map(asFactLike), policyFor(def.apiName, field.apiName));
     values[field.fieldId] = resolution.value;
     meta[field.fieldId] = { state: resolution.state, factId: resolution.factId, sourceKind: resolution.sourceKind };
   }

@@ -23,9 +23,10 @@ function renderAccounts(query = "") {
     "next/navigation": { useRouter: () => ({}), useSearchParams: () => new URLSearchParams(currentQuery) },
     "convex/react": { useAction: () => empty, useQuery: (ref: unknown) => ref === "describe" ? { canCreate: false } : null, useQueries: () => ({}) },
     "../../../../convex/_generated/api": { api: {
-      objects: { describe: "describe" }, records: {}, researchSessions: {}, icpVersions: {}, icpsInterface: {}, users: {}, signals: {},
+      objects: { describe: "describe" }, records: {}, researchSessions: {}, icpVersions: {}, icpsInterface: {}, users: {}, signals: {}, signalBacktest: {},
     } },
     "../../../../convex/lib/fitExplain": {},
+    "../../../../convex/lib/signalBacktest": { priorityTier: () => "nurture", TIER_PLAY: {} },
     "../../../../convex/lib/signals/heat": { heatChunks: () => [] },
     "../../../../convex/lib/chartBins": { FIT_BANDS: [], HEAT_BANDS: [], SIZE_BANDS: [] },
     "@/components/dashboard": {

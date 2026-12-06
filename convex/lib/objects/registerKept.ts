@@ -1,23 +1,50 @@
 /**
- * Fields the record service's register still keeps beside the ledger (docs/object-contract.md W4): a contact's
- * emailStatus until the narrow step. Both stores take each write, and every reader takes the register's value.
+ * Fields the record service's register keeps beside the ledger, and what a workspace sees of a change to them
+ * (docs/object-contract.md W4).
  *
- * Until the projector owns such a field, its ledger copy is bookkeeping for the migration, not a change of the record.
+ * A contact's emailStatus was one until W4's narrow step (record service contract 1.58.0), when the projector took it
+ * over. The list is empty now. The mechanism stays for the next field moved the same way (W5): while a field is listed,
+ * both stores take each write, every reader takes the register's value, and its ledger copy is bookkeeping for the
+ * migration, not a change of the record.
+ *
  * Everything that shows a workspace its ledger entries (record webhooks, automation triggers, module watches and a
- * record's history) reads an entry through `outwardBody`, so a change to one of these fields reaches none of them.
+ * record's history) reads an entry through `outwardBody`. tests/registerKeptCensus.test.ts fails on a reader that
+ * does not.
  */
-import type { EntryBody } from "./fold.ts";
+import type { EntryBody, EntrySource } from "./fold.ts";
 
-const REGISTER_KEPT: Readonly<Record<string, readonly string[]>> = { contact: ["emailStatus"] };
+const REGISTER_KEPT: Readonly<Record<string, readonly string[]>> = {};
 
 /** A register-kept field is a standard field, so its fieldId is its apiName. */
 export const isRegisterKept = (object: string, field: string): boolean => REGISTER_KEPT[object]?.includes(field) ?? false;
 
+/** The record service contract whose projector owns the handed-over fields: records/edit and upserts of them on a linked row are refused. */
+export const HANDOVER_CONTRACT = "1.58.0";
+
 /**
- * An entry's body without its changes to register-kept fields, or null when those were all it changed. A body with
- * no field changes (a lifecycle entry, an empty assert) passes through.
+ * Fields the register kept beside the ledger until the projector took them over at HANDOVER_CONTRACT. Convex still
+ * sends one to an older record service, and to the register row of a record nobody has worked (no stream), which keeps
+ * it there. Each ledger write of one is dated at the record service's commit of the edit, so the stream and the row
+ * order it on one clock (lib/canon/partyLedger.ts copyRegisterEmailStatus).
  */
-export function outwardBody(object: string, body: EntryBody): EntryBody | null {
+const HANDED_OVER: Readonly<Record<string, readonly string[]>> = { contact: ["emailStatus"] };
+
+export const isHandedOver = (object: string, field: string): boolean => HANDED_OVER[object]?.includes(field) ?? false;
+
+/**
+ * A copy of a register row's value onto its stream (`import` under `register:<object>:<id>`,
+ * records:backfillContactEmailStatus): the register already showed that value, so the copy changes nothing a
+ * workspace sees.
+ */
+export const isRegisterCopy = (source: Pick<EntrySource, "kind" | "ref">): boolean => source.kind === "import" && source.ref.startsWith("register:");
+
+/**
+ * An entry's body as a workspace sees it: null for a copy from the register, else without its changes to
+ * register-kept fields, and null when those were all it changed. A body with no field changes (a lifecycle entry, an
+ * empty assert) passes through.
+ */
+export function outwardBody(object: string, body: EntryBody, source: Pick<EntrySource, "kind" | "ref">): EntryBody | null {
+  if (isRegisterCopy(source)) return null;
   if (!REGISTER_KEPT[object]?.length) return body;
   if (body.kind === "assert") {
     const assertions = body.assertions.filter((a) => !isRegisterKept(object, a.fieldId));

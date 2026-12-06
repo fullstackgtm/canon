@@ -113,7 +113,11 @@ export type SaveCommand =
    * `reassert`: the source's values are appended even where it already said them, dated `validFrom`, so they win
    * as of then (a value its source is the authority for, or one a person chose in a conflict).
    */
-  | { op: "update"; streamId: string; values: Record<string, unknown>; expectedVersion?: number; validFrom?: number; partial?: true; reassert?: true }
+  | {
+    op: "update"; streamId: string; values: Record<string, unknown>; expectedVersion?: number; validFrom?: number; partial?: true; reassert?: true;
+    /** A valid time for some fields (by apiName) in place of `validFrom`: a field dated on another clock than the rest of the patch. */
+    validFromOf?: Readonly<Record<string, number>>;
+  }
   | { op: "delete" | "restore"; streamId: string; expectedVersion?: number }
   /**
    * Accept or reject proposals. A decision names a pending fact, or carries a
@@ -161,7 +165,7 @@ export async function save(store: ObjectStore, ctx: SaveContext, cmd: SaveComman
   /** The values the update carries, as its source said them: what a CRM's disagreement records. */
   let carried = new Map<string, FieldValue>();
   if (cmd.op === "update") {
-    const gated = coerceAndGate(ctx, cmd.values, "update", cmd.validFrom);
+    const gated = coerceAndGate(ctx, cmd.values, "update", cmd.validFrom, cmd.validFromOf);
     if (!Array.isArray(gated)) return gated;
     carried = new Map(gated.map((a) => [a.fieldId, a.value]));
     assertions = await dropAliases(store, ctx, gated, cmd.streamId);
@@ -628,18 +632,25 @@ async function create(store: ObjectStore, ctx: SaveContext, cmd: Extract<SaveCom
   return append(store, ctx, null, body, ctx.alwaysKeepHotRow !== false, streamId);
 }
 
-function coerceAndGate(ctx: Pick<SaveContext, "def" | "source" | "mayWrite" | "confidence" | "evidence"> & { now?: number }, values: Record<string, unknown>, mode: "create" | "update", validFrom: number | undefined): Assertion[] | SaveResult {
+function coerceAndGate(
+  ctx: Pick<SaveContext, "def" | "source" | "mayWrite" | "confidence" | "evidence"> & { now?: number }, values: Record<string, unknown>, mode: "create" | "update",
+  validFrom: number | undefined, validFromOf?: Readonly<Record<string, number>>,
+): Assertion[] | SaveResult {
   const coerced = coerce(ctx.def, values, { mode, rules: ruleModeFor(ctx.source.kind), ...(ctx.now !== undefined ? { now: ctx.now } : {}) });
   if (!coerced.ok) return { status: "invalid", errors: coerced.errors };
   const denied = Object.keys(values).filter((apiName) => ctx.mayWrite && !ctx.mayWrite(apiName));
   if (denied.length) return { status: "invalid", errors: denied.map((field) => ({ field, message: `${ctx.source.kind} may not write ${field}` })) };
-  return coerced.values.map((c) => ({
-    fieldId: c.fieldId,
-    value: c.value,
-    ...(validFrom !== undefined ? { validFrom } : {}),
-    ...(ctx.confidence !== undefined ? { confidence: ctx.confidence } : {}),
-    ...(ctx.evidence !== undefined ? { evidence: ctx.evidence } : {}),
-  }));
+  return coerced.values.map((c) => {
+    const apiName = ctx.def.byFieldId.get(c.fieldId)?.apiName ?? c.fieldId;
+    const at = validFromOf && Object.hasOwn(validFromOf, apiName) ? validFromOf[apiName] : validFrom;
+    return {
+      fieldId: c.fieldId,
+      value: c.value,
+      ...(at !== undefined ? { validFrom: at } : {}),
+      ...(ctx.confidence !== undefined ? { confidence: ctx.confidence } : {}),
+      ...(ctx.evidence !== undefined ? { evidence: ctx.evidence } : {}),
+    };
+  });
 }
 
 async function append(

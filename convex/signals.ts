@@ -32,6 +32,7 @@ import {
   type Board, type Bucket, type LoggedObservation, type PlannedObservation, type SeenSignal, type Signal,
 } from "./lib/signals/observations";
 import { appendObservations } from "./observations";
+import { signalClass, type SignalClass } from "./lib/signalBacktest";
 
 export const CHECK_EVERY_MS = 24 * 60 * 60_000;
 /** A running run with no progress for this long is treated as dead. */
@@ -356,7 +357,8 @@ async function heatAs(ctx: QueryCtx, user: Doc<"users">, domains: readonly strin
   const judge = sightJudge(ctx, [await accessFor(ctx, user)], admitted);
   const now = Date.now();
   const model = await modelSettings(ctx, user.orgId, "signals.heat");
-  const out: Record<string, { score: number; label: string; count: number; growth: string[] }> = {};
+  // `classes`: the backtest classes (lib/signalBacktest.ts) of its recent signals, for the account's priority tier.
+  const out: Record<string, { score: number; label: string; count: number; growth: string[]; classes: SignalClass[] }> = {};
   for (const domain of new Set(domains.slice(0, HEAT_DOMAINS_MAX).map(signalDomain))) {
     if (!judge.domain(domain)) continue;
     const rows = await ctx.db.query("accountSignals")
@@ -365,7 +367,8 @@ async function heatAs(ctx: QueryCtx, user: Doc<"users">, domains: readonly strin
     const growth = growthKinds(rows, now, model);
     if (!recent.length && !growth.length) continue;
     const { score, label } = heatScore(recent, now, model);
-    out[domain] = { score, label, count: recent.length, growth };
+    const classes = [...new Set(recent.flatMap((r) => signalClass(r.bucket, r.trigger) ?? []))];
+    out[domain] = { score, label, count: recent.length, growth, classes };
   }
   return { pending: judge.pending, value: out };
 }

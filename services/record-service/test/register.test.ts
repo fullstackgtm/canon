@@ -142,22 +142,32 @@ describe("one register of accounts and contacts", () => {
     const owned = await ws(w).post("records/edit", { object: "contact", id: con, patch: { title: "CEO" }, actorId: "u1", idempotencyKey: "e1" });
     assert.equal(owned.status, 409);
     assert.match(owned.json.error, /belong to its ledger record/);
-    const own = await ws(w).post("records/edit", { object: "contact", id: con, patch: { emailStatus: "found", status: "working" }, actorId: "u1", idempotencyKey: "e2" });
+    // A contact's emailStatus is the ledger's since 1.58.0; its triage status stays the service's.
+    const status = await ws(w).post("records/edit", { object: "contact", id: con, patch: { emailStatus: "found" }, actorId: "u1", idempotencyKey: "e2" });
+    assert.equal(status.status, 409);
+    const own = await ws(w).post("records/edit", { object: "contact", id: con, patch: { status: "working" }, actorId: "u1", idempotencyKey: "e2b" });
     assert.equal(own.status, 200, JSON.stringify(own.json));
+    await ws(w).post("contacts/upsert", { records: [{ accountId: acc, fullName: "Cara Quill", email: "cara@cara.example", emailStatus: "catch_all" }], source: "pipe0", idempotencyKey: "p1b", fill: "missing" });
     const after = (await ws(w).post("contacts/get", { id: con })).json.contact;
-    assert.deepEqual([after.title, after.emailStatus, after.status], ["COO", "found", "working"]);
+    assert.deepEqual([after.title, after.emailStatus ?? null, after.status], ["COO", null, "working"], "an upsert leaves a linked row's emailStatus alone");
 
-    // emailStatus is a registry field outside REGISTER_COLUMNS: the stream setting or clearing it leaves the row's.
+    // The projector writes the stream's emailStatus back, cleared included, dated when the winning value became true.
     for (const [at, values] of [[1200, { emailStatus: "invalid", title: "CTO" }], [1300, { emailStatus: null, title: "CFO" }]] as const) {
       ledger.set(w, "contact", "s-cara", values, at);
       assert.equal((await nudge(w)).status, 200);
       const kept = (await ws(w).post("contacts/get", { id: con })).json.contact;
-      assert.deepEqual([kept.title, kept.emailStatus], [values.title, "found"]);
+      assert.deepEqual([kept.title, kept.emailStatus ?? null, kept.fieldUpdatedAt.emailStatus], [values.title, values.emailStatus, at]);
     }
 
-    // An unlinked row is edited as before.
+    // A lookup's verdict outranks a copy of the field whatever their times (CHECK_VERDICT_POLICY, the service's fold).
+    ledger.set(w, "contact", "s-cara", { emailStatus: "valid" }, 1400, { kind: "import", ref: "register:contact:" + con });
+    ledger.set(w, "contact", "s-cara", { emailStatus: "catch_all" }, 1350, { kind: "enrichment", ref: "treg:hunter:call_1" });
+    assert.equal((await nudge(w)).status, 200);
+    assert.equal((await ws(w).post("contacts/get", { id: con })).json.contact.emailStatus, "catch_all");
+
+    // An unlinked row is edited as before, its emailStatus included.
     const [other] = (await ws(w).post("contacts/upsert", { records: [{ accountId: acc, fullName: "Dan Moss" }], source: "pipe0", idempotencyKey: "p2" })).json.ids;
-    assert.equal((await ws(w).post("records/edit", { object: "contact", id: other, patch: { title: "CFO" }, actorId: "u1", idempotencyKey: "e3" })).status, 200);
+    assert.equal((await ws(w).post("records/edit", { object: "contact", id: other, patch: { title: "CFO", emailStatus: "not_found" }, actorId: "u1", idempotencyKey: "e3" })).status, 200);
   });
 
   it("claims an edit's key for its whole operation with an empty patch: a missing record is a 404, a different operation a 409", async () => {

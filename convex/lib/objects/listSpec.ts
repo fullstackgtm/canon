@@ -586,7 +586,8 @@ export const isRegisterObject = (o: string): o is RegisterObject => o === "accou
 /**
  * Registry fieldId -> register column, for the fields the ledger owns on a
  * linked row. The record service's write-back (services/record-service
- * register.ts) uses the same map.
+ * register.ts) uses the same map. A contact's emailStatus joined at contract
+ * 1.58.0 (docs/object-contract.md W4).
  */
 export const REGISTER_COLUMNS: Readonly<Record<RegisterObject, Readonly<Record<string, string>>>> = {
   account: {
@@ -594,8 +595,8 @@ export const REGISTER_COLUMNS: Readonly<Record<RegisterObject, Readonly<Record<s
     status: "status", ownerId: "ownerId", phone: "phone", city: "city", description: "description", annualRevenue: "annualRevenue",
   },
   contact: {
-    fullName: "fullName", title: "title", email: "email", additionalEmails: "additionalEmails", phone: "phone", additionalPhones: "additionalPhones", linkedinUrl: "linkedinUrl",
-    ownerId: "ownerId", lifecycleStage: "lifecycleStage", leadStatus: "leadStatus",
+    fullName: "fullName", title: "title", email: "email", additionalEmails: "additionalEmails", emailStatus: "emailStatus", phone: "phone", additionalPhones: "additionalPhones",
+    linkedinUrl: "linkedinUrl", ownerId: "ownerId", lifecycleStage: "lifecycleStage", leadStatus: "leadStatus",
   },
 };
 
@@ -629,7 +630,7 @@ export const ICP_FIELDS: readonly string[] = ["icpIds", "accountIcpIds"];
 /** Field order on the register pages: the fields people triage by first. */
 const REGISTER_ORDER: Readonly<Record<RegisterObject, readonly string[]>> = {
   account: ["name", "domain", "industry", "employees", "country", "status", "ownerId", "fit", "revenue", "segmentIds"],
-  contact: ["fullName", "title", "email", "additionalEmails", "phone", "additionalPhones", "linkedinUrl", "ownerId", "lifecycleStage", "leadStatus"],
+  contact: ["fullName", "title", "email", "emailStatus", "additionalEmails", "phone", "additionalPhones", "linkedinUrl", "ownerId", "lifecycleStage", "leadStatus"],
 };
 
 /** A custom field (`custom.<slug>`): the register keeps its value in the row's `custom` JSON, keyed by apiName. */

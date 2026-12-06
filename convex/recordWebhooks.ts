@@ -204,7 +204,7 @@ export const fanout = internalMutation({
       if (!page.items.length) continue;
       more ||= page.more;
       const entries: EventEntry[] = page.items.map((r) => ({
-        object: r.object, version: r.version, seq: r.seq, shard: r.shard, observedAt: r.observedAt, body: fromStored<EntryBody>(r.body),
+        object: r.object, version: r.version, seq: r.seq, shard: r.shard, observedAt: r.observedAt, source: r.source, body: fromStored<EntryBody>(r.body),
         ...(r.redactedAt !== undefined ? { redactedAt: r.redactedAt } : {}),
       }));
       // The id a receiver can use against /api/v1/records: a company's or person's register id, else the stream id.

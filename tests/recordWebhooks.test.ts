@@ -10,7 +10,7 @@ import { loadConvex, memoryDb } from "./convexHandlers.ts";
 const def = plainObjectDef(resolveObjectDef(STANDARD_OBJECTS.lead));
 const defs = new Map([["lead", def]]);
 const field = (apiName: string) => def.fields.find((f) => f.apiName === apiName)!.fieldId;
-const entry = (seq: number, version: number, body: EntryBody, object = "lead"): EventEntry => ({ object, version, seq, shard: 3, observedAt: 1_800_000_000_000, body });
+const entry = (seq: number, version: number, body: EntryBody, object = "lead"): EventEntry => ({ object, version, seq, shard: 3, observedAt: 1_800_000_000_000, source: { kind: "user", ref: "user:u1" }, body });
 const assertBody = (status: "accepted" | "proposed", company: string): EntryBody => ({ kind: "assert", status, assertions: [{ fieldId: field("company"), value: company }] });
 
 test("ledger entries become record events; each endpoint gets each entry once, and its cursor moves past what it skipped", () => {

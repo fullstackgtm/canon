@@ -168,6 +168,7 @@ export const IMPORT_TABLES: Readonly<Record<string, ImportSpec>> = {
   dealOverrides: { kind: "rows", dependsOn: RECORDS },
   researchPages: { kind: "rows", dependsOn: RECORDS },
   accountSignals: { kind: "rows", dependsOn: RECORDS },
+  signalPriorities: { kind: "rows", dependsOn: RECORDS },
   // The rest of the GTM planning tables: plain rows whose refs are members, deals and each other.
   competitors: { kind: "rows", dependsOn: RECORDS },
   battlecards: { kind: "rows", dependsOn: RECORDS },

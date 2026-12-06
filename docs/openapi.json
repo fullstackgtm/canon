@@ -8973,6 +8973,22 @@
             "title": "Email",
             "x-canon-unique": true
           },
+          "emailStatus": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "found",
+              "not_found",
+              "valid",
+              "catch_all",
+              "invalid",
+              "not_checked",
+              null
+            ],
+            "title": "Email status"
+          },
           "additionalEmails": {
             "type": [
               "array",
@@ -9198,6 +9214,22 @@
             ],
             "title": "Email",
             "x-canon-unique": true
+          },
+          "emailStatus": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "found",
+              "not_found",
+              "valid",
+              "catch_all",
+              "invalid",
+              "not_checked",
+              null
+            ],
+            "title": "Email status"
           },
           "additionalEmails": {
             "type": [

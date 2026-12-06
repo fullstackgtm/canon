@@ -1280,7 +1280,7 @@ async function historyAs(ctx: QueryCtx, user: Doc<"users">, args: { streamId: Id
       ...page,
       page: page.page.flatMap((e) => {
         const stored = fromStored<EntryBody>(e.body);
-        const outward = outwardBody(e.object, stored);
+        const outward = outwardBody(e.object, stored, e.source);
         const body = outward && hidden.size ? withoutHiddenEntry(outward as Record<string, unknown>, hidden) : outward;
         if (!body) return [];
         return [{ version: e.version, observedAt: e.observedAt, source: e.source, actor: e.actor, body: body === stored ? e.body : toStored(body), shard: e.shard, seq: e.seq }];

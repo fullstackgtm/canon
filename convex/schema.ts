@@ -4905,6 +4905,15 @@ export default defineSchema({
     lastSeenAt: v.number(),
   }).index("by_orgId_and_domain_and_trigger", ["orgId", "domain", "trigger"]),
 
+  // Which signal classes a workspace counts as strong triggers for account priority (docs/signal-backtest.md).
+  // One row per workspace; absent means the default hypothesis (lib/signalBacktest.ts DEFAULT_STRONG).
+  signalPriorities: defineTable({
+    orgId: v.id("organizations"),
+    strongClasses: v.array(v.string()),
+    decidedBy: v.id("users"),
+    decidedAt: v.number(),
+  }).index("by_orgId", ["orgId"]),
+
   // Dated facts Canon saw and could not fetch again (docs/signal-ledger.md), never rewritten or deleted
   // except by erasing a contact, which replaces its bodies in place.
   // A sibling of ledgerEntries: it asserts no field value. `seq` is gap-free per (org, shard), the shard

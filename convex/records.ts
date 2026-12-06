@@ -20,6 +20,7 @@ import { scopedRecordClient } from "./lib/scopedRecordClient";
 import { peopleFilterClient } from "./lib/peopleFilterClient";
 import { editPartyRecord, foundEmailEdit, isLedgerEditField, resubmitSplitting, type RecordAccountSnapshot, type RegisterEmailStatus, type RowOutcome, type RecordContactSnapshot, type RecordEditPorts, type RecordPatch } from "./lib/canon/partyLedger";
 import { partyFieldValue as fieldValue } from "./lib/objects/validators";
+import { HANDOVER_CONTRACT } from "./lib/objects/registerKept";
 import { TREG_PHONE_ENDPOINT } from "./lib/phoneFinder";
 import { paidLookupReservationId, reservePhoneLookupSpend, reservePaidEmailLookupSpend, settlePaidLookupSpend, type PhoneLookupReservation } from "./lib/spendLimits";
 import { TregRefusal } from "./lib/treg";
@@ -735,9 +736,11 @@ export async function recordEditPorts(
     object: args.object, recordId: args.id, patch: args.patch, idempotencyKey: args.idempotencyKey,
     ...(snapshot ? { snapshot } : {}), ...(linked ? { streamId: linked } : {}),
   };
+  const contract = client.mode === "http" ? await client.contractVersion() : null;
   return {
     object: args.object,
-    register: client.mode === "http" && atLeastVersion(await client.contractVersion(), REGISTER_CONTRACT),
+    register: client.mode === "http" && atLeastVersion(contract, REGISTER_CONTRACT),
+    handedOver: client.mode === "http" && atLeastVersion(contract, HANDOVER_CONTRACT),
     conditional: args.expect !== undefined,
     ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}),
     check: async () => {
@@ -828,9 +831,9 @@ export type FindEmailOutcome =
 /**
  * Find a contact's work email when a rep acts on it. The contact and its
  * employer domain are read from the caller's workspace (never trusted from the
- * client); the result is written back as email + emailStatus: the email through the ledger as enrichment under its
- * providerCalls row, accepted by the rep, and the status to the record service and, once the contact is worked, to its
- * stream as the rep's own write (lib/canon/partyLedger.ts writeRecordEdit).
+ * client); the result is written back as email + emailStatus in one entry, enrichment under its providerCalls row,
+ * accepted by the rep. A contact nobody has worked keeps a miss's status in the record service only
+ * (lib/canon/partyLedger.ts editPartyRecord).
  *
  * The lookup itself runs through the provider registry (lib/providers/emailFind.ts): the workspace's own Deepline
  * account first when it connected one, which bills the workspace and so spends neither the daily reservation nor the
