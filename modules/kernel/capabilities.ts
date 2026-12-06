@@ -11,6 +11,7 @@ import type { Role } from "./manifest.ts";
 export type CapabilitySpec = { label: string; roles: readonly Exclude<Role, "admin">[]; adminOnly?: true };
 
 export const CAPABILITIES = {
+  "research.run": { label: "Research accounts on your own ChatGPT plan", roles: ["manager", "rep", "other"] },
   "strategy.edit": { label: "Edit ICPs, segments, ABM lists, scoring, signals, research, markets and TAM fills", roles: ["manager"] },
   "integrations.manage": { label: "Connect, sync and disconnect integrations and sequencers", roles: ["manager"] },
   "targets.set": { label: "Set the workspace's targets", roles: ["manager"] },

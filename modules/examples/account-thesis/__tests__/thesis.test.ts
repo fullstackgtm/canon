@@ -1,0 +1,38 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFileSync } from "node:fs";
+import { calls } from "../server.ts";
+import { accountThesisFixture } from "../../../kernel/aiTestFixtures.ts";
+import { parseModuleManifest } from "../../../kernel/manifest.ts";
+import type { CallContext, ReadDoc } from "../../../kernel/calls.ts";
+
+const ctx: CallContext = { now: 1234, caller: { userId: "member", role: "rep" }, args: { key: "acc_test" } };
+const page = { id: "homepage", url: "https://acme.test/", text: "This fictional company supplies warehouse inventory tools to regional manufacturers." };
+const run: ReadDoc = { key: "acc_test", version: 2, owner: "member", parentKey: null, createdAt: 1, updatedAt: 2, data: { ...accountThesisFixture({ pages: [page] }), state: "researching", offer: "Lumen: creative analytics", productName: "Lumen", companyId: "acc_test", runAt: 1234, pages: [page] } };
+test("only gated completion saves an untested thesis; reruns retain the graded previous version", async () => {
+  const first = await calls.keepThesis(ctx, { run, current: null });
+  const put = first.intents!.find((i) => i.op === "put" && i.collection === "theses")!;
+  assert.equal(put.op, "put"); if (put.op !== "put") return;
+  assert.equal(put.data.status, "untested"); assert.equal(put.data.version, 1);
+  const current = { ...run, data: put.data };
+  const graded = await calls.grade({ ...ctx, args: { status: "confirmed", note: "Buyer confirmed the handoff is blocked." } }, { current });
+  const patch = graded.intents![0]; if (patch.op !== "patch") assert.fail();
+  assert.equal(patch.data.status, "confirmed");
+  const prior = { ...current, data: { ...current.data, ...patch.data } };
+  const next = await calls.keepThesis(ctx, { run, current: prior });
+  const history = next.intents!.find((i) => i.op === "put" && i.collection === "history");
+  assert.ok(history && history.op === "put"); assert.deepEqual(history.data, prior.data);
+  const saved = next.intents!.find((i) => i.op === "put" && i.collection === "theses");
+  assert.ok(saved && saved.op === "put"); assert.equal(saved.data.status, "untested"); assert.equal(saved.data.version, 2);
+  await assert.rejects(async () => calls.keepThesis(ctx, { run: { ...run, data: { ...run.data, pages: [] } }, current: prior }));
+  await assert.rejects(async () => calls.grade({ ...ctx, caller: { userId: "other", role: "rep" }, args: { status: "disproved", note: "no" } }, { current }));
+  await assert.rejects(async () => calls.grade({ ...ctx, args: { status: "confirmed", note: " " } }, { current }));
+});
+test("manifest exposes research and human-only grading through the ordinary module call contract", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../module.json", import.meta.url), "utf8"));
+  const parsed = parseModuleManifest(manifest);
+  assert.ok(parsed.ok, parsed.ok ? "" : parsed.errors.join("\n"));
+  assert.equal(manifest.calls.grade.agent, "human");
+  assert.equal(manifest.calls.research.ai.credits, false);
+  assert.equal(manifest.calls.writeThesis.agent, "allowed");
+});
