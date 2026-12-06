@@ -153,8 +153,8 @@ const notOn = (module: string) => new ConvexError(`This workspace has no module 
  * The caller's scope, or Canon's in workspace `system`, or a member's (`as`) for a background AI step (internal
  * functions only: jobs, AI steps and the local stack's stand-ins).
  */
-async function scopeOrRefuse(ctx: Parameters<typeof moduleScope>[0], module: string, system?: Id<"organizations">, as?: Person, epoch?: number, admit?: Admit): Promise<ModuleScope> {
-  const scope = (await (system ? systemScope(ctx, system, module, false, admit) : as ? personScope(ctx, as.orgId, as.userId, module, admit, as.agent ?? null) : moduleScope(ctx, module, admit))) ?? (() => { throw notOn(module); })();
+async function scopeOrRefuse(ctx: Parameters<typeof moduleScope>[0], module: string, system?: Id<"organizations">, as?: Person, epoch?: number, admit?: Admit, callData = false): Promise<ModuleScope> {
+  const scope = (await (system ? systemScope(ctx, system, module, false, admit) : as ? personScope(ctx, as.orgId, as.userId, module, admit, as.agent ?? null) : moduleScope(ctx, module, admit, callData))) ?? (() => { throw notOn(module); })();
   return epoch === undefined ? scope : expectEpoch(scope, epoch);
 }
 /** How an internal write judges its company and person refs: what its action asks or admitted (admitRecords). */
@@ -686,7 +686,7 @@ export const fileUrl = query({
 /** A call's read plan, read as the caller in one query: one consistent snapshot, each doc with its version. */
 export const callPlan = internalQuery({
   args: { module: v.string(), call: v.string(), args: v.record(v.string(), v.any()), system: v.optional(v.id("organizations")), as: v.optional(personV), canon: v.optional(v.boolean()), epoch: v.optional(v.number()) },
-  handler: async (ctx, args): Promise<Snapshot> => (await scopeOrRefuse(ctx, args.module, args.system, args.as, args.epoch)).snapshot(args.call, args.args, args.canon ?? false),
+  handler: async (ctx, args): Promise<Snapshot> => (await scopeOrRefuse(ctx, args.module, args.system, args.as, args.epoch, undefined, true)).snapshot(args.call, args.args, args.canon ?? false),
 });
 
 /** Validate a completed computation without reading its plan again. */
@@ -705,7 +705,7 @@ export const callEpoch = internalQuery({
 export const dryApply = internalMutation({
   args: { module: v.string(), call: v.string(), epoch: v.number(), intents: v.array(v.any()), admit: admitV },
   handler: async (ctx, a) => {
-    const scope = await scopeOrRefuse(ctx, a.module, undefined, undefined, a.epoch, a.admit);
+    const scope = await scopeOrRefuse(ctx, a.module, undefined, undefined, a.epoch, a.admit, true);
     await written(scope, scope.apply(a.call, a.intents as AppliedIntent[]));
     throw new ConvexError({ dryRun: true });
   },
@@ -730,7 +730,7 @@ function proposalText(text: string, from: { args: Record<string, unknown>; value
 export const stageSet = internalMutation({
   args: { module: v.string(), call: v.string(), epoch: v.number(), collection: v.string(), parentKey: v.string(), gen: v.number(), offset: v.number(), docs: v.array(v.record(v.string(), v.any())), system: v.optional(v.id("organizations")), as: v.optional(personV), admit: admitV },
   handler: async (ctx, args) => {
-    const scope = await scopeOrRefuse(ctx, args.module, args.system, args.as, args.epoch, args.admit);
+    const scope = await scopeOrRefuse(ctx, args.module, args.system, args.as, args.epoch, args.admit, true);
     return written(scope, scope.stage(args.call, args.collection, args.parentKey, args.gen, args.docs, args.offset));
   },
 });
@@ -740,7 +740,7 @@ const readAdmissionV = v.optional(v.object({ args: v.record(v.string(), v.any())
 export const applyCall = internalMutation({
   args: { module: v.string(), call: v.string(), epoch: v.number(), intents: v.array(v.any()), system: v.optional(v.id("organizations")), as: v.optional(personV), admit: admitV, readAdmission: readAdmissionV },
   handler: async (ctx, args) => {
-    const scope = await scopeOrRefuse(ctx, args.module, args.system, args.as, args.epoch, args.admit);
+    const scope = await scopeOrRefuse(ctx, args.module, args.system, args.as, args.epoch, args.admit, true);
     if (args.readAdmission) {
       const fresh = await scope.snapshot(args.call, args.readAdmission.args);
       if ((args.readAdmission.fence !== undefined && actionReadFence(fresh) !== args.readAdmission.fence) || fresh.revision !== args.readAdmission.revision || canonicalJson(fresh.webPages ?? {}) !== canonicalJson(args.readAdmission.webPages) || canonicalJson(fresh.canonFence ?? {}) !== canonicalJson(args.readAdmission.canonFence)) throw superseded();
@@ -799,12 +799,20 @@ export async function stageAndApply(ctx: ActionCtx, a: { module: string; call: s
   await dropAll(out ? out.retired : staged);
   return out;
 }
+export function requireCompanyAccess(snap: Pick<Snapshot, "companyAccess">, reads: Record<string, unknown>) {
+  if (!snap.companyAccess) return;
+  const rows = reads[snap.companyAccess.read];
+  const visible = new Set((Array.isArray(rows) ? rows : []).map(r => r.id));
+  if (!visible.size || snap.companyAccess.ids.some(id => !visible.has(id))) throw new ConvexError("You cannot see this company.");
+}
+
 /**
  * A call's three steps (docs/modules.md, "Server code"): its read plan (callPlan), the module's code in the recipe
  * runtime, in an isolate of its own for this workspace and principal, then its writes (applyCall). A replaceSet's
  * docs are staged first, in chunks, and published by applyCall with the rest, so a reader sees the old set or the
  * new one. `system`: as Canon in that workspace.
  */
+
 async function runCall(ctx: ActionCtx, a: CallArgs, system?: Id<"organizations">, person?: Person & { credits: boolean }, epoch?: number, actionReads = true): Promise<CallResult> {
   const given = a.args ?? {};
   const who = person ? { orgId: person.orgId, userId: person.userId, ...(person.agent ? { agent: person.agent } : {}) } : undefined;
@@ -821,6 +829,7 @@ async function runCall(ctx: ActionCtx, a: CallArgs, system?: Id<"organizations">
   }
   for (const [name, spec] of Object.entries(snap.aggregates ?? {})) reads[name] = await runAggregate(ctx, { module: a.module, call: a.call, read: name, spec }, system);
   await readRecordsOf(ctx, snap, reads, system, who);
+  requireCompanyAccess(snap, reads);
   // A territory tree (docs/modules.md, "Territories"): counted in the record service as the caller sees companies.
   await readTreesOf(ctx, snap, reads, system, who);
   if (snap.companyNames?.length) await fillCompanyNames(ctx, snap.companyNames.map((k) => reads[k] as Array<Record<string, unknown>>), system, who);
@@ -1131,9 +1140,11 @@ export const aiRun = internalAction({
         const snap: Snapshot = await ctx.runQuery(internal.modules.aiCompletionPlan, { module: a.module, call: a.call, key: a.key, expect: expect!, revision: q.revision, epoch: q.epoch, as: { orgId: a.orgId, userId: a.userId, ...(a.agent ? { agent: a.agent } : {}) } });
         if (snap.revision !== q.revision) throw superseded();
         if (!snap.bundle) throw new ConvexError("The completion has no server code.");
-        if (Object.values({ ...snap.reports, ...snap.aggregates, ...snap.records, ...snap.researchAnswers, ...snap.markets, ...snap.trees, ...snap.icpTrees }).length || snap.companyNames.length) throw new ConvexError("A completion requires own views and declared bounded action reads.");
+        if (Object.values({ ...snap.reports, ...snap.aggregates, ...Object.fromEntries(Object.entries(snap.records ?? {}).filter(([key]) => key !== snap.companyAccess?.read)), ...snap.researchAnswers, ...snap.markets, ...snap.trees, ...snap.icpTrees }).length || snap.companyNames.length) throw new ConvexError("A completion requires own views and declared bounded action reads.");
         const fence = actionReadFence(snap);
         const reads = structuredClone(snap.reads);
+        await readRecordsOf(ctx, snap, reads, undefined, { orgId: a.orgId, userId: a.userId });
+        requireCompanyAccess(snap, reads);
         await readActionSources(ctx, a.module, snap, reads, () => ctx.runQuery(internal.modules.aiCompletionPlan, { module: a.module, call: a.call, key: a.key, expect: expect!, revision: q.revision, epoch: q.epoch, as: { orgId: a.orgId, userId: a.userId!, ...(a.agent ? { agent: a.agent } : {}) } }));
         const result = await runModuleCall(ctx, snap.bundle, { isolate: snap.isolate, call: q.next, ctx: { now: Date.now(), caller: snap.caller, args: { [q.arg]: a.key }, workspace: snap.workspace }, reads });
         if (!result.ok) throw new ConvexError(`Completion refused: ${result.error.message}`);

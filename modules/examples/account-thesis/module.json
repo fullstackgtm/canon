@@ -2,7 +2,7 @@
   "kind": "module",
   "visibility": "open",
   "id": "@canon/account-thesis",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "title": "Account thesis",
   "description": "A testable account hypothesis with verbatim evidence, researched on your ChatGPT plan.",
   "author": {
@@ -677,6 +677,13 @@
               "type": "string",
               "maxLength": 2000
             }
+          },
+          "buyerPremise": {
+            "fieldType": {
+              "type": "string",
+              "maxLength": 2000
+            },
+            "optional": true
           }
         }
       },
@@ -688,11 +695,12 @@
       "owner": "owner",
       "indexes": {},
       "access": {
-        "admin": "own",
-        "manager": "own",
-        "rep": "own",
-        "other": "own"
-      }
+        "admin": "all",
+        "manager": "all",
+        "rep": "all",
+        "other": "all"
+      },
+      "companyAccess": "companyId"
     },
     "history": {
       "schema": {
@@ -1336,6 +1344,13 @@
               "type": "string",
               "maxLength": 2000
             }
+          },
+          "buyerPremise": {
+            "fieldType": {
+              "type": "string",
+              "maxLength": 2000
+            },
+            "optional": true
           }
         }
       },
@@ -1343,11 +1358,12 @@
       "owner": "owner",
       "indexes": {},
       "access": {
-        "admin": "own",
-        "manager": "own",
-        "rep": "own",
-        "other": "own"
-      }
+        "admin": "all",
+        "manager": "all",
+        "rep": "all",
+        "other": "all"
+      },
+      "companyAccess": "companyId"
     },
     "runs": {
       "schema": {
@@ -2057,11 +2073,12 @@
       "owner": "owner",
       "indexes": {},
       "access": {
-        "admin": "own",
-        "manager": "own",
-        "rep": "own",
-        "other": "own"
-      }
+        "admin": "all",
+        "manager": "all",
+        "rep": "all",
+        "other": "all"
+      },
+      "companyAccess": "companyId"
     },
     "methods": {
       "label": "Research method",
@@ -2300,6 +2317,97 @@
           }
         }
       }
+    },
+    "gradeSuggestions": {
+      "schema": {
+        "type": "object",
+        "value": {
+          "companyId": {
+            "fieldType": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "optional": false
+          },
+          "sourceId": {
+            "fieldType": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "optional": false
+          },
+          "sourceKind": {
+            "fieldType": {
+              "type": "string",
+              "maxLength": 30
+            },
+            "optional": false
+          },
+          "day": {
+            "fieldType": {
+              "type": "string",
+              "maxLength": 30
+            },
+            "optional": false
+          },
+          "evidence": {
+            "fieldType": {
+              "type": "string",
+              "maxLength": 2000
+            },
+            "optional": false
+          },
+          "status": {
+            "fieldType": {
+              "type": "string",
+              "maxLength": 30
+            },
+            "optional": false
+          },
+          "decision": {
+            "fieldType": {
+              "type": "string",
+              "maxLength": 30
+            },
+            "optional": false
+          },
+          "owner": {
+            "fieldType": {
+              "type": "ref",
+              "to": "users"
+            },
+            "optional": false
+          },
+          "thesisVersion": {
+            "fieldType": {
+              "type": "number"
+            },
+            "optional": false
+          }
+        }
+      },
+      "access": {
+        "admin": "own",
+        "manager": "own",
+        "rep": "own",
+        "other": "own"
+      },
+      "owner": "owner",
+      "indexes": {
+        "byCompany": [
+          "companyId",
+          "thesisVersion",
+          "decision"
+        ]
+      },
+      "key": {
+        "from": [
+          "companyId",
+          "thesisVersion",
+          "sourceId"
+        ]
+      },
+      "companyAccess": "companyId"
     }
   },
   "views": {
@@ -2322,11 +2430,6 @@
       "key": {
         "arg": "key"
       }
-    },
-    "theses.mine": {
-      "kind": "list",
-      "collection": "theses",
-      "limit": 100
     },
     "methods.all": {
       "kind": "list",
@@ -2363,6 +2466,40 @@
       "kind": "list",
       "collection": "theses",
       "limit": 1000
+    },
+    "grades.one": {
+      "kind": "one",
+      "collection": "gradeSuggestions",
+      "args": {
+        "key": "string"
+      },
+      "key": {
+        "arg": "key"
+      }
+    },
+    "grades.company": {
+      "kind": "list",
+      "collection": "gradeSuggestions",
+      "args": {
+        "companyId": "string",
+        "version": "number"
+      },
+      "index": "byCompany",
+      "eq": [
+        {
+          "arg": "companyId"
+        },
+        {
+          "arg": "version"
+        },
+        "pending"
+      ],
+      "limit": 50
+    },
+    "theses.all": {
+      "kind": "list",
+      "collection": "theses",
+      "limit": 100
     }
   },
   "ops": {
@@ -2431,6 +2568,25 @@
           },
           "message": "This proposal is no longer running."
         }
+      ]
+    },
+    "suggestGrade": {
+      "label": "Propose thesis grade",
+      "roles": [],
+      "system": true,
+      "agent": "allowed",
+      "kind": "create",
+      "collection": "gradeSuggestions",
+      "fields": [
+        "companyId",
+        "sourceId",
+        "sourceKind",
+        "day",
+        "evidence",
+        "status",
+        "decision",
+        "owner",
+        "thesisVersion"
       ]
     }
   },
@@ -2501,7 +2657,8 @@
         "methods"
       ],
       "returns": "none",
-      "capability": "research.run"
+      "capability": "research.run",
+      "companyRead": "company"
     },
     "research": {
       "label": "Research thesis",
@@ -2525,6 +2682,14 @@
         }
       },
       "reads": {
+        "company": {
+          "canon": "companies.byIds",
+          "args": {
+            "ids": {
+              "arg": "key"
+            }
+          }
+        },
         "run": {
           "view": "runs.one",
           "args": {
@@ -2583,7 +2748,8 @@
             "stage": "deriving"
           }
         }
-      }
+      },
+      "companyRead": "company"
     },
     "keepThesis": {
       "label": "Keep verified thesis",
@@ -2607,6 +2773,14 @@
         }
       },
       "reads": {
+        "company": {
+          "canon": "companies.byIds",
+          "args": {
+            "ids": {
+              "arg": "key"
+            }
+          }
+        },
         "run": {
           "view": "runs.one",
           "args": {
@@ -2630,7 +2804,8 @@
         "history"
       ],
       "returns": "none",
-      "capability": "research.run"
+      "capability": "research.run",
+      "companyRead": "company"
     },
     "grade": {
       "label": "Grade thesis",
@@ -2677,6 +2852,14 @@
         }
       },
       "reads": {
+        "company": {
+          "canon": "companies.byIds",
+          "args": {
+            "ids": {
+              "arg": "companyId"
+            }
+          }
+        },
         "current": {
           "view": "theses.one",
           "args": {
@@ -2690,8 +2873,8 @@
         "theses"
       ],
       "returns": "none",
-      "capability": "research.run",
-      "reason": "Only a person can confirm or disprove a thesis."
+      "reason": "Only a person can confirm or disprove a thesis.",
+      "companyRead": "company"
     },
     "show": {
       "label": "Read thesis evidence",
@@ -2715,6 +2898,14 @@
         }
       },
       "reads": {
+        "company": {
+          "canon": "companies.byIds",
+          "args": {
+            "ids": {
+              "arg": "companyId"
+            }
+          }
+        },
         "current": {
           "view": "theses.one",
           "args": {
@@ -2722,10 +2913,31 @@
               "arg": "companyId"
             }
           }
+        },
+        "run": {
+          "view": "runs.one",
+          "args": {
+            "key": {
+              "arg": "companyId"
+            }
+          }
+        },
+        "suggestions": {
+          "view": "grades.company",
+          "args": {
+            "companyId": {
+              "arg": "companyId"
+            },
+            "version": {
+              "read": "current",
+              "field": "version"
+            }
+          }
         }
       },
       "writes": [],
-      "returns": "value"
+      "returns": "value",
+      "companyRead": "company"
     },
     "initialize": {
       "label": "Load built-in methods",
@@ -2997,6 +3209,14 @@
         }
       },
       "reads": {
+        "company": {
+          "canon": "companies.byIds",
+          "args": {
+            "ids": {
+              "arg": "key"
+            }
+          }
+        },
         "run": {
           "view": "runs.one",
           "args": {
@@ -3037,7 +3257,8 @@
           "domain": "domain",
           "stage": "deriving"
         }
-      }
+      },
+      "companyRead": "company"
     },
     "readJobs": {
       "label": "readJobs",
@@ -3061,6 +3282,14 @@
         }
       },
       "reads": {
+        "company": {
+          "canon": "companies.byIds",
+          "args": {
+            "ids": {
+              "arg": "key"
+            }
+          }
+        },
         "run": {
           "view": "runs.one",
           "args": {
@@ -3094,7 +3323,8 @@
           "domain": "domain",
           "stage": "deriving"
         }
-      }
+      },
+      "companyRead": "company"
     },
     "readAds": {
       "label": "readAds",
@@ -3118,6 +3348,14 @@
         }
       },
       "reads": {
+        "company": {
+          "canon": "companies.byIds",
+          "args": {
+            "ids": {
+              "arg": "key"
+            }
+          }
+        },
         "run": {
           "view": "runs.one",
           "args": {
@@ -3157,7 +3395,8 @@
           "domain": "domain",
           "stage": "deriving"
         }
-      }
+      },
+      "companyRead": "company"
     },
     "beginProposal": {
       "label": "Propose methods",
@@ -3317,6 +3556,14 @@
         }
       },
       "reads": {
+        "company": {
+          "canon": "companies.byIds",
+          "args": {
+            "ids": {
+              "arg": "companyId"
+            }
+          }
+        },
         "current": {
           "view": "theses.one",
           "args": {
@@ -3343,7 +3590,8 @@
         "theses"
       ],
       "returns": "value",
-      "capability": "research.run"
+      "capability": "research.run",
+      "companyRead": "company"
     },
     "scheduleChecks": {
       "roles": [],
@@ -3391,6 +3639,130 @@
       "writes": [
         "theses"
       ]
+    },
+    "acceptGrade": {
+      "label": "Accept grade",
+      "roles": [
+        "admin",
+        "manager",
+        "rep",
+        "other"
+      ],
+      "agent": "human",
+      "args": {
+        "type": "object",
+        "value": {
+          "key": {
+            "fieldType": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "optional": false
+          },
+          "companyId": {
+            "fieldType": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "optional": false
+          }
+        }
+      },
+      "reads": {
+        "company": {
+          "canon": "companies.byIds",
+          "args": {
+            "ids": {
+              "arg": "companyId"
+            }
+          }
+        },
+        "suggestion": {
+          "view": "grades.one",
+          "args": {
+            "key": {
+              "arg": "key"
+            }
+          }
+        },
+        "current": {
+          "view": "theses.one",
+          "args": {
+            "key": {
+              "arg": "companyId"
+            }
+          }
+        }
+      },
+      "writes": [
+        "theses",
+        "gradeSuggestions"
+      ],
+      "returns": "none",
+      "reason": "Only a person decides a proposed thesis grade.",
+      "companyRead": "company"
+    },
+    "dismissGrade": {
+      "label": "Dismiss grade",
+      "roles": [
+        "admin",
+        "manager",
+        "rep",
+        "other"
+      ],
+      "agent": "human",
+      "args": {
+        "type": "object",
+        "value": {
+          "key": {
+            "fieldType": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "optional": false
+          },
+          "companyId": {
+            "fieldType": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "optional": false
+          }
+        }
+      },
+      "reads": {
+        "company": {
+          "canon": "companies.byIds",
+          "args": {
+            "ids": {
+              "arg": "companyId"
+            }
+          }
+        },
+        "suggestion": {
+          "view": "grades.one",
+          "args": {
+            "key": {
+              "arg": "key"
+            }
+          }
+        },
+        "current": {
+          "view": "theses.one",
+          "args": {
+            "key": {
+              "arg": "companyId"
+            }
+          }
+        }
+      },
+      "writes": [
+        "theses",
+        "gradeSuggestions"
+      ],
+      "returns": "none",
+      "reason": "Only a person decides a proposed thesis grade.",
+      "companyRead": "company"
     }
   },
   "machines": {
@@ -3661,46 +4033,24 @@
           "id": "thesis",
           "title": "Account thesis",
           "bind": {
-            "thesis": {
-              "view": "theses.one",
-              "args": {
-                "key": {
-                  "query": "record"
-                }
-              }
-            },
-            "run": {
-              "view": "runs.one",
-              "args": {
-                "key": {
-                  "query": "record"
-                }
-              }
-            },
             "sections": {
               "call": "show",
               "args": {
                 "companyId": {
                   "query": "record"
                 }
-              },
-              "refreshOn": [
-                "thesis"
-              ]
+              }
             }
           },
           "body": [
             {
-              "c": "banner",
-              "tone": "warn",
-              "when": {
-                "bind": "thesis",
-                "field": "needsReview",
-                "in": [
-                  true
-                ]
-              },
-              "text": "{$sections.review}"
+              "c": "detail",
+              "items": [
+                {
+                  "label": "Review",
+                  "value": "{$sections.review}"
+                }
+              ]
             },
             {
               "c": "detail",
@@ -3715,32 +4065,91 @@
               "c": "detail",
               "items": [
                 {
+                  "label": "Premise in the buyer\u2019s words",
+                  "value": "{$sections.thesis.buyerPremise}"
+                }
+              ]
+            },
+            {
+              "c": "table",
+              "from": "sections",
+              "empty": "No pending grades from your conversations.",
+              "columns": [
+                {
+                  "label": "Proposed grade",
+                  "value": "{$row.status}"
+                },
+                {
+                  "label": "Buyer quote",
+                  "value": "{$row.evidence}"
+                },
+                {
+                  "label": "Source",
+                  "value": "{$row.sourceId}"
+                },
+                {
+                  "label": "Date",
+                  "value": "{$row.day}"
+                }
+              ],
+              "rowActions": [
+                {
+                  "call": "acceptGrade",
+                  "label": "Accept",
+                  "args": {
+                    "key": {
+                      "row": "key"
+                    },
+                    "companyId": {
+                      "query": "record"
+                    }
+                  }
+                },
+                {
+                  "call": "dismissGrade",
+                  "label": "Dismiss",
+                  "args": {
+                    "key": {
+                      "row": "key"
+                    },
+                    "companyId": {
+                      "query": "record"
+                    }
+                  }
+                }
+              ],
+              "rows": "suggestions"
+            },
+            {
+              "c": "detail",
+              "items": [
+                {
                   "label": "Observation",
-                  "value": "{$thesis.observation}"
+                  "value": "{$sections.thesis.observation}"
                 },
                 {
                   "label": "Question",
-                  "value": "{$thesis.question}"
+                  "value": "{$sections.thesis.question}"
                 },
                 {
                   "label": "Trigger",
-                  "value": "{$thesis.trigger}"
+                  "value": "{$sections.thesis.trigger}"
                 },
                 {
                   "label": "Who owns it",
-                  "value": "{$thesis.ownerPersona}"
+                  "value": "{$sections.thesis.ownerPersona}"
                 },
                 {
                   "label": "Cost of inaction",
-                  "value": "{$thesis.costOfInaction}"
+                  "value": "{$sections.thesis.costOfInaction}"
                 },
                 {
                   "label": "Why now",
-                  "value": "{$thesis.whyNow}"
+                  "value": "{$sections.thesis.whyNow}"
                 },
                 {
                   "label": "Strength",
-                  "value": "{$thesis.strength}"
+                  "value": "{$sections.thesis.strength}"
                 },
                 {
                   "label": "Status",
@@ -3748,11 +4157,11 @@
                 },
                 {
                   "label": "Version",
-                  "value": "{$thesis.version}"
+                  "value": "{$sections.thesis.version}"
                 },
                 {
                   "label": "Grade note",
-                  "value": "{$thesis.grade.note}"
+                  "value": "{$sections.thesis.grade.note}"
                 }
               ]
             },
@@ -3761,11 +4170,11 @@
               "items": [
                 {
                   "label": "Research",
-                  "value": "{$run.state}"
+                  "value": "{$sections.run.state}"
                 },
                 {
                   "label": "Failure",
-                  "value": "{$run.error}"
+                  "value": "{$sections.run.error}"
                 }
               ]
             },
@@ -3980,11 +4389,6 @@
     {
       "path": "theses",
       "title": "Account theses",
-      "bind": {
-        "theses": {
-          "view": "theses.mine"
-        }
-      },
       "body": [
         {
           "c": "header",
@@ -3993,26 +4397,6 @@
         {
           "c": "prose",
           "text": "Open a company to write a thesis. Research uses your ChatGPT plan. Add the seller offer as Product: the problem it solves."
-        },
-        {
-          "c": "table",
-          "from": "theses",
-          "empty": "No theses yet. Open a company and choose Write thesis.",
-          "columns": [
-            {
-              "label": "Trigger",
-              "value": "{$row.trigger}"
-            },
-            {
-              "label": "Observation",
-              "value": "{$row.observation}"
-            },
-            {
-              "label": "Status",
-              "value": "{$row.status}"
-            }
-          ],
-          "rowLink": "theses/:key"
         }
       ],
       "tab": {
@@ -4024,32 +4408,13 @@
       "path": "theses/:key",
       "title": "Account thesis",
       "bind": {
-        "thesis": {
-          "view": "theses.one",
-          "args": {
-            "key": {
-              "route": "key"
-            }
-          }
-        },
-        "run": {
-          "view": "runs.one",
-          "args": {
-            "key": {
-              "route": "key"
-            }
-          }
-        },
         "sections": {
           "call": "show",
           "args": {
             "companyId": {
               "route": "key"
             }
-          },
-          "refreshOn": [
-            "thesis"
-          ]
+          }
         }
       },
       "body": [
@@ -4071,31 +4436,31 @@
           "items": [
             {
               "label": "Observation",
-              "value": "{$thesis.observation}"
+              "value": "{$sections.thesis.observation}"
             },
             {
               "label": "Question",
-              "value": "{$thesis.question}"
+              "value": "{$sections.thesis.question}"
             },
             {
               "label": "Trigger",
-              "value": "{$thesis.trigger}"
+              "value": "{$sections.thesis.trigger}"
             },
             {
               "label": "Who owns it",
-              "value": "{$thesis.ownerPersona}"
+              "value": "{$sections.thesis.ownerPersona}"
             },
             {
               "label": "Cost of inaction",
-              "value": "{$thesis.costOfInaction}"
+              "value": "{$sections.thesis.costOfInaction}"
             },
             {
               "label": "Why now",
-              "value": "{$thesis.whyNow}"
+              "value": "{$sections.thesis.whyNow}"
             },
             {
               "label": "Strength",
-              "value": "{$thesis.strength}"
+              "value": "{$sections.thesis.strength}"
             },
             {
               "label": "Status",
@@ -4103,11 +4468,11 @@
             },
             {
               "label": "Version",
-              "value": "{$thesis.version}"
+              "value": "{$sections.thesis.version}"
             },
             {
               "label": "Grade note",
-              "value": "{$thesis.grade.note}"
+              "value": "{$sections.thesis.grade.note}"
             }
           ]
         },
@@ -4116,11 +4481,11 @@
           "items": [
             {
               "label": "Research",
-              "value": "{$run.state}"
+              "value": "{$sections.run.state}"
             },
             {
               "label": "Failure",
-              "value": "{$run.error}"
+              "value": "{$sections.run.error}"
             }
           ]
         },

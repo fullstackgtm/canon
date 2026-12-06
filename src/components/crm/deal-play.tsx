@@ -428,6 +428,7 @@ function Prep({ data }: { data: ControlPlane }) {
   return (
     <section className="grid gap-4 border border-border bg-card p-4" aria-label="Prep">
       <p className="max-w-[70ch] text-base leading-snug">{verdict}</p>
+      {data.thesisCompanyId ? <div><Link href={`/dashboard/accounts/${encodeURIComponent(data.thesisCompanyId)}`} className={linkBtn}>Using account thesis</Link><p className="whitespace-pre-line">{data.pointOfView?.text}</p></div> : <p className="text-sm text-muted-foreground">Using ICP point of view{data.pointOfView ? `: ${data.pointOfView.icpName}` : " when available"}.</p>}
       <div className="grid grid-cols-1 gap-6 text-sm md:grid-cols-2">
         <div className="grid content-start gap-2">
           <h3 className={head}>{missing.length ? `Missing before it can move · ${checks.length - missing.length} of ${checks.length} in place` : "Everything it needs to move is in place"}</h3>
@@ -1457,7 +1458,7 @@ function DraftChecks({ draft, pointOfView }: { draft: NonNullable<PlayStep["draf
       )}
       {r?.note && failing.some((c) => c.model) && <p className="text-muted-foreground">{r.note}</p>}
       <p className="text-muted-foreground">
-        {pointOfView?.text ? <>Point of view from the ICP {pointOfView.icpName}.</>
+        {pointOfView?.text ? <>{pointOfView.icpId === "account-thesis" ? "Point of view from the account thesis." : <>Point of view from the ICP {pointOfView.icpName}.</>}</>
           : pointOfView ? <>The ICP {pointOfView.icpName} has no point of view yet, so drafts make no claim of their own. <Link href="/dashboard/icps" className={linkBtn}>Add one</Link></>
           : <>This account is in no ICP, so drafts have no point of view.</>}
       </p>

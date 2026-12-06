@@ -11,6 +11,7 @@
 import type * as abm from "../abm.js";
 import type * as accountHierarchy from "../accountHierarchy.js";
 import type * as accountHierarchyActions from "../accountHierarchyActions.js";
+import type * as accountThesis from "../accountThesis.js";
 import type * as accounts from "../accounts.js";
 import type * as acquisitionCheckpointActions from "../acquisitionCheckpointActions.js";
 import type * as acquisitionCheckpoints from "../acquisitionCheckpoints.js";
@@ -730,6 +731,7 @@ declare const fullApi: ApiFromModules<{
   abm: typeof abm;
   accountHierarchy: typeof accountHierarchy;
   accountHierarchyActions: typeof accountHierarchyActions;
+  accountThesis: typeof accountThesis;
   accounts: typeof accounts;
   acquisitionCheckpointActions: typeof acquisitionCheckpointActions;
   acquisitionCheckpoints: typeof acquisitionCheckpoints;

@@ -242,3 +242,12 @@ export function qualificationFor(plays: PlaysData) {
     ],
   };
 }
+
+/** Whether this workspace installed and enabled a module id (not a recipe contribution). No module data is read. */
+export async function installedAndEnabled(ctx: Db, orgId: Id<"organizations">, moduleId: string): Promise<boolean> {
+  const pkg = await ctx.db.query("modulePackages").withIndex("by_orgId_and_moduleId", q => q.eq("orgId", orgId).eq("moduleId", moduleId)).unique();
+  if (pkg?.status !== "installed") return false;
+  const row = await ctx.db.query("recipeEnablements").withIndex("by_orgId_and_point_and_recipeId_and_contributionKey", q =>
+    q.eq("orgId", orgId).eq("point", "module").eq("recipeId", moduleId).eq("contributionKey", "nav")).unique();
+  return row?.enabled === true;
+}

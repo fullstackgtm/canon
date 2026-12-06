@@ -14,7 +14,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { accessFor } from "./permissions";
 import { candidateDeals } from "./granola";
 import { pickDeal } from "./lib/calls/granola";
-import { modelSettings } from "./lib/recipes";
+import { installedAndEnabled, modelSettings } from "./lib/recipes";
 import type { CallsModel } from "../recipes/models.ts";
 import { messagesToRead, THREAD_READ_MAX } from "./lib/conversations/extract";
 import { ownerThread } from "./lib/conversations/store";
@@ -52,13 +52,14 @@ async function accountClosed(ctx: QueryCtx, c: Doc<"conversations">): Promise<st
 export type ExtractContext =
   | { skip: string }
   | {
+    thesisEnabled: boolean;
     orgId: Id<"organizations">; ownerUserId: Id<"users">; channel: "email" | "linkedin";
     owner: { name: string; email: string | null }; access: Awaited<ReturnType<typeof accessFor>>;
     counterpart: Doc<"conversations">["counterpart"]; contactIds: string[];
     title: string; day: string; messages: ReturnType<typeof messagesToRead>; readAt: number;
     /** No earlier pass: `messages` is the whole thread, not a window of it. */
     firstPass: boolean;
-    deal: { id: Id<"deals">; name: string; stage: string | null; nextStep: string | null; closeDate: string | null } | null;
+    deal: { id: Id<"deals">; companyId: string | null; name: string; stage: string | null; nextStep: string | null; closeDate: string | null } | null;
     define: CallsModel["define"];
   };
 
@@ -74,7 +75,7 @@ async function openDeal(ctx: QueryCtx, orgId: Id<"organizations">, access: Await
   for (const c of candidates.filter((x) => x.isClosed)) {
     if ((await ctx.db.get(c.dealId as Id<"deals">))?.forecastCategory === "closed_won") customer = true;
   }
-  return { deal: deal ? { id: deal._id, name: deal.name, stage: deal.stage ?? null, nextStep: deal.nextStep ?? null, closeDate: deal.closeDate || null } : null, customer };
+  return { deal: deal ? { id: deal._id, companyId: deal.companyId ?? null, name: deal.name, stage: deal.stage ?? null, nextStep: deal.nextStep ?? null, closeDate: deal.closeDate || null } : null, customer };
 }
 
 /**
@@ -96,6 +97,7 @@ export const context = internalQuery({
     const access = await accessFor(ctx, user);
     const them = c.counterpart.name || c.counterpart.email || (c.channel === "linkedin" ? "LinkedIn contact" : "Contact");
     return {
+      thesisEnabled: await installedAndEnabled(ctx, c.orgId, "@canon/account-thesis"),
       orgId: c.orgId, ownerUserId: user._id, channel: c.channel, owner: { name: user.name, email: user.email || null }, access,
       counterpart: c.counterpart, contactIds: c.contactIds,
       title: them, day: new Date(messages[messages.length - 1]!.at).toISOString().slice(0, 10),

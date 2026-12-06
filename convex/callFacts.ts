@@ -17,7 +17,7 @@ import { candidateDeals } from "./granola";
 import { declaredLabel } from "./lib/agents/attribution";
 import { CALL_FACTS_MAX_AGE_MS } from "./lib/calls/granola";
 import { isOurSide, teamAddresses, teamOf } from "./lib/calls/suggestions";
-import { modelSettings } from "./lib/recipes";
+import { installedAndEnabled, modelSettings } from "./lib/recipes";
 import type { ConversationKind } from "./lib/conversations/facts";
 
 /** Workspace members a call's people are checked against. */
@@ -57,7 +57,9 @@ export const context = internalQuery({
     for (const d of (await candidateDeals(ctx, args.orgId, await accessFor(ctx, user), contactIds, accountIds.map((id) => ({ id })))).filter((x) => x.isClosed)) {
       if ((await ctx.db.get(d.dealId as Id<"deals">))?.forecastCategory === "closed_won") customer = true;
     }
+    const thesisEnabled = await installedAndEnabled(ctx, args.orgId, "@canon/account-thesis");
     return {
+      thesisEnabled,
       customer,
       teamAddresses: teamAddresses(team),
       // Our side's people by name: never suggested as the other company's.
@@ -69,11 +71,12 @@ export const context = internalQuery({
       memberAttended: emails.some((e) => isOurSide(team, e)),
       membersOnly: integration?.syncConfig?.granolaSuggestMembersOnly !== false,
       recent: startAt >= Date.now() - CALL_FACTS_MAX_AGE_MS,
-      accountIds,
+      accountIds: [...new Set([...accountIds, ...(call.accountId ? [call.accountId] : []), ...(seen?.companyId ? [seen.companyId] : [])])],
       title: call.title,
       meetingDay: (call.callDate ?? new Date(call.createdAt).toISOString()).slice(0, 10),
       summary: typeof metadata.summary === "string" ? metadata.summary : null,
       transcript: call.transcriptText,
+      buyerText: thesisEnabled ? (await ctx.db.query("callTranscriptSegments").withIndex("by_callId", q => q.eq("callId", call._id)).take(2000)).filter(s => s.speakerRole === "customer").map(s => s.text).join("\n") : "",
       deal: seen ? { id: seen._id, name: seen.name, stage: seen.stage ?? null, nextStep: seen.nextStep ?? null, closeDate: seen.closeDate || null } : null,
       contactIds,
       attendees: participants.flatMap((p) => (p.role === "attendee" && typeof p.email === "string" ? [{ email: p.email, name: typeof p.name === "string" ? p.name : null }] : [])),

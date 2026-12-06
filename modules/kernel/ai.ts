@@ -172,7 +172,7 @@ export function aiProblems(m: ModuleManifest, name: string, call: CallDecl & { a
     if (next && (!nextArg || nextArg.optional || coreOf(nextArg.fieldType).type !== "string")) e.push(`${at}.queue.next requires a text key argument`);
     if (next && Object.keys(next.args?.type === "object" ? next.args.value : {}).join() !== (k && typeof k === "object" && "arg" in k ? k.arg : "")) e.push(`${at}.queue.next takes only the queue key argument`);
     if (next && ai.queue && !next.writes.includes(m.machines?.[ai.queue.machine]?.collection ?? "")) e.push(`${at}.queue.next must write the waiting collection`);
-    if (next && Object.values(next.reads).some((r) => !("view" in r) && !("canon" in r && ["me.context", "web.pages", "web.search", "market.sample", "ads.library", "social.search"].includes(r.canon)))) e.push(`${at}.queue.next reads own views or explicit bounded action reads`);
+    if (next && Object.entries(next.reads).some(([key, r]) => key !== next.companyRead && !("view" in r) && !("canon" in r && ["me.context", "web.pages", "web.search", "market.sample", "ads.library", "social.search"].includes(r.canon)))) e.push(`${at}.queue.next reads own views or explicit bounded action reads`);
   }
   if (ai.queue) {
     const mc = m.machines?.[ai.queue.machine];
@@ -445,7 +445,7 @@ export function stepProblems(m: ModuleManifest, name: string, call: CallDecl): s
   const failureArgs = fail?.args?.value;
   if (!failureArgs || Object.keys(failureArgs).join() !== "error" || coreOf(failureArgs.error.fieldType).type !== "string") errors.push(`${at}.fail takes only a text error`);
   if (Object.keys(call.args?.value ?? {}).join() !== step.key || call.args?.value[step.key]?.optional || coreOf(call.args!.value[step.key].fieldType).type !== "string") errors.push(`${at} takes only its text key argument`);
-  if (Object.values(call.reads).some((r) => !("view" in r) && !("canon" in r && ["me.context", "web.pages", "web.search", "market.sample", "ads.library", "social.search"].includes(r.canon)))) errors.push(`${at} reads own views or explicit bounded action reads`);
+  if (Object.entries(call.reads).some(([key, r]) => key !== call.companyRead && !("view" in r) && !("canon" in r && ["me.context", "web.pages", "web.search", "market.sample", "ads.library", "social.search"].includes(r.canon)))) errors.push(`${at} reads own views or explicit bounded action reads`);
   const starts = Object.values(machine?.transitions ?? {}).filter((t) => t.run === name);
   if (!starts.length || starts.some((t) => typeof t.to !== "string" || !fail?.from.includes(t.to))) errors.push(`${at} needs a waiting state covered by fail`);
   return errors;

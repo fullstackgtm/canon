@@ -6,7 +6,7 @@ signup offer and ICP, and approved workspace research methods. You can override 
 offer with `Product: the problem it solves`.
 
 The observation and diagnostic question appear first. Expand evidence to check
-the quotes and links. Only the researching member can rerun or grade the thesis.
+the quotes and links. Theses are shared by members who can see their company. Members with `research.run` can rerun them; any member can grade with a note. Existing thesis and history documents stay in place. Each version keeps its researcher and grader.
 Confirm or disprove it with a note from the buyer. A rerun archives the previous
 version, including its grade. Failed research keeps the prior thesis and shows
 its reason beside the panel.
@@ -75,3 +75,22 @@ YYYY-MM-DD why-now date shows **stale** and stops polling. Only a person grades;
 checks never change confirmed/disproved or rewrite the thesis. **Run again**
 archives the old version with stopped watches and saves a new baseline. Disproving
 also stops watches. Existing theses acquire watches on their next research run.
+
+
+## Conversations and deal prep
+
+The existing call and conversation extraction pass can propose a grade with a
+verbatim buyer quote. It uses the same model call and budget. Quotes from our
+side, summaries and unlabelled call speakers do not qualify. Suggestions stay
+private to the member whose conversation produced them. The company panel lets
+that person accept or dismiss them. Dismissal is owner-only. Acceptance shares the quoted grade note
+with the workspace. A confirmed quote becomes the premise in the buyer's words.
+Suggestions for an older thesis version cannot be accepted.
+
+Deal prep uses a current thesis's observation and question before the ICP point
+of view, with a link to the company. Disproved theses fall back to the ICP.
+Drafts retain the recipe's checks. No module install means no change to prep.
+
+Company-scoped storage has no raw member views. The panel and thesis detail load
+through the guarded show call. The workspace index directs members to companies
+rather than listing documents for companies they may not see.

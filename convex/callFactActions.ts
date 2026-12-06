@@ -16,7 +16,7 @@ import type { Id } from "./_generated/dataModel";
 import { DEFAULT_MODELS, forcedToolCall } from "../engine/src/llm.ts";
 import { resolveLlm } from "./lib/llmResolver";
 import { clientFor, principalClient } from "./records";
-import { CONVERSATION_FACTS_SCHEMA, conversationFactsPrompt, groundedFacts, groundedSuggestionRead, type ConversationFactsContext } from "./lib/conversations/facts";
+import { CONVERSATION_FACTS_SCHEMA, conversationFactsPrompt, groundedFacts, groundedThesisGrade, groundedSuggestionRead, type ConversationFactsContext } from "./lib/conversations/facts";
 import { externalParticipants } from "./lib/calls/granola";
 import { planSuggestions, suggestionReason } from "./lib/calls/suggestions";
 import { WHO_IS_PER_MEETING, type Identity, type NamedPerson } from "./lib/calls/whoIs";
@@ -65,7 +65,12 @@ export const propose = internalAction({
     const newPeople = suggesting ? others.filter((p) => !knownEmails.has(p.email.toLowerCase())) : [];
     const newDomains = suggesting ? domains.filter((d) => !knownDomains.has(d)) : [];
 
+    const thesisCompanies = [...new Set([...call.accountIds, ...contacts.flatMap(c => c.accountId ? [c.accountId] : [])])];
+    const thesisCompany = thesisCompanies.length === 1 ? thesisCompanies[0] : null;
+    const thesis = call.thesisEnabled && thesisCompany && await client.get(args.orgId, thesisCompany) ? await ctx.runQuery(internal.accountThesis.current, { orgId: args.orgId, userId: args.userId, companyId: thesisCompany }) : null;
     const context: ConversationFactsContext = {
+      thesis,
+      theirText: call.buyerText,
       source: { kind: "call", id: args.callId }, title: call.title, day: call.meetingDay, summary: call.summary, text: call.transcript,
       deal: call.recent && call.deal ? { name: call.deal.name, stage: call.deal.stage, nextStep: call.deal.nextStep, closeDate: call.deal.closeDate } : null,
       people: call.recent ? people : [],
@@ -85,6 +90,9 @@ export const propose = internalAction({
       model = llm.model ?? DEFAULT_MODELS[llm.provider];
       raw = await forcedToolCall(conversationFactsPrompt(context, call.define), "crm_updates", CONVERSATION_FACTS_SCHEMA, model, llm);
     }
+
+    const grade = groundedThesisGrade(raw, context);
+    if (grade && thesis) await ctx.runMutation(internal.accountThesis.suggest, { orgId: args.orgId, userId: args.userId, companyId: thesis.companyId, thesisVersion: thesis.version, sourceId: args.callId, sourceKind: "call", day: call.meetingDay, ...grade, buyerText: context.theirText ?? "" });
 
     // People on personal email: who they are professionally, researched for a recent meeting (a few per meeting,
     // on the same ChatGPT plan); the rest can be researched from the suggestions panel.

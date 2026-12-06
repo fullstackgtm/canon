@@ -99,9 +99,10 @@ test("only moduleScope names the module data tables, and every module function i
   assert.deepEqual(exported.filter((name) => !DATA_SURFACES.includes(name) && !PACKAGE_ONLY.includes(name) && !Object.hasOwn(ACTIONS, name) && !Object.hasOwn(UPGRADES, name) && !Object.hasOwn(UPLOADS, name)), [], "a new function in convex/modules.ts is listed here as a data surface, an action, an upgrade or a package-only one");
   const body = (name: string) => source.slice(source.indexOf(`export const ${name} = `)).split(/^export const /m)[1];
   for (const name of DATA_SURFACES) assert.match(body(name), name === "contributions" ? /\bmoduleScopeCaller\(/ : /\b(moduleScope|scopeOrRefuse)\(/, `${name} builds its scope with moduleScope`);
+  // The final true admits guarded call data; epoch and record admission stay in their original argument positions.
   for (const name of EPOCH_OUTPUTS.filter((n) => n !== "aiFinish")) {
     assert.match(body(name), /epoch: v\.number\(\)/, `${name} requires the execution epoch`);
-    assert.match(body(name), /scopeOrRefuse\([^\n]+(?:args|a)\.epoch(?:, (?:args|a)\.admit)?\)/, `${name} checks the epoch on its scope`);
+    assert.match(body(name), /scopeOrRefuse\([^\n]+(?:args|a)\.epoch(?:, (?:args|a)\.admit)?(?:, true)?\)/, `${name} checks the epoch on its scope`);
   }
   for (const name of EPOCH_PLANS) assert.match(body(name), /epoch/, `${name} carries the execution epoch`);
   assert.match(body("aiFinish"), /epoch: v\.number\(\)[\s\S]*scope\.epoch !== a\.epoch/, "AI completion requires its original epoch");

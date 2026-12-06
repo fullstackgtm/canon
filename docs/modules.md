@@ -4523,3 +4523,27 @@ The exact metricLine and URL can serve as metric evidence; they are not web quot
 Paid sources must be enabled to fetch ads. Every provider receipt is metered and charged from
 a workspace credit hold. Each run makes at most 13 calls at $0.003 per call.
 Test-model mode returns fictional metrics without network calls or charges.
+
+
+### Account-thesis conversation hook
+
+The opt-in `@canon/account-thesis` module exposes no core thesis tables. The
+internal `accountThesis.current` read uses a member's module scope after the
+caller checks company visibility. Call and conversation extraction add the
+current observation and question to their existing model pass. The internal
+`suggest` mutation checks the buyer quote again and writes only the module's
+system-only `suggestGrade` operation. It never writes thesis status. Suggestions
+are owner scoped to avoid publishing private conversations. The module's
+human-only accept call checks company and thesis version before grading.
+Deal prep reads the same scoped current thesis and retains recipe draft checks.
+
+
+Company-scoped evidence collections declare `companyAccess` with their company-id
+field. Raw views, pages, pickers, exports and reports cannot read these documents,
+even for an admin. Member calls that read or write them must declare `companyRead`
+pointing to a `companies.byIds` read. The action checks that the caller sees every
+company named by those documents before returning values, reading web sources or
+running AI. Queued completions check again. Only trusted internal call scopes and
+system jobs can read the stored documents. Account thesis uses this boundary for
+theses, history, runs and grade suggestions. Its panel loads through `show`; the
+unfiltered workspace list is removed. Suggestion dismissal stays owner-only.
