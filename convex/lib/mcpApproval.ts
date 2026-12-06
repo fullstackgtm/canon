@@ -10,30 +10,45 @@ export const CALL_TOOL = "canon_call";
 type ApprovalPolicy = { mode: ApprovalMode; overrides: Record<string, ApprovalMode> } | null;
 
 /**
- * The other keys that name the same action. A method called through canon_call and the action of the tool it replaces
- * (methods.ts `heldAs`, such as canon_deal_roles.remove) are one action under two keys until the old tool is retired.
- * A `heldAs` that names a whole tool (canon_delete_record, which a line-item replacement does part of) holds the method
- * wherever that tool is held; a hold on the method does not hold the rest of that tool.
+ * The keys that name one action, when a method replaces an older tool's action (methods.ts `heldAs`, such as
+ * canon_duplicates.merge): the old key, and the canon_call key of every method held as it (account.merge and
+ * contact.merge are both canon_duplicates.merge). One action under several keys until the old tool is retired. A
+ * `heldAs` that names a whole tool (canon_delete_record, which a line-item replacement does part of) holds the method
+ * wherever that tool is held; a hold on the method does not hold the rest of that tool. Null for an action no method
+ * is held as.
  */
-function sameAction(tool: string, action?: string): Array<[tool: string, action?: string]> {
-  if (!action) return [];
-  if (tool === CALL_TOOL) {
-    const [oldTool, oldAction] = methodOfAction(action)?.decl.heldAs?.split(".") ?? [];
-    return oldTool ? [[oldTool, oldAction]] : [];
-  }
-  return allMethods().filter((m) => m.decl.heldAs === `${tool}.${action}`).map((m) => [CALL_TOOL, methodAction(m)]);
+function actionKeys(tool: string, action?: string): { old: [tool: string, action?: string]; methods: string[] } | null {
+  if (!action) return null;
+  const heldAs = tool === CALL_TOOL ? methodOfAction(action)?.decl.heldAs : `${tool}.${action}`;
+  const methods = heldAs ? allMethods().filter((m) => m.decl.heldAs === heldAs).map(methodAction) : [];
+  if (!heldAs || !methods.length) return null;
+  const [oldTool, oldAction] = heldAs.split(".");
+  return { old: [oldTool!, oldAction], methods };
 }
 
+/** The override an admin set on one key's action alone; a key with no action is a whole tool, and its own key. */
+const specific = (policy: ApprovalPolicy, tool: string, action?: string) => policy?.overrides[action ? `${tool}.${action}` : tool];
 /** The override an admin set for a call's key: its action's, else its tool's. */
-const override = (policy: ApprovalPolicy, tool: string, action?: string) => policy?.overrides[action ? `${tool}.${action}` : tool] ?? policy?.overrides[tool];
+const override = (policy: ApprovalPolicy, tool: string, action?: string) => specific(policy, tool, action) ?? policy?.overrides[tool];
+const strictest = (modes: readonly ApprovalMode[]) => modes.reduce((a, m) => approvalMode(a, m));
 
 /**
- * The workspace's mode for a tool call: the override on its key, else the workspace's default. An action under two
- * keys is held by an override on either, the stricter one winning, so neither key is a way around the other's hold.
+ * The workspace's mode for a tool call: the override on its action, else on its tool, else the workspace's default.
+ * An action under several keys (actionKeys) has one mode, whichever key the call came by, so no key is a way around
+ * another's hold. An override on the action itself, under any of its keys, is the admin's word on it: the strictest of
+ * those wins, and may be looser than the default. With none, the old tool's settings stand as they did before any
+ * method was held as it, and a whole canon_call override only tightens them: canon_call=browser holds the old action
+ * too, and canon_call=automatic releases nothing the old tool's settings hold.
  */
 export function workspaceMode(policy: ApprovalPolicy, tool: string, action?: string): ApprovalMode {
-  const set = [override(policy, tool, action), ...sameAction(tool, action).map(([t, a]) => override(policy, t, a))].filter((m): m is ApprovalMode => m !== undefined);
-  return set.length ? set.reduce((strictest, m) => approvalMode(strictest, m)) : policy?.mode ?? "automatic";
+  const fallback = policy?.mode ?? "automatic";
+  const keys = actionKeys(tool, action);
+  if (!keys) return override(policy, tool, action) ?? fallback;
+  const all: Array<[string, string?]> = [keys.old, ...keys.methods.map((m): [string, string] => [CALL_TOOL, m])];
+  if (all.some(([t, a]) => specific(policy, t, a) !== undefined)) return strictest(all.flatMap(([t, a]) => override(policy, t, a) ?? []));
+  const old = override(policy, ...keys.old) ?? fallback;
+  const call = policy?.overrides[CALL_TOOL];
+  return call ? approvalMode(old, call) : old;
 }
 
 export function approvalArgsJson(value: unknown): string {

@@ -214,7 +214,7 @@ export const DataBody = z.object({ data: z.unknown() });
 const MethodTarget = z.string().optional().describe("The record the method ran on; absent for a method on several records or on the object");
 /** A method's answer: 200 `applied`, `unchanged` or `done`, 201 `applied` with the record it `created`, 202 `started` with its job. */
 export const MethodAnswer = z.union([
-  z.object({ status: z.enum(["applied", "unchanged"]), id: MethodTarget, version: z.number().int().optional().describe("The record's version after a method that writes the record itself"), created: z.object({ object: z.string(), id: z.string() }).optional().describe("The record the method made (201)") }),
+  z.object({ status: z.enum(["applied", "unchanged"]), id: MethodTarget, version: z.number().int().optional().describe("The record's version after a method that writes the record itself"), created: z.object({ object: z.string(), id: z.string() }).optional().describe("The record the method made (201)"), value: z.unknown().optional().describe("What a write answers beyond the record, such as a merge's mergeId") }),
   z.object({ status: z.literal("started"), id: MethodTarget, job: z.object({ id: z.string(), kind: z.enum(JOB_KINDS) }).describe("Read it at GET /jobs/<kind>/<id>") }),
   z.object({ status: z.literal("done"), id: MethodTarget, value: z.unknown().describe("The method's result, or what a read method read") }),
 ]);

@@ -19,14 +19,17 @@ export type Member = { id: string; role: string; capabilities?: string[]; rules?
 let signedIn: { user: Record<string, unknown> | null; agent: string | null; hides: readonly string[] } = { user: null, agent: null, hides: [] };
 /**
  * The register: the companies and people the record service holds, unowned. A member sees those their role's rules
- * admit and they do not hide. acc_2 is a second Atlas at the same domain, so the two read as duplicates.
+ * admit and they do not hide. acc_2 is a second Atlas at the same domain, so the two read as duplicates; acc_3 is another
+ * company, which a merge can take.
  */
 const ACCOUNT = { id: "acc_1", domain: "atlas.example", name: "Atlas", updatedAt: "2026-12-01T00:00:00Z" };
 const ACCOUNT_2 = { id: "acc_2", domain: "atlas.example", name: "Atlas Inc", updatedAt: "2026-12-01T00:00:00Z" };
 const CONTACT = { id: "con_1", accountId: "acc_1", fullName: "Ada Lovelace", title: "CFO", updatedAt: "2026-12-01T00:00:00Z" } as { id: string; accountId: string; fullName: string; title: string; updatedAt: string; email?: string };
 /** A second Ada Lovelace at Atlas: the two people read as duplicates. */
 const CONTACT_2 = { id: "con_2", accountId: "acc_1", fullName: "Ada Lovelace", title: "Finance", updatedAt: "2026-12-01T00:00:00Z" };
-const ACCOUNTS = [ACCOUNT, ACCOUNT_2];
+/** A company at another domain: a merge refuses two companies whose domain makes them one already. */
+const ACCOUNT_3 = { id: "acc_3", domain: "babbage.example", name: "Babbage Engines", updatedAt: "2026-12-01T00:00:00Z" };
+const ACCOUNTS = [ACCOUNT, ACCOUNT_2, ACCOUNT_3];
 const CONTACTS = [CONTACT, CONTACT_2];
 const REGISTER = new Set([...ACCOUNTS, ...CONTACTS].map((r) => r.id));
 const sees = (access: Access, id: string) => REGISTER.has(id) && !signedIn.hides.includes(id) && canSeeRecord(access, id.startsWith("acc_") ? "account" : "contact", true, null);
@@ -42,24 +45,31 @@ const registerRow = (id: string) => {
 export const stubs = { email: null as string | null, phone: null as string | null, llm: false };
 /** Every provider or model call the stubs answered. */
 export const providerCalls: string[] = [];
+/** Every read the caller's scoped record client answered, by its method name. */
+export const serviceReads: string[] = [];
+const read = <T>(name: string, answer: T): T => (serviceReads.push(name), answer);
 
-const M = loadConvex(["objects.ts", "records.ts", "dealCommittee.ts", "activityTargets.ts", "companyPeople.ts", "dealState.ts", "dealStateActions.ts", "dealPlays.ts", "canon.ts", "dealLineItems.ts", "associations.ts", "duplicates.ts", "recordMerges.ts"], {
+const M = loadConvex(["objects.ts", "records.ts", "dealCommittee.ts", "activityTargets.ts", "companyPeople.ts", "dealState.ts", "dealStateActions.ts", "dealPlays.ts", "canon.ts", "dealLineItems.ts", "associations.ts", "duplicates.ts", "recordMerges.ts", "moduleActivities.ts"], {
   "lib.ts": (real) => ({ ...real, getCurrentUser: async () => signedIn.user, requireUser: async () => signedIn.user, agentClientOf: async () => signedIn.agent }),
   "records.ts": (real) => ({
     ...real,
     callerClient: (_ctx: unknown, caller: { access: Access }) => ({
-      listRegister: async (_ws: string, object: string, req: { filter: Array<{ value: string | string[] }>; deleted?: boolean }) => ({
+      listRegister: async (_ws: string, object: string, req: { filter: Array<{ value: string | string[] }>; deleted?: boolean }) => read("listRegister", {
         rows: req.deleted ? [] : [req.filter[0]!.value].flat().filter((id) => id.startsWith(object === "account" ? "acc_" : "con_") && sees(caller.access, id)).map(registerRow),
       }),
-      listContacts: async (_ws: string, req: { filter: { accountId?: string } }) => ({ rows: CONTACTS.filter((c) => c.accountId === req.filter.accountId && sees(caller.access, c.id)), nextCursor: null }),
+      listContacts: async (_ws: string, req: { filter: { accountId?: string } }) => read("listContacts", { rows: CONTACTS.filter((c) => c.accountId === req.filter.accountId && sees(caller.access, c.id)), nextCursor: null }),
       listDuplicates: async (_ws: string, object: string, limit: number) => {
+        serviceReads.push("listDuplicates");
         const rows = object === "account"
           ? ACCOUNTS.filter((a) => sees(caller.access, a.id)).map((a) => ({ id: a.id, name: a.name, domain: a.domain }))
           : CONTACTS.filter((c) => sees(caller.access, c.id)).map((c) => ({ id: c.id, name: c.fullName, accountId: c.accountId, detail: c.title }));
         const groups = findDuplicates(object as "account" | "contact", rows);
         return { groups: groups.slice(0, limit), total: groups.length };
       },
+      // No activity rows: an activity logged here is read from its edges, and a merge finds none to move.
+      listObjects: async () => read("listObjects", { rows: [], nextCursor: null, total: 0, projectedThrough: {} }),
       get: async (_ws: string, id: string) => {
+        serviceReads.push("get");
         const account = ACCOUNTS.find((a) => a.id === id);
         return account && sees(caller.access, id) ? { account: { ...account, stream: null }, contacts: CONTACTS.filter((c) => c.accountId === id && sees(caller.access, c.id)) } : null;
       },
@@ -85,6 +95,7 @@ const M = loadConvex(["objects.ts", "records.ts", "dealCommittee.ts", "activityT
 export function world(members: readonly Member[]) {
   Object.assign(stubs, { email: null, phone: null, llm: false });
   providerCalls.length = 0;
+  serviceReads.length = 0;
   const db = memoryDb({
     organizations: [{ _id: ORG }],
     fakeRecordAccounts: ACCOUNTS.map((a, i) => ({ _id: `fakeRecordAccounts:${i + 1}`, ws: ORG, recordId: a.id, row: a })),
@@ -109,6 +120,13 @@ export function world(members: readonly Member[]) {
       signedIn = { user: { ...user, ...(member?.capabilities ? { capabilities: member.capabilities } : {}) }, agent, hides: member?.hides ?? [] };
     },
     call: (args: Record<string, unknown>) => objects.call!.handler(ctx, args),
+    /** Start `admin`'s "view as" preview of `member`; `as(admin)` then signs in as the admin previewing. */
+    preview: (admin: string, member: string) => db.insert("accessPreviews", { orgId: ORG, userId: admin, asUserId: member, expiresAt: Date.now() + 3_600_000 }),
+    /** The workspace's people-to-company links and parents, as `from>to` (`*` when primary), and each record merged away. */
+    links: () => [
+      ...db.rows("associations").filter((e) => (e.association === "contact_account" || e.association === "account_parent") && e.active).map((e) => `${e.association}:${e.fromId}>${e.toId}${e.primary ? "*" : ""}`).sort(),
+      ...db.rows("canonEntities").filter((e) => e.mergedInto).map((e) => `merged:${e.projectionId ?? e._id}`).sort(),
+    ],
     /** A lead `owner` owns, made through objects.write as them; leaves them signed in. */
     async leadOf(owner: string) {
       this.as(owner);

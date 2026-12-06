@@ -34,7 +34,7 @@ const PROJECT: OrgObjectExtension & { apiName: string } = {
 };
 
 let user = ADMIN;
-const FILES = ["ledgerFeed.ts", "objects.ts", "records.ts", "deals.ts", "customObjects.ts", "permissions.ts", "canon.ts", "activityTargets.ts", "apiIdempotency.ts", "leadConversion.ts", "companyPeople.ts"];
+const FILES = ["ledgerFeed.ts", "objects.ts", "records.ts", "deals.ts", "customObjects.ts", "permissions.ts", "canon.ts", "activityTargets.ts", "apiIdempotency.ts", "leadConversion.ts", "companyPeople.ts", "associations.ts", "recordMerges.ts", "moduleActivities.ts", "dealLineItems.ts"];
 const M = loadConvex(FILES, { "lib.ts": (real) => ({ ...real, getCurrentUser: async () => user, requireUser: async () => user, currentMemberInOrg: async (_ctx: unknown, orgId: string) => (user.orgId === orgId ? user : null) }) });
 
 // ---- the workspace ----
@@ -113,7 +113,7 @@ for (const name of ["CANON_API_TOKEN_READS_PER_MINUTE", "CANON_API_TOKEN_WRITES_
 
 type Schema = Record<string, unknown>;
 type Doc = Schema & { paths: Record<string, Record<string, Schema>>; components: Record<string, Record<string, Schema>> };
-const KNOWN = new Set(["type", "properties", "required", "additionalProperties", "items", "enum", "const", "anyOf", "oneOf", "format", "pattern", "minimum", "maximum", "maxItems", "minLength", "maxLength", "uniqueItems", "$ref", "description", "title", "readOnly"]);
+const KNOWN = new Set(["type", "properties", "required", "additionalProperties", "items", "enum", "const", "anyOf", "oneOf", "format", "pattern", "minimum", "maximum", "minItems", "maxItems", "minLength", "maxLength", "uniqueItems", "$ref", "description", "title", "readOnly"]);
 const typeOf = (x: unknown) => (x === null ? "null" : Array.isArray(x) ? "array" : Number.isInteger(x) ? "integer" : typeof x);
 
 function problems(doc: Doc, schema: Schema, value: unknown, at = "$"): string[] {
@@ -143,6 +143,7 @@ function problems(doc: Doc, schema: Schema, value: unknown, at = "$"): string[] 
   }
   if (Array.isArray(value)) {
     if (typeof schema.maxItems === "number" && value.length > schema.maxItems) out.push(`${at}: more than ${schema.maxItems} items`);
+    if (typeof schema.minItems === "number" && value.length < schema.minItems) out.push(`${at}: fewer than ${schema.minItems} items`);
     if (schema.items) value.forEach((v, i) => out.push(...problems(doc, schema.items as Schema, v, `${at}[${i}]`)));
   }
   if (t === "object" && (schema.properties || schema.additionalProperties !== undefined)) {
@@ -248,7 +249,7 @@ test("every described operation answers as the document says, through the real r
   const both = [live, staticDoc];
   const objects = (await call(both, "get", "/objects")).body as { data: Array<{ object: string; fields: Array<{ apiName: string }>; methods: Array<{ name: string; allowed: boolean }> }> };
   assert.ok(objects.data.find((o) => o.object === "custom_project")!.fields.some((f) => f.apiName === "custom.budget"));
-  assert.deepEqual(objects.data.find((o) => o.object === "deal")!.methods.map((m) => [m.name, m.allowed]), [["setRole", true], ["removeRole", true], ["logActivity", true], ["regenerateState", true], ["roles", true], ["replaceLineItems", true], ["applyLineItemsAmount", true]]);
+  assert.deepEqual(objects.data.find((o) => o.object === "deal")!.methods.map((m) => [m.name, m.allowed]), [["setRole", true], ["removeRole", true], ["logActivity", true], ["regenerateState", true], ["roles", true], ["replaceLineItems", true], ["applyLineItemsAmount", true], ["activities", true]]);
 
   // A ledger object, every verb.
   const lead = await call(both, "post", "/records/lead", { body: { values: { lastName: "Rivera", company: "Acme", status: "new" } } });
@@ -448,6 +449,58 @@ test("a method over HTTP is held, refused and hidden as the routes and canon_cal
     user = ADMIN;
   }
   assert.deepEqual(people(), [person]);
+});
+
+test("links, a parent, a merge and its undo run by method over HTTP; a held merge or line replacement is refused, and a stale amount is 409", async () => {
+  const company = ((await call([staticDoc], "post", "/records/account", { body: { values: { domain: "m5b-one.example", name: "Merge One" } } })).body as { id: string }).id;
+  const other = ((await call([staticDoc], "post", "/records/account", { body: { values: { domain: "m5b-two.example", name: "Merge Two" } } })).body as { id: string }).id;
+  const person = ((await call([staticDoc], "post", "/records/contact", { body: { values: { fullName: "Mia Method", accountDomain: "m5b-one.example" } } })).body as { id: string }).id;
+  const deal = ((await call([staticDoc], "post", "/records/deal", { body: { values: { name: "M5b deal", closeDate: "2026-12-31", stage: "prospecting" } } })).body as { id: string }).id;
+  const method = (path: string, args: Record<string, unknown>, invalid?: true) => call([staticDoc], "post", path, { body: { args }, ...(invalid ? { invalid } : {}) });
+  const linked = await method(`/records/contact/${person}/methods/linkAccount`, { accountId: other });
+  assert.deepEqual([linked.status, linked.body], [200, { status: "applied", id: person }]);
+  assert.deepEqual((await method(`/records/contact/${person}/methods/makePrimaryAccount`, { accountId: other })).body, { status: "applied", id: person });
+  assert.deepEqual((await method(`/records/account/${company}/methods/setParent`, { parentId: other })).body, { status: "applied", id: company });
+  assert.ok(db.rows("associations").some((e) => e.association === "account_parent" && e.active && e.fromId === company && e.toId === other));
+
+  // Where the workspace holds canon_duplicates.merge or archiving records, an agent's merge or line replacement over HTTP is refused.
+  const held = { mode: "automatic" as ApprovalMode, overrides: { "canon_duplicates.merge": "agent" as ApprovalMode, canon_delete_record: "agent" as ApprovalMode } };
+  STUBS["mcpApprovals:restMode"] = ({ tool, action }: { tool: string; action?: string }) => workspaceMode(held, tool, action);
+  try {
+    const refused = async (path: string, args: Record<string, unknown>) => {
+      const r = await method(path, args, true);
+      return [r.status, (r.body as { error: { code: string; approval?: string } }).error.code, (r.body as { error: { approval?: string } }).error.approval];
+    };
+    assert.deepEqual(await refused(`/records/account/${company}/methods/merge`, { loserIds: [other], picks: {} }), [403, "forbidden", "agent"]);
+    assert.deepEqual(await refused(`/records/deal/${deal}/methods/replaceLineItems`, { expected: [], lines: [] }), [403, "forbidden", "agent"]);
+    assert.equal(db.rows("recordMerges").length, 0);
+  } finally {
+    STUBS["mcpApprovals:restMode"] = "automatic";
+  }
+
+  const merged = await method(`/records/account/${company}/methods/merge`, { loserIds: [other], picks: {} });
+  const { value } = merged.body as { value: { mergeId: string; survivorId: string } };
+  assert.deepEqual([merged.status, value.survivorId, typeof value.mergeId], [200, company, "string"]);
+  const undone = await method(`/records/account/${company}/methods/undoMerge`, { mergeId: value.mergeId });
+  assert.deepEqual([undone.status, undone.body], [200, { status: "applied", id: company, value: { kept: [] } }]);
+  assert.equal((await method(`/records/account/${company}/methods/undoMerge`, { mergeId: value.mergeId }, true)).status, 400);
+  assert.equal((await call([staticDoc], "post", `/records/contact/${person}/methods/activities`, { body: {} })).status, 200);
+
+  // A method on several records takes its ids in the body.
+  const dismissed = await call([staticDoc], "post", "/records/account/methods/dismissDuplicates", { body: { ids: [company, other] } });
+  assert.deepEqual([dismissed.status, dismissed.body], [200, { status: "applied" }]);
+  const tooMany = await call([staticDoc], "post", "/records/account/methods/dismissDuplicates", { body: { ids: Array.from({ length: 10 }, (_, i) => `acc_${i}`) }, invalid: true });
+  assert.equal(tooMany.status, 422);
+
+  // The amount from the lines, with a deal version that is not the deal's: 409 with the deal's version.
+  const product = ((await call([staticDoc], "post", "/records/product", { body: { values: { name: "Seat M5b", active: true, unitPrice: 100 } } })).body as { id: string }).id;
+  await method(`/records/deal/${deal}/methods/replaceLineItems`, { expected: [], lines: [{ productId: product, quantity: 1, unitPrice: 100, totalPrice: 100 }] });
+  const lines = (await M["dealLineItems.ts"]!.forDeal!.handler({ db, auth: { getUserIdentity: async () => null } }, { deal })) as { lines: Array<{ id: string; version: number }> };
+  const expected = lines.lines.map(({ id, version }) => ({ id, version }));
+  const version = ((await call([staticDoc], "get", `/records/deal/${deal}`)).body as { data: { version: number } }).data.version;
+  const stale = await method(`/records/deal/${deal}/methods/applyLineItemsAmount`, { expectedVersion: version + 7, expected }, true);
+  assert.deepEqual([stale.status, (stale.body as { error: { code: string; currentVersion?: number } }).error.code, (stale.body as { error: { currentVersion?: number } }).error.currentVersion], [409, "version_conflict", version]);
+  assert.equal((await method(`/records/deal/${deal}/methods/applyLineItemsAmount`, { expectedVersion: version, expected })).status, 200);
 });
 
 test("archiving a company or person through the API is the dashboard's archive (records.bulkRegister)", async () => {

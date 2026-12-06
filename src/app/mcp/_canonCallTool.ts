@@ -41,6 +41,19 @@ export const METHOD_COVERS: Record<MethodKey, FunctionReference<"action" | "muta
   "deal.regenerateState": api.dealStateActions.regenerate,
   "contact.findEmail": api.records.findEmail,
   "contact.findPhone": api.records.findPhone,
+  "contact.linkAccount": api.associations.link,
+  "contact.unlinkAccount": api.associations.unlink,
+  "contact.makePrimaryAccount": api.associations.makePrimary,
+  "account.setParent": api.associations.setParent,
+  "account.merge": api.recordMerges.merge,
+  "contact.merge": api.recordMerges.merge,
+  "account.undoMerge": api.recordMerges.undo,
+  "contact.undoMerge": api.recordMerges.undo,
+  "account.activities": api.activityTargets.forRecord,
+  "contact.activities": api.activityTargets.forRecord,
+  "deal.activities": api.activityTargets.forRecord,
+  "lead.activities": api.activityTargets.forRecord,
+  "custom.activities": api.activityTargets.forRecord,
 };
 
 /**
@@ -53,6 +66,9 @@ export const COVERED_OBJECTS: Readonly<Record<string, readonly string[]>> = {
   "duplicates:list": ["account", "contact"],
   "duplicates:dismiss": ["account", "contact"],
   "recordMerges:preview": ["account", "contact"],
+  "recordMerges:merge": ["account", "contact"],
+  "recordMerges:undo": ["account", "contact"],
+  "activityTargets:forRecord": [...ACTIVITY_TARGET_OBJECTS, CUSTOM],
 };
 
 /**
@@ -90,7 +106,8 @@ export const canonCallTool: CanonTool = {
   // An object and a method that are no pair run nothing (`run` refuses them), so they are never held for approval.
   riskFor: (args) => methodIn(args)?.decl.risk ?? "write",
   actionRisks: Object.fromEntries(methods.map((m) => [methodAction(m), m.decl.risk])),
-  actionFor: (args) => methodAction({ object: String(args.object), name: String(args.method) }),
+  // The method's own key (custom_log_activity for every custom object), as actionRisks and heldAs name it.
+  actionFor: (args) => methodAction(methodIn(args) ?? { of: String(args.object), name: String(args.method) }),
   run: async (convex, args) => {
     if (!methodIn(args)) throw new Error(`${String(args.object)} has no method ${String(args.method)}; canon_describe_object lists its methods`);
     return convex.action(api.objects.callScoped, {

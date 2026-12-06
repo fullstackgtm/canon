@@ -300,7 +300,8 @@ object, then the record (you see it; for a deal's people, you own the deal or
 may edit every deal). The answers:
 
 - `200` with `status` `applied` or `unchanged`, or `201` when the method made a
-  record (`created` names it). A method that creates a record takes an
+  record (`created` names it). A write that answers more than that carries it
+  in `value`: a `merge` gives its `mergeId`, which `undoMerge` takes. A method that creates a record takes an
   `Idempotency-Key` header or an `idempotencyKey` in the body; send both only
   with the same value.
 - `202` with `status` `started` and a `job` for a job method, or `200` with
@@ -317,19 +318,30 @@ may edit every deal). The answers:
 
 `POST /api/v1/records/<object>/methods/<method>` is for a method on several
 records or on the object. A method on several records takes their ids in the
-body, `{"ids": ["acc_1", "acc_2"]}` (`previewMerge`, `dismissDuplicates`); a
-method on the object takes none (`duplicates`). Every record named must be one
-you see.
+body, `{"ids": ["acc_1", "acc_2"]}` (`previewMerge`, `dismissDuplicates`), 2 to
+9 of them, each once; a method on the object takes none (`duplicates`). Every
+record named must be one you see.
+
+A person's companies and a company's parent change by method on the record:
+`contact.linkAccount`, `contact.unlinkAccount` and
+`contact.makePrimaryAccount` take `{"accountId": "acc_2"}`, and
+`account.setParent` takes `{"parentId": "acc_2"}` (`null` removes it). `merge`
+runs on the record that survives, with `{"loserIds": [...], "picks": {...}}`
+as `previewMerge` shows them, and `undoMerge` on the same record with the
+`mergeId` its answer gave. Each answers when its change commits.
 
 A lead's and a custom object's records take `logActivity` too, with the same
-arguments as a company's.
+arguments as a company's. Every one of them, and every company, person and deal,
+reads its activities with `activities`.
 
 A `dangerous` method is held as `canon_call` holds it: when the workspace holds
 `canon_call.deal_remove_role` or the older `canon_deal_roles.remove` for
 approval, a paired token's call answers `403` with `approval`, and the agent
 makes the change through `/mcp`. `deal.replaceLineItems` archives the lines it
 leaves out, so it is `dangerous` too, and a hold on `canon_delete_record` holds
-it. A person's own
+it. `merge`, `undoMerge` and `contact.unlinkAccount` are held wherever
+`canon_duplicates.merge`, `canon_duplicates.undo` and
+`canon_associations.unlink` are. A person's own
 session is never held. A method that reads counts against the read budget;
 every other call counts as a write.
 

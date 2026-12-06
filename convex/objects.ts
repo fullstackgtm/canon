@@ -56,14 +56,18 @@ import { isRecordRef, refsIn, valueProblems } from "../modules/kernel/schema";
 import { targetObjectOf, type ActivityObject } from "./lib/activities";
 import { ACTIVITY_TARGETS_MAX } from "./lib/objects/associations";
 import { changeDealPeople, dealOfStream } from "./dealCommittee";
-import { logAs } from "./activityTargets";
+import { activitiesForRecord, logAs } from "./activityTargets";
+import { changeAs, type EdgeChange } from "./associations";
+import { mergeAs, undoAs } from "./recordMerges";
+import { MERGE_RECORDS_MAX } from "./lib/canon/partyMerge";
+import { GROUP_IDS_MAX } from "./lib/objects/duplicates";
 import { replaceLines, amountFromLines, type InputLine } from "./dealLineItems";
 import { peopleCapCredits, readRun } from "./companyPeople";
 import { keptPerson } from "./lib/tam/companyPeopleValidator";
 import { stateRunOf, stateSummaryValidator } from "./lib/plays/state";
 
 /** Entries `get` folds for a record with no hot row. */
-const GET_FOLD_CAP = 1000;
+export const GET_FOLD_CAP = 1000;
 /** Entries `hotRows` folds per id with no hot row; past it the row is returned marked incomplete. */
 const HOT_ROWS_FOLD_CAP = 50;
 const MAX_HOT_ROWS = 100;
@@ -813,7 +817,7 @@ const errorList = v.array(v.object({ field: v.optional(v.string()), message: v.s
 const invalidResult = v.object({ status: v.literal("invalid"), id: v.optional(v.string()), errors: errorList });
 const jobKind = v.union(...JOB_KINDS.map((kind) => v.literal(kind)));
 const methodResult = v.union(
-  v.object({ status: v.union(v.literal("applied"), v.literal("unchanged")), id: v.optional(v.string()), version: v.optional(v.number()), created: v.optional(v.object({ object: v.string(), id: v.string() })) }),
+  v.object({ status: v.union(v.literal("applied"), v.literal("unchanged")), id: v.optional(v.string()), version: v.optional(v.number()), created: v.optional(v.object({ object: v.string(), id: v.string() })), value: v.optional(v.any()) }),
   invalidResult,
   v.object({ status: v.literal("conflict"), id: v.optional(v.string()), version: v.optional(v.number()), errors: errorList, value: v.optional(v.any()) }),
   v.object({ status: v.literal("started"), id: v.string(), job: v.object({ id: v.string(), kind: jobKind }) }),
@@ -970,14 +974,17 @@ const applyLineItemsAmount: Handler = async (ctx, user, call) => {
   }
 };
 
-type Runner = (ctx: ActionCtx, call: Run) => Promise<MethodResult>;
+/** A method run in an action, as the caller callScoped admitted. */
+type Runner = (ctx: ActionCtx, call: Run, caller: ActionCaller) => Promise<MethodResult>;
 const party = (call: Run) => call.object as Party;
 
 /**
  * The methods that run in an action after admitAction admits them: each job, and each read or write whose function is
  * an action. Every other method runs in one mutation, in callAs.
  */
-type InAction = JobMethodKey | "deal.roles" | "account.dealRoles" | `${Party}.${"related" | "duplicates" | "previewMerge" | "dismissDuplicates"}`;
+type InAction = JobMethodKey | "deal.roles" | "account.dealRoles" | `${MethodObject}.activities`
+  | `${Party}.${"related" | "duplicates" | "previewMerge" | "dismissDuplicates" | "merge" | "undoMerge"}`
+  | "contact.linkAccount" | "contact.unlinkAccount" | "contact.makePrimaryAccount" | "account.setParent";
 const related: Runner = async (ctx, call) => ({ status: "done", id: recordOf(call), value: await ctx.runAction(api.associations.related, { object: party(call), id: recordOf(call) }) });
 const duplicates: Runner = async (ctx, call) => ({ status: "done", value: await ctx.runAction(api.duplicates.list, { object: party(call) }) });
 const previewMerge: Runner = async (ctx, call) => ({ status: "done", value: await ctx.runAction(api.recordMerges.preview, { object: party(call), ids: call.ids ?? [] }) });
@@ -985,6 +992,34 @@ const dismissDuplicates: Runner = async (ctx, call) => {
   await ctx.runAction(api.duplicates.dismiss, { object: party(call), ids: call.ids ?? [] });
   return { status: "applied" };
 };
+
+/**
+ * A change to links between people and companies, through the action's own helper (associations.changeAs): both ends
+ * read again as the caller sees them, and an answer at commit. An invalid change answers invalid, as setRole does.
+ */
+const edges = (command: (id: string, args: Record<string, unknown>) => EdgeChange): Runner => async (ctx, call, caller) => {
+  const id = recordOf(call);
+  const result = await changeAs(ctx, caller, command(id, call.args));
+  return result.status === "invalid" ? { status: "invalid", id, errors: [{ message: result.message }] } : { status: result.status, id };
+};
+const personCompany = (op: "link" | "unlink" | "makePrimary") => edges((id, args) =>
+  ({ op, fromId: id, toId: String(args.accountId), ...(op === "link" && args.primary === true ? { primary: true } : {}) }) as EdgeChange);
+
+/** A merge into the record the call names, by recordMerges' own helper; its answer carries the mergeId undoMerge takes. */
+const merge: Runner = async (ctx, call, caller) => {
+  const id = recordOf(call);
+  const value = await mergeAs(ctx, caller, { object: party(call), survivorId: id, loserIds: call.args.loserIds as string[], picks: (call.args.picks ?? {}) as Record<string, string> });
+  return { status: "applied", id, value };
+};
+/** Undo a merge into the record the call names: a merge into another record reads as missing, as one the caller cannot see does. */
+const undoMerge: Runner = async (ctx, call, caller) => {
+  const id = recordOf(call);
+  const mergeId = String(call.args.mergeId);
+  const into: { object: string; survivorId: string } | null = await ctx.runQuery(internal.recordMerges.survivorOf, { orgId: caller.orgId as Id<"organizations">, mergeId });
+  if (!into || into.object !== call.object || into.survivorId !== id) throw new ConvexError("Merge not found");
+  return { status: "applied", id, value: await undoAs(ctx, caller, mergeId) };
+};
+const activities: Runner = async (ctx, call, caller) => ({ status: "done", id: recordOf(call), value: await activitiesForRecord(ctx, caller, call.object, recordOf(call)) });
 
 const METHOD_HANDLERS: Record<Exclude<MethodKey, InAction>, Handler> = {
   "deal.setRole": dealPeople("setRole"),
@@ -1028,10 +1063,54 @@ const ACTION_RUNNERS: Record<InAction, Runner> = {
   "contact.previewMerge": previewMerge,
   "account.dismissDuplicates": dismissDuplicates,
   "contact.dismissDuplicates": dismissDuplicates,
+  "contact.linkAccount": personCompany("link"),
+  "contact.unlinkAccount": personCompany("unlink"),
+  "contact.makePrimaryAccount": personCompany("makePrimary"),
+  "account.setParent": edges((id, args) => ({ op: "setParent", accountId: id, parentId: typeof args.parentId === "string" ? args.parentId : null })),
+  "account.merge": merge,
+  "contact.merge": merge,
+  "account.undoMerge": undoMerge,
+  "contact.undoMerge": undoMerge,
+  "account.activities": activities,
+  "contact.activities": activities,
+  "deal.activities": activities,
+  "lead.activities": activities,
+  "custom.activities": activities,
 };
 const inAction = (method: Method) => Object.hasOwn(ACTION_RUNNERS, method.key);
 
 type Admitted = { user: Caller; method: Method; args: Record<string, unknown>; seen: ReadonlySet<string> };
+
+const methodCaller = async (ctx: QueryCtx, user: Caller, access: Access): Promise<MethodCaller> => ({ access, member: await methodMember(ctx, user, access), agent: await agentClientOf(ctx) });
+
+/**
+ * The records a call lists, checked before anything is read, as the function it wraps checks them: a records method's
+ * ids (duplicates.dismiss, recordMerges.preview) and a merge's losers, each named once and at most the merge dialog's
+ * limit. Over the limit, nothing past it is admitted or read.
+ */
+function listProblems(method: Method, call: CallRequest): Invalid | null {
+  const lists: Array<[field: string, ids: unknown, min: number, max: number]> = [];
+  if (method.decl.target === "records") lists.push(["ids", call.ids, 2, GROUP_IDS_MAX]);
+  if (method.name === "merge") lists.push(["loserIds", call.args?.loserIds, 1, MERGE_RECORDS_MAX - 1]);
+  for (const [field, ids, min, max] of lists) {
+    if (!Array.isArray(ids)) continue;
+    const named = ids.map((x) => (typeof x === "string" ? x.trim() : x));
+    const message = named.length < min || named.length > max ? `Name ${min} to ${max} records`
+      : new Set(named).size !== named.length || (field === "loserIds" && named.includes(call.id)) ? "Name each record once" : null;
+    if (message) return { status: "invalid", ...(call.id !== undefined ? { id: call.id } : {}), errors: [{ field, message }] };
+  }
+  return null;
+}
+
+/** admitMethod before callScoped reads anything: a role the method refuses is refused without a record read. */
+export const admitRole = internalQuery({
+  args: { object: v.string(), method: v.string() },
+  returns: v.union(v.null(), v.string()),
+  handler: async (ctx, { object, method }): Promise<string | null> => {
+    const user = await requireUser(ctx);
+    return admitMethod(await methodCaller(ctx, user, await accessFor(ctx, user)), requireMethod(object, method));
+  },
+});
 
 async function admitCall(ctx: QueryCtx, call: CallRequest, admitted: ReadonlySet<string> | null): Promise<Admitted | Invalid> {
   const user = await requireUser(ctx);
@@ -1039,7 +1118,7 @@ async function admitCall(ctx: QueryCtx, call: CallRequest, admitted: ReadonlySet
   requireTarget(method, call);
   if (admitted === null && registerIdsOf(method, call).length) throw new ConvexError("This call names a company or person: run it with objects.callScoped");
   const access = await accessFor(ctx, user);
-  const caller = { access, member: await methodMember(ctx, user, access), agent: await agentClientOf(ctx) };
+  const caller = await methodCaller(ctx, user, access);
   const seen = admitted ?? new Set<string>();
   let refused = admitMethod(caller, method);
   // Each record the method runs on must pass, one it does not see reading as missing; a method on the object has none.
@@ -1101,7 +1180,11 @@ export const callScoped = action({
     const caller = await requireCaller(ctx, { read: method.decl.kind === "read" });
     const call = { ...args, ...(args.id !== undefined ? { id: args.id.trim() } : {}), ...(args.ids ? { ids: args.ids.map((id) => id.trim()) } : {}) };
     requireTarget(method, call);
-    const ids = registerIdsOf(method, call);
+    const listed = listProblems(method, call);
+    if (listed) return listed;
+    const role: string | null = await ctx.runQuery(internal.objects.admitRole, { object: call.object, method: call.method });
+    if (role) throw new ConvexError(role);
+    const ids = [...new Set(registerIdsOf(method, call))];
     const client = callerClient(ctx, caller);
     const of = (object: "account" | "contact") => ids.filter((id) => targetObjectOf(id) === object);
     const admitted = [...await visibleIds(client, caller.orgId, "account", of("account")), ...await visibleIds(client, caller.orgId, "contact", of("contact"))];
@@ -1110,7 +1193,7 @@ export const callScoped = action({
     if (invalid) return invalid;
     // After admission, so a caller the method refuses is told that and not that the key is unwelcome.
     if (call.idempotencyKey !== undefined) throw new ConvexError(`${method.key} takes no idempotencyKey`);
-    return ACTION_RUNNERS[method.key as InAction](ctx, { ...call, args: call.args ?? {} });
+    return ACTION_RUNNERS[method.key as InAction](ctx, { ...call, args: call.args ?? {} }, caller);
   },
 });
 
