@@ -12,6 +12,7 @@ import { cn, getErrorMessage } from "@/lib/utils";
 import { formatValue, type CellValue, type FieldDescription, type TeamMember } from "./fields";
 import { recordHref, recordListOf } from "./record-target";
 import type { Save } from "./use-object-list";
+import type { SavedEdit } from "./pending-edits";
 import { useLookupTitles } from "./lookup-field";
 import { RecordSummary } from "./record-summary";
 
@@ -205,8 +206,8 @@ export function FieldGroups({ groups, field }: { groups: ReadonlyArray<{ title: 
   });
 }
 
-/** A record shown in a dialog over a list, which reloads on each save it reports. */
-export type InDialog = { onSaved: (saves: Save[], objects?: readonly string[]) => void };
+/** A record shown in a dialog over a list, which reloads on each save it reports, or shows the edits it hands over (pending-edits.ts). */
+export type InDialog = { onSaved: (saves: Save[], objects?: readonly string[], edits?: readonly SavedEdit[], provisional?: boolean) => void };
 
 export function Frame({ object, id, plural, inDialog, children }: { object: string; id: string; plural: string; inDialog?: InDialog; children: ReactNode }) {
   const link = "mb-4 inline-flex items-center gap-1 record-meta hover:text-foreground";

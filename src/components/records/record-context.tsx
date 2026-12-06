@@ -7,6 +7,7 @@ import { Eye } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { recordHref, type RecordTarget } from "./record-target";
 import type { Save } from "./use-object-list";
+import { savedEventReaches, type SavedEdit } from "./pending-edits";
 
 export const RECORDS_SAVED = "canon:records-saved";
 export const RecordInspectionContext = createContext<{ target: RecordTarget | null; open: (target: RecordTarget) => void } | null>(null);
@@ -32,31 +33,35 @@ export function RecordQuickView({ object, id, label, name: named, className }: R
   );
 }
 
-/** Saves, as RECORDS_SAVED carries them: an array of saves, and when known which objects they changed. */
-type SavedDetail = Save[] & { objects?: readonly string[] };
+/**
+ * Saves, as RECORDS_SAVED carries them: an array of saves, when known which objects they changed, and the edits a
+ * person saved (pending-edits.ts SavedEdit), so a list shows them before its reads do. `provisional`: a hand-off of an
+ * edit whose save has not answered yet, or was withdrawn, which reaches only listeners that take it.
+ */
+export type SavedDetail = Save[] & { objects?: readonly string[]; edits?: readonly SavedEdit[]; provisional?: boolean };
 
-/** Tell every open list and block that records were saved; `objects` names what changed, when the caller knows. */
-export function announceRecordsSaved(saves: readonly Save[], objects?: readonly string[]) {
-  window.dispatchEvent(new CustomEvent(RECORDS_SAVED, { detail: Object.assign([...saves], objects ? { objects } : {}) }));
+/** Tell every open list and block that records were saved; `objects` names what changed, `edits` what a person set, when the caller knows. */
+export function announceRecordsSaved(saves: readonly Save[], objects?: readonly string[], edits?: readonly SavedEdit[], provisional = false) {
+  window.dispatchEvent(new CustomEvent(RECORDS_SAVED, { detail: Object.assign([...saves], objects ? { objects } : {}, edits?.length ? { edits } : {}, provisional ? { provisional } : {}) }));
 }
 
 /**
  * Run `onSaved` after records are saved anywhere on the page. With `object`, a save that names only other objects is
  * skipped; one that names none (an older caller) still counts, so nothing misses a change it shows.
  */
-export function useRecordsSaved(onSaved: (saves: Save[]) => void, { object }: { object?: string } = {}) {
+export function useRecordsSaved(onSaved: (saves: SavedDetail) => void, { object, provisionalFor }: { object?: string; provisionalFor?: string } = {}) {
   const latest = useRef(onSaved);
   useLayoutEffect(() => { latest.current = onSaved; }, [onSaved]);
   useEffect(() => {
     const listener = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;
       const detail = event.detail as SavedDetail;
-      if (object && detail?.objects?.length && !detail.objects.includes(object)) return;
+      if (!savedEventReaches(detail ?? {}, { ...(object ? { object } : {}), ...(provisionalFor ? { provisionalFor } : {}) })) return;
       latest.current(detail);
     };
     window.addEventListener(RECORDS_SAVED, listener);
     return () => window.removeEventListener(RECORDS_SAVED, listener);
-  }, [object]);
+  }, [object, provisionalFor]);
 }
 
 export function useRecordDraft<T>(key: string, initial: T): [T, Dispatch<SetStateAction<T>>] {

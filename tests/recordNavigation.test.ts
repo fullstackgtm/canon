@@ -9,6 +9,7 @@ import ts from "typescript";
 import * as recordTarget from "../src/components/records/record-target.ts";
 import * as views from "../convex/lib/objects/views.ts";
 import * as boardPending from "../src/components/records/board-pending.ts";
+import * as pendingEdits from "../src/components/records/pending-edits.ts";
 
 const require = createRequire(import.meta.url);
 const noop = () => undefined;
@@ -36,6 +37,7 @@ test("a record link navigates to the record's page, and only Quick view opens th
     "lucide-react": { Eye: "svg" },
     "@/lib/utils": { cn: (...v: unknown[]) => v.filter(Boolean).join(" ") },
     "./record-target": recordTarget,
+    "./pending-edits": pendingEdits,
   }) as { RecordLink: Render; RecordQuickView: Render };
   const opened: recordTarget.RecordTarget[] = [];
   inspection = { open: (target) => { opened.push(target); } };

@@ -40,7 +40,7 @@ import { formatUsd } from "@/components/tam/treemap";
 import { CallSuggestions } from "@/components/crm/call-suggestions";
 import { RecordLink, RecordQuickView, useRecordsSaved } from "@/components/records/record-context";
 import { refreshLimit, refreshRows, useKeepSettled } from "@/components/records/live-rows";
-import { overlaidAccount } from "@/components/records/hot-overlay";
+import { overlaidParty } from "@/components/records/hot-overlay";
 import { editParty } from "@/components/records/party-edit";
 import { saveProblem } from "@/components/records/board-move";
 
@@ -119,7 +119,7 @@ function AccountsView() {
   const live = useQuery(api.objects.hotRows, streams.length ? { streamIds: streams } : "skip");
   const shownRows = useMemo(() => {
     const byStream = new Map((live ?? []).flatMap((r) => (r ? [[r.streamId as string, r] as const] : [])));
-    return rows?.map((row) => overlaidAccount(row, row.stream ? byStream.get(row.stream) : undefined)) ?? null;
+    return rows?.map((row) => overlaidParty(row, row.stream ? byStream.get(row.stream) : undefined)) ?? null;
   }, [rows, live]);
   const [total, setTotal] = useState(0);
   const [selected, setSelected] = useState<Set<string>>(new Set());

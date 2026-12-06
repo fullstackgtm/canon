@@ -4,16 +4,17 @@ import { CapabilityGate } from "@/components/integration-gate";
 
 import { useObjectLabels } from "@/components/records/object-labels";
 import { CallSuggestions } from "@/components/crm/call-suggestions";
-import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAction, useQuery } from "convex/react";
 import { Users } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
+import type { Id } from "../../../../convex/_generated/dataModel";
 import type { ContactRow } from "../../../../convex/lib/recordContract";
 import { EmptyState, LoadingRows, ViewFrame, ReadFailure, SelectionBar } from "@/components/dashboard";
 import { useDebouncedFilter, useListFilters } from "@/lib/list-filters";
 import { toast } from "@/lib/toast";
 import { getErrorMessage } from "@/lib/utils";
-import type { RevealOutcome } from "@/lib/bulkReveal";
+import { emailLookupLabel, lookedUp, type RevealOutcome } from "@/lib/bulkReveal";
 import { AiCell, useContactAiFields, useContactAnswers } from "@/components/research/ai-cell";
 import { ContactResearchMenu } from "@/components/research/research-menu";
 import { AiFieldDialog } from "@/components/research/ai-field-dialog";
@@ -39,6 +40,8 @@ const SENIORITY_RINGS = [
   { rank: 1, ring: { label: "Others", color: "var(--stage-1)" } },
 ];
 import { refreshLimit, refreshRows } from "@/components/records/live-rows";
+import { overlaidParty } from "@/components/records/hot-overlay";
+import { addPending, afterRead, flatRow, needsReread, nextExpiry, stillPending, takeSaved, withPendingFlat, type PendingEdit } from "@/components/records/pending-edits";
 import { SafeExternalLink } from "@/components/ui/safe-external-link";
 
 const DEFAULT_FILTERS = { q: "", sort: "", descending: "", field: "", query: "", missing: "" };
@@ -67,13 +70,14 @@ function ContactsView() {
   const [fieldOpen, setFieldOpen] = useState(false);
   const controls: ContactTableControls = { ...state, descending: state.descending === "true", missing: state.missing === "true" };
 
-  // One lookup, shared by the row button and the bulk run: updates the row and returns what happened.
-  async function lookUp(c: { id: string; accountId: string }): Promise<RevealOutcome> {
+  // One lookup, shared by the row button and the bulk run: shows its answer on the row at once and returns what happened.
+  async function lookUp(c: { id: string; accountId: string; ledgerVersion?: number }): Promise<RevealOutcome> {
     const r = await findEmail({ accountId: c.accountId, contactId: c.id });
     if (r.status !== "limit_reached") {
-      setRows((current) => (current ?? []).map((row) => (row.id === c.id
-        ? { ...row, email: r.email ?? row.email, emailStatus: r.status === "not_found" ? "not_found" : r.email ? "found" : row.emailStatus }
-        : row)));
+      // What the lookup stored: a miss's verdict is the provider's (`not_found`, `invalid`, `catch_all`, or `not_checked` when nothing could check it).
+      const values = { ...(r.email ? { email: r.email } : {}), ...("emailStatus" in r && r.emailStatus ? { emailStatus: r.emailStatus } : {}) };
+      // `from`: an answer at the version the row already showed (a value the record held, a verdict the register alone keeps) is shown by its values.
+      if (Object.keys(values).length) setPending((p) => addPending(p, { id: c.id, values, version: r.version ?? 0, at: performance.now(), from: c.ledgerVersion ?? 0 }));
     }
     return r;
   }
@@ -92,6 +96,22 @@ function ContactsView() {
   }
   const session = useQuery(api.researchSessions.forMyOrg);
   const [rows, setRows] = useState<ContactRow[] | null>(null);
+  // A worked person as they stand: an edit or a lookup shows before the projector writes it back, and other people's edits arrive live.
+  // Edits and lookups shown before the live rows or a re-read have them (pending-edits.ts).
+  const [pending, setPending] = useState<PendingEdit[]>([]);
+  // Rows with a pending edit subscribe first, so one past the first 100 still gets its live row.
+  const streams = useMemo(() => {
+    const waiting = new Set(pending.map((e) => e.id));
+    const first = (rows ?? []).filter((r) => waiting.has(r.id));
+    return [...new Set([...first, ...(rows ?? []).slice(0, 100)].flatMap((r) => r.stream ?? []))].slice(0, 100) as Id<"canonEntities">[];
+  }, [rows, pending]);
+  const live = useQuery(api.objects.hotRows, streams.length ? { streamIds: streams } : "skip");
+  const overlay = useCallback((list: ContactRow[]) => {
+    const byStream = new Map((live ?? []).flatMap((r) => (r ? [[r.streamId as string, r] as const] : [])));
+    return list.map((row) => overlaidParty(row, row.stream ? byStream.get(row.stream) : undefined));
+  }, [live]);
+  const liveRows = useMemo(() => (rows ? overlay(rows) : null), [rows, overlay]);
+  const shownRows = useMemo(() => liveRows?.map((row) => withPendingFlat(row, pending)) ?? null, [liveRows, pending]);
   const [names, setNames] = useState<Record<string, string>>({});
   const [total, setTotal] = useState(0);
   const [read, setRead] = useState<{ kind: "loading" } | { kind: "ready" } | { kind: "failed"; message: string }>({ kind: "loading" });
@@ -104,7 +124,7 @@ function ContactsView() {
   const [adding, setAdding] = useState(false);
   const aiFields = useContactAiFields();
   const answers = useContactAnswers(rows?.map((row) => row.id), aiFields);
-  const visibleRows = contactTableRows(rows ?? [], names, aiFields, answers, controls);
+  const visibleRows = contactTableRows(shownRows ?? [], names, aiFields, answers, controls);
   const selectedRows = visibleRows.filter((row) => selected.has(row.id));
   const columns = [
     { key: "fullName", label: "Name" }, { key: "title", label: "Title" },
@@ -124,13 +144,14 @@ function ContactsView() {
   cursorRef.current = cursor;
   // The search the loaded rows answer: a refresh merges only into rows of the same search.
   const loadedFor = useRef<string | null>(null);
-  const load = useCallback(async (refresh: boolean) => {
+  /** Read the list; `quiet` (a pending edit's re-read) shows no loading line. Answers the rows it set, null when it set none. */
+  const load = useCallback(async (refresh: boolean, quiet = false): Promise<ContactRow[] | null> => {
     const id = ++requestId.current;
     const inPlace = refresh && loadedFor.current === q;
-    setRead({ kind: "loading" });
+    if (!quiet) setRead({ kind: "loading" });
     try {
       const page = await listContacts({ q: q || undefined, limit: inPlace ? refreshLimit(loaded.current?.length ?? 0) : 50 });
-      if (id !== requestId.current) return;
+      if (id !== requestId.current) return null;
       loadedFor.current = q;
       const next = inPlace
         ? refreshRows(loaded.current, page.rows, { current: cursorRef.current, fresh: page.nextCursor })
@@ -140,8 +161,10 @@ function ContactsView() {
       setTotal(page.total);
       setCursor(next.cursor);
       setRead({ kind: "ready" });
+      return next.rows;
     } catch (cause) {
-      if (id === requestId.current) setRead({ kind: "failed", message: getErrorMessage(cause) });
+      if (id === requestId.current && !quiet) setRead({ kind: "failed", message: getErrorMessage(cause) });
+      return null;
     }
   }, [listContacts, q]);
 
@@ -149,7 +172,47 @@ function ContactsView() {
     void load(false);
     return cancelRequests;
   }, [load, cancelRequests]);
-  useRecordsSaved(() => void load(true));
+  // A person's edit in a quick view arrives when its save starts, in flight, and again when the save answers: shown at
+  // once. A confirmed edit the list can show from its values needs no re-read before the projector has it; one that
+  // changes what the server lists (a company, an owner, a searched field) is read again quietly, the edit holding meanwhile.
+  useRecordsSaved((saved) => {
+    const mine = (saved.edits ?? []).filter((e) => e.object === "contact");
+    if (saved.provisional) {
+      if (mine.length) { const at = performance.now(); setPending((p) => takeSaved(p, mine, "contact", at)); }
+      return;
+    }
+    if (!mine.length) { void load(true); return; }
+    const at = performance.now();
+    setPending((p) => takeSaved(p, mine, "contact", at));
+    if (needsReread(mine, { searching: Boolean(q) })) void load(true, true);
+  }, { provisionalFor: "contact" });
+  // A lookup retires once its row as read shows it.
+  useEffect(() => {
+    if (!liveRows || !pending.length) return;
+    const byId = new Map(liveRows.map((row) => [row.id, row]));
+    const left = stillPending(pending, (id) => { const row = byId.get(id); return row && flatRow(row); });
+    if (left.length !== pending.length) setPending(left);
+  }, [liveRows, pending]);
+  // An edit the reads have not shown is read again when due; a read that trails it or fails keeps it and backs off. The
+  // timer follows only the next due time, and a read already sent is not dropped when the pending edits or live rows change.
+  const overlayRef = useRef(overlay);
+  overlayRef.current = overlay;
+  // Set on every mount: React runs an effect's cleanup and the effect again on a remount that keeps state (Strict Mode does on mount).
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const due = nextExpiry(pending);
+  useEffect(() => {
+    if (due === null) return;
+    const timer = setTimeout(() => {
+      void load(true, true).then((read) => {
+        if (!mounted.current) return;
+        const byId = new Map((read ? overlayRef.current(read) : []).map((row) => [row.id, row]));
+        // Never before `due`: a timer can fire a fraction of a millisecond early, and an edit not yet due would keep its time and never be read again.
+        setPending((p) => afterRead(p, (id) => { const row = byId.get(id); return row && flatRow(row); }, Math.max(performance.now(), due)));
+      });
+    }, Math.ceil(Math.max(0, due - performance.now())));
+    return () => clearTimeout(timer);
+  }, [due, load]);
 
   // Population progress: its count, and its note (which also changes when the
   // job finishes, e.g. after company names were resolved). The first value of
@@ -282,8 +345,8 @@ function ContactsView() {
                     <td className="px-3 py-2">
                       {c.email ? (
                         c.email
-                      ) : c.emailStatus === "not_found" ? (
-                        <span className="text-muted-foreground">not found</span>
+                      ) : lookedUp(c) ? (
+                        <span className="text-muted-foreground">{emailLookupLabel(c.emailStatus)}</span>
                       ) : (
                         <CapabilityGate capability="email.find"><button
                           onClick={() => revealEmail(c)}

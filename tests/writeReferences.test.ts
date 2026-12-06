@@ -47,8 +47,7 @@ const NOT_A_CALLER: Record<string, string> = {
   "convex/lib/researchEnrich.ts#checkJobChanges": "a job change check's answer",
   "convex/moduleRecords.ts#applyMeeting": "a module proposal a person approved",
   "convex/moduleRecords.ts#applyRecordRows": "a module proposal a person approved",
-  "convex/records.ts#findEmail": "a work-email lookup's answer",
-  "convex/records.ts#findPhone": "a phone lookup's answer",
+  "convex/records.ts#writeLookup": "a work-email or phone lookup's answer (records.findEmail, records.findPhone)",
   "convex/devPerfSeed.ts#seedDb": "the local stack's seed",
   "convex/devSeed.ts#seedDealProspectsDb": "the local stack's seed",
 };

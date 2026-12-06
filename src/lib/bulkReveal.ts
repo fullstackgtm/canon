@@ -21,10 +21,25 @@ export type RevealPreview = {
   overAllowance: number;
 };
 
+/**
+ * Whether a person with no email was looked up already, so the people list shows the verdict instead of a Find email
+ * button and a bulk run skips them: a paid lookup's miss (`not_found`, `invalid`, `catch_all`, or any verdict but the
+ * one below). `not_checked` is not: it is written only when no lookup ran (paid calls off, or the provider call failed
+ * before charging), so the person is offered again. A bulk run on main skipped them; it now retries them.
+ */
+export const lookedUp = (c: Pick<RevealTarget, "email" | "emailStatus">): boolean => !c.email && Boolean(c.emailStatus) && c.emailStatus !== "not_checked";
+
+/** How the people list names a looked-up verdict. */
+export function emailLookupLabel(status: string | null | undefined): string {
+  if (status === "not_found" || status === "invalid") return "not found";
+  if (status === "catch_all") return "catch-all, not found";
+  return status ? status.replace(/_/g, " ") : "";
+}
+
 export function previewReveal(selected: RevealTarget[], remainingAllowance: number): RevealPreview {
   const alreadyHaveEmail = selected.filter((c) => c.email).length;
-  const recentlyLookedUp = selected.filter((c) => !c.email && c.emailStatus).length;
-  const lookups = selected.filter((c) => !c.email && !c.emailStatus);
+  const recentlyLookedUp = selected.filter(lookedUp).length;
+  const lookups = selected.filter((c) => !c.email && !lookedUp(c));
   return {
     selected: selected.length,
     lookups,

@@ -980,13 +980,33 @@ test("a lookup hit on a contact nobody worked sends an owning service no emailSt
   assert.equal(m.hotRows.get(streamOf(cara))!.row.values.email, "cara@atlascloud.example");
 });
 
-test("a lookup hit whose email another contact took since the check writes nothing, its verdict included", async () => {
-  const { m, client, bob, streamOf } = await twoContacts();
+test("a lookup hit whose email another contact took since the check writes nothing, its verdict included, whichever store owns emailStatus", async () => {
+  for (const handedOver of [false, true]) {
+    const { m, client, bob, streamOf } = await twoContacts();
+    const count = m.entries.length;
+    const found = foundEmailEdit(bob, "2026-10-07", "ada@atlascloud.example", LOOKUP, "valid");
+    const ports = await editPorts(m, client, { object: "contact", id: bob, patch: found.patch, key: found.idempotencyKey, found: found.found, ...(handedOver ? { handedOver: true } : {}) });
+    const raced = { ...ports, check: async () => ({ patch: found.patch, refused: [], version: 1 }) };
+    await assert.rejects(editPartyRecord(raced), /already used by another person/, `handedOver ${handedOver}`);
+    assert.equal(m.entries.length, count, "no entry, so no event");
+    assert.deepEqual(await ledgerStatus(m, streamOf(bob)), [null, null]);
+  }
+});
+
+test("a lookup the workspace lets fill its verdict but not its email is refused whole: neither the check nor the ledger lands the verdict alone", async () => {
+  const { m, bob, streamOf } = await twoContacts();
+  m.ownership.push({ sourceKind: "enrichment", entityType: "contact", attribute: "email", allowed: false });
+  const found = foundEmailEdit(bob, "2026-10-07", "bob@atlascloud.example", LOOKUP, "valid");
+  const def = await m.stores.defWith(ORG, "contact", {});
+  const checked = await checkPartyEdit({ ...m.factStore, firstUnder: m.stores.firstUnder }, { orgId: ORG, object: "contact", def, recordId: bob, patch: found.patch, key: found.idempotencyKey, ownership: m.ownership, found: true });
+  assert.deepEqual(checked.refused.map((e) => e.field), ["email"]);
+  // A person typing the same email is a user write, which the workspace still lets through.
+  const typed = await checkPartyEdit({ ...m.factStore, firstUnder: m.stores.firstUnder }, { orgId: ORG, object: "contact", def, recordId: bob, patch: found.patch, key: "typed", ownership: m.ownership });
+  assert.deepEqual(typed.refused, []);
   const count = m.entries.length;
-  const found = foundEmailEdit(bob, "2026-10-07", "ada@atlascloud.example", LOOKUP, "valid");
-  const raced = { ...(await editPorts(m, client, { object: "contact", id: bob, patch: found.patch, key: found.idempotencyKey, found: found.found })), check: async () => ({ patch: found.patch, refused: [], version: 1 }) };
-  await assert.rejects(editPartyRecord(raced), /already used by another person/);
-  assert.equal(m.entries.length, count, "no entry, so no event");
+  const out = await writeRecordEdit(m.stores, { orgId: ORG, object: "contact", recordId: bob, patch: found.patch, userId: "u1", key: found.idempotencyKey, now: ++editClock, found: found.found, ownership: m.ownership, keptAt: editClock });
+  assert.equal(out.result.status, "invalid");
+  assert.equal(m.entries.length, count);
   assert.deepEqual(await ledgerStatus(m, streamOf(bob)), [null, null]);
 });
 

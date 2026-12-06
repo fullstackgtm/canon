@@ -319,14 +319,17 @@ export const benchProjector = internalAction({
  * (RECORD_SERVICE_URL), as benchProjector does.
  */
 export const benchPartyEdit = internalAction({
-  args: { edits: v.optional(v.number()) },
+  /** `object`: the company (an industry edit, the default) or person (a title edit, docs/object-contract.md W4) the probe edits. */
+  args: { edits: v.optional(v.number()), object: v.optional(v.union(v.literal("account"), v.literal("contact"))) },
   handler: async (ctx, args): Promise<{ edits: number; recordId: string; edit: Spread; write: Spread; mutation: Spread; lead: Spread; writeStatus: Record<string, number> }> => {
     requireDev();
     const client = recordClient();
     if (client.mode !== "http") throw new ConvexError("Set RECORD_SERVICE_URL on this deployment first");
     const { orgId }: { orgId: Id<"organizations"> } = await ctx.runQuery(internal.devObjects.devCaller, {});
-    const row = (await client.list(orgId, { limit: 1 })).rows[0];
-    if (!row) throw new ConvexError("No account to edit; seed the demo workspace first");
+    const object = args.object ?? "account";
+    const field = object === "account" ? "industry" : "title";
+    const row = object === "account" ? (await client.list(orgId, { limit: 1 })).rows[0] : (await client.listContacts(orgId, { limit: 1 })).rows[0];
+    if (!row) throw new ConvexError(`No ${object} to edit; seed the demo workspace first`);
     const run = Date.now().toString(36);
     const n = args.edits ?? 30;
     const edit: number[] = [];
@@ -339,14 +342,14 @@ export const benchPartyEdit = internalAction({
     const leadId = created.streamId as Id<"canonEntities">;
     for (let i = 0; i <= n; i++) {
       let t = Date.now();
-      await ctx.runAction(api.records.edit, { object: "account", id: row.id, patch: { industry: `Bench ${run} ${i}` }, idempotencyKey: `bench:${run}:${i}` });
+      await ctx.runAction(api.records.edit, { object, id: row.id, patch: { [field]: `Bench ${run} ${i}` }, idempotencyKey: `bench:${run}:${i}` });
       if (i > 0) edit.push(Date.now() - t);
       t = Date.now();
-      const saved = await ctx.runAction(api.objects.writeScoped, { object: "account", id: row.id, values: { industry: `Bench ${run} ${i} w` }, idempotencyKey: `bench:${run}:${i}:w` });
+      const saved = await ctx.runAction(api.objects.writeScoped, { object, id: row.id, values: { [field]: `Bench ${run} ${i} w` }, idempotencyKey: `bench:${run}:${i}:w` });
       if (i > 0) write.push(Date.now() - t);
       writeStatus[saved.status] = (writeStatus[saved.status] ?? 0) + 1;
       t = Date.now();
-      await ctx.runMutation(api.objects.write, { object: "account", id: row.id, values: { industry: `Bench ${run} ${i} m` }, idempotencyKey: `bench:${run}:${i}:m` });
+      await ctx.runMutation(api.objects.write, { object, id: row.id, values: { [field]: `Bench ${run} ${i} m` }, idempotencyKey: `bench:${run}:${i}:m` });
       if (i > 0) mutation.push(Date.now() - t);
       t = Date.now();
       await ctx.runMutation(api.objects.write, { object: "lead", streamId: leadId, values: { company: `Bench ${run} ${i}` } });
