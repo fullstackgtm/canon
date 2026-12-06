@@ -12,6 +12,7 @@ import type { QueryCtx } from "../_generated/server";
 import { entitySight, recordSight, sightAdmits } from "../permissions";
 import type { Access } from "./access";
 import { ID } from "./canon/identity";
+import { mergedAwayEntity } from "./mergedAway";
 import { activeRoleIn } from "./membership";
 import type { CoerceError, ResolvedObjectDef } from "./objects/registry";
 import type { RecordClient } from "./recordClient";
@@ -59,6 +60,8 @@ async function seesRecord(ctx: QueryCtx, scope: ReferenceScope, object: string, 
   if (object === "account" || object === "contact") {
     // Admitted ids are companies and people alike: the prefix says which.
     if (!id.startsWith(object === "account" ? "acc_" : "con_")) return false;
+    // A record merged into another is no record to point at: its register row lists until the projector hides it.
+    if (await mergedAwayEntity(ctx, scope.orgId as Id<"organizations">, object, id)) return false;
     if (scope.admitted.has(id)) return true;
     // Without an action's word, a company or person Convex has a stream for, and the caller's role sees all of.
     const ext = await ctx.db.query("canonExternalIds")

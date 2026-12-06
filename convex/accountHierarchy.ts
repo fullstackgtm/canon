@@ -8,6 +8,7 @@ import { dealVisible, principalAccess, unrestrictedUser, workspaceMembers } from
 import type { Access } from "./lib/access";
 import { can, refusal } from "./lib/capabilities";
 import { applyAsUser, changeAs, crmParentsOf, edgesOf } from "./associations";
+import { mergedAway, mergedAwayMessage } from "./lib/mergedAway";
 import { editRecord, requireCaller } from "./records";
 import type { EdgeResult } from "./lib/objects/associations";
 import { EditConflictError, isLedgerEditField, recordHolds } from "./lib/canon/partyLedger";
@@ -294,7 +295,8 @@ async function moveParent(ctx: ActionCtx, args: { researchId: Id<"hierarchyResea
   const item: Pick<ParentItem, "accountId" | "from" | "to"> = await ctx.runQuery(internal.accountHierarchy.parentMove, args);
   const command = { op: "setParent" as const, accountId: item.accountId, parentId: undo ? item.from : item.to };
   try {
-    return await changeAs(ctx, caller, command, (): Promise<EdgeResult> => ctx.runMutation(internal.accountHierarchy.applyParentMove, { ...args, undo }));
+    // The hierarchy page reads the scan from the register next: an approved move waits for the projector, as it did.
+    return await changeAs(ctx, caller, command, (): Promise<EdgeResult> => ctx.runMutation(internal.accountHierarchy.applyParentMove, { ...args, undo }), { settle: true });
   } catch (error) {
     // A company the approver cannot see, or a role that cannot edit companies: kept on the decision like any refusal.
     if (undo || !(error instanceof ConvexError) || typeof error.data !== "string") throw error;
@@ -335,7 +337,10 @@ export const applyParentMove = internalMutation({
       return result;
     }
     if (existing?.appliedAt) return { status: "unchanged" };
-    const result: EdgeResult = now === item.to ? { status: "unchanged" } : now !== item.from ? { status: "invalid", message: PARENT_CHANGED } : await move(item.to);
+    // A company merged away since the scan is refused as the move itself would be, even when nothing would change.
+    const merged = await mergedAway(ctx, user.orgId, "account", [item.accountId, ...(item.to ? [item.to] : [])]);
+    const result: EdgeResult = merged.length ? { status: "invalid", message: mergedAwayMessage(merged[0]!) }
+      : now === item.to ? { status: "unchanged" } : now !== item.from ? { status: "invalid", message: PARENT_CHANGED } : await move(item.to);
     const decided = { decision: "approved" as const, decidedBy: user._id, decidedAt: Date.now() };
     const row = result.status === "invalid" ? { ...decided, appliedAt: undefined, applyError: result.message } : { ...decided, appliedAt: decided.decidedAt, applyError: undefined };
     if (existing) await ctx.db.patch(existing._id, row);
@@ -480,7 +485,7 @@ export const approveMerge = action({
     if (item.mergeId) return { status: "unchanged" };
     try {
       await mergeAs(ctx, caller, { object: "account", survivorId: item.survivorId, loserIds: [item.loserId], picks: item.picks }, (merge) =>
-        ctx.runMutation(internal.accountHierarchy.applyMerge, { ...args, merge }));
+        ctx.runMutation(internal.accountHierarchy.applyMerge, { ...args, merge }), { settle: true });
       return { status: "applied" };
     } catch (error) {
       if (!(error instanceof ConvexError) || typeof error.data !== "string") throw error;
@@ -499,7 +504,7 @@ export const undoMerge = action({
     const item: MergeFix = await ctx.runQuery(internal.accountHierarchy.mergeItem, args);
     if (item.mergeId) {
       try {
-        await undoAs(ctx, caller, item.mergeId);
+        await undoAs(ctx, caller, item.mergeId, { settle: true });
       } catch (error) {
         if (!(error instanceof ConvexError) || typeof error.data !== "string") throw error;
         return { status: "invalid", message: error.data };

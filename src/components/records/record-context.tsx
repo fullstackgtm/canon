@@ -7,7 +7,7 @@ import { Eye } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { recordHref, type RecordTarget } from "./record-target";
 import type { Save } from "./use-object-list";
-import { savedEventReaches, type SavedEdit } from "./pending-edits";
+import { PENDING_MAX_MS, savedEventReaches, type Moved, type Restored, type SavedEdit } from "./pending-edits";
 
 export const RECORDS_SAVED = "canon:records-saved";
 export const RecordInspectionContext = createContext<{ target: RecordTarget | null; open: (target: RecordTarget) => void } | null>(null);
@@ -38,11 +38,35 @@ export function RecordQuickView({ object, id, label, name: named, className }: R
  * person saved (pending-edits.ts SavedEdit), so a list shows them before its reads do. `provisional`: a hand-off of an
  * edit whose save has not answered yet, or was withdrawn, which reaches only listeners that take it.
  */
-export type SavedDetail = Save[] & { objects?: readonly string[]; edits?: readonly SavedEdit[]; provisional?: boolean };
+export type SavedDetail = Save[] & { objects?: readonly string[]; edits?: readonly SavedEdit[]; provisional?: boolean; restored?: Restored; removed?: Restored };
 
 /** Tell every open list and block that records were saved; `objects` names what changed, `edits` what a person set, when the caller knows. */
-export function announceRecordsSaved(saves: readonly Save[], objects?: readonly string[], edits?: readonly SavedEdit[], provisional = false) {
-  window.dispatchEvent(new CustomEvent(RECORDS_SAVED, { detail: Object.assign([...saves], objects ? { objects } : {}, edits?.length ? { edits } : {}, provisional ? { provisional } : {}) }));
+export function announceRecordsSaved(saves: readonly Save[], objects?: readonly string[], edits?: readonly SavedEdit[], provisional = false, moved: Moved = {}) {
+  const { restored, removed } = moved;
+  window.dispatchEvent(new CustomEvent(RECORDS_SAVED, { detail: Object.assign([...saves], objects ? { objects } : {}, edits?.length ? { edits } : {}, provisional ? { provisional } : {},
+    restored?.ids.length ? { restored } : {}, removed?.ids.length ? { removed } : {}) }));
+}
+
+/** Confirmed saves kept for a record page that opens after them, each for PENDING_MAX_MS (rememberSaved). */
+const remembered: Array<{ edit: SavedEdit; at: number }> = [];
+const forget = (now: number) => { while (remembered.length && now - remembered[0]!.at >= PENDING_MAX_MS) remembered.shift(); };
+
+/**
+ * Keep confirmed saves for a page that is not open yet and opens next: a merge's survivor, opened from the record it
+ * merged. Its page shows them until its reads have them, as if they were made there. Nothing is sent to open lists.
+ */
+export function rememberSaved(edits: readonly SavedEdit[]) {
+  const at = performance.now();
+  forget(at);
+  for (const edit of edits) if (!edit.inFlight && !edit.withdrawn) remembered.push({ edit, at });
+}
+
+/** The saves remembered for one record, newest last, taken: the page that opens takes them once. */
+export function recentSaved(object: string, id: string): SavedEdit[] {
+  forget(performance.now());
+  const mine = remembered.filter((r) => r.edit.object === object && r.edit.id === id);
+  for (const r of mine) remembered.splice(remembered.indexOf(r), 1);
+  return mine.map((r) => r.edit);
 }
 
 /**

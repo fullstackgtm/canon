@@ -103,6 +103,8 @@ function pathCtx(db: ReturnType<typeof memoryDb>, extra: Record<string, (args: a
     "internal.records.recordProviderCall": (a) => R.recordProviderCall.handler({ db }, a),
     "internal.providers.workspaceKeys": () => [],
     "internal.canon.recordHasStream": () => true,
+    // records.edit's path asks whether the named person was merged away before it writes (lib/mergedAway.ts).
+    "internal.objects.isMergedAway": () => false,
     ...extra,
   };
   const run = async (ref: unknown, args: unknown) => {

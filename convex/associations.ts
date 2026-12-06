@@ -2,10 +2,13 @@
  * Associations on the record pages (CP3, lib/objects/associations.ts): a
  * contact's companies, a company's people, and a company's parent and child
  * companies. Changes are actions so they can check both ends against the
- * caller's register first and return once the record service has projected
- * them (a contact's `accountId` follows its primary edge). Reads hide an edge
- * whose other end the register no longer lists, so deleting a record hides its
- * edges and restoring it brings them back, with no edge entries written.
+ * caller's register first; they return once their transaction commits, not
+ * when the record service has projected them (a contact's `accountId` follows
+ * its primary edge there). The related lists read edges, which are current at
+ * commit, and the record pages show a change until their reads have it
+ * (src/components/records/pending-edits.ts). Reads hide an edge whose other
+ * end the register no longer lists, so deleting a record hides its edges and
+ * restoring it brings them back, with no edge entries written.
  */
 import { ConvexError, v, type Infer } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
@@ -13,7 +16,8 @@ import { action, internalMutation, internalQuery, type ActionCtx, type MutationC
 import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { asEntry, convexObjectStore } from "./objects";
-import { callerClient, requireCaller, type ActionCaller } from "./records";
+import { mergedAway, mergedAwayMessage } from "./lib/mergedAway";
+import { callerClient, requireCaller, waitForProjector, type ActionCaller } from "./records";
 import { may } from "./lib/access";
 import { applyEdgeCommand, EDGES_PER_RECORD_MAX, type DisagreementStore, type EdgeCommand, type EdgeResult, type EdgeRow, type EdgeStore, type StoredDisagreement } from "./lib/objects/associations";
 import type { AssociationName, DealRole } from "./lib/objects/registry";
@@ -152,10 +156,17 @@ export const apply = internalMutation({
 });
 
 /** The one edge write a person makes: the ledger records them as source and actor. */
-export function applyAsUser(ctx: MutationCtx, orgId: Id<"organizations">, userId: Id<"users">, cmd: EdgeCommand, seed?: string): Promise<EdgeResult> {
+export async function applyAsUser(ctx: MutationCtx, orgId: Id<"organizations">, userId: Id<"users">, cmd: EdgeCommand, seed?: string): Promise<EdgeResult> {
+  // A record merged away still lists in the register until the projector hides it: an edge to it would land on a dead
+  // record, out of every read. Refused in the transaction that writes.
+  const named = cmd.op === "setParent" ? [] : "fromId" in cmd ? [cmd.fromId] : [];
+  const companies = cmd.op === "setParent" ? [cmd.accountId, ...(cmd.parentId ? [cmd.parentId] : [])] : "toId" in cmd ? [cmd.toId] : [];
+  const merged = [...await mergedAway(ctx, orgId, "contact", named), ...await mergedAway(ctx, orgId, "account", companies)];
+  if (merged.length) return { status: "invalid", message: mergedAwayMessage(merged[0]!) };
   const edgeCtx = { orgId, source: { kind: "user" as const, ref: `user:${userId}` }, actor: { kind: "user" as const, id: userId }, now: Date.now() };
   return applyEdgeCommand(edgeStore(ctx), edgeCtx, cmd, seed);
 }
+
 
 const associationName = v.union(v.literal("contact_account"), v.literal("account_parent"), v.literal("deal_contact"));
 
@@ -202,11 +213,17 @@ export async function rowsById(client: RecordClient, orgId: string, object: "acc
 
 const text = (v: unknown) => (typeof v === "string" && v ? v : null);
 
-/** Wait until the record service has projected the caller's org's ledger, so a reread shows the change. */
-async function settle(ctx: ActionCtx, client: RecordClient, orgId: string) {
-  if (client.mode !== "http") return;
-  const heads = await ctx.runQuery(internal.ledgerFeed.shardHeadsOf, { orgId: orgId as Id<"organizations"> });
-  await client.nudgeProjector(orgId, heads, process.env.CONVEX_SITE_URL, { wait: true });
+/**
+ * Wait until the record service has projected the caller's org's ledger, for a caller that reads the register right
+ * after (a CRM claim taken, an approved hierarchy move). The change is committed by then: a failed wait is logged, never
+ * reported as a failed change.
+ */
+export async function settleAfterCommit(ctx: ActionCtx, client: Pick<RecordClient, "mode" | "nudgeProjector">, orgId: string) {
+  try {
+    await waitForProjector(ctx, client, orgId);
+  } catch (cause) {
+    console.error(`Projector wait after a committed change failed (org ${orgId}): ${cause instanceof Error ? cause.message : String(cause)}`);
+  }
 }
 
 export type EdgeChange = Infer<typeof command>;
@@ -221,16 +238,21 @@ async function change(ctx: ActionCtx, cmd: EdgeChange): Promise<EdgeResult> {
 /**
  * A caller's change to edges, after reading both ends as they see them. `write` is the transaction that makes it:
  * `apply` by default, or a caller's own mutation that checks more in the same transaction (the account hierarchy's
- * compare-and-set). An invalid result is returned, not thrown, so that caller can keep it.
+ * compare-and-set). An invalid result is returned, not thrown, so that caller can keep it. It returns at commit;
+ * `settle` also waits for the record service to project it (settleAfterCommit), for a caller that reads the register next.
  */
-export async function changeAs(ctx: ActionCtx, caller: ActionCaller, cmd: EdgeChange, write: EdgeWrite = (args) => ctx.runMutation(internal.associations.apply, args)): Promise<EdgeResult> {
+export async function changeAs(
+  ctx: ActionCtx, caller: ActionCaller, cmd: EdgeChange, write: EdgeWrite = (args) => ctx.runMutation(internal.associations.apply, args), opts: { settle?: boolean } = {},
+): Promise<EdgeResult> {
   // Both ends are read as the caller sees them (CP14): a record they cannot see is not found, and linking edits them.
   const client = callerClient(ctx, caller);
   const isParent = cmd.op === "setParent";
   if (!may(caller.access, isParent ? "account" : "contact", "edit")) throw new ConvexError(`Your role cannot edit ${isParent ? "companies" : "people"}`);
   const contactId = isParent ? null : cmd.fromId;
-  // Both ends must be live records of the caller's workspace. A company being removed may already be gone.
-  const accountIds = isParent ? [cmd.accountId, ...(cmd.parentId ? [cmd.parentId] : [])] : cmd.op === "unlink" ? [] : [cmd.toId];
+  // Both ends must be live records of the caller's workspace that they see, a company being removed included: a
+  // company they cannot see answers as one that does not exist, never by whether the person is linked to it. A link to
+  // a deleted company is hidden from every read, and comes back with the company when it is restored.
+  const accountIds = isParent ? [cmd.accountId, ...(cmd.parentId ? [cmd.parentId] : [])] : [cmd.toId];
   const [contacts, accounts] = await Promise.all([
     contactId ? rowsById(client, caller.orgId, "contact", [contactId]) : Promise.resolve(new Map<string, RegisterListRow>()),
     rowsById(client, caller.orgId, "account", accountIds),
@@ -240,7 +262,7 @@ export async function changeAs(ctx: ActionCtx, caller: ActionCaller, cmd: EdgeCh
   // The company the register lists for the contact: its first edge, if this is the first change to its companies.
   const seed = contactId ? contacts.get(contactId)?.accountId || undefined : undefined;
   const result = await write({ orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users">, command: cmd, ...(seed ? { seed } : {}) });
-  if (result.status === "applied") await settle(ctx, client, caller.orgId);
+  if (result.status === "applied" && opts.settle) await settleAfterCommit(ctx, client, caller.orgId);
   return result;
 }
 
@@ -303,7 +325,8 @@ async function takeCrm(ctx: ActionCtx, id: string, check: (d: StoredDisagreement
   const d: StoredDisagreement | null = await ctx.runQuery(internal.associations.claim, { orgId: caller.orgId as Id<"organizations">, id });
   const cmd = d && check(d);
   if (!d || !cmd) throw new ConvexError("Canon already follows the CRM here");
-  const result = await changeAs(ctx, caller, cmd, (a) => write(d, a));
+  // The CRM note reads the register next, as it did: this one waits for the projector.
+  const result = await changeAs(ctx, caller, cmd, (a) => write(d, a), { settle: true });
   if (result.status === "invalid") throw new ConvexError(result.message);
   return result;
 }
@@ -344,6 +367,9 @@ export const applyCrm = internalMutation({
     const row = rowId && (await ctx.db.get(rowId));
     const d = row && row.orgId === a.orgId ? asDisagreement(row) : null;
     if (!d || d.toId !== a.toId || d.association === "deal_contact") return { status: "invalid", message: "What the CRM says changed. Reload the page." };
+    // A company or person merged away since the claim was kept: its link would land on a dead record.
+    const merged = [...await mergedAway(ctx, a.orgId, d.association === "account_parent" ? "account" : "contact", [d.fromId]), ...await mergedAway(ctx, a.orgId, "account", d.toId ? [d.toId] : [])];
+    if (merged.length) return { status: "invalid", message: mergedAwayMessage(merged[0]!) };
     const edgeCtx = { orgId: a.orgId, source: { kind: d.provider, ref: d.ref }, actor: { kind: "user" as const, id: a.userId }, now: Date.now() };
     const cmd: EdgeCommand = d.association === "account_parent"
       ? { op: "setParent", accountId: d.fromId, parentId: d.toId }
@@ -370,6 +396,25 @@ export type Related =
 
 const companyOf = (row: RegisterListRow, primary: boolean): RelatedCompany => ({ id: row.id, name: row.title || row.id, domain: text(row.values.domain), primary });
 
+/**
+ * For each of `contactIds`, whether anyone has worked the person's companies (they have an edge), and their edge to
+ * `accountId` while it is active. Edges are the truth once worked; the register's `accountId` follows the primary edge
+ * only once the record service has written it back.
+ */
+export const linksTo = internalQuery({
+  args: { orgId: v.id("organizations"), accountId: v.string(), contactIds: v.array(v.string()) },
+  handler: async (ctx, a): Promise<Array<{ id: string; worked: boolean; primary: boolean | null }>> => {
+    if (a.contactIds.length > EDGES_PER_RECORD_MAX) throw new ConvexError(`Read at most ${EDGES_PER_RECORD_MAX} people at a time`);
+    const from = (id: string) => ctx.db.query("associations").withIndex("by_orgId_association_fromId_toId", (q) => q.eq("orgId", a.orgId).eq("association", "contact_account").eq("fromId", id));
+    return Promise.all(a.contactIds.map(async (id) => {
+      const here = await ctx.db.query("associations")
+        .withIndex("by_orgId_association_fromId_toId", (q) => q.eq("orgId", a.orgId).eq("association", "contact_account").eq("fromId", id).eq("toId", a.accountId)).first();
+      const worked = here !== null || (await from(id).first()) !== null;
+      return { id, worked, primary: here?.active ? here.primary : null };
+    }));
+  },
+});
+
 /** A company's people: those whose primary company it is first, then anyone else linked to it, by name. */
 export async function peopleOfCompany(ctx: ActionCtx, client: RecordClient, orgId: Id<"organizations">, accountId: string): Promise<RelatedPerson[]> {
   const [inbound, primaryPeople] = await Promise.all([
@@ -377,9 +422,18 @@ export async function peopleOfCompany(ctx: ActionCtx, client: RecordClient, orgI
     // The people whose primary company this is: the register's accountId, set from the primary edge once worked.
     client.listContacts(orgId, { filter: { accountId }, limit: EDGES_PER_RECORD_MAX }),
   ]);
-  const people = new Map<string, RelatedPerson>(primaryPeople.rows.map((c) => [c.id, {
-    id: c.id, name: c.fullName || c.id, title: c.title || null, email: c.email || null, phone: c.phone || null, linkedinUrl: c.linkedinUrl || null, primary: true,
-  }]));
+  // A worked person's edges stand over the register, which trails a change until the record service writes it back:
+  // one who left this company or moved their primary elsewhere shows so from the change's commit on.
+  const links = primaryPeople.rows.length
+    ? new Map((await ctx.runQuery(internal.associations.linksTo, { orgId, accountId, contactIds: primaryPeople.rows.map((c) => c.id) })).map((l) => [l.id, l]))
+    : new Map<string, { worked: boolean; primary: boolean | null }>();
+  const people = new Map<string, RelatedPerson>(primaryPeople.rows.flatMap((c) => {
+    const link = links.get(c.id);
+    if (link?.worked && link.primary === null) return [];
+    return [[c.id, {
+      id: c.id, name: c.fullName || c.id, title: c.title || null, email: c.email || null, phone: c.phone || null, linkedinUrl: c.linkedinUrl || null, primary: link?.worked ? link.primary === true : true,
+    }] as const];
+  }));
   const others = inbound.active.filter((e) => !people.has(e.fromId));
   const otherRows = await rowsById(client, orgId, "contact", others.map((e) => e.fromId));
   for (const e of others) {

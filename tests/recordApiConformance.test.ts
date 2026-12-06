@@ -500,8 +500,17 @@ test("a company or person has one version: the get's, the write's and expectedVe
     assert.equal((await patch("Second", written)).status, 200);
     assert.equal((await patch("Third", written)).status, 409, `a stale expectedVersion on a ${object} answers 409`);
     assert.equal((await call([staticDoc], "delete", `/records/${object}/${id}`, { query: [["expectedVersion", String(written)]] })).status, 409, "and so does a stale archive");
-    const archived = await call([staticDoc], "delete", `/records/${object}/${id}`, { query: [["expectedVersion", String(await version())]] });
+    const current = await version();
+    const archived = await call([staticDoc], "delete", `/records/${object}/${id}`, { query: [["expectedVersion", String(current)]] });
     assert.equal((archived.body as { status: string }).status, "applied");
+    // The register row trails the archive here (nothing projects it back): the answer is the version the archive wrote,
+    // and a client that sends it back as expectedVersion is not refused.
+    const answered = archived.body as { version: number; data: { version: number } };
+    assert.ok(answered.version > current, `an archive of a ${object} answers the version it wrote, not the row's ${current}`);
+    assert.equal(answered.data.version, answered.version);
+    const restored = await call([staticDoc], "post", `/records/${object}/${id}/restore`, { query: [["expectedVersion", String(answered.version)]] });
+    assert.equal(restored.status, 200, JSON.stringify(restored.body));
+    assert.ok((restored.body as { version: number }).version > answered.version);
   }
 });
 

@@ -3,8 +3,10 @@
  *
  * `preview` reads the records side by side with each value's source and the default pick per field. `merge`
  * and `undo` are actions: they read what the register knows (the people at a company, the activities that
- * name a record in a lookup), run the merge or its undo in one transaction, and return once the record
- * service has projected it, so the list the caller reloads is current. Only admins and managers merge.
+ * name a record in a lookup), run the merge or its undo in one transaction, and return once it commits. The
+ * record service projects it after: the pages that show a merge hold its losers off their lists and the
+ * survivor's values on its page until their reads have it (src/components/records/pending-edits.ts). Only
+ * admins and managers merge.
  */
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v, type Infer } from "convex/values";
@@ -15,7 +17,8 @@ import { getCurrentUser } from "./lib";
 import { accessFor, sightJudge } from "./permissions";
 import { visibleIds } from "./lib/scopedRecordClient";
 import { identitySeed, partyStores, saveDealValues } from "./canon";
-import { edgeStore } from "./associations";
+import { edgeStore, settleAfterCommit } from "./associations";
+import { mergedAway } from "./lib/mergedAway";
 import { callerClient, clientFor, contactSnapshotOf, recordSnapshotOf, requireCaller, type ActionCaller } from "./records";
 import { lockedFields, may } from "./lib/access";
 import { foldAll, project, type LedgerEntry } from "./lib/objects/fold";
@@ -23,7 +26,7 @@ import { WRITE_FOLD_CAP } from "./lib/objects/write";
 import { resolveObjectDef, STANDARD_OBJECTS, type OrgObjectExtension } from "./lib/objects/registry";
 import { fromStored } from "./lib/objects/validators";
 import { linkedActivities } from "./lib/activities";
-import { asState } from "./objects";
+import { asState, registerStreamOf } from "./objects";
 import {
   defaultPicks, MergeError, mergeableFields, mergeParties, MERGE_RECORDS_MAX, unmergeParties,
   type MergeCell, type MergeStores, type MergeUndo,
@@ -101,6 +104,15 @@ export async function writeMerge(ctx: MutationCtx, a: MergeWrite): Promise<null>
   return asMergeError(async () => {
     const now = Date.now();
     if (await mergeOf(ctx, a.orgId, a.mergeId)) throw new MergeError("This merge was already made");
+    // A record merged a moment ago still lists in the register until the projector hides it. Its identities resolve to
+    // its survivor, so merging it again would merge (or move things onto) that survivor instead: refused.
+    const parties = [a.survivor, ...a.losers];
+    const gone = await mergedAway(ctx, a.orgId, a.object, parties.map((p) => p.recordId));
+    for (const p of parties) {
+      const stream = p.streamId ? ctx.db.normalizeId("canonEntities", p.streamId) : null;
+      if (stream && (await ctx.db.get(stream))?.mergedInto) gone.push(p.recordId);
+    }
+    if (gone.length) throw new MergeError(`${gone[0]} was already merged into another record; reload and try again`);
     const seed = (entityId: string) => identitySeed(ctx, entityId as Id<"canonEntities">);
     const withSeed = (p: typeof a.survivor) => ({ ...p, identitySeed: seed });
     const undo = await mergeParties(mergeStores(ctx), {
@@ -136,6 +148,9 @@ export const revert = internalMutation({
     const merge = await mergeOf(ctx, a.orgId, a.mergeId);
     if (!merge) throw new MergeError("Merge not found");
     if (merge.undoneAt) throw new MergeError("This merge was already undone");
+    // Its survivor merged into another record since: that merge comes off first, or this one would restore records
+    // around a survivor that is itself gone.
+    if ((await ctx.db.get(merge.survivorStream))?.mergedInto) throw new MergeError(`${merge.survivorId} was merged into another record since; undo that merge first`);
     const undo = JSON.parse(merge.undo) as MergeUndo;
     const { kept } = await unmergeParties(mergeStores(ctx), { orgId: a.orgId, userId: a.userId, now: Date.now(), mergeId: a.mergeId, undo });
     await ctx.db.patch(merge._id, { undoneAt: Date.now(), undoneBy: a.userId });
@@ -145,13 +160,6 @@ export const revert = internalMutation({
 
 /** Whether a member (with the capabilities of a workspace role, lib.ts withRole) holds cleanup.run. */
 const mayMerge = (who: { role: string; capabilities?: readonly string[] }) => can(who, "cleanup.run");
-
-/** Wait until the record service has projected the org's ledger, so the next read shows the change. */
-async function settle(ctx: ActionCtx, client: RecordClient, orgId: string) {
-  if (client.mode !== "http") return;
-  const heads = await ctx.runQuery(internal.ledgerFeed.shardHeadsOf, { orgId: orgId as Id<"organizations"> });
-  await client.nudgeProjector(orgId, heads, process.env.CONVEX_SITE_URL, { wait: true });
-}
 
 /** The live register rows `ids` name, in that order; a deleted, merged or unknown one is an error. */
 async function liveRows(client: RecordClient, orgId: string, obj: PartyObject, ids: readonly string[]): Promise<RegisterListRow[]> {
@@ -169,15 +177,19 @@ const checkIds = (ids: readonly string[]) => {
   if (new Set(ids).size !== ids.length) throw new ConvexError("Pick each record once");
 };
 
-/** Each stream's values with their sources and times, as the merge dialog shows them. */
+/**
+ * Each record's stream values with their sources and times, as the merge dialog shows them, by record id. A record
+ * the register lists with no stream may have one the projector has not linked yet (a merge or a first write just
+ * promoted it): it is found as registerRowNow finds it, so a second preview never shows the values from before.
+ */
 export const streamCells = internalQuery({
-  args: { orgId: v.id("organizations"), object, streams: v.array(v.string()) },
-  handler: async (ctx, a): Promise<Record<string, Record<string, MergeCell>>> => {
+  args: { orgId: v.id("organizations"), object, records: v.array(v.object({ id: v.string(), stream: v.union(v.string(), v.null()) })) },
+  handler: async (ctx, a): Promise<Record<string, { version: number; cells: Record<string, MergeCell> }>> => {
     const ext = await ctx.db.query("objectDefs").withIndex("by_orgId_apiName", (q) => q.eq("orgId", a.orgId).eq("apiName", a.object)).unique();
     const def = resolveObjectDef(STANDARD_OBJECTS[a.object], ext ? fromStored<OrgObjectExtension>(ext) : undefined);
-    const out: Record<string, Record<string, MergeCell>> = {};
-    for (const stream of a.streams) {
-      const id = ctx.db.normalizeId("canonEntities", stream);
+    const out: Record<string, { version: number; cells: Record<string, MergeCell> }> = {};
+    for (const record of a.records) {
+      const id = (record.stream ? ctx.db.normalizeId("canonEntities", record.stream) : null) ?? await registerStreamOf(ctx, a.orgId, a.object, record.id);
       const entity = id ? await ctx.db.get(id) : null;
       if (!entity || entity.orgId !== a.orgId) continue;
       const hot = await ctx.db.query("recordRows").withIndex("by_orgId_streamId", (q) => q.eq("orgId", a.orgId).eq("streamId", entity._id)).unique();
@@ -192,7 +204,8 @@ export const streamCells = internalQuery({
         const fact = meta?.factId ? state.fields[f.fieldId]?.candidates.find((c) => c.factId === meta.factId) : undefined;
         cells[f.apiName] = { value: row.values[f.fieldId] ?? null, sourceKind: meta?.sourceKind ?? null, at: fact ? fact.validFrom ?? fact.observedAt : null };
       }
-      out[stream] = cells;
+      // The version of what was read: the stream's, which can be past the register row's.
+      out[record.id] = { version: state.version, cells };
     }
     return out;
   },
@@ -202,7 +215,7 @@ export type MergePreview = {
   object: PartyObject;
   /** The fields a merge picks values for, and the unique ones (a domain or email) that stay the survivor's. */
   fields: Array<{ apiName: string; label: string; fixed: boolean }>;
-  records: Array<{ id: string; title: string; cells: Record<string, MergeCell> }>;
+  records: Array<{ id: string; title: string; version: number; cells: Record<string, MergeCell> }>;
   /** Field -> the record whose value it keeps unless the person picks another. */
   picks: Record<string, string>;
 };
@@ -220,14 +233,14 @@ export const preview = action({
     const client = callerClient(ctx, caller);
     const rows = await liveRows(client, caller.orgId, a.object, a.ids);
     const streamed = await ctx.runQuery(internal.recordMerges.streamCells, {
-      orgId: caller.orgId as Id<"organizations">, object: a.object, streams: rows.flatMap((r) => (r.stream ? [r.stream] : [])),
+      orgId: caller.orgId as Id<"organizations">, object: a.object, records: rows.map((r) => ({ id: r.id, stream: r.stream ?? null })),
     });
     const def = resolveObjectDef(STANDARD_OBJECTS[a.object]);
     const listed = def.fields.filter((f) => !f.system && f.type !== "formula" && !isRegisterKept(a.object, f.apiName));
     const records = rows.map((r) => ({
-      id: r.id, title: r.title || r.id,
+      id: r.id, title: r.title || r.id, version: streamed[r.id]?.version ?? r.version,
       // A row nobody has worked has no stream: its values are the register's, as an import from the row.
-      cells: (r.stream && streamed[r.stream]) || Object.fromEntries(listed.map((f) => [f.apiName, {
+      cells: streamed[r.id]?.cells || Object.fromEntries(listed.map((f) => [f.apiName, {
         value: (r.values[f.apiName] ?? null) as MergeCell["value"], sourceKind: r.values[f.apiName] == null ? null : "import", at: r.updatedAt,
       }])),
     }));
@@ -261,10 +274,12 @@ export const merge = action({
 /**
  * A merge as `caller`, with their role's checks and their sight of every record (CP14). `write` commits it:
  * by default its own transaction (`apply`); an approved account hierarchy merge commits its decision with it.
+ * It returns at commit; `settle` also waits for the record service to project it (associations.settleAfterCommit).
  */
 export async function mergeAs(
   ctx: ActionCtx, caller: ActionCaller, a: { object: PartyObject; survivorId: string; loserIds: readonly string[]; picks: Record<string, string> },
   write: (merge: MergeWrite) => Promise<unknown> = (merge) => ctx.runMutation(internal.recordMerges.apply, merge),
+  opts: { settle?: boolean } = {},
 ): Promise<{ mergeId: string; survivorId: string }> {
   const ids = [a.survivorId, ...a.loserIds];
   checkIds(ids);
@@ -291,7 +306,7 @@ export async function mergeAs(
     orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users">, object: a.object, mergeId,
     survivor: parties[0], losers: parties.slice(1), picks: a.picks, seeds: seeds.filter((s) => s.accountId), activityIds: lookups.activities.map((x) => x.id),
   });
-  await settle(ctx, client, caller.orgId);
+  if (opts.settle) await settleAfterCommit(ctx, client, caller.orgId);
   return { mergeId, survivorId: a.survivorId };
 }
 
@@ -301,15 +316,15 @@ export const undo = action({
   handler: async (ctx, a): Promise<{ kept: string[] }> => undoAs(ctx, await requireCaller(ctx), a.mergeId),
 });
 
-/** Undo a merge as `caller`: an admin or manager who sees its survivor. */
-export async function undoAs(ctx: ActionCtx, caller: ActionCaller, mergeId: string): Promise<{ kept: string[] }> {
+/** Undo a merge as `caller`: an admin or manager who sees its survivor. It returns at commit; `settle` as mergeAs. */
+export async function undoAs(ctx: ActionCtx, caller: ActionCaller, mergeId: string, opts: { settle?: boolean } = {}): Promise<{ kept: string[] }> {
   if (!mayMerge(caller)) throw new ConvexError("Only admins and managers can undo a merge");
   if (caller.access.preview) throw new ConvexError(`You are viewing as ${caller.access.preview.asName}: changes are off until you exit the preview`);
   // Undo restores the losers: only a merge whose survivor the caller sees (CP14).
   const merge = await ctx.runQuery(internal.recordMerges.survivorOf, { orgId: caller.orgId as Id<"organizations">, mergeId });
   if (!merge || !(await visibleIds(callerClient(ctx, caller), caller.orgId, merge.object, [merge.survivorId])).has(merge.survivorId)) throw new ConvexError("Merge not found");
   const out = await ctx.runMutation(internal.recordMerges.revert, { orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users">, mergeId });
-  await settle(ctx, clientFor(ctx), caller.orgId);
+  if (opts.settle) await settleAfterCommit(ctx, clientFor(ctx), caller.orgId);
   return { kept: out.kept };
 }
 

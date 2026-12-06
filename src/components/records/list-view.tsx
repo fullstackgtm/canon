@@ -38,7 +38,7 @@ import { useObjectList, type ListedObject, type Save } from "./use-object-list";
 import { DealCreateDialog } from "./deal-create";
 import { useLookupTitles } from "./lookup-field";
 import { useWorkspaceMoney, type Money } from "./money";
-import { RecordLink, RecordQuickView, useRecordInspection, useRecordsSaved } from "./record-context";
+import { RecordLink, RecordQuickView, rememberSaved, useRecordInspection, useRecordsSaved } from "./record-context";
 import { recordHref } from "./record-target";
 export { recordHref } from "./record-target";
 import { ConvertLeadDialog } from "./convert-lead";
@@ -392,7 +392,7 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
       return col.column === "updated_at" ? ["$updatedAt"] : col.column === "created_at" ? ["$createdAt"] : col.column === "title" ? ["$title"] : [];
     }))];
   }, [filter, spec.sort, columns]);
-  const { rows, total, hasMore, loadMore, loadingMore, reload, error } = useObjectList(listQuery, { watch });
+  const { rows, total, hasMore, loadMore, loadingMore, reload, error, hide } = useObjectList(listQuery, { watch });
   const onCreated = (saves: Save[]) => {
     setCreating(false);
     void toast.success(`Created ${desc.label.toLowerCase()}`);
@@ -873,9 +873,13 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
           // In the order they are listed, so the first one on screen is the default survivor.
           ids={(rows ?? []).map((r) => r.id).filter((id) => selected.has(id))}
           onClose={() => setMerging(false)}
-          onMerged={(survivorId) => {
+          onMerged={(survivorId, merged) => {
             setMerging(false);
             setSelected(new Set());
+            // The losers leave the list at once; the read that follows can still list them until the record service has the merge.
+            hide(merged.loserIds);
+            // The survivor's page, opened next, shows the values it took until its reads have them.
+            rememberSaved([{ object, id: survivorId, values: merged.values, version: merged.version, tag: "merge" }]);
             void reload([]);
             inspection?.open({ object, id: survivorId });
           }}

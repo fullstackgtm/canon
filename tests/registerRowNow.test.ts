@@ -63,6 +63,15 @@ test("a read ahead of the projector takes the fields the stream resolved and lea
   assert.equal(await w.now("users:admin", laid.version), null);
 });
 
+test("a row read before the projector links it names the stream it is written on, so a page follows its live row", async () => {
+  // acc_2 was promoted by its first write (a merge into it does the same); the register row still has no stream.
+  const w = await world();
+  signedIn = await w.db.get("users:admin");
+  const laid = await files["objects.ts"]!.registerRowNow!.handler({ db: w.db, scheduler: { runAfter: async () => null } }, { object: "account", id: "acc_2", stream: null, version: 0 });
+  assert.equal(laid.stream, w.ownerless);
+  assert.equal(laid.values.industry, "Retail");
+});
+
 test("a company with no hot row still reads at its stream's version", async () => {
   const w = await world();
   await w.edit({ industry: "Fintech" });

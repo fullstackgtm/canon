@@ -325,6 +325,7 @@ import type * as lib_llmResolver from "../lib/llmResolver.js";
 import type * as lib_marketSize from "../lib/marketSize.js";
 import type * as lib_mcpApproval from "../lib/mcpApproval.js";
 import type * as lib_membership from "../lib/membership.js";
+import type * as lib_mergedAway from "../lib/mergedAway.js";
 import type * as lib_metadataFields from "../lib/metadataFields.js";
 import type * as lib_metronome from "../lib/metronome.js";
 import type * as lib_modules_actionReads from "../lib/modules/actionReads.js";
@@ -1041,6 +1042,7 @@ declare const fullApi: ApiFromModules<{
   "lib/marketSize": typeof lib_marketSize;
   "lib/mcpApproval": typeof lib_mcpApproval;
   "lib/membership": typeof lib_membership;
+  "lib/mergedAway": typeof lib_mergedAway;
   "lib/metadataFields": typeof lib_metadataFields;
   "lib/metronome": typeof lib_metronome;
   "lib/modules/actionReads": typeof lib_modules_actionReads;

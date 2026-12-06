@@ -12,7 +12,7 @@ import { cn, getErrorMessage } from "@/lib/utils";
 import { formatValue, type CellValue, type FieldDescription, type TeamMember } from "./fields";
 import { recordHref, recordListOf } from "./record-target";
 import type { Save } from "./use-object-list";
-import type { SavedEdit } from "./pending-edits";
+import type { Moved, Restored, SavedEdit } from "./pending-edits";
 import { useLookupTitles } from "./lookup-field";
 import { RecordSummary } from "./record-summary";
 
@@ -87,9 +87,11 @@ function describeEntry(entry: HistoryEntry, fields: readonly FieldDescription[],
 }
 
 /** Undo on a merge's history entry, while the merge stands and the person may undo it. */
-function UndoMerge({ mergeId, onUndone }: { mergeId: string; onUndone?: () => void }) {
+function UndoMerge({ mergeId, onUndone }: { mergeId: string; onUndone?: (restored: Restored) => void }) {
   const merge = useQuery(api.recordMerges.get, { mergeId });
   const undo = useAction(api.recordMerges.undo);
+  // Busy from the click until the merge reads as undone: the undo answers at commit, a moment before the page's live
+  // reads (this merge, the record's row) bring it, and the button must not offer it again meanwhile.
   const [busy, setBusy] = useState(false);
   if (!merge) return null;
   if (merge.undoneAt) return <div className="text-xs text-muted-foreground">Undone {new Date(merge.undoneAt).toLocaleString()}</div>;
@@ -102,11 +104,11 @@ function UndoMerge({ mergeId, onUndone }: { mergeId: string; onUndone?: () => vo
         try {
           const out = await undo({ mergeId });
           void toast.success(out.kept.length ? `Merge undone. Kept the later change to ${out.kept.join(", ")}.` : "Merge undone");
-          onUndone?.();
+          // The records it brought back, for a list under a quick view that held them off when the merge answered.
+          onUndone?.({ object: merge.object, ids: merge.losers.map((l) => l.recordId) });
         } catch (cause) {
-          void toast.error(getErrorMessage(cause));
-        } finally {
           setBusy(false);
+          void toast.error(getErrorMessage(cause));
         }
       }}
     >
@@ -161,7 +163,7 @@ const HIERARCHY_EDIT = /^user:.+:hierarchy:[^:]+:ah:/;
 /** Why an entry was written, when it says (an approved fix's quotes): one save gives every value the same evidence. */
 const evidenceOf = (e: HistoryEntry) => (e.body.kind === "assert" ? e.body.assertions.find((a) => a.evidence)?.evidence : undefined);
 
-export function History({ streamId, fields, team, onUndone, scoped = false, refresh, title = "History" }: { streamId: Id<"canonEntities">; fields: readonly FieldDescription[]; team?: readonly TeamMember[]; onUndone?: () => void; scoped?: boolean; refresh?: unknown; title?: string }) {
+export function History({ streamId, fields, team, onUndone, scoped = false, refresh, title = "History" }: { streamId: Id<"canonEntities">; fields: readonly FieldDescription[]; team?: readonly TeamMember[]; onUndone?: (restored: Restored) => void; scoped?: boolean; refresh?: unknown; title?: string }) {
   const { results, status, loadMore } = useHistory(streamId, scoped, refresh);
   const entries = results as HistoryEntry[];
   const titles = useLookupTitles(fields, entries.flatMap(entryValues));
@@ -207,7 +209,7 @@ export function FieldGroups({ groups, field }: { groups: ReadonlyArray<{ title: 
 }
 
 /** A record shown in a dialog over a list, which reloads on each save it reports, or shows the edits it hands over (pending-edits.ts). */
-export type InDialog = { onSaved: (saves: Save[], objects?: readonly string[], edits?: readonly SavedEdit[], provisional?: boolean) => void };
+export type InDialog = { onSaved: (saves: Save[], objects?: readonly string[], edits?: readonly SavedEdit[], provisional?: boolean, moved?: Moved) => void };
 
 export function Frame({ object, id, plural, inDialog, children }: { object: string; id: string; plural: string; inDialog?: InDialog; children: ReactNode }) {
   const link = "mb-4 inline-flex items-center gap-1 record-meta hover:text-foreground";

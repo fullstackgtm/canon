@@ -20,6 +20,7 @@ import { callerClient, requireCaller } from "./records";
 import { isRestricted, may, ownerScope, refuseHiddenUse, type Access } from "./lib/access";
 import { accessFor, dealVisible, requireWriteAccess } from "./permissions";
 import { edgeStore, peopleOfCompany, rowsById } from "./associations";
+import { mergedAway, mergedAwayMessage } from "./lib/mergedAway";
 import { applyEdgeCommand, EDGES_PER_RECORD_MAX, seedDealRoles, type EdgeResult, type LegacyDealRole, type StoredDisagreement } from "./lib/objects/associations";
 import { DEAL_ROLES, type DealRole } from "./lib/objects/registry";
 import type { RecordClient } from "./lib/recordClient";
@@ -179,6 +180,8 @@ export async function changeDealPeople(
     || claim.crmParentId !== contactId || cmd.op !== "setRole" || claim.crmLabel !== cmd.role)) {
     return { status: "invalid", message: "What the CRM says changed. Reload the page." };
   }
+  // A person merged a moment ago still lists in the register: a role on them would hang off a record no read shows.
+  if (cmd.op === "setRole" && (await mergedAway(ctx, orgId, "contact", [contactId])).length) return { status: "invalid", message: mergedAwayMessage(contactId) };
   const source = claim ? { kind: claim.provider, ref: claim.crmRef } : { kind: "user" as const, ref: `user:${userId}` };
   const edgeCtx = { orgId, source, actor: { kind: "user" as const, id: userId }, now: Date.now() };
   const result = await applyEdgeCommand(store, edgeCtx, cmd.op === "setRole"

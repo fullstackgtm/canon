@@ -45,20 +45,24 @@ import { groupFields, offered, sectionActions, type ActionId, type PageAction, t
 import { fieldPatch, hasOwnRow, InlineField, primaryListOf, type CellValue, type FieldDescription, type ObjectDescription, type TeamMember } from "./fields";
 import { LookupField } from "./lookup-field";
 import { CRM_NAME, CrmFieldNote } from "./crm-note";
-import { MergeWith } from "./merge-dialog";
+import { MergeWith, type Merged } from "./merge-dialog";
 import { useShapeMode } from "./shape/shape-mode";
 import { PageSections, type Renderers } from "./page-sections";
 import { CompanyRelations, ContactRelations } from "./related-lists";
 import { FieldGroups, Frame, History, btn, type InDialog } from "./record-parts";
-import { useRecordInspection } from "./record-context";
+import { recentSaved, rememberSaved, useRecordInspection } from "./record-context";
 import { recordHref, recordListOf } from "./record-target";
 import { RunRule } from "./run-rule";
 import { overlaid } from "./hot-overlay";
-import { addPending, afterRead, nextExpiry, stillPending, withPending, type PendingEdit, type SavedEdit } from "./pending-edits";
+import { addPending, afterRead, nextExpiry, releaseTagged, stillPending, withPending, type Moved, type PendingEdit, type SavedEdit } from "./pending-edits";
+import { useSettledRead } from "./use-settled-read";
+import { useDueReads } from "./use-due-reads";
 import { editParty, type Patch } from "./party-edit";
 import { safeDomainUrl } from "@/lib/safeUrl";
 
 type Party = "account" | "contact";
+/** The tag of the values a merge gave the record, which its undo releases. */
+const MERGE_HOLD = "merge";
 
 /** A field's value on the row, by api name. */
 function valueOf(fields: readonly FieldDescription[], values: Readonly<Record<string, unknown>>, apiName: string): unknown {
@@ -81,7 +85,11 @@ function emailOf(fields: readonly FieldDescription[], values: Readonly<Record<st
 /** What every section of the page is drawn from: the row, its object's fields and what the person may do. */
 type Page = {
   object: Party; id: string; desc: ObjectDescription; row: RegisterListRow; deleted: boolean; team: TeamMember[] | undefined; seesSome: boolean;
-  ctx: Context; page: PageSpec; refresh: () => Promise<void>; inDialog?: InDialog;
+  ctx: Context; page: PageSpec; refresh: (moved?: Moved) => Promise<void>; inDialog?: InDialog;
+  /** Show values a merge gave the record until its reads have them (the merge answers no version: they retire by value). */
+  hold: (values: Readonly<Record<string, unknown>>) => void;
+  /** Drop what `hold` laid over: the merge was undone. */
+  release: () => void;
   saveField: (field: FieldDescription, value: CellValue, startedAt?: number) => Promise<boolean>;
   /** What a CRM says about the record's fields where a person's value held (lib/canon/personHold.ts), and the fields that always follow a CRM. */
   crm: { claims: FunctionReturnType<typeof api.fieldClaims.forRecord> | undefined; follows: FunctionReturnType<typeof api.crmDisagreements.follows> | undefined };
@@ -109,9 +117,16 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
   const [generation, setGeneration] = useState(0);
   const [readError, setReadError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  // The stream a save of this page wrote for a row it read with none: followed until a read of the row links it.
+  const [adopted, setAdopted] = useState<{ id: string; stream: string } | null>(null);
+  const stream = listed?.stream ?? (adopted?.id === id ? adopted.stream : null);
   // The record as it stands, live: its own saves and other people's show before the projector writes them back.
-  const hot = useQuery(api.objects.hotRows, listed?.stream ? { streamIds: [listed.stream as Id<"canonEntities">] } : "skip");
-  const live = useMemo(() => (listed ? overlaid(listed, hot?.[0], deleted) ?? listed : listed), [listed, hot, deleted]);
+  const hot = useQuery(api.objects.hotRows, stream ? { streamIds: [stream as Id<"canonEntities">] } : "skip");
+  const live = useMemo(() => {
+    if (!listed) return listed;
+    const linked = listed.stream || !stream ? listed : { ...listed, stream };
+    return overlaid(linked, hot?.[0], deleted) ?? linked;
+  }, [listed, stream, hot, deleted]);
   // Saves shown before the live row or a re-read has them, each for at most PENDING_EDIT_MS.
   const [pending, setPending] = useState<PendingEdit[]>([]);
   const row = useMemo(() => (live ? withPending(live, id, pending, object === "account" ? "name" : "fullName") : live), [live, id, pending, object]);
@@ -126,50 +141,50 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
     const binned = ((await list({ object, filter, limit: 1, deleted: true })).rows[0] as RegisterListRow | undefined) ?? null;
     return { row: binned, binned: binned !== null };
   }, [list, object, id]);
-  const show = (read: { row: RegisterListRow | null; binned: boolean }) => {
+  const show = useCallback((read: { row: RegisterListRow | null; binned: boolean }) => {
     setRow(read.row);
     setDeleted(read.binned);
     setReadError("");
-  };
+  }, []);
+  // Every read of the row it shows, the first one included, is followed until the register has caught up with it
+  // (use-settled-read.ts): a merge's survivor opened next reads ahead of the register, whose fit comes after.
+  const { applyRead } = useSettledRead(`${object}:${id}`, readRow, show);
   useEffect(() => {
     let current = true;
     void readRow().then((read) => {
-      if (current) {
-        setRow(read.row);
-        setDeleted(read.binned);
-        setReadError("");
-      }
+      if (current) applyRead(read);
     }).catch((cause) => { if (current) setReadError(getErrorMessage(cause)); });
     return () => {
       current = false;
     };
-  }, [readRow, attempt]);
+  }, [readRow, attempt, applyRead]);
   // A save retires once the row as read shows it.
   useEffect(() => {
     if (!live || !pending.length) return;
     const left = stillPending(pending, (rid) => (rid === id ? live : undefined));
     if (left.length !== pending.length) setPending(left);
   }, [live, pending, id]);
-  // A save the live row has not shown is read again when due; a read that trails it or fails keeps it and backs off. The
-  // timer follows only the next due time, so a read already sent is not dropped when another edit or the live row changes.
-  // Set on every mount: React runs an effect's cleanup and the effect again on a remount that keeps state (Strict Mode does on mount).
-  const mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const due = nextExpiry(pending);
+  // A save the live row has not shown is read again when due; a read that trails it or fails keeps it and backs off
+  // (use-due-reads.ts: a read sent for another record than the one on screen is dropped).
+  useDueReads(nextExpiry(pending), `${object}:${id}`, readRow,
+    (read, now) => {
+      setRow(read.row);
+      setDeleted(read.binned);
+      setPending((p) => afterRead(p, (rid) => (rid === id && read.row ? read.row : undefined), now));
+    },
+    (now) => setPending((p) => afterRead(p, () => undefined, now)));
+  // A save another page made just before this one opened (a merge into this record, from the record it merged): shown
+  // until the reads have it, as if made here.
+  const fieldIds = desc ? (desc as ObjectDescription).fields : null;
+  const seeded = useRef<string | null>(null);
   useEffect(() => {
-    if (due === null) return;
-    // Never before `due`: a timer can fire a fraction of a millisecond early, and an edit not yet due would keep its time and never be read again.
-    const now = () => Math.max(performance.now(), due);
-    const timer = setTimeout(() => {
-      void readRow().then((read) => {
-        if (!mounted.current) return;
-        setRow(read.row);
-        setDeleted(read.binned);
-        setPending((p) => afterRead(p, (rid) => (rid === id && read.row ? read.row : undefined), now()));
-      }, () => { if (mounted.current) setPending((p) => afterRead(p, () => undefined, now())); });
-    }, Math.ceil(Math.max(0, due - performance.now())));
-    return () => clearTimeout(timer);
-  }, [due, readRow, id]);
+    if (!fieldIds || seeded.current === `${object}:${id}`) return;
+    seeded.current = `${object}:${id}`;
+    const recent = recentSaved(object, id).map((e) => ({ ...e, values: Object.fromEntries(Object.entries(e.values).map(([name, value]) => [fieldIds.find((f) => f.apiName === name)?.fieldId ?? name, value])) }));
+    // At the version the other page knew, by value, and with its tag, so an undo here releases it as one made here.
+    const at = performance.now();
+    if (recent.length) setPending((p) => recent.reduce((all, e) => addPending(all, { id, values: e.values, version: e.version, at, from: e.version, ...(e.tag ? { tag: e.tag } : {}) }), p));
+  }, [fieldIds, object, id]);
 
   if (readError && row === undefined) return <div className="p-4 sm:p-8"><ReadFailure message={readError} retry={() => { setReadError(""); setAttempt((n) => n + 1); }} /></div>;
   if (desc === undefined || row === undefined || layout === undefined) return <div className="p-4 sm:p-8"><LoadingCards /></div>;
@@ -184,10 +199,11 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
   const fields = (desc as ObjectDescription).fields;
 
   // A merge or its undo changes the related lists and timeline too: they remount and read again.
-  async function refresh() {
-    show(await readRow());
+  // `moved`: records a merge took off or its undo brought back, for the list under a quick view.
+  async function refresh(moved?: Moved) {
+    applyRead(await readRow());
     setGeneration((g) => g + 1);
-    inDialog?.onSaved([]);
+    inDialog?.onSaved([], undefined, undefined, false, moved);
   }
   async function saveField(field: FieldDescription, value: CellValue, startedAt?: number): Promise<boolean> {
     let handedOver: SavedEdit | null = null;
@@ -215,8 +231,10 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
       }
       if (out.status === "invalid") throw new Error(out.errors.map((e) => e.message).join("; ") || "Invalid value");
       handedOver = null;
-      // Confirmed at the version the save answered, before anything else can fail: the save is committed.
-      inDialog?.onSaved(out.saves, [object], [{ object, id, values: patch, version: out.version }]);
+      // Confirmed at the version the save answered, before anything else can fail: the save is committed. A first save
+      // of a row nobody worked names the stream it started, which the page and the list under it follow from now on.
+      inDialog?.onSaved(out.saves, [object], [{ object, id, values: patch, version: out.version, ...(out.stream ? { stream: out.stream } : {}) }]);
+      if (out.stream && !listed?.stream) setAdopted({ id, stream: out.stream });
       const values = Object.fromEntries(Object.entries(patch).map(([name, next]) => [fields.find((f) => f.apiName === name)?.fieldId ?? name, next]));
       // Shown at once and at the saved version, so the next edit starts from it; the hot row or a re-read then brings the stored value.
       // `from`: a save that answers at the version the row already showed (the register alone took it) is shown by its values.
@@ -235,7 +253,17 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
     canEdit: desc.writable && !deleted, canDelete: desc.canDelete, deleted,
     "contact.email": Boolean(emailOf(fields, row.values)), "contact.phone": Boolean(phoneOf(fields, row.values)), "contact.company": Boolean(row.accountId),
   };
-  const page: Page = { object, id, desc, row, deleted, team, seesSome, ctx, page: shape.page, refresh, inDialog, saveField, crm: { claims, follows } };
+  function hold(values: Readonly<Record<string, unknown>>) {
+    const byField = Object.fromEntries(Object.entries(values).map(([name, next]) => [fields.find((f) => f.apiName === name)?.fieldId ?? name, next]));
+    if (!Object.keys(byField).length) return;
+    // At the version the page shows, by value: a newer write (the merge's own, once the live row has it) or the values retire it.
+    const from = row?.version ?? 0;
+    setPending((p) => addPending(p, { id, values: byField, version: from, at: performance.now(), from, tag: MERGE_HOLD }));
+  }
+  function release() {
+    setPending((p) => releaseTagged(p, MERGE_HOLD));
+  }
+  const page: Page = { object, id, desc, row, deleted, team, seesSome, ctx, page: shape.page, refresh, inDialog, saveField, hold, release, crm: { claims, follows } };
   return (
     shape.provider(<Frame object={object} id={id} plural={desc.pluralLabel} inDialog={inDialog}>
       {readError && <ReadFailure message={readError} retry={() => { setReadError(""); setAttempt((n) => n + 1); }} retained />}
@@ -358,7 +386,7 @@ function partyRenderers(p: Page, title: { aside?: ReactNode; extra?: ReactNode }
       return <><FieldGroups groups={[{ title: section.title, collapsed: Boolean(section.collapsed), fields: group.fields }]} field={field} />{section === lastFields && title.extra}</>;
     },
     history: (section) => row.stream ? (
-      <History streamId={row.stream as Id<"canonEntities">} fields={fields} team={team} onUndone={() => void p.refresh()} scoped={p.seesSome} refresh={row} title={section.title} />
+      <History streamId={row.stream as Id<"canonEntities">} fields={fields} team={team} onUndone={(restored) => { p.release(); void p.refresh({ restored }); }} scoped={p.seesSome} refresh={row} title={section.title} />
     ) : (
       <section className="border border-border bg-card p-4">
         <h2 className="mb-2 text-xs font-medium text-muted-foreground">{section.title ?? "History"}</h2>
@@ -394,10 +422,18 @@ function ArchiveButton({ page: p, archived, label, disabled, menu }: { menu?: bo
 function MergeButton({ page: p, label, disabled, menu }: { menu?: boolean; page: Page; label: string; disabled: boolean }) {
   const router = useRouter();
   const inspection = useRecordInspection();
-  function onMerged(survivorId: string) {
-    if (survivorId === p.id) void p.refresh();
-    else if (p.inDialog && inspection) {
-      p.inDialog.onSaved([]);
+  function onMerged(survivorId: string, { values, version, loserIds }: Merged) {
+    // A list under a quick view takes the losers off at once, as its own merge does.
+    const removed = { object: p.object, ids: loserIds };
+    if (survivorId === p.id) {
+      p.hold(values);
+      void p.refresh({ removed });
+      return;
+    }
+    // The survivor's page opens next: it shows the values the merge gave it until its reads have them.
+    rememberSaved([{ object: p.object, id: survivorId, values, version, tag: MERGE_HOLD }]);
+    if (p.inDialog && inspection) {
+      p.inDialog.onSaved([], undefined, undefined, false, { removed });
       inspection.open({ object: p.object, id: survivorId });
     } else router.push(recordHref(p.object, survivorId));
   }

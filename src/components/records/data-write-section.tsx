@@ -49,7 +49,10 @@ export function DataWriteResult({ section, query: q, desc, rows, pageObject, con
   const boardSaves = useMemo(() => ({ n: saves.n + (externalSaves?.n ?? 0), saves: [...saves.saves, ...(externalSaves?.saves ?? [])] }), [saves, externalSaves]);
   // A detail's company or person as it stands: a save shows before the projector writes it back.
   const listed = section.component === "detail" ? rows?.rows[0] as (ListResponse["rows"][number] & { stream?: string | null }) | undefined : undefined;
-  const hot = useQuery(api.objects.hotRows, desc.register && listed?.stream ? { streamIds: [listed.stream as Id<"canonEntities">] } : "skip");
+  // A first edit of a row nobody worked starts its stream: the block follows it from the save's answer until a read links it.
+  const [adopted, setAdopted] = useState<{ id: string; stream: string } | null>(null);
+  const stream = listed ? listed.stream ?? (adopted?.id === listed.id ? adopted.stream : null) : null;
+  const hot = useQuery(api.objects.hotRows, desc.register && stream ? { streamIds: [stream as Id<"canonEntities">] } : "skip");
   const changed = (saved: BoardSaves["saves"] = []) => { reload(); announceRecordsSaved(saved, [q.object]); };
   const offers = offered(section.actions ?? [], section.component, ["kernel.editField", "kernel.createRecord", "kernel.logActivity"], { deleted: false, ...context, canEdit: section.component === "form" ? desc.canCreate : desc.writable }, {}, pageObject);
   const edit = offers.find((o) => o.action.runs === "kernel.editField");
@@ -63,6 +66,7 @@ export function DataWriteResult({ section, query: q, desc, rows, pageObject, con
         const out = await editParty({ write: (args) => client.action(api.objects.writeScoped, args), edit: (args) => client.action(api.records.edit, args) },
           { object: q.object as "account" | "contact", id: row.id, values: fieldPatch(q.object, definition, value) as Patch, idempotencyKey: crypto.randomUUID(), expectedVersion: version });
         result = { problem: saveProblem(out), saves: out.status === "applied" ? out.saves : [], ...("version" in out ? { version: out.version } : {}) };
+        if ((out.status === "applied" || out.status === "unchanged") && out.stream && !(row as { stream?: string | null }).stream) setAdopted({ id: row.id, stream: out.stream });
       } else {
         const out = await client.action(api.objects.writeScoped, { object: q.object, streamId: row.id, values: { [field]: value }, expectedVersion: version } as never) as SaveResult;
         result = { problem: saveProblem(out), saves: saveOf(out), ...(typeof out.version === "number" ? { version: out.version } : {}) };
@@ -99,7 +103,7 @@ export function DataWriteResult({ section, query: q, desc, rows, pageObject, con
     if (!group) return <p role="alert">Grouping field unavailable</p>;
     return <>{error && <p role="alert">{error}</p>}<BoardView object={q.object as ListedObject} limit={q.limit} groupBy={group} team={team} filter={q.filter as never} sort={q.sort} watch={[]} onStale={() => setSaves((s) => ({ n: s.n + 1, saves: [] }))} cardFields={chosen} writable={canEdit && !desc.register && !desc.readOnlyFields.includes(group.apiName)} readOnly={desc.register ? "Can’t move cards here yet: this object has no compare-and-set edit path." : "Cards are read-only for you here."} hrefOf={(row) => recordHref(q.object, row.id)} onMove={(row, value) => saved(row, group.apiName, value, row.version)} saves={boardSaves} /></>;
   }
-  const row = listed && (overlaid(listed, hot?.[0]) ?? listed);
+  const row = listed && (overlaid(listed.stream || !stream ? listed : { ...listed, stream }, hot?.[0]) ?? listed);
   if (!row) return <p>No matching record.</p>;
   return <div className="grid min-w-0 gap-2"><RecordLink object={q.object} id={row.id}>{row.title}</RecordLink>{error && <p role="alert">{error}</p>}{chosen.map((field) => <div key={`${row.id}:${field.fieldId}`} className="min-w-0 text-sm"><span className="text-muted-foreground">{field.label}</span>{field.type === "lookup" ? <LookupField field={field} value={row.values[field.fieldId] as CellValue} version={row.version} readOnly={!canEdit || desc.readOnlyFields.includes(field.apiName)} onSave={(value, version) => save(row, field.apiName, value, version)} /> : <InlineField team={team} field={field} value={row.values[field.fieldId] as CellValue} version={row.version} readOnly={!canEdit || desc.readOnlyFields.includes(field.apiName)} onSave={(value, version) => save(row, field.apiName, value, version)} />}</div>)}</div>;
 }

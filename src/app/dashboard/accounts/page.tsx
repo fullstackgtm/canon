@@ -41,6 +41,11 @@ import { CallSuggestions } from "@/components/crm/call-suggestions";
 import { RecordLink, RecordQuickView, useRecordsSaved } from "@/components/records/record-context";
 import { refreshLimit, refreshRows, useKeepSettled } from "@/components/records/live-rows";
 import { overlaidParty } from "@/components/records/hot-overlay";
+import {
+  addRereads, adoptStreams, afterRead, afterReread, flatRow, nextExpiry, settleRereads, stillPending, streamOfRow, takeSaved, withPendingFlat,
+  type PendingEdit, type Reread,
+} from "@/components/records/pending-edits";
+import { useDueReads } from "@/components/records/use-due-reads";
 import { editParty } from "@/components/records/party-edit";
 import { saveProblem } from "@/components/records/board-move";
 
@@ -114,13 +119,24 @@ function AccountsView() {
     scoredWith?.gates && strong ? priorityTier((row.fit ?? 0) > 0, heat[signalDomain(row.domain)]?.classes ?? [], strong.classes) : null;
 
   const [rows, setRows] = useState<AccountRow[] | null>(null);
-  // A worked company as it stands: a triage shows before the projector writes it back, and other people's edits arrive live.
-  const streams = useMemo(() => [...new Set((rows ?? []).slice(0, 100).flatMap((r) => r.stream ?? []))] as Id<"canonEntities">[], [rows]);
+  // Edits a quick view hands the list, shown before the live rows or a read have them (pending-edits.ts): in flight from
+  // the moment the save starts, so closing the quick view at once never shows the old value.
+  const [edits, setEdits] = useState<PendingEdit[]>([]);
+  // Streams a save started for companies listed with none (a first edit of a market row): followed live from its answer.
+  const [adopted, setAdopted] = useState<ReadonlyMap<string, string>>(new Map());
+  // A company as it stands: a triage or an edit shows before the projector writes it back, and other people's edits arrive live.
+  const streams = useMemo(() => {
+    const waiting = new Set(edits.map((e) => e.id));
+    const first = (rows ?? []).filter((r) => waiting.has(r.id));
+    return [...new Set([...first, ...(rows ?? []).slice(0, 100)].flatMap((r) => streamOfRow(r, adopted) ?? []))].slice(0, 100) as Id<"canonEntities">[];
+  }, [rows, edits, adopted]);
   const live = useQuery(api.objects.hotRows, streams.length ? { streamIds: streams } : "skip");
-  const shownRows = useMemo(() => {
+  const overlay = useCallback((list: AccountRow[]) => {
     const byStream = new Map((live ?? []).flatMap((r) => (r ? [[r.streamId as string, r] as const] : [])));
-    return rows?.map((row) => overlaidParty(row, row.stream ? byStream.get(row.stream) : undefined)) ?? null;
-  }, [rows, live]);
+    return list.map((row) => { const stream = streamOfRow(row, adopted); return overlaidParty(row, stream ? byStream.get(stream) : undefined); });
+  }, [live, adopted]);
+  const liveRows = useMemo(() => (rows ? overlay(rows) : null), [rows, overlay]);
+  const shownRows = useMemo(() => liveRows?.map((row) => withPendingFlat(row, edits)) ?? null, [liveRows, edits]);
   const [total, setTotal] = useState(0);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const canArchive = useCanArchive("account");
@@ -205,14 +221,15 @@ function AccountsView() {
   cursorRef.current = cursor;
   // The request the loaded rows answer: a refresh merges only into rows of the same filters.
   const loadedFor = useRef<unknown>(null);
-  const load = useCallback((refresh: boolean) => {
+  /** Read the list; `quiet` (a held edit's re-read) shows no "Updating…". Answers the rows it set, null when it set none. */
+  const load = useCallback((refresh: boolean, quiet = false): Promise<AccountRow[] | null> => {
     const id = ++requestId.current;
     const inPlace = refresh && loadedFor.current === request;
-    setPending(true);
+    if (!quiet) setPending(true);
     setError("");
-    list(request(undefined, inPlace ? refreshLimit(loaded.current?.length ?? 0) : 50))
+    return list(request(undefined, inPlace ? refreshLimit(loaded.current?.length ?? 0) : 50))
       .then((page) => {
-        if (id !== requestId.current) return;
+        if (id !== requestId.current) return null;
         loadedFor.current = request;
         const next = inPlace
           ? refreshRows(loaded.current, page.rows, { current: cursorRef.current, fresh: page.nextCursor })
@@ -221,9 +238,11 @@ function AccountsView() {
         setTotal(page.total);
         setCursor(next.cursor);
         setError("");
+        return next.rows;
       })
       .catch((cause) => {
-        if (id === requestId.current) setError(getErrorMessage(cause));
+        if (id === requestId.current && !quiet) setError(getErrorMessage(cause));
+        return null;
       }).finally(() => { if (id === requestId.current) setPending(false); });
   }, [list, request]);
 
@@ -258,7 +277,40 @@ function AccountsView() {
       });
     return () => { on = false; };
   }, [chartAction, request, state.minFit, pathFilterKey, total, chartTick, fillTick, importStatus]);
-  useRecordsSaved(() => load(true));
+  // A quick view's edit arrives when its save starts, in flight, and again when the save answers: shown from the first.
+  // A confirmed save reloads the list, as any save does, and reads again until the register has it: the read that
+  // follows a save can come first, and a company the filters or search no longer match stays only until then.
+  const [rereads, setRereads] = useState<Reread[]>([]);
+  useRecordsSaved((saved) => {
+    const mine = (saved.edits ?? []).filter((e) => e.object === "account");
+    const at = performance.now();
+    if (mine.length) setEdits((p) => takeSaved(p, mine, "account", at));
+    if (saved.provisional) return;
+    setAdopted((a) => adoptStreams(a, mine, "account"));
+    setRereads((r) => addRereads(r, mine, at));
+    // The reload every save makes; a save it already shows needs no second read.
+    void load(true).then((rows) => {
+      if (rows) setRereads((r) => settleRereads(r, (rid) => { const row = rows.find((x) => x.id === rid); return row && { version: row.ledgerVersion ?? 0 }; }));
+    });
+  }, { provisionalFor: "account" });
+  // An edit retires once its row as read, or its live row, shows it.
+  useEffect(() => {
+    if (!liveRows || !edits.length) return;
+    const byId = new Map(liveRows.map((row) => [row.id, row]));
+    const left = stillPending(edits, (id) => { const row = byId.get(id); return row && flatRow(row); });
+    if (left.length !== edits.length) setEdits(left);
+  }, [liveRows, edits]);
+  const overlayRef = useRef(overlay);
+  overlayRef.current = overlay;
+  useDueReads(nextExpiry(edits), "accounts", () => load(true, true),
+    (read, now) => {
+      const byId = new Map((read ? overlayRef.current(read) : []).map((row) => [row.id, row]));
+      setEdits((p) => afterRead(p, (id) => { const row = byId.get(id); return row && flatRow(row); }, now));
+    },
+    (now) => setEdits((p) => afterRead(p, () => undefined, now)));
+  useDueReads(nextExpiry(rereads), "accounts", () => load(true, true),
+    (read, now) => setRereads((r) => afterReread(r, read && ((id) => { const row = read.find((x) => x.id === id); return row && { version: row.ledgerVersion ?? 0 }; }), now)),
+    (now) => setRereads((r) => afterReread(r, null, now)));
 
   // Fill progress, the TAM import and a hand-added record; the first value of each is not a change.
   const progress = fillTick === undefined || session === undefined ? undefined : JSON.stringify([fillTick, importStatus, session?.importedAccounts, added]);
@@ -296,6 +348,8 @@ function AccountsView() {
       const out = await editParty({ write: (args) => writeScoped(args), edit: (args) => edit(args) }, { object: "account", id: row.id, values: patch, idempotencyKey: newIdempotencyKey() });
       if (out.status === "invalid" || out.status === "conflict") throw new Error(saveProblem(out) ?? out.status);
       setRows((current) => current?.map((r) => (r.id === row.id ? { ...r, ledgerVersion: Math.max(r.ledgerVersion ?? 0, out.version) } : r)) ?? null);
+      // A first triage of a market row started its stream: the row follows it live from now on.
+      if (out.stream) setAdopted((a) => adoptStreams(a, [{ object: "account", id: row.id, values: patch, version: out.version, stream: out.stream }], "account"));
     } catch (cause) {
       setRows((current) => current?.map((r) => (r.id === row.id ? previous : r)) ?? null);
       toast.error(`Could not update ${row.name}: ${getErrorMessage(cause)}`);

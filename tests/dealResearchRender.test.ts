@@ -29,6 +29,9 @@ function render() {
     "@/components/ui/select": { SelectField: ({ options, value, disabled, "aria-label": label }: { options: { value: string; label: ReactNode }[]; value: string; disabled?: boolean; "aria-label"?: string }) => createElement("button", { type: "button", role: "combobox", "aria-label": label, disabled }, options.find((o) => o.value === value)?.label) },
     "./lookup-field": { RecordPicker: empty, recordHref: (_: string, id: string) => `/contact/${id}` },
     "./crm-note": { CrmParentNote: empty, CrmNote: empty, CrmRoleNotes: empty, CRM_NAME: {} },
+    // A person's and a company's lists (not drawn here) keep their changes with these.
+    "./pending-edits": { withChanges: (items: unknown[]) => items },
+    "./use-related-changes": { useRelatedChanges: () => ({ related: undefined, busy: false, changes: [], run: async () => {} }) },
     "./record-context": { RecordLink: ({ children }: { children: ReactNode }) => createElement("a", null, children) },
     "@/components/crm/find-contact-info": { FindContactInfo: empty },
     "@/components/research/ai-cell": {

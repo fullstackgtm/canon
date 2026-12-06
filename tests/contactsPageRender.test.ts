@@ -62,6 +62,7 @@ const stubs: Record<string, unknown> = {
     "@/components/records/live-rows": { refreshLimit: () => 50, refreshRows: empty, useKeepSettled: (value: unknown) => value },
   "@/components/records/hot-overlay": hotOverlay,
   "@/components/records/pending-edits": pendingEdits,
+  "@/components/records/use-due-reads": { useDueReads: empty },
   "@/lib/bulkReveal": bulkReveal,
 };
 const exports: { default?: () => ReactNode } = {};
