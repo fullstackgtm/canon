@@ -36,6 +36,7 @@ import { openSource, parseSource, resolveSource, sameRepo, sourceText, type Conn
 import { orgConnections } from "./lib/recipes";
 import { enabledModules, enablementRow, installedModule, isEnabled, manifestOf, packageRow, storePendingManifest, MODULE_CONTRIBUTION, MODULE_POINT } from "./lib/modules/packages";
 import { assertOwnedPackageChange } from "./lib/modules/interfaceOwnership";
+import { moduleHeft } from "./lib/modules/heft";
 import { assertCollectionLimits, startImports, expectEpoch, refKey, personScope, applyMigration, rebuildProjection, servesNewVersion, seedDocs, unseedDocs, ticketOpen, recordUpload as recordUploadOf, cuttingOver, hasDocs, migrationBatch, moduleScope, moduleScopeCaller, readsOnly, stopUpgrade, systemScope, tamperDoc, upgradeBatch, type AppliedIntent, type ModuleDoc, type ModuleEvent, type ModuleScope, type Retired, type Snapshot, type Verified, type BulkInfo, type Admit, type AdmitAsk } from "./lib/modules/scope";
 import { assertSq1PackageUpgrade, sq1Launches } from "./lib/sequences/bindings";
 import { pauseSq1Package } from "./lib/sequences/lifecycle";
@@ -257,7 +258,7 @@ export const examples = query({
         if (!catalogVisible(m)) return [];
         const row = rows.find((r) => r.moduleId === m.id);
         return {
-          catalog: m.catalog ?? null, slug, source: `${CANON_PREFIX}${slug}`, moduleId: m.id, title: m.title, description: m.description, version: m.version, nav: navOf(m), links: linksOf(m), default: m.default === true,
+          catalog: m.catalog ?? null, slug, source: `${CANON_PREFIX}${slug}`, moduleId: m.id, title: m.title, description: m.description, version: m.version, nav: navOf(m), links: linksOf(m), default: m.default === true, heft: moduleHeft(m),
           installed: row ? { version: row.version, fromCanon: row.source.kind === "canon", current: row.source.sha === ex.sha || (row.pending?.source.sha === ex.sha && !row.pending.error) } : null,
         };
       }),

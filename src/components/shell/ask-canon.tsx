@@ -116,7 +116,13 @@ function AskCanonEnabled() {
         setOpen((o) => !o);
       }
     };
-    const onOpen = () => setOpen(true);
+    // The ⌘K palette opens Ask with what was typed there as the draft question.
+    const onOpen = (e: Event) => {
+      const question = (e as CustomEvent<{ question?: string } | undefined>).detail?.question?.trim();
+      if (question) setDraft(question);
+      setOpen(true);
+      window.setTimeout(() => promptRef.current?.focus(), 0);
+    };
     window.addEventListener("keydown", onKey);
     window.addEventListener(OPEN_ASK_EVENT, onOpen);
     return () => {

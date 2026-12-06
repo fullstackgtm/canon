@@ -1,11 +1,10 @@
 "use client";
 
-import { IntegrationGate } from "@/components/integration-gate";
 import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { CreateOrganization, UserButton, useOrganization } from "@clerk/nextjs";
-import { ChevronRight, Menu, MessageSquare, PanelLeftClose, Search } from "lucide-react";
+import { ChevronRight, Menu, PanelLeftClose, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { BackgroundActivityDock } from "@/components/background-activity-tray";
 import { CustomizeProvider } from "@/components/customize/customize-mode";
@@ -21,7 +20,7 @@ import { useNavSections } from "@/components/shell/use-nav-sections";
 import { AgentOnboardingOverlay, useAgentGate } from "@/components/shell/agent-onboarding";
 import { SignupMarketBanner } from "@/components/icps/signup-market-banner";
 import { AccessPreviewBanner } from "@/components/shell/access-preview-banner";
-import { AskCanon, OPEN_ASK_EVENT } from "@/components/shell/ask-canon";
+import { AskCanon } from "@/components/shell/ask-canon";
 import { CommandPalette, OPEN_PALETTE_EVENT } from "@/components/shell/command-palette";
 import { OnboardingChecklist } from "@/components/shell/onboarding-checklist";
 import { NotificationsBell } from "@/components/shell/notifications-bell";
@@ -183,31 +182,6 @@ function SidebarNav({ collapsed }: { collapsed: boolean }) {
   );
 }
 
-function AskButton({ collapsed, onOpen }: { collapsed?: boolean; onOpen?: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={() => {
-        onOpen?.();
-        window.dispatchEvent(new Event(OPEN_ASK_EVENT));
-      }}
-      className={cn(
-        "mx-2 mt-2 flex items-center gap-2 border border-sidebar-border px-2 py-1.5 text-xs text-sidebar-foreground/70 hover:text-sidebar-foreground",
-        collapsed && "justify-center px-0",
-      )}
-      title="Ask Canon (⌘J)"
-    >
-      <MessageSquare className="size-3.5 shrink-0" />
-      {!collapsed && (
-        <>
-          <span className="flex-1 text-left">Ask Canon</span>
-          <kbd className="font-mono text-[10px]">⌘J</kbd>
-        </>
-      )}
-    </button>
-  );
-}
-
 export function DashboardShell({ children }: { children: React.ReactNode }) {
   const shell = <Suspense><RecordInspection><CustomizeProvider><Shell>{children}</Shell></CustomizeProvider></RecordInspection></Suspense>;
   return LOCAL_AUTH || CONVEX_AUTH || DEV_MODE ? shell : <RequireOrganization>{shell}</RequireOrganization>;
@@ -296,7 +270,10 @@ function Shell({ children }: { children: React.ReactNode }) {
               <Logo />
             </SheetTitle>
             <ShellOrgSwitcher />
-            <IntegrationGate feature="chatgpt"><AskButton onOpen={() => setMobileOpen(false)} /></IntegrationGate>
+            <button type="button" aria-label="Search records and commands" onClick={() => { setMobileOpen(false); window.dispatchEvent(new Event(OPEN_PALETTE_EVENT)); }}
+              className="mx-2 mt-3 flex h-8 items-center gap-2 border border-sidebar-border px-2 text-xs text-sidebar-foreground/70 hover:bg-sidebar-accent">
+              <Search className="size-4 shrink-0" /><span className="flex-1 text-left">Search, ask Canon</span>
+            </button>
             <NotificationsBell />
             {/* One scroll column on a phone: the checklist follows the nav instead of pinning over it. */}
             <div className="min-h-0 flex-1 overflow-y-auto">
@@ -344,9 +321,8 @@ function Shell({ children }: { children: React.ReactNode }) {
           <ShellOrgSwitcher collapsed={collapsed} />
           <button type="button" aria-label="Search records and commands" onClick={() => window.dispatchEvent(new Event(OPEN_PALETTE_EVENT))}
             className="mx-2 mt-3 flex h-8 items-center gap-2 border border-sidebar-border px-2 text-xs text-sidebar-foreground/70 hover:bg-sidebar-accent">
-            <Search className="size-4 shrink-0" />{!collapsed && <><span className="flex-1 text-left">Search and commands</span><kbd className="font-mono text-[10px]">⌘K</kbd></>}
+            <Search className="size-4 shrink-0" />{!collapsed && <><span className="flex-1 text-left">Search, ask Canon</span><kbd className="font-mono text-[10px]">⌘K</kbd></>}
           </button>
-          <IntegrationGate feature="chatgpt"><AskButton collapsed={collapsed} /></IntegrationGate>
           <NotificationsBell collapsed={collapsed} />
           <SidebarNav collapsed={collapsed} />
 

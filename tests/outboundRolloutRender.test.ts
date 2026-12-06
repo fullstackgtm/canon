@@ -22,7 +22,7 @@ function render(available: boolean, mailboxGrants = false, role = "admin", email
         const name = getFunctionName(ref);
         if (name === "organizations:context") return { organization: { currentUserRole: role, fiscalYearStartMonth: 1, timezone: "UTC", defaultCurrency: "USD" }, ...(available ? { features: { outbound: true, ...(mailboxGrants ? { mailboxGrants: true } : {}), ...(emailPolicy ? { outboundEmailPolicy: true } : {}) } } : {}) };
         if (name === "users:me") return { _id: role, orgId: "org" };
-        if (name === "notifications:list") return { unread: 0, items: [], preview: null };
+        if (name === "notifications:list") return { unread: 1, items: [], preview: null };
         if (name === "modules:sendPreview") {
           assert.ok(available, `Older backend has no ${name}`);
           return [{ channel: "slack", to: "#visits", text: "Acme visit is done", approval: false }];
@@ -94,7 +94,7 @@ function render(available: boolean, mailboxGrants = false, role = "admin", email
 
 test("existing views survive an older backend and expose outbound after it advertises support", () => {
   const before = render(false);
-  assert.match(before.bell, /aria-label="Notifications"/);
+  assert.match(before.bell, /aria-label="Notifications, 1 unread"/);
   assert.match(before.bell, /Nothing yet/);
   assert.doesNotMatch(before.bell, /Email me/);
   assert.doesNotMatch(before.settings, /Slack webhook URL/);

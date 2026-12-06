@@ -274,7 +274,7 @@ export default function CustomizationPage() {
         </>
       ) : (
         <>
-          <Section title="Modules from Canon" note="Each adds its own pages under one nav entry.">
+          <Section title="Modules from Canon" note="Each adds its own pages under one nav entry. Tiles are sized by how much a module adds; each tick is a page.">
             <CanonModules onUpgrade={setInstallingModule} />
           </Section>
 

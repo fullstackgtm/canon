@@ -27,6 +27,8 @@ export function NotificationsBell({ collapsed }: { collapsed?: boolean }) {
   const viewingAs = feed?.preview ?? null;
   const fail = (e: unknown) => void toast.error(getErrorMessage(e));
   const read = (id: Id<"notifications">) => { if (viewingAs === null) markRead({ ids: [id] }).catch(fail); };
+  // The nav shows the bell only when something is unread (or its list is open, so marking the last one read keeps it up).
+  if (unread === 0 && !open) return null;
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
