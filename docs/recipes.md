@@ -156,7 +156,7 @@ A recipe writes a model contribution as a heading, `# Forecast {model=forecast.m
 
 | Point | Read by | Sent to the browser by | canon-base's tables |
 |---|---|---|---|
-| `forecast.model` | `forecasting.getCurrentForecast`, `getForecastByRep` | `deals.context` (`forecast`) for the Revenue page; `getCurrentForecast` (`model`) for `/api/gtm/pipeline` | none |
+| `forecast.model` | Retired: `forecasting.getCurrentForecast` and `getForecastByRep` now throw, and `/api/gtm/pipeline` is retired. Forecasting is the `@canon/forecast` module (`modules/examples/forecast/`). | none | none |
 | `health.model` | `customerHealth.generateFromCrm` | `customerHealth.context` (`bands`) | `canon.health`: points per part of the score |
 | `scoring.lead` | `leadScoring.ensureActiveModelInternal` (the first model's rules and grades), `scoreContactsBatchInternal` (the owner points) | `leadScoring.context` (`template`) for the new model form | `canon.leadRules`: field, operator, value, points |
 | `scoring.fit` | `icps.rescoreOrg` (each gate's weights through `specGate`), `icps.pointsOfView` (each ICP's buyer), `icpTree.counts` (each ICP's gate, through `icpTree.treeForOrg`) | `icps.list` (`buyerLevels`) for the deal page's buyer filter | none |
