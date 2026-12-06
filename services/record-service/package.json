@@ -17,6 +17,7 @@
     "bench": "node --experimental-strip-types --no-warnings bench/bench.ts"
   },
   "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.337",
     "@aws-sdk/client-s3": "^3.1145.0",
     "@duckdb/node-api": "^1.5.6-r.1",
     "zod": "^4.6.5"

@@ -100,6 +100,7 @@ export default function CustomizationPage() {
   const { pages, workspace } = pageRows(view.points);
   const changed = pages.filter((p) => p.applied.length);
   const unchanged = pages.filter((p) => !p.applied.length);
+  const waiting = unchanged.reduce((sum, p) => sum + p.offered, 0);
   const modulePages = (modules?.modules ?? []).flatMap((m) => (m.enabled && m.nav ? [{ ...m, nav: m.nav }] : []));
   const point = (id: string) => view.points.find((p) => p.id === id);
   const personal = personalPageRows<Version>(personalVersions ?? []);
@@ -107,7 +108,6 @@ export default function CustomizationPage() {
   const workspacePages = point("workspace.pages")?.contributions.filter((c) => c.enabled) ?? [];
   const inForce = (id: string) => point(id)?.contributions.find((c) => c.enabled)?.recipeTitle ?? "Canon's default";
   const usedAt = (r: Recipe) => view.points.flatMap((p) => (p.contributions.some((c) => c.recipeId === r.id && c.enabled) ? [p.title] : []));
-  const offered = pages.filter((p) => p.offered > 0);
   const onCustomize = (r: { id: string; title: string }) =>
     void run(async () => router.push(editHref((await customize({ recipeId: r.id })).recipeId)), `Made a copy of ${r.title} for this workspace`);
 
@@ -243,7 +243,7 @@ export default function CustomizationPage() {
               {unchanged.length > 0 && (
                 <details className="group">
                   <summary className="flex cursor-pointer list-none items-center gap-1.5 py-1 text-xs text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
-                    <ChevronRight className="h-3.5 w-3.5 transition-transform group-open:rotate-90" />{unchanged.length} pages as Canon ships them
+                    <ChevronRight className="h-3.5 w-3.5 transition-transform group-open:rotate-90" />{unchanged.length} pages as Canon ships them{waiting > 0 && <span className="text-primary"> · {waiting} {waiting === 1 ? "option" : "options"} to turn on</span>}
                   </summary>
                   <ul className={cn(list, "mt-1")}>
                     {unchanged.map((p) => <PageLine key={p.id} page={p} onCustomize={() => setPage({ label: p.label, ids: p.points.map((x) => x.id) })} />)}
@@ -274,19 +274,6 @@ export default function CustomizationPage() {
           <Section title="Modules from Canon" note="Each adds its own pages under one nav entry. Tiles are sized by how much a module adds; each tick is a page. Grouped by sales stage, early funnel first. Pages built into Canon stay off the sidebar until you add them.">
             <CanonModules onUpgrade={setInstallingModule} builtIn={(stage) => <AddablePageTiles canEdit={view.canEdit} stage={stage} />} />
           </Section>
-
-          {offered.length > 0 && (
-            <Section title="For your pages" note="Things your customizations offer that aren't on yet.">
-              <ul className={list}>
-                {offered.map((p) => (
-                  <li key={p.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-3">
-                    <span className="min-w-0 text-sm"><span className="font-medium">{p.label}</span> <span className="text-muted-foreground">· {p.offered} not on</span></span>
-                    <button type="button" className={btn} onClick={() => setPage({ label: p.label, ids: p.points.map((x) => x.id) })}>View</button>
-                  </li>
-                ))}
-              </ul>
-            </Section>
-          )}
 
           <Section title="From GitHub">
             <div className="grid gap-3 md:grid-cols-2">
@@ -382,6 +369,7 @@ function PageLine({ page, onCustomize }: { page: PageRow; onCustomize: () => voi
         {page.applied.length
           ? page.applied.map((a) => <span key={a.point} className={cn(tag, "text-foreground")}>{a.title}: {a.by}</span>)
           : <span className="text-xs text-muted-foreground">As Canon ships it</span>}
+        {page.offered > 0 && <span className={cn(tag, "border-primary text-primary")}>{page.offered} more {page.offered === 1 ? "option" : "options"} to turn on</span>}
       </span>
       <button type="button" className={btn} onClick={onCustomize}>Customize</button>
     </li>

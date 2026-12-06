@@ -186,6 +186,7 @@ function harness(plan = steps, canEdit = true, extra: Record<string, unknown> = 
     "./deal-chat": { DealChat: () => null, DealChatButton: () => null },
     // Customize mode is off: no shape context, so sections draw unwrapped.
     "@/components/ui/tabs": tabs,
+    "@/lib/use-click-plan": { useClickPlan: () => ({ useClaude: false }) },
     "@/components/shell/nav": nav,
     "../../../recipes/theme": theme,
     "./shape/shape-mode": { LayoutTreeContext: createContext(undefined), useShape: () => null, ShapeSection: ({ children }: { children: ReactNode }) => children },

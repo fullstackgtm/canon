@@ -54,6 +54,7 @@ import type * as canonGate from "../canonGate.js";
 import type * as canonGateActions from "../canonGateActions.js";
 import type * as chatgptAuth from "../chatgptAuth.js";
 import type * as chatgptAuthActions from "../chatgptAuthActions.js";
+import type * as claudeAuth from "../claudeAuth.js";
 import type * as clerkBackfill from "../clerkBackfill.js";
 import type * as clerkOrgDeletion from "../clerkOrgDeletion.js";
 import type * as cliArtifactActions from "../cliArtifactActions.js";
@@ -767,6 +768,7 @@ declare const fullApi: ApiFromModules<{
   canonGateActions: typeof canonGateActions;
   chatgptAuth: typeof chatgptAuth;
   chatgptAuthActions: typeof chatgptAuthActions;
+  claudeAuth: typeof claudeAuth;
   clerkBackfill: typeof clerkBackfill;
   clerkOrgDeletion: typeof clerkOrgDeletion;
   cliArtifactActions: typeof cliArtifactActions;

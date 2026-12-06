@@ -72,3 +72,25 @@ export async function chatgptLlmForUser(ctx: ActionCtx, userId: Id<"users">, { r
     model: process.env.CHATGPT_MODEL || undefined,
   };
 }
+
+type ClaudeClick = { trigger: "user-click"; actingUserId: Id<"users"> };
+
+export async function resolveClaudeLlm(
+  ctx: ActionCtx,
+  userId: Id<"users">,
+  click?: ClaudeClick,
+): Promise<LlmCallOptions | null> {
+  if (click?.trigger !== "user-click" || click.actingUserId !== userId || !integrationEnabled("claude")) return null;
+  const row = await ctx.runQuery(internal.claudeAuth.getOwnConnection, { actingUserId: click.actingUserId });
+  if (row?.status !== "connected" || row.userId !== userId) return null;
+  return {
+    provider: "claude-code",
+    claudeCodeSignal: AbortSignal.timeout(8 * 60_000),
+    apiKey: await decryptFromStorage(row.token),
+    claudeCode: {
+      userId,
+      baseUrl: process.env.RECORD_SERVICE_URL!.trim(),
+      serviceToken: process.env.RECORD_SERVICE_TOKEN!.trim(),
+    },
+  };
+}

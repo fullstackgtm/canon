@@ -35,6 +35,7 @@ const THROUGH_A_GATE = ["credentialMember(", "scopeUserToActiveOrg(", "getTokenB
 /** Each table holding a credential: the gate that resolves it, or why it names no member who could act. */
 const CREDENTIAL_TABLES: Record<string, string> = {
   cliTokens: "convex/cliAuth.ts#getTokenByHash",
+  claudeAuth: "an outbound provider credential. getOwnConnection reads it for an already authenticated member",
   localSessions: "convex/localAuth.ts#session",
   localCredentials: "convex/localAuth.ts#signIn",
   workspaceExportKeys: "convex/workspaceTransfer.ts#memberIn",
@@ -173,6 +174,7 @@ const STORED_CREDENTIALS: Record<string, "sealed" | string> = {
   "integrations.accessToken": "sealed",
   "integrations.refreshToken": "sealed",
   "integrations.clientCredentials": "sealed",
+  "claudeAuth.token": "sealed",
   "chatgptAuth.deviceAuthId": "sealed",
   "chatgptAuth.accessToken": "sealed",
   "chatgptAuth.refreshToken": "sealed",

@@ -1,5 +1,6 @@
 "use client";
 
+import { useClickPlan } from "@/lib/use-click-plan";
 import { IntegrationActionGate, IntegrationGate } from "@/components/integration-gate";
 
 import { DealChat, DealChatButton } from "./deal-chat";
@@ -507,6 +508,7 @@ function StageRail({ data }: { data: ControlPlane }) {
 function FanOut({ data, busy, run, section, page }: PlaySection<"fanOut">) {
   const rank = useAction(api.dealPlays.rankProspects);
   const firstTouches = useAction(api.dealPlayKeeper.firstTouches);
+  const { useClaude } = useClickPlan();
   const researchPeople = useAction(api.dealPlayActions.researchPeople);
   const addPerson = useAddNamedPerson(data, run);
   const people = data.prospects;
@@ -589,11 +591,11 @@ function FanOut({ data, busy, run, section, page }: PlaySection<"fanOut">) {
             ) },
             "kernel.firstTouches": { ctx: { "picked.count": picked.length, "shown.count": visible.length }, values: { n: picked.length }, render: (o) => (
               <button type="button" disabled={busy || o.disabled} className={btn}
-                title="Each one: why them now, the surprising part of your view, how it should work, and a question. Nothing sends until you do."
+                title={useClaude ? "Uses your Claude plan via Claude Code." : "Drafts one message per person. You review and send each draft."}
                 onClick={() => void run(async () => {
-                  await draftSelected(picked, (contactIds) => firstTouches({ streamId: data.streamId, contactIds }));
+                  await draftSelected(picked, (contactIds) => firstTouches({ streamId: data.streamId, contactIds, useClaude: useClaude ? true : undefined }));
                 }, "First touches drafted. Open each from its row.")}>
-                <Sparkles className="h-3 w-3" /> {o.label}
+                <Sparkles className="h-3 w-3" /> {o.label}{useClaude && " with Claude Code"}
               </button>
             ) },
           })}
@@ -661,9 +663,9 @@ function FanOut({ data, busy, run, section, page }: PlaySection<"fanOut">) {
                   <span>{p.contactId && <RowDraft data={data} contactId={p.contactId} name={p.name} busy={busy} run={run} page={page} actions={slot(actions, "fanOut", { ...ctx, ...rowContext(data, p) }, {
                     "kernel.firstTouch": (o) => (
                       <button type="button" disabled={busy || o.disabled} className={linkBtn} onClick={() => void run(async () => {
-                        const out = await firstTouches({ streamId: data.streamId, contactIds: [p.contactId!] });
+                        const out = await firstTouches({ streamId: data.streamId, contactIds: [p.contactId!], useClaude: useClaude ? true : undefined });
                         if (out.error) throw new Error(out.error);
-                      }, `First touch to ${p.name} drafted`)}>{o.label}</button>
+                      }, `First touch to ${p.name} drafted`)}>{o.label}{useClaude && " with Claude Code"}</button>
                     ),
                   })} />}</span>
                 </li>
@@ -1248,6 +1250,7 @@ function StepDraft(props: { data: ControlPlane; step: PlayStep; busy: boolean; r
 function StepDraftContent({ data, step, busy, run, page }: { data: ControlPlane; step: PlayStep; busy: boolean; run: Run; page: PageSpec }) {
   const setDraft = useAction(api.dealPlays.setDraft);
   const draftStep = useAction(api.dealPlayKeeper.draftStep);
+  const { useClaude } = useClickPlan();
   const send = useAction(api.emailActions.sendToContact);
   const saveDraft = useAction(api.emailActions.draftToContact);
   const mail = useQuery(api.emailAccounts.mine);
@@ -1271,7 +1274,7 @@ function StepDraftContent({ data, step, busy, run, page }: { data: ControlPlane;
   const ctx = { ...pageContext(data), ...stepContext(data, step), "gmail.linked": Boolean(sender), "linkedin.sender": Boolean(liSender) };
   const footer = slot(actions, "draftPanel", ctx, {
     "kernel.editDraft": (o) => <button type="button" disabled={busy || o.disabled} className={linkBtn} onClick={edit}>{o.label}</button>,
-    "kernel.redraftStep": (o) => <button type="button" disabled={busy || o.disabled} className={linkBtn} onClick={() => void run(() => draftStep({ streamId: data.streamId, stepId: step.id }), "Redrafted")}>{o.label}</button>,
+    "kernel.redraftStep": (o) => <button type="button" disabled={busy || o.disabled} className={linkBtn} onClick={() => void run(() => draftStep({ streamId: data.streamId, stepId: step.id, useClaude: useClaude ? true : undefined }), "Redrafted")}>{o.label}{useClaude && " with Claude Code"}</button>,
   });
   const scheduleNote = d && offered(actions, "draftPanel", ["kernel.saveGmailDraft"], ctx).length > 0;
 
@@ -1279,7 +1282,7 @@ function StepDraftContent({ data, step, busy, run, page }: { data: ControlPlane;
     return (
       <div className="mt-2 flex gap-2">
         {slot(actions, "draftPanel", ctx, {
-          "kernel.draftStep": (o) => <button type="button" disabled={busy || o.disabled} className={btn} onClick={() => void run(() => draftStep({ streamId: data.streamId, stepId: step.id }), "Drafted")}><Sparkles className="h-3 w-3" /> {o.label}</button>,
+          "kernel.draftStep": (o) => <button type="button" disabled={busy || o.disabled} className={btn} onClick={() => void run(() => draftStep({ streamId: data.streamId, stepId: step.id, useClaude: useClaude ? true : undefined }), "Drafted")}><Sparkles className="h-3 w-3" /> {o.label}{useClaude && " with Claude Code"}</button>,
           "kernel.writeDraft": (o) => <button type="button" disabled={busy || o.disabled} className={linkBtn} onClick={edit}>{o.label}</button>,
         })}
       </div>

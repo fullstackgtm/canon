@@ -8,7 +8,7 @@
  * the /mcp tools so it can change records as the user; that route calls
  * `begin`, `step` and `read` here for the model and the read tools below.
  *
- * Runs on the caller's connected ChatGPT plan (lib/llmResolver; there is no
+ * Runs on the caller's connected plan (lib/llmResolver; there is no
  * server-key fallback, docs/pricing.md D4). The tools (lib/ask/tools.ts) read
  * through the same org-scoped record client and Convex queries the dashboard
  * uses, bound to the org the server resolves for the caller. Nothing in
@@ -20,7 +20,7 @@ import { action, type ActionCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { DEFAULT_MODELS, forcedToolCall } from "../engine/src/llm.ts";
-import { resolveLlm } from "./lib/llmResolver";
+import { resolveClaudeLlm, resolveLlm } from "./lib/llmResolver";
 import { callerClient, requireCaller, type ActionCaller } from "./records";
 import { agentClientOf } from "./lib";
 import { admitThenRead } from "./lib/scopedRecordClient";
@@ -100,17 +100,21 @@ function dataFor(ctx: ActionCtx, orgId: string, access: Access): AskData {
 export const send = action({
   args: {
     question: v.string(),
+    useClaude: v.optional(v.literal(true)),
     streamId: v.optional(v.string()),
     chatId: v.optional(v.id("dealChats")),
     history: v.optional(v.array(v.object({ role: v.union(v.literal("user"), v.literal("assistant")), content: v.string() }))),
   },
   handler: async (ctx, args): Promise<AskReply> => {
-    const caller = await requireCaller(ctx, { read: !args.chatId });
+    const caller = await requireCaller(ctx, { read: !args.chatId && !args.useClaude });
     const question = args.question.trim().slice(0, MAX_QUESTION_CHARS);
     if (!question) return { status: "error", message: "Ask a question first." };
     if (args.chatId && args.streamId) return { status: "error", message: "Choose a chat or a deal." };
     // The caller's own plan pays. No plan, no answer: never a Canon key.
-    const llm = await resolveLlm(ctx, caller.userId as Id<"users">);
+    const userId = caller.userId as Id<"users">;
+    const llm = args.useClaude
+      ? await resolveClaudeLlm(ctx, userId, { trigger: "user-click", actingUserId: userId })
+      : await resolveLlm(ctx, userId);
     if (!llm) return { status: "not_connected" };
     const model = llm.model ?? DEFAULT_MODELS[llm.provider];
     const controller = new AbortController();
@@ -130,7 +134,9 @@ export const send = action({
           signal: controller.signal,
           ...(plane ? { context: dealChatContext(plane) } : {}),
           call: (prompt, tool, schema) =>
-            forcedToolCall(prompt, tool, schema, model, { ...llm, fetchImpl: (input, init) => twinFetch(input, { ...init, signal: controller.signal }) }),
+            forcedToolCall(prompt, tool, schema, model, llm.provider === "claude-code"
+              ? { ...llm, claudeCodeSignal: controller.signal }
+              : { ...llm, fetchImpl: (input, init) => twinFetch(input, { ...init, signal: controller.signal }) }),
         },
         (saved?.history ?? args.history ?? []) as AskMessage[],
         question,
