@@ -24,6 +24,7 @@ import { repointEdges, restoreEdges, type EdgeContext, type EdgeStore, type Touc
 import { save, WRITE_FOLD_CAP, type SaveResult } from "../objects/write.ts";
 import type { FieldValue, ResolvedObjectDef } from "../objects/registry.ts";
 import { isCheckVerdict, resolveAttribute } from "./policy.ts";
+import { handoverPendingMessage, isHandedOver } from "../objects/registerKept.ts";
 import { handedOverDates, isRegisterKept, promoteRecord, writeParty, type PartyObject, type PartyStores, type RecordAccountSnapshot, type RecordContactSnapshot } from "./partyLedger.ts";
 
 /** Records one merge takes: the survivor and at most eight others. */
@@ -57,6 +58,11 @@ export type MergeCommand = {
   picks: Readonly<Record<string, string>>;
   /** Contacts whose company nobody has worked, with the company the register lists for them. */
   seeds: readonly { contactId: string; accountId: string }[];
+  /**
+   * Whether the record service's projector owns the handed-over fields (a contact's emailStatus, recordMerges.mergeAs
+   * asks it): false refuses a merge that would write one, as every other writer of it is refused (handoverPendingMessage).
+   */
+  handedOver?: boolean;
   /** Activities naming a loser in their `accountId` or `contactId` lookup. */
   activityIds: readonly string[];
 };
@@ -169,6 +175,10 @@ export async function mergeParties(s: MergeStores, c: MergeCommand): Promise<Mer
     fieldIds.push(field.fieldId);
   }
   const pickKey = `merge:${c.mergeId}`;
+  // A picked emailStatus while the record service does not own it would reach the ledger alone, never the row: the whole
+  // merge is refused, not the pick dropped, so nobody is told a merge kept what it did not.
+  const handed = Object.keys(values).filter((field) => isHandedOver(c.object, field));
+  if (handed.length && c.handedOver === false) throw new MergeError(handoverPendingMessage(handed));
   if (Object.keys(values).length) {
     // A picked handed-over field (a person's emailStatus) is dated after the survivor's own value, which the record
     // service's clock may have dated ahead of Convex's: a merge has no record-service commit to date it by.

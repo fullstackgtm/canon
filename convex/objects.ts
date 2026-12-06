@@ -14,31 +14,32 @@ import { accessFor, dealVisible, entitySight, principalAccess, recordVisible, re
 import { metadataFields } from "./lib/metadataFields";
 import { admitThenRead, visibleIds } from "./lib/scopedRecordClient";
 import { canSeeRecord, hiddenFields, may, ownerScope, refuseLockedWrite, requireRowAccess, withoutHidden, type Access, type RecordOp } from "./lib/access";
-import { hasRecordService, orgObjectDefs, scheduleNudge, shardHeads } from "./ledgerFeed";
+import { orgObjectDefs, scheduleNudge, shardHeads } from "./ledgerFeed";
 import { scheduleDealHistory } from "./dealHistory";
 import { scheduleWebhookFanout } from "./recordWebhooks";
 import { scheduleAutomationFanout } from "./lib/automationWake";
 import { scheduleModuleFeed } from "./lib/modules/jobs";
 import { wakesHeld } from "./lib/heldWakes";
 import { automationRefPrefix, type AutomationMark } from "./lib/automations";
-import { admitCaller, callerClient, callerOf, clientFor, handedOverFor, registerRowOf, requireCaller, type ActionCaller } from "./records";
+import { admitCaller, callerClient, callerOf, clientFor, handedOverFor, registerRowOf, requireCaller, writeDeferred, type ActionCaller } from "./records";
 import { peopleColumnRows } from "./lib/peopleFilterClient";
-import { isRegisterObject, ListRequestError, listRowOf, type ListResponse, type ListRow, type ProjectedThrough, type SearchResponse } from "./lib/objects/listSpec";
+import { normalizeDomain } from "./lib/recordClient";
+import { isRegisterObject, ListRequestError, listRowOf, REGISTER_COLUMNS, type ListResponse, type ListRow, type ProjectedThrough, type SearchResponse } from "./lib/objects/listSpec";
 import { AGENT_SOURCES } from "./lib/canon/gate";
 import { BULK_MAX, GROUP_SUM_FIELD, groupsOf, type GroupsResponse } from "./lib/objects/views";
 import { DEAL_READ_ONLY, describeObject, EDITABLE_OBJECTS, isGenericObject, LEAD_READ_ONLY, LINE_INPUT_FIELDS } from "./lib/objects/describe";
 import { activityReportDef } from "./lib/objects/reportSpec";
 import { ACTIVITY_OBJECT, isCustomObjectName } from "../modules/kernel/reportLanguage";
 import type { EntryBody, FoldState, LedgerEntry } from "./lib/objects/fold";
-import { isHandedOver, outwardBody } from "./lib/objects/registerKept";
+import { handoverPendingMessage, isHandedOver, outwardBody } from "./lib/objects/registerKept";
 import { project, titleOf } from "./lib/objects/fold";
-import { indexObjectDef, isLedgerObjectName, plainObjectDef, STANDARD_OBJECTS, type DealRole, type ResolvedObjectDef } from "./lib/objects/registry";
+import { CUSTOM_FIELD_API_NAME, indexObjectDef, isLedgerObjectName, plainObjectDef, STANDARD_OBJECTS, type DealRole, type ResolvedObjectDef } from "./lib/objects/registry";
 import { archivedObjectNames, loadOrgObject } from "./lib/objects/orgDefs";
 import * as objectValidators from "./lib/objects/validators";
 import { listFilter } from "../modules/kernel/reportValidators";
 import { fromStored, toStored } from "./lib/objects/validators";
 import { checkRecordEditIn, orgOwnership, partyStores, partySyncHasBudget, registerStream, saveDealLifecycle, saveRecordEditIn, saveRecordLifecycleIn, survivorOf } from "./canon";
-import { findRecordStream, lookupDenied, PROMOTION_REQUIRED, isLedgerEditField, isRegisterKept, isStandardEditField, ledgerEditValues, ledgerOwnerRow, registerTakes, standing, type RecordPatch, type RegisterRead } from "./lib/canon/partyLedger";
+import { findRecordStream, lookupDenied, isLedgerEditField, isRegisterKept, isStandardEditField, ledgerEditValues, ledgerOwnerRow, standing, type RecordPatch, type RegisterRead } from "./lib/canon/partyLedger";
 import { ID } from "./lib/canon/identity";
 import { mergedAway, mergedAwayEntity, mergedAwayMessage } from "./lib/mergedAway";
 import { markOnboardingStep } from "./onboarding";
@@ -124,10 +125,43 @@ type AccountWriteResult = Infer<typeof accountWriteResult> | Extract<SaveResult,
 const writeResult = v.union(saveResult, accountWriteResult);
 
 /**
- * An edit only records.edit's path can write (writeParty lists each case): it reads the register row and writes it.
- * The caller retries it there, by the register id this names.
+ * A company's or person's write that came without the register row it must be judged by (registerRowNeeded): objects.write
+ * reads none, and objects.writeScoped reads it first. Nothing was written.
  */
-const promotionRequired = (id: string) => new ConvexError({ code: PROMOTION_REQUIRED, message: "Write this record with records.edit", id });
+const rowRequired = (object: Party) =>
+  new ConvexError(`Save this ${object === "account" ? "company" : "person"} with objects.writeScoped, which reads its register row first; nothing was written`);
+
+/**
+ * A lookup's verdict alone on a person nobody worked, judged in the writing transaction: the register keeps it, so
+ * records.ts writeLookup sends it there (and only then, so a person promoted while the provider ran is written here).
+ */
+export const KEPT_BY_REGISTER = "kept_by_register";
+const keptByRegister = () => new ConvexError({ code: KEPT_BY_REGISTER, message: "A lookup's verdict on a person nobody worked is kept by the register, not the ledger; nothing was written" });
+
+/**
+ * Why a handed-over field (lib/objects/registerKept.ts, a contact's emailStatus) is not saved: the record service's
+ * projector does not own it yet (`handedOver` false: a service older than HANDOVER_CONTRACT, mid-release or an old
+ * self-host), or the caller could not ask (`handedOver` undefined: objects.write, a mutation, cannot call the service).
+ * The ledger alone would hold the value then, and the register row the lists read would never show it.
+ */
+export function handoverRefusal(object: string, fields: readonly string[], handedOver: boolean | undefined): string | null {
+  const handed = fields.filter((field) => isHandedOver(object, field));
+  if (!handed.length || handedOver === true) return null;
+  return handedOver === undefined
+    ? `Save ${handed.join(", ")} with objects.writeScoped, which asks the record service whether it owns the field; nothing was written`
+    : handoverPendingMessage(handed);
+}
+
+/**
+ * The fields of a company's or person's patch nobody edits (docs/object-contract.md W6), each named: a person's triage
+ * `status`, which only the register keeps, among them. Checked before any record is read, so every record answers alike.
+ */
+export function partyFieldErrors(object: Party, fields: readonly string[]): Array<{ field: string; message: string }> {
+  return fields.filter((field) => !isLedgerEditField(object, field)).map((field) => ({
+    field,
+    message: object === "contact" && field === "status" ? "A person's status is not edited; set leadStatus instead" : `${field} is not edited here`,
+  }));
+}
 
 const recordView = v.object({
   streamId: v.id("canonEntities"),
@@ -475,6 +509,9 @@ type WriteArgs = { object: string; streamId?: Id<"canonEntities">; id?: string; 
  * made the edit (records.editRecord only: writeArgs' `evidence` is an agent's, for ledger objects).
  */
 type PartyWriteOpts = { found?: { provider: string; callId: Id<"providerCalls"> }; handedOver?: boolean; row?: RegisterRead; expect?: Record<string, string | null>; evidence?: string };
+/** A write writeParty took to `facts` only (an oversized history): the action sends the register row its fields (records.ts writeDeferred). */
+type DeferredWrite = { status: "deferred"; id: string; streamId: string; key: string };
+const deferredWrite = v.object({ status: v.literal("deferred"), id: v.string(), streamId: v.string(), key: v.string() });
 const { registerRead } = objectValidators;
 const partyWriteOpts = {
   found: v.optional(v.object({ provider: v.string(), callId: v.id("providerCalls") })),
@@ -503,47 +540,59 @@ type PartyWriter = { orgId: Id<"organizations">; userId: Id<"users">; access: Ac
  * entries (`streamId` null when it has none yet). Null when a stream id names no register row of this org's `object`.
  */
 async function partyStream(ctx: MutationCtx, orgId: Id<"organizations">, object: Party, id: string): Promise<{ streamId: string | null; recordId: string } | null> {
-  const s = partyStores(ctx);
   const named = ctx.db.normalizeId("canonEntities", id);
-  if (!named) return { streamId: await findRecordStream(s, orgId, object, id), recordId: id };
+  if (!named) return { streamId: await findRecordStream(partyStores(ctx), orgId, object, id), recordId: id };
   const first = await ctx.db.get(named);
   if (!first || first.orgId !== orgId) return null;
   const streamId = await survivorOf(ctx, named);
   const entity = await ctx.db.get(streamId);
   if (!entity || entity.orgId !== orgId || entity.entityType !== object) return null;
-  const ids = await s.objects.externalIdsOf(streamId, 50);
-  const provider = object === "account" ? ID.recordAccount : ID.recordContact;
-  const table = object === "account" ? "recordAccounts" : "recordContacts";
-  const recordId = ids.find((x) => x.provider === provider)?.externalId ?? (entity.projectionTable === table ? entity.projectionId : undefined);
+  const recordId = await registerIdOf(ctx, entity, object);
   if (!recordId) return null;
-  return { streamId: (await s.objects.readEntries(streamId, 0, 1)).length ? streamId : null, recordId };
+  return { streamId: (await hasLedgerEntries(ctx, streamId)) ? streamId : null, recordId };
 }
+
+/** The register id of a company's or person's stream: the `record:<object>` id it took, else the register row it was created from. */
+async function registerIdOf(ctx: QueryCtx, entity: Doc<"canonEntities">, object: Party): Promise<string | null> {
+  const provider = object === "account" ? ID.recordAccount : ID.recordContact;
+  const ids = await ctx.db.query("canonExternalIds").withIndex("by_entityId", (q) => q.eq("entityId", entity._id)).take(50);
+  const table = object === "account" ? "recordAccounts" : "recordContacts";
+  return ids.find((x) => x.provider === provider)?.externalId ?? (entity.projectionTable === table ? entity.projectionId : null);
+}
+
+const hasLedgerEntries = async (ctx: QueryCtx, streamId: Id<"canonEntities">) =>
+  (await ctx.db.query("ledgerEntries").withIndex("by_streamId_version", (q) => q.eq("streamId", streamId)).first()) !== null;
 
 /**
- * A company's or person's register row a write must be judged by, when Convex alone cannot (docs/object-contract.md
- * W5): the record has no stream yet, so its stream starts from the row, or its stream never resolved an owner and the
- * caller's role sees only some records, so the row's owner judges them. `access` null: no role is checked. A stream id
- * names a worked record: should it need the row after all, the write refuses it for records.edit's path, as before W5.
- * `lifecycle`: an archive or restore, which promotes an unworked row whether or not a record service runs.
+ * The register row a company's or person's write must be judged by, when Convex alone cannot (docs/object-contract.md
+ * W5, W6): the record has no ledger entries yet, so its stream starts from the row, or its stream never resolved an
+ * owner and the caller's role sees only some records, so the row's owner judges them. Answers the register id to read,
+ * whether the write named the record by it or by its stream id, else null: nothing to read, or a stream id that is none
+ * of this workspace's records (the write answers "not found" for it). A record merged away is judged by its own stream
+ * (refuseMergedAway), never by its survivor's. `access` null: no role is checked.
  */
-async function registerRowNeeded(ctx: QueryCtx, orgId: Id<"organizations">, access: Access | null, object: Party, id: string, lifecycle = false): Promise<boolean> {
-  if (!lifecycle && !hasRecordService()) return false;
-  if (ctx.db.normalizeId("canonEntities", id)) return false;
-  const named = await registerStreamOf(ctx, orgId, object, id);
-  // A record merged away is judged by its own stream (refuseMergedAway), never by its survivor's.
-  const streamId = named && ((await ctx.db.get(named))?.mergedInto ? named : await survivorOf(ctx, named));
-  if (!streamId || !(await ctx.db.query("ledgerEntries").withIndex("by_streamId_version", (q) => q.eq("streamId", streamId)).first())) return true;
-  if (!access || ownerScope(access, object, true) === null) return false;
+async function registerRowNeeded(ctx: QueryCtx, orgId: Id<"organizations">, access: Access | null, object: Party, id: string): Promise<string | null> {
+  let recordId = id;
+  let streamId: Id<"canonEntities"> | null;
+  const named = ctx.db.normalizeId("canonEntities", id);
+  if (named) {
+    const entity = await ctx.db.get(named);
+    if (!entity || entity.orgId !== orgId) return null;
+    const own = entity.mergedInto ? entity : await ctx.db.get(await survivorOf(ctx, named));
+    if (!own || own.orgId !== orgId || own.entityType !== object) return null;
+    const registered = await registerIdOf(ctx, own, object);
+    if (!registered) return null;
+    recordId = registered;
+    streamId = own._id;
+  } else {
+    const found = await registerStreamOf(ctx, orgId, object, id);
+    streamId = found && ((await ctx.db.get(found))?.mergedInto ? found : await survivorOf(ctx, found));
+  }
+  if (!streamId || !(await hasLedgerEntries(ctx, streamId))) return recordId;
+  if (!access || ownerScope(access, object, true) === null) return null;
   const record = await view(ctx, orgId, streamId, GET_FOLD_CAP, new Map(), true);
-  return !record?.complete || !record.meta.ownerId?.factId;
+  return !record?.complete || !record.meta.ownerId?.factId ? recordId : null;
 }
-
-/** Whether the company or person a write names was merged into another (records.edit's path asks, after its row check). */
-export const isMergedAway = internalQuery({
-  args: { orgId: v.id("organizations"), object: v.union(v.literal("account"), v.literal("contact")), id: v.string() },
-  returns: v.boolean(),
-  handler: async (ctx, a) => (await mergedAwayEntity(ctx, a.orgId, a.object, a.id)) !== null,
-});
 
 /**
  * A write naming a company or person that was merged into another (lib/mergedAway.ts): the caller is judged on the named
@@ -566,46 +615,48 @@ async function refuseMergedAway(ctx: QueryCtx, orgId: Id<"organizations">, acces
 }
 
 /**
- * A person's edit of a company or person in this one transaction (docs/object-contract.md W1, W4, W5): the checks and
- * side effects of records.edit, without its record-service calls. The projector writes the values back to the
- * register row. A row nobody has worked is promoted by the edit: its stream starts from the row the action read
- * (`row.snapshot`, lib/canon/partyLedger.ts promotingSeed), then takes the edit, both here. A row the register links to
- * a stream the record's id does not name yet (a person a CRM sync created) is written on that stream (`row.stream`).
+ * A person's edit of a company or person in this one transaction (docs/object-contract.md W1 to W6): the only way a
+ * person's edit of one is written. The projector writes the values back to the register row; with no record service,
+ * the fake client lays the stream over the row it reads (records.ts convexFakeStore). A row nobody has worked is
+ * promoted by the edit: its stream starts from the row the action read (`row.snapshot`, lib/canon/partyLedger.ts
+ * promotingSeed), then takes the edit, both here. A row the register links to a stream the record's id does not name
+ * yet (a person a CRM sync created) is written on that stream (`row.stream`).
  *
- * What only records.edit's path can write is refused for it (`promotion_required`), and nothing is written: no record
- * service, so nothing writes the register row back; a field the register takes (registerTakes: a person's triage
- * `status`, and `emailStatus` while the record service is older than HANDOVER_CONTRACT); an edit of a row nobody
- * worked that promotes nothing (a lookup's miss on a person, which the register alone keeps) or that came without the
- * row; a stream that never resolved an owner, judged for a role that sees only some records, without the row; and a
- * history too large to convert in one transaction, which records.edit writes to the row directly (deferred).
- * A handed-over field is dated after every value the stream holds for it (handedOverDates), since no record-service
- * commit dates this write.
+ * Refused before the record is looked at, so a missing, a hidden and a hidden and merged record answer alike: a field
+ * nobody edits (partyFieldErrors, a person's triage `status` among them), a handed-over field the record service's
+ * projector does not own yet (handoverRefusal), and, through objects.write, which reads no register row, any write by a
+ * role that sees only some records. Then a record merged away is refused (refuseMergedAway), and the caller is judged by
+ * the record's owner: its stream's, else the row's. A write that needs the row and came without it (registerRowNeeded)
+ * is refused (rowRequired), and so is a lookup's verdict alone on a person nobody worked, which the register keeps
+ * (records.ts writeLookup). A history too large to convert in one transaction takes the edit into `facts` only and
+ * answers `deferred` (`rowChecked` callers only), so the action writes the register row directly (records.ts
+ * writeDeferred). A handed-over field is dated after every value the stream holds for it (handedOverDates).
  */
-async function writeParty(ctx: MutationCtx, who: PartyWriter, object: Party, args: WriteArgs, admitted: ReadonlySet<string>, opts: PartyWriteOpts = {}): Promise<AccountWriteResult> {
+async function writeParty(
+  ctx: MutationCtx, who: PartyWriter, object: Party, args: WriteArgs, admitted: ReadonlySet<string>, opts: PartyWriteOpts = {}, rowChecked = false,
+): Promise<AccountWriteResult | DeferredWrite> {
   const { orgId, userId, access } = who;
   const id = args.id ?? args.streamId;
   if (!id) throw new ConvexError(`Add ${PARTY_NOUN[object]} with records.upsert`);
   if (args.sourceKind && args.sourceKind !== "user") throw new ConvexError("source applies to ledger objects, not companies and people");
+  const patch = args.values as RecordPatch;
+  const fields = Object.keys(patch);
   if (access) {
     requireRowAccess(access, object, "edit", null);
-    refuseLockedWrite(access, object, Object.keys(args.values));
+    refuseLockedWrite(access, object, fields);
+    // objects.write reads no register row, so it cannot judge such a role on a record whose owner only the row knows,
+    // and any answer it gave about one would tell a record the caller may not see from one that does not exist.
+    if (!rowChecked && ownerScope(access, object, true) !== null) throw new ConvexError(`Your role edits ${PARTY_NOUN[object]} through objects.writeScoped`);
   }
-  // What only records.edit's path writes (no record service, or a field the register takes) is sent there before the
-  // record is looked at, a merged one included: named by its register id, a missing, a hidden and a hidden and merged
-  // record then answer alike here, and records.edit judges the record. A stream id keeps the order below, so a merged
-  // stream never resolves through its survivor into a refusal that names the survivor.
-  if (!ctx.db.normalizeId("canonEntities", id) && (!hasRecordService() || Object.keys(args.values).some((field) => registerTakes(object, field, opts.handedOver === true)))) throw promotionRequired(id);
+  const unknown = partyFieldErrors(object, fields);
+  if (unknown.length) return { status: "invalid", errors: unknown };
+  const handover = handoverRefusal(object, fields, opts.handedOver);
+  if (handover) throw new ConvexError(handover);
   await refuseMergedAway(ctx, orgId, access, object, id, "edit", opts.row ?? null);
-  // Every refusal below names the register id, which records.edit takes, even when the caller named the stream.
   const resolved = await partyStream(ctx, orgId, object, id);
   // A stream id that is none of this workspace's answers as a hidden record does (requireRowAccess), so the two can't be told apart.
   if (!resolved && ctx.db.normalizeId("canonEntities", id)) throw new ConvexError(`${object === "account" ? "Account" : "Contact"} not found`);
   const registerId = resolved?.recordId ?? id;
-  // Without a record service nothing writes the ledger's values back to the register row: records.edit writes both.
-  if (!hasRecordService()) throw promotionRequired(registerId);
-  const patch = args.values as RecordPatch;
-  const fields = Object.keys(patch);
-  if (fields.some((field) => registerTakes(object, field, opts.handedOver === true))) throw promotionRequired(registerId);
   const { row } = opts;
   // The stream Convex names the record by, else the one the register row links it to.
   const linked = resolved?.streamId ?? (row?.stream ? (await registerStream(ctx, orgId, object, row.stream)) ?? null : null);
@@ -614,19 +665,18 @@ async function writeParty(ctx: MutationCtx, who: PartyWriter, object: Party, arg
   if (access) {
     // The owner the caller is judged by: the stream's, else the register row's as the action read it. A role that sees
     // every record is judged the same whoever owns one. Judged before anything that depends on the record, so a record
-    // the caller may not see answers as one that does not exist, whatever the patch (records.edit's order).
+    // the caller may not see answers as one that does not exist, whatever the patch.
     const owner = ledgerOwnerRow(now) ?? (row ? (row.ownerId ? { ownerId: row.ownerId } : {}) : ownerScope(access, object, true) === null ? {} : null);
-    if (!owner) throw promotionRequired(registerId);
+    if (!owner) throw rowRequired(object);
     requireRowAccess(access, object, "edit", owner);
   }
   if (!now) {
-    // A record with no entries yet: the write promotes it when it writes a field the ledger owns, as records.edit's
-    // does (lib/canon/partyLedger.ts editPartyRecord). A handed-over field alone (a lookup's miss) stays the register's.
-    const promotes = args.expectedVersion !== undefined || fields.some((field) => isLedgerEditField(object, field) && !isHandedOver(object, field));
-    if (!promotes || (!linked && !row?.snapshot)) throw promotionRequired(registerId);
+    // A record with no entries yet: the write promotes it, starting its stream from the row. A lookup's verdict alone
+    // (a miss) promotes nothing: the register keeps it (docs/object-contract.md W4, R3).
+    const promotes = !opts.found || args.expectedVersion !== undefined || fields.some((field) => isLedgerEditField(object, field) && !isHandedOver(object, field));
+    if (!promotes) throw keptByRegister();
+    if (!linked && !row?.snapshot) throw rowRequired(object);
   }
-  const unknown = fields.filter((field) => !isLedgerEditField(object, field));
-  if (unknown.length) return { status: "invalid", errors: unknown.map((field) => ({ field, message: `${field} is not edited here` })) };
   const key = args.idempotencyKey ?? `objects.write:${userId}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
   // A row with no stream starts from the row the action read; a linked one is found by its stream.
   const edit = { orgId, object, recordId: registerId, idempotencyKey: key, ...(linked ? { streamId: linked } : { snapshot: row!.snapshot! }) };
@@ -635,13 +685,17 @@ async function writeParty(ctx: MutationCtx, who: PartyWriter, object: Party, arg
   });
   const errors = [...(checked.unnamed ?? []), ...checked.refused];
   if (errors.length) return { status: "invalid", errors };
-  // No record-service commit dates this write: a handed-over field is dated after the stream's values for it (handedOverDates).
   const { result, rejected, entityId } = await saveRecordEditIn(ctx, {
     ...edit, userId, patch: checked.patch, ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}),
     ...(opts.found ? { found: opts.found } : {}), ...(opts.expect ? { expect: opts.expect } : {}), ...(opts.evidence !== undefined ? { evidence: opts.evidence } : {}),
   });
-  // A history too large to convert here went to `facts` only: thrown, so that is undone, and records.edit writes the row itself.
-  if (result.status === "deferred") throw promotionRequired(registerId);
+  if (result.status === "deferred") {
+    // A history too large to convert here (docs/object-contract.md Appendix D): the edit went to `facts` only. objects.write
+    // cannot send the register row the rest, so it undoes that; a field `facts` could not take fails the edit whole.
+    if (!rowChecked) throw new ConvexError(`This ${object === "account" ? "company" : "person"}'s history is too large to edit here; save it with objects.writeScoped. Nothing was written.`);
+    if (rejected.length) throw new ConvexError(`Not saved: ${rejected.map((e) => e.message).join("; ")}`);
+    return { status: "deferred", id: registerId, streamId: entityId, key };
+  }
   if (result.status === "invalid") return { status: "invalid", errors: result.errors };
   if (rejected.length || result.status === "proposed") throw new ConvexError(`Not saved: ${rejected.map((e) => e.message).join("; ") || result.status}`);
   if (result.status === "conflict") return { status: "conflict", id: registerId, streamId: entityId, version: result.version, expectedVersion: result.expectedVersion };
@@ -651,11 +705,11 @@ async function writeParty(ctx: MutationCtx, who: PartyWriter, object: Party, arg
     : { status: "unchanged", id: registerId, streamId: entityId, version: result.version };
 }
 
-async function writeAs(ctx: MutationCtx, args: WriteArgs, admitted: ReadonlySet<string>, party: PartyWriteOpts = {}): Promise<SaveResult | AccountWriteResult> {
+async function writeAs(ctx: MutationCtx, args: WriteArgs, admitted: ReadonlySet<string>, party: PartyWriteOpts = {}, rowChecked = false): Promise<SaveResult | AccountWriteResult | DeferredWrite> {
   if (isParty(args.object)) {
     const user = await requireUser(ctx);
     const access = await requireWriteAccess(ctx, user);
-    return writeParty(ctx, { orgId: user.orgId, userId: user._id, access }, args.object, args, admitted, party);
+    return writeParty(ctx, { orgId: user.orgId, userId: user._id, access }, args.object, args, admitted, party, rowChecked);
   }
   if (Object.keys(partyOpts(party)).length) throw new ConvexError("found, handedOver, row and expect apply to companies and people");
   if (args.id !== undefined) throw new ConvexError("id names a company or person; pass streamId");
@@ -680,23 +734,29 @@ async function writeAs(ctx: MutationCtx, args: WriteArgs, admitted: ReadonlySet<
 }
 
 /**
- * A write whose companies and people are judged by Convex alone: one nobody has worked yet is refused. The record
- * page, the API and the MCP tools call writeScoped, which admits them through the caller's scoped client first.
+ * A write judged by Convex alone: it reads no register row, so a company or person nobody has worked, and any company
+ * or person written by a role that sees only some of them, is refused. The record page, the API and the MCP tools call
+ * writeScoped, which reads the row first when the write needs it.
  */
 export const write = mutation({
   args: writeArgs,
   returns: writeResult,
-  handler: (ctx, args) => writeAs(ctx, args, new Set()),
+  handler: async (ctx, args) => {
+    const out = await writeAs(ctx, args, new Set());
+    if (out.status === "deferred") throw new ConvexError("objects.write cannot answer a deferred write");
+    return out;
+  },
 });
 
+/** objects.write for objects.writeScoped and the lookups: references admitted, and the register row read when registerRowNeeded named it. */
 export const writeAdmitted = internalMutation({
   args: { ...writeArgs, ...partyWriteOpts, admitted: v.array(v.string()) },
-  returns: writeResult,
-  handler: (ctx, { admitted, found, handedOver, row, expect, ...args }) => writeAs(ctx, args, new Set(admitted), partyOpts({ found, handedOver, row, expect })),
+  returns: v.union(writeResult, deferredWrite),
+  handler: (ctx, { admitted, found, handedOver, row, expect, ...args }) => writeAs(ctx, args, new Set(admitted), partyOpts({ found, handedOver, row, expect }), true),
 });
 
 const partyObjectArg = v.union(v.literal("account"), v.literal("contact"));
-const partyWriteResult = v.union(accountWriteResult, v.object({ status: v.literal("invalid"), errors: writeError }));
+const partyWriteResult = v.union(accountWriteResult, v.object({ status: v.literal("invalid"), errors: writeError }), deferredWrite);
 
 /** A member's access in a workspace, for a write an action makes for them: refused when they are no longer one. */
 async function memberAccess(ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">): Promise<Access> {
@@ -720,36 +780,36 @@ export const writeFor = internalMutation({
   returns: partyWriteResult,
   handler: async (ctx, { orgId, userId, unchecked, admitted, found, handedOver, row, expect, evidence, ...args }) => {
     const access = await memberAccess(ctx, orgId, userId);
-    return writeParty(ctx, { orgId, userId, access: unchecked ? null : access }, args.object, args, new Set(admitted), partyOpts({ found, handedOver, row, expect, evidence }));
+    return writeParty(ctx, { orgId, userId, access: unchecked ? null : access }, args.object, args, new Set(admitted), partyOpts({ found, handedOver, row, expect, evidence }), true);
   },
 });
 
 /**
- * For each id, whether its write needs the register row read first (registerRowNeeded), in one query for a whole
+ * For each id, the register row its write must read first (registerRowNeeded, null for none), in one query for a whole
  * selection, and the member's access as it stands now (null when `unchecked`): the one access an action's edit uses for
- * the references it admits and for records.edit's path, as objects.writeFor reads it again in the transaction.
+ * the references it admits, as objects.writeFor reads it again in the transaction.
  */
 export const rowsNeeded = internalQuery({
-  args: { orgId: v.id("organizations"), userId: v.id("users"), object: partyObjectArg, ids: v.array(v.string()), unchecked: v.optional(v.boolean()), lifecycle: v.optional(v.boolean()) },
-  handler: async (ctx, args): Promise<{ needs: boolean[]; access: Access | null }> => {
+  args: { orgId: v.id("organizations"), userId: v.id("users"), object: partyObjectArg, ids: v.array(v.string()), unchecked: v.optional(v.boolean()) },
+  handler: async (ctx, args): Promise<{ needs: Array<string | null>; access: Access | null }> => {
     const access = args.unchecked ? null : await memberAccess(ctx, args.orgId, args.userId);
-    const needs: boolean[] = [];
-    for (const id of args.ids) needs.push(await registerRowNeeded(ctx, args.orgId, access, args.object, id, args.lifecycle === true));
+    const needs: Array<string | null> = [];
+    for (const id of args.ids) needs.push(await registerRowNeeded(ctx, args.orgId, access, args.object, id));
     return { needs, access };
   },
 });
 
 /**
  * What objects.writeScoped reads before it writes, in one query: the caller (records.callerContext), and for a company
- * or person whether the write needs its register row read first (registerRowNeeded), so a worked record's write makes
- * no more calls than it did before W5.
+ * or person the register row the write must read first (registerRowNeeded), so a worked record's write makes no more
+ * calls than it did before W5.
  */
 export const writeTarget = internalQuery({
   args: { object: partyObjectArg, id: v.string() },
-  handler: async (ctx, args): Promise<{ caller: ActionCaller | null; needsRow: boolean }> => {
+  handler: async (ctx, args): Promise<{ caller: ActionCaller | null; rowId: string | null }> => {
     const caller = await callerOf(ctx);
-    if (!caller) return { caller, needsRow: false };
-    return { caller, needsRow: await registerRowNeeded(ctx, caller.orgId as Id<"organizations">, caller.access, args.object, args.id) };
+    if (!caller) return { caller, rowId: null };
+    return { caller, rowId: await registerRowNeeded(ctx, caller.orgId as Id<"organizations">, caller.access, args.object, args.id) };
   },
 });
 
@@ -771,11 +831,12 @@ export const lifecycleFor = internalMutation({
     // A stream id that is none of this workspace's answers as a hidden record does (requireRowAccess), so the two can't be told apart.
     if (!resolved) throw new ConvexError(`${a.object === "account" ? "Account" : "Contact"} not found`);
     const linked = resolved.streamId ?? (a.row?.stream ? (await registerStream(ctx, a.orgId, a.object, a.row.stream)) ?? null : null);
-    if (!linked && !a.row?.snapshot) throw promotionRequired(resolved.recordId);
     const now = linked ? await standing(partyStores(ctx), a.orgId, a.object, linked) : null;
     const owner = ledgerOwnerRow(now) ?? (a.row ? (a.row.ownerId ? { ownerId: a.row.ownerId } : {}) : ownerScope(access, a.object, true) === null ? {} : null);
-    if (!owner) throw promotionRequired(resolved.recordId);
+    // Judged before the row's absence is: a record the member may not see answers "not found" whatever it is.
+    if (!owner) throw rowRequired(a.object);
     requireRowAccess(access, a.object, "delete", owner);
+    if (!linked && !a.row?.snapshot) throw rowRequired(a.object);
     return saveRecordLifecycleIn(ctx, {
       orgId: a.orgId, userId: a.userId, object: a.object, recordId: resolved.recordId, op: a.op,
       ...(linked ? { streamId: linked } : { snapshot: a.row!.snapshot! }), ...(a.expectedVersion !== undefined ? { expectedVersion: a.expectedVersion } : {}),
@@ -783,29 +844,38 @@ export const lifecycleFor = internalMutation({
   },
 });
 
-/** objects.write with the companies and people its values name admitted through the caller's scoped client. */
+/**
+ * objects.write with the companies and people its values name admitted through the caller's scoped client, and a
+ * company's or person's register row read first when the write must be judged by it (writeTarget). What needs no
+ * record is refused before the row is read: whatever the record, a caller refused there is refused alike, so the read
+ * never tells them whether an id they may not see exists or was worked.
+ */
 export const writeScoped = action({
   args: writeArgs,
   returns: writeResult,
   handler: async (ctx, args): Promise<SaveResult | AccountWriteResult> => {
     const id = args.id ?? args.streamId;
-    // A company or person: the caller and whether the write needs its register row, in one query.
+    // A company or person: the caller and the register row the write needs read, in one query.
     const target = isParty(args.object) && id ? await ctx.runQuery(internal.objects.writeTarget, { object: args.object, id }) : null;
     const caller = target ? admitCaller(target.caller) : await requireCaller(ctx);
+    const fields = Object.keys(args.values);
+    let handedOver: boolean | undefined;
     if (target) {
-      // The refusals that need no record, before the register is read: whatever the record, a caller refused here is
-      // refused alike, so the read never tells them whether an id they may not see exists or was worked.
+      const object = args.object as Party;
       if (args.sourceKind && args.sourceKind !== "user") throw new ConvexError("source applies to ledger objects, not companies and people");
-      requireRowAccess(caller.access, args.object as Party, "edit", null);
-      refuseLockedWrite(caller.access, args.object as Party, Object.keys(args.values));
+      requireRowAccess(caller.access, object, "edit", null);
+      refuseLockedWrite(caller.access, object, fields);
+      const unknown = partyFieldErrors(object, fields);
+      if (unknown.length) return { status: "invalid", errors: unknown };
+      handedOver = await handedOverFor(clientFor(ctx), object, fields);
+      const handover = handoverRefusal(object, fields, handedOver);
+      if (handover) throw new ConvexError(handover);
     }
-    const client = callerClient(ctx, caller);
-    const admitted = await admitRegisterIds(client, caller.orgId, args.values);
-    const handedOver = await handedOverFor(client, args.object, Object.keys(args.values));
-    // Read whole: the mutation judges the caller by it. Not for an edit records.edit's path takes anyway.
-    const read = target?.needsRow && !Object.keys(args.values).some((field) => registerTakes(args.object as Party, field, handedOver ?? false));
-    const row = read ? await registerRowOf(clientFor(ctx), caller.orgId, args.object as Party, id!) : undefined;
-    return ctx.runMutation(internal.objects.writeAdmitted, { ...args, admitted, ...(handedOver !== undefined ? { handedOver } : {}), ...(row ? { row } : {}) });
+    const admitted = await admitRegisterIds(callerClient(ctx, caller), caller.orgId, args.values);
+    // Read whole: the mutation judges the caller by it.
+    const row = target?.rowId ? await registerRowOf(clientFor(ctx), caller.orgId, args.object as Party, target.rowId) : undefined;
+    const out = await ctx.runMutation(internal.objects.writeAdmitted, { ...args, admitted, ...(handedOver !== undefined ? { handedOver } : {}), ...(row ? { row } : {}) });
+    return out.status === "deferred" ? writeDeferred(ctx, { orgId: caller.orgId, userId: caller.userId }, args.object as Party, out, args.values as RecordPatch) : out;
   },
 });
 
@@ -1382,6 +1452,8 @@ export const createManyAdmitted = internalMutation({
       // Unique constraints (including collisions within this batch) are judged by the shared writer.
       // Throwing rolls the whole transaction back rather than leaving a partial batch.
       if (result.status === "invalid" || result.status === "conflict") throw new ConvexError({ row: i, result });
+      // Only a company or person is ever deferred, and a batch creates the org's own objects.
+      if (result.status === "deferred") throw new ConvexError({ row: i, message: "Not created" });
       out.push(result);
     }
     return out;
@@ -1600,15 +1672,17 @@ export const lookupTarget = internalQuery({
     if (!named) return none;
     const entity = await ctx.db.get(named);
     if (!entity || entity.orgId !== user.orgId || entity.entityType !== "contact") return none;
-    if ((await survivorOf(ctx, named)) !== named) return { ...none, status: "merged" };
     const record = await view(ctx, user.orgId, named, GET_FOLD_CAP, new Map(), true);
-    if (!record) return none;
-    // A history longer than one read folds is not judged in part.
-    if (!record.complete) return { ...none, status: "unreadable" };
-    if (record.meta.ownerId?.factId) {
+    // The person as their own stream judges them, before anything else is answered: one merged away since the register
+    // row was read, whose owner moved off the caller first, is "not found", not "merged" (refuseMergedAway's order).
+    if (record?.complete && record.meta.ownerId?.factId) {
       const owner = typeof record.values.ownerId === "string" ? record.values.ownerId : undefined;
       requireRowAccess(await accessFor(ctx, user), "contact", "edit", owner ? { ownerId: owner } : {});
     }
+    if ((await survivorOf(ctx, named)) !== named) return { ...none, status: "merged" };
+    if (!record) return none;
+    // A history longer than one read folds is not judged in part.
+    if (!record.complete) return { ...none, status: "unreadable" };
     const resolved = args.fields.filter((f) => record.meta[f]?.factId);
     const values = Object.fromEntries(resolved.map((f) => [f, typeof record.values[f] === "string" ? record.values[f] as string : null]));
     return { denied, status: record.lifecycle.status, version: record.version, values, resolved };
@@ -1665,6 +1739,124 @@ export const registerRowNow = internalQuery({
     return shown && { stream: streamId, version: shown.version, title: shown.title || null, updatedAt: shown.updatedAt, values: shown.values };
   },
 });
+
+/**
+ * What one fake overlay transaction (records.ts fakeOverlay) may spend: index queries and documents read, each well
+ * inside Convex's limits for one function (4,096 queries, 16,384 documents). It stops before a row whose worst case
+ * would pass either (FAKE_ROW_WORST), answers the rows it finished, and the action sends the rest in the next one, so
+ * no workspace the fake serves is refused here.
+ */
+export const FAKE_OVERLAY_QUERIES = 2_500;
+export const FAKE_OVERLAY_READS = 12_000;
+/** The most one row's overlay can cost: its link lookup, its stream, and its hot row or a fold of GET_FOLD_CAP entries. */
+const FAKE_ROW_WORST = { queries: 6, reads: GET_FOLD_CAP + 6 };
+/** `record:<object>` links a contiguous page's range read takes; past it the page's rows are looked up one by one. */
+const FAKE_LINKS_MAX = 5_000;
+/** Columns that cannot hold null on a register row, and what a cleared value is stored as (services/record-service/src/register.ts emptyAs). */
+const REGISTER_EMPTY_AS: Readonly<Record<"account" | "contact", Readonly<Record<string, string>>>> = {
+  account: { name: "", domain: "", status: "new" },
+  contact: { fullName: "" },
+};
+
+/**
+ * Fake register rows (no record service: records.ts convexFakeStore) with each worked record's stream laid over its row,
+ * as the record service's projector writes a linked row back (docs/object-contract.md W6;
+ * services/record-service/src/register.ts ownedValues), so a read in this mode shows what the projector would have
+ * written: each register column the stream resolved (REGISTER_COLUMNS, a cleared one included, the domain normalized, a
+ * column that cannot be null as its empty form), a person's other emails and phones without their primary, the custom
+ * fields, `deletedAt` for a record no longer active (archived, merged or erased; an erased one keeps nothing) and
+ * `mergedInto` for a merged one, the stream and its version, and the later of the row's and the stream's `updatedAt`. A
+ * column the stream never resolved is left as the row has it. A row nobody worked is returned as stored.
+ *
+ * `contiguous`: the rows are one page of the fake's id-ordered index, so one range read finds their links; else each
+ * row's link is a point lookup (rows named by id: a company's people, an upsert's companies). Spends at most
+ * FAKE_OVERLAY_QUERIES and FAKE_OVERLAY_READS, finishing as many rows as fit (`done`, at least one).
+ */
+export async function fakeRowsWithStreams<R extends Record<string, unknown> & { id: string; stream?: string; updatedAt: number }>(
+  ctx: QueryCtx, ws: string, object: "account" | "contact", rows: readonly R[], contiguous: boolean,
+): Promise<{ rows: R[]; done: number }> {
+  if (!rows.length) return { rows: [], done: 0 };
+  // The fake's workspace is the org's id (records.ts clientFor).
+  const orgId = ws as Id<"organizations">;
+  const provider = object === "account" ? ID.recordAccount : ID.recordContact;
+  // The definitions, read once (an allowance: loadDef reads the org's object definitions).
+  const spent = { queries: 20, reads: 200 };
+  let linked: Map<string, Id<"canonEntities">> | null = null;
+  if (contiguous) {
+    const ids = rows.map((r) => r.id).sort();
+    const links = await ctx.db.query("canonExternalIds")
+      .withIndex("by_orgId_provider_externalId", (q) => q.eq("orgId", orgId).eq("provider", provider).gte("externalId", ids[0]!).lte("externalId", ids.at(-1)!))
+      .take(FAKE_LINKS_MAX + 1);
+    spent.queries++;
+    spent.reads += links.length;
+    if (links.length <= FAKE_LINKS_MAX) linked = new Map(links.map((l) => [l.externalId, l.entityId]));
+  }
+  const defs = new Map<string, ResolvedObjectDef>();
+  const out: R[] = [];
+  for (const row of rows) {
+    if (out.length && (spent.queries + FAKE_ROW_WORST.queries > FAKE_OVERLAY_QUERIES || spent.reads + FAKE_ROW_WORST.reads > FAKE_OVERLAY_READS)) break;
+    let named = row.stream ? ctx.db.normalizeId("canonEntities", row.stream) : null;
+    if (!named && linked) named = linked.get(row.id) ?? null;
+    else if (!named) {
+      const link = await ctx.db.query("canonExternalIds").withIndex("by_orgId_provider_externalId", (q) => q.eq("orgId", orgId).eq("provider", provider).eq("externalId", row.id)).first();
+      spent.queries++;
+      spent.reads++;
+      named = link?.entityId ?? null;
+    }
+    if (!named) { out.push(row); continue; }
+    const record = await view(ctx, orgId, named, GET_FOLD_CAP, defs, true);
+    // The stream, then its hot row or the entries folded without one.
+    spent.queries += 3;
+    spent.reads += 3 + (record && !record.hot ? Math.min(record.version, GET_FOLD_CAP) : 0);
+    out.push(record && record.object === object && record.complete ? writtenBack(object, defs.get(object)!, record, row, named) : row);
+  }
+  return { rows: out, done: out.length };
+}
+
+/** A register row as the projector writes its stream back (fakeRowsWithStreams). */
+function writtenBack<R extends Record<string, unknown> & { updatedAt: number }>(object: "account" | "contact", def: ResolvedObjectDef, record: Viewed, row: R, stream: string): R {
+  const out: Record<string, unknown> = { ...row, stream, ledgerVersion: record.version, updatedAt: Math.max(Number(row.updatedAt) || 0, record.updatedAt) };
+  const empty = REGISTER_EMPTY_AS[object];
+  const set = (column: string, value: unknown) => {
+    if (value === null || value === undefined) {
+      if (Object.hasOwn(empty, column)) out[column] = empty[column];
+      else delete out[column];
+    } else out[column] = value;
+  };
+  const columns = Object.entries(REGISTER_COLUMNS[object]);
+  if (record.lifecycle.status === "erased") {
+    // An erased record keeps nothing: every column the stream owns is cleared, not left as the row had it.
+    for (const [, column] of columns) set(column, null);
+    delete out.custom;
+    out.deletedAt = record.lifecycle.at;
+    return out as R;
+  }
+  for (const [fieldId, column] of columns) {
+    if (!record.meta[fieldId]?.factId) continue;
+    let value = record.values[fieldId] ?? null;
+    if (column === "domain" && typeof value === "string") value = normalizeDomain(value) || null;
+    set(column, value);
+  }
+  // A person's other emails and phones never repeat their primary.
+  if (object === "contact") {
+    for (const [primary, others] of [["email", "additionalEmails"], ["phone", "additionalPhones"]] as const) {
+      const list = out[others];
+      const p = String(out[primary] ?? "").trim().toLowerCase();
+      if (!Array.isArray(list) || !p) continue;
+      const kept = list.filter((x) => String(x).trim().toLowerCase() !== p);
+      if (kept.length !== list.length) set(others, kept.length ? kept : null);
+    }
+  }
+  const custom = Object.fromEntries(def.fields.filter((f) => CUSTOM_FIELD_API_NAME.test(f.apiName) && (record.values[f.fieldId] ?? null) !== null).map((f) => [f.apiName, record.values[f.fieldId]]));
+  if (Object.keys(custom).length) out.custom = custom;
+  else delete out.custom;
+  if (record.lifecycle.status === "active") delete out.deletedAt;
+  else out.deletedAt = record.lifecycle.at;
+  // A merged row leaves the recycle bin too: the service lists only rows deleted and not merged (projectionQuery.ts).
+  if (record.lifecycle.status === "merged") out.mergedInto = record.lifecycle.into;
+  else delete out.mergedInto;
+  return out as R;
+}
 
 /** The stream a register row with no `stream` on it may still have: the projector has not linked it, or there is no record service. */
 export async function registerStreamOf(ctx: QueryCtx, orgId: Id<"organizations">, object: "account" | "contact", id: string): Promise<Id<"canonEntities"> | null> {

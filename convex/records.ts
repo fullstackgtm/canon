@@ -3,7 +3,9 @@
  * via convex/lib/recordClient.ts and always scoped to the caller's orgId.
  *
  * While RECORD_SERVICE_URL is unset the client runs its fake over the
- * `fakeRecord*` tables below, so dev edits persist across reloads.
+ * `fakeRecord*` tables below, so dev edits persist across reloads. A worked row
+ * reads with its stream laid over it (objects.ts fakeRowsWithStreams), as the
+ * record service's projector writes it back.
  */
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v, type Infer } from "convex/values";
@@ -13,15 +15,16 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser } from "./lib";
 import { accessFor } from "./permissions";
-import { permissionOf, refuseLockedWrite, requireRowAccess, type Access, type RecordOp } from "./lib/access";
-import { mergedAwayMessage } from "./lib/mergedAway";
+import { permissionOf, refuseLockedWrite, requireRowAccess, type Access } from "./lib/access";
 
 export { requireRowAccess };
 import { scopedRecordClient } from "./lib/scopedRecordClient";
 import { peopleFilterClient } from "./lib/peopleFilterClient";
-import { EditConflictError, editPartyRecord, foundEmailEdit, isLedgerEditField, PROMOTION_REQUIRED, registerTakes, resubmitSplitting, versionConflict, type RecordAccountSnapshot, type RegisterEmailStatus, type RegisterRead, type RowOutcome, type RecordContactSnapshot, type RecordEditPorts, type RecordPatch } from "./lib/canon/partyLedger";
+import { EditConflictError, foundEmailEdit, resubmitSplitting, versionConflict, type RecordAccountSnapshot, type RegisterEmailStatus, type RegisterRead, type RowOutcome, type RecordContactSnapshot, type RecordPatch } from "./lib/canon/partyLedger";
 import { partyFieldValue as fieldValue } from "./lib/objects/validators";
 import { HANDOVER_CONTRACT, isHandedOver } from "./lib/objects/registerKept";
+// objects.ts imports this module too; these run only inside handlers, after both have loaded.
+import { fakeRowsWithStreams, handoverRefusal, KEPT_BY_REGISTER, partyFieldErrors } from "./objects";
 import { TREG_PHONE_ENDPOINT } from "./lib/phoneFinder";
 import { paidLookupReservationId, reservePhoneLookupSpend, reservePaidEmailLookupSpend, settlePaidLookupSpend, type PhoneLookupReservation } from "./lib/spendLimits";
 import { TregRefusal } from "./lib/treg";
@@ -63,39 +66,71 @@ import { EDITABLE_ACCOUNT_FIELDS, EDITABLE_CONTACT_FIELDS, editRequestKey, reuse
 import { BULK_MAX } from "./lib/objects/views";
 import { upsertAccount, upsertContact } from "./lib/objects/createArgs";
 import { admitRegisterIds } from "./lib/recordReferences";
-import { icpGateValidator, icpVersionWeightsValidator } from "./lib/scoreHistory";
+import { icpGateValidator } from "./lib/scoreHistory";
 import { ACTIVITY_OBJECT } from "../modules/kernel/reportLanguage";
 import type { ActivityReportContext } from "./moduleActivities";
 
 // ───────────────────────────── Fake store (Convex tables) ─────────────────────────────
+//
+// The fake keeps register rows in Convex tables. Its queries read them raw; convexFakeStore then lays each worked
+// record's stream over its row through fakeOverlay (objects.ts fakeRowsWithStreams), in as many transactions as the
+// rows need, so a read in this mode shows what the record service's projector would have written.
 
-/** Accounts per page; the action-side store pages through the whole workspace (10k+ for TAM seeds). */
-const FAKE_ACCOUNT_PAGE = 2000;
+/** Rows per page of the action-side store's walk of a workspace (10k+ for TAM seeds). */
+const FAKE_PAGE = 1000;
 /** Stop paging here: past it the fake is the wrong tool and the record service should be used. */
 const FAKE_ACCOUNT_MAX = 50_000;
-/** A fake rescore commits all rows and its version together; larger workspaces need the record service. */
+const FAKE_CONTACT_MAX = 50_000;
+/** A fake rescore commits all its scores in one transaction; larger workspaces need the record service. */
 const FAKE_RESCORE_MAX = 2000;
 
+/**
+ * Commit a fake rescore's scores (convexFakeStore.rescore computed them over the overlaid rows) with its ICP version:
+ * refused for a stale version, nothing for the version already applied.
+ */
 export const fakeRescore = internalMutation({
-  args: { ws: v.string(), weights: icpVersionWeightsValidator, version: v.optional(v.number()), gates: v.array(icpGateValidator) },
-  handler: async (ctx, { ws, weights, version, gates }): Promise<{ rescored: number; gates: IcpGate[] }> => {
+  args: {
+    ws: v.string(), version: v.optional(v.number()), gates: v.array(icpGateValidator),
+    scores: v.array(v.object({ id: v.string(), fit: v.number(), icpIds: v.optional(v.array(v.string())) })),
+  },
+  handler: async (ctx, { ws, version, gates, scores }): Promise<{ rescored: number; gates: IcpGate[] }> => {
     const meta = await ctx.db.query("fakeRecordKeys").withIndex("by_ws_key", (q) => q.eq("ws", ws).eq("key", "__fitVersion")).unique();
     const accepted = meta?.response.version as number | undefined;
     if (accepted !== undefined) {
       if (version === undefined || version < accepted) throw new ConvexError("stale ICP version");
       if (version === accepted) return { rescored: 0, gates: meta?.response.gates ?? [] };
     }
-    const rows = await ctx.db.query("fakeRecordAccounts").withIndex("by_ws_recordId", (q) => q.eq("ws", ws)).take(FAKE_RESCORE_MAX + 1);
-    const contacts = await ctx.db.query("fakeRecordContacts").withIndex("by_ws_recordId", (q) => q.eq("ws", ws)).take(FAKE_RESCORE_MAX + 1);
-    if (rows.length > FAKE_RESCORE_MAX || contacts.length > FAKE_RESCORE_MAX) throw new ConvexError("Use the record service to rescore this workspace");
-    const scored = scoreFakeAccounts(rows.map((r) => r.row as AccountRow), contacts.map((r) => r.row as ContactRow), weights, gates);
-    for (let i = 0; i < rows.length; i++) await ctx.db.patch(rows[i]._id, { row: scored[i] });
+    for (const s of scores) {
+      const doc = await ctx.db.query("fakeRecordAccounts").withIndex("by_ws_recordId", (q) => q.eq("ws", ws).eq("recordId", s.id)).first();
+      if (doc) await ctx.db.patch(doc._id, { row: { ...(doc.row as AccountRow), fit: s.fit, ...(s.icpIds ? { icpIds: s.icpIds } : {}) } });
+    }
     const response = { ...(version === undefined ? {} : { version }), gates };
     if (meta) await ctx.db.patch(meta._id, { response });
     else await ctx.db.insert("fakeRecordKeys", { ws, key: "__fitVersion", response });
-    return { rescored: rows.length, gates };
+    return { rescored: scores.length, gates };
   },
 });
+
+/**
+ * Lay worked records' streams over fake rows, as many as fit one transaction's budget (objects.ts fakeRowsWithStreams):
+ * `done` rows, in order; the caller sends the rest again. `contiguous`: one page of the id-ordered index.
+ */
+export const fakeOverlay = internalQuery({
+  args: { ws: v.string(), object: v.union(v.literal("account"), v.literal("contact")), rows: v.array(v.any()), contiguous: v.boolean() },
+  handler: (ctx, a): Promise<{ rows: Array<AccountRow | ContactRow>; done: number }> =>
+    fakeRowsWithStreams(ctx, a.ws, a.object, a.rows as Array<AccountRow | ContactRow>, a.contiguous),
+});
+
+/** `rows` with their streams laid over them, in as many fakeOverlay transactions as they need. */
+async function overlaid<R extends AccountRow | ContactRow>(ctx: ActionCtx, ws: string, object: "account" | "contact", rows: readonly R[], contiguous: boolean): Promise<R[]> {
+  const out: R[] = [];
+  for (let rest = rows; rest.length;) {
+    const part: { rows: Array<AccountRow | ContactRow>; done: number } = await ctx.runQuery(internal.records.fakeOverlay, { ws, object, rows: [...rest], contiguous });
+    out.push(...(part.rows as R[]));
+    rest = rest.slice(part.done);
+  }
+  return out;
+}
 
 export const fakeAccountsPage = internalQuery({
   args: { ws: v.string(), paginationOpts: paginationOptsValidator },
@@ -108,16 +143,29 @@ export const fakeAccountsPage = internalQuery({
   },
 });
 
-async function fakeAllAccounts(ctx: ActionCtx, ws: string): Promise<AccountRow[]> {
-  const rows: AccountRow[] = [];
+export const fakeContactsPage = internalQuery({
+  args: { ws: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, args) => {
+    const page = await ctx.db
+      .query("fakeRecordContacts")
+      .withIndex("by_ws_recordId", (q) => q.eq("ws", args.ws))
+      .paginate(args.paginationOpts);
+    return { ...page, page: page.page.map((d) => d.row as ContactRow) };
+  },
+});
+
+/** Every row of a workspace's `object`, a page at a time, each page overlaid (as one contiguous page of the index). */
+async function fakeAll<R extends AccountRow | ContactRow>(ctx: ActionCtx, ws: string, object: "account" | "contact"): Promise<R[]> {
+  const rows: R[] = [];
+  const max = object === "account" ? FAKE_ACCOUNT_MAX : FAKE_CONTACT_MAX;
   let cursor: string | null = null;
   for (;;) {
-    const result: { page: AccountRow[]; isDone: boolean; continueCursor: string } = await ctx.runQuery(
-      internal.records.fakeAccountsPage,
-      { ws, paginationOpts: { numItems: FAKE_ACCOUNT_PAGE, cursor } },
-    );
-    rows.push(...result.page);
-    if (result.isDone || rows.length >= FAKE_ACCOUNT_MAX) return rows;
+    const result: { page: R[]; isDone: boolean; continueCursor: string } = await ctx.runQuery(
+      object === "account" ? internal.records.fakeAccountsPage : internal.records.fakeContactsPage,
+      { ws, paginationOpts: { numItems: FAKE_PAGE, cursor } },
+    ) as { page: R[]; isDone: boolean; continueCursor: string };
+    rows.push(...(await overlaid(ctx, ws, object, result.page, true)));
+    if (result.isDone || rows.length >= max) return rows;
     cursor = result.continueCursor;
   }
 }
@@ -148,18 +196,14 @@ export const fakeGetContact = internalQuery({
   },
 });
 
+/** A company's people as the fake stores them (at most 500). */
 export const fakeContacts = internalQuery({
-  args: { ws: v.string(), accountId: v.optional(v.string()) },
+  args: { ws: v.string(), accountId: v.string() },
   handler: async (ctx, args): Promise<ContactRow[]> => {
-    const docs = args.accountId
-      ? await ctx.db
-          .query("fakeRecordContacts")
-          .withIndex("by_ws_accountId", (q) => q.eq("ws", args.ws).eq("accountId", args.accountId!))
-          .take(500)
-      : await ctx.db
-          .query("fakeRecordContacts")
-          .withIndex("by_ws_recordId", (q) => q.eq("ws", args.ws))
-          .take(2000);
+    const docs = await ctx.db
+      .query("fakeRecordContacts")
+      .withIndex("by_ws_accountId", (q) => q.eq("ws", args.ws).eq("accountId", args.accountId))
+      .take(500);
     return docs.map((d) => d.row as ContactRow);
   },
 });
@@ -289,27 +333,42 @@ const PUT_CHUNK = 200;
 
 export function convexFakeStore(ctx: ActionCtx): FakeRecordStore {
   return {
-    rescore: (ws, icp, version, gates) => ctx.runMutation(internal.records.fakeRescore, {
-      ws, weights: { base: icp.base ?? 0, industries: icp.industries ?? {}, countries: icp.countries ?? {}, employeeBands: icp.employeeBands ?? [] },
-      ...(version === undefined ? {} : { version }), gates: gates ?? [],
-    }),
+    // Scored as the register reads them (worked rows overlaid, archived, merged and erased ones left out, as the record
+    // service's rescore does), on this side; the mutation commits the scores with the ICP version.
+    async rescore(ws, icp, version, gates) {
+      const live = <T extends { deletedAt?: unknown }>(rows: T[]) => rows.filter((r) => !r.deletedAt);
+      const accounts = live(await fakeAll<AccountRow & { deletedAt?: number }>(ctx, ws, "account"));
+      const contacts = live(await fakeAll<ContactRow & { deletedAt?: number }>(ctx, ws, "contact"));
+      if (accounts.length > FAKE_RESCORE_MAX || contacts.length > FAKE_RESCORE_MAX) {
+        throw new ConvexError(`Use the record service to rescore this workspace: the built-in register rescored up to ${FAKE_RESCORE_MAX} companies and ${FAKE_RESCORE_MAX} people`);
+      }
+      const weights = { base: icp.base ?? 0, industries: icp.industries ?? {}, countries: icp.countries ?? {}, employeeBands: icp.employeeBands ?? [] };
+      const scored = scoreFakeAccounts(accounts, contacts, weights, gates ?? []);
+      return ctx.runMutation(internal.records.fakeRescore, {
+        ws, ...(version === undefined ? {} : { version }), gates: gates ?? [],
+        scores: scored.map((r) => ({ id: r.id, fit: r.fit, ...(r.icpIds ? { icpIds: r.icpIds } : {}) })),
+      });
+    },
     provision: (ws) => ctx.runMutation(internal.records.fakeProvision, { ws }),
-    allAccounts: (ws) => fakeAllAccounts(ctx, ws),
+    allAccounts: (ws) => fakeAll<AccountRow>(ctx, ws, "account"),
     async getAccount(ws, id) {
       const rows = await ctx.runQuery(internal.records.fakeGetAccounts, { ws, ids: [id] });
-      return rows[0] ?? null;
+      return (await overlaid(ctx, ws, "account", rows, false))[0] ?? null;
     },
     async getAccountsByIds(ws, ids) {
       const out = new Map<string, AccountRow>();
       for (let i = 0; i < ids.length; i += PUT_CHUNK) {
         const rows = await ctx.runQuery(internal.records.fakeGetAccounts, { ws, ids: ids.slice(i, i + PUT_CHUNK) });
-        for (const row of rows) out.set(row.id, row);
+        for (const row of await overlaid(ctx, ws, "account", rows, false)) out.set(row.id, row);
       }
       return out;
     },
-    allContacts: (ws) => ctx.runQuery(internal.records.fakeContacts, { ws }),
-    getContact: (ws, id) => ctx.runQuery(internal.records.fakeGetContact, { ws, id }),
-    contactsFor: (ws, accountId) => ctx.runQuery(internal.records.fakeContacts, { ws, accountId }),
+    allContacts: (ws) => fakeAll<ContactRow>(ctx, ws, "contact"),
+    async getContact(ws, id) {
+      const row = await ctx.runQuery(internal.records.fakeGetContact, { ws, id });
+      return row ? (await overlaid(ctx, ws, "contact", [row], false))[0]! : null;
+    },
+    contactsFor: async (ws, accountId) => overlaid(ctx, ws, "contact", await ctx.runQuery(internal.records.fakeContacts, { ws, accountId }), false),
     history: (ws, id) => ctx.runQuery(internal.records.fakeHistory, { ws, recordId: id }),
     async putAccounts(ws, rows) {
       for (let i = 0; i < rows.length; i += PUT_CHUNK) {
@@ -594,25 +653,6 @@ export const upsert = action({
   },
 });
 
-export const edit = action({
-  args: {
-    object: v.union(v.literal("account"), v.literal("contact")),
-    id: v.string(),
-    patch: v.record(v.string(), fieldValue),
-    idempotencyKey: v.string(),
-    /** The version the record must be at, 0 for one with no stream yet: else a `version_conflict` error and nothing is written. */
-    expectedVersion: v.optional(v.number()),
-  },
-  handler: async (ctx, args): Promise<{ version: number }> => {
-    const caller = await requireCaller(ctx);
-    const result = await editPartyRecord(await recordEditPorts(ctx, caller, args, "edit"));
-    if (args.object === "account" && ("status" in args.patch || "ownerId" in args.patch)) {
-      await ctx.runMutation(internal.onboarding.markStep, { stepId: "triage_tam", orgId: caller.orgId });
-    }
-    return result;
-  },
-});
-
 const bulkResult = v.object({
   streamId: v.string(),
   result: v.object({
@@ -652,28 +692,30 @@ export const bulkRegister = action({
     if (args.op !== "update" && !can(caller, "deals.write")) {
       throw new ConvexError(`Only admins and managers can ${args.op === "delete" ? "archive" : "restore"} ${args.object === "account" ? "companies" : "people"}`);
     }
-    const editable: readonly string[] = args.object === "account" ? EDITABLE_ACCOUNT_FIELDS : EDITABLE_CONTACT_FIELDS;
-    const unknown = Object.keys(args.values ?? {}).filter((k) => !editable.includes(k) && !isLedgerEditField(args.object, k));
-    if (unknown.length) throw new ConvexError(`${unknown.join(", ")} is not edited here`);
+    // A field nobody edits (a person's triage status among them) is refused for the whole selection, before any row is read.
+    const unknown = partyFieldErrors(args.object, Object.keys(args.values ?? {}));
+    if (unknown.length) throw new ConvexError(unknown.map((e) => e.message).join("; "));
     const client = clientFor(ctx);
+    // Asked once for the selection, and refused for all of it before any row is read, as a field nobody edits is.
+    const handedOver = await handedOverFor(client, args.object, Object.keys(args.values ?? {}));
+    const handover = handoverRefusal(args.object, Object.keys(args.values ?? {}), handedOver);
+    if (handover) throw new ConvexError(handover);
     const orgId = caller.orgId as Id<"organizations">;
     const ids = [...new Set(args.ids)];
-    // The rows whose register row the mutation needs (objects.rowsNeeded), in one query for the whole selection: a
-    // row nobody has worked, which its stream starts from, or one whose owner only the register knows.
-    const { needs, access } = await ctx.runQuery(internal.objects.rowsNeeded, {
-      orgId, userId: caller.userId as Id<"users">, object: args.object, ids, ...(args.op === "update" ? {} : { lifecycle: true }),
-    });
+    // The register row each write must read first (objects.rowsNeeded), in one query for the whole selection: a row
+    // nobody has worked, which its stream starts from, or one whose owner only the register knows.
+    const { needs, access } = await ctx.runQuery(internal.objects.rowsNeeded, { orgId, userId: caller.userId as Id<"users">, object: args.object, ids });
     const results: Array<Infer<typeof bulkResult>> = [];
     let unsettled = false;
     for (const [i, id] of ids.entries()) {
       try {
         if (args.op === "update") {
-          const out = await editRecord(ctx, caller, { object: args.object, id, patch: args.values!, idempotencyKey: `${args.batchKey}:${id}` }, "edit", { needsRow: needs[i]!, access });
+          const out = await editRecord(ctx, caller, { object: args.object, id, patch: args.values!, idempotencyKey: `${args.batchKey}:${id}` }, "edit", { needsRow: needs[i] ?? null, access, handedOver });
           unsettled ||= !out.settled;
           results.push({ streamId: id, result: { status: "applied" } });
           continue;
         }
-        const out = await writeLifecycle(ctx, client, caller, { object: args.object, id, op: args.op, needsRow: needs[i]!, ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}) });
+        const out = await writeLifecycle(ctx, client, caller, { object: args.object, id, op: args.op, rowId: needs[i] ?? null, ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}) });
         const { message, ...answer } = out;
         results.push({ streamId: id, result: out.status === "invalid" ? { status: "invalid", errors: [{ field: "", message: message ?? "Not saved" }] } : answer });
       } catch (cause) {
@@ -704,88 +746,14 @@ type RecordEditArgs = {
 };
 
 /**
- * Whether the record service's projector owns `object`'s handed-over fields, asked only when `fields` names one: a
- * worked person's edit of one then goes to the ledger alone (objects.ts writeParty). Unknown reads as not yet.
+ * Whether the record service's projector owns `object`'s handed-over fields, asked only when `fields` names one
+ * (objects.ts handoverRefusal: a write of one is refused until it does). Unknown reads as not yet. The fake client has
+ * no projector: its reads lay a worked record's stream over its row (convexFakeStore), so the stream owns the field
+ * there, as it does once the projector does.
  */
 export async function handedOverFor(client: Pick<RecordClient, "mode" | "contractVersion">, object: string, fields: readonly string[]): Promise<boolean | undefined> {
   if (!fields.some((field) => isHandedOver(object, field))) return undefined;
-  return client.mode === "http" && atLeastVersion(await client.contractVersion(), HANDOVER_CONTRACT);
-}
-
-/** The record-service contract that keeps one register: rows on the ledger take its values from the projector. */
-const REGISTER_CONTRACT = "1.8.0";
-
-/**
- * How a person's edit is written (lib/canon/partyLedger.ts editPartyRecord):
- * the ledger's checks, the ledger, then a wait for the projector to write the
- * values back to the record-service row the TAM explorer and accounts list
- * read; the service keeps only the fields the ledger does not track.
- */
-export async function recordEditPorts(
-  ctx: ActionCtx, caller: { orgId: string; userId: string; access?: Access }, args: RecordEditArgs, op?: RecordOp,
-): Promise<RecordEditPorts> {
-  const client = clientFor(ctx);
-  const orgId = caller.orgId as Id<"organizations">;
-  const row = args.object === "account"
-    ? await client.get(caller.orgId, args.id).then((detail) => detail?.account ?? null)
-    : await client.getContact(caller.orgId, args.id);
-  if (!row) throw new ConvexError(`${args.object === "account" ? "Account" : "Contact"} not found`);
-  // A person's edit (CP14): their role edits the object, and they see this row.
-  let references: { userId: Id<"users">; admitted: string[] } | undefined;
-  if (op && caller.access) {
-    requireRowAccess(caller.access, args.object, op, row);
-    // Judged on the row they named: a record merged into another a moment ago still lists, and this path's ledger write
-    // would land on its survivor (lib/mergedAway.ts).
-    if (await ctx.runQuery(internal.objects.isMergedAway, { orgId: caller.orgId as Id<"organizations">, object: args.object, id: args.id })) throw new ConvexError(mergedAwayMessage(args.id));
-    // A field hidden or read-only for the caller's role is not changed by them (CP14).
-    refuseLockedWrite(caller.access, args.object, Object.keys(args.patch));
-    // The members and records the edit names are theirs to name (lib/recordReferences.ts).
-    references = { userId: caller.userId as Id<"users">, admitted: await admitRegisterIds(callerClient(ctx, { orgId: caller.orgId, access: caller.access }), caller.orgId, args.patch) };
-  }
-  // A row the register already links to a stream (a CRM-only record the projector added) is edited on that stream.
-  const linked = row?.stream;
-  // A record worked for the first time is promoted onto the ledger: its stream starts from the row as it was before this edit.
-  const promoting = !linked && !(await ctx.runQuery(internal.canon.recordHasStream, { orgId, object: args.object, recordId: args.id }));
-  const snapshot = !promoting
-    ? undefined
-    : args.object === "account" ? recordSnapshotOf(row as AccountRow) : contactSnapshotOf(row as ContactRow);
-  const edit = {
-    object: args.object, recordId: args.id, patch: args.patch, idempotencyKey: args.idempotencyKey,
-    ...(snapshot ? { snapshot } : {}), ...(linked ? { streamId: linked } : {}),
-  };
-  const contract = client.mode === "http" ? await client.contractVersion() : null;
-  return {
-    object: args.object,
-    register: client.mode === "http" && atLeastVersion(contract, REGISTER_CONTRACT),
-    handedOver: client.mode === "http" && atLeastVersion(contract, HANDOVER_CONTRACT),
-    conditional: args.expect !== undefined,
-    ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}),
-    check: async () => {
-      const { unnamed, ...checked } = await ctx.runQuery(internal.canon.checkRecordEdit, { orgId, ...edit, ...(references ? { references } : {}), ...(args.found ? { found: true } : {}) });
-      // Named by field, so the record API answers 422 for it (src/app/api/v1/_lib.ts toV1Error).
-      if (unnamed?.length) throw new ConvexError({ code: "validation_failed", message: unnamed.map((e) => e.message).join("; "), errors: unnamed });
-      return checked;
-    },
-    ledger: async (patch, at, keptAt) => {
-      const out = await ctx.runMutation(internal.canon.saveRecordEdit, {
-        orgId, userId: caller.userId as Id<"users">, ...edit, patch, ...(at !== undefined ? { at } : {}), ...(keptAt !== undefined ? { keptAt } : {}), ...(args.found ? { found: args.found } : {}),
-        ...(args.expect ? { expect: args.expect } : {}), ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}),
-        ...(args.evidence !== undefined ? { evidence: args.evidence } : {}),
-      });
-      return { ...out, deferred: out.status === "deferred", conflict: out.status === "conflict" };
-    },
-    // The edit's entry is in the ledger; the projector links the row and writes it back before this returns.
-    settle: async () => {
-      if (client.mode !== "http") return;
-      const heads = await ctx.runQuery(internal.ledgerFeed.shardHeadsOf, { orgId });
-      await client.nudgeProjector(caller.orgId, heads, process.env.CONVEX_SITE_URL, { wait: true });
-    },
-    service: (patch, opts) => client.edit(caller.orgId, {
-      // The service keeps only its own scalar fields; custom fields (lists, checkboxes) go to the ledger only.
-      object: args.object, id: args.id, patch: patch as Record<string, string | number | null>, idempotencyKey: `${args.idempotencyKey}${opts?.keySuffix ?? ""}`, actorId: caller.userId,
-      ...(opts?.payload ? { payload: opts.payload } : {}),
-    }),
-  };
+  return client.mode !== "http" || atLeastVersion(await client.contractVersion(), HANDOVER_CONTRACT);
 }
 
 const defined = (fields: Record<string, unknown>) => Object.fromEntries(Object.entries(fields).filter(([, x]) => x !== undefined && x !== null));
@@ -817,11 +785,6 @@ export async function registerRowOf(client: RecordClient, orgId: string, object:
   return registerReadOf(object, row);
 }
 
-/** Whether a write refused itself for records.edit's path to make (objects.ts promotionRequired). */
-export function isPromotionRequired(cause: unknown): cause is ConvexError<{ code: string; id?: string }> {
-  return cause instanceof ConvexError && typeof cause.data === "object" && cause.data !== null && (cause.data as { code?: unknown }).code === PROMOTION_REQUIRED;
-}
-
 /** Wait until the record service's projector has written the ledger back to the register, so a list read next shows it. */
 export async function waitForProjector(ctx: ActionCtx, client: Pick<RecordClient, "mode" | "nudgeProjector">, orgId: string): Promise<void> {
   if (client.mode !== "http") return;
@@ -830,85 +793,95 @@ export async function waitForProjector(ctx: ActionCtx, client: Pick<RecordClient
 }
 
 /**
- * A person's edit of a company or person made from an action (docs/object-contract.md W5): bulk edits, an approved
+ * The rest of an edit whose record's history is too large to convert in one transaction (objects.ts writeParty
+ * `deferred`, docs/object-contract.md Appendix D "Records with oversized histories"): the mutation wrote it to `facts`
+ * only, so no entry reaches the projector, and the register row, still unlinked, takes its scalar fields here (POST
+ * records/edit, under the operation's key and `:deferred`). The record's version is its stream's, which has no entries,
+ * and its save is shard 0, seq 0: no ledger entry for a list to wait on, so a reader waits for nothing. Kept until
+ * records:countOversizedHistories counts none on dev.
+ */
+export async function writeDeferred(
+  ctx: ActionCtx, caller: { orgId: string; userId: string }, object: "account" | "contact",
+  out: { id: string; streamId: string; key: string }, patch: RecordPatch,
+): Promise<{ status: "applied"; id: string; streamId: string; version: number; shard: number; seq: number }> {
+  const editable: readonly string[] = object === "account" ? EDITABLE_ACCOUNT_FIELDS : EDITABLE_CONTACT_FIELDS;
+  const fields = Object.fromEntries(Object.entries(patch).filter(([field, value]) => editable.includes(field) && (value === null || typeof value === "string" || typeof value === "number"))) as Record<string, string | number | null>;
+  if (Object.keys(fields).length) await clientFor(ctx).edit(caller.orgId, { object, id: out.id, patch: fields, idempotencyKey: `${out.key}:deferred`, actorId: caller.userId });
+  return { status: "applied", id: out.id, streamId: out.streamId, version: 0, shard: 0, seq: 0 };
+}
+
+/**
+ * A person's edit of a company or person made from an action (docs/object-contract.md W5, W6): bulk edits, an approved
  * proposal (`expect`), research's enrichment (`found`), lead conversion. It commits in one Convex transaction
  * (objects.writeFor), which seeds the stream of a row nobody has worked from the row read here first. The row is read
- * only when that transaction needs it (`needsRow`, else objects.rowsNeeded asks): a row with no stream, or one whose
- * owner only the register knows, judged for a role that sees only some records. An edit the ledger alone cannot take
- * (`promotion_required`: no record service, a field the register takes, a miss on a person nobody worked, a history
- * too large to convert here) takes records.edit's path. With `op` the caller's role, row and field locks are checked,
- * in the transaction, against the record as it stands; without it (lead conversion's own records) none is. One access
- * judges the whole edit: the member's as it stands now (objects.rowsNeeded, or `access` a caller read the same way),
- * for the references it admits and for records.edit's path; with no record service, the caller's.
+ * only when that transaction needs it (`needsRow`, the register id objects.rowsNeeded named, else it asks): a row with
+ * no stream, or one whose owner only the register knows, judged for a role that sees only some records. What needs no
+ * record is refused before any row is read (objects.ts partyFieldErrors, handoverRefusal). With `op` the caller's
+ * role, row and field locks are checked, in the transaction, against the record as it stands; without it (lead
+ * conversion's own records) none is. One access judges the whole edit: the member's as it stands now
+ * (objects.rowsNeeded, or `access` a caller read the same way), for the references it admits.
  *
- * Throws as editPartyRecord does: a refusal, EditConflictError for an `expect` the record no longer holds, and
- * version_conflict for a stale `expectedVersion`. `settled`: the register row already shows the edit (records.edit's
- * path waits for the projector); with `settle` this waits too.
+ * Throws a refusal, EditConflictError for an `expect` the record no longer holds, and version_conflict for a stale
+ * `expectedVersion`. `settled`: the register row already shows the edit (`settle` waits for the projector; an oversized
+ * history's row took it directly).
  */
 export async function editRecord(
   ctx: ActionCtx, caller: { orgId: string; userId: string; access?: Access }, args: RecordEditArgs, op?: "edit",
-  opts: { needsRow?: boolean; access?: Access | null; settle?: boolean } = {},
+  opts: { needsRow?: string | null; access?: Access | null; settle?: boolean; handedOver?: boolean } = {},
 ): Promise<{ version: number; settled: boolean }> {
   const client = clientFor(ctx);
   const orgId = caller.orgId as Id<"organizations">;
   const userId = caller.userId as Id<"users">;
   const fields = Object.keys(args.patch);
-  const handedOver = await handedOverFor(client, args.object, fields);
-  if (client.mode === "http" && !fields.some((field) => registerTakes(args.object, field, handedOver ?? false))) {
-    const checked = op !== undefined && caller.access !== undefined;
-    const target = opts.needsRow !== undefined && opts.access !== undefined
-      ? { needs: [opts.needsRow], access: opts.access }
-      : await ctx.runQuery(internal.objects.rowsNeeded, { orgId, userId, object: args.object, ids: [args.id], ...(checked ? {} : { unchecked: true }) });
-    const access = checked ? target.access ?? caller.access! : undefined;
-    // What needs no record is refused before one is read (objects.writeScoped does the same), so a member who may not
-    // see a record gets one answer whether it is missing, never worked or worked.
-    if (access) {
-      requireRowAccess(access, args.object, "edit", null);
-      refuseLockedWrite(access, args.object, fields);
-    }
-    const row = target.needs[0] ? await registerRowOf(client, caller.orgId, args.object, args.id) : undefined;
-    // The members and records the edit names are theirs to name (lib/recordReferences.ts).
-    const admitted = access ? await admitRegisterIds(callerClient(ctx, { orgId: caller.orgId, access }), caller.orgId, args.patch) : [];
-    try {
-      const out = await ctx.runMutation(internal.objects.writeFor, {
-        orgId, userId, object: args.object, id: args.id, values: args.patch, idempotencyKey: args.idempotencyKey, admitted,
-        ...(checked ? {} : { unchecked: true }), ...(row ? { row } : {}), ...(handedOver !== undefined ? { handedOver } : {}),
-        ...(args.found ? { found: args.found } : {}), ...(args.expect ? { expect: args.expect } : {}),
-        ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}), ...(args.evidence !== undefined ? { evidence: args.evidence } : {}),
-      });
-      // Named by field, as records.edit's check names them, so a bulk edit reports each (bulkRegister) and the record API answers 422.
-      if (out.status === "invalid") throw new ConvexError({ code: "validation_failed", message: out.errors.map((e) => e.message).join("; ") || "Not saved", errors: out.errors });
-      if (out.status === "conflict") throw args.expect === undefined && args.expectedVersion !== undefined ? versionConflict(out.version, args.expectedVersion) : new EditConflictError();
-      if (opts.settle) await waitForProjector(ctx, client, caller.orgId);
-      return { version: out.version, settled: opts.settle === true };
-    } catch (cause) {
-      if (!isPromotionRequired(cause)) throw cause;
-    }
-    return { version: (await editPartyRecord(await recordEditPorts(ctx, { ...caller, ...(access ? { access } : {}) }, args, op))).version, settled: true };
+  const checked = op !== undefined && caller.access !== undefined;
+  const target = opts.needsRow !== undefined && opts.access !== undefined
+    ? { needs: [opts.needsRow], access: opts.access }
+    : await ctx.runQuery(internal.objects.rowsNeeded, { orgId, userId, object: args.object, ids: [args.id], ...(checked ? {} : { unchecked: true }) });
+  const access = checked ? target.access ?? caller.access! : undefined;
+  // What needs no record is refused before one is read (objects.writeScoped does the same), so a member who may not
+  // see a record gets one answer whether it is missing, never worked or worked.
+  if (access) {
+    requireRowAccess(access, args.object, "edit", null);
+    refuseLockedWrite(access, args.object, fields);
   }
-  return { version: (await editPartyRecord(await recordEditPorts(ctx, caller, args, op))).version, settled: true };
+  const unknown = partyFieldErrors(args.object, fields);
+  // Named by field, so a bulk edit reports each (bulkRegister) and the record API answers 422.
+  if (unknown.length) throw new ConvexError({ code: "validation_failed", message: unknown.map((e) => e.message).join("; "), errors: unknown });
+  // A caller that asked already (bulkRegister, once for its selection) passes the answer.
+  const handedOver = "handedOver" in opts ? opts.handedOver : await handedOverFor(client, args.object, fields);
+  const handover = handoverRefusal(args.object, fields, handedOver);
+  if (handover) throw new ConvexError(handover);
+  const rowId = target.needs[0];
+  const row = rowId ? await registerRowOf(client, caller.orgId, args.object, rowId) : undefined;
+  // The members and records the edit names are theirs to name (lib/recordReferences.ts).
+  const admitted = access ? await admitRegisterIds(callerClient(ctx, { orgId: caller.orgId, access }), caller.orgId, args.patch) : [];
+  const out = await ctx.runMutation(internal.objects.writeFor, {
+    orgId, userId, object: args.object, id: args.id, values: args.patch, idempotencyKey: args.idempotencyKey, admitted,
+    ...(checked ? {} : { unchecked: true }), ...(row ? { row } : {}), ...(handedOver !== undefined ? { handedOver } : {}),
+    ...(args.found ? { found: args.found } : {}), ...(args.expect ? { expect: args.expect } : {}),
+    ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}), ...(args.evidence !== undefined ? { evidence: args.evidence } : {}),
+  });
+  if (out.status === "deferred") return { version: (await writeDeferred(ctx, caller, args.object, out, args.patch)).version, settled: true };
+  if (out.status === "invalid") throw new ConvexError({ code: "validation_failed", message: out.errors.map((e) => e.message).join("; ") || "Not saved", errors: out.errors });
+  if (out.status === "conflict") throw args.expect === undefined && args.expectedVersion !== undefined ? versionConflict(out.version, args.expectedVersion) : new EditConflictError();
+  if (opts.settle) await waitForProjector(ctx, client, caller.orgId);
+  return { version: out.version, settled: opts.settle === true };
 }
 
 /**
  * Archive or restore one register row (bulkRegister) in one Convex transaction (objects.lifecycleFor), its row read
- * first when the transaction needs it. A row the query judged worked and the transaction did not is read and tried once more.
+ * first when the transaction needs it (`rowId`, objects.rowsNeeded).
  */
 async function writeLifecycle(
   ctx: ActionCtx, client: RecordClient, caller: ActionCaller,
-  a: { object: "account" | "contact"; id: string; op: "delete" | "restore"; needsRow: boolean; expectedVersion?: number },
+  a: { object: "account" | "contact"; id: string; op: "delete" | "restore"; rowId: string | null; expectedVersion?: number },
 ): Promise<{ status: string; message?: string; version?: number; expectedVersion?: number }> {
-  const base = {
-    orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users">, object: a.object, id: a.id, op: a.op,
-    ...(a.expectedVersion !== undefined ? { expectedVersion: a.expectedVersion } : {}),
-  };
   // A missing row answers as a hidden one does (requireRowAccess's "not found"), so the answer tells nothing about rows the caller may not see.
-  const read = () => registerRowOf(client, caller.orgId, a.object, a.id);
-  try {
-    return await ctx.runMutation(internal.objects.lifecycleFor, { ...base, ...(a.needsRow ? { row: await read() } : {}) });
-  } catch (cause) {
-    if (a.needsRow || !isPromotionRequired(cause)) throw cause;
-    return ctx.runMutation(internal.objects.lifecycleFor, { ...base, row: await read() });
-  }
+  const row = a.rowId ? await registerRowOf(client, caller.orgId, a.object, a.rowId) : undefined;
+  return ctx.runMutation(internal.objects.lifecycleFor, {
+    orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users">, object: a.object, id: a.id, op: a.op,
+    ...(row ? { row } : {}), ...(a.expectedVersion !== undefined ? { expectedVersion: a.expectedVersion } : {}),
+  });
 }
 
 // ───────────────────────────── Email on demand ─────────────────────────────
@@ -972,11 +945,14 @@ function refuseDenied(live: { denied: string[] }) {
 }
 
 /**
- * A lookup's answer written to the contact, after the provider was paid for it: in one Convex transaction
- * (objects.writeAdmitted, docs/object-contract.md W4, W5), a person nobody worked starting their stream from the row
- * read before the lookup, else, for a field the register still takes or a miss on a person nobody worked, by
- * records.edit's path (`promotion_required`). Nothing is caught and dropped: a write that fails or is refused throws an
- * error that names what the lookup found, so the person who paid for it sees it. Returns the record's version after it.
+ * A lookup's answer written to the contact, after the provider was paid for it, in one Convex transaction
+ * (objects.writeAdmitted, docs/object-contract.md W4 to W6): a person nobody worked starts their stream from the row
+ * read before the lookup. A verdict alone (a miss) on a person nobody worked when it writes promotes nothing: the
+ * transaction answers so (objects.ts KEPT_BY_REGISTER) and the register keeps it, the one person's write Convex still
+ * sends POST records/edit (R3). Judged when it writes, not before the provider ran, so a person someone worked meanwhile
+ * gets the verdict on their stream. Nothing is caught and dropped: a write that fails or is refused throws an error that names
+ * what the lookup found, so the person who paid for it sees it. Returns the record's version after it (0 when only the
+ * register took it).
  */
 async function writeLookup(
   ctx: ActionCtx, caller: ActionCaller, contact: ContactRow,
@@ -986,23 +962,27 @@ async function writeLookup(
   const failed = (message: string) => new ConvexError(`${found}, but it was not saved: ${message}`);
   try {
     const client = clientFor(ctx);
-    // With no record service only records.edit's path writes the row, and below HANDOVER_CONTRACT a lookup's
-    // emailStatus is the register's too (registerTakes): the mutation would only refuse, so it is not tried.
-    const handedOver = client.mode === "http" ? await handedOverFor(client, "contact", Object.keys(edit.patch)) : false;
-    if (client.mode === "http" && handedOver !== false) {
-      try {
-        const out = await ctx.runMutation(internal.objects.writeAdmitted, {
-          object: "contact", id: contact.id, values: edit.patch, idempotencyKey: edit.idempotencyKey, found: edit.found, admitted: [],
-          row: registerReadOf("contact", contact), ...(handedOver !== undefined ? { handedOver } : {}),
-        });
-        if (out.status === "invalid") throw failed(out.errors.map((e) => e.message).join("; ") || "refused");
-        if (out.status === "conflict" || out.status === "proposed") throw failed(`the write answered ${out.status}`);
-        return out.version;
-      } catch (cause) {
-        if (!isPromotionRequired(cause)) throw cause;
-      }
+    const fields = Object.keys(edit.patch);
+    const handedOver = await handedOverFor(client, "contact", fields);
+    // Checked before the provider was called (findEmail); a release that rolled the record service back since is refused here too.
+    const handover = handoverRefusal("contact", fields, handedOver);
+    if (handover) throw failed(handover);
+    let out;
+    try {
+      out = await ctx.runMutation(internal.objects.writeAdmitted, {
+        object: "contact", id: contact.id, values: edit.patch, idempotencyKey: edit.idempotencyKey, found: edit.found, admitted: [],
+        row: registerReadOf("contact", contact), ...(handedOver !== undefined ? { handedOver } : {}),
+      });
+    } catch (cause) {
+      const code = cause instanceof ConvexError && typeof cause.data === "object" && cause.data !== null ? (cause.data as { code?: unknown }).code : undefined;
+      if (code !== KEPT_BY_REGISTER) throw cause;
+      await client.edit(caller.orgId, { object: "contact", id: contact.id, patch: edit.patch, idempotencyKey: edit.idempotencyKey, actorId: caller.userId });
+      return 0;
     }
-    return (await editPartyRecord(await recordEditPorts(ctx, caller, { object: "contact", id: contact.id, ...edit }, "edit"))).version;
+    if (out.status === "deferred") return (await writeDeferred(ctx, caller, "contact", out, edit.patch)).version;
+    if (out.status === "invalid") throw failed(out.errors.map((e) => e.message).join("; ") || "refused");
+    if (out.status === "conflict" || out.status === "proposed") throw failed(`the write answered ${out.status}`);
+    return out.version;
   } catch (cause) {
     if (cause instanceof ConvexError && typeof cause.data === "string" && cause.data.startsWith(found)) throw cause;
     throw failed(cause instanceof ConvexError && typeof cause.data === "string" ? cause.data : cause instanceof Error ? cause.message : String(cause));
@@ -1013,8 +993,8 @@ async function writeLookup(
  * Find a contact's work email when a rep acts on it. The contact and its
  * employer domain are read from the caller's workspace (never trusted from the
  * client); the result is written back as email + emailStatus in one entry, enrichment under its providerCalls row,
- * accepted by the rep (writeLookup). A contact nobody has worked keeps a miss's status in the record service only
- * (lib/canon/partyLedger.ts editPartyRecord).
+ * accepted by the rep (writeLookup). A contact nobody has worked keeps a miss's status in the register only (writeLookup).
+ * Refused before anything is spent when the record service's projector does not own emailStatus yet (handoverRefusal).
  *
  * The lookup itself runs through the provider registry (lib/providers/emailFind.ts): the workspace's own Deepline
  * account first when it connected one, which bills the workspace and so spends neither the daily reservation nor the
@@ -1025,6 +1005,11 @@ export const findEmail = action({
   handler: async (ctx, args): Promise<FindEmailOutcome> => {
     const caller = await requireCaller(ctx);
     const client = clientFor(ctx);
+    // The verdict could not be saved (a record service older than HANDOVER_CONTRACT): refused before any read or spend,
+    // as the write would be, so every person answers it alike, a missing or hidden one included.
+    if (handoverRefusal("contact", ["emailStatus"], await handedOverFor(client, "contact", ["emailStatus"]))) {
+      throw new ConvexError(`Find email is paused until the record service is updated to contract ${HANDOVER_CONTRACT}; nothing was looked up. Try again in a few minutes.`);
+    }
     const detail = await client.get(caller.orgId, args.accountId);
     const contact = detail?.contacts.find((c) => c.id === args.contactId);
     if (!detail || !contact) throw new ConvexError("Contact not found");
@@ -1172,7 +1157,10 @@ export async function workedEmailStatuses(client: RecordClient, orgId: string, c
     if (failed) throw failed.reason;
     const got = settled.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
     for (const c of got) {
-      if (c?.stream) rows.push({ recordId: c.id, streamId: c.stream, emailStatus: c.emailStatus ?? null, at: c.fieldUpdatedAt?.emailStatus ?? c.updatedAt });
+      // The time the register last wrote emailStatus itself, never the row's: another column's write moves `updatedAt`
+      // without saying anything about this field. Unset, the register never recorded a write of it: 0, older than any
+      // value the stream holds, so it is copied only onto a stream that has none.
+      if (c?.stream) rows.push({ recordId: c.id, streamId: c.stream, emailStatus: c.emailStatus ?? null, at: c.fieldUpdatedAt?.emailStatus ?? 0 });
       if (c && (c.status ?? "new") !== "new") statusNotNew++;
     }
   }
@@ -1362,6 +1350,46 @@ export const countContactStatus = internalAction({
     if (cursor) await ctx.scheduler.runAfter(0, internal.records.countContactStatus, { ...here, cursor, totals });
     else if (a.orgId) return finish();
     else await ctx.scheduler.runAfter(0, internal.records.countContactStatus, { orgCursor, totals });
+    return { ...totals, done: false };
+  },
+});
+
+/** Records countOversizedHistories samples by id. */
+const OVERSIZED_SAMPLES = 20;
+
+const oversizedTotals = v.object({
+  /** Companies and people with facts and no ledger entries yet: an edit of one converts its history first. */
+  unconverted: v.number(),
+  /** Of those, the ones whose history no one transaction converts: an edit of one takes the deferred path (writeDeferred). */
+  oversized: v.number(),
+  byObject: v.record(v.string(), v.number()),
+  samples: v.array(v.object({ orgId: v.string(), entityId: v.string(), object: v.string(), attributes: v.number(), facts: v.number() })),
+});
+type OversizedTotals = typeof oversizedTotals.type;
+
+/**
+ * How many companies and people have a history too large to convert onto the ledger in one transaction, so an edit of
+ * one is deferred (docs/object-contract.md Appendix D: the deferred path stays until this counts none on dev), with up
+ * to 20 sample stream ids. It reads only, across every workspace: one page of canon.oversizedHistoryPage per
+ * invocation, scheduling the next, as countContactStatus does. The last logs `countOversizedHistories done {...}` and
+ * returns the totals with `done: true`.
+ */
+export const countOversizedHistories = internalAction({
+  args: { lastEntity: v.optional(v.string()), totals: v.optional(oversizedTotals) },
+  handler: async (ctx, a): Promise<OversizedTotals & { done: boolean }> => {
+    const totals: OversizedTotals = a.totals ?? { unconverted: 0, oversized: 0, byObject: {}, samples: [] };
+    const page = await ctx.runQuery(internal.canon.oversizedHistoryPage, a.lastEntity !== undefined ? { lastEntity: a.lastEntity } : {});
+    totals.unconverted += page.unconverted;
+    for (const record of page.oversized) {
+      totals.oversized++;
+      totals.byObject[record.object] = (totals.byObject[record.object] ?? 0) + 1;
+      if (totals.samples.length < OVERSIZED_SAMPLES) totals.samples.push(record);
+    }
+    if (page.isDone) {
+      console.log(`countOversizedHistories done ${JSON.stringify(totals)}`);
+      return { ...totals, done: true };
+    }
+    await ctx.scheduler.runAfter(0, internal.records.countOversizedHistories, { lastEntity: page.lastEntity!, totals });
     return { ...totals, done: false };
   },
 });

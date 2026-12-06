@@ -364,7 +364,7 @@ export const refuseItem = internalMutation({
 
 /**
  * Approve a Canon scan's field fix: the company's fields change now, as the approver's own edit on the company page
- * (records.edit's path: their role edits companies and the fields, they see the company), so a CRM's next value for
+ * (records.editRecord: their role edits companies and the fields, they see the company), so a CRM's next value for
  * them is held against like any person's edit. The write carries the research's quotes as its evidence, and lands
  * only while the company still holds the values the scan read (CAS). A refusal stays on the decision.
  */
@@ -415,7 +415,7 @@ async function changeFields(ctx: ActionCtx, args: { researchId: Id<"hierarchyRes
   if (problem) return refuse(problem);
   const patch = undo ? fix.expect : fix.fields;
   try {
-    // Settled, as records.edit's path was: the company's row shows the fix when the approval answers.
+    // Settled: the company's row shows the fix when the approval answers.
     await editRecord(ctx, caller, {
       object: "account", id: fix.accountId, patch, expect: undo ? fix.fields : fix.expect,
       // A fresh key per attempt: an approval after an undo is a new edit, not a replay of the first.

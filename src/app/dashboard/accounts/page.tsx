@@ -105,7 +105,6 @@ function AccountsView() {
   const fillIcp = useSearchParams().get("fill") ?? undefined;
   const list = useAction(api.records.list);
   const writeScoped = useAction(api.objects.writeScoped);
-  const edit = useAction(api.records.edit);
   const session = useQuery(api.researchSessions.forMyOrg);
   // What the workspace last scored with (icpVersions): its saved ICPs' gates, or older weights, so the explanation matches the stored fit.
   const scoredWith = useQuery(api.icpVersions.list)?.at(-1) ?? null;
@@ -345,7 +344,7 @@ function AccountsView() {
       current?.map((r) => (r.id === row.id ? { ...r, ...patch, ownerId: patch.ownerId === null ? undefined : patch.ownerId ?? r.ownerId } : r)) ?? null,
     );
     try {
-      const out = await editParty({ write: (args) => writeScoped(args), edit: (args) => edit(args) }, { object: "account", id: row.id, values: patch, idempotencyKey: newIdempotencyKey() });
+      const out = await editParty({ write: (args) => writeScoped(args) }, { object: "account", id: row.id, values: patch, idempotencyKey: newIdempotencyKey() });
       if (out.status === "invalid" || out.status === "conflict") throw new Error(saveProblem(out) ?? out.status);
       setRows((current) => current?.map((r) => (r.id === row.id ? { ...r, ledgerVersion: Math.max(r.ledgerVersion ?? 0, out.version) } : r)) ?? null);
       // A first triage of a market row started its stream: the row follows it live from now on.

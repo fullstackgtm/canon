@@ -317,19 +317,19 @@ export const benchProjector = internalAction({
 });
 
 /**
- * A worked account's field edit, timed as its caller sees it: `edits` edits of one field through records.edit (the
- * old path), objects.writeScoped (the record API's path), its mutation alone, and a lead save for reference, taken in
- * turn, after one untimed warm-up of each; the first works the account onto the ledger. Needs a record service
- * (RECORD_SERVICE_URL), as benchProjector does.
+ * A worked account's field edit, timed as its caller sees it: `edits` edits of one field through objects.writeScoped
+ * (every person's edit since docs/object-contract.md W6), its mutation alone, and a lead save for
+ * reference, taken in turn, after one untimed warm-up of each; the first works the account onto the ledger. Needs a
+ * record service (RECORD_SERVICE_URL), as benchProjector does.
  *
  * `unworked` (docs/object-contract.md W5): each timed edit is the first edit of a different company nobody has worked,
- * through records.edit and through objects.writeScoped (one record-service read, one mutation), each on its own row,
- * with a lead save beside them; `mutation` is then null. Needs 2 × (edits + 1) unworked companies (devSeed:seedTam).
+ * through objects.writeScoped (one record-service read, one mutation), with a lead save beside it; `mutation` is then
+ * null. Needs edits + 1 unworked companies (devSeed:seedTam).
  */
 export const benchPartyEdit = internalAction({
   /** `object`: the company (an industry edit, the default) or person (a title edit, docs/object-contract.md W4) the probe edits. */
   args: { edits: v.optional(v.number()), object: v.optional(v.union(v.literal("account"), v.literal("contact"))), unworked: v.optional(v.boolean()) },
-  handler: async (ctx, args): Promise<{ edits: number; recordId: string; edit: Spread; write: Spread; mutation: Spread | null; lead: Spread; writeStatus: Record<string, number> }> => {
+  handler: async (ctx, args): Promise<{ edits: number; recordId: string; write: Spread; mutation: Spread | null; lead: Spread; writeStatus: Record<string, number> }> => {
     requireDev();
     const client = recordClient();
     if (client.mode !== "http") throw new ConvexError("Set RECORD_SERVICE_URL on this deployment first");
@@ -340,7 +340,6 @@ export const benchPartyEdit = internalAction({
     if (!row) throw new ConvexError(`No ${object} to edit; seed the demo workspace first`);
     const run = Date.now().toString(36);
     const n = args.edits ?? 30;
-    const edit: number[] = [];
     const write: number[] = [];
     const mutation: number[] = [];
     const lead: number[] = [];
@@ -350,14 +349,11 @@ export const benchPartyEdit = internalAction({
     const leadId = created.streamId as Id<"canonEntities">;
     if (args.unworked) {
       if (object !== "account") throw new ConvexError("unworked edits companies");
-      const fresh = (await client.list(orgId, { limit: 2 * (n + 1) + 50 })).rows.filter((r) => !r.stream);
-      if (fresh.length < 2 * (n + 1)) throw new ConvexError(`Need ${2 * (n + 1)} companies nobody has worked, found ${fresh.length}; run devSeed:seedTam`);
+      const fresh = (await client.list(orgId, { limit: n + 1 + 50 })).rows.filter((r) => !r.stream);
+      if (fresh.length < n + 1) throw new ConvexError(`Need ${n + 1} companies nobody has worked, found ${fresh.length}; run devSeed:seedTam`);
       for (let i = 0; i <= n; i++) {
-        const [old, neu] = [fresh[2 * i]!, fresh[2 * i + 1]!];
+        const neu = fresh[i]!;
         let t = Date.now();
-        await ctx.runAction(api.records.edit, { object, id: old.id, patch: { [field]: `Bench ${run} ${i}` }, idempotencyKey: `bench:${run}:${i}` });
-        if (i > 0) edit.push(Date.now() - t);
-        t = Date.now();
         const saved = await ctx.runAction(api.objects.writeScoped, { object, id: neu.id, values: { [field]: `Bench ${run} ${i} w` }, idempotencyKey: `bench:${run}:${i}:w` });
         if (i > 0) write.push(Date.now() - t);
         writeStatus[saved.status] = (writeStatus[saved.status] ?? 0) + 1;
@@ -365,13 +361,10 @@ export const benchPartyEdit = internalAction({
         await ctx.runMutation(api.objects.write, { object: "lead", streamId: leadId, values: { company: `Bench ${run} ${i}` } });
         if (i > 0) lead.push(Date.now() - t);
       }
-      return { edits: n, recordId: fresh[1]!.id, edit: spread(edit), write: spread(write), mutation: null, lead: spread(lead), writeStatus };
+      return { edits: n, recordId: fresh[1]!.id, write: spread(write), mutation: null, lead: spread(lead), writeStatus };
     }
     for (let i = 0; i <= n; i++) {
       let t = Date.now();
-      await ctx.runAction(api.records.edit, { object, id: row.id, patch: { [field]: `Bench ${run} ${i}` }, idempotencyKey: `bench:${run}:${i}` });
-      if (i > 0) edit.push(Date.now() - t);
-      t = Date.now();
       const saved = await ctx.runAction(api.objects.writeScoped, { object, id: row.id, values: { [field]: `Bench ${run} ${i} w` }, idempotencyKey: `bench:${run}:${i}:w` });
       if (i > 0) write.push(Date.now() - t);
       writeStatus[saved.status] = (writeStatus[saved.status] ?? 0) + 1;
@@ -382,7 +375,7 @@ export const benchPartyEdit = internalAction({
       await ctx.runMutation(api.objects.write, { object: "lead", streamId: leadId, values: { company: `Bench ${run} ${i}` } });
       if (i > 0) lead.push(Date.now() - t);
     }
-    return { edits: n, recordId: row.id, edit: spread(edit), write: spread(write), mutation: spread(mutation), lead: spread(lead), writeStatus };
+    return { edits: n, recordId: row.id, write: spread(write), mutation: spread(mutation), lead: spread(lead), writeStatus };
   },
 });
 

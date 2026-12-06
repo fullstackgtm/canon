@@ -79,10 +79,10 @@ const ACTION_CATALOG = {
   "kernel.setPerson": { hosts: { deal: { accountMap: "person" } }, calls: "dealPlays.setPerson", writes: true, mcp: "set_person", gate: "persona and angle are hypotheses" },
   "kernel.addSuggested": { hosts: { deal: { accountMap: "suggestion" } }, calls: "dealCommittee.setRole", writes: true, gate: "puts the person research suggested on the deal in the role it suggested" },
   "kernel.setRole": { hosts: { deal: { accountMap: "deal" } }, calls: "dealCommittee.setRole", writes: true, requires: "others.count > 0", gate: "a person already at the deal's company" },
-  "kernel.setStatus": { hosts: { account: { header: "record" } }, calls: "records.edit", writes: true, requires: "!deleted", ready: "canEdit", gate: "the edit lands on the company's ledger, with the person as its author" },
-  "kernel.setOwner": { hosts: { account: { header: "record" } }, calls: "records.edit", writes: true, requires: "!deleted", ready: "canEdit", gate: "an active teammate, or nobody; the edit lands on the company's ledger" },
+  "kernel.setStatus": { hosts: { account: { header: "record" } }, calls: "objects.writeScoped", writes: true, requires: "!deleted", ready: "canEdit", gate: "the edit lands on the company's ledger, with the person as its author" },
+  "kernel.setOwner": { hosts: { account: { header: "record" } }, calls: "objects.writeScoped", writes: true, requires: "!deleted", ready: "canEdit", gate: "an active teammate, or nobody; the edit lands on the company's ledger" },
   "kernel.editField": {
-    hosts: { workspace: { board: "record" }, deal: { detail: "record", board: "record", path: "record" }, account: { fields: "record", detail: "record", board: "record", path: "record" }, contact: { fields: "record", detail: "record", board: "record", path: "record" }, custom: { path: "record" } }, calls: "records.edit, objects.writeScoped", writes: true, ready: "canEdit && !deleted",
+    hosts: { workspace: { board: "record" }, deal: { detail: "record", board: "record", path: "record" }, account: { fields: "record", detail: "record", board: "record", path: "record" }, contact: { fields: "record", detail: "record", board: "record", path: "record" }, custom: { path: "record" } }, calls: "objects.writeScoped", writes: true, ready: "canEdit && !deleted",
     gate: "a field the workspace made read-only stays so; an edit to a row nobody has worked puts it on the ledger first",
   },
   "kernel.findEmail": {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 import { overlaid, overlaidParty, type HotRow } from "../src/components/records/hot-overlay.ts";
+import { editFixture } from "./partyEditFixture.ts";
 
 /** A clock that moves a second each time it is read, so every write is newer than the last. */
 let clock = Date.UTC(2026, 11, 5);
@@ -33,11 +34,11 @@ async function world() {
   const streamOf = async (provider: string, id: string) => (await db.query("canonExternalIds").withIndex("by_orgId_provider_externalId", (q: any) => q.eq("orgId", "org").eq("provider", provider).eq("externalId", id)).first()).entityId as string;
   const stream = await streamOf("hubspot:account", "C1");
   // A register row first worked from the dashboard: its stream starts from the row, and only the register knows its owner.
-  await files["canon.ts"]!.saveRecordEdit!.handler(ctx(), {
+  await editFixture(files["canon.ts"])(ctx(), {
     orgId: "org", userId: "users:admin", object: "account", recordId: "acc_2", patch: { industry: "Retail" }, idempotencyKey: "promote", snapshot: { id: "acc_2", domain: "initech.test", name: "Initech", updatedAt: 0 },
   });
   let op = 0;
-  const edit = (patch: Record<string, unknown>) => files["canon.ts"]!.saveRecordEdit!.handler(ctx(), {
+  const edit = (patch: Record<string, unknown>) => editFixture(files["canon.ts"])(ctx(), {
     orgId: "org", userId: "users:admin", object: "account", recordId: "acc_1", patch, idempotencyKey: `edit${++op}`, streamId: stream,
   });
   /** What a single-record read lays over the register row, which still reports `version`. */
@@ -100,7 +101,7 @@ async function people(n: number) {
   for (const [i, c] of contacts.entries()) {
     const ext = await w.db.query("canonExternalIds").withIndex("by_orgId_provider_externalId", (q: any) => q.eq("orgId", "org").eq("provider", "hubspot:contact").eq("externalId", c.crmId)).first();
     streams.push(String(ext.entityId));
-    await files["canon.ts"]!.saveRecordEdit!.handler(ctx(), { orgId: "org", userId: "users:admin", object: "contact", recordId: `con_${i}`, patch: { title: "CTO" }, idempotencyKey: `t${i}`, streamId: ext.entityId });
+    await editFixture(files["canon.ts"])(ctx(), { orgId: "org", userId: "users:admin", object: "contact", recordId: `con_${i}`, patch: { title: "CTO" }, idempotencyKey: `t${i}`, streamId: ext.entityId });
   }
   await w.db.insert("recordWebhookEndpoints", { orgId: "org", url: "http://127.0.0.1:9/hook", objects: ["contact"], events: ["record.updated", "record.created"], enabled: true, createdBy: "users:admin", cursors: {}, secret: { v: 1, iv: "a", ct: "b" }, createdAt: 0 });
   await w.db.insert("automationRules", {
@@ -140,8 +141,8 @@ test("a backfill run over worked contacts after the narrow step queues no webhoo
 test("a lookup is one entry under its provider call: a hit sends one update naming the email and its status, a miss one naming the status, each one rule run", async () => {
   const w = await people(1);
   const found = { provider: "treg:hunter", callId: "providerCalls:1" };
-  const lookup = (patch: Record<string, string>, key: string) => files["canon.ts"]!.saveRecordEdit!.handler(w.ctx(), {
-    orgId: "org", userId: "users:admin", object: "contact", recordId: "con_0", patch, idempotencyKey: key, streamId: w.streams[0], found, keptAt: Date.now(),
+  const lookup = (patch: Record<string, string>, key: string) => editFixture(files["canon.ts"])(w.ctx(), {
+    orgId: "org", userId: "users:admin", object: "contact", recordId: "con_0", patch, idempotencyKey: key, streamId: w.streams[0], found,
   });
   const entries = () => w.db.rows("ledgerEntries").filter((e: any) => e.streamId === w.streams[0]).length;
   const before = entries();

@@ -105,7 +105,6 @@ const M = loadConvex(["objects.ts", "records.ts", "dealCommittee.ts", "activityT
   "lib/providers/emailFind.ts": (real) => ({ ...real, findWorkEmail: async () => { providerCalls.push("email"); return { email: stubs.email, emailStatus: stubs.email ? "valid" : "invalid", provider: "treg", call: "providerCalls:stub", paid: Boolean(stubs.email) }; } }),
   "lib/providers/phoneFind.ts": (real) => ({ ...real, findPhone: async () => { providerCalls.push("phone"); return { status: stubs.phone ? "found" : "not_found", phone: stubs.phone, provider: "treg", call: "providerCalls:stub" }; } }),
   "lib/providers/meter.ts": (real) => ({ ...real, resolveFor: async () => ({ chain: [{ provider: "treg" }] }) }),
-  "lib/canon/partyLedger.ts": (real) => ({ ...real, editPartyRecord: async () => ({ status: "applied" }) }),
   "lib/llmResolver.ts": (real) => ({ ...real, resolveLlm: async () => { providerCalls.push("llm"); return stubs.llm ? { provider: "openai", model: "stub" } : null; } }),
   "credits.ts": (real) => ({ ...real, holdCredits: async () => ({ ok: true }) }),
   // The deal's plane as its real load query reads it (the caller sees the deal, canEdit), without people or touches.

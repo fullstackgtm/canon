@@ -63,7 +63,7 @@ export function DataWriteResult({ section, query: q, desc, rows, pageObject, con
       let result: MoveOutcome;
       if (desc.register) {
         const definition = desc.fields.find((f) => f.apiName === field)!;
-        const out = await editParty({ write: (args) => client.action(api.objects.writeScoped, args), edit: (args) => client.action(api.records.edit, args) },
+        const out = await editParty({ write: (args) => client.action(api.objects.writeScoped, args) },
           { object: q.object as "account" | "contact", id: row.id, values: fieldPatch(q.object, definition, value) as Patch, idempotencyKey: crypto.randomUUID(), expectedVersion: version });
         result = { problem: saveProblem(out), saves: out.status === "applied" ? out.saves : [], ...("version" in out ? { version: out.version } : {}) };
         if ((out.status === "applied" || out.status === "unchanged") && out.stream && !(row as { stream?: string | null }).stream) setAdopted({ id: row.id, stream: out.stream });

@@ -45,7 +45,7 @@ import type {
   UpsertContactsRequest,
   UpsertResponse,
 } from "./recordContract.ts";
-import { EDITABLE_ACCOUNT_FIELDS, EDITABLE_CONTACT_FIELDS, editRequestKey, reusedEditKeyMessage } from "./recordContract.ts";
+import { editRequestKey, RECORDS_EDIT_FIELDS, reusedEditKeyMessage } from "./recordContract.ts";
 import type { AnnotateRecord, AnnotateResponse, FacetDimension, FacetGroup, FacetsRequest, FacetsResponse } from "./recordContract.ts";
 import { NONE, regionOf, sizeBandOf } from "../../modules/kernel/dimensions.ts";
 import { industryFilterKeys, industryKey, industryWeight } from "../../modules/kernel/industries.ts";
@@ -120,7 +120,7 @@ export type RecordClient = {
   listDuplicates(ws: string, object: RegisterObject, limit: number, scope?: { field: "ownerId"; owners: string[]; unowned: boolean }): Promise<{ groups: DuplicateGroup[]; total: number }>;
   /** Tell the projector the org's ledger moved to these shard heads. The fake has no projector. */
   /** `source` is this deployment's HTTP site, where the service pulls the ledger from. */
-  /** `wait`: return once the projector has applied the ledger up to `heads` (a records.edit waiting for its write-back). */
+  /** `wait`: return once the projector has applied the ledger up to `heads` (a write waiting for its write-back). */
   nudgeProjector(ws: string, heads: Record<string, number>, source?: string, opts?: { wait?: boolean }): Promise<void>;
 };
 
@@ -300,24 +300,25 @@ export function applyPatch<T extends Record<string, unknown> & { version?: numbe
   actorId: string,
   now: number,
 ): { row: T; history: FieldHistoryRow[]; version: number } {
-  const allowed: readonly string[] = object === "account" ? EDITABLE_ACCOUNT_FIELDS : EDITABLE_CONTACT_FIELDS;
+  // The service's own list (RECORDS_EDIT_FIELDS), a contact's Salesforce-only `status` included.
+  const allowed: readonly string[] = RECORDS_EDIT_FIELDS[object];
   const next: Record<string, unknown> = { ...row };
   const history: FieldHistoryRow[] = [];
   const version = (row.version ?? 0) + 1;
   for (const [field, raw] of Object.entries(patch)) {
-    if (!allowed.includes(field)) throw new Error(`records.edit: field "${field}" is not editable on ${object}`);
+    if (!allowed.includes(field)) throw new Error(`records/edit: field "${field}" is not editable on ${object}`);
     let value: string | number | null = raw;
     if (field === "employees" && value !== null) {
       const n = Number(value);
-      if (!Number.isFinite(n) || n < 0) throw new Error("records.edit: employees must be a non-negative number");
+      if (!Number.isFinite(n) || n < 0) throw new Error("records/edit: employees must be a non-negative number");
       value = Math.round(n);
     }
     if (field === "status" && object === "account" && !ACCOUNT_STATUSES.includes(value as AccountStatus)) {
-      throw new Error(`records.edit: status must be one of ${ACCOUNT_STATUSES.join(", ")}`);
+      throw new Error(`records/edit: status must be one of ${ACCOUNT_STATUSES.join(", ")}`);
     }
     if (typeof value === "string") value = value.trim();
     if (field === "name" || field === "fullName") {
-      if (!value) throw new Error(`records.edit: ${field} cannot be empty`);
+      if (!value) throw new Error(`records/edit: ${field} cannot be empty`);
     }
     const old = (row[field] ?? null) as string | number | null;
     const normalized = value === "" ? null : value;
@@ -462,19 +463,19 @@ export function createMemoryRecordStore(): FakeRecordStore {
       const state = wsOf(ws);
       const request = editRequestKey(req);
       const seen = state.edits.get(req.idempotencyKey);
-      if (seen && seen.request !== request) throw new Error(`records.edit: ${reusedEditKeyMessage(req.idempotencyKey)}`);
+      if (seen && seen.request !== request) throw new Error(`records/edit: ${reusedEditKeyMessage(req.idempotencyKey)}`);
       if (seen) return seen.response;
       let version: number;
       if (req.object === "account") {
         const row = state.accounts.get(req.id);
-        if (!row) throw new Error(`records.edit: account ${req.id} not found`);
+        if (!row) throw new Error(`records/edit: account ${req.id} not found`);
         const result = applyPatch("account", req.id, row as AccountRow & Record<string, unknown>, req.patch, req.actorId, now);
         state.accounts.set(req.id, result.row);
         state.history.push(...result.history);
         version = result.version;
       } else {
         const row = state.contacts.get(req.id);
-        if (!row) throw new Error(`records.edit: contact ${req.id} not found`);
+        if (!row) throw new Error(`records/edit: contact ${req.id} not found`);
         const result = applyPatch("contact", req.id, row as ContactRow & Record<string, unknown>, req.patch, req.actorId, now);
         state.contacts.set(req.id, result.row);
         state.history.push(...result.history);
@@ -498,19 +499,28 @@ export function createFakeRecordClient(opts: {
 }): RecordClient {
   const { store, objects } = opts;
   const now = opts.now ?? (() => Date.now());
+  // What the register lists: an archived, merged or erased row (its stream's `deletedAt`, convex/objects.ts
+  // fakeRowsWithStreams) is in the recycle bin, not in a list, a count, a search or a duplicate group.
+  const live = <T,>(rows: T[]) => rows.filter((r) => !(r as { deletedAt?: unknown }).deletedAt);
+  const liveAccounts = async (ws: string) => live(await store.allAccounts(ws));
+  const liveContacts = async (ws: string) => live(await store.allContacts(ws));
   const shared = opts.shared ?? (() => pdlSampleAccounts());
   const gatesByWs = new Map<string, IcpGate[]>();
-  /** The register's rows of `object` as list rows of `def`, a registerListDef. */
+  /**
+   * The register's rows of `object` as list rows of `def`, a registerListDef. A merged row is in no list, the recycle
+   * bin included: the service lists only rows deleted and not merged (services/record-service/src/projectionQuery.ts).
+   */
   async function registerRows(ws: string, object: RegisterObject, def: ReturnType<typeof registerListDef>) {
+    const unmerged = <T,>(rows: T[]) => rows.filter((r) => !(r as { mergedInto?: unknown }).mergedInto);
     // The fake keeps fit as the app reads it (0..1); the register lists the service's 0-100.
     return object === "account"
-      ? (await store.allAccounts(ws)).map((row) => registerListRow(object, def, { ...row, fit: row.fit * 100 }))
+      ? unmerged(await store.allAccounts(ws)).map((row) => registerListRow(object, def, { ...row, fit: row.fit * 100 }))
       : await (async () => {
         // A contact carries its account's fit and ICPs (1.15.0): its account's, else (as the service links it, 1.16.0) its email's domain's.
         const all = await store.allAccounts(ws);
         const accounts = new Map(all.map((a) => [a.id, a]));
         const byDomain = new Map(all.filter((a) => a.domain).map((a) => [a.domain.toLowerCase(), a]));
-        return (await store.allContacts(ws)).map((row) => {
+        return unmerged(await store.allContacts(ws)).map((row) => {
           const account = row.accountId ? accounts.get(row.accountId) : byDomain.get((row.email ?? "").split("@")[1]?.toLowerCase() ?? "");
           return registerListRow(object, def, { ...row, accountFit: account ? account.fit * 100 : null, accountIcpIds: account?.icpIds ?? [] });
         });
@@ -523,12 +533,12 @@ export function createFakeRecordClient(opts: {
     contractVersion: async () => FAKE_CONTRACT_VERSION,
     async provision(ws) { return { created: await store.provision(ws) }; },
     async list(ws, req) {
-      const rows = (await store.allAccounts(ws)).filter((row) => matchesFilter(row, req.filter));
+      const rows = (await liveAccounts(ws)).filter((row) => matchesFilter(row, req.filter));
       return pageOf(sortAccounts(rows, req.sort), req.cursor, req.limit);
     },
     async listContacts(ws, req) {
       const q = req.filter?.q?.toLowerCase();
-      const rows = (await store.allContacts(ws))
+      const rows = (await liveContacts(ws))
         .filter((c) => !req.filter?.accountId || c.accountId === req.filter.accountId)
         .filter((c) => !req.filter?.accountIds || req.filter.accountIds.includes(c.accountId))
         .filter((c) => !req.filter?.scope || ownerAdmitted(req.filter.scope, c.ownerId))
@@ -539,7 +549,7 @@ export function createFakeRecordClient(opts: {
     async get(ws, id) {
       const account = await store.getAccount(ws, id);
       if (!account) return null;
-      const [contacts, history] = await Promise.all([store.contactsFor(ws, id), store.history(ws, id)]);
+      const [contacts, history] = await Promise.all([store.contactsFor(ws, id).then(live), store.history(ws, id)]);
       return { account, contacts, history };
     },
     getContact: (ws, id) => store.getContact(ws, id),
@@ -580,10 +590,10 @@ export function createFakeRecordClient(opts: {
     },
     async edit(ws, body) { return store.edit(ws, body, now()); },
     async countSegment(ws, filter) {
-      return { total: (await store.allAccounts(ws)).filter((row) => matchesFilter(row, filter)).length };
+      return { total: (await liveAccounts(ws)).filter((row) => matchesFilter(row, filter)).length };
     },
     async facets(ws, req) {
-      return facetRows((await store.allAccounts(ws)).filter((row) => matchesFilter(row, req.filter)), req);
+      return facetRows((await liveAccounts(ws)).filter((row) => matchesFilter(row, req.filter)), req);
     },
     async annotate(ws, records) {
       const byDomain = records.some((r) => !r.id)
@@ -627,16 +637,16 @@ export function createFakeRecordClient(opts: {
       return { rescored: result.rescored };
     },
     async icpStats(ws) {
-      const rows = await store.allAccounts(ws);
+      const rows = await liveAccounts(ws);
       return { gates: (gatesByWs.get(ws) ?? []).map((g) => ({ id: g.id, members: rows.filter((r) => r.icpIds?.includes(g.id)).length, unverified: 0 })) };
     },
     async icpTreeCounts(ws, req) {
-      const accounts = (await store.allAccounts(ws)).filter((a) => !req.accountScope || ownerAdmitted(req.accountScope, a.ownerId));
-      const contacts = (await store.allContacts(ws)).filter((c) => !req.contactScope || ownerAdmitted(req.contactScope, c.ownerId));
+      const accounts = (await liveAccounts(ws)).filter((a) => !req.accountScope || ownerAdmitted(req.accountScope, a.ownerId));
+      const contacts = (await liveContacts(ws)).filter((c) => !req.contactScope || ownerAdmitted(req.contactScope, c.ownerId));
       return countIcpTree(accounts, contacts, req.nodes);
     },
     async territoryTreeCounts(ws, req) {
-      const accounts = (await store.allAccounts(ws)).filter((a) => !req.accountScope || ownerAdmitted(req.accountScope, a.ownerId));
+      const accounts = (await liveAccounts(ws)).filter((a) => !req.accountScope || ownerAdmitted(req.accountScope, a.ownerId));
       const problem = territoryTreeProblem(req);
       if (problem) throw new Error(problem);
       return countTerritoryTree(accounts, req);
@@ -654,7 +664,7 @@ export function createFakeRecordClient(opts: {
       const source = objects ? await objects.rows(ws, s.objects) : { rows: [], heads: {} };
       const found = searchRowsInMemory(source.rows.filter((r) => !isRegisterObject(r.object)), { ...req, perObject: s.limit }, {}).hits;
       const has = (...texts: (string | undefined)[]) => texts.some((t) => t?.toLowerCase().includes(s.q));
-      const accounts = await store.allAccounts(ws);
+      const accounts = await liveAccounts(ws);
       for (const a of want("account") ? accounts : []) {
         if (has(a.name, a.domain) && searchAdmits(s, "account", a.ownerId)) found.push({ object: "account", id: a.id, title: a.name, updatedAt: a.updatedAt, detail: { domain: a.domain } });
       }
@@ -664,7 +674,7 @@ export function createFakeRecordClient(opts: {
         const row = registerListRow("account", accountDef, a);
         return s.company.name && row.status === "active" && matchesScope(row, s.company.scope);
       }).map((a) => [a.id, a.name]));
-      for (const p of want("contact") ? await store.allContacts(ws) : []) {
+      for (const p of want("contact") ? await liveContacts(ws) : []) {
         const detail = { email: p.email || null, company: company.get(p.accountId) ?? null };
         if (has(p.fullName, p.email) && searchAdmits(s, "contact", p.ownerId)) found.push({ object: "contact", id: p.id, title: p.fullName, updatedAt: p.updatedAt, detail });
       }
@@ -724,12 +734,12 @@ export function createFakeRecordClient(opts: {
     },
     async matchInbound(ws, input) {
       const source = objects ? await objects.rows(ws, ["lead"]) : { rows: [] };
-      return matchInbound(input, await store.allAccounts(ws), await store.allContacts(ws), source.rows.filter((r) => r.object === "lead" && r.status === "active").map((r) => ({ id: r.id, email: typeof r.values.email === "string" ? r.values.email : null })));
+      return matchInbound(input, await liveAccounts(ws), await liveContacts(ws), source.rows.filter((r) => r.object === "lead" && r.status === "active").map((r) => ({ id: r.id, email: typeof r.values.email === "string" ? r.values.email : null })));
     },
     async listDuplicates(ws, object, limit, scope) {
       const rows = object === "account"
-        ? (await store.allAccounts(ws)).filter((a) => !scope || ownerAdmitted(scope, a.ownerId)).map((a) => ({ id: a.id, name: a.name, domain: a.domain, linkedinUrl: a.linkedinUrl, detail: a.industry }))
-        : (await store.allContacts(ws)).filter((c) => !scope || ownerAdmitted(scope, c.ownerId)).map((c) => ({ id: c.id, name: c.fullName, email: c.email, linkedinUrl: c.linkedinUrl, accountId: c.accountId, detail: c.title }));
+        ? (await liveAccounts(ws)).filter((a) => !scope || ownerAdmitted(scope, a.ownerId)).map((a) => ({ id: a.id, name: a.name, domain: a.domain, linkedinUrl: a.linkedinUrl, detail: a.industry }))
+        : (await liveContacts(ws)).filter((c) => !scope || ownerAdmitted(scope, c.ownerId)).map((c) => ({ id: c.id, name: c.fullName, email: c.email, linkedinUrl: c.linkedinUrl, accountId: c.accountId, detail: c.title }));
       const groups = findDuplicates(object as DuplicateObject, rows);
       return { groups: groups.slice(0, limit), total: groups.length };
     },
@@ -980,8 +990,9 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
  * table-backed store from convex/records.ts; tests pass a memory store).
  */
 /**
- * The fake implements 1.42.0. It has no module projection store or 1.43.0 receipts;
- * it has no projector, so it keeps no register (1.8.0's write-back): records.edit sends it every field (convex/records.ts).
+ * The fake implements 1.42.0. It has no module projection store or 1.43.0 receipts. It has no projector either: in
+ * Convex, its reads lay a worked record's stream over the row (convex/objects.ts fakeRowWithStream), which stands in for
+ * 1.8.0's write-back, and HANDOVER_CONTRACT's (convex/records.ts handedOverFor).
  */
 export const FAKE_CONTRACT_VERSION = "1.42.0";
 

@@ -9,6 +9,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 import { signWebhook } from "../convex/lib/agents/webhook.ts";
+import { editFixture } from "./partyEditFixture.ts";
 
 const ORG = "organizations:org";
 const RILEY = "users:riley";
@@ -610,7 +611,7 @@ test("a webhook step queues a signed record-webhook delivery of the record, and 
 // ───────────────────────────── Companies and people ─────────────────────────────
 
 /** A person's edit of a company in Canon (records.edit's ledger write): the company's first edit promotes it onto the ledger. */
-const editCompany = (w: W, recordId: string, patch: Record<string, unknown>, key: string) => canon.saveRecordEdit.handler(w.ctx, {
+const editCompany = (w: W, recordId: string, patch: Record<string, unknown>, key: string) => editFixture(canon)(w.ctx, {
   orgId: ORG, userId: RILEY, object: "account", recordId, patch, idempotencyKey: key, snapshot: { id: recordId, domain: `${recordId}.test`, name: "Orbit", updatedAt: 1 },
 });
 

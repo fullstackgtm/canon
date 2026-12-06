@@ -32,6 +32,15 @@ const HANDED_OVER: Readonly<Record<string, readonly string[]>> = { contact: ["em
 export const isHandedOver = (object: string, field: string): boolean => HANDED_OVER[object]?.includes(field) ?? false;
 
 /**
+ * Why a write of handed-over fields is refused while the record service is older than HANDOVER_CONTRACT (a release
+ * between its Convex deploy and its record-service promotion, or an old self-host): the ledger alone would hold the
+ * value, and the register row the lists read would never show it. Every writer of one refuses with this
+ * (convex/objects.ts handoverRefusal, lib/canon/partyMerge.ts). Retryable.
+ */
+export const handoverPendingMessage = (fields: readonly string[]) =>
+  `${fields.join(", ")} cannot be saved until the record service is updated to contract ${HANDOVER_CONTRACT}; nothing was written. Try again in a few minutes.`;
+
+/**
  * A copy of a register row's value onto its stream (`import` under `register:<object>:<id>`,
  * records:backfillContactEmailStatus): the register already showed that value, so the copy changes nothing a
  * workspace sees.

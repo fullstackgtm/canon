@@ -344,7 +344,17 @@ export type ChangeRow = {
 };
 export type ChangesResponse = { changes: ChangeRow[]; lastSeq: number };
 
-/** Fields a user may edit through `records/edit`, per object. */
+/**
+ * The register fields of each object a person edits (docs/object-contract.md W6), and the ones Convex still sends
+ * the record service's records/edit route (an oversized history's row, convex/records.ts writeDeferred). The record service's own list
+ * (services/record-service/src/contract.ts EDITABLE_FIELDS) still takes a contact's `status`, for a Salesforce
+ * inbound edit; a person no longer edits it: on dev every contact's was `new`, so `leadStatus` carries it.
+ */
 export const EDITABLE_ACCOUNT_FIELDS = ["name", "industry", "employees", "country", "linkedinUrl", "status", "ownerId"] as const;
-// The record service's list (services/record-service/src/contract.ts EDITABLE_FIELDS): findEmail writes emailStatus.
-export const EDITABLE_CONTACT_FIELDS = ["fullName", "title", "email", "emailStatus", "linkedinUrl", "phone", "status"] as const;
+export const EDITABLE_CONTACT_FIELDS = ["fullName", "title", "email", "emailStatus", "linkedinUrl", "phone"] as const;
+/**
+ * What the record service's records/edit itself takes, per object (services/record-service/src/contract.ts
+ * EDITABLE_FIELDS): a contact's `status` too, which a Salesforce inbound edit still sets. The fake client's records/edit
+ * keeps to this list, so it answers as the service does.
+ */
+export const RECORDS_EDIT_FIELDS = { account: EDITABLE_ACCOUNT_FIELDS, contact: [...EDITABLE_CONTACT_FIELDS, "status"] } as const;

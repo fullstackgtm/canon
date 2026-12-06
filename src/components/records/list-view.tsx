@@ -215,7 +215,6 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
   const write = useAction(api.objects.writeScoped);
   // Accounts and contacts (the register) are keyed by record id: their bulk changes and edits go through these actions.
   const bulkRegister = useAction(api.records.bulkRegister);
-  const editRegister = useAction(api.records.edit);
   const [url, setUrl] = useUrlState({ view: "", bin: "", layout: "", pipeline: "", audience: "", filter: "", returnTo: "", month: "" });
   const org = useQuery(api.organizations.current);
   const zone = calendarZone(org?.timezone);
@@ -484,7 +483,7 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
 
   // A card moves through the record page's own edit (board-move.ts): the same validation, permissions and history.
   async function moveCard(field: string, row: ListRow, key: Scalar | null) {
-    const out = await moveRecord({ write: (args) => write(args as never), edit: (args) => editRegister(args) }, { object: desc.apiName, register: desc.register, field }, row, key, crypto.randomUUID());
+    const out = await moveRecord({ write: (args) => write(args as never) }, { object: desc.apiName, register: desc.register, field }, row, key, crypto.randomUUID());
     if (out.problem) void toast.error(`Couldn't move ${row.title || "this record"}. ${out.problem}`);
     setBoardSaves((cur) => ({ n: cur.n + 1, saves: out.saves }));
     return out;
