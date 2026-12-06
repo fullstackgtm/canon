@@ -3451,10 +3451,12 @@ install; installing, turning on and off and uninstalling are a person's.
 
 ### Default modules
 
-A module Canon ships with `"default": true` is installed and on in every workspace. New workspaces seed server-less
-modules inline and schedule an action to store server bundles. The hourly `seed default modules` cron in
-`convex/moduleDefaults.ts` reaches existing workspaces. It installs only when the workspace has neither a package
-row nor an on or off row for the module. Until then, `modules.list` shows it as on.
+Every module is opt-in since #1591 (2026-12-05). No module Canon ships sets `"default": true`, so a new workspace
+seeds only the modules its onboarding starting plan picked (`examplesForOrg` in `convex/moduleDefaults.ts`). Server-less
+modules seed inline and an action stores server bundles. The hourly `seed default modules` cron reaches existing
+workspaces. It installs only when the workspace has neither a package row nor an on or off row for the module. Until
+then, `modules.list` shows it as on. Before seeding, the sweep runs `stripSeededOnce` once per workspace: it switches
+off modules Canon turned on, and keeps member choices and the starting plan's picks.
 
 The sweep also upgrades an installed default module from Canon when its build changes and its version is not older.
 It uses the manual installer's upgrade plan. For Canon sources whose example is a Canon default, it automatically approves the plan's new reads and permissions.
@@ -3463,7 +3465,6 @@ non-default modules still require admin approval for new reads. Other upgrades w
 The package's `autoUpgrade` receipt records the latest automatic upgrade's version, new reads, and time. Once that
 version serves, Customization shows "Upgraded to vX; now also reads: ..." and `canon_module list` returns the receipt. A running upgrade is
 left alone. A stopped upgrade can be replaced. Turning a module off stays off, and uninstalling stays uninstalled.
-**Work** (`modules/examples/work/`) is the first default module.
 
 ### Shipped reports and dashboards
 

@@ -9,7 +9,8 @@ Each module's `module.json` declares `visibility` as `open` or `private`.
 The public exporter reads that field and omits private module source and bundles.
 
 Open modules are reports, forecast, work, monthly-goals, audiences, icps, ai-fields,
-customer-success, win-loss, deal-rooms, notetaker, sequences, and dialer.
+customer-success, win-loss, deal-rooms, notetaker, sequences, dialer, ads-audiences
+and inbound.
 
 Private modules are commissions, sales-planning, attribution, conversation-intelligence,
 enablement, field-visits, pull, rep-desk, agents, and linkedin.
