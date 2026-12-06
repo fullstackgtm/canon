@@ -50,3 +50,26 @@ test("ad age buckets partition distinct sampled ads and only the exact metric li
     else assert.throws(() => gateEvidence(evidence, "strong", [{ url: metrics.url, text: quote }], [metrics]));
   }, settings);
 });
+
+test("workspace methods never run before approval and share one global research budget", async () => {
+  const { researchPlan } = await import("../modules/examples/account-thesis/methods.ts");
+  hegel.test((tc) => {
+    const docs = Array.from({ length: tc.draw(gs.integers({ minValue: 0, maxValue: 30 })) }, (_, i) => ({ key: `custom-${i}`, version: 1, owner: null, parentKey: null, createdAt: 0, updatedAt: 0, data: {
+      label: `Method ${i}`, detects: "Operational delay", source: tc.draw(gs.sampledFrom(["web.search", "jobs", "ads.library"])),
+      status: tc.draw(gs.sampledFrom(["proposed", "approved", "retired"])), enabled: tc.draw(gs.booleans()),
+      params: [] as string[],
+    } }));
+    for (const d of docs) d.data.params = d.data.source === "ads.library" ? ["ALL"] : ["{company} {domain} {year}"];
+    const plan = researchPlan(docs, "Fable Orchard", "fable.test", 2026);
+    for (const m of plan) {
+      const original = docs.find(d => d.key === m.key)!;
+      assert.equal(original.data.status, "approved"); assert.equal(original.data.enabled, true);
+      assert.ok(m.params.every(p => !/[{}]/.test(p)));
+    }
+    const ran = plan.filter(m => !m.skipped);
+    assert.ok(ran.filter(m => m.source === "web.search").flatMap(m => m.params).length <= 4);
+    assert.ok(ran.filter(m => m.source === "jobs").length <= 1);
+    assert.ok(ran.filter(m => m.source === "ads.library").length <= 1);
+    assert.deepEqual(plan, researchPlan([...docs].reverse(), "Fable Orchard", "fable.test", 2026));
+  }, settings);
+});

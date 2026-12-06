@@ -378,7 +378,14 @@ export function gateAnswer(ai: AiDecl, schema: ObjectValidator, raw: unknown, re
  * and naming it; each choice its first allowed value; other text says no AI ran. So a run passes the gate end to end.
  */
 export function fakeAnswer(ai: AiDecl, schema: ObjectValidator, reads: Record<string, ReadValue>, choices: Record<string, string[]>): Record<string, unknown> {
-  if (ai.prompt.startsWith("[test-fixture:account-thesis]")) return accountThesisFixture(reads);
+  if (ai.prompt.startsWith("[test-fixture:account-methods]")) return { proposals: [
+    { label: "Test fixture: service incidents", detects: "Test fixture: service interruptions disrupt operations.", source: "web.search", params: ["{company} incident review {year}"] },
+    { label: "Test fixture: reliability hiring", detects: "Test fixture: hiring suggests reliability work.", source: "jobs", params: ["reliability"] },
+  ] };
+  if (ai.prompt.startsWith("[test-fixture:account-thesis]")) {
+    const run = reads.run as import("./calls.ts").ReadDoc | null;
+    return accountThesisFixture(run ? { ...reads, pages: run.data.pages as ReadValue, ads: run.data.adResearch as ReadValue } : reads);
+  }
   const evidence = (ai.evidence ?? []).map((ev) => ({ ev, q: stepsOf(ev.quote), s: ev.source === undefined ? null : stepsOf(ev.source), docs: evidenceRows(ev, reads) }));
   const key = (steps: readonly Step[]) => steps.map((s) => `${s.field}${s.list ? "[]" : ""}`).join(".");
   const excerpt = (text: string, min: number) => {

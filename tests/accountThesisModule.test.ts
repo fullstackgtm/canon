@@ -44,6 +44,7 @@ test("queued account research applies its evidence gate before publishing and ke
   t.after(() => { if (previous === undefined) delete process.env.MODULE_AI_MODEL; else process.env.MODULE_AI_MODEL = previous; });
   const h = await desk();
   await h.call("writeThesis", { companyId: "acc_1", offer: "Lumen: creative analytics" });
+  await assert.rejects(h.call("writeThesis", { companyId: "acc_1", offer: "Lumen: creative analytics" }));
   await h.drain();
   const run = await h.view("runs.one", { key: "acc_1" });
   assert.equal(run.data.state, "ready", run.data.error);
@@ -85,4 +86,39 @@ test("a refused ad source leaves a reason and web evidence still publishes a the
   assert.equal(thesis.data.adResearch.skipped, "provider failed");
   assert.equal(thesis.data.adResearch.pages.length, 0);
   assert.ok(thesis.data.evidence.some((e: { verified: boolean }) => e.verified));
+});
+
+test("workspace method proposals require a strategy editor and human approval before research", async (t) => {
+  const previous = process.env.MODULE_AI_MODEL;
+  process.env.MODULE_AI_MODEL = "fake";
+  t.after(() => { if (previous === undefined) delete process.env.MODULE_AI_MODEL; else process.env.MODULE_AI_MODEL = previous; });
+  const h = await desk();
+  await assert.rejects(h.call("beginProposal", {}));
+  Object.assign(h.user, { role: "admin" });
+  await h.db.patch("member", { role: "admin" });
+  await h.call("beginProposal", {});
+  await h.drain();
+  const methods = await h.view("methods.all") as any[];
+  const proposals = methods.filter(m => m.data.status === "proposed");
+  assert.equal(proposals.length, 2, JSON.stringify(h.db.rows("moduleDocs").filter(d => d.collection === "proposals")));
+  await h.call("editMethod", { key: "own-job-posts", params: "reliability" });
+  await h.call("writeThesis", { companyId: "acc_1", offer: "Lumen: incident alerting" });
+  await h.drain();
+  const jobRun = await h.view("runs.one", { key: "acc_1" });
+  assert.equal(jobRun.data.jobQuery, "acme.test");
+  assert.equal(jobRun.data.jobs.length, 0);
+  const first = await h.view("theses.one", { key: "acc_1" });
+  assert.ok(first.data.researchPlan.every((m: {key: string}) => !proposals.some(p => p.key === m.key)));
+  h.asAgent("claude");
+  await assert.rejects(h.call("approveMethod", { key: proposals[0].key }));
+  h.asAgent(null);
+  await h.call("approveMethod", { key: proposals[0].key });
+  for (const builtin of methods.filter(m => m.data.origin === "builtin")) await h.call("retireMethod", { key: builtin.key });
+  await h.call("writeThesis", { companyId: "acc_1", offer: "Lumen: incident alerting" });
+  await h.drain();
+  const thesis = await h.view("theses.one", { key: "acc_1" });
+  assert.equal(thesis.data.version, 2);
+  assert.deepEqual(thesis.data.methods, [proposals[0].key]);
+  assert.ok(thesis.data.researchPlan[0].params[0].includes("Acme incident review"));
+  assert.equal(thesis.data.adResearch.pages.length, 0);
 });
