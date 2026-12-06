@@ -13,6 +13,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { toast } from "@/lib/toast";
 import { cn, getErrorMessage } from "@/lib/utils";
+import { AddablePages, AddedPages } from "./built-in-pages";
 import { pageRows, personalPageRows, standaloneHref, type PageRow } from "./page-map";
 import { PointRow, type Offered } from "./point-row";
 import { GithubConnections } from "./recipe-github";
@@ -191,6 +192,7 @@ export default function CustomizationPage() {
             <Layer tone="border-l-chart-5" title="Modules" who="Everyone" count={modules?.modules.length}
               action={view.canEdit && <button type="button" className={btn} onClick={() => setTab("browse")}>Add a module</button>}>
               <InstalledModules onInstall={setInstallingModule} onBrowse={() => setTab("browse")} />
+              <AddedPages canEdit={view.canEdit} />
               {modulePages.length > 0 && (
                 <ul className={cn(list, "mt-2")}>
                   {modulePages.map((m) => (
@@ -269,6 +271,10 @@ export default function CustomizationPage() {
         </>
       ) : (
         <>
+          <Section title="Built into Canon" note="Canon's own pages. Each stays off the sidebar until you add it.">
+            <AddablePages canEdit={view.canEdit} />
+          </Section>
+
           <Section title="Modules from Canon" note="Each adds its own pages under one nav entry. Tiles are sized by how much a module adds; each tick is a page.">
             <CanonModules onUpgrade={setInstallingModule} />
           </Section>

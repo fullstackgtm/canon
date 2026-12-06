@@ -807,6 +807,27 @@ export const FIRST_PARTY: Record<RecipeId, { recipe: CompiledRecipe; extensions:
           "ai-fields",
           "cli-pairing"
         ]
+      },
+      {
+        "key": "navShown",
+        "label": "Added to the sidebar",
+        "help": "Canon pages off the sidebar until you add them. Customization lists them to add or remove.",
+        "group": "Navigation",
+        "kind": "rules",
+        "options": [
+          "icps",
+          "audiences",
+          "linkedin",
+          "runs",
+          "agents",
+          "reports",
+          "automations",
+          "integrations",
+          "canon-fields",
+          "account-hierarchy",
+          "ai-fields",
+          "cli-pairing"
+        ]
       }
     ],
     "defaults": {
@@ -897,7 +918,8 @@ export const FIRST_PARTY: Record<RecipeId, { recipe: CompiledRecipe; extensions:
       "abmEngaged": 40,
       "navHome": "accounts",
       "navHidden": [],
-      "navRepHidden": []
+      "navRepHidden": [],
+      "navShown": []
     },
     "dealPage": [
       {

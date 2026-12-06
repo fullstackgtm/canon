@@ -19,7 +19,8 @@ import { render, type Templates } from "./template.ts";
  */
 export type Bound =
   | { kind: "int" | "number"; min: number; max: number; fallback?: number } | { kind: "ints"; min: number; max: number; maxItems: number }
-  | { kind: "bool" } | { kind: "phrases" } | { kind: "rules" | "levels" | "choice"; options: readonly string[] };
+  | { kind: "bool" } | { kind: "phrases" } | { kind: "levels" | "choice"; options: readonly string[] }
+  | { kind: "rules"; options: readonly string[]; fallback?: readonly string[] };
 
 /** A table's rows as a recipe.md writes them, cell text by lower-cased column: how a contribution stores a table. */
 export type TableCells = ReadonlyArray<Readonly<Record<string, string>>>;
@@ -143,14 +144,21 @@ export type AbmModel = {
  * The pages a workspace can hide from the sidebar and the command palette (src/components/shell/nav.ts). Settings and
  * Recipes always show, so an admin can always undo a change here. The first twelve are the pages Canon can open on.
  */
-export const NAV_PAGES = ["accounts", "people", "icps", "audiences", "my-work", "review", "deals", "reports", "linkedin", "dialer", "runs", "agents", "integrations", "ai-fields", "cli-pairing"] as const;
+export const NAV_PAGES = ["accounts", "people", "icps", "audiences", "my-work", "review", "deals", "reports", "linkedin", "dialer", "runs", "agents", "integrations", "ai-fields", "cli-pairing", "automations", "canon-fields", "account-hierarchy"] as const;
 export type NavPage = (typeof NAV_PAGES)[number];
 /**
  * What navHidden and navRepHidden accept: every page, and `consolidate`, which the sidebar no longer has (its fields
  * moved to each CRM's Fields tab). A customization that still lists it reads as before; the id hides nothing.
  */
 const NAV_HIDEABLE = [...NAV_PAGES.slice(0, 14), "consolidate", ...NAV_PAGES.slice(14)];
+/**
+ * Canon's pages that are off the sidebar until a workspace adds them (src/components/shell/nav.ts MORE_TOOLS): the
+ * sidebar starts as Accounts, People, Opportunities, Settings and Customization.
+ */
+export const NAV_ADDABLE = ["icps", "audiences", "linkedin", "runs", "agents", "reports", "automations", "integrations", "canon-fields", "account-hierarchy", "ai-fields", "cli-pairing"] as const satisfies readonly NavPage[];
 export type NavModel = {
+  /** Canon pages the workspace added to the sidebar; `hidden` and `repHidden` still take a page off. */
+  shown: readonly NavPage[];
   /** Off the nav for everyone; `repHidden` also for reps and other members, while admins and managers still see them. */
   hidden: readonly NavPage[];
   repHidden: readonly NavPage[];
@@ -316,7 +324,7 @@ function modelPoint<V>(def: Def<V>): ModelPoint<V> {
     values: (settings, part) => def.values({
       num: (k) => (settings[k] ?? fallbacks[k]) as number,
       bool: (k) => settings[k] as boolean,
-      list: (k) => settings[k] as readonly string[],
+      list: (k) => (settings[k] ?? fallbacks[k]) as readonly string[],
       ints: (k) => settings[k] as readonly number[],
       text: (k) => settings[k] as string,
       prose: (id) => render(part.prose ?? {}, id, { settings }),
@@ -467,8 +475,8 @@ export const ABM_MODEL = modelPoint<AbmModel>({
 export const NAV_MODEL = modelPoint<NavModel>({
   id: "workspace.nav", title: "Navigation", reads: [],
   description: "Which pages the sidebar shows, to everyone and to reps, and the page Canon opens on.",
-  settings: { navHome: { kind: "choice", options: NAV_PAGES.slice(0, 12) }, navHidden: { kind: "rules", options: NAV_HIDEABLE }, navRepHidden: { kind: "rules", options: NAV_HIDEABLE } },
-  values: (s) => ({ hidden: s.list("navHidden") as NavPage[], repHidden: s.list("navRepHidden") as NavPage[], home: s.text("navHome") as NavPage }),
+  settings: { navHome: { kind: "choice", options: NAV_PAGES.slice(0, 12) }, navHidden: { kind: "rules", options: NAV_HIDEABLE }, navRepHidden: { kind: "rules", options: NAV_HIDEABLE }, navShown: { kind: "rules", options: NAV_ADDABLE, fallback: [] } },
+  values: (s) => ({ shown: s.list("navShown") as NavPage[], hidden: s.list("navHidden") as NavPage[], repHidden: s.list("navRepHidden") as NavPage[], home: s.text("navHome") as NavPage }),
 });
 
 export const MODEL_POINTS = {

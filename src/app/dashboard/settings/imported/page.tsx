@@ -39,8 +39,8 @@ export default function ArrivedOffPage() {
       title="Arrived off"
       description="What the workspace import brought switched off and is still off. Nothing here sends, calls or acts until you turn it on, and each turns on through its own switch, so it runs on what happens from then on."
       controls={
-        <Link href="/dashboard/settings/workspace" className="eyebrow inline-flex items-center gap-1.5 text-muted-foreground hover:text-foreground">
-          <ArrowLeft className="h-3.5 w-3.5" /> Workspace
+        <Link href="/dashboard/settings/data" className="eyebrow inline-flex items-center gap-1.5 text-muted-foreground hover:text-foreground">
+          <ArrowLeft className="h-3.5 w-3.5" /> Import and export
         </Link>
       }
     >

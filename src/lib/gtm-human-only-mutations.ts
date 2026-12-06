@@ -103,6 +103,7 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.recipes.approveProposal": "approving a package settings proposal is the human gate on agent-written methodology; agents propose, never approve",
   "api.recipes.rejectProposal": "deciding a package settings proposal is an admin's call; agents propose, never decide",
   "api.recipes.saveSettings": "package settings change how every deal is drafted, checked and researched; agents propose them and an admin approves",
+  "api.recipes.setNavShown": "which Canon pages every member's sidebar lists is one of the workspace's customization settings; agents propose navShown with canon_customization propose and an admin or manager decides",
   "api.recipes.enableContribution": "turning a package contribution on, such as switching the deal page package, changes every deal page or record for the whole workspace; an admin's call",
   "api.recipes.disableContribution": "turning a package contribution off changes what every record shows or runs for the whole workspace; an admin's call",
   // Customize mode: a person reshapes the deal page in place. Agents propose recipe edits with canon_customization propose_edit.

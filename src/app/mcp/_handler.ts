@@ -73,7 +73,7 @@ export function createCanonMcpHandler({ clientFor, budgetFor, requestedMode = "a
             requestState: `canon-approval:${id}:${token}`,
             inputRequests: { confirm: inputRequired.elicit({ mode: "form", message: `Allow ${tool.name} ${action ?? ""} with ${approvalArgsJson(args).slice(0, 300)}${approvalArgsJson(args).length > 300 ? `… (truncated; ${approvalArgsJson(args).length} characters total)` : ""}?`, requestedSchema: confirmationSchema }) },
           });
-          const url = `${process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/+$/, "") ?? ""}/dashboard/settings/workspace#agent-approvals`;
+          const url = `${process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/+$/, "") ?? ""}/dashboard/settings/approvals`;
           return { pendingActionId: id, status: "pending", mode: pending.mode,
             next: pending.mode === "browser" ? `Ask the user to approve at ${url}, then call canon_approvals with {action:"confirm",args:{id:"${id}"}}.` : `Call canon_approvals with {action:"confirm",args:{id:"${id}"}} to execute the stored call once.` };
         }
