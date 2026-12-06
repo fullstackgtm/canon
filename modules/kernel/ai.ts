@@ -1,3 +1,4 @@
+import { accountThesisFixture } from "./aiTestFixtures.ts";
 /**
  * Hosted AI steps (docs/modules.md, "Hosted AI steps"): a call that declares `ai` has no code. Canon reads its plan as
  * the caller, asks the caller's model (their ChatGPT plan; Canon's model on credits without one) for the fields of one
@@ -276,7 +277,7 @@ export function aiPrompt(a: { module: string; label: string; ai: AiDecl; reads: 
     ...Object.entries(a.ai.choices ?? {}).map(([path, ch]) => `Each ${path} is the ${ch.field ?? "key"} of one ${ch.read} record.`),
     "Answer by calling the tool once.",
   ];
-  return `${rules.join("\n")}\n\nInstructions:\n${a.ai.prompt.trim()}\n\n${fence}\n${data}\nEND-${fence}`;
+  return `${rules.join("\n")}\n\nInstructions:\n${a.ai.prompt.replace(/^\[test-fixture:[a-z-]+\]\s*/, "").trim()}\n\n${fence}\n${data}\nEND-${fence}`;
 }
 
 /** A quote or choice the gate dropped: where it was in the answer, what it said, and why. */
@@ -377,6 +378,7 @@ export function gateAnswer(ai: AiDecl, schema: ObjectValidator, raw: unknown, re
  * and naming it; each choice its first allowed value; other text says no AI ran. So a run passes the gate end to end.
  */
 export function fakeAnswer(ai: AiDecl, schema: ObjectValidator, reads: Record<string, ReadValue>, choices: Record<string, string[]>): Record<string, unknown> {
+  if (ai.prompt.startsWith("[test-fixture:account-thesis]")) return accountThesisFixture(reads);
   const evidence = (ai.evidence ?? []).map((ev) => ({ ev, q: stepsOf(ev.quote), s: ev.source === undefined ? null : stepsOf(ev.source), docs: evidenceRows(ev, reads) }));
   const key = (steps: readonly Step[]) => steps.map((s) => `${s.field}${s.list ? "[]" : ""}`).join(".");
   const excerpt = (text: string, min: number) => {
