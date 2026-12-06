@@ -1,3 +1,4 @@
+import { readActionSources } from "./lib/modules/actionReads";
 /**
  * Modules' background work (docs/modules.md, "Jobs, watches and schedules"), run by Canon as the module's system
  * principal:
@@ -408,7 +409,9 @@ async function runBatch(ctx: ActionCtx, orgId: Id<"organizations">, moduleId: st
     snap = await ctx.runQuery(internal.modules.callPlan, { module: moduleId, call, args, system: orgId, canon: true, epoch: revision.epoch });
     await readRecordsOf(ctx, snap, snap.reads, orgId);
     await readTreesOf(ctx, snap, snap.reads, orgId);
-    const result = await runModuleCall(ctx, snap.bundle!, { isolate: snap.isolate, call, ctx: { now: Date.now(), caller: snap.caller, args, workspace: snap.workspace }, reads: snap.reads });
+    const reads = { ...snap.reads };
+    await readActionSources(ctx, moduleId, snap, reads, () => ctx.runQuery(internal.modules.callPlan, { module: moduleId, call, args, system: orgId, canon: true, epoch: revision.epoch }));
+    const result = await runModuleCall(ctx, snap.bundle!, { isolate: snap.isolate, call, ctx: { now: Date.now(), caller: snap.caller, args, workspace: snap.workspace }, reads });
     if (!result.ok) throw new ConvexError(`${snap.label} failed in the module's code (${result.error.kind}): ${result.error.message}`);
     const problems = outputProblems(result.value);
     if (problems.length) throw new ConvexError(`${snap.label} returned writes Canon can't apply: ${problems.slice(0, 5).join("; ")}.`);

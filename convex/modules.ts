@@ -813,7 +813,7 @@ async function runCall(ctx: ActionCtx, a: CallArgs, system?: Id<"organizations">
   // A background step reads as its member with no session: report reads and team aggregates read as a signed-in person.
   if (who && (Object.keys(snap.reports ?? {}).length || Object.keys(snap.aggregates ?? {}).length)) throw new ConvexError(`${snap.label} reads a report or a team aggregate, which runs only for a signed-in person.`);
   // A report read: an aggregate over every doc the caller reads, from the record service, as any report runs.
-  const readAdmission = Object.keys(snap.meContexts ?? {}).length || Object.keys(snap.socialSearches ?? {}).length || Object.keys(snap.webPages ?? {}).length || Object.keys(snap.webSearches ?? {}).length || Object.keys(snap.marketSamples ?? {}).length || Object.keys(snap.canonFence ?? {}).length || Object.keys(snap.dealCompanies ?? {}).length ? { args: given, revision: snap.revision, webPages: snap.webPages ?? {}, canonFence: snap.canonFence ?? {}, fence: actionReadFence(snap) } : undefined;
+  const readAdmission = Object.keys(snap.meContexts ?? {}).length || Object.keys(snap.socialSearches ?? {}).length || Object.keys(snap.webWatches ?? {}).length || Object.keys(snap.webPages ?? {}).length || Object.keys(snap.webSearches ?? {}).length || Object.keys(snap.marketSamples ?? {}).length || Object.keys(snap.canonFence ?? {}).length || Object.keys(snap.dealCompanies ?? {}).length ? { args: given, revision: snap.revision, webPages: snap.webPages ?? {}, canonFence: snap.canonFence ?? {}, fence: actionReadFence(snap) } : undefined;
   const reads = structuredClone(snap.reads);
   for (const [name, spec] of Object.entries(snap.reports ?? {})) {
     const run = await runReport(ctx, { module: a.module, spec });

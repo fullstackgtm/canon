@@ -5,6 +5,12 @@ export function accountThesisFixture(reads: Record<string, ReadValue>): Record<s
   const page = (reads.pages as Array<{ url: string; text: string }> ?? [])[0];
   const ad = (reads.ads as { pages?: Array<{ metricLine: string; url: string }> } | undefined)?.pages?.[0];
   return {
+    watchNext: Array.from({ length: 3 }, (_, i) => {
+      const run = reads.run as { data?: Record<string, unknown> } | undefined;
+      const plan = run?.data?.researchPlan as Array<{ key: string; source: string; skipped: string }> | undefined;
+      const method = plan?.find(m => !m.skipped && m.source === "web.search") ?? plan?.find(m => !m.skipped);
+      return { methodKey: method?.key ?? "executive-and-earnings", lookFor: `Test fixture: purchasing mandate changes ${i + 1}`, meaning: "weakens", evidenceUrl: method?.source === "jobs" || method?.source === "ads.library" ? "" : page?.url ?? "" };
+    }),
     trigger: "Test fixture: inventory replenishment decisions span manufacturing teams. No AI ran.",
     strength: "indirect",
     ownerPersona: "Test fixture: operations manager",
