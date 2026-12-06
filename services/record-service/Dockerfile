@@ -6,7 +6,7 @@ ENV GIT_SHA=$RELEASE_GIT_SHA
 WORKDIR /app
 ENV NODE_ENV=production
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+RUN npm ci --omit=dev && ./node_modules/.bin/claude --version && npm cache clean --force
 COPY tsconfig.json ./
 COPY src ./src
 COPY scripts ./scripts

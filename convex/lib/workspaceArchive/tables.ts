@@ -142,6 +142,7 @@ export const ARCHIVE_TABLES = {
   mcpApprovalPolicy: data("by_orgId"),
   pendingActions: local("Approvals are bound to the original authenticated workspace and must never replay after import"),
   agentConnections: identity("which OAuth clients signed in as a member"),
+  claudeAuth: secret("Claude setup tokens encrypted with this deployment's key"),
   chatgptAuth: secret("ChatGPT tokens encrypted with this deployment's key"),
   acquisitionCheckpoints: local("traversal checkpoints for paired CLIs"),
   cliArtifacts: data("by_org_kind_key"),

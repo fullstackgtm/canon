@@ -1,4 +1,5 @@
 // HTTP layer: auth, routing, zod validation, metrics, graceful shutdown.
+import { createClaudeCodeRunner } from "./claudeCode.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { timingSafeEqual, createHash } from "node:crypto";
 import { randomUUID } from "node:crypto";
@@ -113,12 +114,12 @@ async function writeFileAtomic(file: string, data: string): Promise<void> {
 
 const MAX_BODY = 32 * 1024 * 1024;
 
-async function readBody(req: IncomingMessage): Promise<unknown> {
+async function readBody(req: IncomingMessage, maxBytes = MAX_BODY): Promise<unknown> {
   let size = 0;
   const chunks: Buffer[] = [];
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > MAX_BODY) throw new HttpError(413, "body too large");
+    if (size > maxBytes) throw new HttpError(413, "body too large");
     chunks.push(chunk);
   }
   const text = Buffer.concat(chunks).toString("utf8");
@@ -163,6 +164,22 @@ export function createApp(cfg: Config) {
   const routes: Route[] = [];
   const wsRoute = (method: string, path: string, name: string, handler: Handler) =>
     routes.push({ method, pattern: new RegExp(`^/v1/workspaces/([^/]+)/${path}$`), name, handler, workspace: true });
+
+  const runClaude = createClaudeCodeRunner();
+  routes.push({ method: "POST", pattern: /^\/v1\/claude-code\/run$/, name: "claudeCode.run", workspace: false,
+    handler: async ({ req }) => {
+      const signal = new AbortController();
+      const cancel = () => signal.abort();
+      const socket = req.socket;
+      socket.once("close", cancel);
+      if (socket.destroyed) cancel();
+      try {
+        return await runClaude(await readBody(req, 1024 * 1024), signal.signal);
+      } finally {
+        socket.off("close", cancel);
+      }
+    },
+  });
 
   routes.push({ method: "POST", pattern: /^\/v1\/research\/prepare$/, name: "research.prepare", workspace: false,
     handler: async ({ body }) => research.prepare(parse(PrepareResearchBody, await body())) });

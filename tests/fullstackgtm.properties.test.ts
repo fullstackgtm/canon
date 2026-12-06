@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
+import { forcedToolCall } from "../engine/src/llm.ts";
 import { auditSnapshot, defaultPolicy } from "../engine/src/audit.ts";
 import { applyPatchPlan } from "../engine/src/connector.ts";
 import { scoreProspectAgainstIcp } from "../engine/src/icp.ts";
@@ -59,6 +60,30 @@ test("count-ordered aggregates retain the largest groups and count every matchin
     }
     assert.deepEqual(total, [returned + omitted]);
     assert.deepEqual(total, [rows.length]);
+  }, settings);
+});
+
+test("Claude tool calls reject schema violations and retry once", async () => {
+  await hegel.testAsync(async (tc) => {
+    const answer = tc.draw(label);
+    const bad = tc.draw(gs.sampledFrom(["not json", "{}", '{"answer":5}', '{"answer":"valid","extra":true}']));
+    const recovers = tc.draw(gs.booleans());
+    let attempts = 0;
+    const result = forcedToolCall("Describe the account", "answer", {
+      type: "object", properties: { answer: { type: "string" } }, required: ["answer"], additionalProperties: false,
+    }, "sonnet", {
+      provider: "claude-code", apiKey: "test-plan-token",
+      claudeCode: { baseUrl: "https://records.example.test", serviceToken: "service-token", userId: "test-user" },
+      fetchImpl: async (input, init) => {
+        assert.equal(input, "https://records.example.test/v1/claude-code/run");
+        assert.equal(init?.redirect, "error");
+        attempts += 1;
+        return Response.json({ text: attempts === 2 && recovers ? JSON.stringify({ answer }) : bad });
+      },
+    });
+    if (recovers) assert.deepEqual(await result, { answer });
+    else await assert.rejects(result, /invalid structured response/);
+    assert.equal(attempts, 2);
   }, settings);
 });
 

@@ -1,24 +1,23 @@
+import { fromJSONSchema } from "zod";
 import { getCredential } from "./credentials.ts";
 import type { CallInsightType, ExtractedCallInsight } from "./calls.ts";
 import { CALL_TYPE_IDS, type CallType } from "./callTypes.ts";
 import { readSseEvents } from "./portable/sse.ts";
 
 /**
- * LLM-powered call extraction and scoring. Bring-your-own-key, three providers
- * (Anthropic, OpenAI, and a user's own ChatGPT subscription via the Codex
- * backend — see chatgptAuth.ts), raw fetch — no SDK dependency, mirroring how the CRM
- * connectors talk to their APIs. Constrained tool calls keep the output in
+ * LLM-powered call extraction and scoring using API keys or a connected AI plan. Constrained tool calls keep the output in
  * the same canonical insight shape as the deterministic engine, with
  * mandatory verbatim-quote evidence; every insight is provenance-marked with
  * the extractor that produced it.
  */
 
-export type LlmProvider = "anthropic" | "openai" | "chatgpt";
+export type LlmProvider = "anthropic" | "openai" | "chatgpt" | "claude-code";
 
 export type LlmCredential = { provider: LlmProvider; apiKey: string; source: "env" | "stored" };
 
 export const DEFAULT_MODELS: Record<LlmProvider, string> = {
   anthropic: "claude-haiku-4-5",
+  "claude-code": "sonnet",
   openai: "gpt-4o-mini",
   // Small, fast tier on the ChatGPT (Codex) backend. Override per deployment
   // with CHATGPT_MODEL; the backend only serves the Codex model catalog.
@@ -132,6 +131,8 @@ export type LlmCallOptions = {
   chatgptBaseUrl?: string;
   chatgptReasoningEffort?: "low";
   chatgptSignal?: AbortSignal;
+  claudeCode?: { userId: string; baseUrl: string; serviceToken: string };
+  claudeCodeSignal?: AbortSignal;
   /** Optional OpenAI-compatible streaming telemetry. Raw reasoning text is
    * deliberately not exposed; only provider-authored summaries and activity. */
   onReasoningSummary?: (summary: string) => void;
@@ -444,10 +445,14 @@ export async function forcedToolCall(
   options: LlmCallOptions,
 ): Promise<unknown> {
   const fetchImpl = options.fetchImpl ?? fetch;
+  if (options.provider !== "claude-code" && options.apiKey.startsWith("sk-ant-oat")) {
+    throw new Error("Claude setup tokens require the Claude Code runner.");
+  }
   if (options.provider === "chatgpt") {
     return chatgptToolCall(fetchImpl, prompt, toolName, schema, model, options);
   }
   if (options.imageUrls?.length) throw new Error("Image references require a connected ChatGPT plan.");
+  if (options.provider === "claude-code") return claudeCodeToolCall(fetchImpl, prompt, schema, model, options);
   if (options.provider === "anthropic") {
     const anthropicUrl = resolveLlmUrl(options.anthropicBaseUrl, ANTHROPIC_URL, "/v1/messages");
     const response = await llmFetch(fetchImpl, anthropicUrl, {
@@ -541,6 +546,69 @@ async function streamOpenAiToolCall(
   }
   if (!argumentsJson) throw new Error("OpenAI-compatible model returned no streamed tool call — try again or a different --model.");
   return JSON.parse(argumentsJson);
+}
+
+async function claudeCodeToolCall(
+  fetchImpl: typeof fetch,
+  prompt: string,
+  schema: object,
+  model: string,
+  options: LlmCallOptions,
+): Promise<unknown> {
+  const runner = options.claudeCode;
+  if (!runner) throw new Error("Claude Code runner is unavailable.");
+  const validate = fromJSONSchema(schema as Parameters<typeof fromJSONSchema>[0]);
+  const request = `${prompt}\n\nReturn only JSON matching this schema. Do not add Markdown or other text.\n${JSON.stringify(schema)}`;
+  let hint = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const instruction = attempt === 0 ? request : `${request}\nThe previous response was rejected: ${hint} Return one JSON value only, with no code fences.`;
+    let response: Response;
+    try {
+      response = await fetchImpl(`${runner.baseUrl.replace(/\/$/, "")}/v1/claude-code/run`, {
+        method: "POST",
+        redirect: "error",
+        signal: options.claudeCodeSignal,
+        headers: { Authorization: `Bearer ${runner.serviceToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: runner.userId, token: options.apiKey, prompt: instruction, model }),
+      });
+    } catch {
+      throw new Error("Could not reach the Claude Code runner.");
+    }
+    if (response.status === 429) throw new Error("Claude Code is busy. Try again shortly.");
+    if (response.status === 504) throw new Error("Claude Code timed out. Try again.");
+    if (!response.ok) throw new Error("Claude Code could not complete the request. Check your plan or reconnect your token.");
+    const result = (await response.json().catch(() => null)) as { text?: unknown } | null;
+    // A response that echoes the token is fatal: never send the token again.
+    if (typeof result?.text !== "string" || result.text.includes(options.apiKey)) {
+      throw new Error("Claude Code returned an invalid response.");
+    }
+    let value: unknown;
+    try {
+      value = dropNulls(JSON.parse(stripJsonFence(result.text)));
+    } catch {
+      hint = "it was not valid JSON.";
+      continue;
+    }
+    const checked = validate.safeParse(value);
+    if (checked.success) return checked.data;
+    hint = `it did not match the schema (${checked.error.issues.slice(0, 3).map((issue) => issue.path.join(".") || "root").join(", ")}).`;
+  }
+  throw new Error("Claude Code returned an invalid structured response. Try again.");
+}
+
+/** Claude often wraps JSON in one Markdown fence even when told not to. */
+export function stripJsonFence(text: string): string {
+  const match = /^\s*```(?:json)?\s*\n([\s\S]*?)\n?```\s*$/i.exec(text);
+  return match ? match[1] : text;
+}
+
+/** Optional fields come back as null; callers' schemas treat them as absent. */
+function dropNulls(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(dropNulls);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== null).map(([key, item]) => [key, dropNulls(item)]));
+  }
+  return value;
 }
 
 const CHATGPT_CODEX_URL = "https://chatgpt.com/backend-api/codex";
@@ -754,6 +822,9 @@ export async function validateLlmKey(
   apiKey: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ ok: boolean; detail: string }> {
+  if (provider === "claude-code" || apiKey.startsWith("sk-ant-oat")) {
+    return { ok: false, detail: "Connect Claude setup tokens through Integrations → Claude." };
+  }
   const url = provider === "anthropic" ? "https://api.anthropic.com/v1/models" : "https://api.openai.com/v1/models";
   const headers: Record<string, string> =
     provider === "anthropic"

@@ -82,6 +82,7 @@ export function useIntegrationStatuses(): Record<IntegrationKey, IntegrationStat
   const slack = useQuery(api.agentSlack.status);
   const granola = useQuery(api.granola.status);
   const chatgpt = useQuery(api.chatgptAuth.status);
+  const claude = useQuery(api.claudeAuth.status);
 
   const linkedinAccount = linkedin?.account;
   const linkedinDetail = linkedinAccount ? [linkedinAccount.profileName, readingLabel("messages", [readStateOf(linkedinAccount.intake)])].filter(Boolean).join(" · ") : undefined;
@@ -147,6 +148,10 @@ export function useIntegrationStatuses(): Record<IntegrationKey, IntegrationStat
           label: granola.lastSyncStatus === "error" ? "Check failed" : `Checked ${formatRelativeTime(granola.lastSyncAt ?? undefined)}`,
           detail: readingLabel("meetings", [granolaReadState(granola)]),
         },
+    claude:
+      claude === undefined ? LOADING
+      : claude?.status === "connected" ? { tone: "connected", label: "Connected", detail: `Token ending in ${claude.last4}` }
+      : { tone: "off", label: "Not connected" },
     chatgpt:
       chatgpt === undefined ? LOADING
       : chatgpt === null || chatgpt.status === "signed-out" ? { tone: "off", label: "Not connected" }
@@ -213,11 +218,11 @@ export function IntegrationMark({ integration, size = "md" }: { integration: Int
       aria-hidden
       className={cn(
         "flex shrink-0 items-center justify-center border border-border font-mono font-semibold text-foreground",
-        failed ? "bg-muted" : "bg-white p-1",
+        failed || !def.logo ? "bg-muted" : "bg-white p-1",
         size === "md" ? "size-8 text-[11px]" : "size-11 p-1.5 text-sm",
       )}
     >
-      {failed ? (
+      {failed || !def.logo ? (
         def.mark
       ) : (
         // eslint-disable-next-line @next/next/no-img-element -- tiny static logos; next/image would need SVGs allowed
