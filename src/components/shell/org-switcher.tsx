@@ -185,7 +185,6 @@ function NewWorkspaceDialog({
               id="new-workspace-name"
               autoFocus
               maxLength={100}
-              placeholder="e.g. The Trade Desk test"
               value={name}
               onChange={(e) => setName(e.target.value)}
             />
