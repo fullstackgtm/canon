@@ -1,3 +1,4 @@
+import { isListPage } from "../recipes/blocks.ts";
 /**
  * A workspace's own recipes (docs/recipes.md, "Customizing in the app"). Customize copies a recipe, first-party or
  * installed, into a package whose source is the workspace; its recipe.md is then edited in the app and each save is
@@ -476,7 +477,7 @@ export const personal = query({
     if (!caller) return null;
     const base = await pageBase(ctx, caller.user.orgId, args.recipeId, targetFor(args.object));
     let layer = await personalPage(ctx, caller.user, targetFor(args.object), args.recipeId);
-    if (!layer && targetFor(args.object).point === "workspace.pages") {
+    if (!layer && !isListPage(args.object) && targetFor(args.object).point === "workspace.pages") {
       for (const source of await ownLayers(ctx, caller.user)) {
         const candidate = await personalPage(ctx, caller.user, source.target, source.recipeId);
         if (candidate?.recipe.workspacePages?.some((p) => p.slug === args.object) && !candidate.basePages.includes(args.object)) {
@@ -534,10 +535,10 @@ export const workflowBases = internalQuery({
     const { recipe, plays } = await orgRecipe(ctx, user.orgId);
     const fallback = recipe.id;
     const targets = new Map<string, string>([["deal", fallback], ["account", "canon-base"], ["contact", "canon-base"]]);
-    for (const row of await enabledFor(ctx, user.orgId, "workspace.pages")) targets.set(row.contribution.key, row.recipe.id);
+    for (const row of await enabledFor(ctx, user.orgId, "workspace.pages")) if (!isListPage(row.contribution.key)) targets.set(row.contribution.key, row.recipe.id);
     for (const layer of await ownLayers(ctx, user)) {
       const resolved = await personalPage(ctx, user, layer.target, layer.recipeId);
-      for (const page of resolved?.recipe.workspacePages ?? []) if (!resolved!.basePages.includes(page.slug) || layer.target.key === page.slug) targets.set(page.slug, layer.recipeId);
+      for (const page of resolved?.recipe.workspacePages ?? []) if (!isListPage(page.slug) && (!resolved!.basePages.includes(page.slug) || layer.target.key === page.slug)) targets.set(page.slug, layer.recipeId);
     }
     const access = await accessFor(ctx, user);
     for (const row of await customObjectRows(ctx, user.orgId)) {

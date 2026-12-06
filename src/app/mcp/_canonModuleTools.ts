@@ -44,6 +44,7 @@ const moduleTools: CanonTool[] = [
       outbox: q(api.outbound.outbox, "{ module, about? (\"<collection>/<key>\": what one doc caused), states? } -> [{ id, at, channel: email | slack | webhook, to, subject, text, state, reason, error, providerId }]: what the module sent or will send that your person sees (docs/modules.md, \"Outbound\"); approving, cancelling or sending one now is a person's, on the module's page"),
       email_choice: m(api.outbound.setEmailChoice, "{ moduleId, mode: instant | digest | off } -> null: how your person wants a module's notices emailed: each one as it happens, a daily digest, or not at all"),
       mark_read: m(api.notifications.markRead, "{ ids?: [notification id], all?: true } -> how many it marked read: your person's notifications, the ones named or all"),
+      readiness: readAction(api.modules.readiness, "{} -> { modules: { <catalog slug>: { score 0..1, blocker, rows: [{ source, label, kind: data | module | feed, count, field?, fieldLabel?, filled?, ok }] } } }: how much of what each module Canon ships reads this workspace already has, as your person's role sees it, and the biggest gap (a missing module or feed, no records yet, or a field filled on few of them); use it to pick a module that will work on day one"),
       preview_install: readAction(api.modules.previewInstall, "{ source: \"github:owner/repo[/path]@ref\" } -> what installing it would add: its collections, pages and ops (installs nothing; installing and turning a module on are for an admin or manager on the Customization page)"),
     },
   ),

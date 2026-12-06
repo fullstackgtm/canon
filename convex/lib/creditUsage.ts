@@ -47,3 +47,24 @@ export function dailyUsage(rows: UsageRow[], now: number, paidNow: number, allow
     return { at, used, added, available, cumulative, entries: today.length };
   });
 }
+
+/** Available monthly budget includes reservations as spend until released. */
+export function capRoom(cap: number | undefined, used: number): number {
+  return cap === undefined ? Infinity : Math.max(0, cap - used);
+}
+
+export function creditAction(note: string): string {
+  if (/research|answer/i.test(note)) return "Research";
+  if (/email.*(find|verif)|verified.*email/i.test(note)) return "Email finding";
+  if (/linkedin|invite/i.test(note)) return "LinkedIn";
+  if (/send|sent/i.test(note)) return "Sending";
+  if (/contact|people/i.test(note)) return "People search";
+  if (/market|company|profile/i.test(note)) return "Company discovery and profiles";
+  return "Other";
+}
+
+/** Quoting also neutralizes spreadsheet formulas in downloaded notes and refs. */
+export function ledgerCsvCell(value: string | number): string {
+  const text = String(value);
+  return '"' + (/^[=+@\-\t\r]/.test(text) && typeof value === "string" ? "'" : "") + text.replaceAll('"', '""') + '"';
+}

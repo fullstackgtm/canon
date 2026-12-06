@@ -18,14 +18,14 @@ test("standalone pages parse, contribute independently, and edit through the exi
   const md = edit(empty, { op: "addSection", object: "open-deals", component: "table", title: "Deals", before: null, query });
   const parsed = parseRecipe(md);
   assert.deepEqual(parsed.problems, []);
-  assert.deepEqual(parsed.recipe.workspacePages?.[0], { slug: "open-deals", title: "Open deals", icon: "chart", nav: "main", sections: [{ component: "table", title: "Deals", query }] });
+  assert.deepEqual(parsed.recipe.workspacePages?.find((page) => page.slug === "open-deals"), { slug: "open-deals", title: "Open deals", icon: "chart", nav: "main", sections: [{ component: "table", title: "Deals", query }] });
   const renamed = edit(md, { op: "renameSection", object: "open-deals", section: { component: "table" }, title: "Pipeline" });
   assert.equal(renamed, md.replace("## Deals {section=table}", "## Pipeline {section=table}"));
   const layout = describeLayout(md, "open-deals");
   assert.ok(!("error" in layout));
   assert.ok(layout.addable.includes("metric"));
   assert.ok(!layout.addable.includes("detail"));
-  const offers = contributionsOf(recipeOf(parsed.recipe, [])).filter((c) => c.point === "workspace.pages");
+  const offers = contributionsOf(recipeOf(parsed.recipe, [])).filter((c) => c.point === "workspace.pages" && c.key === "open-deals");
   assert.equal(offers[0].key, "open-deals");
   assert.deepEqual(planEnable(pointOf("workspace.pages"), [], offers[0]), { ok: true, off: [] });
   assert.equal(planEnable(pointOf("workspace.pages"), [{ ...offers[0], recipeId: "other" }], offers[0]).ok, false);

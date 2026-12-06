@@ -13,7 +13,7 @@ export function RecipesSubpage({ title, description, children, compact = false }
       compact={compact}
       description={description}
       controls={
-        <Link href="/dashboard/customization" className="eyebrow inline-flex items-center gap-1.5 text-muted-foreground hover:text-foreground">
+        <Link href="/dashboard/customization?tab=applied" className="eyebrow inline-flex items-center gap-1.5 text-muted-foreground hover:text-foreground">
           <ArrowLeft className="h-3.5 w-3.5" /> Customization
         </Link>
       }

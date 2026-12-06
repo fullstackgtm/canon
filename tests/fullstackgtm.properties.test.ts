@@ -529,3 +529,68 @@ test("network mapping reservations cannot exceed the confirmed cap and unchanged
     assert.equal(needsNetworkHistory({ jobs: [{}], fetchedAt: 0, headline }, headline, true, NETWORK_STALE_MS * 2), false);
   }, settings);
 });
+
+
+test("ads exports normalize idempotently, hash equivalent identifiers equally and never return raw identifiers", async () => {
+  const { PLATFORMS, normalizeEmail, normalizePhone, sha256, exportRows, MAX_ROWS } = await import("../modules/examples/ads-audiences/export.ts");
+  await assert.rejects(exportRows(Array.from({ length: MAX_ROWS + 1 }, (_, i) => ({ email: `p${i}@acme.com` })), "linkedin", false), /more than 5,000 rows/);
+  const samples: Array<{ email: string; phone: string }> = [];
+  hegel.test((tc) => {
+    const email = `${tc.draw(label)}.${tc.draw(label)}@gmail.com`;
+    const phone = `+1202${tc.draw(gs.integers({ minValue: 1000000, maxValue: 9999999 }))}`;
+    for (const platform of PLATFORMS) {
+      for (const raw of [email, `  ${email.toUpperCase()} `, "bad", ""]) {
+        const normalized = normalizeEmail(raw, platform);
+        assert.equal(normalizeEmail(normalized, platform), normalized);
+      }
+      for (const raw of [phone, ` ${phone.slice(0, 2)} (${phone.slice(2, 5)}) ${phone.slice(5)} `, "202-555-0100", ""]) {
+        const normalized = normalizePhone(raw);
+        assert.equal(normalizePhone(normalized), normalized);
+      }
+    }
+    samples.push({ email, phone });
+  }, settings);
+  assert.equal(await sha256("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  assert.equal(normalizeEmail("A.B@GMAIL.COM", "google"), "ab@gmail.com");
+  assert.equal(normalizeEmail("A.B@GMAIL.COM", "meta"), "a.b@gmail.com");
+  assert.equal(normalizePhone("+1 (202) 555-0100"), "+12025550100");
+  assert.equal(normalizePhone("2025550100"), "");
+  assert.equal((await exportRows([{ phone: "+12025550100" }], "meta", false)).rows[0].phone, await sha256("12025550100"));
+  for (const platform of PLATFORMS) {
+    const person = { additionalEmails: ["personal@example.com"], additionalPhones: ["+12025550100"] };
+    assert.equal((await exportRows([person], platform, false)).usable, 0);
+    assert.equal((await exportRows([person], platform, true)).usable, 1);
+  }
+  for (const { email, phone } of samples) for (const platform of PLATFORMS) {
+    const a = await exportRows([{ email, phone }], platform, false);
+    const b = await exportRows([{ email: ` ${email.toUpperCase()} `, phone: ` ${phone.slice(0, 2)} (${phone.slice(2, 5)}) ${phone.slice(5)} ` }], platform, false);
+    assert.deepEqual(a, b);
+    for (const row of a.rows) for (const cell of Object.values(row)) assert.match(cell, /^(?:[a-f0-9]{64})?$/);
+  }
+});
+
+test("credit reservations and charges never exceed the monthly cap; releasing a hold returns exactly its reservation", async () => {
+  const { loadConvex, memoryDb } = await import("./convexHandlers.ts");
+  const f = loadConvex(["credits.ts"])["credits.ts"];
+  await hegel.testAsync(async tc => {
+    const cap = tc.draw(amount);
+    const db = memoryDb({ organizations: [{ _id: "org", creditUnit: "credits", creditBalanceMicro: 1_000_000, monthlyCreditCapMicro: cap }] });
+    const ctx = { db, scheduler: { runAfter: async () => null } };
+    const steps = tc.draw(gs.arrays(gs.record({ amount: amount, hold: gs.booleans(), release: gs.booleans() }), { minSize: 1, maxSize: 12 }));
+    for (const [i, step] of steps.entries()) {
+      const before = structuredClone(await db.get("org"))!;
+      const args = { orgId: "org", ref: `step${i}`, amountMicro: step.amount, note: "Research" };
+      const ok = step.hold ? (await f.hold.handler(ctx, args)).ok : await f.charge.handler(ctx, args);
+      assert.ok(Number((await db.get("org"))!.creditSpendMicro ?? 0) <= cap);
+      if (ok && step.hold && step.release) {
+        await f.settle.handler(ctx, { ref: args.ref, chargeMicro: 0 });
+        const after = (await db.get("org"))!;
+        assert.equal(after.creditSpendMicro ?? 0, before.creditSpendMicro ?? 0);
+        assert.equal(after.creditBalanceMicro, before.creditBalanceMicro);
+        assert.equal(after.freeCreditsUsedMicro ?? 0, before.freeCreditsUsedMicro ?? 0);
+      }
+      const debits = db.rows("creditLedger").reduce((sum, r) => sum - Number(r.amountMicro), 0);
+      assert.equal(debits, (await db.get("org"))!.creditSpendMicro ?? 0);
+    }
+  }, settings);
+});

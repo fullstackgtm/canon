@@ -6,6 +6,7 @@ import { runInNewContext } from "node:vm";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import { listPageBlocks } from "./support/listToolbar.ts";
 import * as contactTable from "../src/lib/contact-table.ts";
 import { SAFE_STUBS } from "./support/safeStubs.ts";
 
@@ -28,7 +29,7 @@ const stubs: Record<string, unknown> = {
     api: { objects: { describe: "describe" }, records: {}, usage: {}, researchSessions: {}, users: {} },
   },
   "@/components/dashboard": {
-    ViewFrame: ({ title, actions, controls, children }: { title: string; actions: { id: string; label: string; onClick: () => void }[]; controls: ReactNode; children: ReactNode }) => createElement("div", null, createElement("h1", null, title), actions.map((action) => createElement("button", { key: action.id, onClick: action.onClick }, action.label)), controls, children),
+    ViewFrame: ({ title, actions, controls, children }: { title: string; actions: { id: string; label: string; onClick: () => void }[]; controls: (clearFilters: ReactNode) => ReactNode; children: ReactNode }) => createElement("div", null, createElement("h1", null, title), actions.map((action) => createElement("button", { key: action.id, onClick: action.onClick }, action.label)), controls(null), children),
       ReadFailure: empty,
       SelectionBar: empty,
     EmptyState: empty,
@@ -40,7 +41,7 @@ const stubs: Record<string, unknown> = {
   },
   "@/lib/toast": { toast: { error: empty } },
   "@/lib/utils": { getErrorMessage: String },
-  "@/components/ui/select": { SelectField: ({ options, value, disabled, "aria-label": label }: { options: { value: string; label: ReactNode }[]; value: string; disabled?: boolean; "aria-label"?: string }) => createElement("button", { type: "button", role: "combobox", "aria-label": label, disabled }, options.find((o) => o.value === value)?.label) },
+  "@/components/records/list-page-blocks": listPageBlocks,
   "@/components/research/ai-cell": { AiCell: empty, useContactAiFields: () => [], useContactAnswers: () => ({}) },
   "@/components/research/research-menu": { ContactResearchMenu: empty },
   "@/components/research/ai-field-dialog": { AiFieldDialog: empty },

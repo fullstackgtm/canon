@@ -212,3 +212,33 @@ test("a list's live rows show a company only as the member's role sees it", asyn
   assert.equal(await w.hot("users:ana", w.ownerless), null);
   assert.equal((await w.hot("users:admin", w.ownerless)).values.name, "Initech");
 });
+
+test("the emailStatus runs read a page through a dropped record service request, and a read that keeps failing fails the page with none left running", async () => {
+  const { workedEmailStatuses } = loadConvex(["records.ts"])["records.ts"] as unknown as {
+    workedEmailStatuses(client: unknown, orgId: string, cursor?: string): Promise<{ rows: Array<{ recordId: string; emailStatus: string | null }>; nextCursor: string | null }>;
+  };
+  const ids = Array.from({ length: 12 }, (_, i) => `con_${i}`);
+  const client = (down: (id: string, call: number) => boolean) => {
+    const calls = new Map<string, number>();
+    let running = 0;
+    return {
+      running: () => running,
+      listRegister: async () => ({ rows: ids.map((id) => ({ id, stream: `s_${id}` })), nextCursor: null }),
+      getContact: async (_org: string, id: string) => {
+        const call = (calls.get(id) ?? 0) + 1;
+        calls.set(id, call);
+        running++;
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          if (down(id, call)) throw new Error("error sending request");
+          return { id, stream: `s_${id}`, emailStatus: "valid", updatedAt: 1 };
+        } finally { running--; }
+      },
+    };
+  };
+  const flaky = client((id, call) => id === "con_3" && call < 3);
+  assert.deepEqual(Array.from((await workedEmailStatuses(flaky, "org")).rows, (r) => r.recordId), ids);
+  const dead = client((id) => id === "con_3");
+  await assert.rejects(workedEmailStatuses(dead, "org"), /error sending request/);
+  assert.equal(dead.running(), 0);
+});

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { useMutation, useQuery } from "convex/react";
+import { useAction, useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
@@ -27,6 +27,8 @@ export function Signals({ rules, onSelect }: { rules: readonly Rule[]; onSelect:
   const data = useQuery(api.signalWatches.catalog);
   const icps = useQuery(api.icps.list);
   const watch = useMutation(api.signalWatches.watch);
+  const checkFirst = useAction(api.signalWatches.checkFirst);
+  const [checks, setChecks] = useState<Record<string, { scope: string; result: FunctionReturnType<typeof api.signalWatches.checkFirst> }>>({});
   const setScope = useMutation(api.signalWatches.setScope);
   const setStatus = useMutation(api.automations.setStatus);
   const [busy, setBusy] = useState<string | null>(null);
@@ -34,7 +36,7 @@ export function Signals({ rules, onSelect }: { rules: readonly Rule[]; onSelect:
   const [pending, setPending] = useState<Record<string, string>>({});
   if (!data) return null;
   const scopes = [
-    { value: MANUAL, label: "Accounts I run it on" },
+    { value: MANUAL, label: "All accounts (new watches)" },
     ...(icps?.icps ?? []).map((i) => ({ value: String(i._id), label: `ICP: ${i.name}` })),
   ];
   async function run(key: string, fn: () => Promise<unknown>, done: string) {
@@ -50,8 +52,8 @@ export function Signals({ rules, onSelect }: { rules: readonly Rule[]; onSelect:
   }
   const scopeValue = (w: Watching | null) => (w?.scope && "icpId" in w.scope && typeof w.scope.icpId === "string" ? w.scope.icpId : MANUAL);
   const rows = [
-    ...[...data.templates].sort((a, b) => Number(b.suggested) - Number(a.suggested)).map((t) => ({ id: t.key, label: t.label, question: t.question, suggested: t.suggested, jobs: t.source === "job_boards", watching: t.watching })),
-    ...data.custom.map((c) => ({ id: c.slug, label: c.label, question: c.question, suggested: false, jobs: false, watching: c as Watching })),
+    ...[...data.templates].sort((a, b) => Number(b.suggested) - Number(a.suggested)).map((t) => ({ id: t.key, label: t.label, question: t.question, suggested: t.suggested, jobs: t.source === "job_boards", example: t.example, cost: t.cost, watching: t.watching })),
+    ...data.custom.map((c) => ({ id: c.slug, label: c.label, question: c.question, suggested: false, jobs: false, example: "The account’s answer changed to yes.", cost: "Free on the owner’s ChatGPT plan", watching: c as Watching })),
   ];
 
   return (
@@ -79,6 +81,14 @@ export function Signals({ rules, onSelect }: { rules: readonly Rule[]; onSelect:
                   {rule && <StatusBadge status={rule.status} label={rule.status === "active" ? "Tasks on" : "Tasks paused"} />}
                 </p>
                 <p className="mt-1 text-sm text-muted-foreground">{row.question}</p>
+                <p className="mt-1 text-xs text-muted-foreground">Accounts · {row.cost} · Weekly</p>
+                <p className="mt-1 text-xs text-muted-foreground">Example: {row.example}</p>
+                {checks[row.id]?.scope === scope && <div className="mt-2 space-y-1 border border-border p-2 text-xs" role="status">
+                  <p>{checks[row.id].result.records} accounts · Estimated {checks[row.id].result.weeklyFindings} findings / week, {checks[row.id].result.monthlyFindings} / month · Free scheduled checks</p>
+                  <p>{checks[row.id].result.basis}</p>
+                  <p>{checks[row.id].result.note}</p>
+                  <p>Same-source overlap: {checks[row.id].result.overlaps.length ? checks[row.id].result.overlaps.map(o => `${o.label}: ${o.bounded ? "at least " : ""}${o.records} accounts`).join("; ") : "None found in the compared records."}</p>
+                </div>}
                 {rule && (
                   <p className="mt-1 text-xs text-muted-foreground">
                     {rule.lastRun ? `Last fired ${new Date(rule.lastRun.at).toLocaleString()}` : "Not fired yet"}
@@ -99,13 +109,17 @@ export function Signals({ rules, onSelect }: { rules: readonly Rule[]; onSelect:
                       if (!w) return setPending((p) => ({ ...p, [row.id]: value }));
                       void run(row.id, () => setScope({ slug: w.slug, filter: value ? { icpId: value } : null }), value ? "It asks those accounts within the hour" : "It asks only the accounts you run it on");
                     }}
-                    options={scopes}
+                    options={w ? [{ value: MANUAL, label: "Accounts I run it on" }, ...scopes.slice(1)] : scopes}
                   />
                 )}
-                {!w && data.canInstall && (
+                {starter && data.canInstall && (
                   <button type="button" className={btn} disabled={busy !== null}
-                    onClick={() => void run(row.id, () => watch({ ...(starter ? { key: row.id } : { label: row.label, question: row.question }), ...(scope ? { filter: { icpId: scope } } : {}) }), "Watching. Its rule starts paused.")}>
-                    Watch
+                    onClick={() => void run(row.id, async () => { const result = await checkFirst({ key: row.id, ...(scope ? { icpId: scope } : {}) }); setChecks(c => ({ ...c, [row.id]: { scope, result } })); }, "Scope checked. No provider calls.")}>Check first</button>
+                )}
+                {!w && data.canInstall && (
+                  <button type="button" className={btn} disabled={busy !== null || checks[row.id]?.scope !== scope}
+                    onClick={() => void run(row.id, () => watch({ ...(starter ? { key: row.id } : { label: row.label, question: row.question }), filter: scope ? { icpId: scope } : {} }), "Watching. Its rule starts paused.")}>
+                    Turn on
                   </button>
                 )}
                 {rule && (

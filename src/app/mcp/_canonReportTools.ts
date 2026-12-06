@@ -10,6 +10,16 @@ import { a, readAction, dangerous, groupTool, m, q } from "./_canonJobTools.ts";
 
 const SPEC = "spec: { object (\"deal\", \"account\", \"contact\", \"task\", a custom_<slug>...), filter: [{ field, op, value? }] (canon_list_records' filter grammar), groupBy: [{ field, via? (a lookup apiName such as \"companyId\", or \"accountId\" for a contact's company: the key is the related record's field), bucket? (\"day\" | \"week\" | \"month\" | \"quarter\", for dates; month by default) }] (0 to 2), measures: [{ fn: \"count\" } | { fn: \"sum\" | \"avg\" | \"min\" | \"max\", field (a number or currency field) }] (1 to 4), chart: \"table\" | \"bar\" | \"line\" | \"pie\" | \"number\" }";
 
+const viewTools: CanonTool[] = [groupTool("canon_report_views", "Publish saved Reports as immutable snapshots. Links are returned once as relative paths. Refresh appends a version using your current permissions.", {
+  create: a(api.reportViews.create, '{ reportId, visibility: "workspace" | "public" } -> { viewId, path }'),
+  refresh: a(api.reportViews.create, "{ reportId, viewId, visibility } -> a new version at the same link"),
+  list: q(api.reportViews.list, "{ reportId }"),
+  read: q(api.reportViews.read, "{ token, version? } -> latest or historical snapshot; null for revoked or inaccessible links"),
+  revoke: m(api.reportViews.revoke, "{ reportId, viewId }"),
+  settings: q(api.reportViews.settings),
+  set_policy: m(api.reportViews.setPolicy, '{ publicSharing: "admins" | "members" } (admins only)'),
+})];
+
 const tools: CanonTool[] = [
   groupTool(
     "canon_reports",
@@ -60,7 +70,7 @@ const fallbackTools: Record<string, CanonTool> = {
   canon_pacing: groupTool("canon_pacing", "Canon fallback", { run: readAction(api.reportPacing.run) }),
 };
 
-export const canonReportTools: CanonTool[] = tools.map((tool) => ({
+export const canonReportTools: CanonTool[] = [...viewTools, ...tools.map((tool): CanonTool => ({
   ...tool,
   async run(convex, input) {
     const action = String(input.action);
@@ -93,4 +103,4 @@ export const canonReportTools: CanonTool[] = tools.map((tool) => ({
     const result = await tool.run(convex, { ...input, args });
     return ["update", "remove"].includes(action) ? null : result;
   },
-}));
+}))];

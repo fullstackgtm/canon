@@ -935,12 +935,27 @@ export const findPhone = action({
  * with when it last changed there. A deleted contact's stream takes no writes until it is restored; a run after the
  * restore reaches it.
  */
-async function workedEmailStatuses(client: RecordClient, orgId: string, cursor?: string): Promise<{ rows: RegisterEmailStatus[]; nextCursor: string | null }> {
-  const listed = await client.listRegister(orgId, "contact", { sort: { field: "id", dir: "asc" }, limit: 200, ...(cursor ? { cursor } : {}) });
+/** A record service read, tried again after a short wait: one dropped request must not end a workspace's run. */
+async function readAgain<T>(read: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try { return await read(); }
+    catch (error) {
+      if (attempt === 3) throw error;
+      await new Promise((resolve) => setTimeout(resolve, attempt * 500));
+    }
+  }
+}
+
+export async function workedEmailStatuses(client: RecordClient, orgId: string, cursor?: string): Promise<{ rows: RegisterEmailStatus[]; nextCursor: string | null }> {
+  const listed = await readAgain(() => client.listRegister(orgId, "contact", { sort: { field: "id", dir: "asc" }, limit: 200, ...(cursor ? { cursor } : {}) }));
   const worked = listed.rows.filter((r) => r.stream);
   const rows: RegisterEmailStatus[] = [];
   for (let i = 0; i < worked.length; i += 10) {
-    const got = await Promise.all(worked.slice(i, i + 10).map((r) => client.getContact(orgId, r.id)));
+    // Settled, so a failed read leaves no request of its batch running when the action ends.
+    const settled = await Promise.allSettled(worked.slice(i, i + 10).map((r) => readAgain(() => client.getContact(orgId, r.id))));
+    const failed = settled.find((r) => r.status === "rejected");
+    if (failed) throw failed.reason;
+    const got = settled.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
     for (const c of got) {
       if (c?.stream) rows.push({ recordId: c.id, streamId: c.stream, emailStatus: c.emailStatus ?? null, at: c.fieldUpdatedAt?.emailStatus ?? c.updatedAt });
     }
@@ -966,8 +981,12 @@ const emailStatusRunArgs = {
   /** A run over every workspace: the one it is in, and the organizations cursor past it. */
   current: v.optional(v.id("organizations")), orgCursor: v.optional(v.union(v.string(), v.null())),
   cursor: v.optional(v.string()), totals: v.optional(emailStatusTotals),
+  /** How many times this page has failed so far. */
+  attempt: v.optional(v.number()),
 };
-type EmailStatusRunArgs = { orgId?: Id<"organizations">; current?: Id<"organizations">; orgCursor?: string | null; cursor?: string; totals?: EmailStatusTotals };
+type EmailStatusRunArgs = { orgId?: Id<"organizations">; current?: Id<"organizations">; orgCursor?: string | null; cursor?: string; totals?: EmailStatusTotals; attempt?: number };
+/** A page that fails is run again this many times in all, 15 s then 45 s later: long enough for a record service restart. */
+const EMAIL_STATUS_PAGE_ATTEMPTS = 3;
 
 /**
  * One register page of one workspace per invocation, through every workspace or only `orgId`, carrying its totals to
@@ -995,21 +1014,31 @@ async function runEmailStatuses(
     org = page.orgId;
     orgCursor = page.cursor;
   }
+  const here = a.orgId ? { orgId: a.orgId } : { current: org, orgCursor };
   let cursor: string | null = null;
   try {
     const page = await workedEmailStatuses(clientFor(ctx), org, a.cursor);
+    const outcomes = await visit(org, page.rows);
+    // Counted only once the page is through, so a page run again is counted once.
     cursor = page.nextCursor;
     totals.counts.contacts = (totals.counts.contacts ?? 0) + page.rows.length;
-    for (const row of await visit(org, page.rows)) {
+    for (const row of outcomes) {
       totals.counts[row.outcome] = (totals.counts[row.outcome] ?? 0) + 1;
       if (!SETTLED.has(row.outcome) && totals.samples.length < EMAIL_STATUS_SAMPLES) totals.samples.push({ orgId: org, ...row });
     }
   } catch (error) {
-    // A workspace the record service cannot list is reported and skipped. Rerun it by orgId.
-    console.error(`${name}: ${org} failed: ${error instanceof Error ? error.message.slice(0, 300) : String(error)}`);
+    const message = error instanceof Error ? error.message.slice(0, 300) : String(error);
+    const attempt = (a.attempt ?? 0) + 1;
+    if (attempt < EMAIL_STATUS_PAGE_ATTEMPTS) {
+      console.warn(`${name}: ${org} page failed, running it again (${attempt}/${EMAIL_STATUS_PAGE_ATTEMPTS}): ${message}`);
+      await ctx.scheduler.runAfter(attempt === 1 ? 15_000 : 45_000, next, { ...here, ...(a.cursor ? { cursor: a.cursor } : {}), totals, attempt });
+      return { ...totals, done: false };
+    }
+    // A workspace the record service still cannot read is reported and skipped. Rerun it by orgId, from this cursor.
+    console.error(`${name}: ${org} failed at cursor ${a.cursor ?? "(start)"}: ${message}`);
     totals.failedOrgs.push(org);
   }
-  if (cursor) await ctx.scheduler.runAfter(0, next, { ...(a.orgId ? { orgId: a.orgId } : { current: org, orgCursor }), cursor, totals });
+  if (cursor) await ctx.scheduler.runAfter(0, next, { ...here, cursor, totals });
   else if (a.orgId) return finish();
   else await ctx.scheduler.runAfter(0, next, { orgCursor, totals });
   return { ...totals, done: false };

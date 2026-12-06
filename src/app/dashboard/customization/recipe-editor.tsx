@@ -318,7 +318,7 @@ function Editor({ view }: { view: View }) {
             <div className="min-h-0 flex-1 overflow-auto">{editorBody}</div>
             {view.canEdit
               ? <div className="shrink-0 border border-border bg-card"><RecipeAgentPane recipeId={view.recipeId} state={state} dispatch={dispatch} standIn={view.agentStandIn} /></div>
-              : <p className="text-sm text-muted-foreground">Admins and managers edit the workspace&apos;s customizations. <Link className="underline" href="/dashboard/customization">Customization</Link></p>}
+              : <p className="text-sm text-muted-foreground">Admins and managers edit the workspace&apos;s customizations. <Link className="underline" href="/dashboard/customization?tab=applied">Customization</Link></p>}
           </div>
           <div className="min-h-0 min-w-0">{preview}</div>
         </div>

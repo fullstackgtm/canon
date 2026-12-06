@@ -404,7 +404,7 @@ export const CENSUS: readonly Mechanism[] = [
     imported: [
       // Modules are turned on where they are managed: Canon's pages call no module function but contributions (tests/moduleSurfaces.test.ts).
       { table: "recipeEnablements", index: "by_orgId_and_point_and_enabled", open: (r) => r.point === "module" && r.enabled === true,
-        checklist: { lists: (r) => r.point === "module" && r.enabled === false, name: (r) => text(r.recipeId, "Module"), turnOn: page("/dashboard/customization", "Turn it on in Customization") } },
+        checklist: { lists: (r) => r.point === "module" && r.enabled === false, name: (r) => text(r.recipeId, "Module"), turnOn: page("/dashboard/customization?tab=applied", "Turn it on in Customization") } },
       { table: "moduleAiRuns", index: "by_orgId_userId_at", open: (r) => r.status === "running", checklist: { history: "a hosted AI step that hadn't finished arrived failed" } },
     ],
     // What can run here is what is installed here: the import never installs a module.

@@ -48,12 +48,12 @@ const READ_ACTIONS = new Set([
   "conversationsApi:list", "conversationsApi:thread", "dealCommittee:forCompany", "dealCommittee:forDeal",
   "dealPlays:get", "dealPlays:list", "duplicates:list", "githubRecipes:repositories",
   "icpTree:counts", "icpWinners:read", "icps:stats", "linkedinCadences:segments",
-  "marketSources:read", "modules:pacing", "modules:previewInstall", "modules:records",
+  "marketSources:read", "modules:pacing", "modules:previewInstall", "modules:readiness", "modules:records",
   "modules:stageHistory", "objects:groups", "objects:historyScoped", "objects:job", "objects:list",
   "objects:read", "objects:search", "piRuntime:watch", "recipeAgent:proposeEdit",
   "recipes:checkUpgrade", "recipes:previewInstall", "recipes:runEvals", "recordMerges:preview",
   "records:get", "reportPacing:run", "reports:run", "researchAgents:answersScoped",
-  "researchAgents:contactAnswersScoped", "signals:forAccountScoped", "signals:heatByDomainScoped", "stageHistory:run",
+  "researchAgents:contactAnswersScoped", "signalWatches:checkFirst", "signals:forAccountScoped", "signals:heatByDomainScoped", "stageHistory:run",
   "tam:facets", "targets:history", "workspaceRecipes:upstream",
 ]);
 

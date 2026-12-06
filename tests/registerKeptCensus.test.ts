@@ -46,6 +46,7 @@ const INTERNAL: Record<string, string> = {
   "convex/dealState.ts": "deals only",
   "convex/deals.ts": "deals only",
   "convex/salesforceImportCanon.ts": "deals only",
+  "convex/lib/modules/readinessCounts.ts": "deals only: counts deals that have stage history, for module readiness",
 };
 
 const sources = (dir: string) => readdirSync(join(ROOT, dir), { recursive: true, encoding: "utf8" })

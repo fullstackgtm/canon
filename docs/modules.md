@@ -2317,6 +2317,28 @@ Sharing a dashboard requires every report on it to be shared. A deleted or no-lo
 unavailable. Module dashboards stay separate from Canon's legacy dashboards; `dashboards.module` is optional
 until the Reports migration.
 
+### Shared report views
+
+A saved report in Reports (`@canon/reports`) offers **Share snapshot**. Publish a workspace-only
+link or a public link. Canon runs the saved report with the publishing member's record and field
+permissions and stores only the displayed aggregate table. It does not run a query for a visitor.
+The link is shown once; Canon stores its SHA-256 hash. Refresh appends an immutable version at
+the same link. Visitors see the latest version by default and can choose an earlier version.
+
+Only the owner or a workspace admin may refresh or revoke a view. Revocation blocks every
+version immediately on the next lookup, including active subscriptions. Workspace links require
+an authenticated member of the publishing workspace. Public links admit anyone holding the link.
+Previously downloaded output cannot be recalled.
+
+Settings → Permissions controls who may publish or refresh public views: admins only by default,
+or all members. Changing this setting does not revoke existing links. An owner or admin must
+revoke each link. A refresh uses the refreshing member's current permissions.
+
+The `canon_report_views` MCP tool exposes create, list, refresh, revoke, settings and set_policy.
+Creation returns a relative path; prepend the Canon site origin. Snapshot size is capped; add
+filters when a report is too large. This first slice presents a table; chart rendering and snapshot
+links from legacy Canon report builders are not included.
+
 ### Report sources
 
 A collection that declares `report` can be reported on over every doc a caller reads, past any
@@ -2506,6 +2528,8 @@ record service alone: one key in 4.0 ms at the median (6.5 ms p95), two keys in 
 Measured on the local stack (2026-10-17) over 10,006 visits: the record service answered a report
 by rep and status in 16.9 ms at the median (21.9 ms p95, 50 runs), and one scoped to a rep's 2,416
 in 8.5 ms (21.5 ms p95); the report action, through Convex, took 22 to 50 ms warm and 133 ms cold.
+
+Ads audiences (`canon:ads-audiences`) is an optional, off-by-default module for hashed customer-list downloads. See [its guide](../modules/examples/ads-audiences/README.md) for formats, limits, MCP arguments and next slices. Its `audiences.people` read resolves a visible Canon audience, includes visible additions, projects only granted caller-visible fields and refuses above the declared limit (5,000 in Ads audiences). It stores no snapshot.
 
 ## Records, exports and print
 
@@ -4026,7 +4050,7 @@ local stack. A system call runs in the isolate `<orgId>:system`, with `ctx.calle
 
 `canon_module` (`src/app/mcp/_canonModuleTools.ts`) has `list`, `describe`,
 `view`, `op`, `transition`, `call`, `export`, `verify`, `bulk_status`,
-`retry_bulk`, `pacing_context`, `pacing`, `report`, `retry_reports`, `saved_reports`, `dashboards`, `save_dashboard`, `remove_dashboard`, `pin_report`, `notifications`, `mark_read`, `export_file`, `pdf`, `file` and `preview_install`. They call the same
+`retry_bulk`, `pacing_context`, `pacing`, `report`, `retry_reports`, `saved_reports`, `dashboards`, `save_dashboard`, `remove_dashboard`, `pin_report`, `notifications`, `mark_read`, `export_file`, `pdf`, `file`, `readiness` and `preview_install`. They call the same
 `api.modules` functions a module page calls, as the agent's person, so read
 scopes, roles and agent modes apply unchanged. `describe` lists each machine's
 transitions with their states, roles, guards and agent mode. The dashboard

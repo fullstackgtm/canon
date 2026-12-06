@@ -8,7 +8,7 @@ export const FIRST_PARTY: Record<RecipeId, { recipe: CompiledRecipe; extensions:
   "canon-base": { extensions: [], recipe: {
     "meta": {
       "id": "canon-base",
-      "version": "1.5.0",
+      "version": "1.6.0",
       "title": "Canon defaults",
       "description": "Canon's own way of working: the deal's record in sections, the reports and dashboards every workspace starts with, its forecast, customer health, lead scoring, ICP fit, signal heat, hygiene audit, calls and target account models, and the sidebar's pages.",
       "author": {
@@ -32,7 +32,8 @@ export const FIRST_PARTY: Record<RecipeId, { recipe: CompiledRecipe; extensions:
         "hygiene.policy",
         "calls.model",
         "abm.model",
-        "workspace.nav"
+        "workspace.nav",
+        "workspace.pages"
       ],
       "permissions": {
         "read": [
@@ -56,7 +57,8 @@ export const FIRST_PARTY: Record<RecipeId, { recipe: CompiledRecipe; extensions:
           "hygiene.policy",
           "calls.model",
           "abm.model",
-          "workspace.nav"
+          "workspace.nav",
+          "workspace.pages"
         ],
         "llm": "none",
         "sources": []
@@ -1251,6 +1253,59 @@ export const FIRST_PARTY: Record<RecipeId, { recipe: CompiledRecipe; extensions:
       {
         "component": "history",
         "title": "History"
+      }
+    ],
+    "workspacePages": [
+      {
+        "slug": "accounts",
+        "title": "Accounts",
+        "nav": "hidden",
+        "sections": [
+          {
+            "component": "listToolbar",
+            "title": "Toolbar",
+            "props": {}
+          },
+          {
+            "component": "listChart",
+            "title": "Chart",
+            "props": {}
+          }
+        ]
+      },
+      {
+        "slug": "contacts",
+        "title": "People",
+        "nav": "hidden",
+        "sections": [
+          {
+            "component": "listToolbar",
+            "title": "Toolbar",
+            "props": {}
+          },
+          {
+            "component": "listChart",
+            "title": "Chart",
+            "props": {}
+          }
+        ]
+      },
+      {
+        "slug": "deals",
+        "title": "Opportunities",
+        "nav": "hidden",
+        "sections": [
+          {
+            "component": "listToolbar",
+            "title": "Toolbar",
+            "props": {}
+          },
+          {
+            "component": "listChart",
+            "title": "Chart",
+            "props": {}
+          }
+        ]
       }
     ],
     "models": {

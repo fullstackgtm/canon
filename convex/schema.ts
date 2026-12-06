@@ -108,6 +108,14 @@ export default defineSchema({
     // The month's free allowance (FREE_CREDITS_PER_MONTH for the workspace), spent before purchased credits.
     freeCreditsMonth: v.optional(v.string()),
     freeCreditsUsedMicro: v.optional(v.number()),
+    monthlyCreditCapMicro: v.optional(v.number()),
+    lowCreditAlertMicro: v.optional(v.number()),
+    creditCapAlertPercent: v.optional(v.number()),
+    creditSpendMonth: v.optional(v.string()),
+    creditSpendIncompleteMonth: v.optional(v.string()),
+    creditSpendMicro: v.optional(v.number()),
+    creditLowAlertMonth: v.optional(v.string()),
+    creditCapAlertMonth: v.optional(v.string()),
     metronomeCustomerId: v.optional(v.string()),
     metronomeContractId: v.optional(v.string()),
     planTier: v.optional(
@@ -5310,6 +5318,20 @@ export default defineSchema({
     .index("by_orgId_createdBy", ["orgId", "createdBy"])
     .index("by_orgId_shared", ["orgId", "shared"])
     .index("by_orgId_builtIn", ["orgId", "builtIn"]),
+
+  reportViews: defineTable({
+    orgId: v.id("organizations"), reportId: v.id("reports"), createdBy: v.id("users"),
+    tokenHash: v.string(), visibility: v.union(v.literal("workspace"), v.literal("public")),
+    version: v.number(), revokedAt: v.optional(v.number()),
+  }).index("by_tokenHash", ["tokenHash"]).index("by_orgId_reportId", ["orgId", "reportId"]),
+  reportViewVersions: defineTable({
+    viewId: v.id("reportViews"), version: v.number(), publishedAt: v.number(),
+    title: v.string(), headers: v.array(v.string()), rows: v.array(v.array(v.string())),
+    total: v.array(v.string()), truncated: v.boolean(),
+  }).index("by_viewId_version", ["viewId", "version"]),
+  reportViewPolicies: defineTable({
+    orgId: v.id("organizations"), publicSharing: v.union(v.literal("admins"), v.literal("members")),
+  }).index("by_orgId", ["orgId"]),
 
   // A dashboard (CP9): saved reports' charts in a grid, in order. A wide tile
   // spans the grid's two columns. Private to its creator unless `shared`.

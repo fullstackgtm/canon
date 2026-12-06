@@ -158,6 +158,7 @@ function personOf(row: ListRow & { accountId?: string }, fields: readonly string
   const v = row.values;
   return { id: row.id, createdAt: row.createdAt, ...pick({
     name: text(v.fullName) ?? row.title, title: text(v.title), email: text(v.email), phone: text(v.phone), linkedinUrl: text(v.linkedinUrl),
+    additionalEmails: Array.isArray(v.additionalEmails) ? v.additionalEmails : [], additionalPhones: Array.isArray(v.additionalPhones) ? v.additionalPhones : [],
     companyId: text(row.accountId), ownerId: text(v.ownerId), lifecycleStage: text(v.lifecycleStage),
   }, fields) };
 }
@@ -302,6 +303,11 @@ export async function readRecord(client: RecordClient, ws: string, ports: Record
   }
   if (spec.page) return recordPage(client, ws, ports, spec);
   if (!spec.ids.length) return [];
+  if (spec.read === "audiences.people") {
+    const rows = await resolvePeopleRows(client, ws, ports.addedTo, spec.audience!, spec.ids[0], ports.crmDeals);
+    if (rows.length > spec.limit) return over();
+    return peopleOf(rows, ports, spec);
+  }
   if (spec.read === "audiences.snapshot" || spec.read === "people.snapshot" || spec.read === "people.count") return [await snapshotOf(client, ws, ports, spec)];
   if (spec.read === "companies.byIds") return (await registerByIds(client, ws, "account", spec.ids, spec.limit, over)).map((r) => companyOf(r, spec.fields));
   if (spec.read === "suppression.check" || spec.read === "people.byIds" || spec.read === "audiences.members" || spec.read === "people.snapshotPage") return peopleOf(await registerByIds(client, ws, "contact", spec.ids, spec.limit, over), ports, spec);

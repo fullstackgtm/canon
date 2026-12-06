@@ -200,6 +200,7 @@ function SelectField({
   value,
   onValueChange,
   options,
+  valuePrefix,
   placeholder,
   disabled,
   size = "sm",
@@ -212,6 +213,7 @@ function SelectField({
   value: string
   onValueChange: (value: string) => void
   options: ReadonlyArray<SelectFieldOption>
+  valuePrefix?: React.ReactNode
   placeholder?: React.ReactNode
   size?: "sm" | "default"
   open?: boolean
@@ -230,6 +232,7 @@ function SelectField({
       onOpenChange={onOpenChange}
     >
       <SelectTrigger size={size} className={cn("max-w-full", className)} {...triggerProps}>
+        {valuePrefix}
         <SelectValue placeholder={placeholder} />
       </SelectTrigger>
       <SelectContent className="rounded-none">

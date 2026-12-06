@@ -116,7 +116,7 @@ export const begin = internalMutation({
     const run = (await ctx.db.get(runId))!;
     await principal(ctx, run);
     const held = await holdCredits(ctx, { orgId: user.orgId, spender: { jobId }, ref: holdRef(runId), amountMicro: cap * MICRO, note: "Find people reservation" });
-    if (!held.ok) throw new ConvexError("This workspace needs more credits to find people.");
+    if (!held.ok) throw new ConvexError(held.reason === "workspace_cap" ? "Monthly workspace credit cap reached. Ask an admin to raise it or wait until next month." : "This workspace needs more credits to find people.");
     await ctx.scheduler.runAfter(0, internal.companyPeopleWorker.run, { runId });
     await ctx.scheduler.runAfter(9 * 60_000, internal.companyPeople.finish, { runId, failed: true, notes: ["The run timed out. Kept contacts remain and unused credits were returned."] });
     return runId;

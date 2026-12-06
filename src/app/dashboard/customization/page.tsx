@@ -38,15 +38,16 @@ const catalogLine = "grid gap-x-3 gap-y-1.5 px-4 py-3 sm:grid-cols-[11rem_minmax
 const editHref = (id: string) => `/dashboard/customization/${encodeURIComponent(id.split("/").pop()!)}/edit`;
 
 /**
- * The tab, kept in ?tab= so GitHub's return and a shared link land on Browse. Read once on mount: everything that
- * depends on it waits for the workspace's data, which the server never renders, so hydration can't disagree.
+ * The tab, kept in ?tab=: Browse opens by default, and ?tab=applied lands on what the workspace runs (a link from an
+ * editor back here, a checklist's "turn it on"). Read once on mount: everything that depends on it waits for the
+ * workspace's data, which the server never renders, so hydration can't disagree.
  */
 function useTab(): [Tab, (t: Tab) => void] {
-  const [tab, setTab] = useState<Tab>(() => (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("tab") === "browse" ? "browse" : "applied"));
+  const [tab, setTab] = useState<Tab>(() => (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("tab") === "applied" ? "applied" : "browse"));
   return [tab, (t) => {
     setTab(t);
     const url = new URL(window.location.href);
-    if (t === "browse") url.searchParams.set("tab", "browse"); else url.searchParams.delete("tab");
+    if (t === "applied") url.searchParams.set("tab", "applied"); else url.searchParams.delete("tab");
     window.history.replaceState(null, "", url);
   }];
 }
@@ -101,11 +102,8 @@ export default function CustomizationPage() {
   const modulePages = (modules?.modules ?? []).flatMap((m) => (m.enabled && m.nav ? [{ ...m, nav: m.nav }] : []));
   const point = (id: string) => view.points.find((p) => p.id === id);
   const personal = personalPageRows<Version>(personalVersions ?? []);
-  const customizationCount = view.available.length + personal.people.length;
+  const teammates = personal.people.filter((person) => !person.isOwn);
   const workspacePages = point("workspace.pages")?.contributions.filter((c) => c.enabled) ?? [];
-  const customHrefs = [...personal.own.map((p) => p.href), ...workspacePages.map((p) => standaloneHref(p.key))];
-  const changedCount = new Set([...changed.map((p) => p.href), ...customHrefs]).size;
-  const pageCount = new Set([...pages.map((p) => p.href), ...customHrefs]).size;
   const inForce = (id: string) => point(id)?.contributions.find((c) => c.enabled)?.recipeTitle ?? "Canon's default";
   const usedAt = (r: Recipe) => view.points.flatMap((p) => (p.contributions.some((c) => c.recipeId === r.id && c.enabled) ? [p.title] : []));
   const offered = pages.filter((p) => p.offered > 0);
@@ -127,7 +125,7 @@ export default function CustomizationPage() {
   return (
     <ViewFrame {...frame}>
       <div role="tablist" aria-label="Customization" className="mb-6 flex gap-5 border-b border-border">
-        {([["applied", "Applied"], ["browse", "Browse"]] as const).map(([id, label]) => (
+        {([["browse", "Browse"], ["applied", "Your workspace"]] as const).map(([id, label]) => (
           <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
             className={cn("-mb-px border-b-2 px-0.5 pb-2 text-sm", tab === id ? "border-primary font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}>{label}</button>
         ))}
@@ -135,142 +133,139 @@ export default function CustomizationPage() {
 
       {tab === "applied" ? (
         <>
-          <dl className="mb-8 grid grid-cols-2 gap-px border border-border bg-border md:grid-cols-4">
-            <Stat label="Modules on" value={modules ? `${modules.modules.filter((m) => m.enabled).length} of ${modules.modules.length}` : "…"} />
-            <Stat label="Pages changed" value={`${changedCount} of ${pageCount}`} />
-            <Stat label="Theme" value={inForce("workspace.theme")} />
-            <Stat label="Customizations" value={personalVersions === undefined ? "…" : String(customizationCount)} />
-          </dl>
-
-          <Section title="Modules" count={modules?.modules.length} action={view.canEdit && <button type="button" className={btn} onClick={() => setTab("browse")}>Add a module</button>}>
-            <InstalledModules onInstall={setInstallingModule} onBrowse={() => setTab("browse")} />
-          </Section>
-
-          <Section id="pages" title="Pages" count={changedCount + modulePages.length} note={changedCount || modulePages.length || personal.review.length ? undefined : "Every page runs as Canon ships it."}
-            action={personal.people.length > 0 && <a href="#customizations" className={btn}>See pencil changes</a>}>
-            {(changed.length > 0 || modulePages.length > 0) && (
-              <ul className={list}>
-                {changed.map((p) => <PageLine key={p.id} page={p} onCustomize={() => setPage({ label: p.label, ids: p.points.map((x) => x.id) })} />)}
-                {modulePages.map((m) => (
-                  <li key={m.moduleId} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 sm:grid-cols-[11rem_minmax(0,1fr)_auto]">
-                    <Link href={m.nav.href} className="text-sm font-medium hover:underline">{m.nav.label}</Link>
-                    <span className="col-span-2 row-start-2 flex flex-wrap gap-1.5 sm:col-span-1 sm:row-start-auto"><span className={tag}>{m.title} module · {m.pages} {m.pages === 1 ? "page" : "pages"}</span></span>
-                    <Link href={m.nav.href} className={btn}>Open</Link>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {personal.own.length > 0 && <>
-              <h3 className="mb-1.5 mt-3 text-xs font-medium text-muted-foreground">Your pages</h3>
-              <ul className={list}>
-                {personal.own.map((p) => {
-                  const actions = <>
-                    <PageLinks href={p.href} />
-                    {resetButton(p)}
-                  </>;
-                  const canPromote = view.canEdit && p.primary;
-                  return (
-                    <li key={p.href} className={catalogLine}>
-                      <div>
-                        <Link href={p.href} className="break-words text-sm font-medium hover:underline">{p.standalone ? p.title : `Your version of the ${p.title}`}</Link>
-                        {p.standalone && <p className="break-all text-xs text-muted-foreground">{p.object}</p>}
-                      </div>
-                      <div><span className={tag}>Yours · only you see it</span></div>
-                      {canPromote
-                        ? <VersionPromotion id={p.version._id} diff={p.version.diff.text} buttonClass={btn} actions={actions} />
-                        : <div className="flex flex-wrap gap-1.5 sm:justify-end">{actions}</div>}
-                    </li>
-                  );
-                })}
-              </ul>
-            </>}
-            {workspacePages.length > 0 && <>
-              <h3 className="mb-1.5 mt-3 text-xs font-medium text-muted-foreground">Workspace pages</h3>
-              <ul className={list}>
-                {workspacePages.map((p) => (
-                  <li key={`${p.recipeId}:${p.key}`} className={catalogLine}>
-                    <Link href={standaloneHref(p.key)} className="break-words text-sm font-medium hover:underline">{p.title}</Link>
-                    <div><span className={tag}>Workspace · {p.recipeTitle}</span></div>
-                    <div className="flex flex-wrap gap-1.5 sm:justify-end">
-                      <PageLinks href={standaloneHref(p.key)} />
-                      {view.canEdit && <button type="button" className={btn} onClick={() => setConfirm({
-                        title: `Remove ${p.title} from the workspace?`,
-                        description: "You can turn it back on from Every page → Pages.",
-                        label: "Remove", done: "Workspace page turned off",
-                        change: () => disable({ point: "workspace.pages", recipeId: p.recipeId, key: p.key }),
-                      })}>Remove</button>}
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            </>}
-            {view.canEdit && personal.review.length > 0 && (
-              <ul className={cn(list, "mt-3")}>
-                {personal.review.map(({ version, title, href, primary: canPromote }) => (
-                  <li key={`${version.userId}:${href}`} className={catalogLine}>
-                    <span className="break-words text-sm font-medium">{title}</span>
-                    <div><span className={tag}>{version.name}&apos;s version</span></div>
-                    {canPromote && <VersionPromotion id={version._id} diff={version.diff.text} buttonClass={btn} />}
-                  </li>
-                ))}
-              </ul>
-            )}
-            {unchanged.length > 0 && (
-              <details className="group mt-2">
-                <summary className="flex cursor-pointer list-none items-center gap-1.5 py-2 text-xs text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
-                  <ChevronRight className="h-3.5 w-3.5 transition-transform group-open:rotate-90" />{unchanged.length} pages as Canon ships them
-                </summary>
+          <p className="mb-4 max-w-2xl text-sm text-muted-foreground">
+            Canon builds every page from these layers, from Canon&apos;s defaults at the bottom up to your own changes. A higher layer wins on the pages it touches.
+          </p>
+          <div className="space-y-4">
+            <Layer tone="border-l-chart-3" title="Your changes" who="Only you" count={personal.own.length}
+              note={personal.own.length ? undefined : "Changes you make with the pencil on any page appear here, for you alone until an admin promotes them."}>
+              {personal.own.length > 0 && (
                 <ul className={list}>
-                  {unchanged.map((p) => <PageLine key={p.id} page={p} onCustomize={() => setPage({ label: p.label, ids: p.points.map((x) => x.id) })} />)}
-                </ul>
-              </details>
-            )}
-          </Section>
-
-          <Section title="Every page">
-            <WorkspaceShape canEdit={view.canEdit} rows={[
-              { title: "Theme", value: inForce("workspace.theme"), onClick: () => setPage({ label: "Theme", ids: ["workspace.theme"] }) },
-              { title: "Pages", value: inForce("workspace.pages"), onClick: () => setPage({ label: "Pages", ids: ["workspace.pages"] }) },
-              { title: "Navigation", value: workspace.applied.some((a) => a.point === "workspace.nav") ? inForce("workspace.nav") : "Canon's default", onClick: () => setPage({ label: "Navigation", ids: ["workspace.nav"] }) },
-            ]} />
-          </Section>
-
-          <Section id="customizations" title="Customizations" count={personalVersions === undefined ? undefined : customizationCount} note="Sets of page changes: layouts, a model's numbers, the theme.">
-            <ul className={list}>
-              {personal.people.map((person) => (
-                <li key={person.userId}>
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-                    <div>
-                      <h3 className="text-sm font-medium">{person.isOwn ? "Your pencil changes" : `${person.name}'s pencil changes`}</h3>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        Personal · only {person.isOwn ? "you see it" : `${person.name} sees it`} · Updated <Timestamp at={person.updatedAt} />
-                      </p>
-                    </div>
-                    <a href="#pages" className={btn}>Also listed under Pages</a>
-                  </div>
-                  <ul className="divide-y divide-border border-t border-border bg-muted/30">
-                    {person.pages.map((p) => (
+                  {personal.own.map((p) => {
+                    const actions = <>
+                      <PageLinks href={p.href} />
+                      {resetButton(p)}
+                    </>;
+                    const canPromote = view.canEdit && p.primary;
+                    return (
                       <li key={p.href} className={catalogLine}>
-                        <Link href={p.href} className="break-words text-sm font-medium hover:underline">{p.title}</Link>
-                        <span className="text-xs text-muted-foreground">{p.changedLines} {p.changedLines === 1 ? "changed line" : "changed lines"}</span>
-                        {view.canEdit && p.primary
-                          ? <VersionPromotion id={p.version._id} diff={p.version.diff.text} buttonClass={btn} actions={person.isOwn && resetButton(p)} />
-                          : person.isOwn && <div className="sm:text-right">{resetButton(p)}</div>}
+                        <div>
+                          <Link href={p.href} className="break-words text-sm font-medium hover:underline">{p.standalone ? p.title : `Your version of the ${p.title}`}</Link>
+                          {p.standalone && <p className="break-all text-xs text-muted-foreground">{p.object}</p>}
+                        </div>
+                        <div className="text-xs text-muted-foreground">{p.standalone ? "Your own page" : `${p.changedLines} ${p.changedLines === 1 ? "changed line" : "changed lines"}`}</div>
+                        {canPromote
+                          ? <VersionPromotion id={p.version._id} diff={p.version.diff.text} buttonClass={btn} actions={actions} />
+                          : <div className="flex flex-wrap gap-1.5 sm:justify-end">{actions}</div>}
                       </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </Layer>
+
+            {view.canEdit && teammates.length > 0 && (
+              <Layer tone="border-l-chart-3/50" title="Teammates' changes" who="Each person, until promoted" count={teammates.reduce((n, person) => n + person.pages.length, 0)}
+                note="Promote a version to make it the workspace's page for everyone.">
+                <ul className={list}>
+                  {teammates.map((person) => (
+                    <li key={person.userId}>
+                      <p className="px-4 pt-3 text-xs text-muted-foreground">
+                        <span className="font-medium text-foreground">{person.name}</span> · updated <Timestamp at={person.updatedAt} />
+                      </p>
+                      <ul className="divide-y divide-border">
+                        {person.pages.map((p) => (
+                          <li key={p.href} className={catalogLine}>
+                            <span className="break-words text-sm font-medium">{p.title}</span>
+                            <span className="text-xs text-muted-foreground">{p.changedLines} {p.changedLines === 1 ? "changed line" : "changed lines"}</span>
+                            {p.primary && <VersionPromotion id={p.version._id} diff={p.version.diff.text} buttonClass={btn} />}
+                          </li>
+                        ))}
+                      </ul>
+                    </li>
+                  ))}
+                </ul>
+              </Layer>
+            )}
+
+            <Layer tone="border-l-chart-5" title="Modules" who="Everyone" count={modules?.modules.length}
+              action={view.canEdit && <button type="button" className={btn} onClick={() => setTab("browse")}>Add a module</button>}>
+              <InstalledModules onInstall={setInstallingModule} onBrowse={() => setTab("browse")} />
+              {modulePages.length > 0 && (
+                <ul className={cn(list, "mt-2")}>
+                  {modulePages.map((m) => (
+                    <li key={m.moduleId} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 sm:grid-cols-[11rem_minmax(0,1fr)_auto]">
+                      <Link href={m.nav.href} className="text-sm font-medium hover:underline">{m.nav.label}</Link>
+                      <span className="col-span-2 row-start-2 flex flex-wrap gap-1.5 sm:col-span-1 sm:row-start-auto"><span className={tag}>{m.title} module · {m.pages} {m.pages === 1 ? "page" : "pages"}</span></span>
+                      <Link href={m.nav.href} className={btn}>Open</Link>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Layer>
+
+            <Layer tone="border-l-chart-1" title="Workspace changes" who="Everyone" count={changed.length + workspacePages.length}>
+              {changed.length > 0 && (
+                <ul className={cn(list, "mb-2")}>
+                  {changed.map((p) => <PageLine key={p.id} page={p} onCustomize={() => setPage({ label: p.label, ids: p.points.map((x) => x.id) })} />)}
+                </ul>
+              )}
+              {workspacePages.length > 0 && (
+                <ul className={cn(list, "mb-2")}>
+                  {workspacePages.map((p) => (
+                    <li key={`${p.recipeId}:${p.key}`} className={catalogLine}>
+                      <Link href={standaloneHref(p.key)} className="break-words text-sm font-medium hover:underline">{p.title}</Link>
+                      <div><span className={tag}>Workspace page · {p.recipeTitle}</span></div>
+                      <div className="flex flex-wrap gap-1.5 sm:justify-end">
+                        <PageLinks href={standaloneHref(p.key)} />
+                        {view.canEdit && <button type="button" className={btn} onClick={() => setConfirm({
+                          title: `Remove ${p.title} from the workspace?`,
+                          description: "You can turn it back on from Pages, under Workspace changes.",
+                          label: "Remove", done: "Workspace page turned off",
+                          change: () => disable({ point: "workspace.pages", recipeId: p.recipeId, key: p.key }),
+                        })}>Remove</button>}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <WorkspaceShape canEdit={view.canEdit} rows={[
+                { title: "Theme", value: inForce("workspace.theme"), onClick: () => setPage({ label: "Theme", ids: ["workspace.theme"] }) },
+                { title: "Pages", value: inForce("workspace.pages"), onClick: () => setPage({ label: "Pages", ids: ["workspace.pages"] }) },
+                { title: "Navigation", value: workspace.applied.some((a) => a.point === "workspace.nav") ? inForce("workspace.nav") : "Canon's default", onClick: () => setPage({ label: "Navigation", ids: ["workspace.nav"] }) },
+              ]} />
+            </Layer>
+
+            <Layer tone="border-l-chart-4" title="Canon's defaults" who="Everyone" count={unchanged.length}
+              note="What a new workspace starts with. Every layer above builds on it.">
+              {unchanged.length > 0 && (
+                <details className="group">
+                  <summary className="flex cursor-pointer list-none items-center gap-1.5 py-1 text-xs text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+                    <ChevronRight className="h-3.5 w-3.5 transition-transform group-open:rotate-90" />{unchanged.length} pages as Canon ships them
+                  </summary>
+                  <ul className={cn(list, "mt-1")}>
+                    {unchanged.map((p) => <PageLine key={p.id} page={p} onCustomize={() => setPage({ label: p.label, ids: p.points.map((x) => x.id) })} />)}
+                  </ul>
+                </details>
+              )}
+              {view.available.length > 0 && (
+                <details className="group/packages mt-1">
+                  <summary className="flex cursor-pointer list-none items-center gap-1.5 py-1 text-xs text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+                    <ChevronRight className="h-3.5 w-3.5 transition-transform group-open/packages:rotate-90" />Packages behind these layers · {view.available.length}
+                  </summary>
+                  <ul className={cn(list, "mt-1")}>
+                    {view.available.map((r) => (
+                      <PackageRow key={r.id} r={r} usedAt={usedAt(r)} canEdit={view.canEdit} busy={busy}
+                        onSettings={() => setEditing({ id: r.id, title: r.title })}
+                        onUpdates={() => setUpdating({ id: r.id, title: r.title })}
+                        onUninstall={() => void run(() => uninstall({ recipeId: r.id }), `${r.title} uninstalled`)}
+                        onCustomize={() => onCustomize(r)} />
                     ))}
                   </ul>
-                </li>
-              ))}
-              {personalVersions?.length === 0 && <li className="px-4 py-3 text-xs text-muted-foreground">Changes made with the pencil appear here.</li>}
-              {view.available.map((r) => (
-                <PackageRow key={r.id} r={r} usedAt={usedAt(r)} canEdit={view.canEdit} busy={busy}
-                  onSettings={() => setEditing({ id: r.id, title: r.title })}
-                  onUpdates={() => setUpdating({ id: r.id, title: r.title })}
-                  onUninstall={() => void run(() => uninstall({ recipeId: r.id }), `${r.title} uninstalled`)}
-                  onCustomize={() => onCustomize(r)} />
-              ))}
-            </ul>
-          </Section>
+                </details>
+              )}
+            </Layer>
+          </div>
         </>
       ) : (
         <>
@@ -334,12 +329,25 @@ function PageLinks({ href }: { href: string }) {
   </>;
 }
 
-function Stat({ label, value }: { label: string; value: string }) {
+/**
+ * One layer of what builds the workspace's pages (Your workspace tab): its colour on the left edge, its name, who it
+ * applies to and how many things it holds, then its rows. Layers stack: a higher one wins on the pages it touches.
+ */
+function Layer({ tone, title, who, count, note, action, children }: { tone: string; title: string; who: string; count?: number; note?: string; action?: ReactNode; children?: ReactNode }) {
   return (
-    <div className="min-w-0 bg-card px-4 py-3">
-      <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="mt-1 truncate font-display text-xl font-semibold tabular-nums">{value}</dd>
-    </div>
+    <section className={cn("border-l-4 pl-4", tone)} aria-label={title}>
+      <div className="mb-2 flex flex-wrap items-end justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-semibold">
+            {title}{count !== undefined && <span className="ml-1.5 font-normal tabular-nums text-muted-foreground">{count}</span>}
+            <span className={cn(tag, "ml-2 align-middle font-normal")}>{who}</span>
+          </h2>
+          {note && <p className="mt-0.5 text-xs text-muted-foreground">{note}</p>}
+        </div>
+        {action}
+      </div>
+      {children}
+    </section>
   );
 }
 

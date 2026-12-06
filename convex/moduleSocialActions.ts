@@ -20,7 +20,7 @@ export const search = internalAction({
       if (!paidCallsAllowed()) throw new Error("Paid social searches are switched off on this deployment.");
       if (!process.env.TREG_TOKEN) throw new Error("Social search requires the treg token.");
       const held = await ctx.runMutation(internal.credits.hold, { orgId: a.orgId, ref: holdRef, amountMicro, note: "Pull search step" });
-      if (!held.ok) throw new Error("The workspace needs more credits for this social search step.");
+      if (!held.ok) throw new Error(held.reason === "workspace_cap" ? "Monthly workspace credit cap reached. Ask an admin to raise it or wait until next month." : "The workspace needs more credits for this social search step.");
     }
     const results: SocialRow[][] = [];
     let uncertain = false;

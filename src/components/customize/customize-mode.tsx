@@ -35,6 +35,7 @@ export type CustomizeAdapter = {
   promote?: () => void;
   label: string;
   detail?: string;
+  sectionEditor?: (el: HTMLElement, close: () => void) => ReactNode;
   describe: (el: HTMLElement) => CustomizeTarget | null;
   /** Queue an instruction about `el`; it applies to the page as soon as it is worked out, without asking. */
   /** `pointed` says in words what was under the pointer: the exact element and the area around it. */
@@ -62,6 +63,7 @@ export function useCustomizeAdapter(adapter: CustomizeAdapter | null, deps: read
   const ctx = useCustomizeMode();
   const set = ctx?.setAdapter;
   useEffect(() => {
+    if (!adapter) return;
     set?.(adapter);
     return () => set?.(null);
     // The adapter is rebuilt every render; it is registered again only when what it shows changes.
@@ -107,7 +109,6 @@ const CURSOR = `url("data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="h
  */
 function CustomizeTrayEnabled() {
   const ctx = useCustomizeMode();
-  const pathname = usePathname();
   const [hovered, setHovered] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cancel = () => { if (timer.current) clearTimeout(timer.current); timer.current = null; };
@@ -134,9 +135,8 @@ function CustomizeTrayEnabled() {
           <div className="min-w-0 flex-1">
             <p className="text-sm font-semibold">{customizing ? "Customizing" : "Customize this page"}{adapter && <span className="font-normal text-stone-400"> · {adapter.label}{adapter.detail ? `, ${adapter.detail}` : ""}</span>}</p>
             <p className="mt-0.5 text-xs text-stone-400">
-              {!adapter && customizing && ["/dashboard/accounts", "/dashboard/contacts", "/dashboard/deals"].includes(pathname)
-                ? "Open a record to edit its page."
-                : !adapter ? "Describe your workflow to create personal pages."
+              {!adapter ? "Describe your workflow to create personal pages."
+                : adapter.sectionEditor ? "Click the toolbar or chart to edit it."
                 : customizing ? "Point at an outlined part and start typing. Each change lands on the page as it's done."
                 : "Click the pencil, point at an outlined part of the page, and type how it should work. The page redraws so you can judge it."}
             </p>
@@ -245,7 +245,7 @@ function CustomizeOverlay() {
       if (e.key === "Escape") { if (pinned) close(); else setCustomizing(false); return; }
       // Typing over an area opens its comment with what was typed.
       if (e.target instanceof HTMLElement && e.target.closest("input,textarea,select,[contenteditable=true]")) return;
-      if (selecting && !pinned && hover && e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (selecting && !adapter?.sectionEditor && !pinned && hover && e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         setPinned(hover);
         setPointed(pointedAt(leaf.current, hover));
@@ -254,7 +254,7 @@ function CustomizeOverlay() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selecting, pinned, hover, close, setCustomizing]);
+  }, [selecting, pinned, hover, close, setCustomizing, adapter?.sectionEditor]);
 
   const hasComment = Boolean(text.trim() || attachments.images.length);
   const canSubmit = hasComment && !attachments.pending && !ctx.workflow?.targets.length;
@@ -266,9 +266,10 @@ function CustomizeOverlay() {
   }
 
   const info = pinned ? adapter?.describe(pinned) ?? null : null;
-  const suggestions = usePromptSuggestions(ctx.suggestionCache, adapter && info ? { target: adapter.object, sectionId: info.sectionId } : null);
+  const editor = pinned ? adapter?.sectionEditor?.(pinned, close) : null;
+  const suggestions = usePromptSuggestions(ctx.suggestionCache, adapter && info && !editor ? { target: adapter.object, sectionId: info.sectionId } : null);
   const hoverInfo = !pinned && hover ? adapter?.describe(hover) ?? null : null;
-  const bubbleHeight = attachments.images.length || attachments.pending || attachments.error ? 340 : 275;
+  const bubbleHeight = editor ? 420 : attachments.images.length || attachments.pending || attachments.error ? 340 : 275;
   const bubbleTop = rect ? (rect.bottom + bubbleHeight < window.innerHeight ? rect.bottom + 10 : Math.max(12, rect.top - bubbleHeight)) : 0;
   // Kept 12px inside the window on both sides, also on a phone narrower than the bubble.
   const bubbleLeft = rect ? Math.max(12, Math.min(rect.left, window.innerWidth - 432)) : 0;
@@ -294,12 +295,12 @@ function CustomizeOverlay() {
 
       {selecting && hoverInfo && rect && (
         <div data-customize-chrome className="pointer-events-none fixed z-[46] rounded-full bg-violet-600 px-2.5 py-0.5 text-[11px] font-medium text-white shadow" style={{ top: Math.max(4, rect.top - 26), left: rect.left }}>
-          {hoverInfo.title} <span className="text-violet-200">· type to change it</span>
+          {hoverInfo.title} <span className="text-violet-200">· {adapter?.sectionEditor ? "click to edit" : "type to change it"}</span>
         </div>
       )}
 
       {pinned && info && rect && (
-        <div data-customize-chrome className={cn(CHROME, "fixed z-[60] w-[420px] max-w-[calc(100vw-24px)] p-3")} style={{ top: bubbleTop, left: bubbleLeft }}>
+        <div data-customize-chrome className={cn(CHROME, "fixed z-[60] w-[420px] max-w-[calc(100vw-24px)] p-3", editor && "max-h-[calc(100vh-24px)] overflow-y-auto")} style={{ top: bubbleTop, left: bubbleLeft }}>
           <div className="mb-1 flex items-center gap-2 text-xs font-semibold"><span className="size-2 rounded-full bg-violet-500" />{info.title}{info.when && <span className="font-normal text-stone-400">· {info.when}</span>}</div>
           {info.purpose && <p className="mb-2 line-clamp-2 text-[11px] text-stone-400">{info.purpose}</p>}
           {(info.reads.length > 0 || info.does.length > 0 || info.writes.length > 0) && (
@@ -309,12 +310,16 @@ function CustomizeOverlay() {
               {info.writes.length > 0 && <Row label="Writes" items={info.writes} tone="text-emerald-300 border-emerald-400/30" />}
             </div>
           )}
-          <SuggestedPrompt ref={focusComment} rows={2} value={text} onValueChange={setText} onSubmit={submit}
-            attachments={attachments} {...suggestions} aria-label="What should this section do?" />
-          <div className="mt-1.5 flex items-center justify-between text-[11px] text-stone-500">
-            <span><CornerDownLeft className="inline size-3" /> to do it · keep pointing and typing to queue more</span>
-            <button type="button" onClick={submit} disabled={!canSubmit} className="rounded-md bg-violet-600 px-2.5 py-1 font-medium text-white disabled:opacity-40">Do it</button>
-          </div>
+          {editor ? (
+            <div key={`${info.sectionId}:${adapter?.scope?.value ?? "personal"}`}>{editor}</div>
+          ) : <>
+            <SuggestedPrompt ref={focusComment} rows={2} value={text} onValueChange={setText} onSubmit={submit}
+              attachments={attachments} {...suggestions} aria-label="What should this section do?" />
+            <div className="mt-1.5 flex items-center justify-between text-[11px] text-stone-500">
+              <span><CornerDownLeft className="inline size-3" /> to do it · keep pointing and typing to queue more</span>
+              <button type="button" onClick={submit} disabled={!canSubmit} className="rounded-md bg-violet-600 px-2.5 py-1 font-medium text-white disabled:opacity-40">Do it</button>
+            </div>
+          </>}
         </div>
       )}
 

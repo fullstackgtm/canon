@@ -18,6 +18,7 @@ import { heatChunks, signalDomain } from "../../../../convex/lib/signals/heat";
 import { ResearchClaimFallback } from "@/components/crm/research-claim-fallback";
 import { AddRecordsDialog, useFillTick } from "@/components/crm/add-records-dialog";
 import { CsvImport } from "@/components/records/csv-import";
+import { useListPageBlocks } from "@/components/records/list-page-blocks";
 import { ArchiveSelected, ArchivedLink, useCanArchive } from "@/components/records/archive-records";
 import {
   ACCOUNT_STATUSES,
@@ -60,7 +61,7 @@ const ACCOUNT_RINGS: { status: AccountStatus; ring: UniverseRing }[] = [
 
 const DEFAULTS = { segment: "", status: "", icp: "", q: "", minFit: "", sort: "fit", dir: "desc", pv: DEFAULT_PV, line: "", of: "", fill: "" };
 const ICP_QUERIES = { icps: { query: api.icpsInterface.list, args: {} } };
-/** Radix Select reserves "" for "no value", so "any" stands in for an empty filter. */
+/** The row owner picker uses a nonempty value for its Unassigned option. */
 const ANY = "any";
 type SortField = "fit" | "name" | "employees" | "updatedAt";
 const SORTS = [
@@ -79,6 +80,7 @@ export default function AccountsPage() {
 }
 
 function AccountsView() {
+  const listBlocks = useListPageBlocks("accounts", "Search name or domain");
   const plural = useObjectLabels()("account")!.pluralLabel;
   const me = useQuery(api.users.me);
   const [state, setState] = useListFilters("accounts", me?._id, DEFAULTS, { urlOnly: ["fill"] });
@@ -152,10 +154,11 @@ function AccountsView() {
   const pivot = useMemo(() => parsePivot(state.pv), [state.pv]);
   // Fit across. Up is heat once at least a tenth of the loaded accounts show some; before that (a fresh workspace has no
   // signals) it is company size, which enrichment fills on day one, so the first view already sorts big bets from quick wins.
+  const listAxis = listBlocks.axis;
   const fitChart = useMemo(() => {
     const list = shownRows ?? [];
     const heatOf = (row: AccountRow) => (heat[signalDomain(row.domain)]?.score ?? 0) / 100;
-    const useHeat = list.length > 0 && list.filter((row) => heatOf(row) > 0).length >= Math.max(1, list.length / 10);
+    const useHeat = listAxis === "heat" || (listAxis === "auto" && list.length > 0 && list.filter((row) => heatOf(row) > 0).length >= Math.max(1, list.length / 10));
     const size = (row: AccountRow) => (row.employees ? Math.min(1, Math.log10(row.employees) / 5) : undefined);
     return {
       axis: useHeat
@@ -167,7 +170,7 @@ function AccountsView() {
         detail: useHeat ? `heat ${Math.round(heatOf(row) * 100)}` : row.employees ? `${formatEmployees(row.employees)} employees` : "size unknown",
       })),
     };
-  }, [shownRows, heat]);
+  }, [shownRows, heat, listAxis]);
   const pathFilterKey = JSON.stringify(pivotFilter(pivot));
 
   const request = useCallback(
@@ -304,75 +307,45 @@ function AccountsView() {
     <ViewFrame title={plural} actions={[
       { id: "accounts-refresh", label: "Refresh", icon: <RefreshCw className="size-3.5" />, onClick: () => load(true), disabled: pending },
       { id: "accounts-add", label: "Add records", onClick: () => setAdding(true), primary: true },
-    ]} secondaryActions={<CsvImport object="account" label={plural.toLowerCase()} className="view-action" />} filterReset={{ onClick: () => { setState(DEFAULTS); setSelected(new Set()); }, disabled: !hasFilters && state.pv === DEFAULT_PV && state.sort === DEFAULTS.sort && state.dir === DEFAULTS.dir }} controls={<div className="flex items-start gap-2">
-        {/* The filters wrap on their own; Archived and Clear filters stay at the first row's trailing end. */}
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-
-          <FilterSelect
-            label="Segment"
-            value={state.segment || ANY}
-            onChange={(segment) => setState({ segment: segment === ANY ? "" : segment })}
-            className="max-w-64"
-            options={[
-              { value: ANY, label: "All" },
-              ...segments.map((segment) => ({ value: segment.id, label: `${segment.name} (${segment.count})` })),
-              ...(state.segment && !segments.some((s) => s.id === state.segment) ? [{ value: state.segment, label: state.segment }] : []),
-            ]}
-          />
-          {icps.some((i) => i.active) && (
-            <FilterSelect
-              label="ICP"
-              value={state.icp || ANY}
-              onChange={(icp) => setState({ icp: icp === ANY ? "" : icp })}
-              className="max-w-56"
-              options={[{ value: ANY, label: "All" }, ...icps.filter((i) => i.active || i.key === state.icp).map((i) => ({ value: i.key, label: i.name }))]}
-            />
-          )}
-          <FilterSelect
-            label="Status"
-            value={state.status || ANY}
-            onChange={(status) => setState({ status: status === ANY ? "" : status })}
-            options={[{ value: ANY, label: "All" }, ...ACCOUNT_STATUSES.map((status) => ({ value: status, label: titleCase(status) }))]}
-          />
-          <FilterSelect
-            label="Min fit"
-            value={state.minFit || ANY}
-            onChange={(minFit) => setState({ minFit: minFit === ANY ? "" : minFit })}
-            options={[{ value: ANY, label: "All" }, ...["50", "70", "90"].map((v) => ({ value: v, label: `${v}+` }))]}
-          />
-          <FilterSelect
-            label="Sort"
-            value={`${state.sort}:${state.dir}`}
-            onChange={(value) => {
-              const [sort, dir] = value.split(":");
-              setState({ sort, dir });
-            }}
-            options={SORTS}
-          />
-          <input
-            aria-label="Search accounts"
-            type="search"
-            value={state.q}
-            onChange={(event) => setState({ q: event.target.value })}
-            placeholder="Search name or domain"
-            className="h-8 w-56 border border-border bg-background px-2.5 text-xs text-foreground outline-none placeholder:text-muted-foreground hover:border-foreground/30 focus:border-primary"
-          />
-        </div>
-        <ArchivedLink object="account" />
-      </div>}>
+    ]} secondaryActions={<CsvImport object="account" label={plural.toLowerCase()} className="view-action" />} filterReset={{ onClick: () => { setState(DEFAULTS); setSelected(new Set()); }, disabled: !hasFilters && state.pv === DEFAULT_PV && state.sort === DEFAULTS.sort && state.dir === DEFAULTS.dir }} controls={(clearFilters) => (
+      listBlocks.toolbar({
+        search: { label: "Search accounts", value: state.q, onChange: (q) => setState({ q }) },
+        actions: <ArchivedLink object="account" />,
+        clearFilters,
+        filters: [
+          { key: "segment", label: "Segment", value: state.segment, onChange: (segment) => setState({ segment }), options: [
+            { value: "", label: "All" },
+            ...segments.map((segment) => ({ value: segment.id, label: `${segment.name} (${segment.count})` })),
+            ...(state.segment && !segments.some((s) => s.id === state.segment) ? [{ value: state.segment, label: state.segment }] : []),
+          ] },
+          ...(icps.some((i) => i.active) ? [{
+            key: "icp", label: "ICP", value: state.icp, onChange: (icp: string) => setState({ icp }),
+            options: [{ value: "", label: "All" }, ...icps.filter((i) => i.active || i.key === state.icp).map((i) => ({ value: i.key, label: i.name }))],
+          }] : []),
+          { key: "status", label: "Status", value: state.status, onChange: (status) => setState({ status }),
+            options: [{ value: "", label: "All" }, ...ACCOUNT_STATUSES.map((status) => ({ value: status, label: titleCase(status) }))] },
+          { key: "minFit", label: "Min fit", value: state.minFit, onChange: (minFit) => setState({ minFit }),
+            options: [{ value: "", label: "All" }, ...["50", "70", "90"].map((v) => ({ value: v, label: `${v}+` }))] },
+          { key: "sort", label: "Sort", value: `${state.sort}:${state.dir}`, options: SORTS, onChange: (value) => {
+            const [sort, dir] = value.split(":");
+            setState({ sort, dir });
+          } },
+        ],
+        extras: state.line && (
+          <div role="status" className="flex min-h-8 max-w-full items-center gap-2 border border-border bg-background px-2.5 py-1">
+            <span className="min-w-0 break-words text-muted-foreground">{state.of ? `${state.of}:` : "On the line"}</span>
+            <code className="break-all">{state.line}</code>
+            <button type="button" className="shrink-0 underline underline-offset-2 hover:text-foreground" onClick={() => setState({ line: "", of: "" })}>Clear</button>
+          </div>
+        ),
+      })
+    )}>
       <CallSuggestions kind="account" className="mb-4" />
       <AddRecordsDialog open={adding || fillIcp !== undefined} onOpenChange={(open) => {
         setAdding(open);
         if (!open && fillIcp !== undefined) setState({ fill: "" });
       }} icpId={fillIcp} object="account" onAdded={() => setAdded((n) => n + 1)} />
 
-      {state.line && (
-        <div className="mb-4 flex flex-wrap items-center gap-2 border border-border bg-card px-4 py-2 text-sm" role="status">
-          <span className="text-muted-foreground">{state.of ? `${state.of}:` : "On the line"}</span>
-          <code className="break-all font-mono text-xs">{state.line}</code>
-          <button type="button" className="ml-auto text-xs underline underline-offset-2 hover:text-foreground" onClick={() => setState({ line: "", of: "" })}>Clear</button>
-        </div>
-      )}
       <ResearchClaimFallback hasClaimedSession={session === undefined ? undefined : session !== null} />
       {importing && (
         <div role="status" className="mb-4 flex items-center gap-2 border border-border bg-card px-4 py-3 text-sm">
@@ -391,7 +364,7 @@ function AccountsView() {
         </div>
       )}
 
-      <UniverseChart
+      {listBlocks.chart(<UniverseChart
         object="account"
         view="fit"
         title={fitChart.axis.label === "Heat" ? "Fit × heat" : "Fit × size"}
@@ -401,7 +374,7 @@ function AccountsView() {
         extra={{ id: "market", label: "Market", node: (
           <TamExplorer pivot={pivot} onPivot={(next) => setState({ pv: serializePivot(next) })} starterSegments={segments} />
         ) }}
-      />
+      />)}
 
 
       {/* Only before the first rows: once the table shows, a refresh reports in its summary bar, so the table never shifts. */}
@@ -554,34 +527,5 @@ function AccountsView() {
         </>
       )}
     </ViewFrame>
-  );
-}
-
-function FilterSelect({
-  label,
-  value,
-  onChange,
-  options,
-  className,
-}: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  options: Array<{ value: string; label: string }>;
-  className?: string;
-}) {
-  // The label sits inside the trigger as a prefix ("Status: Any"), as the treemap's chips do, so the bar stays one row.
-  return (
-    <Select value={value} onValueChange={onChange}>
-      <SelectTrigger aria-label={label} className={className ? `text-xs ${className}` : "text-xs"}>
-        <span className="font-medium text-muted-foreground">{label}:</span>
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {options.map((o) => (
-          <SelectItem key={o.value} value={o.value} className="text-xs">{o.label}</SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
   );
 }

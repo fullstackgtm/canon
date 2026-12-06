@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useAction, useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
@@ -13,6 +13,7 @@ import { cn, getErrorMessage } from "@/lib/utils";
 type Preview = FunctionReturnType<typeof api.modules.previewInstall>;
 type Installed = NonNullable<FunctionReturnType<typeof api.modules.installed>>["modules"][number];
 type Example = NonNullable<FunctionReturnType<typeof api.modules.examples>>["examples"][number];
+type Readiness = FunctionReturnType<typeof api.modules.readiness>["modules"][string];
 
 const btn = "inline-flex items-center gap-1 border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
 const primary = cn(btn, "border-primary bg-primary text-primary-foreground hover:bg-primary/90");
@@ -145,7 +146,18 @@ export function CanonModules({ onUpgrade }: { onUpgrade: (source: string) => voi
   const view = useQuery(api.modules.examples);
   const previewInstall = useAction(api.modules.previewInstall);
   const install = useAction(api.modules.install);
+  const readinessOf = useAction(api.modules.readiness);
   const [busy, setBusy] = useState<string | null>(null);
+  // Readiness counts the workspace's records, so it is an action: read once, and again when what is installed changes.
+  // `undefined` while it loads; `null` when it failed, and the tiles show no bar.
+  const [readiness, setReadiness] = useState<Record<string, Readiness> | null | undefined>(undefined);
+  const installedKey = view?.examples.map((x) => (x.installed ? `${x.slug}@${x.installed.version}` : "")).join(",");
+  useEffect(() => {
+    if (installedKey === undefined) return;
+    let live = true;
+    readinessOf({}).then((r) => { if (live) setReadiness(r.modules); }, () => { if (live) setReadiness(null); });
+    return () => { live = false; };
+  }, [installedKey, readinessOf]);
   if (!view) return <div className="h-40 animate-pulse border border-border bg-muted/40" />;
 
   async function installNow(source: string) {
@@ -164,7 +176,7 @@ export function CanonModules({ onUpgrade }: { onUpgrade: (source: string) => voi
   return (
     <ul className="grid grid-flow-row-dense grid-cols-2 gap-3 md:grid-cols-4">
       {examples.map((x) => (
-        <ModuleTile key={x.slug} x={x}>
+        <ModuleTile key={x.slug} x={x} ready={readiness === undefined ? undefined : readiness?.[x.slug] ?? null}>
           {!x.installed && view.canEdit && (
             <button type="button" className={primary} disabled={busy !== null} onClick={() => void installNow(x.source)}>{busy === x.source ? "Installing…" : "Install"}</button>
           )}
@@ -188,7 +200,7 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
  * One module in the Browse grid, sized by how much it adds (convex/lib/modules/heft.ts): a tick per page, then its
  * data stores and automations, the Canon pages it adds to, and on the largest tile the names of its pages.
  */
-function ModuleTile({ x, children }: { x: Example; children: ReactNode }) {
+function ModuleTile({ x, ready, children }: { x: Example; ready: Readiness | null | undefined; children: ReactNode }) {
   const h = x.heft;
   const large = h.size === "large";
   const tone = SECTION_TONE[x.nav?.section ?? ""] ?? "border-t-chart-4 text-chart-4";
@@ -218,8 +230,48 @@ function ModuleTile({ x, children }: { x: Example; children: ReactNode }) {
         </div>
       )}
       {large && <p className="text-xs text-muted-foreground">{plural(h.actions, "action")} people can take{h.exports > 0 ? ` · ${plural(h.exports, "export")}` : ""}</p>}
-      <div className="mt-auto flex flex-wrap items-center justify-end gap-2 pt-1">{children}</div>
+      <div className="mt-auto space-y-2 pt-1">
+        {ready === undefined ? <div className="h-1.5 animate-pulse bg-muted" /> : ready && <ReadinessLine ready={ready} />}
+        <div className="flex flex-wrap items-center justify-end gap-2">{children}</div>
+      </div>
     </li>
+  );
+}
+
+const readyTone = (score: number) => (score >= 0.8 ? "bg-primary text-primary" : score >= 0.4 ? "bg-warning text-warning" : "bg-destructive text-destructive");
+const humanField = (field: string) => field.replace(/Id$/, "").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
+
+/** How much of what a module reads this workspace has (convex/lib/modules/readiness.ts): a bar, its blocker, and each check. */
+function ReadinessLine({ ready }: { ready: Readiness }) {
+  const tone = readyTone(ready.score);
+  const [bar, text] = tone.split(" ");
+  return (
+    <details className="group text-xs">
+      <summary className="cursor-pointer list-none space-y-1 [&::-webkit-details-marker]:hidden">
+        <div className="h-1.5 bg-muted" role="meter" aria-label="Ready on your data" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(ready.score * 100)}>
+          <div className={cn("h-full", bar)} style={{ width: `${Math.max(ready.score * 100, 3)}%` }} />
+        </div>
+        <span className={cn("flex items-center gap-1", text)}>
+          <ChevronRight className="h-3 w-3 shrink-0 transition-transform group-open:rotate-90" />
+          {ready.blocker ?? "Works on your data now"}
+        </span>
+      </summary>
+      <ul className="mt-1.5 space-y-1 text-muted-foreground">
+        {ready.rows.map((r) => (
+          <li key={`${r.kind}:${r.source}`} className="flex gap-1.5">
+            <span className={cn("w-3 shrink-0 font-semibold", r.ok ? "text-primary" : r.count > 0 ? "text-warning" : "text-destructive")} aria-hidden="true">{r.ok ? "✓" : r.count > 0 ? "!" : "✕"}</span>
+            <span className="min-w-0">
+              <span className="text-foreground">{r.label}</span>{" · "}
+              {r.kind === "module" ? (r.ok ? "installed and on" : "not on")
+                : r.kind === "feed" ? (r.ok ? "receiving events" : "no events yet")
+                : r.count === 0 ? "none yet"
+                : r.field && r.filled !== undefined && r.filled < 1 ? `${(r.fieldLabel ?? humanField(r.field)).toLowerCase()} on ${Math.round(r.filled * 100)}%`
+                : "present"}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 
