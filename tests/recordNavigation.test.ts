@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import * as recordTarget from "../src/components/records/record-target.ts";
 import * as views from "../convex/lib/objects/views.ts";
+import * as boardPending from "../src/components/records/board-pending.ts";
 
 const require = createRequire(import.meta.url);
 const noop = () => undefined;
@@ -90,7 +91,11 @@ test("a board card's title navigates natively, beside a separate Quick view, and
     "../../../convex/lib/objects/views": views,
     "lucide-react": { ArrowRightLeft: "svg", Lock: "svg" },
     "@/components/dashboard": { ReadFailure: () => null },
-    "@/components/ui/dropdown-menu": { DropdownMenu: "div", DropdownMenuTrigger: "button", DropdownMenuContent: "div", DropdownMenuItem: "div", DropdownMenuLabel: "div" },
+    "@/components/ui/dropdown-menu": { DropdownMenu: "div", DropdownMenuTrigger: "button", DropdownMenuContent: "div", DropdownMenuGroup: "div", DropdownMenuItem: "div", DropdownMenuLabel: "div" },
+    // The board's pending moves (#1586): its own rules, and a live-row subscription this board never opens (no pipeline totals).
+    "./board-pending": boardPending,
+    "convex/react": { useQueries: () => ({}) },
+    "../../../convex/_generated/api": { api: { objects: { hotRows: "objects:hotRows" } } },
     "@/lib/utils": { cn: (...v: unknown[]) => v.filter(Boolean).join(" "), formatCurrency: String },
   }) as { BoardView: React.ComponentType<Props> };
   const html = renderToStaticMarkup(React.createElement(BoardView, {
@@ -107,7 +112,8 @@ test("a board card's title navigates natively, beside a separate Quick view, and
   const payloads = new Map<string, string>();
   const transfer = { setData: (kind: string, value: string) => payloads.set(kind, value), effectAllowed: "" };
   (articles[0].onDragStart as (event: { dataTransfer: typeof transfer }) => void)({ dataTransfer: transfer });
-  assert.deepEqual(JSON.parse(payloads.get("application/x-canon-row")!), row);
+  // A drag carries the column it started from, so a drop is judged from where the card was drawn (#1586).
+  assert.deepEqual(JSON.parse(payloads.get("application/x-canon-row")!), { row, from: JSON.stringify("open") });
   assert.equal(transfer.effectAllowed, "move");
   const [title, lookup] = links;
   assert.equal(title.href, "/dashboard/records/deal/deal_1");

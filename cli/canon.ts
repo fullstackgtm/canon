@@ -419,7 +419,7 @@ function parseArgs(text: string): Record<string, unknown> {
 function mcpConfig(base: string, token: string): string {
   const url = `${base}/mcp`;
   const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-  return `Claude Code:\nclaude mcp add --transport http canon ${quote(url)} --header ${quote(`Authorization: Bearer ${token}`)}
+  return `Claude Code:\nclaude mcp add --scope user --transport http canon ${quote(url)} --header ${quote(`Authorization: Bearer ${token}`)}
 
 Cursor (~/.cursor/mcp.json), or another client accepting mcpServers JSON:
 ${JSON.stringify({ mcpServers: { canon: { url, headers: { Authorization: `Bearer ${token}` } } } }, null, 2)}

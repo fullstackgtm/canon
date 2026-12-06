@@ -15,6 +15,7 @@ import { ViewFrame, ReadFailure, EmptyState, LoadingRows } from "@/components/da
 import { useDebouncedFilter, useListFilters } from "@/lib/list-filters";
 import { GrowthBadge, HeatBadge } from "@/components/crm/signals-ui";
 import { heatChunks, signalDomain } from "../../../../convex/lib/signals/heat";
+import { FIT_BANDS, HEAT_BANDS, SIZE_BANDS } from "../../../../convex/lib/chartBins";
 import { ResearchClaimFallback } from "@/components/crm/research-claim-fallback";
 import { AddRecordsDialog, useFillTick } from "@/components/crm/add-records-dialog";
 import { CsvImport } from "@/components/records/csv-import";
@@ -70,6 +71,15 @@ const SORTS = [
   { value: "name:asc", label: "Name A–Z" },
   { value: "updatedAt:desc", label: "Recently updated" },
 ];
+
+/** Under the legend: how many accounts the bubbles hold, and which ones they leave out. */
+function chartNote(c: FunctionReturnType<typeof api.records.chart>): string {
+  const drawn = c.counted - c.skipped;
+  const parts = [`${drawn.toLocaleString()} of ${c.total.toLocaleString()} matching accounts, grouped by fit and ${c.axis === "heat" ? "heat" : "size"}.`];
+  if (c.skipped) parts.push(`${c.skipped.toLocaleString()} without ${c.axis === "heat" ? "a fit score" : "a fit score or size"} are left out.`);
+  if (c.truncated) parts.push(`Only the ${c.counted.toLocaleString()} best fits are counted.`);
+  return parts.join(" ");
+}
 
 export default function AccountsPage() {
   return (
@@ -152,25 +162,7 @@ function AccountsView() {
   // Re-keyed chunks are briefly undefined: keep the badges already shown until they resolve.
   const heat = useKeepSettled(freshHeat.merged, freshHeat.settled) ?? freshHeat.merged;
   const pivot = useMemo(() => parsePivot(state.pv), [state.pv]);
-  // Fit across. Up is heat once at least a tenth of the loaded accounts show some; before that (a fresh workspace has no
-  // signals) it is company size, which enrichment fills on day one, so the first view already sorts big bets from quick wins.
   const listAxis = listBlocks.axis;
-  const fitChart = useMemo(() => {
-    const list = shownRows ?? [];
-    const heatOf = (row: AccountRow) => (heat[signalDomain(row.domain)]?.score ?? 0) / 100;
-    const useHeat = listAxis === "heat" || (listAxis === "auto" && list.length > 0 && list.filter((row) => heatOf(row) > 0).length >= Math.max(1, list.length / 10));
-    const size = (row: AccountRow) => (row.employees ? Math.min(1, Math.log10(row.employees) / 5) : undefined);
-    return {
-      axis: useHeat
-        ? { label: "Heat", corners: ["Hot, poor fit", "Work now", "Let go", "Wake up"] as [string, string, string, string] }
-        : { label: "Company size", corners: ["Big, poor fit", "Big bets", "Let go", "Quick wins"] as [string, string, string, string] },
-      points: list.map((row) => ({
-        id: row.id, name: row.name, ring: Math.max(0, ACCOUNT_RINGS.findIndex((r) => r.status === row.status)),
-        fit: row.fit, y: useHeat ? heatOf(row) : size(row), weight: row.employees,
-        detail: useHeat ? `heat ${Math.round(heatOf(row) * 100)}` : row.employees ? `${formatEmployees(row.employees)} employees` : "size unknown",
-      })),
-    };
-  }, [shownRows, heat, listAxis]);
   const pathFilterKey = JSON.stringify(pivotFilter(pivot));
 
   const request = useCallback(
@@ -225,6 +217,27 @@ function AccountsView() {
   }, [list, request]);
 
   useEffect(() => { load(false); return cancelRequests; }, [load, cancelRequests]);
+  // The chart draws every account the filters match, not the loaded page: fit across, heat or size up, folded into
+  // bubbles on the server (records.chart). Up is heat once a tenth of them show some; before that, company size.
+  const chartAction = useAction(api.records.chart);
+  const [fitChart, setFitChart] = useState<FunctionReturnType<typeof api.records.chart> | null>(null);
+  const [chartError, setChartError] = useState(false);
+  // An edit, rescore or import elsewhere refreshes the chart as it refreshes the rows.
+  const [chartTick, setChartTick] = useState(0);
+  useRecordsSaved(() => setChartTick((n) => n + 1));
+  useEffect(() => {
+    let on = true;
+    const { filter, lines } = request();
+    setChartError(false);
+    chartAction({ filter, ...(lines ? { lines } : {}), axis: listAxis === "heat" || listAxis === "size" ? listAxis : "auto" })
+      .then((result) => { if (on) setFitChart(result); })
+      .catch((cause: unknown) => {
+        console.warn("Accounts chart:", cause);
+        // Never leave another filter's bubbles up as if they answered this one.
+        if (on) { setFitChart(null); setChartError(true); }
+      });
+    return () => { on = false; };
+  }, [chartAction, request, listAxis, total, chartTick, fillTick, importStatus]);
   useRecordsSaved(() => load(true));
 
   // Fill progress, the TAM import and a hand-added record; the first value of each is not a change.
@@ -367,10 +380,14 @@ function AccountsView() {
       {listBlocks.chart(<UniverseChart
         object="account"
         view="fit"
-        title={fitChart.axis.label === "Heat" ? "Fit × heat" : "Fit × size"}
-        axis={fitChart.axis}
+        title={fitChart?.axis === "heat" ? "Fit × heat" : "Fit × size"}
+        axis={fitChart?.axis === "heat"
+          ? { label: "Heat", corners: ["Hot, poor fit", "Work now", "Let go", "Wake up"] }
+          : { label: "Company size", corners: ["Big, poor fit", "Big bets", "Let go", "Quick wins"] }}
         rings={ACCOUNT_RINGS.map((r) => r.ring)}
-        points={fitChart.points}
+        points={[]}
+        bins={fitChart ? { bins: fitChart.bins, x: FIT_BANDS, y: fitChart.axis === "heat" ? HEAT_BANDS : SIZE_BANDS, yUnit: fitChart.axis === "heat" ? "heat" : "employees", noun: "accounts" } : { bins: [], x: FIT_BANDS, y: SIZE_BANDS, yUnit: "employees", noun: "accounts" }}
+        note={fitChart ? chartNote(fitChart) : chartError ? "The chart could not load. Change a filter or refresh to try again." : "Loading the chart…"}
         extra={{ id: "market", label: "Market", node: (
           <TamExplorer pivot={pivot} onPivot={(next) => setState({ pv: serializePivot(next) })} starterSegments={segments} />
         ) }}

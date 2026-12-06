@@ -13,7 +13,7 @@
 import type { DuckDBConnection, DuckDBValue } from "@duckdb/node-api";
 import {
   cellOf, compileListRequest, compileSearch, encodeCursor, fieldColumn, filterGroups, isRegisterObject, ListRequestError, rankSearchHits, registerColumn, registerCustomKey, registerListDef,
-  registerListRow, SEARCH_DETAIL, type CompiledCompany, type CompiledFilter, type CompiledList, type CompiledScope, type ListColumn, type ListRequest, type ListResponse, type ListRow,
+  registerListRow, SEARCH_DETAIL, CLOSED_DEAL_STAGES, type CompiledCompany, type CompiledFilter, type CompiledList, type CompiledScope, type ListColumn, type ListRequest, type ListResponse, type ListRow,
   type RegisterListResponse, type RegisterObject, type Scalar, type SearchHit, type SearchRequest, type SearchResponse,
 } from "./core/objects/listSpec.ts";
 import { ASSOCIATION_OBJECT, resolveObjectDef, STANDARD_OBJECTS, type ResolvedObjectDef } from "./core/objects/registry.ts";
@@ -368,7 +368,7 @@ export async function searchProjected(w: Workspace | null, req: SearchRequest): 
   }
   if (!w) return { hits: [], projectedThrough: emptyThrough() };
   const want = (o: string) => !s.objects || s.objects.includes(o);
-  const top = (title: string, updated: string, id = "id") => `ORDER BY starts_with(lower(${title}), $q) DESC, ${updated} DESC, ${id} LIMIT ${s.perObject}`;
+  const top = (title: string, updated: string, id = "id", first = "") => `ORDER BY ${first}starts_with(lower(${title}), $q) DESC, ${updated} DESC, ${id} LIMIT ${s.perObject}`;
   /** An object's visibility scope over its owner column (SQL), as an AND clause; an object with a scope and no owner column finds nothing. */
   const scoped = (object: string, ownerCol: string | null, params: Record<string, DuckDBValue>, sql = new Sql()) => {
     const scope = s.scopes[object];
@@ -406,7 +406,7 @@ export async function searchProjected(w: Workspace | null, req: SearchRequest): 
       const field = s.scopes[object]?.field;
       const owner = field && field !== "id" ? build.def.byApiName.get(field) : undefined;
       const scope = scoped(object, field === "id" ? "id" : owner ? ident(fieldColumn(owner.fieldId)) : null, params);
-      add(object, await all(c, `SELECT id, title, updated_at${cols} FROM ${ident(viewName(object))} WHERE status = 'active' AND contains(lower(title), $q)${scope} ${top("title", "updated_at")}`, params), detail);
+      add(object, await all(c, `SELECT id, title, updated_at${cols} FROM ${ident(viewName(object))} WHERE status = 'active' AND contains(lower(title), $q)${scope} ${top("title", "updated_at", "id", object === "deal" && detail.includes("stage") ? `coalesce(${ident(fieldColumn(build.def.byApiName.get("stage")!.fieldId))} IN (${CLOSED_DEAL_STAGES.map((v) => `'${v}'`).join(", ")}), false), ` : "")}`, params), detail);
     }
     if (want("account")) {
       const params: Record<string, DuckDBValue> = { q: s.q };

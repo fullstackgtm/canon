@@ -201,7 +201,9 @@ export class LlmTwin {
           },
         ];
 
-    const sse = `event: response.completed\ndata: ${JSON.stringify({
+    // The engine reads each finished item (engine/src/llm.ts readChatgptFunctionArguments), as the real backend streams them.
+    const items = output.map((item) => `event: response.output_item.done\ndata: ${JSON.stringify({ type: "response.output_item.done", item })}\n\n`).join("");
+    const sse = items + `event: response.completed\ndata: ${JSON.stringify({
       type: "response.completed",
       response: { id, status: "completed", model, output, usage: { input_tokens: 40, output_tokens: 20 } },
     })}\n\n`;

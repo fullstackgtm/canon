@@ -125,6 +125,15 @@ test("deleted records appear only in the recycle bin, and search skips them", ()
   assert.deepEqual(searchRowsInMemory(rows, { q: "babbage" }, through).hits, [{ object: "task", id: "t-keep", title: "Keep Babbage", updatedAt: 5000 }]);
 });
 
+test("search keeps open deals ahead of newer closed ones under the per-object cap", () => {
+  const deal = resolveObjectDef(STANDARD_OBJECTS.deal);
+  const rows = [
+    rowFrom(deal, "d-open", 5000, { name: "Acme renewal", stage: "proposal" }),
+    rowFrom(deal, "d-won", 6000, { name: "Acme pilot", stage: "closed_won" }),
+  ];
+  assert.deepEqual(searchRowsInMemory(rows, { q: "acme", perObject: 1, limit: 1 }, through).hits.map((h) => h.id), ["d-open"]);
+});
+
 test("the fake record client lists and searches through its object source, with all 16 shards in projectedThrough", async () => {
   const client = createFakeRecordClient({
     store: createMemoryRecordStore(),

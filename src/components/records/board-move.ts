@@ -39,18 +39,19 @@ export type MoveCalls = {
   edit: PartyEditCalls["edit"];
 };
 
-export type MoveOutcome = { saves: Save[]; problem: string | null };
+/** `version`: the record's version after the save, which a second move of the same card expects. */
+export type MoveOutcome = { saves: Save[]; problem: string | null; version?: number };
 
 /** Set `field` on the card's record to the column's key (null clears it), as the caller, at the version the card shows. */
-export async function moveRecord(calls: MoveCalls, target: { object: string; register: boolean; field: string }, row: Pick<ListRow, "id" | "version">, key: Scalar | null, idempotencyKey: string): Promise<MoveOutcome> {
+export async function moveRecord(calls: MoveCalls, target: { object: string; register: boolean; field: string }, row: Pick<ListRow, "id" | "version"> & { stream?: string | null }, key: Scalar | null, idempotencyKey: string): Promise<MoveOutcome> {
   try {
     if (target.register) {
       // A worked company's move answers its save, so the columns reload once the projector passes it; records.edit returns once the row shows the move.
-      const r = await editParty(calls, { object: target.object as "account" | "contact", id: row.id, values: { [target.field]: key }, idempotencyKey, expectedVersion: row.version });
-      return { saves: r.status === "applied" ? r.saves : [], problem: saveProblem(r) };
+      const r = await editParty(calls, { object: target.object as "account" | "contact", id: row.id, values: { [target.field]: key }, idempotencyKey, expectedVersion: row.version, ...(row.stream !== undefined ? { stream: row.stream } : {}) });
+      return { saves: r.status === "applied" ? r.saves : [], problem: saveProblem(r), ...("version" in r ? { version: r.version } : {}) };
     }
     const r = await calls.write({ object: target.object, streamId: row.id, values: { [target.field]: key }, expectedVersion: row.version });
-    return { saves: saveOf(r), problem: saveProblem(r) };
+    return { saves: saveOf(r), problem: saveProblem(r), ...(typeof r.version === "number" ? { version: r.version } : {}) };
   } catch (cause) {
     return { saves: [], problem: messageOf(cause) };
   }

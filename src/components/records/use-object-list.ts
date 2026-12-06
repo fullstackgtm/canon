@@ -56,6 +56,8 @@ export function useObjectList(
     watch?: readonly string[];
     /** Called instead of reloading this list when it goes stale (a board reloads every column). */
     onStale?: () => void;
+    /** Saves a new query's first read must pass (a board column's pending moves). */
+    pastSaves?: readonly Save[];
   } = {},
 ) {
   const list = useAction(api.objects.list);
@@ -65,6 +67,8 @@ export function useObjectList(
   const [error, setError] = useState("");
   const [loadingMore, setLoadingMore] = useState(false);
   const key = query ? JSON.stringify(query) : null;
+  // The first page on screen: when it was asked for and how far the projection had got (board-pending.ts).
+  const [read, setRead] = useState<{ key: string; at: number; through: ProjectedThrough } | null>(null);
   // A response for an older query must not overwrite a newer one.
   const generation = useRef(0);
   // A reload started from an older render (a bulk action that outlived a filter change) refreshes the current query.
@@ -84,8 +88,11 @@ export function useObjectList(
     const q = JSON.parse(k) as ListQuery;
     const mine = ++generation.current;
     const started = Date.now();
+    let at = performance.now();
+    const fetch = () => { at = performance.now(); return fetchFirst(q); };
     const show = (page: Awaited<ReturnType<typeof fetchFirst>>) => {
       rowsEpoch.current++;
+      setRead({ key: k, at, through: page.projectedThrough as ProjectedThrough });
       setRows(page.rows);
       setTotal(page.total);
       setCursor(page.nextCursor);
@@ -93,11 +100,11 @@ export function useObjectList(
     };
     const caughtUp = (page: Awaited<ReturnType<typeof fetchFirst>>) => projectedPast(page.projectedThrough as ProjectedThrough, saves);
     try {
-      let page = await fetchFirst(q);
+      let page = await fetch();
       while (!caughtUp(page) && Date.now() - started < CATCH_UP_MS) {
         await new Promise((resolve) => setTimeout(resolve, CATCH_UP_POLL_MS));
         if (mine !== generation.current) return;
-        page = await fetchFirst(q);
+        page = await fetch();
       }
       if (mine !== generation.current) return;
       show(page);
@@ -105,7 +112,7 @@ export function useObjectList(
       while (!caughtUp(page) && Date.now() - started < LATE_POLL_UNTIL_MS) {
         await new Promise((resolve) => setTimeout(resolve, LATE_POLL_MS));
         if (mine !== generation.current) return;
-        page = await fetchFirst(q);
+        page = await fetch();
         if (mine !== generation.current) return;
         if (caughtUp(page)) show(page);
       }
@@ -116,11 +123,13 @@ export function useObjectList(
 
   useRecordsSaved((saves) => void reload(saves));
 
+  const pastSaves = useRef(opts.pastSaves);
+  pastSaves.current = opts.pastSaves;
   useEffect(() => {
     setError("");
     setRows(null);
     setCursor(null);
-    void reload();
+    void reload(pastSaves.current ?? []);
     // Unmounting, or moving to another query, abandons any reload still polling.
     return () => {
       // A counter, not a DOM node: bumping its latest value is the point.
@@ -201,5 +210,6 @@ export function useObjectList(
     return () => clearTimeout(timer);
   }, [stale, tries, reload]);
 
-  return { rows: shown, total, hasMore: cursor !== null, loadMore, loadingMore, reload, error };
+  const shownRead = useMemo(() => (read && read.key === key ? { at: read.at, through: read.through } : null), [read, key]);
+  return { rows: shown, total, hasMore: cursor !== null, loadMore, loadingMore, reload, error, read: shownRead };
 }

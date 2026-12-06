@@ -2,26 +2,78 @@
 
 import { IntegrationGate } from "@/components/integration-gate";
 
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useAction, useQuery } from "convex/react";
-import { Loader2, MessageSquare, SendHorizontal, Trash2 } from "lucide-react";
+import { useMutation, useQuery } from "convex/react";
+import { Check, List, Loader2, MessageSquare, Plus, SendHorizontal, ShieldAlert, Trash2, X } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
+import type { Id } from "../../../convex/_generated/dataModel";
 import { cn, getErrorMessage } from "@/lib/utils";
+import { formatRelativeTime } from "@/lib/background-activity";
+import {
+  askThreads, changeText, useAskThreads,
+  type AskDecide, type AskReply, type AskSend, type AskThread, type Decided, type PendingCall,
+} from "@/lib/ask-canon-threads";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { ChatgptConnect } from "@/app/dashboard/integrations/chatgpt-card";
 
 /** Opens the panel from anywhere: window.dispatchEvent(new Event("fsgtm:open-ask-canon")). */
 export const OPEN_ASK_EVENT = "fsgtm:open-ask-canon";
 
-type Source = { object: string; id: string; title: string; href: string };
-type Turn = { role: "user" | "assistant"; content: string; sources?: Source[]; error?: boolean };
+async function post(body: Record<string, unknown>): Promise<AskReply> {
+  const response = await fetch("/api/ask", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const reply = (await response.json().catch(() => null)) as { status?: AskReply["status"]; error?: string } | null;
+  if (reply?.status) return reply as AskReply;
+  return { status: "error", message: reply?.error ?? `Ask Canon failed (${response.status}).` };
+}
+
+/** The call as the person reads it before approving: the tool, its action and its arguments. */
+function PendingCard({ call, decided, busy, onApprove, onSkip }: { call: PendingCall; decided?: Decided; busy: boolean; onApprove(): void; onSkip(): void }) {
+  // Every argument, however long: a person approves only what they can read (mcpApprovals.hold caps a call at 100 KB).
+  const args = JSON.stringify(call.args, null, 2);
+  const button = "inline-flex items-center gap-1 border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50";
+  return (
+    <div className="mt-2 space-y-2 border border-border p-2">
+      <p className="flex items-center gap-1.5 text-xs font-medium">
+        <ShieldAlert className="size-3.5" /> Needs your approval: {call.tool}{call.action ? ` ${call.action}` : ""}
+      </p>
+      <pre className="max-h-60 overflow-auto bg-muted p-2 font-mono text-[11px] whitespace-pre-wrap break-all">{args}</pre>
+      {decided === "approving" ? (
+        <p className="flex items-center gap-1.5 text-xs text-muted-foreground"><Loader2 className="size-3.5 animate-spin" /> Running…</p>
+      ) : decided === "authorized" ? (
+        <div className="flex items-center gap-2">
+          <p className="text-xs text-muted-foreground">Approved, but it hasn&apos;t run yet.</p>
+          <button type="button" disabled={busy} onClick={onApprove} className={button}><Check className="size-3.5" /> Retry</button>
+        </div>
+      ) : decided ? (
+        <p className="text-xs text-muted-foreground">
+          {decided === "approved" ? "Approved and run."
+            : decided === "failed" ? "Approved, but it did not apply. Nothing changed."
+            : decided === "unknown" ? "Approved. It may or may not have applied: check the record before asking again."
+            : decided === "expired" ? "This approval expired before it ran. Nothing changed; ask again to redo it."
+            : "Skipped. Nothing was changed."}
+        </p>
+      ) : (
+        <div className="flex gap-2">
+          <button type="button" disabled={busy} onClick={onApprove}
+            className="inline-flex items-center gap-1 border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50">
+            <Check className="size-3.5" /> Approve
+          </button>
+          <button type="button" disabled={busy} onClick={onSkip}
+            className="inline-flex items-center gap-1 border border-border px-2 py-1 text-xs text-muted-foreground hover:bg-muted disabled:opacity-50">
+            <X className="size-3.5" /> Skip
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 const STARTERS = [
   "Which open deals close this month?",
   "Who are the contacts at our biggest accounts?",
-  "Which accounts have no owner?",
+  "Log a note on my last meeting's account with the next steps from it",
 ];
 
 const RECORD_LINK = /^\/dashboard\/records\/[^/]+\/[^/?#]+$/;
@@ -89,40 +141,96 @@ function ConnectPrompt({ expired }: { expired: boolean }) {
   );
 }
 
+function ThreadList({ threads, activeId }: { threads: readonly AskThread[]; activeId: string | null }) {
+  const sorted = [...threads].sort((a, b) => b.updatedAt - a.updatedAt);
+  return (
+    <div className="flex-1 overflow-y-auto p-2 text-sm">
+      {sorted.length === 0 && <p className="px-2 py-6 text-center text-muted-foreground">No threads yet.</p>}
+      {sorted.map((t) => (
+        <div key={t.id} className={cn("group flex items-center gap-2 px-2 py-2 hover:bg-muted", t.id === activeId && "bg-muted")}>
+          <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left" onClick={() => askThreads.select(t.id)}>
+            <ThreadStatus thread={t} />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate">{t.title}</span>
+              <span className="block text-[11px] text-muted-foreground">{threadDetail(t)}</span>
+            </span>
+          </button>
+          <button type="button" aria-label={`Delete thread ${t.title}`} onClick={() => askThreads.remove(t.id)}
+            className="inline-flex size-7 shrink-0 items-center justify-center text-muted-foreground opacity-0 hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100">
+            <Trash2 className="size-3.5" />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function ThreadStatus({ thread }: { thread: AskThread }) {
+  if (thread.busy) return <Loader2 className="size-3.5 shrink-0 animate-spin text-primary" aria-label="Running" />;
+  if (thread.unseen) return <span className="size-2 shrink-0 rounded-full bg-primary" aria-label="New answer" />;
+  return <MessageSquare className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />;
+}
+
+export function threadDetail(thread: AskThread): string {
+  if (thread.busy) return "Working on it…";
+  const questions = thread.turns.filter((t) => t.role === "user").length;
+  const when = formatRelativeTime(thread.updatedAt);
+  if (thread.unseen) return `New answer · ${when}`;
+  return questions ? `${questions} ${questions === 1 ? "question" : "questions"} · ${when}` : "Empty";
+}
+
 function AskCanonEnabled() {
-  const [open, setOpen] = useState(false);
-  const [turns, setTurns] = useState<Turn[]>([]);
-  const [draft, setDraft] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [lostPlan, setLostPlan] = useState(false);
-  // A question typed in ⌘K, sent once the connection status is known.
-  const [pending, setPending] = useState<string | null>(null);
-  const send = useAction(api.askCanon.send);
+  const { threads, activeId, open, listing, lostPlan } = useAskThreads();
+  const thread = threads.find((t) => t.id === activeId) ?? null;
+  const turns = thread?.turns ?? [];
+  const busy = thread?.busy ?? false;
+  const running = threads.filter((t) => t.busy).length;
+  const draft = thread?.draft ?? "";
+  const setDraft = (text: string) => askThreads.setDraft(activeId ?? askThreads.create(), text);
+  // A question typed in ⌘K, sent once the connection status is known; the tick re-runs that check.
+  const pending = useRef<{ question: string; orgId: string | undefined } | null>(null);
+  const [pendingTick, setPendingTick] = useState(0);
+  const approval = useMutation(api.mcpApprovals.decide);
   const status = useQuery(api.chatgptAuth.status);
-  // The active workspace: a conversation belongs to one, so switching drops it and any reply still in flight.
+  // The active workspace: threads belong to one, so switching drops them and any reply still in flight.
   const orgId = useQuery(api.users.me)?.orgId;
-  const scope = useRef<{ orgId?: string; generation: number }>({ generation: 0 });
+  const orgRef = useRef(orgId);
+  // The store names the workspace each run started in; a switch drops the threads and any late reply (lib/ask-canon-threads.ts).
+  const send = useCallback<AskSend>(
+    (body) => post(body).catch((cause: unknown) => ({ status: "error" as const, message: getErrorMessage(cause) })),
+    [],
+  );
+  const decide = useCallback<AskDecide>(async (callId, approve) => {
+    try {
+      await approval({ id: callId as Id<"pendingActions">, approve });
+    } catch (cause) {
+      throw new Error(getErrorMessage(cause));
+    }
+  }, [approval]);
   const endRef = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const pathname = usePathname();
 
-  // Following a cited record closes the panel; the conversation stays for the next open.
+  // Following a cited record hides the panel; its threads keep running for the next open.
   useEffect(() => {
-    setOpen(false);
+    askThreads.setOpen(false);
   }, [pathname]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j") {
         e.preventDefault();
-        setOpen((o) => !o);
+        askThreads.setOpen(!askThreads.get().open);
       }
     };
-    // The ⌘K palette opens Ask and sends what was typed there.
+    // The ⌘K palette opens Ask and sends what was typed there, in a new thread.
     const onOpen = (e: Event) => {
       const question = (e as CustomEvent<{ question?: string } | undefined>).detail?.question?.trim();
-      if (question) setPending(question);
-      setOpen(true);
+      if (question) {
+        pending.current = { question, orgId: orgRef.current };
+        setPendingTick((n) => n + 1);
+      }
+      askThreads.setOpen(true);
       window.setTimeout(() => promptRef.current?.focus(), 0);
     };
     window.addEventListener("keydown", onKey);
@@ -135,61 +243,47 @@ function AskCanonEnabled() {
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
-  }, [turns, busy]);
+  }, [thread?.turns, busy]);
 
   useEffect(() => {
-    if (!orgId) return;
-    if (scope.current.orgId && scope.current.orgId !== orgId) {
-      scope.current.generation++;
-      setTurns([]);
-      setDraft("");
-      setBusy(false);
-    }
-    scope.current.orgId = orgId;
+    orgRef.current = orgId;
+    if (orgId) askThreads.scope(orgId);
   }, [orgId]);
 
   const connected = status?.status === "connected" && !lostPlan;
   // ⌘J opens straight into the prompt, also when the connection status lands after the sheet opens.
   useEffect(() => {
-    if (open && connected) promptRef.current?.focus();
-  }, [open, connected]);
+    if (open && connected && !listing) promptRef.current?.focus();
+  }, [open, connected, listing, activeId]);
   useEffect(() => {
-    if (status?.status === "connected") setLostPlan(false);
+    if (status?.status === "connected") askThreads.setLostPlan(false);
   }, [status?.status]);
 
   useEffect(() => {
-    if (pending === null || status === undefined || busy) return;
-    setPending(null);
+    const queued = pending.current;
+    if (queued === null || status === undefined) return;
+    pending.current = null;
+    // Asked in another workspace before the switch: never send it here.
+    if (queued.orgId !== orgId) return;
+    const { question } = queued;
+    const id = askThreads.create();
     // Without a connection, keep the question as the draft for after they connect.
-    if (connected) void submit(pending);
-    else setDraft(pending);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- submit reads current turns; runs once per pending question.
-  }, [pending, status, connected, busy]);
+    if (connected) void askThreads.ask(id, question, send);
+    else askThreads.setDraft(id, question);
+  }, [pendingTick, status, connected, send, orgId]);
 
-  async function submit(text: string) {
-    const question = text.trim();
-    if (!question || busy) return;
-    const history = turns.filter((t) => !t.error).map((t) => ({ role: t.role, content: t.content }));
-    const generation = scope.current.generation;
-    const current = () => scope.current.generation === generation;
-    setTurns((t) => [...t, { role: "user", content: question }]);
-    setDraft("");
-    setBusy(true);
-    try {
-      const reply = await send({ question, history });
-      if (!current()) return;
-      if (reply.status === "ok") setTurns((t) => [...t, { role: "assistant", content: reply.answer, sources: reply.sources }]);
-      else if (reply.status === "not_connected") setLostPlan(true);
-      else setTurns((t) => [...t, { role: "assistant", content: reply.message, error: true }]);
-    } catch (cause) {
-      if (current()) setTurns((t) => [...t, { role: "assistant", content: getErrorMessage(cause), error: true }]);
-    } finally {
-      if (current()) setBusy(false);
-    }
+  function submit(text: string) {
+    const id = activeId ?? askThreads.create();
+    if (!text.trim() || askThreads.get().threads.find((t) => t.id === id)?.busy) return;
+    void askThreads.ask(id, text, send);
+  }
+
+  function startThread() {
+    askThreads.create();
   }
 
   return (
-    <Sheet open={open} onOpenChange={setOpen}>
+    <Sheet open={open} onOpenChange={(next) => askThreads.setOpen(next)}>
       <SheetContent side="right" className="w-full gap-0 sm:max-w-md" aria-describedby="ask-canon-desc"
         onOpenAutoFocus={(event) => {
           if (!promptRef.current) return;
@@ -201,14 +295,30 @@ function AskCanonEnabled() {
             <MessageSquare className="size-4" /> Ask Canon
           </SheetTitle>
           <SheetDescription id="ask-canon-desc" className="text-xs">
-            Read-only questions about your accounts, people, deals, meetings and conversations. It never changes a record.
+            Ask about or change your accounts, people, deals, meetings and conversations, as you could through Canon&apos;s MCP. It acts as you; deletes and other risky changes wait for your approval. Closing this panel keeps it working.
           </SheetDescription>
+          {connected && (
+            <div className="flex items-center gap-2 pt-1 text-xs">
+              <button type="button" onClick={() => askThreads.setListing(!listing)} aria-expanded={listing}
+                className="inline-flex min-w-0 flex-1 items-center gap-1.5 border border-border px-2 py-1 text-left hover:bg-muted">
+                <List className="size-3.5 shrink-0" />
+                <span className="truncate">{listing ? "Back to thread" : thread?.title ?? "New thread"}</span>
+                {threads.length > 1 && <span className="ml-auto shrink-0 text-muted-foreground">{threads.length} threads{running ? ` · ${running} running` : ""}</span>}
+              </button>
+              <button type="button" onClick={startThread} aria-label="New thread"
+                className="inline-flex items-center gap-1 border border-border px-2 py-1 hover:bg-muted">
+                <Plus className="size-3.5" /> New
+              </button>
+            </div>
+          )}
         </SheetHeader>
 
         {status === undefined ? (
           <div className="flex flex-1 items-center justify-center"><Loader2 className="size-5 animate-spin text-muted-foreground" /></div>
         ) : !connected ? (
           <div className="flex-1 overflow-y-auto"><ConnectPrompt expired={lostPlan || status?.status === "error"} /></div>
+        ) : listing ? (
+          <ThreadList threads={threads} activeId={activeId} />
         ) : (
           <>
             <div className="flex-1 space-y-4 overflow-y-auto p-4 text-sm" aria-live="polite">
@@ -219,7 +329,7 @@ function AskCanonEnabled() {
                     <button
                       key={s}
                       type="button"
-                      onClick={() => void submit(s)}
+                      onClick={() => submit(s)}
                       className="block w-full border border-border px-3 py-2 text-left hover:bg-muted"
                     >
                       {s}
@@ -233,6 +343,14 @@ function AskCanonEnabled() {
                 ) : (
                   <div key={i} className={cn("mr-4", t.error && "text-destructive")}>
                     <Answer text={t.content} />
+                    {t.pending && thread && (
+                      <PendingCard call={t.pending} decided={t.decided} busy={busy}
+                        onApprove={() => void askThreads.approve(thread.id, t.pending!, send, decide)}
+                        onSkip={() => void askThreads.skip(thread.id, t.pending!, decide)} />
+                    )}
+                    {!!t.changes?.length && (
+                      <p className="mt-2 text-xs text-muted-foreground">Changed: {t.changes.map(changeText).join("; ")}</p>
+                    )}
                     {!!t.sources?.length && (
                       <div className="mt-2 flex flex-wrap gap-1.5">
                         {t.sources.map((s) => (
@@ -251,7 +369,7 @@ function AskCanonEnabled() {
               )}
               {busy && (
                 <div className="flex items-center gap-2 text-muted-foreground">
-                  <Loader2 className="size-4 animate-spin" /> Looking through your records…
+                  <Loader2 className="size-4 animate-spin" /> Working on it…
                 </div>
               )}
               <div ref={endRef} />
@@ -260,7 +378,7 @@ function AskCanonEnabled() {
               className="flex items-end gap-2 border-t border-border p-3"
               onSubmit={(e) => {
                 e.preventDefault();
-                void submit(draft);
+                submit(draft);
               }}
             >
               <textarea
@@ -270,12 +388,12 @@ function AskCanonEnabled() {
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
-                    void submit(draft);
+                    submit(draft);
                   }
                 }}
                 rows={2}
                 maxLength={2000}
-                placeholder="Ask about your pipeline, accounts or contacts"
+                placeholder="Ask, or tell Canon what to change"
                 aria-label="Your question"
                 className="min-h-0 flex-1 resize-none border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-1 focus-visible:ring-ring"
               />
@@ -288,10 +406,10 @@ function AskCanonEnabled() {
                 >
                   <SendHorizontal className="size-4" />
                 </button>
-                {turns.length > 0 && (
+                {thread && turns.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => setTurns([])}
+                    onClick={() => askThreads.clear(thread.id)}
                     disabled={busy}
                     aria-label="Clear conversation"
                     className="inline-flex size-8 items-center justify-center border border-border text-muted-foreground hover:bg-muted disabled:opacity-50"

@@ -1,4 +1,4 @@
-import type { SearchHit } from "../../../convex/lib/objects/listSpec.ts";
+import { CLOSED_DEAL_STAGES, type SearchHit } from "../../../convex/lib/objects/listSpec.ts";
 import { formatCurrency } from "../../lib/utils.ts";
 import { STANDARD_OBJECTS, type PicklistOption } from "../../../convex/lib/objects/registry.ts";
 import { recordHref } from "../records/record-target.ts";
@@ -7,8 +7,9 @@ import type { ModuleActivitySearchHit } from "../../../modules/kernel/activities
 export type PaletteRecord = { key: string; id: string; title: string; detail: string | null; href: string };
 export type PaletteRecordGroup = { object: string; label: string; records: PaletteRecord[] };
 
-/** Companies, people and deals first; the other objects after them by name. */
-const ORDER = ["account", "contact", "deal", "lead"];
+/** Opportunities, then companies, then people; the other objects after them by name. */
+const ORDER = ["deal", "account", "contact", "lead"];
+const isClosedDeal = (hit: SearchHit) => hit.object === "deal" && CLOSED_DEAL_STAGES.includes(String(hit.detail?.stage ?? ""));
 const rank = (o: string) => (ORDER.includes(o) ? ORDER.indexOf(o) : ORDER.length);
 
 const labels: Readonly<Record<string, { pluralLabel: string }>> = STANDARD_OBJECTS;
@@ -29,10 +30,11 @@ function detailOf(hit: SearchHit): string | null {
   return null;
 }
 
-/** Search hits grouped by object for the palette, keeping the server's order within each group. `customLabels`: plural labels of the org's own objects. */
+/** Search hits grouped by object for the palette, keeping the server's order within each group except that open opportunities come before closed ones. `customLabels`: plural labels of the org's own objects. */
 export function groupSearchHits(hits: readonly SearchHit[], customLabels: Readonly<Record<string, string>> = {}): PaletteRecordGroup[] {
   const groups = new Map<string, PaletteRecordGroup>();
-  for (const hit of hits) {
+  const ordered = [...hits.filter((h) => !isClosedDeal(h)), ...hits.filter(isClosedDeal)];
+  for (const hit of ordered) {
     let g = groups.get(hit.object);
     if (!g) groups.set(hit.object, (g = { object: hit.object, label: customLabels[hit.object] ?? labels[hit.object]?.pluralLabel ?? hit.object, records: [] }));
     g.records.push({ key: `${hit.object}:${hit.id}`, id: hit.id, title: hit.title || "Untitled", detail: detailOf(hit), href: recordHref(hit.object, hit.id) });

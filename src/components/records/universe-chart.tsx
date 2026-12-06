@@ -6,6 +6,7 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import { useRecordInspection } from "./record-context";
 import { recordHref } from "./record-target";
 import { cn } from "@/lib/utils";
+import { majorityRing, type Band, type ChartBin } from "../../../convex/lib/chartBins";
 
 /**
  * One list's records drawn as one picture (#universe-views): Orbit for people (rings from most to least senior),
@@ -35,6 +36,8 @@ export type FitAxis = { label: string; corners: [string, string, string, string]
 /** Going cold's horizontal axis: days since a past time, or days until a due date (overdue on the left). */
 export type TimeAxis = { mode: "since" | "until"; label: string };
 type Extra = { id: string; label: string; node: ReactNode };
+/** A whole list already folded into cells (lib/chartBins.ts): Fit draws one bubble per cell instead of a dot per record. */
+export type FitBins = { bins: ChartBin[]; x: Band[]; y: Band[]; yUnit: string; noun: string };
 
 const DAY = 86_400_000;
 const MAX_DAYS = 365;
@@ -47,7 +50,7 @@ function spin(id: string, salt = 0): number {
   return ((h >>> 0) % 10_000) / 10_000;
 }
 
-export function UniverseChart({ object, view, title, note, points, rings, axis, time, extra }: {
+export function UniverseChart({ object, view, title, note, points, bins, rings, axis, time, extra }: {
   object: "account" | "contact" | "deal";
   view: UniverseView;
   /** The chart's name, shown as its tab beside `extra`. */
@@ -55,6 +58,8 @@ export function UniverseChart({ object, view, title, note, points, rings, axis, 
   /** One line under the legend: what the picture shows and what will change it. */
   note?: string;
   points: UniversePoint[];
+  /** Fit only: the whole filtered list as cells; `points` is then ignored. */
+  bins?: FitBins;
   rings: UniverseRing[];
   axis?: FitAxis;
   time?: TimeAxis;
@@ -118,7 +123,7 @@ export function UniverseChart({ object, view, title, note, points, rings, axis, 
               {rings.map((r, i) => (
                 <li key={r.label} className="flex items-center gap-1.5">
                   <span aria-hidden className="size-2.5 rounded-full" style={{ background: r.color }} />
-                  {r.label} <span className="tabular-nums">{points.filter((p) => p.ring === i).length}</span>
+                  {r.label} <span className="tabular-nums">{(bins && view === "fit" ? bins.bins.reduce((n, b) => n + (b.rings[i] ?? 0), 0) : points.filter((p) => p.ring === i).length).toLocaleString()}</span>
                 </li>
               ))}
             </ul>
@@ -126,7 +131,7 @@ export function UniverseChart({ object, view, title, note, points, rings, axis, 
             <div ref={box} className="relative w-full" style={{ height: HEIGHT }}>
               {width > 0 && (
                 view === "orbit" ? <Orbit {...{ points, rings, width, open }} />
-                : view === "fit" ? <Fit {...{ points, rings, width, open, axis: axis ?? { label: "Heat", corners: ["Hot, poor fit", "Work now", "Let go", "Wake up"] } }} />
+                : view === "fit" ? <Fit {...{ points, bins, rings, width, open, axis: axis ?? { label: "Heat", corners: ["Hot, poor fit", "Work now", "Let go", "Wake up"] } }} />
                 : <Cold {...{ points, rings, width, open, now, time: time ?? { mode: "since", label: "last touch" } }} />
               )}
             </div>
@@ -172,12 +177,39 @@ function Orbit({ points, rings, width, open }: DrawProps) {
   );
 }
 
-function Fit({ points, rings, width, open, axis }: DrawProps & { axis: FitAxis }) {
-  const placed = points.filter((p) => p.fit !== undefined && p.y !== undefined);
-  if (!placed.length) return <p className="flex h-full items-center justify-center px-6 text-center text-sm text-muted-foreground">No records here have a fit score yet.</p>;
+/** A bubble's radius: area grows with its count, capped by the room its cell has. */
+function bubbleRadius(count: number, max: number, room: number) {
+  return Math.max(3.5, Math.min(room, 4 + Math.sqrt(count / Math.max(max, 1)) * (room - 4)));
+}
+
+function Bubble({ x, y, r, color, title, count, onOpen }: { x: number; y: number; r: number; color: string; title: string; count: number; onOpen?: () => void }) {
+  return (
+    <g>
+    <circle cx={x} cy={y} r={r} fill={color} fillOpacity={0.7} stroke={color} strokeWidth={1}
+      className={cn("outline-none hover:stroke-foreground focus-visible:stroke-foreground", onOpen && "cursor-pointer")}
+      tabIndex={0} role={onOpen ? "button" : "img"} aria-label={title} onClick={onOpen}
+      onKeyDown={onOpen ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(); } } : undefined}>
+      <title>{title}</title>
+    </circle>
+    {count > 1 && r >= 10 && <text x={x} y={y + 3.5} textAnchor="middle" fontSize={10} fontWeight={600} className="pointer-events-none fill-foreground">{count >= 1000 ? `${Math.round(count / 100) / 10}k` : count}</text>}
+    </g>
+  );
+}
+
+/** "5 Qualified, 3 New": a cell's records by ring, largest first. */
+function ringSplit(counts: readonly number[], rings: UniverseRing[]) {
+  return counts.map((n, i) => [n, rings[i]?.label ?? ""] as const).filter(([n]) => n > 0).sort((a, b) => b[0] - a[0])
+    .map(([n, label]) => `${n.toLocaleString()} ${label}`).join(", ");
+}
+
+function Fit({ points, bins, rings, width, open, axis }: DrawProps & { bins?: FitBins; axis: FitAxis }) {
+  const placed = bins ? [] : points.filter((p) => p.fit !== undefined && p.y !== undefined);
+  if (bins ? !bins.bins.length : !placed.length) return <p className="flex h-full items-center justify-center px-6 text-center text-sm text-muted-foreground">No records here have a fit score yet.</p>;
   const l = 24, r = 8, t = 6, b = 22, w = width - l - r, h = HEIGHT - t - b;
   const corner = "fill-muted-foreground text-xs", strong = "fill-foreground text-xs font-semibold";
   const [tl, tr, bl, br] = axis.corners;
+  const max = bins ? Math.max(...bins.bins.map((c) => c.count)) : 0;
+  const room = bins ? Math.min(w / bins.x.length, h / bins.y.length) / 2 + 6 : 0;
   return (
     <svg width={width} height={HEIGHT} className="absolute inset-0" role="img" aria-label={`Fit across, ${axis.label.toLowerCase()} up`}>
       <rect x={l + w / 2} y={t} width={w / 2} height={h / 2} fill="var(--stage-won)" opacity={0.08} />
@@ -188,7 +220,12 @@ function Fit({ points, rings, width, open, axis }: DrawProps & { axis: FitAxis }
       <text x={l + w - 4} y={t + 14} textAnchor="end" className={strong}>{tr}</text>
       <text x={l + 6} y={t + h - 6} className={corner}>{bl}</text>
       <text x={l + w - 4} y={t + h - 6} textAnchor="end" className={strong}>{br}</text>
-      {placed.map((p) => <Dot key={p.id} p={p} x={l + p.fit! * w} y={t + (1 - p.y!) * h} r={radius(p, 0.7)} color={rings[p.ring]?.color ?? "var(--muted-foreground)"} open={open}
+      {bins ? [...bins.bins].sort((a, c) => c.count - a.count).map((c) => {
+        const ring = majorityRing(c);
+        return <Bubble key={`${c.x}:${c.y}`} x={l + ((c.x + 0.5) / bins.x.length) * w} y={t + (1 - (c.y + 0.5) / bins.y.length) * h}
+          r={bubbleRadius(c.count, max, room)} count={c.count} color={rings[ring]?.color ?? "var(--muted-foreground)"}
+          title={`${c.count.toLocaleString()} ${bins.noun} · fit ${bins.x[c.x]?.label} · ${bins.y[c.y]?.label} ${bins.yUnit} · ${ringSplit(c.rings, rings)}`} />;
+      }) : placed.map((p) => <Dot key={p.id} p={p} x={l + p.fit! * w} y={t + (1 - p.y!) * h} r={radius(p, 0.7)} color={rings[p.ring]?.color ?? "var(--muted-foreground)"} open={open}
         title={`${p.name} · fit ${pct(p.fit)}${p.detail ? ` · ${p.detail}` : ""}`} />)}
       <text x={l + w} y={HEIGHT - 4} textAnchor="end" className={corner}>ICP fit →</text>
       <text x={12} y={t + h / 2} textAnchor="middle" transform={`rotate(-90 12 ${t + h / 2})`} className={corner}>{axis.label} →</text>
@@ -196,7 +233,9 @@ function Fit({ points, rings, width, open, axis }: DrawProps & { axis: FitAxis }
   );
 }
 
-const plural = (n: number) => `${n} day${n === 1 ? "" : "s"}`;
+/** Going cold's time buckets, as [from, to) in days; `null` is the no-date bucket at the right edge. */
+const SINCE_BUCKETS: [number, number, string][] = [[0, 1, "under a day"], [1, 7, "1–7 days"], [7, 30, "7–30 days"], [30, 90, "30–90 days"], [90, 365, "90 days–1 year"], [365, Infinity, "over a year"]];
+const UNTIL_BUCKETS: [number, number, string][] = [[-Infinity, 0, "overdue"], [0, 7, "0–7 days"], [7, 30, "7–30 days"], [30, 90, "30–90 days"], [90, 365, "90 days–1 year"], [365, Infinity, "over a year"]];
 
 function Cold({ points, rings, width, open, now, time }: DrawProps & { now: number; time: TimeAxis }) {
   // Only rings that hold a record get a lane, so a long pipeline with a few deals stays readable.
@@ -215,6 +254,26 @@ function Cold({ points, rings, width, open, now, time }: DrawProps & { now: numb
   const alarm = time.mode === "since" ? 90 : 0;
   // Due dates count whole calendar days from local midnight, so a deal closing today sits on the today line.
   const today = new Date(now).setHours(0, 0, 0, 0);
+  const buckets = time.mode === "since" ? SINCE_BUCKETS : UNTIL_BUCKETS;
+  // One bubble per lane and time bucket: a pipeline of hundreds of deals reads as a few dozen bubbles.
+  const cells = new Map<string, { ring: number; bucket: number; members: UniversePoint[]; weight: number }>();
+  for (const p of points) {
+    const days = p.at === undefined ? undefined : time.mode === "since" ? Math.max(0, (now - p.at) / DAY) : Math.round((p.at - today) / DAY);
+    const bucket = days === undefined ? -1 : buckets.findIndex(([from, to]) => days >= from && days < to);
+    const key = `${p.ring}:${bucket}`;
+    let cell = cells.get(key);
+    if (!cell) cells.set(key, cell = { ring: p.ring, bucket, members: [], weight: 0 });
+    cell.members.push(p);
+    cell.weight += p.weight ?? 0;
+  }
+  const max = Math.max(10, ...[...cells.values()].map((c) => c.members.length));
+  const centre = (bucket: number) => {
+    if (bucket < 0) return none;
+    const [from, to] = buckets[bucket];
+    if (from === -Infinity) return X(-45);
+    return (X(from) + X(Number.isFinite(to) ? to : MAX_DAYS)) / 2;
+  };
+  const room = Math.min(lane / 2 - 2, 26);
   return (
     <svg width={width} height={HEIGHT} className="absolute inset-0" role="img" aria-label={`Days ${time.mode} ${time.label}, one lane per ring`}>
       {time.mode === "until" && <rect x={label} y={0} width={span * 0.2} height={HEIGHT - b} fill="var(--destructive)" opacity={0.06} />}
@@ -231,14 +290,16 @@ function Cold({ points, rings, width, open, now, time }: DrawProps & { now: numb
           <text x={0} y={lane * i + lane / 2 + 4} className="fill-foreground text-xs">{rings[ring].label}</text>
         </g>
       ))}
-      {points.map((p) => {
-        const days = p.at === undefined ? undefined : time.mode === "since" ? Math.max(0, (now - p.at) / DAY) : Math.round((p.at - today) / DAY);
-        const y = lane * (laneOf.get(p.ring) ?? 0) + lane / 2 + (spin(p.id, 3) - 0.5) * lane * 0.7;
-        const n = days === undefined ? 0 : Math.round(Math.abs(days));
-        const when = days === undefined ? `no ${time.label}` : time.mode === "since" ? `${plural(n)} since ${time.label}`
-          : days < 0 ? `${time.label} ${plural(n)} ago` : `${time.label} in ${plural(n)}`;
-        return <Dot key={p.id} p={p} x={days === undefined ? none + (spin(p.id, 5) - 0.5) * 16 : X(days)} y={y} r={Math.min(radius(p, 0.5), lane / 3)}
-          color={rings[p.ring]?.color ?? "var(--muted-foreground)"} open={open} title={`${p.name} · ${when}`} />;
+      {[...cells.values()].sort((a, c) => c.members.length - a.members.length).map((c) => {
+        const n = c.members.length;
+        const when = c.bucket < 0 ? `no ${time.label}` : time.mode === "since" ? `${buckets[c.bucket][2]} since ${time.label}`
+          : c.bucket === 0 ? `${time.label} date passed` : `${time.label} in ${buckets[c.bucket][2]}`;
+        const names = c.members.slice(0, 5).map((p) => p.name).join(", ") + (n > 5 ? ` and ${n - 5} more` : "");
+        const only = n === 1 ? c.members[0] : undefined;
+        return <Bubble key={`${c.ring}:${c.bucket}`} x={centre(c.bucket)} y={lane * (laneOf.get(c.ring) ?? 0) + lane / 2}
+          r={bubbleRadius(n, max, room)} count={n} color={rings[c.ring]?.color ?? "var(--muted-foreground)"}
+          title={only ? `${only.name} · ${rings[c.ring]?.label ?? ""} · ${when}` : `${n} · ${rings[c.ring]?.label ?? ""} · ${when}: ${names}`}
+          onOpen={only ? () => open(only.id) : undefined} />;
       })}
     </svg>
   );

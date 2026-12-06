@@ -533,10 +533,14 @@ export const SEARCH_DETAIL: Readonly<Record<string, readonly string[]>> = {
   account: ["domain"], contact: ["email", "company"], deal: ["amount", "currency", "stage"],
 };
 
-/** Search order: titles that start with `q` first, then the most recently updated; at most `perObject` per object, `limit` in all. */
+/** Deal stages that end a deal; search puts open deals ahead of them. */
+export const CLOSED_DEAL_STAGES: readonly string[] = ["closed_won", "closed_lost"];
+
+/** Search order: open deals before closed ones, then titles that start with `q`, then the most recently updated; at most `perObject` per object, `limit` in all. */
 export function rankSearchHits(hits: readonly SearchHit[], s: CompiledSearch): SearchHit[] {
   const prefix = (h: SearchHit) => Number(h.title.toLowerCase().startsWith(s.q));
-  const sorted = [...hits].sort((a, b) => prefix(b) - prefix(a) || b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const closed = (h: SearchHit) => Number(h.object === "deal" && CLOSED_DEAL_STAGES.includes(String(h.detail?.stage ?? "")));
+  const sorted = [...hits].sort((a, b) => closed(a) - closed(b) || prefix(b) - prefix(a) || b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const taken = new Map<string, number>();
   return sorted.filter((h) => {
     const n = taken.get(h.object) ?? 0;

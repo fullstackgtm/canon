@@ -38,7 +38,7 @@ test("mounting the Ask Canon connection prompt waits for a click to start device
       ["Sheet", "SheetContent", "SheetDescription", "SheetHeader", "SheetTitle"].map((name) => [name, passthrough]),
     ),
   };
-  const api = { chatgptAuth: { status: "status" }, chatgptAuthActions: { start: "start" }, askCanon: {}, users: {} };
+  const api = { chatgptAuth: { status: "status" }, chatgptAuthActions: { start: "start" }, askCanon: {}, users: {}, mcpApprovals: { decide: "decide" } };
   function load(path: string) {
     const exports: Record<string, ComponentType> = {};
     const { outputText } = ts.transpileModule(readFileSync(new URL(path, import.meta.url), "utf8"), {
@@ -52,6 +52,8 @@ test("mounting the Ask Canon connection prompt waits for a click to start device
     return exports;
   }
 
+  stubs["@/lib/background-activity"] = { formatRelativeTime: () => "" };
+  stubs["@/lib/ask-canon-threads"] = load("../src/lib/ask-canon-threads.ts");
   stubs["@/app/dashboard/integrations/chatgpt-card"] = load("../src/app/dashboard/integrations/chatgpt-card.tsx");
   const { AskCanon } = load("../src/components/shell/ask-canon.tsx");
   renderToStaticMarkup(createElement(AskCanon));

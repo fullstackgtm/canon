@@ -1,6 +1,6 @@
 "use client";
 import type { PageKind } from "../../../recipes/blocks";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useConvex, useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
@@ -11,7 +11,7 @@ import { resolveQuery, type DataQuery } from "../../../recipes/data";
 import type { ListResponse } from "../../../convex/lib/objects/listSpec";
 import { FieldInput, InlineField, fieldPatch, type ObjectDescription, type CellValue, type TeamMember } from "./fields";
 import { BoardView, type BoardSaves } from "./board-view";
-import { saveOf, saveProblem } from "./board-move";
+import { saveOf, saveProblem, type MoveOutcome, type SaveResult } from "./board-move";
 import { overlaid } from "./hot-overlay";
 import { editParty, type Patch } from "./party-edit";
 import { createDataRecord } from "./data-create";
@@ -46,6 +46,7 @@ export function DataWriteResult({ section, query: q, desc, rows, pageObject, con
   const team = useQuery(api.users.list, {}) as TeamMember[] | undefined;
   const [error, setError] = useState("");
   const [saves, setSaves] = useState<BoardSaves>({ n: 0, saves: [] });
+  const boardSaves = useMemo(() => ({ n: saves.n + (externalSaves?.n ?? 0), saves: [...saves.saves, ...(externalSaves?.saves ?? [])] }), [saves, externalSaves]);
   // A detail's company or person as it stands: a save shows before the projector writes it back.
   const listed = section.component === "detail" ? rows?.rows[0] as (ListResponse["rows"][number] & { stream?: string | null }) | undefined : undefined;
   const hot = useQuery(api.objects.hotRows, desc.register && listed?.stream ? { streamIds: [listed.stream as Id<"canonEntities">] } : "skip");
@@ -53,25 +54,26 @@ export function DataWriteResult({ section, query: q, desc, rows, pageObject, con
   const offers = offered(section.actions ?? [], section.component, ["kernel.editField", "kernel.createRecord", "kernel.logActivity"], { deleted: false, ...context, canEdit: section.component === "form" ? desc.canCreate : desc.writable }, {}, pageObject);
   const edit = offers.find((o) => o.action.runs === "kernel.editField");
   const canEdit = Boolean(edit && !edit.disabled && desc.writable);
-  async function save(row: ListResponse["rows"][number], field: string, value: CellValue, version: number) {
-    if (!canEdit || desc.readOnlyFields.includes(field)) return false;
+  async function saved(row: ListResponse["rows"][number], field: string, value: CellValue, version: number): Promise<MoveOutcome> {
+    if (!canEdit || desc.readOnlyFields.includes(field)) return { problem: "Read-only", saves: [] };
     try {
-      let result: { problem: string | null; saves: BoardSaves["saves"] };
+      let result: MoveOutcome;
       if (desc.register) {
         const definition = desc.fields.find((f) => f.apiName === field)!;
         const out = await editParty({ write: (args) => client.action(api.objects.writeScoped, args), edit: (args) => client.action(api.records.edit, args) },
           { object: q.object as "account" | "contact", id: row.id, values: fieldPatch(q.object, definition, value) as Patch, idempotencyKey: crypto.randomUUID(), expectedVersion: version });
-        result = { problem: saveProblem(out), saves: out.status === "applied" ? out.saves : [] };
+        result = { problem: saveProblem(out), saves: out.status === "applied" ? out.saves : [], ...("version" in out ? { version: out.version } : {}) };
       } else {
-        const out = await client.action(api.objects.writeScoped, { object: q.object, streamId: row.id, values: { [field]: value }, expectedVersion: version } as never);
-        result = { problem: saveProblem(out), saves: saveOf(out) };
+        const out = await client.action(api.objects.writeScoped, { object: q.object, streamId: row.id, values: { [field]: value }, expectedVersion: version } as never) as SaveResult;
+        result = { problem: saveProblem(out), saves: saveOf(out), ...(typeof out.version === "number" ? { version: out.version } : {}) };
       }
       setError(result.problem ?? "");
       setSaves((s) => ({ n: s.n + 1, saves: result.saves }));
       if (!result.problem) changed(result.saves);
-      return !result.problem;
-    } catch (e) { setError(getErrorMessage(e)); setSaves((s) => ({ n: s.n + 1, saves: [] })); return false; }
+      return result;
+    } catch (e) { setError(getErrorMessage(e)); setSaves((s) => ({ n: s.n + 1, saves: [] })); return { problem: getErrorMessage(e), saves: [] }; }
   }
+  const save = async (row: ListResponse["rows"][number], field: string, value: CellValue, version: number) => !(await saved(row, field, value, version)).problem;
   if (section.component === "form" && "fields" in q) {
     const initial = Object.fromEntries(Object.entries(q.defaults).map(([name, value]) => {
       if (!value || typeof value !== "object") return [name, value];
@@ -95,7 +97,7 @@ export function DataWriteResult({ section, query: q, desc, rows, pageObject, con
   if (section.component === "board" && "groupBy" in q) {
     const group = desc.fields.find((f) => (f.apiName === q.groupBy.field || f.fieldId === q.groupBy.field) && !f.hidden);
     if (!group) return <p role="alert">Grouping field unavailable</p>;
-    return <>{error && <p role="alert">{error}</p>}<BoardView object={q.object as ListedObject} limit={q.limit} groupBy={group} team={team} filter={q.filter as never} sort={q.sort} watch={[]} onStale={() => setSaves((s) => ({ n: s.n + 1, saves: [] }))} cardFields={chosen} writable={canEdit && !desc.register && !desc.readOnlyFields.includes(group.apiName)} readOnly={desc.register ? "Can’t move cards here yet: this object has no compare-and-set edit path." : "Cards are read-only for you here."} hrefOf={(row) => recordHref(q.object, row.id)} onMove={async (row, value) => { await save(row, group.apiName, value, row.version); }} saves={{ n: saves.n + (externalSaves?.n ?? 0), saves: [...saves.saves, ...(externalSaves?.saves ?? [])] }} /></>;
+    return <>{error && <p role="alert">{error}</p>}<BoardView object={q.object as ListedObject} limit={q.limit} groupBy={group} team={team} filter={q.filter as never} sort={q.sort} watch={[]} onStale={() => setSaves((s) => ({ n: s.n + 1, saves: [] }))} cardFields={chosen} writable={canEdit && !desc.register && !desc.readOnlyFields.includes(group.apiName)} readOnly={desc.register ? "Can’t move cards here yet: this object has no compare-and-set edit path." : "Cards are read-only for you here."} hrefOf={(row) => recordHref(q.object, row.id)} onMove={(row, value) => saved(row, group.apiName, value, row.version)} saves={boardSaves} /></>;
   }
   const row = listed && (overlaid(listed, hot?.[0]) ?? listed);
   if (!row) return <p>No matching record.</p>;

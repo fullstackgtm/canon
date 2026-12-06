@@ -18,6 +18,9 @@ export async function serverSession(): Promise<{ token: string | null; subject: 
   if (process.env.NODE_ENV !== "production" && !process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY) return { token: null, subject: null };
   const { auth } = await import("@clerk/nextjs/server");
   const session = await auth();
-  const token = await session.getToken({ template: "convex" });
+  // The same token the dashboard's Convex client uses (convex/react-clerk ConvexProviderWithClerk): Clerk's native
+  // Convex integration when the session is issued for Convex, else the "convex" JWT template. Either way the token
+  // names the session's active organization, so a server call acts in the workspace the page shows.
+  const token = session.sessionClaims?.aud === "convex" ? await session.getToken() : await session.getToken({ template: "convex" });
   return token && session.userId ? { token, subject: session.userId } : null;
 }

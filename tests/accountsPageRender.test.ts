@@ -27,6 +27,7 @@ function renderAccounts(query = "") {
     } },
     "../../../../convex/lib/fitExplain": {},
     "../../../../convex/lib/signals/heat": { heatChunks: () => [] },
+    "../../../../convex/lib/chartBins": { FIT_BANDS: [], HEAT_BANDS: [], SIZE_BANDS: [] },
     "@/components/dashboard": {
       ViewFrame: ({ title, actions, controls, children }: { title: string; actions: { id: string; label: string; onClick: () => void }[]; controls: (clearFilters: ReactNode) => ReactNode; children: ReactNode }) => createElement("div", null, createElement("h1", null, title), actions.map((action) => createElement("button", { key: action.id, onClick: action.onClick }, action.label)), controls(null), children),
       ReadFailure: empty,

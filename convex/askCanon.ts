@@ -1,13 +1,18 @@
 "use node";
 
 /**
- * Ask Canon: a read-only chat over the caller's own organization.
+ * Ask Canon: a chat over the caller's own organization.
+ *
+ * `send` is the read-only turn (deal chats, and /mcp canon_deal_chat). The
+ * dashboard panel runs its turn in src/app/api/ask/route.ts instead, which adds
+ * the /mcp tools so it can change records as the user; that route calls
+ * `begin`, `step` and `read` here for the model and the read tools below.
  *
  * Runs on the caller's connected ChatGPT plan (lib/llmResolver; there is no
  * server-key fallback, docs/pricing.md D4). The tools (lib/ask/tools.ts) read
  * through the same org-scoped record client and Convex queries the dashboard
- * uses, bound to the org the server resolves for the caller. Nothing here
- * writes CRM data. General history lives in the browser; deal chats can retain
+ * uses, bound to the org the server resolves for the caller. Nothing in
+ * this file writes CRM data. General history lives in the browser; deal chats can retain
  * user questions and checked answers, behind dealChats' live access gate.
  */
 import { ConvexError, v } from "convex/values";
@@ -16,10 +21,11 @@ import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { DEFAULT_MODELS, forcedToolCall } from "../engine/src/llm.ts";
 import { resolveLlm } from "./lib/llmResolver";
-import { callerClient, requireCaller } from "./records";
+import { callerClient, requireCaller, type ActionCaller } from "./records";
+import { agentClientOf } from "./lib";
 import { admitThenRead } from "./lib/scopedRecordClient";
 import { hiddenFields, type Access } from "./lib/access";
-import { ask, MAX_QUESTION_CHARS, type AskMessage, type Source } from "./lib/ask/askLoop";
+import { ask, MAX_QUESTION_CHARS, STEP_TOOL, type AskMessage, type RecordRef, type SeenRecords, type Source } from "./lib/ask/askLoop";
 import { buildPlane } from "./dealPlays";
 import { dealChatContext } from "./lib/ask/dealContext";
 import { twinFetch } from "./lib/twins";
@@ -139,5 +145,75 @@ export const send = action({
       clearTimeout(timer);
       if (claimed && args.chatId) await ctx.runMutation(internal.dealChats.finish, { chatId: args.chatId, turnId }).catch(() => {});
     }
+  },
+});
+
+/** The most a route step may send the model: the route's own prompt cap, with room to spare. */
+const STEP_PROMPT_MAX = 100_000;
+
+/**
+ * The route's actions below answer a person's own dashboard session only. An agent token has /mcp itself, and must
+ * not reach a model call on the person's plan, or the identity `begin` hands out, through them.
+ */
+async function personCaller(ctx: ActionCtx): Promise<ActionCaller> {
+  if (await agentClientOf(ctx)) throw new ConvexError("Ask Canon answers a person's own dashboard session. Agents use /mcp.");
+  return requireCaller(ctx, { read: true });
+}
+
+/**
+ * Whether the caller can ask (a connected plan), how this workspace names its objects, and who the route's /mcp tools
+ * act as: the caller's Clerk user in their active workspace, which the route signs as an agent connection
+ * (src/lib/canonServiceJwt.ts), so those tools follow /mcp's rules (held automations, approvals), not a person's.
+ * `agent` is null in a "view as" preview, where nothing may change. For src/app/api/ask/route.ts.
+ */
+export const begin = action({
+  /** The workspace the panel shows. A request whose session resolves elsewhere is refused, never run in another workspace. */
+  args: { orgId: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<
+    | { status: "ok"; glossary: string; agent: { clerkUserId: string; clerkOrgId: string | null } | null }
+    | { status: "not_connected" }
+  > => {
+    const caller = await personCaller(ctx);
+    if (args.orgId !== undefined && args.orgId !== caller.orgId) throw new ConvexError("Ask Canon is signed in to another workspace than this page. Reload the page and ask again.");
+    if (!(await resolveLlm(ctx, caller.userId as Id<"users">))) return { status: "not_connected" };
+    const agent = caller.access.preview ? null
+      : await ctx.runQuery(internal.agentIdentityData.clerkIdentity, { userId: caller.userId as Id<"users">, orgId: caller.orgId as Id<"organizations"> });
+    return { status: "ok", glossary: glossaryOf(await ctx.runQuery(internal.dataModel.relabels, { orgId: caller.orgId as Id<"organizations"> })), agent };
+  },
+});
+
+/** One Ask Canon model step on the caller's own plan (never a Canon key). For src/app/api/ask/route.ts. */
+export const step = action({
+  args: { prompt: v.string(), schema: v.any() },
+  handler: async (ctx, args): Promise<{ status: "ok"; value: unknown } | { status: "not_connected" }> => {
+    const caller = await personCaller(ctx);
+    if (args.prompt.length > STEP_PROMPT_MAX) throw new ConvexError("That step is too long.");
+    if (!args.schema || typeof args.schema !== "object" || Array.isArray(args.schema)) throw new ConvexError("A step needs its schema.");
+    const llm = await resolveLlm(ctx, caller.userId as Id<"users">);
+    if (!llm) return { status: "not_connected" };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TURN_MS);
+    try {
+      const value = await forcedToolCall(args.prompt, STEP_TOOL, args.schema as object, llm.model ?? DEFAULT_MODELS[llm.provider], {
+        ...llm, fetchImpl: (input, init) => twinFetch(input, { ...init, signal: controller.signal }),
+      });
+      return { status: "ok", value };
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+});
+
+/** Run one of Ask Canon's read tools (lib/ask/tools.ts) for the caller, with the records it showed. For src/app/api/ask/route.ts. */
+export const read = action({
+  args: { tool: v.string(), args: v.any() },
+  handler: async (ctx, args): Promise<{ result: unknown; seen: RecordRef[] }> => {
+    const caller = await personCaller(ctx);
+    const tool = askTools(dataFor(ctx, caller.orgId, caller.access)).find((t) => t.name === args.tool);
+    if (!tool) throw new ConvexError(`No read tool ${args.tool.slice(0, 60)}.`);
+    const input = args.args && typeof args.args === "object" && !Array.isArray(args.args) ? (args.args as Record<string, unknown>) : {};
+    const seen: SeenRecords = new Map();
+    const result = await tool.run(input, seen);
+    return { result, seen: [...seen.values()] };
   },
 });
