@@ -51,6 +51,7 @@ const stubs: Record<string, unknown> = {
   "@/components/records/csv-import": { CsvImport: empty },
   "@/components/crm/call-suggestions": { CallSuggestions: empty },
   "@/components/records/record-context": { RecordLink: empty, RecordQuickView: empty, useRecordsSaved: empty },
+  "@/components/records/universe-chart": { UniverseChart: empty },
     "@/components/records/object-labels": { useObjectLabels: () => () => ({ label: "Person", pluralLabel: "People" }) },
     "@/components/records/live-rows": { refreshLimit: () => 50, refreshRows: empty, useKeepSettled: (value: unknown) => value },
 };

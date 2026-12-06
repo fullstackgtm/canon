@@ -6,6 +6,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight, ChevronRight } from "lucide-react";
 import { ViewFrame } from "@/components/dashboard";
 import { cn } from "@/lib/utils";
+import { useNav } from "@/components/shell/use-nav-sections";
 import { SETTINGS_GROUPS, isSettingsKey, legacyTabHref, settingsDef, type SettingsKey } from "./catalog";
 import { useSettingsAccess, useSettingsSummaries, type SettingsSummary } from "./settings-ui";
 
@@ -80,8 +81,30 @@ function SettingsContent() {
         </nav>
 
         <SettingsRail area={selected} summary={summaries[selected]} />
+        <MoreTools />
       </div>
     </ViewFrame>
+  );
+}
+
+/** Canon's pages off the fixed sidebar: each still opens from here (and from the command palette). */
+function MoreTools() {
+  // The palette's list: workspace.nav hiding and integration availability already applied.
+  const tools = useNav().tools;
+  if (!tools) return null;
+  return (
+    <nav aria-label="More tools" className="border border-border bg-card" data-testid="settings-more-tools">
+      <h3 className="eyebrow border-b border-border bg-muted/40 px-4 py-1.5 text-muted-foreground">More tools</h3>
+      <ul className="grid grid-cols-2 gap-x-4 gap-y-1 px-4 py-3 text-sm sm:grid-cols-3">
+        {tools.items.map((item) => (
+          <li key={item.href}>
+            <Link href={item.href} className="inline-flex items-center gap-2 py-1 text-muted-foreground transition-colors hover:text-foreground">
+              <item.icon className="h-3.5 w-3.5" /> {item.label}
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </nav>
   );
 }
 

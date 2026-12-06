@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  MORE_TOOLS,
   NAV_SECTIONS,
   PALETTE_SECTIONS,
   getActiveSectionLabel,
@@ -23,11 +24,12 @@ const DIALER: NavModule = { slug: "dialer", nav: { id: "dialer", label: "Dialer"
 const REPORTS: NavModule = { moduleId: "@canon/reports", reportsTakeover: true, slug: "reports", nav: { id: "reports", label: "Reports", icon: "chart", section: "Activity", href: "/dashboard/m/reports/pacing", legacy: "/dashboard/dashboards" } };
 const SIDEBAR = visibleSections([], [WORK, REPORTS, DIALER]);
 
+// The fixed nav is Accounts, People, Opportunities, Settings and Customization (2026-12-05); modules that are on add the rest.
 const SIDEBAR_HREFS = [
-  "/dashboard/accounts", "/dashboard/contacts", "/dashboard/icps", "/dashboard/audiences",
+  "/dashboard/accounts", "/dashboard/contacts",
   "/dashboard/tasks", "/dashboard/facts",
-  "/dashboard/deals", "/dashboard/linkedin", "/dashboard/m/dialer/dialer", "/dashboard/runs", "/dashboard/agents", "/dashboard/m/reports/pacing",
-  "/dashboard/settings", "/dashboard/customization", "/dashboard/automations", "/dashboard/integrations", "/dashboard/canon-fields", "/dashboard/account-hierarchy", "/dashboard/fields", "/dashboard/cli-auth",
+  "/dashboard/deals", "/dashboard/m/dialer/dialer", "/dashboard/m/reports/pacing",
+  "/dashboard/settings", "/dashboard/customization",
 ];
 
 test("the sidebar groups and orders CRM, Work, Activity and Admin destinations, Work from its module", () => {
@@ -36,21 +38,22 @@ test("the sidebar groups and orders CRM, Work, Activity and Admin destinations, 
   assert.ok(NAV_SECTIONS.every((s) => s.label !== "Work"), "Canon's own pages hold no Work section");
   assert.equal(SIDEBAR.find((s) => s.label === "Work")?.items[0].badge, "dueTasks");
   assert.deepEqual(SIDEBAR.map((s) => [s.label, s.items.map((i) => i.label)]), [
-    ["CRM", ["Accounts", "People", "ICPs", "Audiences"]],
+    ["CRM", ["Accounts", "People"]],
     ["Work", ["My work", "Review"]],
-    ["Activity", ["Opportunities", "LinkedIn", "Dialer", "Runs", "Agents", "Reports"]],
-    ["Admin", ["Settings", "Customization", "Automations", "Integrations", "Canon fields", "Account hierarchy", "AI fields", "CLI Pairing"]],
+    ["Activity", ["Opportunities", "Dialer", "Reports"]],
+    ["Admin", ["Settings", "Customization"]],
   ]);
   assert.equal(NAV_SECTIONS[0].items.find((i) => i.href === "/dashboard/contacts")?.label, "People");
   const visits: NavModule = { slug: "visit-log", nav: { label: "Visit log", icon: "map", section: "Work", href: "/dashboard/m/visit-log/visits" } };
   assert.deepEqual(visibleSections([], [visits, WORK]).find((s) => s.label === "Work")?.items.map((i) => i.label), ["My work", "Review", "Visit log"], "linked Canon pages lead their section");
 });
 
-test("workspace.nav hides pages by id, drops an emptied section, keeps Settings, Customization, Automations, Canon fields and Account hierarchy, and lands on a visible page", () => {
-  assert.deepEqual(SIDEBAR.flatMap((s) => s.items.flatMap((i) => (i.id ? [i.id] : []))).sort(), [...NAV_PAGES].sort());
+test("workspace.nav hides pages by id, drops an emptied section, keeps Settings and Customization, and lands on a visible page", () => {
+  const ids = [...SIDEBAR.flatMap((s) => s.items), ...MORE_TOOLS].flatMap((i) => (i.id ? [i.id] : []));
+  assert.deepEqual([...new Set(ids)].sort(), [...NAV_PAGES].sort(), "every page workspace.nav names is on the sidebar or in More tools");
   const all = [...NAV_PAGES];
   const left = withoutHidden(SIDEBAR, all);
-  assert.deepEqual(left.map((s) => [s.label, s.items.map((i) => i.label)]), [["Admin", ["Settings", "Customization", "Automations", "Canon fields", "Account hierarchy"]]]);
+  assert.deepEqual(left.map((s) => [s.label, s.items.map((i) => i.label)]), [["Admin", ["Settings", "Customization"]]]);
   const some = withoutHidden(withModules(NAV_SECTIONS, [REPORTS]), ["deals", "accounts"]);
   assert.equal(homeHref(some, "reports"), "/dashboard/m/reports/pacing");
   assert.equal(homeHref(some, "deals"), "/dashboard/contacts", "a hidden landing page falls back to the first visible page");
@@ -60,13 +63,14 @@ test("workspace.nav hides pages by id, drops an emptied section, keeps Settings,
 });
 
 test("a module's entry takes its page's place and id in the nav, and the page's old URLs open the module", () => {
-  const withoutLinkedIn = NAV_SECTIONS.map((s) => ({ ...s, items: s.items.filter((i) => i.id !== "linkedin") }));
+  const withoutLinkedIn = NAV_SECTIONS;
   const linkedin: NavModule = { slug: "linkedin", nav: { label: "LinkedIn", icon: "linkedin", section: "Activity", href: "/dashboard/m/linkedin/inbox", id: "linkedin", legacy: "/dashboard/linkedin" } };
   const activity = (sections: ReturnType<typeof withModules>) => sections.find((s) => s.label === "Activity")!.items.map((i) => [i.label, i.id ?? null]);
   assert.deepEqual(activity(withModules(withoutLinkedIn, [linkedin])), [
-    ["Opportunities", "deals"], ["LinkedIn", "linkedin"], ["Runs", "runs"], ["Agents", "agents"], ["Reports", "reports"],
+    ["Opportunities", "deals"], ["LinkedIn", "linkedin"],
   ]);
-  assert.deepEqual(activity(withModules(NAV_SECTIONS, [linkedin])), activity(NAV_SECTIONS), "a place Canon's page still holds stays Canon's, with no second entry");
+  const withLinkedIn = NAV_SECTIONS.map((s) => (s.label === "Activity" ? { ...s, items: [...s.items, MORE_TOOLS.find((i) => i.id === "linkedin")!] } : s));
+  assert.deepEqual(activity(withModules(withLinkedIn, [linkedin])), activity(withLinkedIn), "a place Canon's page still holds stays Canon's, with no second entry");
   assert.equal(withoutHidden(withModules(withoutLinkedIn, [linkedin]), ["linkedin"]).flatMap((s) => s.items).some((i) => i.label === "LinkedIn"), false);
   assert.equal(movedTo("/dashboard/linkedin", [linkedin]), "/dashboard/m/linkedin/inbox");
   assert.equal(movedTo("/dashboard/linkedin/threads/7", [linkedin]), "/dashboard/m/linkedin/inbox");
@@ -74,10 +78,10 @@ test("a module's entry takes its page's place and id in the nav, and the page's 
   assert.equal(movedTo("/dashboard/tasks", [WORK]), null, "a page a module only links stays Canon's");
 });
 
-test("the palette lists the sidebar's pages and none of the retired ones", () => {
-  assert.equal(PALETTE_SECTIONS, NAV_SECTIONS);
-  const hrefs = SIDEBAR.flatMap((s) => s.items.map((i) => i.href));
-  assert.deepEqual(hrefs, SIDEBAR_HREFS);
+test("the palette lists the sidebar's pages, then the tools off the fixed nav, and none of the retired ones", () => {
+  assert.deepEqual(PALETTE_SECTIONS, [...NAV_SECTIONS, { label: "More tools", items: MORE_TOOLS }]);
+  assert.deepEqual(SIDEBAR.flatMap((s) => s.items.map((i) => i.href)), SIDEBAR_HREFS);
+  const hrefs = PALETTE_SECTIONS.flatMap((s) => s.items.map((i) => i.href));
   for (const retired of ["/dashboard/records/product", "/dashboard/patch-plans", "/dashboard/reports", "/dashboard/duplicates"]) {
     assert.ok(!hrefs.includes(retired), `${retired} is off the nav`);
   }
@@ -94,15 +98,15 @@ test("active matching does not treat /dashboard as a prefix", () => {
   assert.equal(isNavItemActive("/dashboard", "/dashboard"), true);
   assert.equal(isNavItemActive("/dashboard/accounts/abc", "/dashboard/accounts"), true);
   assert.equal(isNavItemActive("/dashboard/accountsx", "/dashboard/accounts"), false);
-  assert.equal(getActiveSectionLabel("/dashboard/runs"), "Activity");
+  assert.equal(getActiveSectionLabel("/dashboard/runs"), "More tools");
   assert.equal(getActiveSectionLabel("/dashboard/contacts/person-1"), "CRM");
   assert.equal(getActiveSectionLabel("/dashboard/deals/deal-1"), "Activity");
-  assert.equal(getActiveSectionLabel("/dashboard/linkedin"), "Activity");
-  assert.equal(getActiveSectionLabel("/dashboard/fields"), "Admin");
+  assert.equal(getActiveSectionLabel("/dashboard/linkedin"), "More tools");
+  assert.equal(getActiveSectionLabel("/dashboard/fields"), "More tools");
   assert.equal(getActiveSectionLabel("/dashboard/records/task/task-1", SIDEBAR), "Work");
   assert.equal(getActiveSectionLabel("/dashboard/records/note/note-1"), undefined);
-  assert.equal(getActiveSectionLabel("/dashboard/integrations"), "Admin");
-  assert.equal(getActiveSectionLabel("/dashboard/cli-auth"), "Admin");
+  assert.equal(getActiveSectionLabel("/dashboard/integrations"), "More tools");
+  assert.equal(getActiveSectionLabel("/dashboard/cli-auth"), "More tools");
   assert.equal(getActiveSectionLabel("/dashboard/records/product/product-1"), undefined);
 });
 
@@ -146,8 +150,7 @@ test("parse(serialize(x)) round-trips", () => {
 test("Reports is last in Activity with or without module takeover", () => {
   const activityModule: NavModule = { slug: "activity-extra", nav: { label: "Extra activity", icon: "radio", section: "Activity", href: "/dashboard/m/activity-extra/home" } };
   for (const [modules, href] of [
-    [[], "/dashboard/dashboards"],
-    [[DIALER, activityModule], "/dashboard/dashboards"],
+    [[{ ...REPORTS, reportsTakeover: false }, DIALER, activityModule], "/dashboard/dashboards"],
     [[REPORTS, DIALER, activityModule], "/dashboard/m/reports/pacing"],
   ] as const) {
     const activity = visibleSections([], modules).find((s) => s.label === "Activity")!;
@@ -158,7 +161,8 @@ test("Reports is last in Activity with or without module takeover", () => {
 
 test("Reports takes its slot once, carries legacy queries, and leaves Canon pages when off", () => {
   const reports = { ...REPORTS, moduleId: "@canon/reports" };
-  for (const pending of [[], [{ ...reports, reportsTakeover: false }], [{ ...reports, reportsTakeover: undefined }]]) {
+  assert.equal(visibleSections([], []).flatMap((s) => s.items).some((i) => i.id === "reports"), false, "Reports is opt-in: off the fixed nav");
+  for (const pending of [[{ ...reports, reportsTakeover: false }], [{ ...reports, reportsTakeover: undefined }]]) {
     const entries = visibleSections([], pending).flatMap((s) => s.items).filter((i) => i.id === "reports");
     assert.deepEqual(entries.map((i) => i.href), ["/dashboard/dashboards"]);
     assert.equal(reportsModuleTarget(pending, "dashboards", "d=board"), null);

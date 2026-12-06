@@ -238,7 +238,7 @@ test("module physical and lifecycle writers share the mandatory capture boundary
 
   const metadata = [
     ["convex/lib/modules/scope.ts", ["upgradeBatch", "activate", "stopUpgrade", "applyMigration", "cutoverBatch"]],
-    ["convex/modules.ts", ["applyModule", "cancelUpgrade", "setEnabled", "setModuleEnabled", "uninstall"]],
+    ["convex/modules.ts", ["applyModule", "cancelUpgrade", "setEnabled", "setModuleEnabled", "switchModule", "uninstall"]],
   ] as const;
   for (const [path, names] of metadata) {
     const source = sourceOf(path);
@@ -255,7 +255,8 @@ test("module physical and lifecycle writers share the mandatory capture boundary
   const defaults = sourceOf("convex/moduleDefaults.ts");
   assert.match(find(defaults, "applyDefault").getText(), /withModulePublication\(ctx,/);
   for (const path of ["convex/modules.ts", "convex/moduleDefaults.ts"]) visit(sourceOf(path), (node) => {
-    if (ts.isCallExpression(node) && callName(node) === "ctx.db.insert" && node.arguments[0]?.getText() === '"recipeEnablements"') assert.equal(enclosedBy(node, "capturePackageState"), true, `${path} captures module enablement`);
+    // The opt-in strip's marker row sits at its own point, not a module's: it records the migration, not an enablement.
+    if (ts.isCallExpression(node) && callName(node) === "ctx.db.insert" && node.arguments[0]?.getText() === '"recipeEnablements"' && !node.arguments[1]?.getText().includes("...STRIP_MARKER")) assert.equal(enclosedBy(node, "capturePackageState"), true, `${path} captures module enablement`);
   });
 
   for (const path of ["convex/lib/modules/scope.ts", "convex/lib/modules/activityCapture.ts", "convex/lib/modules/activityPublication.ts"]) visit(sourceOf(path), (node) => {
@@ -280,7 +281,7 @@ test("module physical and lifecycle writers share the mandatory capture boundary
   });
   const owners: Record<string, string[]> = {
     "convex/lib/modules/scope.ts": ["upgradeBatch", "activate", "stopUpgrade", "applyMigration", "cutoverBatch", "startImports"],
-    "convex/modules.ts": ["applyModule", "cancelUpgrade", "setEnabled", "setModuleEnabled", "uninstall", "importBatch", "importStep"],
+    "convex/modules.ts": ["applyModule", "cancelUpgrade", "setEnabled", "setModuleEnabled", "switchModule", "uninstall", "importBatch", "importStep"],
     "convex/moduleDefaults.ts": ["applyDefault"],
     "convex/moduleJobs.ts": ["projectDone"],
     "convex/lib/modules/projection.ts": ["initializeProjection"],

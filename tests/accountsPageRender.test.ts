@@ -17,11 +17,6 @@ function renderAccounts(query = "") {
   let currentQuery = query;
   type DialogProps = { open: boolean; icpId?: string; onOpenChange: (open: boolean) => void };
   const captured: { dialog?: DialogProps } = {};
-  const disclosure: { CollapsibleTreemap?: (props: { children: ReactNode }) => ReactNode } = {};
-  const disclosureSource = readFileSync(new URL("../src/components/tam/collapsible-treemap.tsx", import.meta.url), "utf8");
-  runInNewContext(ts.transpileModule(disclosureSource, {
-    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
-  }).outputText, { exports: disclosure, require });
   const stubs: Record<string, unknown> = {
     "next/link": { default: childrenOnly },
     "next/navigation": { useRouter: () => ({}), useSearchParams: () => new URLSearchParams(currentQuery) },
@@ -65,7 +60,9 @@ function renderAccounts(query = "") {
     ),
     "@/components/tam/tam-explorer": { TamExplorer: () => createElement("div", { "data-tam-explorer": true }) },
     "@/components/tam/treemap": {},
-    "@/components/tam/collapsible-treemap": disclosure,
+    "@/components/records/universe-chart": {
+      UniverseChart: ({ defaultView, extra }: { defaultView: string; extra?: { id: string; node: ReactNode } }) => createElement("div", { "data-universe": defaultView, "data-extra": extra?.id }, extra?.node),
+    },
   };
   const source = readFileSync(new URL("../src/app/dashboard/accounts/page.tsx", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, {
@@ -90,7 +87,7 @@ test("accounts renders its header, explorer and filters without mounting signal 
   const { html, signalStatusMounts } = renderAccounts();
   assert.match(html, /<h1>Accounts<\/h1>/);
   assert.match(html, /data-tam-explorer="true"/);
-  assert.match(html, /aria-expanded="true" aria-controls="accounts-treemap"/);
+  assert.match(html, /data-universe="fit" data-extra="market"/, "accounts open on Fit × heat with the market treemap as a tab");
   assert.match(html, /aria-label="Search accounts"/);
   assert.match(html, /<button>Add records<\/button>/, "register creation stays available when ledger creation is disabled");
   assert.equal(signalStatusMounts, 0, "Accounts must not mount the signal management header");

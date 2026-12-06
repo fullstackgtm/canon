@@ -32,7 +32,7 @@ import { getErrorMessage } from "@/lib/utils";
 import { DEFAULT_PV, parsePivot, pivotFilter, serializePivot } from "@/lib/tam-levels";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { TamExplorer } from "@/components/tam/tam-explorer";
-import { CollapsibleTreemap } from "@/components/tam/collapsible-treemap";
+import { UniverseChart, type UniverseRing } from "@/components/records/universe-chart";
 import { formatUsd } from "@/components/tam/treemap";
 import { CallSuggestions } from "@/components/crm/call-suggestions";
 import { RecordLink, RecordQuickView, useRecordsSaved } from "@/components/records/record-context";
@@ -50,6 +50,14 @@ const ROW_ACTION = "[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-
 const STICKY_HEAD = "bg-[color-mix(in_srgb,var(--muted)_50%,var(--background))]";
 
 // `line`: query lines every company must pass, separated by ";" (a module's link to a territory and the lines above it), named by `of`.
+/** Orbit rings and Going cold lanes, closest first. */
+const ACCOUNT_RINGS: { status: AccountStatus; ring: UniverseRing }[] = [
+  { status: "qualified", ring: { label: "Qualified", color: "var(--stage-won)" } },
+  { status: "working", ring: { label: "Working", color: "var(--stage-4)" } },
+  { status: "new", ring: { label: "New", color: "var(--stage-1)" } },
+  { status: "disqualified", ring: { label: "Disqualified", color: "var(--stage-lost)" } },
+];
+
 const DEFAULTS = { segment: "", status: "", icp: "", q: "", minFit: "", sort: "fit", dir: "desc", pv: DEFAULT_PV, line: "", of: "", fill: "" };
 const ICP_QUERIES = { icps: { query: api.icpsInterface.list, args: {} } };
 /** Radix Select reserves "" for "no value", so "any" stands in for an empty filter. */
@@ -365,13 +373,23 @@ function AccountsView() {
         </div>
       )}
 
-      <CollapsibleTreemap>
-        <TamExplorer
-          pivot={pivot}
-          onPivot={(next) => setState({ pv: serializePivot(next) })}
-          starterSegments={segments}
-        />
-      </CollapsibleTreemap>
+      <UniverseChart
+        object="account"
+        defaultView="fit"
+        touchLabel="last update"
+        rings={ACCOUNT_RINGS.map((r) => r.ring)}
+        points={(shownRows ?? []).map((row) => {
+          // No signals is no heat: the account sits at the bottom, cold.
+          const h = heat[signalDomain(row.domain)];
+          return {
+            id: row.id, name: row.name, ring: Math.max(0, ACCOUNT_RINGS.findIndex((r) => r.status === row.status)),
+            fit: row.fit, heat: (h?.score ?? 0) / 100, touchedAt: row.updatedAt, weight: row.employees,
+          };
+        })}
+        extra={{ id: "market", label: "Market", node: (
+          <TamExplorer pivot={pivot} onPivot={(next) => setState({ pv: serializePivot(next) })} starterSegments={segments} />
+        ) }}
+      />
 
 
       {/* Only before the first rows: once the table shows, a refresh reports in its summary bar, so the table never shifts. */}

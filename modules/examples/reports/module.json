@@ -7,7 +7,7 @@
   "description": "Pace bookings and created pipeline against the year's targets, build reports over Canon records, and pin saved reports to dashboards.",
   "author": { "org": "canon" },
   "engines": { "moduleApi": "1" },
-  "default": true,
+  "default": false,
   "imports": ["reports.legacy"],
   "nav": { "label": "Reports", "icon": "chart", "section": "Activity", "landing": "pacing", "slot": "reports" },
   "reads": {

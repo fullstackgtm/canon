@@ -3,8 +3,8 @@
 import { useObjectLabels } from "@/components/records/object-labels";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useQuery } from "convex/react";
-import { Archive, ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronRight, Download, ExternalLink, KanbanSquare, List, TrendingUp } from "lucide-react";
+import { useAction, useQuery } from "convex/react";
+import { Archive, ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, Download, ExternalLink, KanbanSquare, List, TrendingUp } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import { EmptyState, LoadingRows, ViewFrame } from "@/components/dashboard";
 import { CsvImport } from "@/components/records/csv-import";
@@ -12,6 +12,7 @@ import { CallSuggestions } from "@/components/crm/call-suggestions";
 import { DealGapScan } from "@/components/crm/deal-gaps";
 import { DealCreateDialog } from "@/components/records/deal-create";
 import { RecordLink, RecordQuickView } from "@/components/records/record-context";
+import { UniverseChart, type UniverseRing } from "@/components/records/universe-chart";
 import { useLookupTitles } from "@/components/records/lookup-field";
 import { DEAL_FILTER_DEFAULTS, DEAL_STATUSES, isDefaultDealFilter, matchesDealStatus } from "@/lib/deal-filter";
 import { toast } from "@/lib/toast";
@@ -125,8 +126,6 @@ const STAGE_NONE = "var(--stage-none)";
 
 /** A cell's side padding: tighter below 1280px so a 1024px screen fits the owner's name whole. */
 const CELL_X = "px-2 xl:px-3";
-/** The chart's "Hide chart" choice, kept in the browser. */
-const CHART_COLLAPSED_KEY = "canon.deals.chart.collapsed";
 /** A row's quick view and CRM link: shown on row hover or keyboard focus, on devices that can hover; always on touch. */
 const ROW_ICON = "[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100 focus-visible:opacity-100";
 
@@ -179,18 +178,27 @@ function DealsView() {
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pipelines, desc]);
-  const [chartCollapsed, setChartCollapsed] = useState(false);
+  // Orbit rings and Going cold lanes, closest first: won, then open stages by win probability, then no stage and lost.
+  const dealRings = useMemo(() => {
+    const odds = new Map<string, number>();
+    for (const p of pipelines ?? []) for (const st of p.stages) odds.set(stageLabel(st.value), Math.max(odds.get(stageLabel(st.value)) ?? 0, st.probability));
+    const rank = (label: string) => label === "Closed won" ? -1 : label === "No stage" ? 1e6 : label === "Closed lost" ? 1e6 + 1 : 1000 - (odds.get(label) ?? 0);
+    const order = [...stageStyles.entries()].sort(([a], [b]) => rank(a) - rank(b));
+    const rings: UniverseRing[] = order.map(([label, st]) => ({ label, color: st.color }));
+    const index = new Map(order.map(([label], i) => [label, i]));
+    return { rings, ringOf: (label: string) => index.get(label) ?? index.get("No stage") ?? 0 };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- stageLabel follows desc, which stageStyles already tracks.
+  }, [stageStyles, pipelines]);
+  // The last touch a deal's play recorded, by the deal's stream; deals without a play show as having none.
+  const listPlays = useAction(api.dealPlays.list);
+  const [touches, setTouches] = useState<Map<string, number>>();
   useEffect(() => {
-    try {
-      // Read the browser preference after mount so hydration matches the server.
-      setChartCollapsed(window.localStorage.getItem(CHART_COLLAPSED_KEY) === "true");
-    } catch { /* Storage may be disabled; keep the default for this visit. */ }
-  }, []);
-  const toggleChart = () => {
-    const next = !chartCollapsed;
-    setChartCollapsed(next);
-    try { window.localStorage.setItem(CHART_COLLAPSED_KEY, String(next)); } catch { /* The toggle still works without storage. */ }
-  };
+    let on = true;
+    listPlays({}).then((plays) => {
+      if (on) setTouches(new Map(plays.flatMap((p) => (p.lastTouch ? [[p.streamId, p.lastTouch.at] as const] : []))));
+    }).catch(() => { if (on) setTouches(new Map()); });
+    return () => { on = false; };
+  }, [listPlays]);
   const pipelineOf = (d: NonNullable<typeof deals>[number]) => (pipelines && d.stage ? stageOf(pipelines, d.stage)?.pipeline.name : undefined) ?? "No pipeline";
   const owners = useMemo(() => [...new Map((deals ?? []).map((d) => [d.primaryRepId ?? "", d.primaryRepName])).entries()].sort((a, b) => a[1].localeCompare(b[1])), [deals]);
   // Split by persists per person too: no `split` in the URL reads the one they last picked, else stage.
@@ -349,7 +357,7 @@ function DealsView() {
       window.removeEventListener("resize", pad);
       if (scroller) scroller.style.scrollPaddingBottom = "";
     };
-  }, [visible.length, chartCollapsed]);
+  }, [visible.length]);
   const showMore = (g: string) => setGroupShown((was) => ({ by: state.group, n: { ...(was.by === state.group ? was.n : {}), [g]: groupLimit(g) + GROUP_PAGE } }));
   const sortBy = (key: SortKey) => setState({ sort: sortKey === key && !descending ? `-${key}` : key });
   // Every header keeps a fixed slot right of its label: the active sort's arrow in ink, a muted ↕ on hover or focus.
@@ -451,43 +459,41 @@ function DealsView() {
         />
       ) : (
         <>
-          {chart && ((chart.subtotals.length || chart.groups.length) > 1 || state.grain !== "") && (
-            <section aria-label="Deal value over time" className="mb-3 border border-border px-3 py-1.5">
-              {/* Title and legend wrap together (the legend onto its own line when both don't fit); the controls stay right. */}
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 pt-1.5">
-                <h2 className="flex shrink-0 items-center gap-2 text-xs">
-                  <button type="button" aria-expanded={!chartCollapsed} aria-controls="deals-chart" onClick={toggleChart}
-                    className="flex shrink-0 items-center gap-1 font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
-                    {chartCollapsed ? <ChevronRight className="size-3.5" aria-hidden /> : <ChevronDown className="size-3.5" aria-hidden />}
-                    {chartCollapsed ? "Show chart" : "Hide chart"}
-                  </button>
-                  <span className="whitespace-nowrap font-medium text-foreground">
-                    {chart.measureLabels[0].replace(/^Amount/, "Deal value")} by {chart.keyLabels[0].toLowerCase()}
-                  </span>
-                </h2>
-                {/* Split by stage, the legend sits in the title row (the stages' own tokens), so the panel stays short. */}
-                {stageLegend && !chartCollapsed && (
-                  <ul aria-label="Stages" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                    {stageLegend.map((st) => (
-                      <li key={st.label} className="flex items-center gap-1.5"><span aria-hidden className="size-3 shrink-0" style={{ background: st.color }} />{st.label}</li>
-                    ))}
-                  </ul>
-                )}
-                </div>
-                {!chartCollapsed && (
+          <UniverseChart
+            object="deal"
+            defaultView="cold"
+            fitNote="Deals have no fit or heat score of their own yet. Open Accounts to see fit against heat."
+            rings={dealRings.rings}
+            // Deal records open by their ledger stream, as the table's links do; a deal not yet on the ledger has no record page.
+            points={rows.flatMap((d) => !d.streamId ? [] : [{
+              id: d.streamId, name: d.name, ring: dealRings.ringOf(stageText(d) || "No stage"), weight: d.amount === undefined ? undefined : d.amount / 100,
+              touchedAt: touches?.get(d.streamId),
+            }])}
+            extra={chart && ((chart.subtotals.length || chart.groups.length) > 1 || state.grain !== "") ? { id: "value", label: "Value over time", node: (
+              <div aria-label="Deal value over time">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 pt-1.5 text-xs">
+                    <span className="whitespace-nowrap font-medium text-foreground">
+                      {chart.measureLabels[0].replace(/^Amount/, "Deal value")} by {chart.keyLabels[0].toLowerCase()}
+                    </span>
+                    {stageLegend && (
+                      <ul aria-label="Stages" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
+                        {stageLegend.map((st) => (
+                          <li key={st.label} className="flex items-center gap-1.5"><span aria-hidden className="size-3 shrink-0" style={{ background: st.color }} />{st.label}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
                   <span className="flex items-center gap-2">
                     <SelectField aria-label="Time grain" value={state.grain} onValueChange={(v) => setState({ grain: v })} options={GRAINS} />
                     <SelectField aria-label="Split by" value={split} onValueChange={pickSplit} options={SPLITS} />
                   </span>
-                )}
+                </div>
+                <ReportChart p={chart} kind="column" height={150} tightAxis caption={false} seriesStyle={stageStyle} maxBarWidth={72}
+                  display={split !== "none" ? { stacked: true, labels: true, ...(stageLegend ? { legend: "none" as const } : {}) } : { labels: true }} />
               </div>
-              <div id="deals-chart" hidden={chartCollapsed} className="mt-1">
-                {!chartCollapsed && <ReportChart p={chart} kind="column" height={150} tightAxis caption={false} seriesStyle={stageStyle} maxBarWidth={72}
-                  display={split !== "none" ? { stacked: true, labels: true, ...(stageLegend ? { legend: "none" as const } : {}) } : { labels: true }} />}
-              </div>
-            </section>
-          )}
+            ) } : undefined}
+          />
           <div className="overflow-x-auto border border-border">
             <table className="w-full text-sm">
               <thead className="bg-muted/50 text-left text-xs font-medium text-muted-foreground">

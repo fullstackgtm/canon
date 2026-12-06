@@ -7,7 +7,7 @@ import { Command, defaultFilter } from "cmdk";
 import { CornerDownLeft, FileText, Search } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { useNavSections } from "./use-nav-sections";
+import { useNav } from "./use-nav-sections";
 import { groupActivitySearchHits, groupSearchHits, type PaletteRecordGroup } from "./record-search";
 import type { ModuleActivitySearchResult } from "../../../modules/kernel/activities";
 import { RecordDraftContext, useRecordInspection } from "@/components/records/record-context";
@@ -143,7 +143,9 @@ export function CommandPalette() {
     const first = groups[0]?.records[0];
     if (first) setSelected(`${RECORD}${first.key}`);
   }, []);
-  const sections = useNavSections();
+  const nav = useNav();
+  // The sidebar's sections, then the tools off the fixed nav, so every Canon page stays one search away.
+  const sections = useMemo(() => (nav.tools ? [...nav.sections, nav.tools] : nav.sections), [nav.sections, nav.tools]);
   // An org's own objects are named in its registry, not in code: their plural labels head their search groups.
   const customObjects = useQuery(api.customObjects.list);
   const labels = useMemo(() => Object.fromEntries((customObjects ?? []).map((o) => [o.apiName, o.pluralLabel])), [customObjects]);

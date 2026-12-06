@@ -76,10 +76,11 @@ for (const [surface, pattern] of [
     const navigation = sidebar.match(/<nav\b[^>]*>([\s\S]*?)<\/nav>/)?.[1];
     assert.ok(navigation);
     assert.deepEqual([...navigation.matchAll(/href="([^"]+)"/g)].map((match) => match[1]), [
-      "/dashboard/accounts", "/dashboard/contacts", "/dashboard/icps", "/dashboard/audiences",
+      // The fixed nav is Accounts, People, Opportunities, Settings and Customization (2026-12-05); modules add the rest.
+      "/dashboard/accounts", "/dashboard/contacts",
       "/dashboard/tasks", "/dashboard/facts",
-      "/dashboard/deals", "/dashboard/linkedin", "/dashboard/m/dialer/dialer", "/dashboard/runs", "/dashboard/agents", "/dashboard/dashboards",
-      "/dashboard/settings", "/dashboard/customization", "/dashboard/automations", "/dashboard/integrations", "/dashboard/canon-fields", "/dashboard/account-hierarchy", "/dashboard/fields", "/dashboard/cli-auth",
+      "/dashboard/deals", "/dashboard/m/dialer/dialer",
+      "/dashboard/settings", "/dashboard/customization",
     ]);
     assert.match(sidebar, /href="\/dashboard\/contacts"/);
     assert.match(sidebar, />People<\/span>/);

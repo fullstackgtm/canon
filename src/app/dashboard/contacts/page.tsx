@@ -23,6 +23,15 @@ import { ArchiveSelected, ArchivedLink } from "@/components/records/archive-reco
 import { AddRecordsDialog, useFillTick } from "@/components/crm/add-records-dialog";
 import { CsvImport } from "@/components/records/csv-import";
 import { RecordLink, RecordQuickView, useRecordsSaved } from "@/components/records/record-context";
+import { UniverseChart } from "@/components/records/universe-chart";
+
+/** Orbit rings and Going cold lanes, closest first; people share the account statuses. */
+const PERSON_RINGS = [
+  { status: "qualified", ring: { label: "Qualified", color: "var(--stage-won)" } },
+  { status: "working", ring: { label: "Working", color: "var(--stage-4)" } },
+  { status: "new", ring: { label: "New", color: "var(--stage-1)" } },
+  { status: "disqualified", ring: { label: "Disqualified", color: "var(--stage-lost)" } },
+];
 import { refreshLimit, refreshRows } from "@/components/records/live-rows";
 import { SelectField } from "@/components/ui/select";
 import { SafeExternalLink } from "@/components/ui/safe-external-link";
@@ -203,6 +212,14 @@ function ContactsView() {
         <EmptyState icon={Users} title={state.q ? "No people match" : "No people yet"} description={state.q ? "Change your search or clear it to see everyone." : "Add people or find buyers at your accounts."} />
       ) : (
         <>
+          <UniverseChart
+            object="contact"
+            defaultView="orbit"
+            touchLabel="last update"
+            fitNote="People have no fit or heat score of their own yet. Open Accounts to see fit against heat."
+            rings={PERSON_RINGS.map((r) => r.ring)}
+            points={visibleRows.map((c) => ({ id: c.id, name: c.fullName, ring: Math.max(0, PERSON_RINGS.findIndex((r) => r.status === c.status)), touchedAt: c.updatedAt }))}
+          />
           <SelectionBar count={selectedRows.length} summary={`${visibleRows.length} shown · ${rows.length} loaded of ${total} people`} onClear={() => setSelected(new Set())}>
             {selectedRows.length > 0 && (
               <CapabilityGate capability="email.find"><button onClick={() => setBulkOpen(true)} className="border border-border px-2 py-0.5 text-foreground hover:bg-muted">
