@@ -11,7 +11,7 @@ import { MORE_TOOLS } from "../src/components/shell/nav.ts";
 
 const require = createRequire(import.meta.url);
 
-function renderSettingsPage(features?: Record<string, boolean>) {
+function renderSettingsPage(features?: Record<string, boolean>, inUse: string[] = []) {
   const stubs: Record<string, unknown> = {
     "next/link": { default: ({ children, ...props }: { children?: ReactNode }) => createElement("a", props, children) },
     "next/navigation": {
@@ -24,7 +24,7 @@ function renderSettingsPage(features?: Record<string, boolean>) {
     "./settings-ui": {
       useSettingsAccess: () => ({ isAdmin: true, features }),
       useSettingsSummaries: () => Object.fromEntries(catalog.SETTINGS_GROUPS.flatMap((group) =>
-        group.items.map((item) => [item.key, { value: "Ready", facts: [] }]),
+        group.items.map((item) => [item.key, { value: "Ready", facts: [], inUse: inUse.includes(item.key) }]),
       )),
     },
   };
@@ -55,6 +55,19 @@ test("settings renders its areas and detail rail without the relocated-area foot
   assert.ok(more, "More tools renders");
   for (const item of MORE_TOOLS) assert.ok(more.includes(`href="${item.href}"`), `${item.label} opens from Settings`);
   assert.doesNotMatch(html.replace(more, ""), /href="\/dashboard\/(?:integrations|recipes|agents)(?:[?"#])/);
+});
+
+test("a new workspace sees only the essentials; an area joins the list once the workspace uses it", () => {
+  const all = { billing: true, emailLog: true };
+  const fresh = renderSettingsPage(all);
+  const rows = [...fresh.matchAll(/data-testid="settings-row-(\w+)"/g)].map((m) => m[1]);
+  assert.deepEqual(rows, ["workspace", "team", "billing"]);
+  const tucked = catalog.SETTINGS.length - rows.length;
+  assert.match(fresh, new RegExp(`More settings \\(${tucked}\\)`));
+  assert.doesNotMatch(fresh, /settings-row-pipelines/, "pipelines live on Customization");
+  const used = renderSettingsPage(all, ["webhooks"]);
+  assert.match(used, /data-testid="settings-row-webhooks"/);
+  assert.match(used, new RegExp(`More settings \\(${tucked - 1}\\)`));
 });
 
 test("settings hides billing when the billing integration is unavailable and shows it when enabled", () => {

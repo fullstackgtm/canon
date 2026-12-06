@@ -22,6 +22,8 @@ export type SettingsSummary = {
   value?: string;
   /** Facts for the rail. */
   facts: SettingsFact[];
+  /** The workspace already uses this area, so it shows on Settings without opening More settings. */
+  inUse?: boolean;
 };
 
 /** Who's looking: admins see every area, admins and managers edit the workspace. */
@@ -43,7 +45,6 @@ export function useSettingsSummaries(): Record<SettingsKey, SettingsSummary> {
   const webhooks = useQuery(api.recordWebhooks.list);
   const feeds = useQuery(api.connectors.health);
   const outbound = useQuery(api.outbound.settings, outboundAvailable ? {} : "skip");
-  const pipelines = useQuery(api.pipelines.list);
   const tokens = useQuery(api.cliAuth.list);
   const targets = useQuery(api.targets.get, {});
   const emailLog = useQuery(api.emailLog.mine);
@@ -65,12 +66,12 @@ export function useSettingsSummaries(): Record<SettingsKey, SettingsSummary> {
             ["Fiscal year", `${fiscalYearLabel(org.fiscalYearStartMonth)} ${fiscalQuarterLabel(org.fiscalYearStartMonth)}`],
             ["Currency", org.defaultCurrency],
             ["Timezone", org.timezone.replace(/_/g, " ")],
-            ["CRM cadence", <span key="c" className="capitalize">{org.syncSchedule ?? "daily"}</span>],
           ],
         }
       : { facts: [] },
     targets: targets
       ? {
+          inUse: !!targets.plan,
           value: targets.plan ? `${fiscalYearName(targets.year, targets.fyStart)} target ${money(targets.plan.total)}` : `No targets for ${fiscalYearName(targets.year, targets.fyStart)}`,
           facts: targets.plan
             ? [["Year total", money(targets.plan.total)], ["Pipeline coverage", `${targets.plan.coverage}x`], ["Set by", targets.canEdit ? "You can change it" : "Admins and managers"]]
@@ -91,6 +92,7 @@ export function useSettingsSummaries(): Record<SettingsKey, SettingsSummary> {
       : { facts: [] },
     permissions: permissions
       ? {
+          inUse: customized.length > 0,
           value: customized.length ? `${plural(customized.length, "role")} narrowed` : "Everyone sees everything",
           facts: permissions.roles.map((r): SettingsFact => [
             r.role === "other" ? "Other roles" : `${r.role[0].toUpperCase()}${r.role.slice(1)}s`,
@@ -110,24 +112,22 @@ export function useSettingsSummaries(): Record<SettingsKey, SettingsSummary> {
       : { value: credits === null ? "" : undefined, facts: [] },
     providers: providers
       ? {
+          // A workspace key someone brought makes the area theirs; the deployment's own keys don't.
+          inUse: providers.capabilities.some((c) => c.providers.some((p) => p.keys.some((k) => k.source === "workspace" && k.set))),
           value: `${num(providers.capabilities.filter((c) => c.ready).length)} of ${num(providers.capabilities.length)} ready`,
           facts: providers.capabilities.map((c): SettingsFact => [c.label, c.providers.find((p) => p.serving)?.label ?? "Bring your own key"]),
         }
       : { value: providers === null ? "" : undefined, facts: [] },
-    pipelines: pipelines
-      ? {
-          value: `${plural(pipelines.length, "pipeline")} · ${plural(pipelines.reduce((n, p) => n + p.stages.filter((st) => st.active).length, 0), "stage")}`,
-          facts: pipelines.map((p): SettingsFact => [p.name, plural(p.stages.filter((st) => st.active).length, "stage")]),
-        }
-      : { value: pipelines === null ? "" : undefined, facts: [] },
     api: tokens
       ? {
+          inUse: liveTokens.length > 0,
           value: liveTokens.length ? plural(liveTokens.length, "paired CLI") : "None paired",
           facts: [["Paired", num(liveTokens.length)], ["Revoked or expired", num(tokens.length - liveTokens.length)]],
         }
       : { facts: [] },
     webhooks: webhooks
       ? {
+          inUse: endpoints.length > 0,
           value: endpoints.length ? plural(endpoints.length, "endpoint") + (failing ? ` · ${num(failing)} failing` : "") : "None yet",
           facts: [
             ["Endpoints", num(endpoints.length)],
@@ -138,8 +138,9 @@ export function useSettingsSummaries(): Record<SettingsKey, SettingsSummary> {
       : { value: webhooks === null ? "" : undefined, facts: [] },
     feeds: feeds
       ? feeds.canManage === false
-        ? { value: plural(feeds.personal?.length ?? 0, "personal link"), facts: [["Your connected accounts", num(feeds.personal?.length ?? 0)]] }
+        ? { inUse: (feeds.personal?.length ?? 0) > 0, value: plural(feeds.personal?.length ?? 0, "personal link"), facts: [["Your connected accounts", num(feeds.personal?.length ?? 0)]] }
         : {
+          inUse: feeds.links.length > 0,
           value: feeds.links.length ? plural(feeds.links.length, "link") + (feeds.links.some((l) => l.status !== "ok") ? ` · ${num(feeds.links.filter((l) => l.status !== "ok").length)} need attention` : "") : "None yet",
           facts: [
             ["Links", num(feeds.links.length)],
@@ -148,10 +149,11 @@ export function useSettingsSummaries(): Record<SettingsKey, SettingsSummary> {
         }
       : { value: feeds === null ? "" : undefined, facts: [] },
     emailLog: emailLog
-      ? { value: emailLog.address ? "Address ready" : "No address yet", facts: [["Address", emailLog.address ?? "Not made yet"], ["Not logged lately", num(emailLog.held.length)]] }
+      ? { inUse: !!emailLog.address, value: emailLog.address ? "Address ready" : "No address yet", facts: [["Address", emailLog.address ?? "Not made yet"], ["Not logged lately", num(emailLog.held.length)]] }
       : { value: emailLog === null ? "" : undefined, facts: [] },
     outbound: outbound
       ? {
+          inUse: outbound.modules.some((m) => m.channels.some((c) => c.on)) || outbound.slack.length > 0 || outbound.webhooks.length > 0,
           value: `${plural(outbound.modules.reduce((n, m) => n + m.channels.filter((c) => c.on).length, 0), "channel")} on${outbound.local ? " · local sink" : ""}`,
           facts: [
             ["Slack channels mapped", num(outbound.slack.length)],

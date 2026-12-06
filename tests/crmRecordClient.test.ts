@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
+  accountNamesByList,
   accountNamesFor,
   atLeastVersion,
   createFakeRecordClient,
@@ -336,9 +337,25 @@ test("http client does not loop when provisioning itself fails", async () => {
   assert.ok(n <= 3, `bounded retries, got ${n}`);
 });
 
-test("accountNamesFor skips contacts that have no account instead of looking up an empty id", async () => {
-  const looked: string[] = [];
-  const get = async (_ws: string, id: string) => (looked.push(id), id === "a1" ? ({ account: { name: "Acme" } } as never) : null);
-  assert.deepEqual(await accountNamesFor({ get }, "ws", ["a1", "", "a1", "gone"]), { a1: "Acme" });
-  assert.deepEqual(looked, ["a1", "gone"]);
+test("accountNamesByList skips contacts that have no account and asks once for the rest", async () => {
+  const asked: unknown[] = [];
+  const listRegister = async (_ws: string, _object: string, req: { filter?: readonly { value?: unknown }[] }) => {
+    asked.push(req.filter?.[0]?.value);
+    return { rows: [{ id: "a1", title: "Acme" }], nextCursor: null, total: 1 } as never;
+  };
+  assert.deepEqual(await accountNamesByList({ listRegister } as never, "ws", ["a1", "", "a1", "gone"]), { a1: "Acme" });
+  assert.deepEqual(asked, [["a1", "gone"]]);
+});
+
+test("accountNamesFor reads the companies the register leaves out, and every one when the register read is refused", async () => {
+  const detail = (name: string) => ({ account: { name } }) as never;
+  const got: string[] = [];
+  const get = async (_ws: string, id: string) => (got.push(id), id === "archived" ? detail("Old Co") : id === "a1" ? detail("Acme") : null);
+  const listRegister = async () => ({ rows: [{ id: "a1", title: "Acme" }], nextCursor: null, total: 1 }) as never;
+  assert.deepEqual(await accountNamesFor({ get, listRegister } as never, "ws", ["a1", "archived", "", "gone"]), { a1: "Acme", archived: "Old Co" });
+  assert.deepEqual(got, ["archived", "gone"]);
+  got.length = 0;
+  const refused = async () => { throw new Error("id is hidden for your role"); };
+  assert.deepEqual(await accountNamesFor({ get, listRegister: refused } as never, "ws", ["a1", "archived"]), { a1: "Acme", archived: "Old Co" });
+  assert.deepEqual(got, ["a1", "archived"]);
 });

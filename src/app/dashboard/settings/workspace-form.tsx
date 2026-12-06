@@ -175,10 +175,12 @@ export function WorkspaceForm() {
   const hubspotStatus = connectionStatus(hubspot);
   const salesforceStatus = connectionStatus(salesforce);
   const canEdit = org.currentUserRole === "admin" || org.currentUserRole === "manager";
+  // CRM defaults only mean something once HubSpot or Salesforce is connected; until then they stay out of the way.
+  const crmConnected = !!hubspot?.isActive || !!salesforce?.isActive;
 
   return (
     <div>
-      <form onSubmit={handleSave} className="grid grid-cols-1 gap-6 xl:grid-cols-[1fr_380px]">
+      <form onSubmit={handleSave} className={cn("grid grid-cols-1 gap-6", crmConnected && "xl:grid-cols-[1fr_380px]")}>
         <section className="rounded-xl border border-border bg-card p-6">
           <div className="flex items-center gap-2">
             <Building2 className="h-5 w-5 text-muted-foreground" />
@@ -277,7 +279,7 @@ export function WorkspaceForm() {
           </div>
         </section>
 
-        <section className="rounded-xl border border-border bg-card p-6">
+        {crmConnected && <section className="rounded-xl border border-border bg-card p-6">
           <div className="flex items-center gap-2">
             <SlidersHorizontal className="h-5 w-5 text-muted-foreground" />
             <h2 className="text-lg font-semibold">CRM Defaults</h2>
@@ -329,10 +331,10 @@ export function WorkspaceForm() {
               </div>
             </div>
           </div>
-        </section>
+        </section>}
 
-        <section className="rounded-xl border border-border bg-card p-6 xl:col-span-2">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <section className={cn("rounded-xl border border-border bg-card p-6", crmConnected && "xl:col-span-2")}>
+          <div className={cn("grid grid-cols-1 gap-4", crmConnected && "md:grid-cols-3")}>
             <div className="border-t border-border/70 pt-4">
               <div className="flex items-center gap-2 text-sm font-medium">
                 <CalendarRange className="h-4 w-4 text-muted-foreground" />
@@ -346,6 +348,7 @@ export function WorkspaceForm() {
               </p>
             </div>
 
+            {crmConnected && <>
             <div className="border-t border-border/70 pt-4">
               <div className="flex items-center gap-2 text-sm font-medium">
                 <RefreshCw className="h-4 w-4 text-muted-foreground" />
@@ -366,12 +369,13 @@ export function WorkspaceForm() {
                 {formatRelativeTime(org.hierarchySyncedAt)}
               </div>
             </div>
+            </>}
           </div>
 
           <div className="mt-6 flex items-center justify-between gap-4 border-t border-border pt-5">
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
               <CheckCircle2 className="h-4 w-4 text-primary" />
-              <span>Defaults apply across revenue reporting, health checks, and CRM sync.</span>
+              <span>Defaults apply across revenue reporting{crmConnected ? ", health checks, and CRM sync" : " and health checks"}.</span>
             </div>
             <button
               type="submit"

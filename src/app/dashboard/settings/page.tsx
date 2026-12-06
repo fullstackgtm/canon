@@ -1,9 +1,9 @@
 "use client";
 
-import { Suspense, useEffect } from "react";
+import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { ArrowRight, ChevronRight } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronRight } from "lucide-react";
 import { ViewFrame } from "@/components/dashboard";
 import { cn } from "@/lib/utils";
 import { useNav } from "@/components/shell/use-nav-sections";
@@ -12,7 +12,9 @@ import { useSettingsAccess, useSettingsSummaries, type SettingsSummary } from ".
 
 /**
  * Settings: one row per area, like Integrations. Selecting a row shows its facts in the right rail with the way into
- * its own page. AI is on Integrations, pipelines and the data model on Recipes, automations on Agents.
+ * its own page. A new workspace sees only the essentials (Workspace, Team, Billing); every other area waits under
+ * More settings until the workspace uses it, then joins the list. AI is on Integrations, pipelines and the data model
+ * on Customization, automations on Agents.
  */
 function SettingsContent() {
   const router = useRouter();
@@ -33,6 +35,11 @@ function SettingsContent() {
   const requested = searchParams.get("selected");
   const selected: SettingsKey = isSettingsKey(requested) && groups.some((g) => g.items.some((i) => i.key === requested)) ? requested : "workspace";
   const select = (key: SettingsKey) => router.replace(`${pathname}?selected=${key}`, { scroll: false });
+  // Essentials, areas the workspace already uses, and the one a link selected show; the rest wait under More settings.
+  const [showAll, setShowAll] = useState(false);
+  const shown = (key: SettingsKey, essential?: boolean) => showAll || essential || summaries[key].inUse || key === requested;
+  const visible = groups.map((group) => ({ ...group, items: group.items.filter((item) => shown(item.key, item.essential)) })).filter((group) => group.items.length);
+  const tucked = groups.reduce((n, group) => n + group.items.filter((item) => !shown(item.key, item.essential)).length, 0);
 
   return (
     <ViewFrame title="Settings">
@@ -42,7 +49,7 @@ function SettingsContent() {
             <span>Area</span>
             <span className="pr-7">Now</span>
           </div>
-          {groups.map((group) => (
+          {visible.map((group) => (
             <section key={group.title} aria-label={group.title}>
               <h3 className="eyebrow border-b border-border bg-muted/40 px-4 py-1.5 text-muted-foreground">{group.title}</h3>
               {group.items.map((item) => {
@@ -78,6 +85,18 @@ function SettingsContent() {
               })}
             </section>
           ))}
+          {(tucked > 0 || showAll) && (
+            <button
+              type="button"
+              data-testid="settings-more"
+              aria-expanded={showAll}
+              onClick={() => setShowAll((v) => !v)}
+              className="flex w-full items-center justify-between gap-4 border-t border-border px-4 py-2.5 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
+            >
+              <span>{showAll ? "Fewer settings" : `More settings (${tucked})`}</span>
+              <ChevronDown className={cn("h-4 w-4", showAll && "rotate-180")} />
+            </button>
+          )}
         </nav>
 
         <SettingsRail area={selected} summary={summaries[selected]} />

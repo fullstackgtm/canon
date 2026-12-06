@@ -759,15 +759,22 @@ export function contactRowFrom(input: ContactInput, accountId: string, now: numb
 }
 
 /**
- * Employer names for one page of contacts. A contact can have no account (accountId ""),
- * which the record service rejects as a lookup id, so those are skipped.
+ * Account names for ids a page names (People rows, deal companies): one register read for the live, readable
+ * ones, then a per-account read for the rest, which covers archived companies (the register leaves them out) and a
+ * role that may not filter on `id` (it refuses the register read). Those reads see what `get` saw before.
  */
-export async function accountNamesFor(client: Pick<RecordClient, "get">, ws: string, accountIds: string[]): Promise<Record<string, string>> {
-  const names: Record<string, string> = {};
+export async function accountNamesFor(client: Pick<RecordClient, "get" | "listRegister">, ws: string, accountIds: string[]): Promise<Record<string, string>> {
   const ids = [...new Set(accountIds.filter(Boolean))];
-  for (let i = 0; i < ids.length; i += 10) {
-    const got = await Promise.all(ids.slice(i, i + 10).map((id) => client.get(ws, id)));
-    got.forEach((detail, j) => { if (detail) names[ids[i + j]] = detail.account.name; });
+  let names: Record<string, string> = {};
+  try {
+    names = await accountNamesByList(client, ws, ids);
+  } catch {
+    // Read each one below instead: an error the per-account read also hits surfaces from there.
+  }
+  const rest = ids.filter((id) => !(id in names));
+  for (let i = 0; i < rest.length; i += 10) {
+    const got = await Promise.all(rest.slice(i, i + 10).map((id) => client.get(ws, id)));
+    got.forEach((detail, j) => { if (detail) names[rest[i + j]] = detail.account.name; });
   }
   return names;
 }

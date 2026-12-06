@@ -1,7 +1,7 @@
 /** Every area on the Settings page, grouped the way the table shows them. */
 import type { IntegrationFeature } from "../../../../convex/lib/integrationsAvailable.ts";
 
-export type SettingsKey = "audit" | "workspace" | "targets" | "team" | "permissions" | "pipelines" | "billing" | "providers" | "api" | "webhooks" | "feeds" | "outbound" | "emailLog";
+export type SettingsKey = "audit" | "workspace" | "targets" | "team" | "permissions" | "billing" | "providers" | "api" | "webhooks" | "feeds" | "outbound" | "emailLog";
 
 export type SettingsDef = {
   key: SettingsKey;
@@ -16,19 +16,48 @@ export type SettingsDef = {
   adminOnly?: boolean;
   /** Shown only when the deployment has this integration's keys. */
   feature?: IntegrationFeature;
+  /**
+   * Every workspace needs it from day one, so it always shows. The other areas stay under More settings until the
+   * workspace uses them (a target set, a webhook added, a module sending), and then join the list.
+   */
+  essential?: true;
 };
 
+/**
+ * Settings, essentials first. A new workspace sees Workspace, Team and Billing; the rest arrive as the workspace starts
+ * using them. Pipelines live on Customization with the rest of the data model.
+ */
 export const SETTINGS_GROUPS: { title: string; items: SettingsDef[] }[] = [
   {
     title: "Workspace",
     items: [
       {
+        essential: true,
         key: "workspace",
         name: "Workspace",
         summary: "Name, fiscal year, currency and timezone",
         description:
-          "The workspace's operating defaults: its name, when the fiscal year starts, its currency and timezone, and how often CRM hierarchy syncs. Revenue reporting, health checks and CRM sync all use them.",
+          "The workspace's operating defaults: its name, when the fiscal year starts, its currency and timezone. Revenue reporting and health checks use them. Once a CRM is connected, its sync cadence is set here too.",
         href: "/dashboard/settings/workspace",
+      },
+      {
+        essential: true,
+        key: "team",
+        name: "Team",
+        summary: "Members, roles, managers and teams",
+        description:
+          "Everyone in the workspace, their role and manager, and the teams they're on. Teams decide what \"their teams' records\" means in Permissions.",
+        href: "/dashboard/settings/team",
+      },
+      {
+        essential: true,
+        key: "billing",
+        name: "Billing & usage",
+        summary: "Credits, invoices and what the workspace used",
+        description:
+          "The workspace's credits, buying more, invoices and saved cards in Stripe, and what was spent this month: credits by day, paid email hits and provider spend.",
+        href: "/dashboard/settings/billing",
+        feature: "billing",
       },
       {
         key: "targets",
@@ -38,14 +67,11 @@ export const SETTINGS_GROUPS: { title: string; items: SettingsDef[] }[] = [
           "One bookings target per fiscal year, set top down and split into teams, reps and months, with a pipeline coverage target. Everyone reads it; admins and managers set it. Reports pacing, Forecast and planning modules read it.",
         href: "/dashboard/settings/targets",
       },
-      {
-        key: "team",
-        name: "Team",
-        summary: "Members, roles, managers and teams",
-        description:
-          "Everyone in the workspace, their role and manager, and the teams they're on. Teams decide what \"their teams' records\" means in Permissions.",
-        href: "/dashboard/settings/team",
-      },
+    ],
+  },
+  {
+    title: "Access",
+    items: [
       {
         key: "permissions",
         name: "Permissions",
@@ -56,28 +82,11 @@ export const SETTINGS_GROUPS: { title: string; items: SettingsDef[] }[] = [
         adminOnly: true,
       },
       { key: "audit", name: "Audit log", summary: "Who did what, and when", description: "Read recorded operations, module writes and data-model changes in this workspace. Sensitive payloads are omitted.", href: "/dashboard/settings/audit", adminOnly: true },
-      {
-        key: "pipelines",
-        name: "Pipelines",
-        summary: "Deal pipelines, their stages and probabilities",
-        description:
-          "Each deal pipeline's stages in order, with the probability and forecast category a deal takes at each. They live on Customization with the rest of the data model.",
-        href: "/dashboard/customization/pipelines",
-      },
     ],
   },
   {
-    title: "Account",
+    title: "Email and data",
     items: [
-      {
-        key: "billing",
-        name: "Billing & usage",
-        summary: "Credits, invoices and what the workspace used",
-        description:
-          "The workspace's credits, buying more, invoices and saved cards in Stripe, and what was spent this month: credits by day, paid email hits and provider spend.",
-        href: "/dashboard/settings/billing",
-        feature: "billing",
-      },
       {
         key: "providers",
         name: "Providers",
@@ -94,6 +103,22 @@ export const SETTINGS_GROUPS: { title: string; items: SettingsDef[] }[] = [
           "BCC your address when you email a customer, or forward an email you received to it, and Canon puts it on the timeline of the people and companies on it.",
         href: "/dashboard/settings/email-logging",
         feature: "emailLog",
+      },
+      {
+        key: "outbound",
+        name: "Outbound",
+        summary: "My mailbox grants and workspace outbound settings",
+        description:
+          "Review and revoke consent for templates sent from your own mailbox. Admins also manage module channels, Slack mappings, webhook endpoints, messages and workspace do-not-contact rules.",
+        href: "/dashboard/settings/outbound",
+      },
+      {
+        key: "feeds",
+        name: "Feeds",
+        summary: "Your module read access and connector feeds",
+        description:
+          "Choose which modules can read your connected accounts. Integration managers also see workspace feed health and manage signed webhooks.",
+        href: "/dashboard/settings/feeds",
       },
     ],
   },
@@ -117,22 +142,6 @@ export const SETTINGS_GROUPS: { title: string; items: SettingsDef[] }[] = [
           "Canon posts a signed request to each endpoint when a record it watches is created, changed or deleted. Check each endpoint's recent deliveries here.",
         href: "/dashboard/settings/webhooks",
         adminOnly: true,
-      },
-      {
-        key: "feeds",
-        name: "Feeds",
-        summary: "Your module read access and connector feeds",
-        description:
-          "Choose which modules can read your connected accounts. Integration managers also see workspace feed health and manage signed webhooks.",
-        href: "/dashboard/settings/feeds",
-      },
-      {
-        key: "outbound",
-        name: "Outbound",
-        summary: "My mailbox grants and workspace outbound settings",
-        description:
-          "Review and revoke consent for templates sent from your own mailbox. Admins also manage module channels, Slack mappings, webhook endpoints, messages and workspace do-not-contact rules.",
-        href: "/dashboard/settings/outbound",
       },
     ],
   },
