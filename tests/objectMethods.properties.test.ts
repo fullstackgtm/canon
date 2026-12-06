@@ -18,6 +18,8 @@ const settings = { profile: "ci", testCases: Number(process.env.CANONCRM_HEGEL_C
 /** The standard objects with methods; a custom object's are tested in objectMethods.test.ts, with an object made there. */
 const OBJECTS = (Object.keys(CORE_METHODS) as Array<keyof typeof CORE_METHODS>).filter((o): o is Exclude<keyof typeof CORE_METHODS, typeof CUSTOM> => o !== CUSTOM);
 const ME = "users:me";
+/** An admin who sets a case up before ME calls (the merge an undoMerge undoes). */
+const SETUP = "users:setup";
 
 /** A member's role, its workspace capabilities when it is a workspace role, and its record rules on the method objects. */
 function drawMember(tc: hegel.TestCase) {
@@ -49,9 +51,15 @@ test("a call on a record that passes admitRecord runs exactly when describe allo
     const { object, of, name, key, decl } = tc.draw(gs.sampledFrom(OBJECTS.flatMap(methodsOf).filter((m) => m.key !== "deal.applyLineItemsAmount")));
     const ownsDeal = tc.draw(gs.booleans());
     {
-      const w = world([{ id: ME, role, ...(capabilities ? { capabilities } : {}), rules }]);
+      const w = world([{ id: ME, role, ...(capabilities ? { capabilities } : {}), rules }, { id: SETUP, role: "admin" }]);
       if (ownsDeal) await w.db.patch("deals:d", { primaryRepId: ME });
       const lead = object === "lead" ? await w.leadOf(OWNER) : null;
+      // undoMerge undoes a merge into the record: one an admin made first (a data precondition, not access).
+      let mergeId: string | undefined;
+      if (name === "undoMerge") {
+        w.as(SETUP);
+        mergeId = (await w.fn("recordMerges.merge", { object, survivorId: object === "account" ? "acc_1" : "con_1", loserIds: [object === "account" ? "acc_3" : "con_2"], picks: {} })).mergeId;
+      }
       w.as(ME, agent);
       const caller = { access: accessOf({ userId: ME, role, rules }), member: { role, ...(capabilities ? { capabilities } : {}) }, agent };
       const owner = ownsDeal ? ME : OWNER;
@@ -61,7 +69,7 @@ test("a call on a record that passes admitRecord runs exactly when describe allo
       // A method on the object runs on no record; the rest on the record, or on each of the records, drawn.
       if (decl.target !== "object" && admitRecord(caller, { object, of, name, key, decl }, record) !== null) return;
       // Arguments that name a company or person the role does not see are invalid, not a refused call.
-      const named = ({ setRole: "contact", removeRole: "contact", findEmail: "account", findPhone: "account" } as Record<string, string>)[name];
+      const named = ({ setRole: "contact", removeRole: "contact", findEmail: "account", findPhone: "account", linkAccount: "account", unlinkAccount: "account", makePrimaryAccount: "account" } as Record<string, string>)[name];
       if (named && !canSeeRecord(caller.access, named, true, null)) return;
       const allowed = (await w.describe(object)).methods.find((m: { name: string }) => m.name === name).allowed;
       const id = object === "deal" ? DEAL : object === "account" ? "acc_1" : object === "lead" ? lead! : "con_1";
@@ -70,6 +78,8 @@ test("a call on a record that passes admitRecord runs exactly when describe allo
         logActivity: { kind: "note", values: { body: "Called" } }, setRole: { contactId: "con_1", role: "champion" }, removeRole: { contactId: "con_1" },
         findPeople: { maxCredits: 1000 }, findEmail: { accountId: "acc_1" }, findPhone: { accountId: "acc_1" },
         replaceLineItems: { expected: [], lines: [] },
+        linkAccount: { accountId: "acc_3" }, unlinkAccount: { accountId: "acc_1" }, makePrimaryAccount: { accountId: "acc_1" }, setParent: { parentId: "acc_3" },
+        merge: { loserIds: [object === "account" ? "acc_3" : "con_2"], picks: {} }, undoMerge: { mergeId },
       } as Record<string, Record<string, unknown>>)[name];
       const ran = await w.callScoped({ object, ...target, method: name, ...(args ? { args } : {}) }).then((answer: { status: string }) => answer.status !== "invalid", () => false);
       assert.equal(ran, allowed, `${role} ${JSON.stringify(rules)} ${object}.${name} owns=${ownsDeal}`);

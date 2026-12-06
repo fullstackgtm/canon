@@ -101,7 +101,9 @@ test("canon_call runs a method by its declared risk, holds its approval key, and
   await canonCallTool.run(more.client, custom);
   assert.deepEqual(more.calls.map((c) => c.args), [preview, custom]);
   assert.equal(z.object(canonCallTool.inputSchema).safeParse(custom).success, true);
-  assert.deepEqual([canonCallTool.riskFor!(preview), canonCallTool.riskFor!(custom), canonCallTool.actionFor!(custom)], ["read", "write", "custom_projects_log_activity"]);
+  // Its approval key is the method's own, custom_log_activity, as actionRisks lists it for every custom object (#1569).
+  assert.deepEqual([canonCallTool.riskFor!(preview), canonCallTool.riskFor!(custom), canonCallTool.actionFor!(custom)], ["read", "write", "custom_log_activity"]);
+  assert.ok(Object.hasOwn(canonCallTool.actionRisks!, canonCallTool.actionFor!(custom)));
   assert.equal(canonCallTool.riskFor!({ object: "deal", id: "s1", method: "replaceLineItems" }), "dangerous");
 });
 

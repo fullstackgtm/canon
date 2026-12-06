@@ -120,13 +120,15 @@ test("describe lists each object's methods, allowed by the caller's role", async
   const w = world([{ id: "users:admin", role: "admin" }, { id: "users:viewer", role: "role_viewer", capabilities: [], rules: NO_DEAL_EDITS }]);
   const allowed = async (object: string) => Object.fromEntries((await w.describe(object)).methods.map((m: { name: string; allowed: boolean }) => [m.name, m.allowed]));
   w.as("users:admin");
-  assert.deepEqual(await allowed("deal"), { setRole: true, removeRole: true, logActivity: true, regenerateState: true, roles: true, replaceLineItems: true, applyLineItemsAmount: true });
-  assert.deepEqual(await allowed("contact"), { logActivity: true, related: true, duplicates: true, previewMerge: true, dismissDuplicates: true, findEmail: true, findPhone: true });
-  assert.deepEqual(await allowed("account"), { logActivity: true, findPeople: true, related: true, dealRoles: true, duplicates: true, previewMerge: true, dismissDuplicates: true });
-  assert.deepEqual(await allowed("lead"), { logActivity: true });
+  assert.deepEqual(await allowed("deal"), { setRole: true, removeRole: true, logActivity: true, regenerateState: true, roles: true, replaceLineItems: true, applyLineItemsAmount: true, activities: true });
+  assert.deepEqual(await allowed("contact"), {
+    logActivity: true, related: true, duplicates: true, previewMerge: true, dismissDuplicates: true, linkAccount: true, unlinkAccount: true, makePrimaryAccount: true, merge: true, undoMerge: true, activities: true, findEmail: true, findPhone: true,
+  });
+  assert.deepEqual(await allowed("account"), { logActivity: true, findPeople: true, related: true, dealRoles: true, duplicates: true, previewMerge: true, dismissDuplicates: true, setParent: true, merge: true, undoMerge: true, activities: true });
+  assert.deepEqual(await allowed("lead"), { logActivity: true, activities: true });
   w.as("users:viewer");
-  assert.deepEqual(await allowed("deal"), { setRole: false, removeRole: false, logActivity: true, regenerateState: false, roles: true, replaceLineItems: false, applyLineItemsAmount: false });
-  assert.deepEqual(await allowed("account"), { logActivity: true, findPeople: false, related: true, dealRoles: true, duplicates: true, previewMerge: false, dismissDuplicates: false });
+  assert.deepEqual(await allowed("deal"), { setRole: false, removeRole: false, logActivity: true, regenerateState: false, roles: true, replaceLineItems: false, applyLineItemsAmount: false, activities: true });
+  assert.deepEqual(await allowed("account"), { logActivity: true, findPeople: false, related: true, dealRoles: true, duplicates: true, previewMerge: false, dismissDuplicates: false, setParent: true, merge: false, undoMerge: false, activities: true });
 });
 
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
@@ -368,9 +370,9 @@ test("logActivity on a custom object's record needs edit on the object, as logSc
   const record = (await w.fn("objects.write", { object: apiName, values: { "custom.name": "Relaunch" } })).streamId as string;
   const answer = await w.callScoped(note(apiName, record));
   assert.deepEqual([answer.status, answer.created.object], ["applied", "note"]);
-  assert.deepEqual(plain((await w.describe(apiName)).methods.map((m: { name: string; allowed: boolean }) => [m.name, m.allowed])), [["logActivity", true]]);
+  assert.deepEqual(plain((await w.describe(apiName)).methods.map((m: { name: string; allowed: boolean }) => [m.name, m.allowed])), [["logActivity", true], ["activities", true]]);
   w.as("users:readonly");
-  assert.deepEqual(plain((await w.describe(apiName)).methods.map((m: { name: string; allowed: boolean }) => [m.name, m.allowed])), [["logActivity", false]]);
+  assert.deepEqual(plain((await w.describe(apiName)).methods.map((m: { name: string; allowed: boolean }) => [m.name, m.allowed])), [["logActivity", false], ["activities", true]]);
   const before = w.written();
   await assert.rejects(w.callScoped(note(apiName, record)), /cannot edit custom_project/);
   await assert.rejects(w.fn("activityTargets.logScoped", { object: "note", values: { body: "Kickoff" }, targets: [{ object: apiName, id: record }] }), /unavailable for editing/);

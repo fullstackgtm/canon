@@ -145,7 +145,7 @@ const duplicates: MethodDecl = {
 const previewMerge: MethodDecl = {
   ...readOne, target: "records", capability: "cleanup.run", access: { may: "read", row: "visible", unlocked: "all" },
   label: "Preview a merge",
-  description: `Each record's values with their source, and the default pick per field, for merging the 2 to ${GROUP_IDS_MAX} records named in ids. Merging is still canon_duplicates merge.`,
+  description: `Each record's values with their source, and the default pick per field, for merging the 2 to ${GROUP_IDS_MAX} records named in ids. Then merge, on the record that survives.`,
 };
 
 const dismissDuplicates: MethodDecl = {
@@ -156,6 +156,48 @@ const dismissDuplicates: MethodDecl = {
 
 /** logActivity on a lead or a custom object: a record of its own kind, read where the activity's form saves it. */
 const logActivityOn = (may: "read" | "edit"): MethodDecl => ({ ...logActivity, access: { may, row: "visible" }, since: "2026-12-06" });
+
+const activities: MethodDecl = {
+  ...readOne,
+  label: "Read the record's activities",
+  description: "The notes, tasks, calls and meetings about this record, newest first, each with the records it is about. A company's include its people's and its deals'.",
+};
+
+const companies: ValidatorJSON = { type: "ref", to: "companies" };
+/** A change to a person's companies: an edit of the person that reads the company as the caller sees it (associations.changeAs). */
+const personCompany = (label: string, description: string, extra: Record<string, FieldSpec> = {}): MethodDecl => ({
+  ...writeOne, risk: "write", access: { may: "edit", row: "visible", reads: { object: "account", records: true } }, label, description,
+  args: { type: "object", value: { accountId: field(companies, "Company"), ...extra } },
+});
+const linkAccount = personCompany("Link a company", "Add a company the person is at. Their first company is their primary; primary: true makes this one primary.", { primary: field({ type: "boolean" }, "Make it their primary company", true) });
+const unlinkAccount: MethodDecl = {
+  ...personCompany("Unlink a company", "Remove a company from the person's companies. Removing their primary makes the oldest remaining company primary."),
+  risk: "dangerous", heldAs: "canon_associations.unlink",
+};
+const makePrimaryAccount = personCompany("Make a company primary", "Make one of the person's companies their primary, and the others not.");
+
+const setParent: MethodDecl = {
+  ...writeOne, risk: "write", access: { may: "edit", row: "visible" },
+  label: "Set the parent company",
+  description: "Set the company's parent company, or remove it with parentId null.",
+  args: { type: "object", value: { parentId: field({ type: "union", value: [companies, { type: "null" }] }, "Parent company, or null") } },
+};
+
+/** Merging edits the survivor and deletes the rest, showing and picking every field (recordMerges.mergeAs). */
+const mergeInto = (object: "account" | "contact", ref: ValidatorJSON): MethodDecl => ({
+  ...writeOne, capability: "cleanup.run", risk: "dangerous", heldAs: "canon_duplicates.merge",
+  access: { may: "edit", row: "visible", unlocked: "all", writes: { object, may: ["delete"] } },
+  label: "Merge duplicates into this record",
+  // GROUP_IDS_MAX is the merge dialog's limit, recordMerges' MERGE_RECORDS_MAX (objectMethods.test.ts holds them equal).
+  description: `Merge the records in loserIds (1 to ${GROUP_IDS_MAX - 1}) into this one, which survives. picks names, per field, the record whose value it keeps (previewMerge shows the default picks); a field not named keeps this record's. Answers the merge's mergeId, which undoMerge takes.`,
+  args: { type: "object", value: { loserIds: field({ type: "array", value: ref }, "The records merged into this one"), picks: field({ type: "record", keys: { type: "string" }, values: field({ type: "string" }, "Record") }, "Field apiName to the id of the record whose value it keeps") } },
+});
+const undoMerge: MethodDecl = {
+  ...writeOne, capability: "cleanup.run", risk: "dangerous", heldAs: "canon_duplicates.undo", access: { may: "read", row: "visible" },
+  label: "Undo a merge",
+  description: "Undo a merge into this record: the merged records, their links and this record's values come back. A value changed since the merge is kept, and named in kept.",
+  args: { type: "object", value: { mergeId: field({ type: "string" }, "The merge's id, from merge") } },
+};
 
 /** The kinds of job a `job` method starts, each read by objects.job from the store it already writes. */
 export const JOB_KINDS = ["companyPeople", "dealState"] as const;
@@ -187,17 +229,17 @@ const regenerateState = {
 
 /** The core registry: each object's methods by name. */
 export const CORE_METHODS = {
-  account: { logActivity, findPeople, related, dealRoles, duplicates, previewMerge, dismissDuplicates },
+  account: { logActivity, findPeople, related, dealRoles, duplicates, previewMerge, dismissDuplicates, setParent, merge: mergeInto("account", companies), undoMerge, activities },
   contact: {
-    logActivity, related, duplicates, previewMerge, dismissDuplicates,
+    logActivity, related, duplicates, previewMerge, dismissDuplicates, linkAccount, unlinkAccount, makePrimaryAccount, merge: mergeInto("contact", people), undoMerge, activities,
     findEmail: contactFind("email", "work email", ["email", "emailStatus"], "Billed only on a hit, within the workspace's daily and monthly lookup limits. A workspace that connected its own Deepline account is billed by Deepline first. A person who already has an email answers it without a lookup."),
     findPhone: contactFind("phone", "phone number", ["phone"], "Billed only on a hit, within the workspace's daily and monthly phone lookup limits. A person who already has a phone answers it without a lookup."),
   },
-  deal: { setRole, removeRole, logActivity, regenerateState, roles, replaceLineItems, applyLineItemsAmount },
+  deal: { setRole, removeRole, logActivity, regenerateState, roles, replaceLineItems, applyLineItemsAmount, activities },
   // An activity about a lead names it by its edge alone; activityTargets.logAs checks that the caller sees the lead.
-  lead: { logActivity: logActivityOn("read") },
+  lead: { logActivity: logActivityOn("read"), activities },
   // Every custom object (an org's own, `custom_…`), under this one key; logAs needs edit on the record it is about.
-  custom: { logActivity: logActivityOn("edit") },
+  custom: { logActivity: logActivityOn("edit"), activities },
 } as const satisfies Readonly<Record<string, Readonly<Record<string, MethodDecl>>>>;
 
 export type MethodObject = keyof typeof CORE_METHODS;
@@ -225,8 +267,11 @@ export const methodOf = (object: string, name: string): Method | null => methods
 export const allMethods = (): Method[] => (Object.keys(CORE_METHODS) as MethodObject[]).flatMap((of) =>
   Object.entries(CORE_METHODS[of]).map(([name, decl]) => ({ object: of, of, name, key: `${of}.${name}` as MethodKey, decl })));
 
-/** A method's action in an MCP approval key, `canon_call.<action>`: `<object>_<method in snake case>`, as deal_remove_role. */
-export const methodAction = ({ object, name }: { object: string; name: string }) => `${object}_${name.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)}`;
+/**
+ * A method's action in an MCP approval key, `canon_call.<action>`: `<registry key>_<method in snake case>`, as
+ * deal_remove_role. A custom object's methods share one key under CUSTOM (custom_log_activity), whatever its name.
+ */
+export const methodAction = ({ of, name }: { of: string; name: string }) => `${of}_${name.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)}`;
 
 export const methodOfAction = (action: string): Method | null => allMethods().find((m) => methodAction(m) === action) ?? null;
 
@@ -245,6 +290,8 @@ export function admitMethod(caller: MethodCaller, { object, decl }: Method): str
   const { access } = caller;
   if (decl.kind === "write" && access.preview) return `You are viewing as ${access.preview.asName}: changes are off until you exit the preview`;
   if (!may(access, object, decl.access.may)) return `Your role cannot ${decl.access.may} ${object} records`;
+  // A record the role cannot read is one it never finds, whatever else it may do to it.
+  if (!may(access, object, "read")) return `Your role cannot read ${object} records`;
   const { unlocked = [], unrestricted, writes, reads } = decl.access;
   const barred = writes?.may.find((op) => !may(access, writes.object, op));
   if (writes && barred) return `Your role cannot ${barred} ${writes.object} records`;
@@ -274,13 +321,14 @@ export function admitRecord(caller: MethodCaller, { decl }: Method, record: Meth
  * A method's answer. `id` is the target record; a method on an object or on several records has none. A sync method
  * that makes a record names it in `created`. A write that appends to its target's own stream answers the stream's
  * `version` (deal.applyLineItemsAmount); a deal's roles and lines are edges and records of their own, so the rest
- * answer none. `conflict`: something the call said it read has changed, and nothing was written; `value` carries
+ * answer none. A write whose function answers more than that (a merge's mergeId) carries it in `value`.
+ * `conflict`: something the call said it read has changed, and nothing was written; `value` carries
  * what is current where the method can say (a deal's line versions). A read method answers `done` with its value. A
  * job method answers `started` with the job objects.job reads, or `done` with its action's result when it finished
  * inside the call.
  */
 export type MethodResult =
-  | { status: "applied" | "unchanged"; id?: string; version?: number; created?: { object: string; id: string } }
+  | { status: "applied" | "unchanged"; id?: string; version?: number; created?: { object: string; id: string }; value?: unknown }
   | { status: "invalid"; id?: string; errors: Array<{ field?: string; message: string }> }
   | { status: "conflict"; id?: string; version?: number; errors: Array<{ field?: string; message: string }>; value?: unknown }
   | { status: "started"; id: string; job: { id: string; kind: JobKind } }
