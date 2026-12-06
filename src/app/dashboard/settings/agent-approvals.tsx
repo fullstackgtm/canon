@@ -32,16 +32,20 @@ export function AgentApprovals() {
     } catch (error) { toast.error(error instanceof Error ? error.message : "Could not save approval policy"); }
     finally { setBusy(false); }
   }
-  return <section id="agent-approvals" className="space-y-4 border border-border bg-card p-6">
+  const waiting = pending?.filter(row => row.mode === "browser") ?? [];
+  // Admins tune the policy; everyone decides browser approvals waiting on them. With neither, there is nothing to show.
+  if (!(me?.role === "admin" && policy) && !waiting.length) return null;
+  return <section id="agent-approvals" className="mt-6 space-y-4 border border-border bg-card p-6">
     <h2 className="text-lg font-semibold">Agent approvals</h2>
-    <p className="text-sm text-muted-foreground">Dangerous MCP calls follow the workspace policy. A connection URL can require stricter approval. Automatic is the default.</p>
-    {me?.role === "admin" && policy && <div className="space-y-3">
+    {me?.role === "admin" && policy && <details className="space-y-3">
+      <summary className="cursor-pointer text-sm text-muted-foreground">Risky agent calls run as <span className="font-medium text-foreground">{options.find(o => o.value === policy.mode)?.label ?? policy.mode}</span>{Object.keys(policy.overrides).length ? `, with ${Object.keys(policy.overrides).length} per-tool override${Object.keys(policy.overrides).length === 1 ? "" : "s"}` : ""}. Change</summary>
+      <p className="text-sm text-muted-foreground">Dangerous MCP calls follow the workspace policy. A connection URL can require stricter approval. Automatic is the default.</p>
       <label className="block text-sm">Workspace approval mode<SelectField value={mode ?? policy.mode} onValueChange={v => setMode(v as ApprovalMode)} options={options} /></label>
       <label className="block text-sm">Per-tool overrides<textarea className="mt-1 block min-h-24 w-full border border-border bg-background p-2 font-mono text-sm" aria-label="Per-tool overrides" placeholder="canon_delete_record=browser" value={overrides ?? Object.entries(policy.overrides).map(([key, value]) => `${key}=${value}`).join("\n")} onChange={e => setOverrides(e.target.value)} /></label>
       <p className="text-xs text-muted-foreground">One tool=mode or tool.action=mode per line. Modes: automatic, agent, elicitation, browser. An override replaces the global default for that tool or action.</p>
       <button className="bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50" disabled={busy} onClick={persist}>Save approval policy</button>
-    </div>}
-    {pending === undefined ? <p>Loading approvals…</p> : pending.filter(row => row.mode === "browser").length === 0 ? <p className="text-sm text-muted-foreground">No browser actions awaiting your decision.</p> : pending.filter(row => row.mode === "browser").map(row => <article key={row._id} className="space-y-2 border border-border p-4">
+    </details>}
+    {waiting.map(row => <article key={row._id} className="space-y-2 border border-border p-4">
       <h3 className="font-medium">{row.tool}{row.action ? ` · ${row.action}` : ""}</h3>
       <p className="text-xs text-muted-foreground">Client: {row.clientId} · {new Date(row.createdAt).toLocaleString()} · {row.status}</p>
       <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all text-xs">{JSON.stringify(row.args, null, 2)}</pre>
