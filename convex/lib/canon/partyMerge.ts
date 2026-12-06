@@ -24,7 +24,7 @@ import { repointEdges, restoreEdges, type EdgeContext, type EdgeStore, type Touc
 import { save, WRITE_FOLD_CAP, type SaveResult } from "../objects/write.ts";
 import type { FieldValue, ResolvedObjectDef } from "../objects/registry.ts";
 import { resolveAttribute } from "./policy.ts";
-import { promoteRecord, writeParty, type PartyObject, type PartyStores, type RecordAccountSnapshot, type RecordContactSnapshot } from "./partyLedger.ts";
+import { isRegisterKept, promoteRecord, writeParty, type PartyObject, type PartyStores, type RecordAccountSnapshot, type RecordContactSnapshot } from "./partyLedger.ts";
 
 /** Records one merge takes: the survivor and at most eight others. */
 export const MERGE_RECORDS_MAX = 9;
@@ -90,7 +90,7 @@ async function stateOf(s: PartyStores, streamId: string): Promise<FoldState | nu
 
 /** The fields a merge picks values for: every writable field except the unique ones (a domain or email stays the survivor's). */
 export function mergeableFields(def: ResolvedObjectDef) {
-  return def.fields.filter((f) => !f.system && f.type !== "formula" && !f.unique);
+  return def.fields.filter((f) => !f.system && f.type !== "formula" && !f.unique && !isRegisterKept(def.apiName as PartyObject, f.apiName));
 }
 
 /** One record's value of one field in the merge dialog, with the source it came from and when it became true. */

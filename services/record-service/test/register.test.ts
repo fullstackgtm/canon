@@ -147,6 +147,14 @@ describe("one register of accounts and contacts", () => {
     const after = (await ws(w).post("contacts/get", { id: con })).json.contact;
     assert.deepEqual([after.title, after.emailStatus, after.status], ["COO", "found", "working"]);
 
+    // emailStatus is a registry field outside REGISTER_COLUMNS: the stream setting or clearing it leaves the row's.
+    for (const [at, values] of [[1200, { emailStatus: "invalid", title: "CTO" }], [1300, { emailStatus: null, title: "CFO" }]] as const) {
+      ledger.set(w, "contact", "s-cara", values, at);
+      assert.equal((await nudge(w)).status, 200);
+      const kept = (await ws(w).post("contacts/get", { id: con })).json.contact;
+      assert.deepEqual([kept.title, kept.emailStatus], [values.title, "found"]);
+    }
+
     // An unlinked row is edited as before.
     const [other] = (await ws(w).post("contacts/upsert", { records: [{ accountId: acc, fullName: "Dan Moss" }], source: "pipe0", idempotencyKey: "p2" })).json.ids;
     assert.equal((await ws(w).post("records/edit", { object: "contact", id: other, patch: { title: "CFO" }, actorId: "u1", idempotencyKey: "e3" })).status, 200);

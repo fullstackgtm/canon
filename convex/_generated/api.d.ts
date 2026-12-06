@@ -391,6 +391,7 @@ import type * as lib_objects_metricSplit from "../lib/objects/metricSplit.js";
 import type * as lib_objects_moduleReport from "../lib/objects/moduleReport.js";
 import type * as lib_objects_orgDefs from "../lib/objects/orgDefs.js";
 import type * as lib_objects_peopleFilters from "../lib/objects/peopleFilters.js";
+import type * as lib_objects_registerKept from "../lib/objects/registerKept.js";
 import type * as lib_objects_registry from "../lib/objects/registry.js";
 import type * as lib_objects_reportSpec from "../lib/objects/reportSpec.js";
 import type * as lib_objects_rules from "../lib/objects/rules.js";
@@ -1096,6 +1097,7 @@ declare const fullApi: ApiFromModules<{
   "lib/objects/moduleReport": typeof lib_objects_moduleReport;
   "lib/objects/orgDefs": typeof lib_objects_orgDefs;
   "lib/objects/peopleFilters": typeof lib_objects_peopleFilters;
+  "lib/objects/registerKept": typeof lib_objects_registerKept;
   "lib/objects/registry": typeof lib_objects_registry;
   "lib/objects/reportSpec": typeof lib_objects_reportSpec;
   "lib/objects/rules": typeof lib_objects_rules;

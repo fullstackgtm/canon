@@ -85,6 +85,8 @@ export const ContactRow = z.object({
   linkedinUrl: z.string().optional(),
   status: z.string(),
   updatedAt: z.number(),
+  /** When each field last changed on the row, on the service's clock (contacts/get). */
+  fieldUpdatedAt: z.record(z.string(), z.number()).optional(),
   /** Service 1.8.0+: see AccountRow. */
   stream: z.string().optional(),
   ledgerVersion: z.number().optional(),

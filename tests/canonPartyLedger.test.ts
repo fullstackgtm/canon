@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  backfillPage, checkPartyEdit, resubmitUnprocessed, syncPartyBatch, compareParty, crmAccountValues, crmContactValues, editPartyRecord, ensurePartyStream, foundEmailEdit, mirrorPartyDecisions, mirrorPartyProposal,
-  findRecordStream, opClaimOf, recordAccountValues, standing, recordEditTarget, recordEditValues, writeFoundEmail, writeParty, writeRecordEdit, writeRecordLifecycle,
-  type FoundBy, type PartyObject, type PartySeed, type PartySource, type PartyValues, type RecordEditPorts, ledgerEditValues,
+  backfillPage, checkPartyEdit, resubmitUnprocessed, syncPartyBatch, compareParty, copyRegisterEmailStatus, crmAccountValues, crmContactValues, editPartyRecord, emailStatusOn, emailStatusVerdict, ensurePartyStream, foundEmailEdit, resubmitSplitting,
+  mirrorPartyDecisions, mirrorPartyProposal, findRecordStream, opClaimOf, recordAccountValues, standing, streamState, recordEditTarget, recordEditValues, writeParty, writeRecordEdit, writeRecordLifecycle,
+  type FoundBy, type PartyObject, type PartySeed, type PartySource, type PartyValues, type RecordEditPorts, type RowOutcome, ledgerEditValues,
 } from "../convex/lib/canon/partyLedger.ts";
 import { decideFacts, ensureEntity, ingestObservations } from "../convex/lib/canon/ledger.ts";
 import { accountExternalIds, contactExternalIds } from "../convex/lib/canon/identity.ts";
 import type { SourceKind } from "../convex/lib/canon/policy.ts";
 import { project, type FoldState } from "../convex/lib/objects/fold.ts";
 import { mirrorAppended, type MirrorJob } from "../convex/lib/canon/streamLedger.ts";
-import { resolveObjectDef, STANDARD_OBJECTS, withCustomField } from "../convex/lib/objects/registry.ts";
+import { resolveObjectDef, STANDARD_OBJECTS, withCustomField, type EmailStatus } from "../convex/lib/objects/registry.ts";
 import { createFakeRecordClient, createHttpRecordClient, createMemoryRecordStore, type RecordClient } from "../convex/lib/recordClient.ts";
 import { autoMap, classify, parseCsv, readRows, writeImportRow, type ImportMatch } from "../convex/lib/objects/csvImport.ts";
 import { memory, ORG, type Memory } from "./support/partyMemory.ts";
@@ -682,7 +682,10 @@ async function editPorts(
   const known = m.externalIds.find((x) => x.provider === provider && x.externalId === a.id);
   const promoting = !known || !m.entries.some((e) => e.streamId === known.entityId);
   const row = promoting && a.object === "contact" ? await client.getContact(ORG, a.id) : null;
-  const snapshot = row ? { id: row.id, fullName: row.fullName, updatedAt: row.updatedAt, ...(row.email ? { email: row.email } : {}), ...(row.title ? { title: row.title } : {}) } : undefined;
+  const snapshot = row ? {
+    id: row.id, fullName: row.fullName, updatedAt: row.updatedAt,
+    ...(row.email ? { email: row.email } : {}), ...(row.title ? { title: row.title } : {}), ...(row.emailStatus ? { emailStatus: row.emailStatus } : {}),
+  } : undefined;
   return {
     object: a.object,
     register: true,
@@ -691,10 +694,10 @@ async function editPorts(
       const { streamId, ...checked } = await checkPartyEdit({ ...m.factStore, firstUnder: m.stores.firstUnder }, { orgId: ORG, object: a.object, def: await m.stores.defWith(ORG, a.object, {}), recordId: a.id, patch: a.patch, snapshot, key: a.key });
       return { ...checked, version: streamId ? (await standing(m.stores, ORG, a.object, streamId))?.version ?? 0 : 0 };
     },
-    ledger: async (patch, at) => {
+    ledger: async (patch, at, keptAt) => {
       const out = await writeRecordEdit(m.stores, {
         orgId: ORG, object: a.object, recordId: a.id, patch, userId, key: a.key, now: ++editClock, snapshot,
-        ...(at !== undefined ? { at } : {}), ...(a.found ? { found: a.found } : {}), ...(a.expectedVersion !== undefined ? { expectedVersion: a.expectedVersion } : {}),
+        ...(at !== undefined ? { at } : {}), ...(keptAt !== undefined ? { keptAt } : {}), ...(a.found ? { found: a.found } : {}), ...(a.expectedVersion !== undefined ? { expectedVersion: a.expectedVersion } : {}),
       });
       return { rejected: out.rejected, deferred: out.result.status === "deferred", conflict: out.result.status === "conflict", ...("version" in out.result ? { version: out.result.version } : {}) };
     },
@@ -714,9 +717,10 @@ async function editPorts(
 }
 
 /** Two contacts in the record service: Ada with a work email, Bob without one. */
-async function twoContacts() {
+/** `serviceNow`: the record service's clock, which stamps each edit's `at`. */
+async function twoContacts(serviceNow = () => 1_000) {
   const m = memory();
-  const client = createFakeRecordClient({ store: createMemoryRecordStore(), now: () => 1_000 });
+  const client = createFakeRecordClient({ store: createMemoryRecordStore(), now: serviceNow });
   await client.upsertAccounts(ORG, { records: [{ domain: TAM_ROW.domain, name: TAM_ROW.name }], source: "pdl", idempotencyKey: "seed" });
   const { ids: [ada, bob] } = await client.upsertContacts(ORG, {
     records: [{ accountDomain: TAM_ROW.domain, fullName: "Ada Lovelace", email: "ada@atlascloud.example" }, { accountDomain: TAM_ROW.domain, fullName: "Bob Byron" }],
@@ -824,9 +828,16 @@ test("a field the ledger still refuses after the record service took the edit (a
 
 /** The providerCalls row a lookup recorded (convex/records.ts recordProviderCall). */
 const LOOKUP: FoundBy = { provider: "treg:hunter", callId: "call_41" };
-const writeFound = async (m: Memory, client: RecordClient, id: string, email: string | null) => {
-  const found = foundEmailEdit(id, "2026-10-06", email, LOOKUP);
-  return writeFoundEmail(await editPorts(m, client, { object: "contact", id, patch: found.patch, key: found.idempotencyKey, found: found.found }), found.patch);
+const foundPorts = (m: Memory, client: RecordClient, id: string, email: string | null, status?: EmailStatus) => {
+  const found = foundEmailEdit(id, "2026-10-06", email, LOOKUP, status);
+  return editPorts(m, client, { object: "contact", id, patch: found.patch, key: found.idempotencyKey, found: found.found });
+};
+const writeFound = async (m: Memory, client: RecordClient, id: string, email: string | null, status?: EmailStatus) =>
+  editPartyRecord(await foundPorts(m, client, id, email, status));
+/** A contact's emailStatus on its stream, and the kind of source it resolved from. */
+const ledgerStatus = async (m: Memory, stream: string) => {
+  const on = emailStatusOn(await m.stores.defWith(ORG, "contact", {}), (await streamState(m.stores.objects, stream)) as FoldState);
+  return [on.value, on.source];
 };
 /** Every non-empty email a record's stream was told, with its source and actor. */
 const emailHistory = (m: Memory, stream: string) => m.entries.filter((e) => e.streamId === stream).flatMap((e) => (e.body.kind === "assert" ? e.body.assertions : [])
@@ -876,6 +887,120 @@ test("a lookup that finds no email sets only the record service's emailStatus an
   await writeFound(m, client, cara, null);
   assert.equal((await client.getContact(ORG, cara))!.emailStatus, "not_found");
   assert.equal(m.entries.length, 0);
+});
+
+test("a lookup's verdict reaches the record service and a worked contact's stream as the person's write, and a newer verdict wins over one seeded from the row", async () => {
+  const { m, client, bob, cara, edit, streamOf } = await withUnworkedContact();
+  // A miss on a contact nobody worked stays the row's; the person's next edit seeds the stream from the row.
+  await writeFound(m, client, cara, null, "invalid");
+  await edit(cara, { title: "COO" }, "c1");
+  assert.deepEqual(await ledgerStatus(m, streamOf(cara)), ["invalid", "import"]);
+  // The seed is an import, which outranks enrichment, so the later hit's verdict wins only as the person's newer write.
+  await writeFound(m, client, cara, "cara@atlascloud.example", "valid");
+  assert.deepEqual(await ledgerStatus(m, streamOf(cara)), ["valid", "user"]);
+  // A retry of the same lookup (its settle failed) replays: the claim holds the whole request, email and verdict.
+  const count = m.entries.length;
+  await writeFound(m, client, cara, "cara@atlascloud.example", "valid");
+  assert.equal(m.entries.length, count);
+  assert.equal((await client.getContact(ORG, cara))!.emailStatus, "valid");
+  assert.deepEqual(emailState(m, streamOf(cara)), { value: "cara@atlascloud.example", state: "resolved", sourceKind: "enrichment" });
+  // A miss on a worked contact.
+  await writeFound(m, client, bob, null, "catch_all");
+  assert.deepEqual(await ledgerStatus(m, streamOf(bob)), ["catch_all", "user"]);
+  assert.equal((await client.getContact(ORG, bob))!.emailStatus, "catch_all");
+});
+
+test("a lookup whose ledger write failed after the record service took its verdict lands it on the retry", async () => {
+  const { m, client, bob, streamOf } = await twoContacts();
+  const ports = await foundPorts(m, client, bob, null, "invalid");
+  await assert.rejects(editPartyRecord({ ...ports, ledger: async () => { throw new Error("ledger unavailable"); } }), /ledger unavailable/);
+  assert.equal((await client.getContact(ORG, bob))!.emailStatus, "invalid");
+  assert.deepEqual(await ledgerStatus(m, streamOf(bob)), [null, null]);
+  await writeFound(m, client, bob, null, "invalid");
+  assert.deepEqual(await ledgerStatus(m, streamOf(bob)), ["invalid", "user"]);
+});
+
+test("the emailStatus backfill copies the row's status once, follows the row while only copies hold it, and never undoes a newer person's or lookup's", async () => {
+  const { m, client, bob, edit, streamOf } = await twoContacts();
+  const stream = streamOf(bob);
+  const copy = (emailStatus: string | null, at: number) => copyRegisterEmailStatus(m.stores, { orgId: ORG, row: { recordId: bob, streamId: stream, emailStatus, at }, now: ++editClock });
+  assert.equal(await copy("valid", 500), "copied");
+  const count = m.entries.length;
+  assert.equal(await copy("valid", 500), "same");
+  assert.equal(m.entries.length, count, "a second run appends nothing");
+  assert.equal(await copy("catch_all", 600), "copied", "a row that moved since an earlier copy is copied again");
+  // A lookup lands after the backfill read the row: its verdict is dated after the read and stays.
+  const { at } = await writeFound(m, client, bob, null, "invalid");
+  assert.equal(await copy("catch_all", 600), "held");
+  assert.deepEqual(await ledgerStatus(m, stream), ["invalid", "user"]);
+  // A later write reached the row and its ledger half failed: the row moved past the stream's verdict, so a copy repairs it.
+  const lost = (emailStatus: string | null, key: string) =>
+    client.edit(ORG, { object: "contact", id: bob, patch: { emailStatus }, actorId: "u1", idempotencyKey: key }).then((r) => r.at!);
+  const moved = await lost("valid", "lost1");
+  assert.equal(await copy("valid", moved), "copied");
+  assert.deepEqual(await ledgerStatus(m, stream), ["valid", "import"]);
+  // A stale read from before that write appends nothing: the stream's value is dated after the row's.
+  const held = m.entries.length;
+  assert.equal(await copy("invalid", at!), "held");
+  assert.equal(m.entries.length, held);
+  // The row goes back to a value an earlier copy said, past a newer person's edit: the copy lands again rather than confirming the old one.
+  await edit(bob, { emailStatus: "not_checked" }, "b9");
+  assert.equal(await copy("valid", await lost("valid", "lost2")), "copied");
+  assert.deepEqual(await ledgerStatus(m, stream), ["valid", "import"]);
+  // A status cleared on the row whose ledger half failed: the copy clears the stream too.
+  assert.equal(await copy(null, await lost(null, "lost3")), "copied");
+  assert.deepEqual(await ledgerStatus(m, stream), [null, "import"]);
+  assert.equal(await copy("guessed", 700), "unknown");
+});
+
+test("with the record service's clock ahead of Convex's, a verdict written between the backfill's read and its write still wins, in either order", async () => {
+  const { m, client, ada, bob, streamOf } = await twoContacts(() => editClock + 500);
+  // Each row holds a status its stream never got (an upsert), and the backfill has read it.
+  const read = async (id: string) => {
+    const { at } = await client.edit(ORG, { object: "contact", id, patch: { emailStatus: "valid" }, actorId: "u1", idempotencyKey: `upsert:${id}` });
+    return { recordId: id, streamId: streamOf(id), emailStatus: "valid", at: at! };
+  };
+  const bobRow = await read(bob);
+  await writeFound(m, client, bob, null, "invalid");
+  assert.equal(await copyRegisterEmailStatus(m.stores, { orgId: ORG, row: bobRow, now: ++editClock }), "held");
+  assert.deepEqual(await ledgerStatus(m, streamOf(bob)), ["invalid", "user"]);
+
+  // The copy lands while the verdict's ledger half is in flight.
+  const adaRow = await read(ada);
+  const ports = await foundPorts(m, client, ada, null, "catch_all");
+  let reached!: () => void, release!: () => void;
+  const atLedger = new Promise<void>((r) => (reached = r));
+  const gate = new Promise<void>((r) => (release = r));
+  const verdict = editPartyRecord({ ...ports, ledger: async (...args) => { reached(); await gate; return ports.ledger(...args); } });
+  await atLedger;
+  assert.equal(await copyRegisterEmailStatus(m.stores, { orgId: ORG, row: adaRow, now: ++editClock }), "copied");
+  release();
+  await verdict;
+  assert.deepEqual(await ledgerStatus(m, streamOf(ada)), ["catch_all", "user"]);
+});
+
+test("with Convex's clock ahead of the record service's, a verdict whose ledger half failed is repaired by the backfill and the check reports it equal", async () => {
+  const { m, client, bob, streamOf } = await twoContacts(() => editClock - 500);
+  const stream = streamOf(bob);
+  await writeFound(m, client, bob, "bob@atlascloud.example", "valid");
+  const ports = await foundPorts(m, client, bob, null, "invalid");
+  let served: { at?: number } = {};
+  await assert.rejects(editPartyRecord({
+    ...ports, service: async (...args) => (served = await ports.service(...args)), ledger: async () => { throw new Error("ledger unavailable"); },
+  }), /ledger unavailable/);
+  const row = { recordId: bob, streamId: stream, emailStatus: "invalid", at: served.at! };
+  assert.equal(await copyRegisterEmailStatus(m.stores, { orgId: ORG, row, now: ++editClock }), "copied");
+  const state = await streamState(m.stores.objects, stream) as FoldState;
+  assert.equal(emailStatusVerdict(await m.stores.defWith(ORG, "contact", {}), state, "invalid").verdict, "equal");
+});
+
+test("a batch whose transaction fails is split until the row that fails is alone; it is reported and the rest land", async () => {
+  const out: RowOutcome[] = [];
+  await resubmitSplitting(["a", "b", "c", "d", "e"].map((recordId) => ({ recordId })), async (left) => {
+    if (left.some((r) => r.recordId === "c")) throw new Error("Too many bytes read");
+    return { outcomes: left.slice(0, 2).map((r) => ({ recordId: r.recordId, outcome: "copied" })), unprocessed: left.slice(2) };
+  }, out);
+  assert.deepEqual(out.map((o) => [o.recordId, o.outcome]).sort(), [["a", "copied"], ["b", "copied"], ["c", "failed"], ["d", "copied"], ["e", "copied"]]);
 });
 
 /** twoContacts plus Cara: in the record service, never worked, with no email, so no identity mapping but her record id. */
@@ -1310,6 +1435,28 @@ test("an edit of a row the register links to a stream lands on that stream, even
   assert.equal(out.entityId, dan, "no second stream");
   assert.equal(m.hotRows.get(dan)!.row.values.title, "CFO");
   assert.equal(m.externalIds.find((x) => x.provider === "record:contact" && x.externalId === "con_s_dan")?.entityId, dan);
+});
+
+test("an edit of a title and an emailStatus is one operation: a retry lands the half the ledger refused, and a replay answers the version the edit left", async () => {
+  const m = memory();
+  const dan = await ensureEntity(m.factStore, { orgId: ORG, entityType: "contact", projectionTable: "crmContacts", projectionId: "crm_dan", externalIds: contactExternalIds({ crm: { provider: "hubspot", crmId: "88" } }) });
+  await write(m, dan, { kind: "hubspot", crmId: "88" }, { fullName: "Dan Moss" }, 1000, undefined, "contact");
+  let now = 2000;
+  const edit = (ownership?: Array<{ sourceKind: "user"; attribute: string; allowed: boolean; entityType: "contact" }>) => writeRecordEdit(m.stores, {
+    orgId: ORG, object: "contact", recordId: "con_s_dan", patch: { title: "CFO", emailStatus: "valid" }, userId: "u1", key: "m1", now: ++now, keptAt: now, streamId: dan, ...(ownership ? { ownership } : {}),
+  });
+  const refused = await edit([{ sourceKind: "user", attribute: "emailStatus", allowed: false, entityType: "contact" }]);
+  assert.deepEqual(refused.rejected.map((r) => r.field), ["emailStatus"]);
+  const landed = await edit();
+  assert.deepEqual(landed.rejected, []);
+  const stands = (await standing(m.stores, ORG, "contact", dan))!;
+  assert.equal(stands.values.title, "CFO");
+  assert.equal(stands.values.emailStatus, "valid", "the retry wrote the half the first call was refused");
+  assert.equal(landed.result.status === "applied" && landed.result.version, stands.version);
+  const count = m.entries.length;
+  const replay = await edit();
+  assert.equal(m.entries.length, count, "a replay writes nothing");
+  assert.equal("version" in replay.result && replay.result.version, stands.version, "and answers the version the whole edit left");
 });
 
 test("the record service claims a key for the whole edit: reusing it with another service-only field is refused before the ledger is written", async () => {

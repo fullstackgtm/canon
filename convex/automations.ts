@@ -60,6 +60,7 @@ import { ID, normalizeDomain, normalizeEmail } from "./lib/canon/identity";
 import { ASK_AGENT, ROUTINE_IMPORT_AGENT } from "./lib/automationAgent";
 import { recipeAgentStandIn } from "./lib/recipeAgentStandIn";
 import { uniqueClaimKeys, uniqueClaimProvider } from "./lib/objects/write";
+import { isRegisterKept } from "./lib/objects/registerKept";
 import { encryptForStorage, decryptFromStorage } from "./lib/tokenHelpers";
 import { sealedV } from "./lib/sealed";
 import { eventKeyOf, verifyWebhook } from "./lib/agents/webhook";
@@ -209,7 +210,7 @@ async function checkRule(ctx: QueryCtx, orgId: Id<"organizations">, input: RuleI
   }
   if (t.kind === "updated" && t.field) {
     const f = def.byApiName.get(t.field);
-    if (!f || f.system) throw new ConvexError(`${def.label} has no field ${t.field}`);
+    if (!f || f.system || isRegisterKept(def.apiName, t.field)) throw new ConvexError(`${def.label} has no field ${t.field}`);
   }
   if (t.kind === "schedule") {
     const bad = scheduleProblem(t);
@@ -689,7 +690,7 @@ export const workspace = query({
       const def = await loadDef(ctx, orgId, name);
       objects.push({
         apiName: def.apiName, label: def.label, pluralLabel: def.pluralLabel,
-        fields: def.fields.filter((f) => !f.system && f.archivedAt === undefined).map((f) => ({
+        fields: def.fields.filter((f) => !f.system && f.archivedAt === undefined && !isRegisterKept(def.apiName, f.apiName)).map((f) => ({
           apiName: f.apiName, label: f.label, type: f.type,
           ...("options" in f && f.options ? { options: f.options.filter((o) => o.active !== false).map((o) => ({ value: o.value, label: o.label })) } : {}),
         })),

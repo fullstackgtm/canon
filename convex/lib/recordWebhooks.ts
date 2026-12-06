@@ -10,6 +10,7 @@
  */
 import type { EntryBody } from "./objects/fold.ts";
 import type { ObjectDef } from "./objects/registry.ts";
+import { outwardBody } from "./objects/registerKept.ts";
 import { ipIsPrivate } from "../../engine/src/portable/ipAddress.ts";
 
 export const RECORD_EVENTS = ["record.created", "record.updated", "record.deleted", "record.restored"] as const;
@@ -32,14 +33,16 @@ export type RecordEventBody = {
 /**
  * The event a ledger entry is, or null when it is not one. Only accepted
  * changes count: a proposal waiting for review, a rejection, a re-observation
- * with no change, a merge and an erasure produce nothing. A record's first
+ * with no change, a merge, an erasure and a change to a field the register
+ * still keeps (lib/objects/registerKept.ts) produce nothing. A record's first
  * entry is its creation; later asserts and accepted decisions are updates.
  * `values` holds the new value of each changed field, by apiName.
  */
 export function eventOf(entry: EventEntry, def: ObjectDef | undefined, recordId: string): RecordEventBody | null {
   if (entry.redactedAt !== undefined || !def) return null;
   const apiName = (fieldId: string) => def.fields.find((f) => f.fieldId === fieldId)?.apiName ?? fieldId;
-  const body = entry.body;
+  const body = outwardBody(entry.object, entry.body);
+  if (!body) return null;
   let event: RecordEvent;
   const values: Record<string, unknown> = {};
   if (body.kind === "assert") {

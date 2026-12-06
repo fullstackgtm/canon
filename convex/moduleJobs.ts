@@ -27,6 +27,9 @@ import { statesAround } from "./automations";
 import { loadDef } from "./objects";
 import { rowOf } from "./lib/automations";
 import { boundedPage } from "./lib/objects/tail";
+import { outwardBody } from "./lib/objects/registerKept";
+import { fromStored } from "./lib/objects/validators";
+import type { EntryBody } from "./lib/objects/fold";
 import { SHARDS } from "./lib/objects/write";
 import { installedModule, manifestOf } from "./lib/modules/packages";
 import { initializeProjection, projectionOf, sameProjection } from "./lib/modules/projection";
@@ -529,7 +532,7 @@ async function readFeed(ctx: QueryCtx, orgId: Id<"organizations">, w: WatchDecl,
       if (row.seq !== seq + 1) break;
       if (changes.length >= FEED_CHANGES || folds >= FEED_FOLDS) { more = true; break; }
       seq = row.seq;
-      if (!objects.includes(row.object) || row.redactedAt !== undefined) continue;
+      if (!objects.includes(row.object) || row.redactedAt !== undefined || !outwardBody(row.object, fromStored<EntryBody>(row.body))) continue;
       const change = w.object === "deals" ? await dealChange(ctx, await defOf("deal"), w, row) : await recordChange(ctx, await defOf(row.object), w, row);
       folds += change.read;
       if (change.change) changes.push(change.change);

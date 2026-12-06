@@ -8,7 +8,7 @@
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v, type Infer } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
-import { action, internalMutation, internalQuery, type ActionCtx } from "./_generated/server";
+import { action, internalAction, internalMutation, internalQuery, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser } from "./lib";
@@ -18,7 +18,7 @@ import { permissionOf, refuseLockedWrite, requireRowAccess, type Access, type Re
 export { requireRowAccess };
 import { scopedRecordClient } from "./lib/scopedRecordClient";
 import { peopleFilterClient } from "./lib/peopleFilterClient";
-import { editPartyRecord, foundEmailEdit, isLedgerEditField, writeFoundEmail, type RecordAccountSnapshot, type RecordContactSnapshot, type RecordEditPorts, type RecordPatch } from "./lib/canon/partyLedger";
+import { editPartyRecord, foundEmailEdit, isLedgerEditField, resubmitSplitting, type RecordAccountSnapshot, type RegisterEmailStatus, type RowOutcome, type RecordContactSnapshot, type RecordEditPorts, type RecordPatch } from "./lib/canon/partyLedger";
 import { partyFieldValue as fieldValue } from "./lib/objects/validators";
 import { TREG_PHONE_ENDPOINT } from "./lib/phoneFinder";
 import { paidLookupReservationId, reservePhoneLookupSpend, reservePaidEmailLookupSpend, settlePaidLookupSpend, type PhoneLookupReservation } from "./lib/spendLimits";
@@ -725,9 +725,9 @@ export async function recordEditPorts(
       if (unnamed?.length) throw new ConvexError({ code: "validation_failed", message: unnamed.map((e) => e.message).join("; "), errors: unnamed });
       return checked;
     },
-    ledger: async (patch, at) => {
+    ledger: async (patch, at, keptAt) => {
       const out = await ctx.runMutation(internal.canon.saveRecordEdit, {
-        orgId, userId: caller.userId as Id<"users">, ...edit, patch, ...(at !== undefined ? { at } : {}), ...(args.found ? { found: args.found } : {}),
+        orgId, userId: caller.userId as Id<"users">, ...edit, patch, ...(at !== undefined ? { at } : {}), ...(keptAt !== undefined ? { keptAt } : {}), ...(args.found ? { found: args.found } : {}),
         ...(args.expect ? { expect: args.expect } : {}), ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}),
         ...(args.evidence !== undefined ? { evidence: args.evidence } : {}),
       });
@@ -757,8 +757,8 @@ export function recordSnapshotOf(row: AccountRow): RecordAccountSnapshot {
 
 /** The fields of a record-service contact a ledger stream starts from. */
 export function contactSnapshotOf(row: ContactRow): RecordContactSnapshot {
-  const { id, fullName, updatedAt, email, title, linkedinUrl } = row;
-  return { id, fullName, updatedAt, ...defined({ email, title, linkedinUrl }) };
+  const { id, fullName, updatedAt, email, title, linkedinUrl, emailStatus } = row;
+  return { id, fullName, updatedAt, ...defined({ email, title, linkedinUrl, emailStatus }) };
 }
 
 // ───────────────────────────── Email on demand ─────────────────────────────
@@ -807,8 +807,9 @@ export type FindEmailOutcome =
 /**
  * Find a contact's work email when a rep acts on it. The contact and its
  * employer domain are read from the caller's workspace (never trusted from the
- * client); the result is written back as email + emailStatus, through the
- * ledger as enrichment under its providerCalls row, accepted by the rep (writeFoundEmail).
+ * client); the result is written back as email + emailStatus: the email through the ledger as enrichment under its
+ * providerCalls row, accepted by the rep, and the status to the record service and, once the contact is worked, to its
+ * stream as the rep's own write (lib/canon/partyLedger.ts writeRecordEdit).
  *
  * The lookup itself runs through the provider registry (lib/providers/emailFind.ts): the workspace's own Deepline
  * account first when it connected one, which bills the workspace and so spends neither the daily reservation nor the
@@ -838,9 +839,8 @@ export const findEmail = action({
     const call = found.call ?? await meter(ctx, { orgId: caller.orgId, provider: "treg", capability: "email.find", endpoint: "guess_and_verify", costMicro: 0, outcome: found.email ? "hit" : "miss" });
     // A found email is enrichment from the call, accepted by the rep who ran it: it fills an empty email and loses to
     // a CRM's, and an email another contact holds is refused in the ledger and the record service alike.
-    const edit = foundEmailEdit(contact.id, new Date().toISOString().slice(0, 10), found.email, { provider: found.provider, callId: call });
-    if (found.emailStatus) edit.patch.emailStatus = found.emailStatus;
-    await writeFoundEmail(await recordEditPorts(ctx, caller, { object: "contact", id: contact.id, ...edit }, "edit"), edit.patch);
+    const edit = foundEmailEdit(contact.id, new Date().toISOString().slice(0, 10), found.email, { provider: found.provider, callId: call }, found.emailStatus);
+    await editPartyRecord(await recordEditPorts(ctx, caller, { object: "contact", id: contact.id, ...edit }, "edit"));
     return { status: found.email ? "found" : "not_found", email: found.email, paid: found.paid };
   },
 });
@@ -926,4 +926,126 @@ export const findPhone = action({
     }
     return { status: result.status, phone: result.phone };
   },
+});
+
+// ───────────────────── A contact's emailStatus onto the ledger ─────────────────────
+
+/**
+ * One page of a workspace's live register contacts, by id, and each worked one's emailStatus as its row holds it now,
+ * with when it last changed there. A deleted contact's stream takes no writes until it is restored; a run after the
+ * restore reaches it.
+ */
+async function workedEmailStatuses(client: RecordClient, orgId: string, cursor?: string): Promise<{ rows: RegisterEmailStatus[]; nextCursor: string | null }> {
+  const listed = await client.listRegister(orgId, "contact", { sort: { field: "id", dir: "asc" }, limit: 200, ...(cursor ? { cursor } : {}) });
+  const worked = listed.rows.filter((r) => r.stream);
+  const rows: RegisterEmailStatus[] = [];
+  for (let i = 0; i < worked.length; i += 10) {
+    const got = await Promise.all(worked.slice(i, i + 10).map((r) => client.getContact(orgId, r.id)));
+    for (const c of got) {
+      if (c?.stream) rows.push({ recordId: c.id, streamId: c.stream, emailStatus: c.emailStatus ?? null, at: c.fieldUpdatedAt?.emailStatus ?? c.updatedAt });
+    }
+  }
+  return { rows, nextCursor: listed.nextCursor };
+}
+
+/** Rows a run samples by id: ones it did not find equal, copy or leave to a newer write. */
+const EMAIL_STATUS_SAMPLES = 50;
+
+const emailStatusTotals = v.object({
+  counts: v.record(v.string(), v.number()),
+  samples: v.array(v.object({ orgId: v.string(), recordId: v.string(), outcome: v.string(), detail: v.optional(v.string()) })),
+  failedOrgs: v.array(v.string()),
+});
+type EmailStatusTotals = typeof emailStatusTotals.type;
+
+/** Outcomes that need no sample: the row is in step, or the run brought it in step or left a newer value. */
+const SETTLED = new Set(["copied", "same", "held", "equal"]);
+
+const emailStatusRunArgs = {
+  orgId: v.optional(v.id("organizations")),
+  /** A run over every workspace: the one it is in, and the organizations cursor past it. */
+  current: v.optional(v.id("organizations")), orgCursor: v.optional(v.union(v.string(), v.null())),
+  cursor: v.optional(v.string()), totals: v.optional(emailStatusTotals),
+};
+type EmailStatusRunArgs = { orgId?: Id<"organizations">; current?: Id<"organizations">; orgCursor?: string | null; cursor?: string; totals?: EmailStatusTotals };
+
+/**
+ * One register page of one workspace per invocation, through every workspace or only `orgId`, carrying its totals to
+ * the next invocation it schedules. The last one logs `<name> done {...}` and returns the totals with `done: true`.
+ */
+async function runEmailStatuses(
+  ctx: ActionCtx, a: EmailStatusRunArgs, name: "backfillContactEmailStatus" | "checkContactEmailStatus",
+  visit: (orgId: Id<"organizations">, rows: RegisterEmailStatus[]) => Promise<RowOutcome[]>,
+): Promise<EmailStatusTotals & { done: boolean }> {
+  const totals: EmailStatusTotals = a.totals ?? { counts: {}, samples: [], failedOrgs: [] };
+  const next = name === "backfillContactEmailStatus" ? internal.records.backfillContactEmailStatus : internal.records.checkContactEmailStatus;
+  const finish = () => {
+    console.log(`${name} done ${JSON.stringify(totals)}`);
+    return { ...totals, done: true };
+  };
+  let org = a.orgId ?? a.current;
+  let orgCursor = a.orgCursor ?? null;
+  if (!org) {
+    const page = await ctx.runQuery(internal.canon.nextOrganization, { cursor: orgCursor });
+    if (!page.orgId) {
+      if (page.done) return finish();
+      await ctx.scheduler.runAfter(0, next, { orgCursor: page.cursor, totals });
+      return { ...totals, done: false };
+    }
+    org = page.orgId;
+    orgCursor = page.cursor;
+  }
+  let cursor: string | null = null;
+  try {
+    const page = await workedEmailStatuses(clientFor(ctx), org, a.cursor);
+    cursor = page.nextCursor;
+    totals.counts.contacts = (totals.counts.contacts ?? 0) + page.rows.length;
+    for (const row of await visit(org, page.rows)) {
+      totals.counts[row.outcome] = (totals.counts[row.outcome] ?? 0) + 1;
+      if (!SETTLED.has(row.outcome) && totals.samples.length < EMAIL_STATUS_SAMPLES) totals.samples.push({ orgId: org, ...row });
+    }
+  } catch (error) {
+    // A workspace the record service cannot list is reported and skipped. Rerun it by orgId.
+    console.error(`${name}: ${org} failed: ${error instanceof Error ? error.message.slice(0, 300) : String(error)}`);
+    totals.failedOrgs.push(org);
+  }
+  if (cursor) await ctx.scheduler.runAfter(0, next, { ...(a.orgId ? { orgId: a.orgId } : { current: org, orgCursor }), cursor, totals });
+  else if (a.orgId) return finish();
+  else await ctx.scheduler.runAfter(0, next, { orgCursor, totals });
+  return { ...totals, done: false };
+}
+
+/**
+ * docs/object-contract.md W4 step 2: give every worked contact's stream its register row's emailStatus
+ * (lib/canon/partyLedger.ts copyRegisterEmailStatus). Resumable and idempotent: a second run copies nothing. Run it
+ * with no arguments and read the `backfillContactEmailStatus done` log line.
+ */
+export const backfillContactEmailStatus = internalAction({
+  args: emailStatusRunArgs,
+  handler: async (ctx, a): Promise<EmailStatusTotals & { done: boolean }> => runEmailStatuses(ctx, a, "backfillContactEmailStatus", async (orgId, rows) => {
+    const out: RowOutcome[] = [];
+    await resubmitSplitting(rows, (left) => ctx.runMutation(internal.canon.copyRegisterEmailStatuses, { orgId, rows: left }), out);
+    return out;
+  }),
+});
+
+/**
+ * The narrow step's gate (docs/object-contract.md W4): every live worked contact's folded emailStatus against its
+ * register row's, run as the backfill is. Zero `missing`, `differs` and `extra` unblocks it; a skipped row is counted
+ * under its reason (`merged`, `noStream`, `tooLong`, `failed`) and sampled by id.
+ */
+export const checkContactEmailStatus = internalAction({
+  args: emailStatusRunArgs,
+  handler: async (ctx, a): Promise<EmailStatusTotals & { done: boolean }> => runEmailStatuses(ctx, a, "checkContactEmailStatus", async (orgId, rows) => {
+    const out: RowOutcome[] = [];
+    await resubmitSplitting(rows, async (left) => {
+      const page = await ctx.runQuery(internal.canon.compareRegisterEmailStatuses, { orgId, rows: left });
+      const outcomes = page.outcomes.map((o) => ({
+        recordId: o.recordId, outcome: o.verdict,
+        ...(o.verdict === "equal" ? {} : { detail: `register ${o.register ?? "none"}, ledger ${o.ledger ?? "none"}${o.source ? ` (${o.source})` : ""}` }),
+      }));
+      return { outcomes, unprocessed: page.unprocessed };
+    }, out);
+    return out;
+  }),
 });
