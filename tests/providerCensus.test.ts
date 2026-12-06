@@ -54,6 +54,7 @@ const CENSUS: Record<string, Partial<Record<Entry, readonly Use[]>>> = {
   "convex/records.ts": { receipt: ["receipt"] },
   "convex/lib/providerCallUsage.ts": { receipt: ["receipt"] },
   "convex/callSuggestionActions.ts": { treg: ["web.search"] },
+  "convex/lib/ads/library.ts": { treg: ["web.search"] },
   "convex/lib/social/search.ts": { treg: ["web.search"] },
   "convex/marketSourcesSearch.ts": { treg: ["web.search"] },
   "convex/researchAgentActions.ts": { treg: ["web.search"] },

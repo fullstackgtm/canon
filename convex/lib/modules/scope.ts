@@ -1,3 +1,4 @@
+import { adsRequest, type AdsRequest } from "../../../modules/kernel/ads.ts";
 import { boundedInboundRecipients } from './intake';
 /**
  * The one way in to module data (docs/modules.md, "The choke point"). Every caller read and semantic write of
@@ -390,6 +391,7 @@ export type Snapshot = {
   trees?: Record<string, TreeSpec>;
   icpTrees?: Record<string, IcpTreeSpec>;
   meContexts?: Record<string, { orgId: string; userId: string; section: string }>;
+  adLibraries?: Record<string, AdsRequest & { orgId: string; userId: string }>;
   socialSearches?: Record<string, SocialSearch & { orgId: string; userId: string }>;
   webSearches?: Record<string, WebSearchRequest & { orgId: string; userId: string }>;
   webPages?: Record<string, WebPagesRequest & { orgId: string; userId: string }>;
@@ -2292,6 +2294,7 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
     const trees: Record<string, TreeSpec> = {};
     const icpTrees: Record<string, IcpTreeSpec> = {};
     const meContexts: NonNullable<Snapshot["meContexts"]> = {};
+    const adLibraries: NonNullable<Snapshot["adLibraries"]> = {};
     const socialSearches: NonNullable<Snapshot["socialSearches"]> = {};
     const webPages: NonNullable<Snapshot["webPages"]> = {};
     const webSearches: NonNullable<Snapshot["webSearches"]> = {};
@@ -2425,12 +2428,19 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
         continue;
       }
       if ("module" in r) { reads[key] = await (other as { scope: ModuleScope }).scope.provide(r.provide, given, limit); continue; }
-      if ("canon" in r && (r.canon === "me.context" || r.canon === "me.status" || r.canon === "social.search" || r.canon === "web.pages" || r.canon === "web.search" || r.canon === "research.signup" || r.canon === "market.sample" || r.canon === "ai.plan" || r.canon === "deals.latestClosed") && system) return refuse("This research read requires a member.");
+      if ("canon" in r && (r.canon === "me.context" || r.canon === "me.status" || r.canon === "ads.library" || r.canon === "social.search" || r.canon === "web.pages" || r.canon === "web.search" || r.canon === "research.signup" || r.canon === "market.sample" || r.canon === "ai.plan" || r.canon === "deals.latestClosed") && system) return refuse("This research read requires a member.");
       if ("canon" in r && (r.canon === "me.context" || r.canon === "me.status") && !["profile", "posts", "counterparts"].every((f) => manifest.reads?.me?.includes(f))) return refuse(`${r.canon} requires its install grants.`);
       if ("canon" in r && r.canon === "me.context") {
         const section = given.section ?? "all";
         if (!["all", "words", "counterparts", "sources"].includes(String(section)) || Object.keys(given).some((k) => k !== "section")) return refuse("Unknown me.context section.");
         meContexts[key] = { orgId, userId: access.userId, section: String(section) };
+        reads[key] = [];
+        continue;
+      }
+      if ("canon" in r && r.canon === "ads.library") {
+        if (!manifest.reads?.ads?.includes("library")) return refuse("ads.library requires its install grant.");
+        if (Object.keys(adLibraries).length) return refuse("A call reads at most one Ad Library request.");
+        adLibraries[key] = { ...adsRequest(given), orgId, userId: access.userId };
         reads[key] = [];
         continue;
       }
@@ -2502,7 +2512,7 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
       reads[key] = rows.map(toDoc);
     }
     return {
-      label: call.label, returns: call.returns, caller: { userId: system ? "system" : access.userId, role: callerRole }, reads, reports, aggregates, companyNames, records, researchAnswers, markets, trees, icpTrees, meContexts, socialSearches, webPages, webSearches, marketSamples, dealCompanies, principalFence: canonicalJson({ access, agent, capabilities: principal.kind === "user" ? principal.capabilities ?? [] : [] }), revision, ...(agent && call.agent === "propose" ? { propose: { summary: call.proposal?.summary ?? call.label } } : {}), bundle,
+      label: call.label, returns: call.returns, caller: { userId: system ? "system" : access.userId, role: callerRole }, reads, reports, aggregates, companyNames, records, researchAnswers, markets, trees, icpTrees, meContexts, adLibraries, socialSearches, webPages, webSearches, marketSamples, dealCompanies, principalFence: canonicalJson({ access, agent, capabilities: principal.kind === "user" ? principal.capabilities ?? [] : [] }), revision, ...(agent && call.agent === "propose" ? { propose: { summary: call.proposal?.summary ?? call.label } } : {}), bundle,
       canonFence: Object.fromEntries(Object.entries(call.reads).filter(([, r]) => "canon" in r && r.canon === "research.signup").map(([key]) => [key, reads[key]])),
       isolate: system ? `${orgId}:system` : `${orgId}:user:${access.userId}`, epoch, workspace: ws,
       ...(call.ai ? { ai: await aiRunOf(call, args, reads) } : {}),

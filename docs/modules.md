@@ -4491,3 +4491,24 @@ with `from` and `rows` naming the binding and field. Its columns read each
 array item as `$row`. Embedded rows have no document version and cannot take
 row actions, selections, reordering or a document `rowLink`; columns can link
 to the record each item names.
+
+### Ad Library research
+
+`ads.library` is an explicit member action read with grant
+`reads.ads: ["library"]`. Supply `name` or `domain`, or `pageIds` (1–3 numeric
+Facebook page ids), and optional `country` (ALL or a two-letter code).
+It resolves verified pages matching the company name and reads up to four pages
+of active ads per brand. One call plan may contain one Ad Library read.
+Queries, system calls, page bindings, printing and exports refuse it.
+
+The result is `{ pages, skipped }`. Paid sources off, missing credentials, credit
+refusals and provider failures return empty pages with a skip reason; other
+research may continue. Pages include identity and URL, totalActive, sampled, under30, days30to90,
+over90, medianAge, oldestAge, distinctCopyRatio, repeatedLine, repeatedCount,
+formats, platforms, examples, metricLine and ageCounts. Ages are whole days;
+30 and 90 days belong to the middle bucket. Duplicate ad ids and invalid dates
+do not enter the sample. Copy ratios exclude ads with no text.
+The exact metricLine and URL can serve as metric evidence; they are not web quotes.
+Paid sources must be enabled to fetch ads. Every provider receipt is metered and charged from
+a workspace credit hold. Each run makes at most 13 calls at $0.003 per call.
+Test-model mode returns fictional metrics without network calls or charges.

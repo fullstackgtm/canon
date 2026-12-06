@@ -6,6 +6,7 @@
  */
 import type { Predicate, Role } from "./manifest.ts";
 import type { FactsForRecordsRow } from "./facts.ts";
+import type { AdsResult } from "./ads.ts";
 import type { ProposalOutcome } from "./proposals.ts";
 
 /**
@@ -17,7 +18,7 @@ export type ReadDoc = { key: string; version: number; data: Record<string, unkno
  * A read: a list view's docs, a one view's doc or null, a Canon read's records (each with its `id`), `facts.forRecords`'s
  * rows or `proposals.byIds`'s outcomes.
  */
-export type ReadValue = MarketReadValue | ReadDoc[] | ReadDoc | null | Array<Record<string, unknown>> | FactsForRecordsRow[] | ProposalOutcome[] | ReportReadValue | AggregateReadValue | MissingRead | TreeReadValue | IcpTreeReadValue;
+export type ReadValue = AdsResult | MarketReadValue | ReadDoc[] | ReadDoc | null | Array<Record<string, unknown>> | FactsForRecordsRow[] | ProposalOutcome[] | ReportReadValue | AggregateReadValue | MissingRead | TreeReadValue | IcpTreeReadValue;
 export type IcpTreeReadValue = {
   nodes: Array<{ key: string; accounts: number; people: number; market?: number | null }>;
   overlaps: Array<{ a: string; b: string; accounts: number }>;

@@ -1,13 +1,14 @@
+import type { AdMetrics } from "../../kernel/ads.ts";
 import { quoteFound } from "../../kernel/evidence.ts";
 
 export type Strength = "strong" | "indirect" | "speculative";
 export type Evidence = { quote: string; url: string; sourceKind: string; date?: string; verified: boolean };
 export type Page = { url: string; text: string };
 
-export function gateEvidence(evidence: Evidence[], strength: Strength, pages: Page[]) {
-  const checked = evidence.map((e) => ({ ...e, verified: /^https:\/\//.test(e.url) && pages.some((p) => p.url === e.url && quoteFound(e.quote, p.text)) }));
-  if (!checked.some((e) => e.verified)) throw new Error("No verbatim evidence from a fetched page. No thesis was saved.");
-  return { evidence: checked, strength: strength === "strong" && checked.some((e) => !e.verified) ? "indirect" as const : strength };
+export function gateEvidence(evidence: Evidence[], strength: Strength, pages: Page[], ads: AdMetrics[] = []) {
+  const checked = evidence.map((e) => ({ ...e, verified: /^https:\/\//.test(e.url) && (e.sourceKind === "ad_library" ? ads.some(a => a.sampled > 0 && a.url === e.url && a.metricLine === e.quote) : pages.some((p) => p.url === e.url && quoteFound(e.quote, p.text))) }));
+  if (!checked.some((e) => e.verified)) throw new Error("No verbatim evidence from a fetched page or recorded ad metric. No thesis was saved.");
+  return { evidence: checked, strength: strength === "strong" && (checked.some((e) => !e.verified) || !checked.some(e => e.verified && e.sourceKind !== "ad_library")) ? "indirect" as const : strength };
 }
 
 export function checkOpener(observation: string, question: string, productName: string): string[] {

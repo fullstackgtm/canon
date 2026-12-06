@@ -9,7 +9,7 @@ import { superseded } from "./revision";
 
 /** Bound requests and transactional inputs, before any action fills their results. */
 export function actionReadFence(snap: Snapshot): string {
-  return canonicalJson({ principal: snap.principalFence ?? null, revision: snap.revision, reads: snap.reads, records: snap.records ?? {}, web: snap.webPages ?? {}, webSearches: snap.webSearches ?? {}, samples: snap.marketSamples ?? {}, me: snap.meContexts ?? {}, social: snap.socialSearches ?? {}, companies: snap.dealCompanies ?? {} });
+  return canonicalJson({ principal: snap.principalFence ?? null, revision: snap.revision, reads: snap.reads, records: snap.records ?? {}, web: snap.webPages ?? {}, webSearches: snap.webSearches ?? {}, samples: snap.marketSamples ?? {}, me: snap.meContexts ?? {}, ads: snap.adLibraries ?? {}, social: snap.socialSearches ?? {}, companies: snap.dealCompanies ?? {} });
 }
 
 export async function readActionSources(ctx: ActionCtx, module: string, snap: Snapshot, reads: Record<string, ReadValue>, fresh: () => Promise<Snapshot>, explicit = true) {
@@ -19,6 +19,11 @@ export async function readActionSources(ctx: ActionCtx, module: string, snap: Sn
     if (request.userId !== snap.caller.userId) throw new ConvexError("The personal context principal changed.");
     if (actionReadFence(await fresh()) !== fence) throw superseded();
     reads[name] = await ctx.runAction(internal.moduleMeActions.context, { ...request, orgId: request.orgId as Id<"organizations">, userId: request.userId as Id<"users"> });
+  }
+  for (const [name, { orgId, userId, ...request }] of Object.entries(snap.adLibraries ?? {})) {
+    if (!explicit || userId !== snap.caller.userId) throw new ConvexError("Ad Library requires an explicit member call.");
+    if (actionReadFence(await fresh()) !== fence) throw superseded();
+    reads[name] = await ctx.runAction(internal.moduleSocialActions.library, { request, orgId: orgId as Id<"organizations">, userId: userId as Id<"users">, module });
   }
   for (const request of Object.values(snap.socialSearches ?? {})) {
     if (!explicit) throw new ConvexError("Social searches require an explicit member call.");

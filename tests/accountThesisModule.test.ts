@@ -9,7 +9,7 @@ import type { CallContext, ReadValue } from "../modules/kernel/calls.ts";
 
 const manifest = JSON.parse(readFileSync("modules/examples/account-thesis/module.json", "utf8")) as ModuleManifest;
 
-async function desk() {
+async function desk(adRefuses = false) {
   const store = createMemoryRecordStore();
   await store.putAccounts("org", [{ id: "acc_1", name: "Acme", domain: "acme.test", status: "new", fit: 35, source: "test", segmentIds: [], updatedAt: 1, version: 1 }]);
   const client = createFakeRecordClient({ store });
@@ -22,6 +22,7 @@ async function desk() {
   let agent: string | null = null;
   const queued: Array<{ ref: unknown; args: Record<string, unknown> }> = [];
   const f = loadConvex(["modules.ts", "moduleWebActions.ts", "moduleAi.ts", "moduleSocialActions.ts", "records.ts", "permissions.ts"], {
+    "lib/ads/library.ts": (real) => adRefuses ? { ...real, readAdLibrary: async () => { throw new Error("fixture provider refusal"); } } : real,
     "records.ts": (real) => ({ ...real, clientFor: () => client, callerClient: () => client }),
     "lib.ts": (real) => ({ ...real, getCurrentUser: async () => user, agentClientOf: async () => agent }),
     "lib/recipeRuntime.ts": (real) => ({ ...real, runModuleCall: async (_ctx: unknown, _bundle: unknown, input: { call: string; ctx: CallContext; reads: Record<string, ReadValue> }) => ({ ok: true, value: await calls[input.call](input.ctx, input.reads) }) }),
@@ -49,6 +50,8 @@ test("queued account research applies its evidence gate before publishing and ke
   const thesis = await h.view("theses.one", { key: "acc_1" });
   assert.equal(thesis.data.status, "untested");
   assert.ok(thesis.data.evidence.some((e: { verified: boolean }) => e.verified));
+  assert.equal(thesis.data.adResearch.pages[0].totalActive, 112);
+  assert.ok(thesis.data.evidence.some((e: { sourceKind: string; verified: boolean }) => e.sourceKind === "ad_library" && e.verified));
   h.asAgent("claude");
   await assert.rejects(h.call("grade", { companyId: "acc_1", status: "confirmed", note: "An agent cannot grade." }));
   h.asAgent(null);
@@ -67,4 +70,19 @@ test("queued account research applies its evidence gate before publishing and ke
   h.user._id = "other";
   assert.equal(await h.view("theses.one", { key: "acc_1" }), null);
   await assert.rejects(h.call("grade", { companyId: "acc_1", status: "disproved", note: "Other member" }));
+});
+
+
+test("a refused ad source leaves a reason and web evidence still publishes a thesis", async (t) => {
+  const previous = process.env.MODULE_AI_MODEL;
+  process.env.MODULE_AI_MODEL = "fake";
+  t.after(() => { if (previous === undefined) delete process.env.MODULE_AI_MODEL; else process.env.MODULE_AI_MODEL = previous; });
+  const h = await desk(true);
+  await h.call("writeThesis", { companyId: "acc_1", offer: "Lumen: creative analytics" });
+  await h.drain();
+  assert.equal((await h.view("runs.one", { key: "acc_1" })).data.state, "ready");
+  const thesis = await h.view("theses.one", { key: "acc_1" });
+  assert.equal(thesis.data.adResearch.skipped, "provider failed");
+  assert.equal(thesis.data.adResearch.pages.length, 0);
+  assert.ok(thesis.data.evidence.some((e: { verified: boolean }) => e.verified));
 });

@@ -158,6 +158,7 @@ export async function canonRead(ctx: QueryCtx, orgId: Id<"organizations">, acces
     return sourceStatus(ctx, orgId, access.userId as Id<"users">);
   }
   if (read === "me.context") return refuse("me.context is an explicit member action read, unavailable in queries and printing.");
+  if (read === "ads.library") return refuse("ads.library requires an explicit member action.");
   if (read === "social.search") return refuse("social.search is an explicit action read, unavailable in queries and printing.");
   if (read === "market.sample") return refuse("market.sample is an explicit action read.");
   if (read === "ai.plan") {
