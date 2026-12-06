@@ -39,6 +39,7 @@ function render(canEdit: boolean) {
     "@/components/icps/suggested-icp": { SuggestedIcp: empty },
     "@/components/icps/icp-sentence": { IcpSentence: empty },
     "@/components/icps/icp-viewer": { IcpViewer: empty },
+    "@/components/icps/icp-preview": { IcpPreview: empty },
     "@/components/icps/winners-check": { WinnersCheck: empty },
     "@/components/icps/market-sources": { MarketSources: empty },
     "@/components/icps/map-my-market": { MapMyMarket: empty },

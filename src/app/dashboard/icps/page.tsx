@@ -22,6 +22,7 @@ import { MapMyMarket } from "@/components/icps/map-my-market";
 import { IcpMap } from "@/components/icps/icp-map";
 import { IcpViewer } from "@/components/icps/icp-viewer";
 import { IcpSentence } from "@/components/icps/icp-sentence";
+import { IcpPreview } from "@/components/icps/icp-preview";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
@@ -82,6 +83,18 @@ function useMarkets(key: string): Record<string, number | null> {
     };
   }, [key, load]);
   return markets;
+}
+
+/** Query lines below the ICP down to a row; a persona's lines stop at its parent (its own line reaches people, not companies). */
+function linesTo(row: Row, rows: Row[]): string[] {
+  const out: string[] = [];
+  let at: Row | undefined = row.kind === "persona" ? rows.find((r) => r.id === row.parent) : row;
+  while (at && at.kind !== "icp") {
+    if (at.query.trim()) out.unshift(at.query);
+    const parent = at.parent;
+    at = rows.find((r) => r.id === parent);
+  }
+  return out;
 }
 
 const approx = (n: number) => (n >= 10_000 ? `~${Math.round(n / 1000)}k` : n >= 1000 ? `~${(n / 1000).toFixed(1)}k` : `~${n}`);
@@ -148,17 +161,15 @@ export default function IcpsPage() {
         />
       ) : null}
       {tree && rows.length > 0 && (
-        <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
-          <div className="min-w-0 overflow-x-auto">
-            <table className="w-full text-sm">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(240px,300px)_minmax(0,1fr)] xl:grid-cols-[minmax(240px,300px)_minmax(0,1fr)_320px]">
+          <div className="min-w-0 overflow-x-auto lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-auto">
+            <table className="w-full table-fixed text-sm">
               <thead>
                 <tr className="border-b border-border text-left">
                   <th className={cn(label, "px-2 py-2 font-normal")}>Name</th>
-                  <th className={cn(label, "px-2 py-2 font-normal")}>Definition</th>
-                  <th className={cn(label, "px-2 py-2 text-right font-normal")}>{names("account")!.pluralLabel}</th>
-                  <th className={cn(label, "px-2 py-2 text-right font-normal")}>{names("contact")!.pluralLabel}</th>
-                  <th className={cn(label, "px-2 py-2 font-normal")}>On</th>
-                  <th />
+                  <th className={cn(label, "px-2 py-2 text-right font-normal")} title={`${names("account")!.pluralLabel}; people for personas`} style={{ width: 52 }}>Size</th>
+                  <th className={cn(label, "px-1 py-2 font-normal")} style={{ width: 44 }}>On</th>
+                  <th style={{ width: 36 }} />
                 </tr>
               </thead>
               <tbody>
@@ -166,7 +177,7 @@ export default function IcpsPage() {
                   <AddRows key={`${r.id}-add`} row={r} depth={depth} onCreated={(id) => setUrl({ sel: id, icp: "" })} />
                 ) : (
                   <TreeRow
-                    key={r.id} row={r} depth={depth} rows={rows} showQuery={tree.canViewQuery} canEdit={tree.canEdit}
+                    key={r.id} row={r} depth={depth} rows={rows} canEdit={tree.canEdit}
                     selected={selected?.id === r.id} closed={Boolean(closed[r.id])}
                     moving={moving} dropTarget={dropTarget === r.id}
                     onMove={(target) => void move(r, target)}
@@ -192,18 +203,31 @@ export default function IcpsPage() {
                 ))}
               </tbody>
             </table>
-            <p className="mt-2 text-xs text-muted-foreground">■ ICP · ▣ segment (narrower accounts) · ● persona (people to reach). A persona&apos;s accounts are those with at least one of its people. {tree.canEdit && "Drag a handle onto an ICP or segment to nest the row, or use its Move to menu. Personas are leaves; nesting is limited to four levels within an ICP."}</p>
+            <p className="mt-2 text-xs text-muted-foreground">■ ICP · ▣ segment (narrower accounts) · ● persona (people to reach). {tree.canEdit && "Drag a handle onto an ICP or segment to nest it."}</p>
           </div>
-          <aside className="grid content-start gap-4 border border-border p-4 xl:sticky xl:top-4 xl:max-h-[calc(100vh-2rem)] xl:overflow-auto">
+          <section className="grid min-w-0 content-start gap-4" aria-label="Definition">
+            {selected && <Focus row={selected} rows={rows} counts={counts ?? null} market={markets[selected.icp._id] ?? null} fields={fields} canEdit={tree.canEdit} showQuery={tree.canViewQuery} onSelect={(id) => setUrl({ sel: id, icp: "" })} />}
             {counts === null ? (
               <p className="text-xs text-muted-foreground">The map&apos;s counts aren&apos;t available on this workspace yet.</p>
             ) : counts === undefined ? (
               <LoadingRows count={1} height="h-56" />
             ) : (
-              <IcpMap nodes={rows} counts={counts} selected={selected?.id ?? null} hovered={hovered} onSelect={(id) => setUrl({ sel: id, icp: "" })} />
+              <details className="border-t border-border pt-3">
+                <summary className={cn(label, "cursor-pointer")}>Map of every ICP, segment and persona</summary>
+                <div className="mt-2 max-w-md"><IcpMap nodes={rows} counts={counts} selected={selected?.id ?? null} hovered={hovered} onSelect={(id) => setUrl({ sel: id, icp: "" })} /></div>
+              </details>
             )}
-            {selected && <Focus row={selected} rows={rows} counts={counts ?? null} market={markets[selected.icp._id] ?? null} fields={fields} canEdit={tree.canEdit} onSelect={(id) => setUrl({ sel: id, icp: "" })} />}
-          </aside>
+          </section>
+          {selected && (
+            <aside className="grid min-w-0 content-start gap-4 border-border lg:col-span-2 xl:col-span-1 xl:sticky xl:top-4 xl:max-h-[calc(100vh-2rem)] xl:overflow-auto xl:border-l xl:pl-6" aria-label="Preview">
+              <IcpPreview
+                key={selected.id}
+                target={{ id: selected.id, kind: selected.kind, name: selected.name, icpId: selected.icp._id, icpActive: selected.on, icpQuery: selected.icp.query, lines: linesTo(selected, rows) }}
+                accounts={byId.get(selected.id)?.accounts} people={byId.get(selected.id)?.people}
+                market={markets[selected.icp._id] ?? null} canEdit={tree.canEdit}
+              />
+            </aside>
+          )}
         </div>
       )}
       {tree && <WinnersCheck key={countsKey} />}
@@ -231,8 +255,8 @@ function useRowSave() {
   };
 }
 
-function TreeRow({ row, depth, rows, showQuery, canEdit, selected, closed, count, people, onSelect, onHover, onToggle, onCreated, onDeleted, moving, dropTarget, onMove, onDragStart, onDragEnd, onDragOver, onDragLeave, onDrop }: {
-  row: Row; depth: number; rows: Row[]; showQuery: boolean; canEdit: boolean; selected: boolean; closed: boolean;
+function TreeRow({ row, depth, rows, canEdit, selected, closed, count, people, onSelect, onHover, onToggle, onCreated, onDeleted, moving, dropTarget, onMove, onDragStart, onDragEnd, onDragOver, onDragLeave, onDrop }: {
+  row: Row; depth: number; rows: Row[]; canEdit: boolean; selected: boolean; closed: boolean;
   count: { accounts: number } | undefined; people: number | undefined;
   moving: boolean; dropTarget: boolean; onMove: (target: Row) => void;
   onDragStart: () => void; onDragEnd: () => void; onDragOver: React.DragEventHandler; onDragLeave: () => void; onDrop: React.DragEventHandler;
@@ -255,8 +279,8 @@ function TreeRow({ row, depth, rows, showQuery, canEdit, selected, closed, count
       onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}
       className={cn("group border-b border-border align-middle", selected && "bg-primary/5 shadow-[inset_2px_0_var(--primary)]", dropTarget && "bg-primary/10 outline outline-primary", !row.on && "opacity-60")}
     >
-      <td className="whitespace-nowrap px-2 py-1.5" style={{ paddingLeft: 8 + depth * 22 }}>
-        <span className="inline-flex items-center gap-1.5">
+      <td className="whitespace-nowrap px-2 py-1.5" style={{ paddingLeft: 8 + depth * 16 }}>
+        <span className="flex min-w-0 items-center gap-1.5">
           {canEdit && row.nodeId && <span
             draggable={!moving} title={`Drag ${row.name} into an ICP or segment`} aria-label={`Drag ${row.name}`}
             onDragStart={(e) => { e.dataTransfer.setData("text/plain", row.id); e.dataTransfer.effectAllowed = "move"; onDragStart(); }}
@@ -272,15 +296,11 @@ function TreeRow({ row, depth, rows, showQuery, canEdit, selected, closed, count
           {row.kind === "icp" && row.icp.isDefault && <Star className="size-3 fill-current text-muted-foreground" aria-label="Default ICP" />}
         </span>
       </td>
-      <td className="min-w-[200px] max-w-[340px] px-2 py-1.5 text-muted-foreground">
-        <IcpViewer query={row.query} kind={row.kind} showQuery={showQuery} queryEditor={<QueryCell key={row.query} row={row} canEdit={canEdit} />} />
-      </td>
-      <td className={cn("px-2 py-1.5 text-right text-xs tabular-nums", row.kind === "persona" && "text-muted-foreground")}>{count ? count.accounts.toLocaleString() : "—"}</td>
-      <td className="px-2 py-1.5 text-right text-xs tabular-nums">{row.kind === "persona" ? (people?.toLocaleString() ?? "—") : ""}</td>
-      <td className="px-2 py-1.5" onClick={(e) => e.stopPropagation()}>
+      <td className="px-2 py-1.5 text-right text-xs tabular-nums" title={row.kind === "persona" ? "People" : undefined}>{row.kind === "persona" ? (people?.toLocaleString() ?? "—") : count ? count.accounts.toLocaleString() : "—"}</td>
+      <td className="px-1 py-1.5" onClick={(e) => e.stopPropagation()}>
         {row.kind === "icp" && <Switch checked={row.on} disabled={!canEdit} onCheckedChange={(on) => void setActive(on)} aria-label={`${row.name} is active`} />}
       </td>
-      <td className="whitespace-nowrap px-2 py-1.5 text-right" onClick={(e) => e.stopPropagation()}>
+      <td className="whitespace-nowrap py-1.5 pr-1 text-right" onClick={(e) => e.stopPropagation()}>
         {canEdit && <RowMenu row={row} onAdd={add} onCreated={onCreated} onDeleted={onDeleted} moveTargets={rows.filter((target) => !treeMoveError(rows, row.id, target.id))} onMove={onMove} moving={moving} />}
       </td>
     </tr>
@@ -307,7 +327,7 @@ function AddRows({ row, depth, onCreated }: { row: Row; depth: number; onCreated
   };
   return <>{(["segment", "persona"] as const).map((kind) => (
     <tr key={kind} className="border-b border-dashed border-border text-muted-foreground">
-      <td colSpan={6} style={{ paddingLeft: 8 + depth * 22 }}>
+      <td colSpan={4} style={{ paddingLeft: 8 + depth * 16 }}>
         <button type="button" disabled={busy} onClick={() => void add(kind)} aria-label={`Add ${kind} under ${row.name}`}
           className="flex w-full items-center gap-1.5 px-2 py-1.5 text-left text-xs hover:bg-muted hover:text-foreground disabled:opacity-50">
           <Plus className="size-3" /> Add {kind}
@@ -325,7 +345,7 @@ function NameInput({ row }: { row: Row }) {
       value={name} onChange={(e) => setName(e.target.value)} onClick={(e) => e.stopPropagation()}
       onBlur={() => { if (name.trim() && name !== row.name) void save(row, { name }); else setName(row.name); }}
       onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
-      aria-label={`${KIND[row.kind]} name`} title={row.role ? `${row.name} (${row.role})` : undefined} className="w-36 border border-transparent bg-transparent px-1 py-0.5 font-medium hover:border-border focus:border-primary focus:outline-none"
+      aria-label={`${KIND[row.kind]} name`} title={row.role ? `${row.name} (${row.role})` : undefined} className="min-w-0 flex-1 truncate border border-transparent bg-transparent px-1 py-0.5 font-medium hover:border-border focus:border-primary focus:outline-none"
     />
   );
 }
@@ -450,8 +470,8 @@ function NewIcp({ onCreated }: { onCreated: (id: string) => void }) {
 }
 
 /** The selected row, in a few lines: what it is, its sentence to edit, its size, and which siblings share its accounts. */
-function Focus({ row, rows, counts, market, fields, canEdit, onSelect }: {
-  row: Row; rows: Row[]; counts: IcpTreeCounts | null; market: number | null; fields: AiField[]; canEdit: boolean; onSelect: (id: string) => void;
+function Focus({ row, rows, counts, market, fields, canEdit, showQuery, onSelect }: {
+  row: Row; rows: Row[]; counts: IcpTreeCounts | null; market: number | null; fields: AiField[]; canEdit: boolean; showQuery: boolean; onSelect: (id: string) => void;
 }) {
   const save = useRowSave();
   const c = counts?.nodes.find((n) => n.id === row.id);
@@ -459,14 +479,22 @@ function Focus({ row, rows, counts, market, fields, canEdit, onSelect }: {
   const shared = siblings.map((s) => [s, counts?.overlaps.find((o) => (o.a === row.id && o.b === s.id) || (o.b === row.id && o.a === s.id))?.accounts ?? 0] as const).filter(([, n]) => n > 0);
   const size = !c ? null : row.kind === "persona" ? `${c.people.toLocaleString()} people at ${c.accounts.toLocaleString()} accounts` : `${c.accounts.toLocaleString()} accounts${row.kind === "icp" && market !== null ? ` · ${approx(market)} in the market` : ""}`;
   return (
-    <div className="grid gap-2 border-t border-border pt-3">
+    <div className="grid gap-3">
       <div className="flex items-baseline gap-2">
         <span className="text-[11px] text-primary">{ICON[row.kind]}</span>
-        <b className="font-display">{row.name}</b>
+        <h2 className="font-display text-xl font-semibold">{row.name}</h2>
+        <span className={label}>{KIND[row.kind]}</span>
         {size && <span className="ml-auto whitespace-nowrap text-xs tabular-nums text-primary">{size}</span>}
       </div>
-      <IcpViewer kind={row.kind} query={row.query} />
-      {canEdit && <details><summary className="cursor-pointer text-xs text-muted-foreground">Edit conditions</summary><IcpSentence kind={row.kind} query={row.query} fields={fields} onSave={(query) => void save(row, { query })} /></details>}
+      {canEdit ? (
+        <div className="border border-border p-3"><IcpSentence key={row.id} kind={row.kind} query={row.query} fields={fields} onSave={(query) => void save(row, { query })} /></div>
+      ) : <IcpViewer kind={row.kind} query={row.query} />}
+      {showQuery && (
+        <details>
+          <summary className={cn(label, "cursor-pointer")}>Query</summary>
+          <div className="mt-1"><QueryCell key={row.id + row.query} row={row} canEdit={canEdit} /></div>
+        </details>
+      )}
       {counts && siblings.length > 0 && (
         <p className="text-xs text-muted-foreground">
           {shared.length ? (

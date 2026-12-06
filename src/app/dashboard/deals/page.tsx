@@ -248,6 +248,14 @@ function DealsView() {
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deals, companyNames, pipelines, state.status, state.q, state.owner, state.type, state.pipeline, state.stage, state.from, state.to, sortKey, descending]);
+  // Time on the deal chart: days since the last touch once a quarter of the listed deals have one; before that (a new
+  // workspace's plays have touched nothing) days until the close date, which every deal carries from the start.
+  const dealTime = useMemo(() => {
+    const listed = (rows ?? []).filter((d) => d.streamId);
+    const touched = listed.length > 0 && listed.filter((d) => touches?.has(d.streamId!)).length >= listed.length / 4;
+    const closeAt = (date: string) => { const t = Date.parse(`${date}T00:00:00`); return Number.isNaN(t) ? undefined : t; };
+    return { touched, closeAt };
+  }, [rows, touches]);
 
   // Grouped, the groups come in name order (close months in date order), each keeping the sort inside it.
   const groupOf = useMemo(() => {
@@ -461,13 +469,15 @@ function DealsView() {
         <>
           <UniverseChart
             object="deal"
-            defaultView="cold"
-            fitNote="Deals have no fit or heat score of their own yet. Open Accounts to see fit against heat."
+            view="cold"
+            title={dealTime.touched ? "Going cold" : "Closing"}
+            note={dealTime.touched ? undefined : "Days until each deal's close date. Once your plays record touches, this shows days since the last one."}
+            time={dealTime.touched ? { mode: "since", label: "last touch" } : { mode: "until", label: "closes" }}
             rings={dealRings.rings}
             // Deal records open by their ledger stream, as the table's links do; a deal not yet on the ledger has no record page.
             points={rows.flatMap((d) => !d.streamId ? [] : [{
               id: d.streamId, name: d.name, ring: dealRings.ringOf(stageText(d) || "No stage"), weight: d.amount === undefined ? undefined : d.amount / 100,
-              touchedAt: touches?.get(d.streamId),
+              at: dealTime.touched ? touches?.get(d.streamId) : dealTime.closeAt(d.closeDate),
             }])}
             extra={chart && ((chart.subtotals.length || chart.groups.length) > 1 || state.grain !== "") ? { id: "value", label: "Value over time", node: (
               <div aria-label="Deal value over time">

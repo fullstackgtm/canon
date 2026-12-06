@@ -50,7 +50,7 @@ const ROW_ACTION = "[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-
 const STICKY_HEAD = "bg-[color-mix(in_srgb,var(--muted)_50%,var(--background))]";
 
 // `line`: query lines every company must pass, separated by ";" (a module's link to a territory and the lines above it), named by `of`.
-/** Orbit rings and Going cold lanes, closest first. */
+/** Status colours for the fit chart, in legend order. */
 const ACCOUNT_RINGS: { status: AccountStatus; ring: UniverseRing }[] = [
   { status: "qualified", ring: { label: "Qualified", color: "var(--stage-won)" } },
   { status: "working", ring: { label: "Working", color: "var(--stage-4)" } },
@@ -150,6 +150,25 @@ function AccountsView() {
   // Re-keyed chunks are briefly undefined: keep the badges already shown until they resolve.
   const heat = useKeepSettled(freshHeat.merged, freshHeat.settled) ?? freshHeat.merged;
   const pivot = useMemo(() => parsePivot(state.pv), [state.pv]);
+  // Fit across. Up is heat once at least a tenth of the loaded accounts show some; before that (a fresh workspace has no
+  // signals) it is company size, which enrichment fills on day one, so the first view already sorts big bets from quick wins.
+  const fitChart = useMemo(() => {
+    const list = shownRows ?? [];
+    const heatOf = (row: AccountRow) => (heat[signalDomain(row.domain)]?.score ?? 0) / 100;
+    const useHeat = list.length > 0 && list.filter((row) => heatOf(row) > 0).length >= Math.max(1, list.length / 10);
+    const size = (row: AccountRow) => (row.employees ? Math.min(1, Math.log10(row.employees) / 5) : undefined);
+    return {
+      axis: useHeat
+        ? { label: "Heat", corners: ["Hot, poor fit", "Work now", "Let go", "Wake up"] as [string, string, string, string] }
+        : { label: "Company size", corners: ["Big, poor fit", "Big bets", "Let go", "Quick wins"] as [string, string, string, string] },
+      note: useHeat ? undefined : "Height is company size until your accounts show signals; then it switches to heat.",
+      points: list.map((row) => ({
+        id: row.id, name: row.name, ring: Math.max(0, ACCOUNT_RINGS.findIndex((r) => r.status === row.status)),
+        fit: row.fit, y: useHeat ? heatOf(row) : size(row), weight: row.employees,
+        detail: useHeat ? `heat ${Math.round(heatOf(row) * 100)}` : row.employees ? `${formatEmployees(row.employees)} employees` : "size unknown",
+      })),
+    };
+  }, [shownRows, heat]);
   const pathFilterKey = JSON.stringify(pivotFilter(pivot));
 
   const request = useCallback(
@@ -375,17 +394,12 @@ function AccountsView() {
 
       <UniverseChart
         object="account"
-        defaultView="fit"
-        touchLabel="last update"
+        view="fit"
+        title={fitChart.axis.label === "Heat" ? "Fit × heat" : "Fit × size"}
+        note={fitChart.note}
+        axis={fitChart.axis}
         rings={ACCOUNT_RINGS.map((r) => r.ring)}
-        points={(shownRows ?? []).map((row) => {
-          // No signals is no heat: the account sits at the bottom, cold.
-          const h = heat[signalDomain(row.domain)];
-          return {
-            id: row.id, name: row.name, ring: Math.max(0, ACCOUNT_RINGS.findIndex((r) => r.status === row.status)),
-            fit: row.fit, heat: (h?.score ?? 0) / 100, touchedAt: row.updatedAt, weight: row.employees,
-          };
-        })}
+        points={fitChart.points}
         extra={{ id: "market", label: "Market", node: (
           <TamExplorer pivot={pivot} onPivot={(next) => setState({ pv: serializePivot(next) })} starterSegments={segments} />
         ) }}
