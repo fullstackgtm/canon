@@ -262,7 +262,7 @@ export const examples = query({
       examples: catalogManifests().map(({ slug, ex, manifest: m }) => {
         const row = rows.find((r) => r.moduleId === m.id);
         return {
-          catalog: m.catalog ?? null, slug, source: `${CANON_PREFIX}${slug}`, moduleId: m.id, title: m.title, description: m.description, version: m.version, nav: navOf(m), links: linksOf(m), default: m.default === true, heft: moduleHeft(m),
+          catalog: m.catalog ?? null, stage: ex.stage, slug, source: `${CANON_PREFIX}${slug}`, moduleId: m.id, title: m.title, description: m.description, version: m.version, nav: navOf(m), links: linksOf(m), default: m.default === true, heft: moduleHeft(m),
           installed: row ? { version: row.version, fromCanon: row.source.kind === "canon", current: row.source.sha === ex.sha || (row.pending?.source.sha === ex.sha && !row.pending.error) } : null,
         };
       }),

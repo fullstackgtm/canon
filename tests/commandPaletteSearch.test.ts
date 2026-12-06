@@ -3,15 +3,20 @@ import assert from "node:assert/strict";
 import { groupActivitySearchHits, groupSearchHits } from "../src/components/shell/record-search.ts";
 import { moduleActivityOf } from "../modules/kernel/activities.ts";
 
-test("the palette groups search hits by object, companies, people and deals first, keeping the server's order in each group", () => {
+test("the palette groups search hits by object, open opportunities, then companies, then people, keeping the server's order otherwise", () => {
   const groups = groupSearchHits([
     { object: "task", id: "s-t", title: "Call Acme", updatedAt: 5 },
+    { object: "deal", id: "s-w", title: "Acme pilot", updatedAt: 6, detail: { stage: "closed_won" } },
     { object: "deal", id: "s-d", title: "Acme renewal", updatedAt: 4, detail: { amount: 1200000, currency: "USD", stage: "proposal" } },
     { object: "contact", id: "con_2", title: "Ada Acme", updatedAt: 3, detail: { email: null, company: "Acme" } },
     { object: "account", id: "acc_1", title: "Acme", updatedAt: 2, detail: { domain: "acme.com" } },
     { object: "contact", id: "con_1", title: "Bo Lane", updatedAt: 1, detail: { email: "bo@acme.com", company: "Acme" } },
   ]);
   assert.deepEqual(groups, [
+    { object: "deal", label: "Opportunities", records: [
+      { key: "deal:s-d", id: "s-d", title: "Acme renewal", detail: "$12,000.00 · Proposal", href: "/dashboard/records/deal/s-d" },
+      { key: "deal:s-w", id: "s-w", title: "Acme pilot", detail: "Closed won", href: "/dashboard/records/deal/s-w" },
+    ] },
     { object: "account", label: "Accounts", records: [{ key: "account:acc_1", id: "acc_1", title: "Acme", detail: "acme.com", href: "/dashboard/accounts/acc_1" }] },
     {
       object: "contact", label: "People", records: [
@@ -19,7 +24,6 @@ test("the palette groups search hits by object, companies, people and deals firs
         { key: "contact:con_1", id: "con_1", title: "Bo Lane", detail: "bo@acme.com", href: "/dashboard/records/contact/con_1" },
       ],
     },
-    { object: "deal", label: "Opportunities", records: [{ key: "deal:s-d", id: "s-d", title: "Acme renewal", detail: "$12,000.00 · Proposal", href: "/dashboard/records/deal/s-d" }] },
     { object: "task", label: "Tasks", records: [{ key: "task:s-t", id: "s-t", title: "Call Acme", detail: null, href: "/dashboard/records/task/s-t" }] },
   ]);
 });

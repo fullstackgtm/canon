@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
@@ -75,4 +75,35 @@ test("Tabs keeps string values and exposes the selected tab and panel", () => {
   assert.match(html, /aria-selected="true"/);
   assert.match(html, /role="tabpanel"/);
   assert.match(html, /First panel/);
+});
+
+// A label must sit inside its group within the same menu content: a sub-menu's content starts afresh. The scan is
+// lexical, so it can't follow a label rendered by a helper component whose caller wraps it in a group.
+test("every menu, select and combobox group label sits inside its group, which the UI SDK requires at render", () => {
+  const GROUPS: Record<string, readonly string[]> = {
+    DropdownMenuLabel: ["DropdownMenuGroup", "DropdownMenuRadioGroup"],
+    SelectLabel: ["SelectGroup"],
+    ComboboxGroupLabel: ["ComboboxGroup"],
+  };
+  const CONTENT = new Set(["DropdownMenuContent", "DropdownMenuSubContent", "SelectContent", "ComboboxContent"]);
+  const root = new URL("..", import.meta.url);
+  const files = ["src", "modules"].flatMap((dir) => readdirSync(new URL(dir, root), { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".tsx")).map((f) => `${dir}/${f}`));
+  const outside: string[] = [];
+  for (const file of files) {
+    const text = readFileSync(new URL(file, root), "utf8");
+    if (!Object.keys(GROUPS).some((label) => text.includes(`<${label}`))) continue;
+    const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const visit = (node: ts.Node) => {
+      const tag = ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node) ? node.tagName.getText(source) : "";
+      if (GROUPS[tag]) {
+        let up: ts.Node | undefined = ts.isJsxOpeningElement(node) ? node.parent.parent : node.parent;
+        const tagOf = (n: ts.Node) => (ts.isJsxElement(n) ? n.openingElement.tagName.getText(source) : "");
+        while (up && !GROUPS[tag]!.includes(tagOf(up)) && !CONTENT.has(tagOf(up))) up = up.parent;
+        if (!up || CONTENT.has(tagOf(up))) outside.push(`${file}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1} ${tag}`);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+  }
+  assert.deepEqual(outside, []);
 });

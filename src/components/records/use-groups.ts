@@ -1,7 +1,7 @@
 "use client";
 
 import type { ViewFilter } from "../../../modules/kernel/reportValidators";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useAction } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import type { ProjectedThrough } from "../../../convex/lib/objects/listSpec";
@@ -19,7 +19,7 @@ const BACKGROUND_REFRESH_MS = 30_000;
 export function useGroups(query: { object: ListedObject; filter: ViewFilter[]; group: ViewGroup; groupOrder?: AggregateRequest["groupOrder"] } | null, saves: { n: number; saves: Save[] }) {
   const run = useAction(api.objects.groups);
   // Tagged with the query it answers, so a new grouping shows loading rather than the last one's groups.
-  const [state, setState] = useState<{ key: string; res: GroupsResponse | null; error: string }>({ key: "", res: null, error: "" });
+  const [state, setState] = useState<{ key: string; res: GroupsResponse | null; error: string; at: number }>({ key: "", res: null, error: "", at: 0 });
   const [tick, setTick] = useState(0);
   const key = JSON.stringify(query);
   const generation = useRef(0);
@@ -30,17 +30,22 @@ export function useGroups(query: { object: ListedObject; filter: ViewFilter[]; g
     void (async () => {
       const started = Date.now();
       try {
+        let at = performance.now();
         let page = await run(q);
         while (!projectedPast(page.projectedThrough as ProjectedThrough, saves.saves) && Date.now() - started < CATCH_UP_MS) {
           await new Promise((resolve) => setTimeout(resolve, CATCH_UP_POLL_MS));
           if (mine !== generation.current) return;
+          at = performance.now();
           page = await run(q);
         }
-        if (mine === generation.current) setState({ key, res: page, error: "" });
+        if (mine === generation.current) setState({ key, res: page, error: "", at });
       } catch (cause) {
         if (mine === generation.current) setState((cur) => ({ ...cur, key, error: getErrorMessage(cause) }));
       }
     })();
+    // Unmounting, or a newer read, abandons this one's catch-up polling. A counter, not a DOM node: bumping its latest value is the point.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => { generation.current++; };
   }, [key, saves, tick, run]);
   // Records created or moved elsewhere can land in a group with no rows on screen: read the counts again now and then.
   useEffect(() => {
@@ -49,6 +54,9 @@ export function useGroups(query: { object: ListedObject; filter: ViewFilter[]; g
     return () => clearInterval(timer);
   }, [key]);
   const current = state.key === key;
-  return { res: current ? state.res : null, error: current ? state.error : "", reload: () => setTick((n) => n + 1) };
+  const res = current ? state.res : null;
+  // When the groups on screen were asked for and how far the projection had got (board-pending.ts).
+  const read = useMemo(() => (res ? { at: state.at, through: res.projectedThrough as ProjectedThrough } : null), [res, state.at]);
+  return { res, read, error: current ? state.error : "", reload: () => setTick((n) => n + 1) };
 }
 

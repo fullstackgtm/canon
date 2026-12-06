@@ -13,7 +13,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { toast } from "@/lib/toast";
 import { cn, getErrorMessage } from "@/lib/utils";
-import { AddablePages, AddedPages } from "./built-in-pages";
+import { AddablePageTiles, AddedPages } from "./built-in-pages";
 import { pageRows, personalPageRows, standaloneHref, type PageRow } from "./page-map";
 import { PointRow, type Offered } from "./point-row";
 import { GithubConnections } from "./recipe-github";
@@ -271,12 +271,8 @@ export default function CustomizationPage() {
         </>
       ) : (
         <>
-          <Section title="Built into Canon" note="Canon's own pages. Each stays off the sidebar until you add it.">
-            <AddablePages canEdit={view.canEdit} />
-          </Section>
-
-          <Section title="Modules from Canon" note="Each adds its own pages under one nav entry. Tiles are sized by how much a module adds; each tick is a page.">
-            <CanonModules onUpgrade={setInstallingModule} />
+          <Section title="Modules from Canon" note="Each adds its own pages under one nav entry. Tiles are sized by how much a module adds; each tick is a page. Grouped by sales stage, early funnel first. Pages built into Canon stay off the sidebar until you add them.">
+            <CanonModules onUpgrade={setInstallingModule} builtIn={(stage) => <AddablePageTiles canEdit={view.canEdit} stage={stage} />} />
           </Section>
 
           {offered.length > 0 && (

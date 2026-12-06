@@ -214,6 +214,7 @@ import type * as lib_canon_policy from "../lib/canon/policy.js";
 import type * as lib_canon_streamLedger from "../lib/canon/streamLedger.js";
 import type * as lib_canonModel from "../lib/canonModel.js";
 import type * as lib_capabilities from "../lib/capabilities.js";
+import type * as lib_chartBins from "../lib/chartBins.js";
 import type * as lib_clerkRoles from "../lib/clerkRoles.js";
 import type * as lib_collections from "../lib/collections.js";
 import type * as lib_committee from "../lib/committee.js";
@@ -926,6 +927,7 @@ declare const fullApi: ApiFromModules<{
   "lib/canon/streamLedger": typeof lib_canon_streamLedger;
   "lib/canonModel": typeof lib_canonModel;
   "lib/capabilities": typeof lib_capabilities;
+  "lib/chartBins": typeof lib_chartBins;
   "lib/clerkRoles": typeof lib_clerkRoles;
   "lib/collections": typeof lib_collections;
   "lib/committee": typeof lib_committee;

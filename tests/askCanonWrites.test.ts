@@ -1,0 +1,125 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { ask, type ToolCaller } from "../convex/lib/ask/askLoop.ts";
+import { argsHash, canonBridge, catalog, outcomeError, runHeld, type ClaimedCall } from "../src/lib/ask/canonBridge.ts";
+
+const ready = () => {};
+import { canonTools, type CanonTool } from "../src/app/mcp/_canonTools.ts";
+
+/** Ask Canon's /mcp bridge (docs/ask-canon.md, "Changing records"): writes run, dangerous calls are held and run once, only when approved. */
+function scripted(steps: Array<Record<string, unknown>>) {
+  let n = 0;
+  const prompts: string[] = [];
+  const call: ToolCaller = async (prompt) => (prompts.push(prompt), steps[Math.min(n++, steps.length - 1)]);
+  return { call, prompts };
+}
+
+/** mcpApprovals in memory: hold stores the call, the person decides, claim spends it once. */
+function approvals() {
+  const rows = new Map<string, ClaimedCall & { status: "pending" | "approved" | "executed" | "denied"; result?: string }>();
+  return {
+    rows,
+    hold: async (call: ClaimedCall) => { const id = `held${rows.size + 1}`; rows.set(id, { ...call, status: "pending" }); return id; },
+    decide: (id: string, approve: boolean) => { rows.get(id)!.status = approve ? "approved" : "denied"; },
+    claim: (id: string) => async () => {
+      const row = rows.get(id)!;
+      if (row.status === "denied") return null;
+      if (row.status !== "approved") throw new Error("Approval is not ready or has already been consumed.");
+      row.status = "executed";
+      return row;
+    },
+    finish: (id: string) => async (result: string) => { rows.get(id)!.result = result; },
+  };
+}
+
+test("a write runs; a dangerous call is held, ends the turn's tool calls, and runs once only after approval", async () => {
+  const ran: string[] = [];
+  const run = async (tool: CanonTool) => (ran.push(tool.name), { ok: true, id: "task_1" });
+  const store = approvals();
+  const bridge = canonBridge(canonTools, { run, hold: store.hold });
+  const archive = { tool: "canon_delete_record", args: { object: "task", streamId: "task_1" } };
+  const model = scripted([
+    { action: "call", tool: "canon", args: { tool: "canon_create_record", args: { object: "task", values: { subject: "Follow up" } } } },
+    { action: "call", tool: "canon", args: archive },
+    { action: "call", tool: "canon", args: archive },
+    { action: "answer", answer: "Archiving waits for you." },
+  ]);
+  const result = await ask({ tools: bridge.tools, call: model.call, writes: true, answerNow: () => bridge.pending() !== null }, [], "Add a task, then archive it");
+
+  assert.deepEqual(ran, ["canon_create_record"], "the write ran; the archive did not");
+  assert.deepEqual(bridge.changes(), [{ tool: "canon_create_record" }], "the next turn learns what already changed");
+  assert.deepEqual(bridge.pending(), { id: "held1", tool: "canon_delete_record", args: archive.args });
+  assert.equal(result.rounds, 2, "once a call waits, the model may only answer");
+  assert.match(model.prompts[0], /You can also change the workspace with the canon tools/);
+
+  // Not approved yet: nothing runs. Approved: it runs once; a second request finds it spent.
+  await assert.rejects(runHeld(canonTools, { ready, claim: store.claim("held1"), finish: store.finish("held1"), run }), /not ready/);
+  store.decide("held1", true);
+  const done = await runHeld(canonTools, { ready, claim: store.claim("held1"), finish: store.finish("held1"), run });
+  assert.equal(done.status, "ran");
+  await assert.rejects(runHeld(canonTools, { ready, claim: store.claim("held1"), finish: store.finish("held1"), run }), /already been consumed/);
+  assert.deepEqual(ran, ["canon_create_record", "canon_delete_record"]);
+});
+
+test("a held call whose stored arguments changed, or that the person denied, never runs", async () => {
+  let ran = 0;
+  const run = async () => (ran++, null);
+  const store = approvals();
+  const args = { object: "task", streamId: "task_1" };
+  await store.hold({ tool: "canon_delete_record", args, argsHash: argsHash(args) });
+  store.rows.get("held1")!.args = { object: "task", streamId: "task_2" };
+  store.decide("held1", true);
+  const tampered = await runHeld(canonTools, { ready, claim: store.claim("held1"), finish: store.finish("held1"), run });
+  assert.equal(tampered.status, "failed");
+  assert.match(store.rows.get("held1")!.result ?? "", /integrity/, "the spent approval records why nothing ran");
+  await store.hold({ tool: "canon_delete_record", args, argsHash: argsHash(args) });
+  store.decide("held2", false);
+  assert.deepEqual(await runHeld(canonTools, { ready, claim: store.claim("held2"), finish: store.finish("held2"), run }), { status: "denied" });
+  assert.equal(ran, 0);
+});
+
+test("arguments are checked with the tool's own schema, and tool help leads with the schema", async () => {
+  let ran = 0;
+  const bridge = canonBridge(canonTools, { run: async () => (ran++, null), hold: async () => "held" });
+  const [help, canon] = bridge.tools;
+  await assert.rejects(canon.run({ tool: "canon_create_record", args: { object: "task" } }, new Map()), /canon_create_record/);
+  await assert.rejects(canon.run({ tool: "canon_approvals", args: {} }, new Map()), /No canon tool/);
+  assert.equal(ran, 0);
+  const longest = [...canonTools].sort((a, b) => b.description.length - a.description.length)[0];
+  const read = (await help.run({ name: longest.name }, new Map())) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(read).slice(0, 2), ["name", "args"]);
+  assert.ok(JSON.stringify(read).length < 6_000, `${longest.name}'s help fits one tool result`);
+  assert.ok(catalog(canonTools).length < 16_000, "the catalog fits every step's prompt");
+});
+
+test("a call answered with a refusal is a failure, not a change, and an over-budget request leaves the approval unspent", async () => {
+  const store = approvals();
+  const args = { object: "task", streamId: "task_1", expectedVersion: 1 };
+  const conflict = async () => ({ status: "conflict", message: "the record changed" });
+  const bridge = canonBridge(canonTools, { run: conflict, hold: async () => null });
+  await bridge.tools[1].run({ tool: "canon_update_record", args: { object: "task", id: "task_1", values: { subject: "x" } } }, new Map());
+  assert.match(bridge.changes()[0].error ?? "", /conflict/);
+
+  await store.hold({ tool: "canon_delete_record", args, argsHash: argsHash(args) });
+  store.decide("held1", true);
+  const limited = () => { throw new Error("Rate limited"); };
+  await assert.rejects(runHeld(canonTools, { ready: limited, claim: store.claim("held1"), finish: store.finish("held1"), run: conflict }), /Rate limited/);
+  assert.equal(store.rows.get("held1")!.status, "approved", "still approved: a retry can run it");
+  const done = await runHeld(canonTools, { ready, claim: store.claim("held1"), finish: store.finish("held1"), run: conflict });
+  assert.deepEqual([done.status, "error" in done && done.error], ["failed", "conflict: the record changed"]);
+});
+
+test("a held call that throws once started may have applied, and refusals answered in other shapes count as not applied", async () => {
+  const store = approvals();
+  const args = { object: "task", streamId: "task_1" };
+  await store.hold({ tool: "canon_delete_record", args, argsHash: argsHash(args) });
+  store.decide("held1", true);
+  // A merge writes, then waits for the projector: an error after the call starts doesn't mean nothing changed.
+  const threw = async () => { throw new Error("projector timed out"); };
+  const done = await runHeld(canonTools, { ready, claim: store.claim("held1"), finish: store.finish("held1"), run: threw });
+  assert.equal(done.status, "unknown");
+
+  assert.match(outcomeError({ status: "invalid", errors: ["record not found"] }) ?? "", /invalid: record not found/);
+  assert.equal(outcomeError({ refused: "the approver left" }), "the approver left");
+  assert.equal(outcomeError({ status: "applied", version: 2 }), null);
+});

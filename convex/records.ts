@@ -9,7 +9,7 @@ import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v, type Infer } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 import { action, internalAction, internalMutation, internalQuery, type ActionCtx } from "./_generated/server";
-import { internal } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser } from "./lib";
 import { accessFor } from "./permissions";
@@ -28,6 +28,8 @@ import { findPhone as findPhoneOn } from "./lib/providers/phoneFind";
 import { meter, resolveFor } from "./lib/providers/meter";
 import { EMAIL_LOOKUPS_PER_DAY, ProviderUnavailable } from "./lib/providers/registry";
 import { filterValidator } from "./lib/scopeValidators";
+import { ACCOUNT_RING_STATUSES, FIT_BANDS, HEAT_BANDS, SIZE_BANDS, bandOf, binRecords, type ChartBin } from "./lib/chartBins";
+import { HEAT_DOMAINS_MAX, signalDomain } from "./lib/signals/heat";
 import { parseQuery } from "../modules/kernel/icpQuery";
 import { accountCriteria } from "./lib/icpCriteria";
 import { insertProviderCall, paidLookupHits, phoneCallsToday } from "./lib/providerCallUsage";
@@ -456,6 +458,63 @@ export const list = action({
     if ((lines?.length ?? 0) > 8) throw new ConvexError("Filter by at most 8 query lines.");
     const criteria = (lines ?? []).map(lineCriteria);
     return callerClient(ctx, caller).list(caller.orgId, { ...rest, ...(criteria.length ? { filter: { ...rest.filter, criteria } } : {}), limit: Math.min(args.limit ?? 50, 200) });
+  },
+});
+
+/** The most accounts the list chart folds; past it the chart says it shows the first ones by fit. */
+const CHART_MAX = 20_000;
+
+export type AccountsChart = { axis: "heat" | "size"; bins: ChartBin[]; total: number; counted: number; skipped: number; truncated: boolean };
+
+/**
+ * The accounts list's chart over every account its filters match, not only the loaded page: fit across, heat or size
+ * up, folded into cells (lib/chartBins.ts). `axis` "auto" takes heat once a tenth of the matched accounts show some.
+ */
+export const chart = action({
+  args: {
+    filter: v.optional(filterValidator),
+    lines: v.optional(v.array(v.string())),
+    axis: v.optional(v.union(v.literal("auto"), v.literal("heat"), v.literal("size"))),
+  },
+  handler: async (ctx, args): Promise<AccountsChart> => {
+    const caller = await requireCaller(ctx, { read: true });
+    if ((args.lines?.length ?? 0) > 8) throw new ConvexError("Filter by at most 8 query lines.");
+    const criteria = (args.lines ?? []).map(lineCriteria);
+    const client = callerClient(ctx, caller);
+    const filter = { ...args.filter, ...(criteria.length ? { criteria } : {}) };
+    const rows: { domain?: string; fit?: number; employees?: number; status?: string }[] = [];
+    let cursor: string | undefined;
+    let total = 0;
+    do {
+      const page = await client.list(caller.orgId, { filter, sort: { field: "fit", dir: "desc" }, limit: 200, ...(cursor ? { cursor } : {}) });
+      total = page.total;
+      for (const r of page.rows) rows.push({ domain: r.domain, fit: r.fit, employees: r.employees, status: r.status });
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor && rows.length < CHART_MAX);
+
+    const axis = args.axis ?? "auto";
+    let heat: Record<string, { score: number }> = {};
+    if (axis !== "size") {
+      const domains = [...new Set(rows.flatMap((r) => (r.domain ? [signalDomain(r.domain)] : [])))];
+      const chunks: string[][] = [];
+      for (let i = 0; i < domains.length; i += HEAT_DOMAINS_MAX) chunks.push(domains.slice(i, i + HEAT_DOMAINS_MAX));
+      for (let i = 0; i < chunks.length; i += 8) {
+        const pages = await Promise.all(chunks.slice(i, i + 8).map(async (chunk): Promise<Record<string, { score: number }>> =>
+          // A role that sees only some companies gets null from the query and asks the scoped action (CP14).
+          (await ctx.runQuery(api.signals.heatByDomain, { domains: chunk })) ?? (await ctx.runAction(api.signals.heatByDomainScoped, { domains: chunk }))));
+        for (const p of pages) Object.assign(heat, p);
+      }
+    }
+    const heatOf = (r: (typeof rows)[number]) => (r.domain ? heat[signalDomain(r.domain)]?.score ?? 0 : 0);
+    const useHeat = axis === "heat" || (axis === "auto" && rows.length > 0 && rows.filter((r) => heatOf(r) > 0).length >= Math.max(1, rows.length / 10));
+    if (!useHeat) heat = {};
+    const { bins, skipped } = binRecords(rows, (r) => ({
+      x: bandOf(FIT_BANDS, r.fit),
+      y: useHeat ? bandOf(HEAT_BANDS, heatOf(r)) : bandOf(SIZE_BANDS, r.employees),
+      ring: Math.max(0, ACCOUNT_RING_STATUSES.indexOf((r.status ?? "new") as (typeof ACCOUNT_RING_STATUSES)[number])),
+      weight: r.employees,
+    }), ACCOUNT_RING_STATUSES.length);
+    return { axis: useHeat ? "heat" : "size", bins, total, counted: rows.length, skipped, truncated: rows.length < total };
   },
 });
 

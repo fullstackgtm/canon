@@ -10,6 +10,9 @@ export const ALLOWLIST: Record<string, string[]> = {
   "MCP approval hold: stores the caller's own pending call and returns only its id; the held call runs later through the MCP tool, as the caller, where its own functions judge what it reads": [
     "mcpApprovals.hold",
   ],
+  "Ask Canon model step: sends the caller's prompt to the caller's own ChatGPT plan and returns the model's step; it reads no records (the route's read tools and /mcp tools judge those)": [
+    "askCanon.step",
+  ],
   "Audience use metadata only: canSee gates the audience, canChange gates deletion, and audienceUses withholds other members' names and CRM record identities": [
     "audiences.usedIn", "audiences.remove",
   ],

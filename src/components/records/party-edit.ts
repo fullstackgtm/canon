@@ -30,11 +30,12 @@ const dataOf = (cause: unknown): Record<string, unknown> | null => {
 
 export async function editParty(
   calls: PartyEditCalls,
-  args: { object: "account" | "contact"; id: string; values: Patch; idempotencyKey: string; expectedVersion?: number },
+  // `stream: null`: the caller listed the company with no stream, so only records.edit can write it.
+  args: { object: "account" | "contact"; id: string; values: Patch; idempotencyKey: string; expectedVersion?: number; stream?: string | null },
 ): Promise<PartyEdit> {
   const expected = args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {};
   let id = args.id;
-  if (args.object === "account") {
+  if (args.object === "account" && args.stream !== null) {
     try {
       const out = await calls.write({ object: "account", id, values: args.values, idempotencyKey: args.idempotencyKey, ...expected });
       if (out.status === "invalid") return { status: "invalid", errors: out.errors ?? [] };

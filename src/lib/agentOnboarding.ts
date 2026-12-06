@@ -28,7 +28,7 @@ export function agentClients(origin: string, paired = LOCAL_AUTH || CONVEX_AUTH)
       id: "claude-code",
       label: "Claude Code",
       steps: [
-        { text: "Add Canon in your terminal:", code: `claude mcp add --transport http canon ${url}` },
+        { text: "Add Canon for every folder, in your terminal:", code: `claude mcp add --scope user --transport http canon ${url}` },
         { text: "Start claude, run /mcp, pick canon and sign in in the browser." },
       ],
     },
@@ -67,11 +67,11 @@ export function starterPrompt(origin: string, domain: string | null, paired = LO
   const url = mcpUrl(origin);
   return `Set me up on Canon, our CRM at ${origin}. Work through these steps in order and stop where I need to confirm something.
 
-1. Connect. If you don't have Canon's tools yet (canon_whoami), add Canon's MCP server: streamable HTTP at ${url}, OAuth sign-in.
-   - Claude Code: run \`claude mcp add --transport http canon ${url}\`, then tell me to run /mcp and sign in.
-   - Codex: run \`codex mcp add canon --url ${url}\` and \`codex mcp login canon\`.
-   - Anything else: add an MCP server named canon with that URL.
-   Then call canon_whoami to confirm you're signed in as me, and get_docs to learn how Canon works.
+1. Connect. Do this first, before reading files or exploring anything. Canon's tools may be listed as canon_whoami or mcp__canon__canon_whoami.
+   - If you have them, go straight to the check below.
+   - If you have an mcp__canon__authenticate tool, call it and give me the sign-in link it returns.
+   - Otherwise add the server once. Claude Code: \`claude mcp add --scope user --transport http canon ${url}\` (user scope, so it works in every folder), then tell me in one line: run /mcp, pick canon, Authenticate (if canon isn't listed, restart with \`claude --continue\`). Codex: \`codex mcp add canon --url ${url}\`, then \`codex mcp login canon\`. Anything else: add a streamable HTTP MCP server named canon at ${url} with OAuth sign-in. Then end your turn; when I say I'm signed in, continue from the check below without repeating this step.
+   Check: call canon_whoami to confirm you're signed in as me, then get_docs, and go straight on to step 2.
 
 2. ICP. Check canon_icp (action "tree") and canon_research (action "status"). If nothing has been researched yet, start research on ${domainLine(domain)} with canon_research "start", and poll canon_research "session" until the ICP is ready. Summarize it for me: the companies we sell to (industry, size, region), the buyer roles, and what disqualifies an account. Ask me to confirm or correct it. Then claim the research (canon_research "claim") so its market is imported, and save the confirmed ICP with canon_icp: "import_research" saves the research's ICP, and "update" with its query line corrects it. If I name narrower targets or the people to reach, add them as segments and personas with canon_icp "add_node".
 

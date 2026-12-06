@@ -7,6 +7,7 @@ import { api } from "../../../../convex/_generated/api";
 import { MORE_TOOLS, type NavTool } from "@/components/shell/nav";
 import { toast } from "@/lib/toast";
 import { cn, getErrorMessage } from "@/lib/utils";
+import { SECTION_TONE, pageStage, type StageId } from "./recipe-modules";
 
 const btn = "inline-flex items-center gap-1 border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
 const primary = cn(btn, "border-primary bg-primary text-primary-foreground hover:bg-primary/90");
@@ -72,27 +73,24 @@ export function AddedPages({ canEdit }: { canEdit: boolean }) {
   );
 }
 
-/** Browse: the Canon pages not on the sidebar yet, as cards beside the modules, each to open or add. */
-export function AddablePages({ canEdit }: { canEdit: boolean }) {
+/**
+ * Browse: the Canon pages not on the sidebar yet, as small tiles in the modules grid (CanonModules), sized and styled
+ * like a one-page module, each to open or add.
+ */
+export function AddablePageTiles({ canEdit, stage }: { canEdit: boolean; stage: StageId }) {
   const { pages, busy, set } = useBuiltInPages();
-  if (!pages) return <div className="h-40 animate-pulse border border-border bg-muted/40" />;
-  const off = pages.filter((p) => !p.on);
-  if (!off.length) return <p className="border border-dashed border-border px-4 py-4 text-sm text-muted-foreground">Every built-in page is on the sidebar.</p>;
-  return (
-    <ul className="grid gap-3 md:grid-cols-2 xl:grid-cols-3" data-testid="addable-pages">
-      {off.map(({ tool }) => (
-        <li key={tool.id} className="flex flex-col gap-2 border border-border bg-card p-4">
-          <span className="flex items-center gap-2 text-sm font-semibold"><tool.icon className="h-3.5 w-3.5 text-muted-foreground" />{tool.label}</span>
-          <p className="text-xs leading-5 text-muted-foreground">{tool.about}</p>
-          <div className="mt-auto flex items-center justify-between gap-2 pt-2">
-            <span className="text-xs text-muted-foreground">{tool.section} · {tool.label}</span>
-            <span className="flex items-center gap-2">
-              <Link className={btn} href={tool.href}>Open</Link>
-              {canEdit && <button type="button" className={primary} disabled={busy !== null} data-testid={`add-page-${tool.id}`} onClick={() => set(tool, true)}>{busy === tool.id ? "Adding…" : "Add to sidebar"}</button>}
-            </span>
-          </div>
-        </li>
-      ))}
-    </ul>
-  );
+  if (!pages) return null;
+  return pages.filter((p) => !p.on && pageStage(p.tool.id) === stage).map(({ tool }) => (
+    <li key={tool.id} className={cn("col-span-1 flex min-w-0 flex-col gap-2 border border-t-2 border-border bg-card p-4", SECTION_TONE[tool.section] ?? "border-t-chart-4 text-chart-4")} data-testid="addable-page">
+      <span className="flex min-w-0 items-center gap-2 text-sm font-semibold text-foreground"><tool.icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />{tool.label}</span>
+      <p className="text-xs text-muted-foreground">{tool.section} › {tool.label} · built into Canon</p>
+      <div className="flex flex-wrap gap-0.5" aria-hidden="true" title="1 page"><span className="h-2 w-1.5 bg-current opacity-80" /></div>
+      <p className="text-xs text-foreground">1 page</p>
+      <p className="line-clamp-2 text-xs leading-5 text-muted-foreground" title={tool.about}>{tool.about}</p>
+      <div className="mt-auto flex flex-wrap items-center justify-end gap-2 pt-1">
+        <Link className={btn} href={tool.href}>Open</Link>
+        {canEdit && <button type="button" className={primary} disabled={busy !== null} data-testid={`add-page-${tool.id}`} onClick={() => set(tool, true)}>{busy === tool.id ? "Adding…" : "Add to sidebar"}</button>}
+      </div>
+    </li>
+  ));
 }

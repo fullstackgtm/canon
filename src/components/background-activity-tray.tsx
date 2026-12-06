@@ -19,6 +19,7 @@ import { CustomizeTray } from "@/components/customize/customize-mode";
 import { FloatingTrayDock, trayLauncherClassName, useHoverTray } from "@/components/floating-tray-dock";
 import { BugDropTray } from "@/components/bugdrop-tray";
 import { JobPhaseBars } from "@/components/job-phase-bars";
+import { AskCanonTray } from "@/components/shell/ask-canon-tray";
 
 class TrayErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
@@ -149,7 +150,7 @@ function BackgroundActivityTray() {
   );
 }
 
-/** Lower-right dock: the operator BugDrop tray and the activity tray. An error in either never takes down the dashboard. */
+/** Lower-right dock: the operator BugDrop tray, Ask Canon's threads and the activity tray. An error in either never takes down the dashboard. */
 export function BackgroundActivityDock() {
   return (
     <>
@@ -160,6 +161,9 @@ export function BackgroundActivityDock() {
       </TrayErrorBoundary>
       <TrayErrorBoundary>
         <CustomizeTray />
+      </TrayErrorBoundary>
+      <TrayErrorBoundary>
+        <AskCanonTray />
       </TrayErrorBoundary>
       <TrayErrorBoundary>
         <BackgroundActivityTray />

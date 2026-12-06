@@ -487,6 +487,7 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
     const out = await moveRecord({ write: (args) => write(args as never), edit: (args) => editRegister(args) }, { object: desc.apiName, register: desc.register, field }, row, key, crypto.randomUUID());
     if (out.problem) void toast.error(`Couldn't move ${row.title || "this record"}. ${out.problem}`);
     setBoardSaves((cur) => ({ n: cur.n + 1, saves: out.saves }));
+    return out;
   }
 
   async function saveView(asNew: boolean) {
@@ -748,6 +749,8 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
 
       {contextWaiting ? <div className="p-4 text-sm text-muted-foreground">{contextProblem || handoffProblem ? "No People request was made. Reopen the filter from its module." : "Loading filter…"}</div> : board && groupBy ? (
         <BoardView
+          // A board's pending moves and reads belong to its grouping and filters: another set starts clean.
+          key={`${groupBy.apiName}|${pipeline?.id ?? ""}|${JSON.stringify(listFilter)}`}
           object={object}
           groupBy={groupBy}
           filter={listFilter}
@@ -776,7 +779,7 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
           month={month}
           onMonth={(next) => setUrl({ month: next })}
           writable={desc.writable && !desc.readOnlyFields.includes(calendarField.apiName)}
-          onMove={(row, value) => moveCard(calendarField.apiName, row, value)}
+          onMove={async (row, value) => { await moveCard(calendarField.apiName, row, value); }}
           saves={boardSaves}
         />
       ) : grouped && tableGroup ? (

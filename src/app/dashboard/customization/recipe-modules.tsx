@@ -142,7 +142,7 @@ function ModuleRow({ m, status: { fromCanon, update }, canEdit, busy, grants, on
  * The modules Canon ships (docs/modules.md, "Modules Canon ships"), to browse: installed in one click with no
  * GitHub, and upgraded on the install screen once Canon ships a newer build.
  */
-export function CanonModules({ onUpgrade }: { onUpgrade: (source: string) => void }) {
+export function CanonModules({ onUpgrade, builtIn }: { onUpgrade: (source: string) => void; builtIn?: (stage: StageId) => ReactNode }) {
   const view = useQuery(api.modules.examples);
   const previewInstall = useAction(api.modules.previewInstall);
   const install = useAction(api.modules.install);
@@ -173,27 +173,63 @@ export function CanonModules({ onUpgrade }: { onUpgrade: (source: string) => voi
 
   // Heaviest first, so the dense grid packs the large and medium tiles above the small ones.
   const examples = [...view.examples].sort((a, b) => SIZE_ORDER[a.heft.size] - SIZE_ORDER[b.heft.size] || b.heft.pages - a.heft.pages);
+  // Early funnel first; each stage starts collapsed, with how many modules it holds.
   return (
-    <ul className="grid grid-flow-row-dense grid-cols-2 gap-3 md:grid-cols-4">
-      {examples.map((x) => (
-        <ModuleTile key={x.slug} x={x} ready={readiness === undefined ? undefined : readiness?.[x.slug] ?? null}>
-          {!x.installed && view.canEdit && (
-            <button type="button" className={primary} disabled={busy !== null} onClick={() => void installNow(x.source)}>{busy === x.source ? "Installing…" : "Install"}</button>
-          )}
-          {x.installed && !x.installed.fromCanon && <span className={tag} title="Uninstall the GitHub copy (its data stays), then install Canon's build here.">Installed from GitHub</span>}
-          {x.installed?.fromCanon && x.installed.current && <span className={cn(tag, "border-primary text-primary")}>Installed</span>}
-          {x.installed?.fromCanon && !x.installed.current && view.canEdit && (
-            <button type="button" className={primary} onClick={() => onUpgrade(x.source)}><ArrowUpCircle className="h-3.5 w-3.5" />Update to v{x.version}</button>
-          )}
-        </ModuleTile>
-      ))}
-    </ul>
+    <div className="space-y-2">
+      {STAGES.map((stage) => {
+        const count = examples.filter((x) => asStage(x.stage) === stage.id).length;
+        return (
+          <details key={stage.id} className="group/stage border border-border bg-card" data-testid={`stage-${stage.id}`}>
+            <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-3 [&::-webkit-details-marker]:hidden">
+              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform group-open/stage:rotate-90" />
+              <span className="text-sm font-semibold">{stage.title}</span>
+              <span className="text-xs tabular-nums text-muted-foreground">{plural(count, "module")}</span>
+              <span className="hidden text-xs text-muted-foreground sm:inline">· {stage.note}</span>
+            </summary>
+            <ul className="grid grid-flow-row-dense grid-cols-2 gap-3 border-t border-border p-3 md:grid-cols-4">
+              {examples.filter((x) => asStage(x.stage) === stage.id).map((x) => (
+                <ModuleTile key={x.slug} x={x} ready={readiness === undefined ? undefined : readiness?.[x.slug] ?? null}>
+                  {!x.installed && view.canEdit && (
+                    <button type="button" className={primary} disabled={busy !== null} onClick={() => void installNow(x.source)}>{busy === x.source ? "Installing…" : "Install"}</button>
+                  )}
+                  {x.installed && !x.installed.fromCanon && <span className={tag} title="Uninstall the GitHub copy (its data stays), then install Canon's build here.">Installed from GitHub</span>}
+                  {x.installed?.fromCanon && x.installed.current && <span className={cn(tag, "border-primary text-primary")}>Installed</span>}
+                  {x.installed?.fromCanon && !x.installed.current && view.canEdit && (
+                    <button type="button" className={primary} onClick={() => onUpgrade(x.source)}><ArrowUpCircle className="h-3.5 w-3.5" />Update to v{x.version}</button>
+                  )}
+                </ModuleTile>
+              ))}
+              {builtIn?.(stage.id)}
+            </ul>
+          </details>
+        );
+      })}
+    </div>
   );
 }
 
+/**
+ * Browse groups Canon's modules and built-in pages by where they sit in the sales lifecycle, early funnel first.
+ * Anything without a known stage falls under "Across the funnel".
+ */
+export const STAGES = [
+  { id: "plan", title: "Plan and target", note: "Who to sell to, how big the market is, and what the team aims for." },
+  { id: "prospect", title: "Prospect and engage", note: "Reaching people: inbound, outbound, ads, calls and visits." },
+  { id: "deals", title: "Work deals", note: "Meetings, deal rooms, rep prep and the forecast." },
+  { id: "close", title: "Close and pay", note: "Why deals were won or lost, and what reps earn." },
+  { id: "customers", title: "Customers", note: "After the sale: health, renewals and expansion." },
+  { id: "across", title: "Across the funnel", note: "Agents, fields, reports and admin that serve every stage." },
+] as const;
+export type StageId = (typeof STAGES)[number]["id"];
+
+/** Canon's own pages; each module's stage comes from its browse.json, through api.modules.examples. */
+const PAGE_STAGE: Record<string, StageId> = { icps: "plan", audiences: "prospect", linkedin: "prospect" };
+export const pageStage = (pageId: string): StageId => PAGE_STAGE[pageId] ?? "across";
+export const asStage = (stage: string): StageId => (STAGES.some((s) => s.id === stage) ? stage as StageId : "across");
+
 const SIZE_ORDER = { large: 0, medium: 1, small: 2 } as const;
 /** A nav section's colour, on the tile's top edge and its page ticks. */
-const SECTION_TONE: Record<string, string> = { CRM: "border-t-chart-1 text-chart-1", Activity: "border-t-chart-2 text-chart-2", Work: "border-t-chart-3 text-chart-3" };
+export const SECTION_TONE: Record<string, string> = { CRM: "border-t-chart-1 text-chart-1", Activity: "border-t-chart-2 text-chart-2", Work: "border-t-chart-3 text-chart-3" };
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /**

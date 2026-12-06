@@ -24,6 +24,7 @@ export const gtmParityBaseline: Readonly<Record<string, GtmParityReason>> = {
   "api.leadConversion.preview": "read",
   "api.linkedinCadences.previewEnroll": "read",
   "api.marketSize.facets": "read",
+  "api.records.chart": "read",
   "api.records.list": "read",
   "api.records.listContacts": "read",
   "api.researchAgentActions.previewRun": "read",
