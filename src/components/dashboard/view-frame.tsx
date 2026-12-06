@@ -14,7 +14,8 @@ export type ViewAction = {
 } & ({ onClick: () => void; href?: never } | { href: string; onClick?: never });
 
 export function ViewFrame({ title, description, actions = [], secondaryActions, controls, filterReset, compact = false, children }: {
-  title: string; description?: string; compact?: boolean; actions?: ViewAction[]; secondaryActions?: ReactNode; controls?: ReactNode;
+  title: string; description?: string; compact?: boolean; actions?: ViewAction[]; secondaryActions?: ReactNode;
+  controls?: ReactNode | ((clearFilters: ReactNode) => ReactNode);
   filterReset?: { onClick: () => void; disabled?: boolean }; children: ReactNode;
 }) {
   const orderedActions = [...actions.filter((action) => !action.primary), ...actions.filter((action) => action.primary)];
@@ -24,6 +25,7 @@ export function ViewFrame({ title, description, actions = [], secondaryActions, 
     })),
     ...(filterReset ? [{ id: `${title}-clear-filters`, label: "Clear filters", run: filterReset.onClick, disabled: filterReset.disabled, group: title }] : []),
   ]);
+  const clearFilters = filterReset && <button type="button" className="view-action view-frame-filter-reset" disabled={filterReset.disabled} onClick={filterReset.onClick}>Clear filters</button>;
   return <div className={compact ? "view-frame view-frame-compact" : "view-frame"}>
     <header className="view-frame-header">
       <div className="view-frame-title-row">
@@ -43,8 +45,9 @@ export function ViewFrame({ title, description, actions = [], secondaryActions, 
       {description && <p className="view-frame-description max-w-[72ch] text-sm text-muted-foreground">{description}</p>}
     </header>
     {(controls || filterReset) && <div className="view-frame-controls">
-      {controls && <div className="view-frame-filter-content">{controls}</div>}
-      {filterReset && <button type="button" className="view-action view-frame-filter-reset" disabled={filterReset.disabled} onClick={filterReset.onClick}>Clear filters</button>}
+      {typeof controls === "function"
+        ? <div className="view-frame-filter-content">{controls(clearFilters)}</div>
+        : <>{controls && <div className="view-frame-filter-content">{controls}</div>}{clearFilters}</>}
     </div>}
     <div className="view-frame-content">{children}</div>
   </div>;

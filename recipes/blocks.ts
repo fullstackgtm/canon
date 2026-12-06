@@ -10,8 +10,15 @@ import type { PageSection } from "./kernel.ts";
 
 export const PAGE_OBJECTS = ["deal", "account", "contact"] as const;
 export type PageObject = (typeof PAGE_OBJECTS)[number];
-export type PageKind = PageObject | "workspace" | "custom";
-export const pageKind = (target: string): PageKind => (PAGE_OBJECTS as readonly string[]).includes(target) ? target as PageObject : isCustomObjectName(target) ? "custom" : "workspace";
+export const LIST_FILTERS = {
+  accounts: { segment: "Segment", icp: "ICP", status: "Status", minFit: "Min fit", sort: "Sort" },
+  contacts: { sort: "Sort", field: "Column" },
+  deals: { status: "Status", owner: "Owner", type: "Type", pipeline: "Pipeline", stage: "Stage", group: "Group", closeDate: "Close date" },
+} as const;
+export type ListPage = keyof typeof LIST_FILTERS;
+export const isListPage = (target: string): target is ListPage => Object.hasOwn(LIST_FILTERS, target);
+export type PageKind = PageObject | ListPage | "workspace" | "custom";
+export const pageKind = (target: string): PageKind => (PAGE_OBJECTS as readonly string[]).includes(target) ? target as PageObject : isListPage(target) ? target : isCustomObjectName(target) ? "custom" : "workspace";
 export const PANELS = { draftPanel: "plan" } as const;
 
 const ACTION_CATALOG = {
@@ -184,6 +191,8 @@ export const RECORD_PROPS = /* @__PURE__ */ (() => {
   const fields = z.array(fieldName).min(1).max(30);
   const title = z.string().trim().min(1).max(80);
   return {
+    listToolbar: z.strictObject({ filters: z.array(fieldName).max(30).optional(), searchPlaceholder: title.optional() }),
+    listChart: z.strictObject({ enabled: z.boolean().optional(), axis: z.enum(["auto", "size", "heat"]).optional() }),
     highlights: z.strictObject({ fields: z.array(fieldName).max(7).optional(), actions: z.array(highlightAction).max(5).optional() }),
     path: z.strictObject({ field: fieldName.optional(), change: z.boolean().optional() }),
     warmPaths: z.strictObject({}),
@@ -222,7 +231,10 @@ function recordBlock<K extends RecordBlock, const O extends Partial<Record<PageK
 }
 
 /** Object ranks preserve the existing add-menu and grammar order, independently of catalog order. */
+const listPages = { accounts: 1, contacts: 1, deals: 1 } as const;
 export const BLOCKS = {
+  listToolbar: /* @__PURE__ */ recordBlock("listToolbar", 1, "Toolbar", "Search and choose which filters to show, in order.", listPages),
+  listChart: /* @__PURE__ */ recordBlock("listChart", 2, "Chart", "A chart of the records in this list.", listPages),
   warmPaths: /* @__PURE__ */ recordBlock("warmPaths", 49, "Warm paths", "Shared employment introductions through your team.", { contact: 49 }),
   highlights: /* @__PURE__ */ recordBlock("highlights", 40, "Highlights", "Record title, key fields and permitted record actions."),
   path: /* @__PURE__ */ recordBlock("path", 41, "Path", "Ordered picklist steps and an optional Change stage control."),
@@ -300,6 +312,12 @@ export function activityComposerKinds(object: PageKind) {
 
 export function parseRecordProps<K extends RecordBlock>(component: K, input: unknown, object: PageKind): RecordProps<K> {
   const result = RECORD_PROPS[component].parse(input === undefined ? {} : input) as RecordProps<K>;
+  if ("filters" in result && result.filters && isListPage(object)) {
+    if (new Set(result.filters).size !== result.filters.length || result.filters.some((key) => !Object.hasOwn(LIST_FILTERS[object], key))) {
+      throw new Error(`List filters must be distinct keys from: ${Object.keys(LIST_FILTERS[object]).join(", ")}`);
+    }
+  }
+  if ("axis" in result && result.axis && object !== "accounts") throw new Error("The vertical axis is configurable on Accounts only");
   if ("actions" in result && result.actions) {
     const allowed = BLOCKS[component].actions.filter((action) => action.object === object);
     for (const id of result.actions) if (!allowed.some((action) => action.id === id)) throw new Error(`${id} cannot run in ${component} on ${object}`);

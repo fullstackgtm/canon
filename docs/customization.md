@@ -32,18 +32,26 @@ agent's budget and Slack mode, and integration field mappings.
 
 ## The page
 
-Two tabs, one per job.
+Two tabs, one per job. Browse opens first.
 
-- **Applied** is what the workspace runs now: counts (modules on, pages
-  changed, theme, packages), then **Modules** (on or off, version, Canon or
-  GitHub, a newer Canon build), **Pages** (each Canon page a package changed,
-  and each module's pages), **Every page** (theme, navigation, data model,
-  pipelines) and **Packages**. Every row has one primary action: Open, Turn on,
-  Update, Customize or Edit; the rest sits in its details or its More menu.
-  Pages as Canon ships them fold behind one line.
-- **Browse** (`?tab=browse`) is what to add: Canon's modules, what installed
+- **Browse** is what to add: Canon's modules, each tile sized by what it adds
+  and showing how ready it is on this workspace's data, what installed
   packages offer that isn't on yet, and installing a module or a package from
   GitHub, public or from a connected private account.
+- **Your workspace** (`?tab=applied`) is what the workspace runs now, drawn as
+  the layers Canon builds every page from. A higher layer wins on the pages it
+  touches:
+  1. **Your changes** (only you): your pencil versions of pages and your own
+     pages, each with Open, Edit and Reset or Delete, and Promote for an admin.
+  2. **Teammates' changes** (admins and managers only): each person's pencil
+     versions, to promote to the workspace.
+  3. **Modules** (everyone): on or off, version, Canon or GitHub, a newer
+     build, and the pages each adds.
+  4. **Workspace changes** (everyone): each Canon page a package changed, the
+     workspace's own pages, then theme, pages, navigation, data model and
+     pipelines.
+  5. **Canon's defaults** (everyone): the pages as Canon ships them, and the
+     packages behind every layer, each folded behind one line.
 
 A page counts as changed when one of its points runs something other than what
 a new workspace starts with. `src/app/dashboard/customization/page-map.ts`

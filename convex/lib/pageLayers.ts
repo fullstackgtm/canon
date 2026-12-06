@@ -1,3 +1,4 @@
+import { isListPage } from "../../recipes/blocks.ts";
 import { ConvexError } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
@@ -36,7 +37,7 @@ function withRecordPage(markdown: string, target?: PageTarget) {
 export async function pageBase(ctx: Pick<QueryCtx, "db">, orgId: Id<"organizations">, recipeId: string, target?: PageTarget) {
   if (target?.point === "deal.page") recipeId = (await orgRecipe(ctx, orgId)).recipe.id;
   else if (target?.point === "account.page" || target?.point === "contact.page" || target?.point === "workspace.pages") {
-    recipeId = (await enabledFor(ctx, orgId, target.point)).find((e) => e.contribution.key === target.key)?.recipe.id ?? recipeId;
+    recipeId = (await enabledFor(ctx, orgId, target.point)).find((e) => e.contribution.key === target.key)?.recipe.id ?? (target.point === "workspace.pages" && isListPage(target.key) ? "canon-base" : recipeId);
   }
   const first = (FIRST_PARTY_MARKDOWN as Record<string, string>)[recipeId];
   if (first) return { recipeId, markdown: withRecordPage(first, target), revision: null };

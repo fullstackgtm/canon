@@ -8,6 +8,7 @@ import { Archive, ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, Download, Extern
 import { api } from "../../../../convex/_generated/api";
 import { EmptyState, LoadingRows, ViewFrame } from "@/components/dashboard";
 import { CsvImport } from "@/components/records/csv-import";
+import { useListPageBlocks } from "@/components/records/list-page-blocks";
 import { CallSuggestions } from "@/components/crm/call-suggestions";
 import { DealGapScan } from "@/components/crm/deal-gaps";
 import { DealCreateDialog } from "@/components/records/deal-create";
@@ -138,6 +139,7 @@ export default function DealsPage() {
 }
 
 function DealsView() {
+  const listBlocks = useListPageBlocks("deals", "Search deal or account");
   const plural = useObjectLabels()("deal")!.pluralLabel;
   const me = useQuery(api.users.me);
   const [state, setState] = useListFilters("deals", me?._id, LIST_DEFAULTS, {
@@ -397,65 +399,87 @@ function DealsView() {
         )}
       </span>
       {canCreate && <CsvImport object="deal" label="deals" className="view-action" />}
-    </>} filterReset={{ onClick: () => setState({ ...DEAL_FILTER_DEFAULTS, sort: LIST_DEFAULTS.sort, owner: "", type: "", pipeline: "", stage: "", group: "", from: "", to: "", range: "", grain: "" }), disabled: isDefaultDealFilter(state) && state.sort === LIST_DEFAULTS.sort && !state.owner && !state.type && !state.pipeline && !state.stage && !state.group && !state.from && !state.to && !state.grain }} controls={<div className="flex flex-col gap-2">
-        {/* Status and search share a row with the bar's trailing actions (Board, Archived, Clear filters); the filters sit below. */}
-        <div className="flex items-center gap-2">
-          <div role="radiogroup" aria-label="Deal status" className="flex h-8 border border-border text-xs">
-            {DEAL_STATUSES.map((s) => (
-              <button
-                key={s.key}
-                role="radio"
-                aria-checked={state.status === s.key}
-                onClick={() => setState({ status: s.key })}
-                className={cn("h-full px-2.5", state.status === s.key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground")}
-              >
-                {s.label}
-              </button>
-            ))}
-          </div>
-          <input
-            aria-label="Search deals"
-            value={state.q ?? ""}
-            onChange={(event) => setState({ q: event.target.value })}
-            placeholder="Search deal or account"
-            className="h-8 w-40 border border-border bg-background px-2.5 text-xs placeholder:text-muted-foreground"
-          />
-          <span className="ml-auto flex shrink-0 items-center gap-2">
-            {/* The view: this list or the board, as a segmented control like the status one, the current view filled. */}
-            <span role="group" aria-label="View" className="flex h-8 border border-border text-xs">
-              {/* The current view is muted, not green: green stays for primary actions. */}
-              <span aria-current="page" className="flex h-full items-center gap-1.5 border-r border-border bg-muted px-2.5 font-medium text-foreground"><List aria-hidden className="h-3.5 w-3.5" />List</span>
-              <Link href="/dashboard/records/deal?layout=board" className="flex h-full items-center gap-1.5 px-2.5 text-muted-foreground hover:text-foreground">
-                <KanbanSquare aria-hidden className="h-3.5 w-3.5" />Board
-              </Link>
-            </span>
-            {canArchive && (
-              <Link href="/dashboard/records/deal?bin=1" className="view-action">
-                <Archive className="h-3.5 w-3.5" /> Archived
-              </Link>
-            )}
+    </>} filterReset={{ onClick: () => setState({ ...DEAL_FILTER_DEFAULTS, sort: LIST_DEFAULTS.sort, owner: "", type: "", pipeline: "", stage: "", group: "", from: "", to: "", range: "", grain: "" }), disabled: isDefaultDealFilter(state) && state.sort === LIST_DEFAULTS.sort && !state.owner && !state.type && !state.pipeline && !state.stage && !state.group && !state.from && !state.to && !state.grain }} controls={(clearFilters) => (
+      listBlocks.toolbar({
+        search: { label: "Search deals", value: state.q, onChange: (q) => setState({ q }) },
+        actions: <>
+          <span role="group" aria-label="View" className="flex h-8 border border-border text-xs">
+            <span aria-current="page" className="flex h-full items-center gap-1.5 border-r border-border bg-muted px-2.5 font-medium text-foreground"><List aria-hidden className="h-3.5 w-3.5" />List</span>
+            <Link href="/dashboard/records/deal?layout=board" className="flex h-full items-center gap-1.5 px-2.5 text-muted-foreground hover:text-foreground">
+              <KanbanSquare aria-hidden className="h-3.5 w-3.5" />Board
+            </Link>
           </span>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <SelectField aria-label="Filter by owner" value={state.owner} onValueChange={(v) => { setState({ owner: v }); setShown(PAGE); }}
-            options={[{ value: "", label: "All owners" }, ...owners.map(([id, name]) => ({ value: id, label: id ? name : "Unassigned" }))]} />
-          <SelectField aria-label="Filter by deal type" value={state.type} onValueChange={(v) => { setState({ type: v }); setShown(PAGE); }}
-            options={[{ value: "", label: "All types" }, ...typeOptions.map((o) => ({ value: o.value, label: o.label }))]} />
-          {(pipelines?.length ?? 0) > 1 && (
-            <SelectField aria-label="Filter by pipeline" value={state.pipeline} onValueChange={(v) => { setState({ pipeline: v, stage: "" }); setShown(PAGE); }}
-              options={[{ value: "", label: "All pipelines" }, ...pipelines!.map((p) => ({ value: p.name, label: p.name }))]} />
+          {canArchive && (
+            <Link href="/dashboard/records/deal?bin=1" className="view-action">
+              <Archive className="h-3.5 w-3.5" /> Archived
+            </Link>
           )}
-          {stageChoices.length > 0 && (
-            <SelectField aria-label="Filter by stage" value={state.stage} onValueChange={(v) => { setState({ stage: v }); setShown(PAGE); }}
-              options={[{ value: "", label: "All stages" }, ...stageChoices]} />
-          )}
-          <DateRangeInput label="Close date" fiscalYearStartMonth={fiscalStart} value={state.from || state.to ? { from: state.from || null, to: state.to || null, label: state.range || undefined } : null}
-            onChange={(r) => { setState({ from: r?.from ?? "", to: r?.to ?? "", range: r?.label ?? "" }); setShown(PAGE); }} />
-          <SelectField aria-label="Group by" value={state.group} onValueChange={(v) => setState({ group: v })} options={GROUPS.filter((g) => g.value !== "pipeline" || (pipelines?.length ?? 0) > 1)} />
-        </div>
-      </div>}>
+        </>,
+        clearFilters,
+        filters: [
+          { key: "status", label: "Status", ariaLabel: "Deal status", value: state.status || DEAL_FILTER_DEFAULTS.status, onChange: (status) => setState({ status }),
+            options: DEAL_STATUSES.map(({ key, label }) => ({ value: key, label })) },
+          { key: "owner", label: "Owner", ariaLabel: "Filter by owner", value: state.owner, onChange: (owner) => { setState({ owner }); setShown(PAGE); },
+            options: [{ value: "", label: "All owners" }, ...owners.map(([id, name]) => ({ value: id, label: id ? name : "Unassigned" }))] },
+          { key: "type", label: "Type", ariaLabel: "Filter by deal type", value: state.type, onChange: (type) => { setState({ type }); setShown(PAGE); },
+            options: [{ value: "", label: "All types" }, ...typeOptions.map((o) => ({ value: o.value, label: o.label }))] },
+          ...((pipelines?.length ?? 0) > 1 ? [{
+            key: "pipeline", label: "Pipeline", ariaLabel: "Filter by pipeline", value: state.pipeline,
+            onChange: (pipeline: string) => { setState({ pipeline, stage: "" }); setShown(PAGE); },
+            options: [{ value: "", label: "All pipelines" }, ...pipelines!.map((p) => ({ value: p.name, label: p.name }))],
+          }] : []),
+          ...(stageChoices.length > 0 ? [{
+            key: "stage", label: "Stage", ariaLabel: "Filter by stage", value: state.stage,
+            onChange: (stage: string) => { setState({ stage }); setShown(PAGE); },
+            options: [{ value: "", label: "All stages" }, ...stageChoices],
+          }] : []),
+          { key: "group", label: "Group", ariaLabel: "Group by", value: state.group, onChange: (group) => setState({ group }),
+            options: GROUPS.filter((g) => g.value !== "pipeline" || (pipelines?.length ?? 0) > 1) },
+          { key: "closeDate", control: <DateRangeInput className="min-w-0 max-w-full" label="Close date" fiscalYearStartMonth={fiscalStart}
+            value={state.from || state.to ? { from: state.from || null, to: state.to || null, label: state.range || undefined } : null}
+            onChange={(r) => { setState({ from: r?.from ?? "", to: r?.to ?? "", range: r?.label ?? "" }); setShown(PAGE); }} /> },
+        ],
+      })
+    )}>
       <CallSuggestions className="mb-2" />
 
+      {listBlocks.chart(rows?.length ? <UniverseChart
+        object="deal"
+        view="cold"
+        title={dealTime.touched ? "Going cold" : "Closing"}
+        note={dealTime.touched ? undefined : "Days until each deal's close date. Once your plays record touches, this shows days since the last one."}
+        time={dealTime.touched ? { mode: "since", label: "last touch" } : { mode: "until", label: "closes" }}
+        rings={dealRings.rings}
+        // Deal records open by their ledger stream, as the table's links do; a deal not yet on the ledger has no record page.
+        points={rows.flatMap((d) => !d.streamId ? [] : [{
+          id: d.streamId, name: d.name, ring: dealRings.ringOf(stageText(d) || "No stage"), weight: d.amount === undefined ? undefined : d.amount / 100,
+          at: dealTime.touched ? touches?.get(d.streamId) : dealTime.closeAt(d.closeDate),
+        }])}
+        extra={chart && ((chart.subtotals.length || chart.groups.length) > 1 || state.grain !== "") ? { id: "value", label: "Value over time", node: (
+          <div aria-label="Deal value over time">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 pt-1.5 text-xs">
+                <span className="whitespace-nowrap font-medium text-foreground">
+                  {chart.measureLabels[0].replace(/^Amount/, "Deal value")} by {chart.keyLabels[0].toLowerCase()}
+                </span>
+                {stageLegend && (
+                  <ul aria-label="Stages" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
+                    {stageLegend.map((st) => (
+                      <li key={st.label} className="flex items-center gap-1.5"><span aria-hidden className="size-3 shrink-0" style={{ background: st.color }} />{st.label}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              <span className="flex items-center gap-2">
+                <SelectField aria-label="Time grain" value={state.grain} onValueChange={(v) => setState({ grain: v })} options={GRAINS} />
+                <SelectField aria-label="Split by" value={split} onValueChange={pickSplit} options={SPLITS} />
+              </span>
+            </div>
+            <ReportChart p={chart} kind="column" height={150} tightAxis caption={false} seriesStyle={stageStyle} maxBarWidth={72}
+              display={split !== "none" ? { stacked: true, labels: true, ...(stageLegend ? { legend: "none" as const } : {}) } : { labels: true }} />
+          </div>
+        ) } : undefined}
+      /> : null)}
       {rows === null ? (
         <LoadingRows />
       ) : rows.length === 0 ? (
@@ -467,43 +491,6 @@ function DealsView() {
         />
       ) : (
         <>
-          <UniverseChart
-            object="deal"
-            view="cold"
-            title={dealTime.touched ? "Going cold" : "Closing"}
-            note={dealTime.touched ? undefined : "Days until each deal's close date. Once your plays record touches, this shows days since the last one."}
-            time={dealTime.touched ? { mode: "since", label: "last touch" } : { mode: "until", label: "closes" }}
-            rings={dealRings.rings}
-            // Deal records open by their ledger stream, as the table's links do; a deal not yet on the ledger has no record page.
-            points={rows.flatMap((d) => !d.streamId ? [] : [{
-              id: d.streamId, name: d.name, ring: dealRings.ringOf(stageText(d) || "No stage"), weight: d.amount === undefined ? undefined : d.amount / 100,
-              at: dealTime.touched ? touches?.get(d.streamId) : dealTime.closeAt(d.closeDate),
-            }])}
-            extra={chart && ((chart.subtotals.length || chart.groups.length) > 1 || state.grain !== "") ? { id: "value", label: "Value over time", node: (
-              <div aria-label="Deal value over time">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 pt-1.5 text-xs">
-                    <span className="whitespace-nowrap font-medium text-foreground">
-                      {chart.measureLabels[0].replace(/^Amount/, "Deal value")} by {chart.keyLabels[0].toLowerCase()}
-                    </span>
-                    {stageLegend && (
-                      <ul aria-label="Stages" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
-                        {stageLegend.map((st) => (
-                          <li key={st.label} className="flex items-center gap-1.5"><span aria-hidden className="size-3 shrink-0" style={{ background: st.color }} />{st.label}</li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                  <span className="flex items-center gap-2">
-                    <SelectField aria-label="Time grain" value={state.grain} onValueChange={(v) => setState({ grain: v })} options={GRAINS} />
-                    <SelectField aria-label="Split by" value={split} onValueChange={pickSplit} options={SPLITS} />
-                  </span>
-                </div>
-                <ReportChart p={chart} kind="column" height={150} tightAxis caption={false} seriesStyle={stageStyle} maxBarWidth={72}
-                  display={split !== "none" ? { stacked: true, labels: true, ...(stageLegend ? { legend: "none" as const } : {}) } : { labels: true }} />
-              </div>
-            ) } : undefined}
-          />
           <div className="overflow-x-auto border border-border">
             <table className="w-full text-sm">
               <thead className="bg-muted/50 text-left text-xs font-medium text-muted-foreground">

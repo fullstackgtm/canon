@@ -1,4 +1,4 @@
-import { componentsOf, isRecordBlock, parseRecordProps, pageKind as kindOfPage, type PageKind } from "./blocks.ts";
+import { isListPage, componentsOf, isRecordBlock, parseRecordProps, pageKind as kindOfPage, type PageKind } from "./blocks.ts";
 import { isComponentOf } from "./kernel.ts";
 import { validPageSlug, PAGE_ICONS } from "./pages.ts";
 import { isDataComponent, validateDataQuery } from "./data.ts";
@@ -180,9 +180,14 @@ const ACTION = obj({
 
 /** An object's page: sections of its own components; only a deal's sections pick stages. */
 const pageCheck = (object: PageKind, min: number) => list(obj({
-  props: json(16_384), query: json(16_384), component: oneOf(object === "workspace" ? [...componentsOf(object), ...componentsOf("custom")] : componentsOf(object)), title: str(1, 80), fields: list(str(1, 80, /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)*$/, "a field name"), 200),
+  props: json(16_384), query: json(16_384), component: oneOf(componentsOf(object)), title: str(1, 80), fields: list(str(1, 80, /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)*$/, "a field name"), 200),
   ...(object === "deal" ? { when: obj({ stage: subset(DEAL_STAGES), notStage: subset(DEAL_STAGES) }, ["stage", "notStage"]) } : {}), collapsed: bool, show: subset([...new Set(Object.values(PARTS).flat())]), actions: list(ACTION, 30),
 }, ["props", "query", "title", "fields", "when", "collapsed", "show", "actions"]), 30, min);
+
+const workspacePageCheck: Check = (value, path, errors) => {
+  const kind = isRecord(value) && typeof value.slug === "string" ? kindOfPage(value.slug) : "workspace";
+  obj({ slug: str(1, 80), title: str(1, 80), icon: str(1, 40), nav: oneOf(["main", "hidden"]), sections: pageCheck(kind, 0) }, ["icon"])(value, path, errors);
+};
 
 function checkRecordProps(section: PageSpec[number], kind: PageKind) {
   if (isRecordBlock(section.component)) {
@@ -201,7 +206,7 @@ const MANIFEST = obj({
   permissions: obj({ read: subset(RECIPE_OBJECTS), slots: subset(POINT_IDS), llm: oneOf(["owner", "none"]), sources: subset(RECIPE_SOURCES) }),
   settingsSchema: list(descriptor, 100),
   defaults: dict(any, 100),
-  workspacePages: list(obj({ slug: str(1, 80), title: str(1, 80), icon: str(1, 40), nav: oneOf(["main", "hidden"]), sections: pageCheck("workspace", 0) }, ["icon"]), 100),
+  workspacePages: list(workspacePageCheck, 100),
   layouts: any,
   dealPage: pageCheck("deal", 0),
   accountPage: pageCheck("account", 0),
@@ -244,7 +249,7 @@ function crossChecks(m: Manifest, errors: string[], timed: boolean) {
   const pageSlugs = new Set<string>();
   for (const p of m.workspacePages ?? []) {
     const kind = kindOfPage(p.slug);
-    if ((kind === "custom" ? p.nav !== "hidden" : !validPageSlug(p.slug)) || pageSlugs.has(p.slug)) errors.push(`invalid or duplicate page slug ${p.slug}`);
+    if ((kind === "custom" || isListPage(p.slug) ? p.nav !== "hidden" : !validPageSlug(p.slug)) || pageSlugs.has(p.slug)) errors.push(`invalid or duplicate page slug ${p.slug}`);
     pageSlugs.add(p.slug);
     if (p.icon && !(PAGE_ICONS as readonly string[]).includes(p.icon)) errors.push(`invalid page icon ${p.icon}`);
     p.sections.forEach((s) => {
@@ -256,7 +261,8 @@ function crossChecks(m: Manifest, errors: string[], timed: boolean) {
       catch (e) { errors.push(String(e)); }
       for (const a of s.actions ?? []) errors.push(...actionProblems(a, s.component, kind).map((p) => p.message));
     });
-    if (m.layouts?.[p.slug]) try { validateTree(m.layouts[p.slug]!, pageKeys(p.sections)); } catch (e) { errors.push(String(e)); }
+    if (isListPage(p.slug) && m.layouts?.[p.slug]) errors.push("list blocks have fixed positions on the list page");
+    else if (m.layouts?.[p.slug]) try { validateTree(m.layouts[p.slug]!, pageKeys(p.sections)); } catch (e) { errors.push(String(e)); }
   }
   const keys = m.settingsSchema.map((d) => d.key);
   if (new Set(keys).size !== keys.length) errors.push("settingsSchema describes a setting twice");

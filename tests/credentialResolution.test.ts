@@ -48,6 +48,7 @@ const CREDENTIAL_TABLES: Record<string, string> = {
   moduleVisitors: "an outside visitor's session on a module share (lib/modules/visitors.ts)",
   moduleVisitCodes: "an outside visitor's email code on a module share (lib/modules/visitors.ts)",
   moduleFiles: "a file an outside visitor uploaded to a module share",
+  reportViews: "a shared report link: it serves a saved snapshot and acts as no member; a workspace-only link also needs a signed-in member of the same org (reportViews.ts read, getCurrentUser)",
   githubRecipeSetupStates: "a one-time state bound to the signed-in member who started the GitHub setup (githubRecipes.ts ownState)",
   agentWebhooks: "signs what an agent's webhook receives; it names no member",
   automationWebhookSecrets: "signs what starts an automation rule; the run acts as its approver, refused once they leave (automations.ts startOnDemand)",

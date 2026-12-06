@@ -315,7 +315,7 @@ export const CANON_FIELDS = {
   recording: ["consent", "internalRecording", "internalDomains", "retentionDays", "region"],
   targets: ["year", "fyStart", "coverage", "total", "months", "repMonths", "teamMonths", "repTeam"],
   companies: ["name", "domain", "industry", "employees", "annualRevenue", "country", "city", "status", "ownerId"],
-  people: ["name", "title", "email", "phone", "linkedinUrl", "companyId", "ownerId", "lifecycleStage", "suppression"],
+  people: ["name", "title", "email", "phone", "additionalEmails", "additionalPhones", "linkedinUrl", "companyId", "ownerId", "lifecycleStage", "suppression"],
   activities: ["kind", "activityKind", "source", "href", "at", "date", "ownerId", "dealId", "companyId", "personId", "subject", "status", "dueDate", "direction", "outcome", "durationSeconds", "text", "transcript", "insights"],
   /** A person's touches from their observations: email, LinkedIn, deal room visits and cold-email replies, never their text. */
   observations: ["personId", "at", "channel", "event", "direction"],
@@ -428,6 +428,8 @@ export const CANON_READS = {
    * as `{ id, createdAt, source, count, withEmail, pages }`. Without `module`, one of this module's own interfaces.
    */
   "people.snapshot": { object: "people", args: { module: "string", provide: "string", key: "string" }, optional: ["module"] },
+  /** Caller-visible members of a Canon audience, projected to granted fields; refuses above limit. */
+  "audiences.people": { object: "people", args: { audience: "string" } },
   /** One record: caller-visible count, withEmail, customVariables and computedAt for the doc, frozen nowhere. */
   "people.count": { object: "people", args: { module: "string", provide: "string", key: "string" }, optional: ["module"] },
   /** One page (0-based, `SNAPSHOT_PAGE` people) of a snapshot this module took, as people records. */

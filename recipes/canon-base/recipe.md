@@ -1,11 +1,11 @@
 ---
 id: canon-base
-version: 1.5.0
+version: 1.6.0
 title: Canon defaults
 description: "Canon's own way of working: the deal's record in sections, the reports and dashboards every workspace starts with, its forecast, customer health, lead scoring, ICP fit, signal heat, hygiene audit, calls and target account models, and the sidebar's pages."
 author: { org: canon, kind: canon }
 engines: { canon: "3" }
-contributes: [deal.page, account.page, contact.page, templates.reports, templates.dashboards, forecast.model, health.model, scoring.lead, scoring.fit, signals.heat, hygiene.policy, calls.model, abm.model, workspace.nav]
+contributes: [deal.page, account.page, contact.page, templates.reports, templates.dashboards, forecast.model, health.model, scoring.lead, scoring.fit, signals.heat, hygiene.policy, calls.model, abm.model, workspace.nav, workspace.pages]
 permissions: { read: [deal, account, contact], llm: none, sources: [] }
 ---
 
@@ -323,6 +323,24 @@ runs: kernel.logActivity
 ```
 
 ## History {section=history}
+
+# Accounts {page=accounts nav=hidden}
+
+## Toolbar {section=listToolbar}
+
+## Chart {section=listChart}
+
+# People {page=contacts nav=hidden}
+
+## Toolbar {section=listToolbar}
+
+## Chart {section=listChart}
+
+# Opportunities {page=deals nav=hidden}
+
+## Toolbar {section=listToolbar}
+
+## Chart {section=listChart}
 
 # Reports and dashboards
 

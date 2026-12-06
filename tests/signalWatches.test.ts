@@ -9,6 +9,14 @@ const admin = { _id: "users:ada", orgId: "organizations:org", role: "admin", isA
 const rep = { ...admin, _id: "users:rex", role: "rep", name: "Rex", email: "rex@acme.test" };
 let signedIn: Record<string, unknown> = admin;
 const { "signalWatches.ts": watches, "researchAgents.ts": research } = loadConvex(["signalWatches.ts", "researchAgents.ts", "automations.ts", "canon.ts"], {
+  "permissions.ts": (real) => ({ ...real, accessFor: async () => ({ userId: admin._id, role: signedIn.role, teamOwners: [], rules: {} }) }),
+  "records.ts": (real) => ({ ...real,
+    requireCaller: async () => ({ orgId: admin.orgId }),
+    callerClient: () => ({
+      countSegment: async () => ({ total: 20 }),
+      list: async () => ({ rows: [{ id: "a" }, { id: "b" }], nextCursor: "more" }),
+    }),
+  }),
   "lib.ts": (real) => ({ ...real, getCurrentUser: async () => signedIn, requireUser: async () => signedIn, requireCap: async () => signedIn }),
 });
 
@@ -102,4 +110,31 @@ test("hiring sales reps from job boards: three recent selling roles say yes with
   assert.equal(three.status === "answered" && three.value, true);
 
   assert.equal(hiringSalesFinding(null, [], now).status, "unknown");
+});
+
+test("Check first stays read-only, uses only workspace history, and labels bounded same-source overlap", async () => {
+  const db = memoryDb({ organizations: [{ _id: admin.orgId }], users: [admin] });
+  const ctx = { db, auth: { getUserIdentity: async () => null }, scheduler: { runAfter: async () => null } };
+  await watches.watch.handler(ctx, { key: "hiring_sales", filter: { icpId: "sales" } });
+  const field = db.rows("researchAgents")[0];
+  const at = Date.now();
+  for (const [orgId, value] of [[admin.orgId, true], [admin.orgId, false], ["organizations:other", true]]) {
+    await db.insert("facts", { orgId, attribute: `custom.${field.slug}`, status: "accepted", value, observedAt: at });
+  }
+  const before = JSON.stringify(db.rows("researchAgents"));
+  const history = await watches.checkHistory.handler(ctx, { key: "hiring_sales" });
+  assert.equal(history.positiveRate, 0.5, "another workspace cannot change the estimate");
+  const checked = await watches.checkFirst.handler({ runQuery: async () => history }, { key: "hiring_sales", icpId: "sales" });
+  assert.equal(checked.records, 20);
+  assert.equal(checked.weeklyFindings, 10);
+  assert.equal(checked.weeklyCredits, 0);
+  assert.equal(checked.overlaps[0].records, 20);
+  assert.equal(checked.overlaps[0].bounded, false);
+  const other = await watches.checkFirst.handler({ runQuery: async () => history }, { key: "hiring_sales", icpId: "other" });
+  assert.equal(other.overlaps[0].records, 2);
+  assert.equal(other.overlaps[0].bounded, true);
+  assert.equal(JSON.stringify(db.rows("researchAgents")), before);
+  const cold = await watches.checkHistory.handler(ctx, { key: "raised_funding" });
+  assert.equal(cold.positiveRate, 0.1);
+  assert.match(cold.basis, /Default/);
 });

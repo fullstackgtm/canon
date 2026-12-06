@@ -191,6 +191,8 @@ test("a module doc's people freeze from its filter and its added set, a count st
   assert.deepEqual(stored, [], "a count stores no snapshot");
   assert.deepEqual(await readRecord(client, "org1", ports, spec({ read: "people.snapshot", ids: ["k1"], fields: [], audience })), [{ id: "snap2", createdAt: 9, source: "k1", count: 1, withEmail: 1, pages: 1 }]);
   assert.deepEqual(stored, ["@canon/audiences/k1", "con_1"]);
+  assert.deepEqual(await readRecord(client, "org1", { ...ports, addedTo: async () => [] }, spec({ read: "audiences.people", ids: ["k1"], fields: ["name"], audience: { ...audience, added: undefined, filter: [{ field: "title", op: "eq", value: "CFO" }] } })), [{ id: "con_1", createdAt: 1, name: "Sam Rivera" }]);
+  await assert.rejects(readRecord(client, "org1", { ...ports, addedTo: async () => [] }, spec({ read: "audiences.people", ids: ["k1"], fields: ["name"], limit: 0, audience: { ...audience, added: undefined, filter: [{ field: "title", op: "eq", value: "CFO" }] } })));
   assert.deepEqual(asked, [added, added], "the added people come from the doc's set");
   const filterOnly = { ...audience, added: undefined, filter: [{ field: "title", op: "eq" as const, value: "CFO" }] };
   assert.deepEqual(await readRecord(client, "org1", ports, spec({ read: "people.snapshot", ids: ["k1"], fields: [], audience: filterOnly })), [{ id: "snap2", createdAt: 9, source: "k1", count: 1, withEmail: 1, pages: 1 }]);

@@ -6,6 +6,7 @@ import { runInNewContext } from "node:vm";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import { listPageBlocks } from "./support/listToolbar.ts";
 import { parseUrlState, serializeUrlState } from "../src/lib/url-state-core.ts";
 
 const require = createRequire(import.meta.url);
@@ -27,7 +28,7 @@ function renderAccounts(query = "") {
     "../../../../convex/lib/fitExplain": {},
     "../../../../convex/lib/signals/heat": { heatChunks: () => [] },
     "@/components/dashboard": {
-      ViewFrame: ({ title, actions, controls, children }: { title: string; actions: { id: string; label: string; onClick: () => void }[]; controls: ReactNode; children: ReactNode }) => createElement("div", null, createElement("h1", null, title), actions.map((action) => createElement("button", { key: action.id, onClick: action.onClick }, action.label)), controls, children),
+      ViewFrame: ({ title, actions, controls, children }: { title: string; actions: { id: string; label: string; onClick: () => void }[]; controls: (clearFilters: ReactNode) => ReactNode; children: ReactNode }) => createElement("div", null, createElement("h1", null, title), actions.map((action) => createElement("button", { key: action.id, onClick: action.onClick }, action.label)), controls(null), children),
       ReadFailure: empty,
       SelectionBar: empty,
       LoadingRows: empty,
@@ -42,6 +43,7 @@ function renderAccounts(query = "") {
     },
     "@/components/crm/research-claim-fallback": { ResearchClaimFallback: empty },
     "@/components/crm/add-records-dialog": { AddRecordsDialog: (props: DialogProps) => { captured.dialog = props; return null; }, useFillTick: () => 0 },
+    "@/components/records/list-page-blocks": listPageBlocks,
     "@/components/records/csv-import": { CsvImport: empty },
     "@/components/crm/call-suggestions": { CallSuggestions: empty },
     "@/components/records/archive-records": { ArchiveSelected: empty, ArchivedLink: empty, useCanArchive: () => false },

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { type RecordBlock, type RecordProps, parseRecordProps } from "../recipes/blocks.ts";
+import { LIST_FILTERS, type RecordBlock, type RecordProps, parseRecordProps } from "../recipes/blocks.ts";
 import { apply, describeLayout, type LayoutOp } from "../recipes/md/edit.ts";
 import { parseRecipe } from "../recipes/md/parse.ts";
 import { forkMarkdown } from "../recipes/workspace.ts";
@@ -27,7 +27,7 @@ const props = {
   actionBar: { actions: ["kernel.archive", "kernel.restore"] },
   richText: { markdown: "### Next steps\n\n- **Review** the [account](https://example.com) with *Sales*." },
   activity: { composer: ["note", "task", "call"], filter: { kinds: ["task", "call"], range: "all", mine: true }, group: "upcomingOverdue", limit: 3 },
-} satisfies Record<Exclude<RecordBlock, "warmPaths">, RecordProps>;
+} satisfies Record<Exclude<RecordBlock, "warmPaths" | "listToolbar" | "listChart">, RecordProps>;
 
 function edited(markdown: string, op: LayoutOp) {
   const result = apply(markdown, op);
@@ -62,6 +62,25 @@ test("addSection preserves all other bytes and describeLayout round trips block 
   }
 });
 
+test("list filter order survives a recipe edit and manifest round-trip on all three lists", () => {
+  for (const [object, catalogue] of Object.entries(LIST_FILTERS)) {
+    const filters = Object.keys(catalogue).reverse();
+    const section = { component: "listToolbar" } as const;
+    const defaults = parseRecipe(base).recipe;
+    const markdown = edited(base, { op: "setProps", section, object, props: { filters, searchPlaceholder: "Find records" } });
+    const { recipe } = parseRecipe(forkMarkdown(markdown, { id: "@workspace/list-settings", title: "List settings", org: "workspace" }));
+    const manifest = parseManifest(JSON.parse(JSON.stringify(toManifest(recipe))));
+    assert.ok(manifest.ok, JSON.stringify(manifest));
+    const pages = manifest.manifest.workspacePages!;
+    assert.deepEqual(pages.find((page) => page.slug === object)?.sections[0],
+      { component: "listToolbar", title: "Toolbar", props: { filters, searchPlaceholder: "Find records" } });
+    assert.deepEqual(pages.filter((page) => page.slug !== object), defaults.workspacePages?.filter((page) => page.slug !== object));
+    for (const invalid of [[filters[0], filters[0]], ["unknown"]]) {
+      assert.ok("error" in apply(base, { op: "setProps", section, object, props: { filters: invalid } }));
+    }
+  }
+});
+
 test("custom-object layouts use the record grammar and survive manifest validation", () => {
   const object = "custom_subscription";
   let markdown = edited(base, { op: "addPage", slug: object, title: "Subscription", record: true });
@@ -72,7 +91,7 @@ test("custom-object layouts use the record grammar and survive manifest validati
   }
   const { recipe } = parseRecipe(forkMarkdown(markdown, { id: "@workspace/subscriptions", title: "Subscriptions", org: "workspace" }));
   assert.deepEqual(recipe.workspacePages?.find((p) => p.slug === object)?.sections.map((s) => s.component), ["highlights", "path", "fieldSection", "relatedRecord", "actionBar", "richText", "activity"]);
-  assert.equal(recipe.workspacePages?.[0].nav, "hidden");
+  assert.equal(recipe.workspacePages?.find((p) => p.slug === object)?.nav, "hidden");
   const manifest = parseManifest(JSON.parse(JSON.stringify(toManifest(recipe))));
   assert.ok(manifest.ok, JSON.stringify(manifest));
 });

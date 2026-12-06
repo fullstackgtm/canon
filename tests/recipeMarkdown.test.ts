@@ -72,7 +72,7 @@ test("contributes declares the points a recipe.md fills, each found in its body,
   assert.deepEqual(front("contributes: [deal.page,", "contributes: [deal.page, deal.page,"), [{ line: contributes, level: "error" }]);
   assert.deepEqual(front("read: [deal, account, contact],", "read: [deal, account, contact], slots: [deal.page],"), [{ line: lineOf(source, "permissions:"), level: "error" }], "slots come from contributes");
   const pageless = source.slice(0, source.indexOf("# Deal")) + source.slice(source.indexOf("# Reports and dashboards"));
-  assert.deepEqual(parseRecipe(pageless).problems.map(({ line, level }) => ({ line, level })), Array(3).fill({ line: contributes, level: "error" }), "three pages declared, and none in the body");
+  assert.deepEqual(parseRecipe(pageless).problems.map(({ line, level }) => ({ line, level })), Array(4).fill({ line: contributes, level: "error" }), "four page contribution points declared, and no pages in the body");
 });
 
 test("the Settings table and the actions parse into descriptors and actions, and a broken copy names each problem's line", () => {

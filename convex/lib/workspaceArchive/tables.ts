@@ -50,7 +50,7 @@ export const ARCHIVE_TABLES = {
   organizations: {
     class: "data", scope: { by: "self" },
     omit: ["clerkOrgId", "stripeCustomerId", "stripeSubscriptionId", "stripeSubscriptionStatus", "stripePriceId", "stripeCurrentPeriodEnd", "stripeCancelAtPeriodEnd",
-      "creditBalanceMicro", "creditUnit", "freeCreditsMonth", "freeCreditsUsedMicro", "metronomeCustomerId", "metronomeContractId", "planTier"],
+      "creditBalanceMicro", "creditUnit", "freeCreditsMonth", "freeCreditsUsedMicro", "monthlyCreditCapMicro", "lowCreditAlertMicro", "creditCapAlertPercent", "creditSpendMonth", "creditSpendIncompleteMonth", "creditSpendMicro", "creditLowAlertMonth", "creditCapAlertMonth", "metronomeCustomerId", "metronomeContractId", "planTier"],
   },
   recipeRevisions: data("by_orgId_and_recipeId_and_revision"),
   recipeMarkdownRevisions: withCode("by_orgId_and_recipeId_and_revision"),
@@ -77,6 +77,9 @@ export const ARCHIVE_TABLES = {
   moduleVisitors: secret("visitor sessions are hashed bearer sessions"),
   moduleVisitCodes: secret("one-time visit codes are hashed bearer codes"),
   moduleFormLinks: local("public form links are deployment-local and must be republished after restore"),
+  reportViews: local("shared report links are bearer links for this deployment; share again after restore"),
+  reportViewVersions: local("snapshots behind shared report links; they go with the links"),
+  reportViewPolicies: local("who may share reports publicly; set it again after restore"),
   moduleRateLimits: local(),
   // Files people put in module docs, with their bytes (cli/workspaceArchive.ts). An upload ticket's secret and a
   // visitor's upload session (a share grant's, which never moves) stay behind.

@@ -109,3 +109,45 @@ test("stage history: each change of a deal's folded stage is a visit, and time i
   ]);
   assert.deepEqual([report.deals, report.byMonth.map((m) => [m.month, m.stage, m.entered])], [2, [["2026-01-01", "discovery", 2], ["2026-01-01", "proposal", 1], ["2026-01-01", "negotiation", 1]]]);
 });
+
+
+test("snapshot token lookup gates latest and historical versions, and revocation blocks both immediately", async () => {
+  const { loadConvex, memoryDb } = await import("./convexHandlers.ts");
+  const { sha256 } = await import("../convex/lib/modules/shares.ts");
+  const handlers = loadConvex(["reportViews.ts"], {
+    "lib.ts": real => ({ ...real, getCurrentUser: async (ctx: { user: unknown }) => ctx.user, requireUser: async (ctx: { user: unknown }) => ctx.user }),
+  })["reportViews.ts"];
+  const token = "ab".repeat(32);
+  const db = memoryDb({
+    reportViews: [{ _id: "view", reportId: "report", orgId: "a", createdBy: "owner", tokenHash: await sha256(token), visibility: "workspace", version: 2 }],
+    reportViewVersions: [1, 2].map(version => ({ _id: "v" + version, viewId: "view", version, title: "Snapshot", headers: [], rows: [], total: [] })),
+  });
+  const ctx = { db, user: { _id: "owner", orgId: "a", role: "rep" } };
+  for (const version of [undefined, 1]) {
+    assert.equal((await handlers.read.handler(ctx, { token, version })).version, version ?? 2);
+    assert.equal(await handlers.read.handler({ ...ctx, user: { ...ctx.user, orgId: "b" } }, { token, version }), null);
+    assert.equal(await handlers.read.handler({ ...ctx, user: null }, { token, version }), null);
+  }
+  await db.patch("view", { visibility: "public" });
+  assert.equal((await handlers.read.handler({ ...ctx, user: null }, { token })).version, 2);
+  await assert.rejects(handlers.revoke.handler({ ...ctx, user: { ...ctx.user, orgId: "b", role: "admin" } }, { reportId: "report", viewId: "view" }));
+  await handlers.revoke.handler(ctx, { reportId: "report", viewId: "view" });
+  for (const version of [undefined, 1]) assert.equal(await handlers.read.handler({ ...ctx, user: null }, { token, version }), null);
+});
+
+test("public snapshots default to admins and another workspace's policy cannot authorize publication", async () => {
+  const { loadConvex, memoryDb } = await import("./convexHandlers.ts");
+  const h = loadConvex(["reportViews.ts"], {
+    "lib.ts": real => ({ ...real, requireUser: async (ctx: { user: unknown }) => ctx.user }),
+  })["reportViews.ts"];
+  const db = memoryDb({ reports: [{ _id: "report", orgId: "a", createdBy: "owner", shared: false, name: "Report", module: { moduleId: "@canon/reports" } }] });
+  const ctx = { db, user: { _id: "owner", orgId: "a", role: "rep" } };
+  const args = { reportId: "report", visibility: "public", tokenHash: "hash", expectedVersion: 0, expectedReport: JSON.stringify(await db.get("report")), snapshot: { title: "Report", headers: [], rows: [], total: [], truncated: false } };
+  await assert.rejects(h.publish.handler(ctx, args));
+  await h.setPolicy.handler({ ...ctx, user: { ...ctx.user, orgId: "b", role: "admin" } }, { publicSharing: "members" });
+  await assert.rejects(h.publish.handler(ctx, args));
+  await assert.rejects(h.setPolicy.handler(ctx, { publicSharing: "members" }));
+  await h.setPolicy.handler({ ...ctx, user: { ...ctx.user, role: "admin" } }, { publicSharing: "members" });
+  const id = await h.publish.handler(ctx, args);
+  assert.equal((await db.get(id))?.orgId, "a");
+});

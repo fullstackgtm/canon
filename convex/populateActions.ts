@@ -218,6 +218,10 @@ async function taskBody(ctx: ActionCtx, args: TaskArgs): Promise<null> {
           orgId: job.orgId, spender: { jobId: args.jobId }, ref, amountMicro, note: `${paid.label}: page ${task.page}`,
         }));
         if (!held.ok) {
+          if (held.reason === "workspace_cap") {
+            await wait(ctx, args, task.provider, Date.now() + CREDITS_RECHECK_MS, "workspace_credit_cap");
+            return null;
+          }
           if (held.reason === "balance") {
             // Out of credits: keep what the run found and continue once the workspace buys more.
             await wait(ctx, args, task.provider, Date.now() + CREDITS_RECHECK_MS, OUT_OF_CREDITS);
@@ -241,7 +245,7 @@ async function taskBody(ctx: ActionCtx, args: TaskArgs): Promise<null> {
             ...(r.linkedinUrl ? { linkedinUrl: r.linkedinUrl } : {}),
             company: { domain: r.companyDomain!, ...(r.companyName ? { name: r.companyName } : {}) },
           }));
-          charged = people.length * perRecordMicro;
+          charged = Math.min(people.length * perRecordMicro, amountMicro);
           const next = paid.page(res.body);
           const pages = next.total !== null ? Math.ceil(next.total / paid.pageSize) : undefined;
           if (next.next) children.push({ ...task, cursor: next.next, page: task.page + 1, ...(pages ? { left: Math.max(1, pages - task.page) } : {}) });
@@ -1009,7 +1013,7 @@ export const markWaiting = internalMutation({
     if (a.reason === OUT_OF_CREDITS) c.waiting_credits = 1;
     await ctx.db.patch(a.jobId, {
       counters: c,
-      detail: a.reason === OUT_OF_CREDITS ? `${progressOf(c)} · out of credits: buy more in Settings → Billing & usage and the run continues` : `${progressOf(c)} · waiting about ${mins} min for ${/budget_unavailable/.test(a.reason) ? `treg to confirm ${a.provider}'s budget` : `${a.provider}'s ${/rate|429/.test(a.reason) ? "rate limit" : "free allowance"} to reset`}`,
+      detail: a.reason === "workspace_credit_cap" ? `${progressOf(c)} · monthly workspace credit cap: waiting for next month or an admin to raise it` : a.reason === OUT_OF_CREDITS ? `${progressOf(c)} · out of credits: buy more in Settings → Billing & usage and the run continues` : `${progressOf(c)} · waiting about ${mins} min for ${/budget_unavailable/.test(a.reason) ? `treg to confirm ${a.provider}'s budget` : `${a.provider}'s ${/rate|429/.test(a.reason) ? "rate limit" : "free allowance"} to reset`}`,
       phases: phasesOf(c, Date.now()),
       updatedAt: Date.now(),
     });

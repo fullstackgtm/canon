@@ -142,7 +142,7 @@ async function reserveLookup(ctx: MutationCtx, job: Doc<"linkedinNetworkMaps">, 
   };
   if (!canReserveNetwork(job.cap, job.reserved)) return stop("Confirmed credit cap reached. Map again to finish enrichment.");
   const held = await holdCredits(ctx, { orgId: job.orgId, ref, amountMicro: MICRO, note: "Map LinkedIn network" });
-  if (!held.ok) return stop("Not enough workspace credits; relations saved.");
+  if (!held.ok) return stop(held.reason === "workspace_cap" ? "Monthly workspace credit cap reached. Ask an admin to raise it or wait until next month." : "Not enough workspace credits; relations saved.");
   // Advance and reserve before the external call so an interrupted lookup does not replay.
   await ctx.db.patch(job._id, { after, reserved: job.reserved + 1, done: job.done + 1 });
   await watchLease(ctx, job._id);

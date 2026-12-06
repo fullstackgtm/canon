@@ -1,3 +1,4 @@
+import { isListPage } from "../recipes/blocks";
 import { isCustomObjectName } from "../modules/kernel/reportLanguage";
 /**
  * The workspace's recipes (docs/recipes.md): which one lays out deal pages (R1), and the workspace's settings for
@@ -246,14 +247,14 @@ export const workspacePages = query({
           pages.set(page.slug, { slug: page.slug, title: page.title, icon: page.icon, nav: page.nav });
       }
     }
-    return [...pages.values()].filter((p) => !isCustomObjectName(p.slug));
+    return [...pages.values()].filter((p) => !isCustomObjectName(p.slug) && !isListPage(p.slug));
   },
 });
 export const workspacePage = query({
   args: { slug: v.string() },
   handler: async (ctx, { slug }) => {
     const caller = await callerOf(ctx);
-    if (!caller) return null;
+    if (!caller || isListPage(slug)) return null;
     const found = (await enabledFor(ctx, caller.user.orgId, "workspace.pages")).find((e) => e.contribution.key === slug);
     if (!found) {
       const layers = await ownLayers(ctx, caller.user);
@@ -271,6 +272,17 @@ export const workspacePage = query({
     return found && page ? { ...page, recipeId: found.recipe.id, recipeTitle: found.recipe.title, layoutTree: recipe?.layouts?.[slug], canEdit: true } : null;
   },
 });
+export const listPage = query({
+  args: { slug: v.union(v.literal("accounts"), v.literal("contacts"), v.literal("deals")) },
+  handler: async (ctx, { slug }) => {
+    const caller = await callerOf(ctx);
+    if (!caller) return null;
+    const found = (await enabledFor(ctx, caller.user.orgId, "workspace.pages")).find((entry) => entry.contribution.key === slug);
+    const recipe = found?.recipe ?? RECIPES["canon-base"];
+    return { recipeId: recipe.id, title: recipe.title, sections: pageOf(recipe, slug) };
+  },
+});
+
 /** The sections of the account or contact page the workspace has on (account.page, contact.page), in the recipe's order. */
 export const recordPage = query({
   args: { object: v.union(v.literal("account"), v.literal("contact")) },

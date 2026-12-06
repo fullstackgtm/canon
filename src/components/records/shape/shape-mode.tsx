@@ -15,7 +15,8 @@ import { api } from "../../../../convex/_generated/api";
 import type { DealStage } from "../../../../convex/lib/plays/model";
 import type { PageSection, PageSpec } from "../../../../recipes";
 import { pageOf } from "../../../../recipes/kernel";
-import type { SectionRef } from "../../../../recipes/md/edit";
+import type { RecordProps } from "../../../../recipes/blocks";
+import { apply, type SectionRef } from "../../../../recipes/md/edit";
 import { parseRecipe } from "../../../../recipes/md/parse";
 import { useCustomizeAdapter, useCustomizeMode, type CustomizeAdapter, type CustomizeJob, type CustomizeTarget } from "@/components/customize/customize-mode";
 import { cn, getErrorMessage } from "@/lib/utils";
@@ -46,7 +47,7 @@ function whenText(s: PageSection) {
 type Job = CustomizeJob & { target: { component: string; title: string; nth: number } | null; pointed: string; images?: string[] };
 
 /** The page the record draws, customize mode's adapter for it, and the provider its sections read. */
-export function useShapeMode({ object = "deal", base, markdown, recipeId, revision, recipeTitle, layoutTree }: { object?: string; base: PageSpec; layoutTree?: LayoutTree; markdown: string | null; recipeId: string | null; revision: number | null; recipeTitle?: string }) {
+export function useShapeMode({ object = "deal", base, markdown, recipeId, revision, recipeTitle, layoutTree, sectionEditor }: { object?: string; base: PageSpec; layoutTree?: LayoutTree; markdown: string | null; recipeId: string | null; revision: number | null; recipeTitle?: string; sectionEditor?: (section: PageSection, edit: (props: RecordProps) => void) => ReactNode }) {
   const customize = useCustomizeMode();
   const personal = useQuery(api.workspaceRecipes.personal, recipeId ? { object, recipeId } : "skip");
   const [scope, setScope] = useState<"personal" | "workspace">("personal");
@@ -102,6 +103,12 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
       setSaved({ state: "failed", message: getErrorMessage(e) });
     }
   }
+  function rememberBase() {
+    if (drafts.length || !draft) return;
+    draftBase.current = personal?.revision ?? revision;
+    personalBase.current = { markdown: personal?.workspaceMarkdown ?? markdown ?? draft, revision: personal?.layerRevision ?? 0 };
+  }
+
   const lastFresh = useRef<Set<string>>(new Set());
 
   // One job at a time, each on the draft as the jobs before it left it.
@@ -118,7 +125,7 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
       if (r.markdown !== draft) {
         const before = new Set(pageOf(parseRecipe(draft).recipe, object).map((s) => JSON.stringify(s)));
         lastFresh.current = new Set(pageOf(parseRecipe(r.markdown).recipe, object).map((s) => JSON.stringify(s)).filter((k) => !before.has(k)));
-        if (!drafts.length) { draftBase.current = personal?.revision ?? revision; personalBase.current = { markdown: personal?.workspaceMarkdown ?? markdown ?? draft, revision: personal?.layerRevision ?? 0 }; }
+        rememberBase();
         setDrafts((d) => [...d, r.markdown]);
         setSaved(null);
       }
@@ -136,6 +143,24 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
   const adapter: CustomizeAdapter | null = active ? {
     object,
     label: `${object[0].toUpperCase()}${object.slice(1)} page`,
+    sectionEditor: sectionEditor ? (el, close) => {
+      const i = sectionOf(el);
+      if (i === null || !page[i] || !draft) return null;
+      return sectionEditor(page[i], (props) => {
+        if (saved?.state === "saving" || customize?.workflow?.targets.length) return;
+        const edited = apply(draft, { op: "setProps", object, section: refOf(page, i), props });
+        if ("error" in edited) {
+          setSaved({ state: "failed", message: edited.error });
+          return;
+        }
+        if (edited.markdown !== draft) {
+          rememberBase();
+          setDrafts((d) => [...d, edited.markdown]);
+          setSaved(null);
+        }
+        close();
+      });
+    } : undefined,
     detail: recipeTitle,
     scope: personal?.canDecide ? { value: scope, set: (v) => { setScope(v); setDrafts([]); setJobs([]); } } : undefined,
     conflict: personal?.conflict,
@@ -175,7 +200,7 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
     saved,
     save: (accept) => void save(accept),
   } : null;
-  useCustomizeAdapter(adapter, [active, jobs, drafts, markdown, base, recipeTitle, saved, object, personal, scope, customize?.workflow]);
+  useCustomizeAdapter(adapter, [active, jobs, drafts, markdown, base, recipeId, revision, recipeTitle, saved, object, personal, scope, customize?.workflow, sectionEditor]);
 
   // Compare like with like: the recipe in force as the browser parses it, not as the server sent it.
   const workspaceMarkdown = personal?.workspaceMarkdown ?? markdown;

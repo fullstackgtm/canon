@@ -54,7 +54,7 @@ test("a page is changed when something other than a new workspace's default runs
   assert.equal(pages.find((p) => p.id === "deals")?.offered, 1);
 });
 
-test("Applied lists changed pages and lets a rep open, edit and delete their personal pages", () => {
+test("Your workspace stacks its layers and lets a rep open, edit and delete their personal pages", () => {
   const view = { canEdit: false, available: [], points: [...POINTS, { id: "workspace.pages", contributions: [on("team", "Team views", "renewals"), on("team", "Team views", "hidden", false)] }] };
   const versions = [standaloneVersion];
   const stubs: Record<string, unknown> = {
@@ -80,24 +80,20 @@ test("Applied lists changed pages and lets a rep open, edit and delete their per
     compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
   });
   const exports: { default?: () => ReactNode } = {};
-  runInNewContext(outputText, { exports, require: (id: string) => (Object.hasOwn(stubs, id) ? stubs[id] : require(id)) });
+  // Browse is the default tab; the Applied tab opens from ?tab=applied.
+  runInNewContext(outputText, { exports, URLSearchParams, window: { location: { search: "?tab=applied" } }, require: (id: string) => (Object.hasOwn(stubs, id) ? stubs[id] : require(id)) });
   const html = renderToStaticMarkup(createElement(exports.default!));
   assert.match(html, /<h1>Customization<\/h1>/);
-  assert.match(html, /role="tab" aria-selected="true"[^>]*>Applied</);
+  assert.match(html, /role="tab" aria-selected="true"[^>]*>Your workspace</);
+  // The layers stack from the person's own changes down to Canon's defaults; a rep sees no teammates' layer.
+  assert.match(html, /aria-label="Your changes"[\s\S]*aria-label="Modules"[\s\S]*aria-label="Workspace changes"[\s\S]*aria-label="Canon&#x27;s defaults"/);
+  assert.doesNotMatch(html, /Teammates&#x27; changes/);
   assert.match(html, /<a href="\/dashboard\/deals">Opportunities<\/a><span[^>]*><span[^>]*>Deal page: Enterprise multi-touch deal<\/span>/);
   assert.match(html, /11 pages as Canon ships them/);
-  assert.match(html, /Modules on<\/dt><dd[^>]*>1 of 2</);
-  assert.match(html, /Pages changed<\/dt><dd[^>]*>4 of 15</);
   assert.match(html, /href="\/dashboard\/p\/open-deals"[^>]*>Open deals/);
   assert.match(html, /href="\/dashboard\/p\/open-deals\?customize=1"[^>]*>Edit/);
   assert.match(html, />Delete<\/button>/);
-  assert.match(html, /Customizations<\/dt><dd[^>]*>1</);
-  assert.equal(html.match(/pencil changes<\/h3>/g)?.length, 1);
-  assert.match(html, /Your pencil changes/);
-  assert.match(html, /Personal · only you see it/);
-  assert.match(html, /1 changed line<\/span>/);
-  assert.match(html, /href="#pages"[^>]*>Also listed under Pages/);
-  assert.match(html, /Workspace · Team views/);
+  assert.match(html, /Workspace page · Team views/);
   assert.doesNotMatch(html, /\/dashboard\/p\/hidden|>Remove<\/button>/);
 });
 

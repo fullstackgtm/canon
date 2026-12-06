@@ -80,3 +80,15 @@ export const SIGNAL_PREFIX = "Signal: ";
 
 /** The AI field's name for a signal, which also marks it as one. */
 export const signalFieldLabel = (label: string): string => `${SIGNAL_PREFIX}${label.trim()}`.slice(0, 80);
+
+export const signalExample = (key: string): string => ({
+  hiring_sales: "Acme posted three sales roles this month.",
+  hiring_revops: "Acme is hiring a Revenue Operations Manager.",
+  new_sales_leader: "Acme appointed a new VP of Sales.",
+  new_marketing_leader: "Acme appointed a new CMO.",
+  raised_funding: "Acme announced a Series B round.",
+  acquisition: "Acme announced its acquisition of Northstar.",
+  expansion: "Acme opened an office in London.",
+  ai_initiative: "Acme announced a new AI initiative.",
+  layoffs: "Acme announced a reduction in force.",
+}[key] ?? "The account's answer changed to yes.");

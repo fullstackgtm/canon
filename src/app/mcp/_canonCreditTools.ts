@@ -1,0 +1,10 @@
+import { api } from "../../../convex/_generated/api.js";
+import { groupTool, m, q } from "./_canonJobTools.ts";
+
+export const canonCreditTools = [groupTool("canon_credits", "Workspace credit usage and monthly spending controls. Credits include free and purchased credits. Outstanding holds count against the UTC monthly cap.", {
+  balance: q(api.credits.summary, "{} -> purchased and free balances"),
+  limits: q(api.credits.limits, "{} -> monthlyCap, used (including holds), lowBalance, capPercent, blocked, canManage (admins and managers)"),
+  actions: q(api.credits.actions, "{} -> last 30 days by action; complete=false means export the ledger instead"),
+  ledger: q(api.credits.ledger, "{ since: epoch ms, until: epoch ms, paginationOpts: {numItems: 100, cursor: null | continueCursor} } -> page, isDone, continueCursor (admins and managers)"),
+  set_limits: m(api.credits.setLimits, "{ monthlyCap: credits | null (off), lowBalance: credits | null (off), capPercent: 0 < percent <= 100 | null (off) }. Admin only. Replaces all three settings."),
+})];

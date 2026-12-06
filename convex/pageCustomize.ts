@@ -30,6 +30,7 @@ import { PAGE_STYLE, PAGE_STYLE_GUIDE } from "../recipes/layout.ts";
 import { z } from "zod";
 import { DEAL_STAGES, type DealStage } from "./lib/plays/model";
 import { KERNEL_ACTIONS, type ActionId } from "../recipes/actions.ts";
+import { targetFor } from "./lib/pageLayers";
 import { pageKind, componentsOf } from "../recipes/blocks.ts";
 import { pageOf, PARTS, type PageComponent } from "../recipes/kernel.ts";
 import { RECIPE_BUNDLES } from "../recipes/_bundles.generated.ts";
@@ -437,7 +438,7 @@ export const save = action({
     const base = await ctx.runQuery(internal.workspaceRecipes.editBase, { recipeId });
     const out = await ctx.runAction(api.workspaceRecipes.save, { recipeId, markdown, baseRevision: base.revision, note, acceptFailingEvals: args.acceptFailingEvals });
     if (!out.blocked) {
-      if (pageKind(object) === "workspace" || pageKind(object) === "custom") await ctx.runMutation(internal.recipes.activateWorkspacePageCopy, { recipeId, sourceId: args.recipeId, slug: object });
+      if (targetFor(object).point === "workspace.pages") await ctx.runMutation(internal.recipes.activateWorkspacePageCopy, { recipeId, sourceId: args.recipeId, slug: object });
       else await ctx.runMutation(api.recipes.enableContribution, { point: `${object}.page`, recipeId, key: "page" });
     }
     return { recipeId, revision: out.revision, copied: true, blocked: out.blocked, failing: out.evals.filter((e) => !e.ok).map((e) => e.name), evalsNotRun: out.evalsNotRun };

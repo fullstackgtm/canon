@@ -44,7 +44,7 @@ function rowsOf(entries: readonly Entry[], beside: readonly PageComponent[]): Ro
 }
 
 /** The page's sections that show at `stage`, in the recipe's order, each drawn by its component's renderer. */
-export function PageSections<O extends import("../../../recipes/blocks").PageKind>({ object, page, stage, renderers }: { object: O; page: PageSpec; stage: DealStage | null; renderers: Renderers<ComponentOf<O>> }) {
+export function PageSections<O extends import("../../../recipes/blocks").PageKind>({ object, page, stage, renderers, className = "record-layout-grid grid grid-cols-[minmax(0,1fr)]" }: { object: O; page: PageSpec; stage: DealStage | null; renderers: Renderers<ComponentOf<O>>; className?: string }) {
   const render = renderers as unknown as Record<PageComponent, (s: PageSection, inner: Inner) => ReactNode>;
   const shape = useShape();
   const tree = useContext(LayoutTreeContext);
@@ -89,7 +89,7 @@ export function PageSections<O extends import("../../../recipes/blocks").PageKin
   }
   const rows = rowsOf(entriesOf(page.filter((s) => shows(s, shownAt))), (BESIDE[object as PageObject] ?? [])).flatMap((row) => ("left" in row && !row.right.length ? row.left : [row]));
   return (
-    <div data-record-sections data-shape-page={shape ? "" : undefined} {...appearance} className="record-layout-grid grid grid-cols-[minmax(0,1fr)]">
+    <div data-record-sections data-shape-page={shape ? "" : undefined} {...appearance} className={className}>
       {rows.map((row, i) => "section" in row ? <Fragment key={i}>{draw(row)}</Fragment> : (
         <div key={i} className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
           <div className="grid grid-cols-[minmax(0,1fr)] content-start gap-4">{row.left.map((s, j) => <Fragment key={j}>{draw(s)}</Fragment>)}</div>

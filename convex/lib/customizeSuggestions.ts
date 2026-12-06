@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { sectionKey } from "../../recipes/layout.ts";
-import { pageKind } from "../../recipes/blocks.ts";
+import { isListPage, pageKind } from "../../recipes/blocks.ts";
 import { workflowContext } from "./workflowAgent.ts";
 
 export type SuggestionScope = { target: string | null; sectionId?: never } | { target: string; sectionId: string };
@@ -52,7 +52,7 @@ export function standInSuggestions(input: ReturnType<typeof customizationSuggest
   const groupBy = source && "columns" in source && fields?.groupable.find((field) => source.columns.includes(field));
   const logHosts = context.actions["kernel.logActivity"].hosts;
   const kind = pageKind(page.object);
-  const canLog = kind !== "workspace" && Object.hasOwn(logHosts[kind], "activity");
+  const canLog = kind !== "workspace" && !isListPage(kind) && Object.hasOwn(logHosts[kind], "activity");
   const suggestions = [
     section && groupBy && section.component !== "chart" ? `Add a chart beside ${section.title} grouped by ${groupBy}` : null,
     !selected && canLog && page.addable.includes("activity") ? "Add an Activity panel for notes, tasks, and calls" : null,

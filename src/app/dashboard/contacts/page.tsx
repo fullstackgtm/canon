@@ -22,6 +22,7 @@ import { BulkRevealDialog } from "./bulk-reveal-dialog";
 import { ArchiveSelected, ArchivedLink } from "@/components/records/archive-records";
 import { AddRecordsDialog, useFillTick } from "@/components/crm/add-records-dialog";
 import { CsvImport } from "@/components/records/csv-import";
+import { useListPageBlocks } from "@/components/records/list-page-blocks";
 import { RecordLink, RecordQuickView, useRecordsSaved } from "@/components/records/record-context";
 import { UniverseChart } from "@/components/records/universe-chart";
 import { seniorityRank } from "../../../../convex/lib/committee";
@@ -38,7 +39,6 @@ const SENIORITY_RINGS = [
   { rank: 1, ring: { label: "Others", color: "var(--stage-1)" } },
 ];
 import { refreshLimit, refreshRows } from "@/components/records/live-rows";
-import { SelectField } from "@/components/ui/select";
 import { SafeExternalLink } from "@/components/ui/safe-external-link";
 
 const DEFAULT_FILTERS = { q: "", sort: "", descending: "", field: "", query: "", missing: "" };
@@ -53,6 +53,7 @@ export default function ContactsPage() {
 }
 
 function ContactsView() {
+  const listBlocks = useListPageBlocks("contacts", "Search name, title or email");
   const plural = useObjectLabels()("contact")!.pluralLabel;
   const me = useQuery(api.users.me);
   const [state, setState] = useListFilters("contacts", me?._id, DEFAULT_FILTERS, FILTER_OPTIONS);
@@ -184,48 +185,47 @@ function ContactsView() {
       { id: "people-refresh", label: "Refresh", onClick: () => void load(true), disabled: read.kind === "loading" },
       { id: "people-ai-field", label: "Add AI column / tag", onClick: () => setFieldOpen(true) },
       { id: "people-add", label: "Add records", onClick: () => setAdding(true), primary: true },
-    ]} secondaryActions={<CsvImport object="contact" label={plural.toLowerCase()} className="view-action" />} filterReset={{ onClick: () => setState(DEFAULT_FILTERS), disabled: !state.q && !controls.field && !controls.sort }} controls={<div><input
-        aria-label="Search contacts"
-        value={state.q}
-        onChange={(event) => setState({ q: event.target.value })}
-        placeholder="Search name, title or email"
-        className="mb-4 w-full max-w-md border border-border bg-background px-2 py-1.5 text-sm"
-      />
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        <label>Sort loaded contacts
-          <SelectField aria-label="Sort loaded contacts" value={controls.sort} onValueChange={(sort) => setState({ sort })} className="ml-2"
-            options={[{ value: "", label: "Default order" }, ...columns.map((column) => ({ value: column.key, label: column.label }))]} />
-        </label>
-        <button disabled={!controls.sort} onClick={() => setState({ descending: controls.descending ? "" : "true" })} className="border border-border px-2 py-1.5 disabled:opacity-50">{controls.descending ? "Descending" : "Ascending"}</button>
-        <SelectField aria-label="Filter loaded contacts by" value={controls.field} onValueChange={(field) => setState({ field, query: "", missing: "" })}
-          options={[{ value: "", label: "No column filter" }, ...columns.map((column) => ({ value: column.key, label: column.label }))]} />
-        {controls.field && <>
-          <input aria-label="Column contains" placeholder="Contains…" value={controls.query} disabled={controls.missing} onChange={(e) => setState({ query: e.target.value })} className="border border-border bg-background px-2 py-1.5 disabled:opacity-50" />
-          <label className="flex items-center gap-1"><input type="checkbox" checked={controls.missing} onChange={(e) => setState({ missing: e.target.checked ? "true" : "" })} />No value</label>
-        </>}
-        <span className="ml-auto"><ArchivedLink object="contact" /></span>
-      </div></div>}>
+    ]} secondaryActions={<CsvImport object="contact" label={plural.toLowerCase()} className="view-action" />} filterReset={{ onClick: () => setState(DEFAULT_FILTERS), disabled: !state.q && !controls.field && !controls.sort }} controls={(clearFilters) => (
+      listBlocks.toolbar({
+        search: { label: "Search contacts", value: state.q, onChange: (q) => setState({ q }) },
+        actions: <ArchivedLink object="contact" />,
+        clearFilters,
+        filters: [
+          { key: "sort", label: "Sort", ariaLabel: "Sort loaded contacts", value: controls.sort, onChange: (sort) => setState({ sort }),
+            options: [{ value: "", label: "Default order" }, ...columns.map((column) => ({ value: column.key, label: column.label }))] },
+          { key: "field", label: "Column", ariaLabel: "Filter loaded contacts by", value: controls.field, onChange: (field) => setState({ field, query: "", missing: "" }),
+            options: [{ value: "", label: "No column filter" }, ...columns.map((column) => ({ value: column.key, label: column.label }))] },
+        ],
+        extras: <>
+          {listBlocks.showsFilter("sort") && <button type="button" disabled={!controls.sort} onClick={() => setState({ descending: controls.descending ? "" : "true" })} className="view-action bg-background">{controls.descending ? "Descending" : "Ascending"}</button>}
+          {listBlocks.showsFilter("field") && controls.field && <>
+            <input aria-label="Column contains" placeholder="Contains…" value={controls.query} disabled={controls.missing} onChange={(e) => setState({ query: e.target.value })} className="max-w-full border border-border bg-background px-2.5 disabled:opacity-50" />
+            <label className="flex items-center gap-1"><input type="checkbox" checked={controls.missing} onChange={(e) => setState({ missing: e.target.checked ? "true" : "" })} />No value</label>
+          </>}
+        </>,
+      })
+    )}>
       <CallSuggestions kind="contact" className="mb-4" />
       <AddRecordsDialog open={adding} onOpenChange={setAdding} object="contact" onAdded={() => setAdded((n) => n + 1)} />
 
       {fieldOpen && <AiFieldDialog open={fieldOpen} onOpenChange={setFieldOpen} defaultEntityType="contact" />}
       {read.kind === "loading" && <p role="status" className="mb-2 text-xs text-muted-foreground">{rows ? "Updating people…" : "Loading people…"}</p>}
       {read.kind === "failed" && <ReadFailure message={read.message} retry={() => void load(true)} retained={rows !== null} />}
+      {listBlocks.chart(rows?.length && (aiFields.length === 0 || answers !== undefined) ? <UniverseChart
+        object="contact"
+        view="orbit"
+        title="People by seniority"
+        rings={SENIORITY_RINGS.map((r) => r.ring)}
+        points={visibleRows.map((c) => ({
+          id: c.id, name: c.fullName, ring: Math.max(0, SENIORITY_RINGS.findIndex((r) => r.rank === seniorityRank(c.title))), detail: c.title,
+        }))}
+      /> : null)}
       {rows === null || (aiFields.length > 0 && answers === undefined) ? (
         read.kind === "failed" ? null : <LoadingRows />
       ) : rows.length === 0 ? (
         <EmptyState icon={Users} title={state.q ? "No people match" : "No people yet"} description={state.q ? "Change your search or clear it to see everyone." : "Add people or find buyers at your accounts."} />
       ) : (
         <>
-          <UniverseChart
-            object="contact"
-            view="orbit"
-            title="People by seniority"
-            rings={SENIORITY_RINGS.map((r) => r.ring)}
-            points={visibleRows.map((c) => ({
-              id: c.id, name: c.fullName, ring: Math.max(0, SENIORITY_RINGS.findIndex((r) => r.rank === seniorityRank(c.title))), detail: c.title,
-            }))}
-          />
           <SelectionBar count={selectedRows.length} summary={`${visibleRows.length} shown · ${rows.length} loaded of ${total} people`} onClear={() => setSelected(new Set())}>
             {selectedRows.length > 0 && (
               <CapabilityGate capability="email.find"><button onClick={() => setBulkOpen(true)} className="border border-border px-2 py-0.5 text-foreground hover:bg-muted">

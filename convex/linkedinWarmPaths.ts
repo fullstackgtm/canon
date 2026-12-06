@@ -109,7 +109,7 @@ export const fetchHistory = action({
     const key = `warm-history:${orgId}:${identifier}:${new Date().toISOString().slice(0, 10)}`;
     const holdRef = `${key}:hold:${crypto.randomUUID()}`;
     const hold = await ctx.runMutation(internal.credits.hold, { orgId, ref: holdRef, amountMicro: creditsForCost(0.0025) * MICRO, note: "Job history lookup" });
-    if (!hold.ok) return { message: "Not enough credits to fetch job history." };
+    if (!hold.ok) return { message: hold.reason === "workspace_cap" ? "Monthly workspace credit cap reached. Ask an admin to raise it or wait until next month." : "Not enough credits to fetch job history." };
     try {
       const result = await fetchNetworkHistory(ctx, orgId, identifier, key);
       if (!result) return { message: "No job history was returned. Try again later." };

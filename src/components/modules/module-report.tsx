@@ -47,6 +47,7 @@ import { FieldPicker } from "./field-picker";
 import { ChartPicker } from "./chart-picker";
 import { variantOf, variantWhy, withVariant } from "@/lib/chart-variants";
 import { reportSentence } from "@/lib/report-sentence";
+import { ShareReport } from "@/components/reports/share-report";
 import { ModulePinControl } from "./module-pin-control";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -529,6 +530,7 @@ export function ModuleReport({ n, env }: { n: Of<"report">; env: ReportEnv }) {
           {(!active || copying) && !env.readOnly && <input className="h-7 w-40 rounded border border-border bg-background px-2 text-xs" aria-label="Name to save as" placeholder={copying ? `${active!.name} (copy)` : "Name to save as"} value={name} onChange={(e) => setName(e.target.value)} />}
           <button type="button" className={btn} onClick={() => void saveAs(copying ? false : active?.shared ?? false)} disabled={env.readOnly || saving || (!!active && !copying && !dirty)} title={env.readOnly ? "Saving is off in this preview" : undefined}><Save className="size-3.5" />{copying ? "Save as copy" : "Save"}</button>
           <button type="button" className={cn(btn, "border-primary bg-primary text-primary-foreground hover:bg-primary/90")} onClick={() => void saveAs(true)} disabled={env.readOnly || saving || (!!active && active.shared && !dirty)}><Share2 className="size-3.5" />{active?.shared ? "Save shared" : "Share"}</button>
+          {active && env.module === "@canon/reports" && !env.readOnly && <ShareReport reportId={active._id} />}
           {active && env.dashboards && <ModulePinControl reportId={active._id} env={env} />}
           {active?.mine && <button type="button" className={btn} aria-label="Delete saved report" disabled={env.readOnly} onClick={() => setDeleting(true)}><Trash2 className="size-3.5" /></button>}
           {deleting && active && <ConfirmDialog title={`Delete ${active.name}?`} description="The report goes for everyone it is shared with." confirmLabel="Delete" destructive onClose={() => setDeleting(false)}

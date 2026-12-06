@@ -71,7 +71,7 @@ export function isClerkContextOnlyPath(pathname: string) {
   // /start/<token> is the anonymous research progress page (WS3): it must be
   // reachable signed-out, but it renders Clerk sign-up CTAs and its /claim
   // child calls Convex with the Clerk session, so it needs Clerk context.
-  return pathname === "/" || pathname === "/mcp" || pathname.startsWith("/start/");
+  return pathname === "/" || pathname === "/mcp" || pathname === "/report-view" || pathname.startsWith("/start/");
 }
 
 export function isVisitPublicPath(pathname: string): boolean {

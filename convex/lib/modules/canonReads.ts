@@ -455,13 +455,13 @@ export async function planRecordRead(ctx: QueryCtx, orgId: Id<"organizations">, 
     if (!moduleId || !query) return refuse(`${read} is read by a module.`);
     return { read, ids: [query.key], since: null, limit, fields: [], audience: { moduleId, filter: query.filter, source: query.source, ...(query.added ? { added: query.added } : {}) } };
   }
-  if (read === "audiences.snapshot") {
+  if (read === "audiences.snapshot" || read === "audiences.people") {
     const id = typeof args.audience === "string" ? ctx.db.normalizeId("audiences", args.audience) : null;
     const audience = id ? await ctx.db.get(id) : null;
     if (!audience || !(await audienceViewer(ctx, orgId, access))(audience)) return refuse("audiences.snapshot names an audience you can't see.");
     if (!moduleId) return refuse("audiences.snapshot is read by a module.");
     // The people added one at a time are read in the action, a page at a time (an array crosses here only up to 8,192).
-    return { read, ids: [audience._id], since: null, limit, fields: [], audience: { moduleId, filter: audience.filter, related: audience.related } };
+    return { read, ids: [audience._id], since: null, limit, fields: read === "audiences.people" ? [...(manifest.reads?.people ?? [])].filter((f) => f !== "suppression") : [], audience: { moduleId, filter: audience.filter, related: audience.related } };
   }
   if (read === "audiences.members" || read === "people.snapshotPage") {
     const page = typeof args.page === "number" ? args.page : typeof args.page === "string" && /^\d+$/.test(args.page) ? Number(args.page) : null;

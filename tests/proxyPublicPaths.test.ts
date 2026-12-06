@@ -26,12 +26,12 @@ test("/ and /mcp are clerk-context-only: middleware runs but never session-gates
   // - fully public -> clerkMiddleware skipped -> route auth() throws
   //   "can't detect clerkMiddleware" -> every OAuth token rejected;
   // - fully protected -> session 307/404 before the route's RFC 9728 401.
-  for (const path of ["/", "/mcp"]) {
+  for (const path of ["/", "/mcp", "/report-view"]) {
     assert.equal(isPublicPath(path), false, `${path} must NOT skip clerkMiddleware`);
     assert.equal(isClerkContextOnlyPath(path), true);
   }
   // Exact match only — no subtree, no near-misses.
-  for (const path of ["/mcp/extra", "/mcpx", "/dashboard"]) {
+  for (const path of ["/mcp/extra", "/mcpx", "/report-view/extra", "/dashboard"]) {
     assert.equal(isClerkContextOnlyPath(path), false, `${path} must be session-gated`);
   }
 });

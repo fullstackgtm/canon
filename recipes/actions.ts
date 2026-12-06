@@ -1,4 +1,4 @@
-import type { PageKind } from "./blocks.ts";
+import type { ListPage, PageKind } from "./blocks.ts";
 /**
  * The actions a deal, account or contact page can offer (docs/recipes.md, "Actions"). A recipe's ```action block names
  * one of these by its `runs:` id and gives it a label, a place in its section and the conditions it shows and runs
@@ -9,7 +9,7 @@ import type { PageKind } from "./blocks.ts";
  */
 import { DEAL_STAGES, ITEM_KINDS, PLAY_CHANNELS, type DealStage } from "../convex/lib/plays/model.ts";
 import { shows, type PageComponent, type PageSpec } from "./kernel.ts";
-import { KERNEL_ACTIONS, PANELS } from "./blocks.ts";
+import { isListPage, KERNEL_ACTIONS, PANELS } from "./blocks.ts";
 import { holds, parseCondition, type Condition, type Context, type Scope, type VarType } from "./conditions.ts";
 
 /** A part of a section with actions of its own, and the section it sits in. */
@@ -24,7 +24,7 @@ const oneOf = (...values: readonly string[]): VarType => ({ kind: "enum", values
 const RUN_STATUS = ["none", "running", "done", "failed"];
 
 /** What every action on each object's page can read. */
-const PAGE: Readonly<Record<PageKind, Scope>> = {
+const PAGE: Readonly<Record<Exclude<PageKind, ListPage>, Scope>> = {
   workspace: { canEdit: bool, deleted: bool },
   custom: { canEdit: bool, canDelete: bool, deleted: bool },
   deal: {
@@ -141,7 +141,8 @@ export const placements = () => ACTION_IDS.flatMap((id) => Object.entries(KERNEL
 /** What `action` reads in `host` on `object`'s page: the page, plus its binding's scope. */
 export function scopeOf(id: ActionId, host: Host, object: PageKind = "deal"): Scope {
   const p = placement(id, host, object);
-  return p ? { ...PAGE[object], ...BINDINGS[p.on].scope } : PAGE[object];
+  const scope = PAGE[isListPage(object) ? "workspace" : object];
+  return p ? { ...scope, ...BINDINGS[p.on].scope } : scope;
 }
 
 const PLACEHOLDER = /<([a-z]+)>/g;

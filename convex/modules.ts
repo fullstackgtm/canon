@@ -1,3 +1,5 @@
+import { scoreReadiness, type Readiness } from "./lib/modules/readiness";
+import { countRecordReadiness, workspaceReadiness } from "./lib/modules/readinessCounts";
 import { reserveWindow } from "./lib/spendLimits";
 import { sealedV } from "./lib/sealed";
 import { captureInstalledPackage, capturePackageState, moduleSource, continuationSource, withModulePublication, retainedSourcePublication } from "./lib/modules/activityCapture";
@@ -135,6 +137,10 @@ type DevelopmentSource = { kind: "development"; id: string; ref: string; sha: st
 type ModuleSource = PinnedSource | CanonSource | DevelopmentSource;
 const CANON_PREFIX = "canon:";
 const catalogVisible = (m: ModuleManifest) => m.catalog !== "hidden" || process.env.CANON_INTERNAL_MODULES === "1";
+const catalogManifests = () => Object.entries(MODULE_EXAMPLES)
+  .map(([slug, ex]) => ({ slug, ex, manifest: JSON.parse(ex.manifest) as ModuleManifest }))
+  .filter(({ manifest }) => catalogVisible(manifest));
+
 /** How a source reads: `github:owner/repo/path@ref`, `canon:<example>` for one Canon ships, or a development install. */
 const moduleSourceText = (s: ModuleSource) => (s.kind === "canon" ? `${CANON_PREFIX}${s.id}` : s.kind === "development" ? DEVELOPMENT_SOURCE : sourceText(s));
 /** Whether two sources are the same package: one repo and path, one example of Canon's, or a development install. */
@@ -253,9 +259,7 @@ export const examples = query({
     const rows = await ctx.db.query("modulePackages").withIndex("by_orgId_and_status", (q) => q.eq("orgId", caller.user.orgId).eq("status", "installed")).take(50);
     return {
       canEdit: mayDecide(caller),
-      examples: Object.entries(MODULE_EXAMPLES).flatMap(([slug, ex]) => {
-        const m = JSON.parse(ex.manifest) as ModuleManifest;
-        if (!catalogVisible(m)) return [];
+      examples: catalogManifests().map(({ slug, ex, manifest: m }) => {
         const row = rows.find((r) => r.moduleId === m.id);
         return {
           catalog: m.catalog ?? null, slug, source: `${CANON_PREFIX}${slug}`, moduleId: m.id, title: m.title, description: m.description, version: m.version, nav: navOf(m), links: linksOf(m), default: m.default === true, heft: moduleHeft(m),
@@ -263,6 +267,33 @@ export const examples = query({
         };
       }),
     };
+  },
+});
+
+export const readinessInputs = internalQuery({
+  args: { orgId: v.id("organizations") },
+  handler: (ctx, { orgId }) => workspaceReadiness(ctx, orgId, catalogManifests().map(({ manifest }) => manifest)),
+});
+
+export const readiness = action({
+  args: {},
+  handler: async (ctx): Promise<{ modules: Record<string, Readiness> }> => {
+    const caller = await requireCaller(ctx, { read: true });
+    const inputs = await ctx.runQuery(internal.modules.readinessInputs, { orgId: caller.orgId as Id<"organizations"> });
+    if (!inputs) throw new ConvexError("Not authenticated");
+    const recordData = await countRecordReadiness(ctx, caller, inputs.fields);
+    const data = { ...inputs.data, ...recordData };
+    // Inbound matching looks up records on demand. It has no saved match inventory.
+    data.match = { count: Number(Boolean(data.people?.count || data.companies?.count)) };
+    const titles = new Map(Object.values(MODULE_EXAMPLES).map((ex) => {
+      const manifest = JSON.parse(ex.manifest) as ModuleManifest;
+      return [manifest.id, manifest.title];
+    }));
+    const enabled = new Set(inputs.enabled);
+    const received = new Set(inputs.received);
+    return { modules: Object.fromEntries(catalogManifests().map(({ slug, manifest }) => [
+      slug, scoreReadiness(manifest, data, enabled, received, titles),
+    ])) };
   },
 });
 

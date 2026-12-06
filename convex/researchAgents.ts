@@ -47,7 +47,7 @@ import { contributionsOf, type PeopleField, type Settings } from "../recipes/ind
 import { resolveField, type RecipeField, type ResolvedField } from "../recipes/fields.ts";
 import { isFactualField, RUN_CAP, SAVE_BATCH_PAGES, SAVED_PAGE_CHARS, attributeFor, agentSlug, checkSpec, type AgentSpec } from "./lib/research/agentLoop";
 import { RECORD_CREDITS, RECORD_MICRO, REFRESH_CADENCES, cadenceMs, type RefreshCadence } from "./lib/research/runPlan";
-import { chargeLanded, creditState } from "./credits";
+import { chargeLanded, creditState, spendableMicro } from "./credits";
 import { canonResearchLlm } from "./lib/canonModel";
 import { MICRO } from "./lib/creditPacks";
 import { PROBE_SIZE } from "./lib/research/probe";
@@ -553,7 +553,10 @@ async function hasLiveRun(ctx: MutationCtx, fieldId: Id<"researchAgents">): Prom
 export async function requireResearchCredits(ctx: QueryCtx, orgId: Id<"organizations">): Promise<void> {
   const org = await ctx.db.get(orgId);
   const state = org && creditState(org, Date.now());
-  const spendable = state ? state.paidMicro + state.freeLeftMicro : 0;
+  const spendable = org ? await spendableMicro(ctx, org) : 0;
+  if (state && spendable < RECORD_MICRO && state.paidMicro + state.freeLeftMicro >= RECORD_MICRO) {
+    throw new ConvexError("This workspace has reached its monthly credit cap. Sign in with ChatGPT under Integrations → ChatGPT to research for free, or an admin can raise the cap under Settings → Billing & usage.");
+  }
   if (spendable < RECORD_MICRO) {
     throw new ConvexError(`Without a ChatGPT plan, researching a record costs ${credits(RECORD_CREDITS)} and the workspace has ${Math.floor(spendable / MICRO)} left. Sign in with ChatGPT under Integrations → ChatGPT to research for free, or an admin can buy credits under Settings → Billing & usage.`);
   }

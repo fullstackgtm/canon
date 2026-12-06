@@ -1,0 +1,564 @@
+{
+  "kind": "module",
+  "visibility": "open",
+  "id": "@canon/ads-audiences",
+  "version": "0.1.0",
+  "title": "Ads audiences",
+  "description": "Download hashed customer lists from saved people audiences.",
+  "author": {
+    "org": "canon"
+  },
+  "engines": {
+    "moduleApi": "1"
+  },
+  "nav": {
+    "label": "Ads audiences",
+    "icon": "target",
+    "section": "Work",
+    "landing": "exports"
+  },
+  "collections": {},
+  "views": {},
+  "ops": {},
+  "reads": {
+    "people": [
+      "email",
+      "phone",
+      "additionalEmails",
+      "additionalPhones"
+    ],
+    "audiences": [
+      "name"
+    ]
+  },
+  "server": "dist/module.js",
+  "calls": {
+    "audiences": {
+      "label": "Available audiences",
+      "roles": [
+        "admin",
+        "manager",
+        "rep",
+        "other"
+      ],
+      "agent": "allowed",
+      "reads": {
+        "audiences": {
+          "canon": "audiences.all",
+          "limit": 1000
+        }
+      },
+      "writes": [],
+      "returns": "value"
+    },
+    "counts": {
+      "label": "Usable identifiers",
+      "roles": [
+        "admin",
+        "manager",
+        "rep",
+        "other"
+      ],
+      "agent": "allowed",
+      "args": {
+        "type": "object",
+        "value": {
+          "audience": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": false,
+            "label": "Audience"
+          },
+          "personal": {
+            "fieldType": {
+              "type": "boolean"
+            },
+            "optional": true,
+            "label": "Include additional emails and phones"
+          }
+        }
+      },
+      "reads": {
+        "people": {
+          "canon": "audiences.people",
+          "args": {
+            "audience": {
+              "arg": "audience"
+            }
+          },
+          "limit": 5000
+        }
+      },
+      "writes": [],
+      "returns": "value",
+      "result": {
+        "kind": "table",
+        "rows": "rows",
+        "columns": [
+          {
+            "label": "Platform",
+            "value": "{$row.platform}"
+          },
+          {
+            "label": "People",
+            "value": "{$row.people}"
+          },
+          {
+            "label": "Usable people (upper bound)",
+            "value": "{$row.usable}"
+          },
+          {
+            "label": "No usable identifier",
+            "value": "{$row.skipped}"
+          }
+        ]
+      }
+    },
+    "google": {
+      "label": "Export google",
+      "roles": [
+        "admin",
+        "manager",
+        "rep",
+        "other"
+      ],
+      "agent": "allowed",
+      "args": {
+        "type": "object",
+        "value": {
+          "audience": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": false,
+            "label": "Audience"
+          },
+          "personal": {
+            "fieldType": {
+              "type": "boolean"
+            },
+            "optional": true,
+            "label": "Include additional emails and phones"
+          }
+        }
+      },
+      "reads": {
+        "people": {
+          "canon": "audiences.people",
+          "args": {
+            "audience": {
+              "arg": "audience"
+            }
+          },
+          "limit": 5000
+        }
+      },
+      "writes": [],
+      "returns": "value"
+    },
+    "meta": {
+      "label": "Export meta",
+      "roles": [
+        "admin",
+        "manager",
+        "rep",
+        "other"
+      ],
+      "agent": "allowed",
+      "args": {
+        "type": "object",
+        "value": {
+          "audience": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": false,
+            "label": "Audience"
+          },
+          "personal": {
+            "fieldType": {
+              "type": "boolean"
+            },
+            "optional": true,
+            "label": "Include additional emails and phones"
+          }
+        }
+      },
+      "reads": {
+        "people": {
+          "canon": "audiences.people",
+          "args": {
+            "audience": {
+              "arg": "audience"
+            }
+          },
+          "limit": 5000
+        }
+      },
+      "writes": [],
+      "returns": "value"
+    },
+    "linkedin": {
+      "label": "Export linkedin",
+      "roles": [
+        "admin",
+        "manager",
+        "rep",
+        "other"
+      ],
+      "agent": "allowed",
+      "args": {
+        "type": "object",
+        "value": {
+          "audience": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": false,
+            "label": "Audience"
+          },
+          "personal": {
+            "fieldType": {
+              "type": "boolean"
+            },
+            "optional": true,
+            "label": "Include additional emails and phones"
+          }
+        }
+      },
+      "reads": {
+        "people": {
+          "canon": "audiences.people",
+          "args": {
+            "audience": {
+              "arg": "audience"
+            }
+          },
+          "limit": 5000
+        }
+      },
+      "writes": [],
+      "returns": "value"
+    },
+    "x": {
+      "label": "Export x",
+      "roles": [
+        "admin",
+        "manager",
+        "rep",
+        "other"
+      ],
+      "agent": "allowed",
+      "args": {
+        "type": "object",
+        "value": {
+          "audience": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": false,
+            "label": "Audience"
+          },
+          "personal": {
+            "fieldType": {
+              "type": "boolean"
+            },
+            "optional": true,
+            "label": "Include additional emails and phones"
+          }
+        }
+      },
+      "reads": {
+        "people": {
+          "canon": "audiences.people",
+          "args": {
+            "audience": {
+              "arg": "audience"
+            }
+          },
+          "limit": 5000
+        }
+      },
+      "writes": [],
+      "returns": "value"
+    }
+  },
+  "exports": {
+    "google.include": {
+      "label": "Google \u00b7 include",
+      "filename": "ads-google-include",
+      "call": "google",
+      "rows": "rows",
+      "columns": [
+        {
+          "label": "Email",
+          "value": "{$row.email}"
+        },
+        {
+          "label": "Phone",
+          "value": "{$row.phone}"
+        }
+      ]
+    },
+    "google.exclude": {
+      "label": "Google \u00b7 exclude",
+      "filename": "ads-google-exclude",
+      "call": "google",
+      "rows": "rows",
+      "columns": [
+        {
+          "label": "Email",
+          "value": "{$row.email}"
+        },
+        {
+          "label": "Phone",
+          "value": "{$row.phone}"
+        }
+      ]
+    },
+    "meta.include": {
+      "label": "Meta \u00b7 include",
+      "filename": "ads-meta-include",
+      "call": "meta",
+      "rows": "rows",
+      "columns": [
+        {
+          "label": "email",
+          "value": "{$row.email}"
+        },
+        {
+          "label": "phone",
+          "value": "{$row.phone}"
+        }
+      ]
+    },
+    "meta.exclude": {
+      "label": "Meta \u00b7 exclude",
+      "filename": "ads-meta-exclude",
+      "call": "meta",
+      "rows": "rows",
+      "columns": [
+        {
+          "label": "email",
+          "value": "{$row.email}"
+        },
+        {
+          "label": "phone",
+          "value": "{$row.phone}"
+        }
+      ]
+    },
+    "linkedin.include": {
+      "label": "Linkedin \u00b7 include",
+      "filename": "ads-linkedin-include",
+      "call": "linkedin",
+      "rows": "rows",
+      "columns": [
+        {
+          "label": "email",
+          "value": "{$row.email}"
+        }
+      ]
+    },
+    "linkedin.exclude": {
+      "label": "Linkedin \u00b7 exclude",
+      "filename": "ads-linkedin-exclude",
+      "call": "linkedin",
+      "rows": "rows",
+      "columns": [
+        {
+          "label": "email",
+          "value": "{$row.email}"
+        }
+      ]
+    },
+    "x.include": {
+      "label": "X \u00b7 include",
+      "filename": "ads-x-include",
+      "call": "x",
+      "rows": "rows",
+      "columns": [
+        {
+          "label": "email",
+          "value": "{$row.email}"
+        }
+      ]
+    },
+    "x.exclude": {
+      "label": "X \u00b7 exclude",
+      "filename": "ads-x-exclude",
+      "call": "x",
+      "rows": "rows",
+      "columns": [
+        {
+          "label": "email",
+          "value": "{$row.email}"
+        }
+      ]
+    }
+  },
+  "pages": [
+    {
+      "path": "exports",
+      "title": "Ads audiences",
+      "bind": {
+        "audiences": {
+          "call": "audiences"
+        }
+      },
+      "body": [
+        {
+          "c": "header",
+          "title": "Ads audiences",
+          "subtitle": "Choose a saved people audience. Download each platform\u2019s hashed list for inclusion or exclusion. Usable people is an upper bound, not a predicted platform match count."
+        },
+        {
+          "c": "tabs",
+          "tabs": [
+            {
+              "label": "Include",
+              "body": [
+                {
+                  "c": "table",
+                  "from": "audiences",
+                  "rows": "audiences",
+                  "columns": [
+                    {
+                      "label": "People audience",
+                      "value": "{$row.name}"
+                    }
+                  ],
+                  "rowActions": [
+                    {
+                      "call": "counts",
+                      "label": "Check usable people",
+                      "args": {
+                        "audience": {
+                          "row": "key"
+                        }
+                      },
+                      "fields": [
+                        {
+                          "field": "personal",
+                          "label": "Include additional emails and phones"
+                        }
+                      ]
+                    },
+                    {
+                      "export": "google.include",
+                      "label": "Google",
+                      "args": {
+                        "audience": {
+                          "row": "key"
+                        }
+                      }
+                    },
+                    {
+                      "export": "meta.include",
+                      "label": "Meta",
+                      "args": {
+                        "audience": {
+                          "row": "key"
+                        }
+                      }
+                    },
+                    {
+                      "export": "linkedin.include",
+                      "label": "Linkedin",
+                      "args": {
+                        "audience": {
+                          "row": "key"
+                        }
+                      }
+                    },
+                    {
+                      "export": "x.include",
+                      "label": "X",
+                      "args": {
+                        "audience": {
+                          "row": "key"
+                        }
+                      }
+                    }
+                  ],
+                  "empty": "No saved people audiences. Create one in Audiences first."
+                }
+              ]
+            },
+            {
+              "label": "Exclude",
+              "body": [
+                {
+                  "c": "table",
+                  "from": "audiences",
+                  "rows": "audiences",
+                  "columns": [
+                    {
+                      "label": "People audience",
+                      "value": "{$row.name}"
+                    }
+                  ],
+                  "rowActions": [
+                    {
+                      "call": "counts",
+                      "label": "Check usable people",
+                      "args": {
+                        "audience": {
+                          "row": "key"
+                        }
+                      },
+                      "fields": [
+                        {
+                          "field": "personal",
+                          "label": "Include additional emails and phones"
+                        }
+                      ]
+                    },
+                    {
+                      "export": "google.exclude",
+                      "label": "Google",
+                      "args": {
+                        "audience": {
+                          "row": "key"
+                        }
+                      }
+                    },
+                    {
+                      "export": "meta.exclude",
+                      "label": "Meta",
+                      "args": {
+                        "audience": {
+                          "row": "key"
+                        }
+                      }
+                    },
+                    {
+                      "export": "linkedin.exclude",
+                      "label": "Linkedin",
+                      "args": {
+                        "audience": {
+                          "row": "key"
+                        }
+                      }
+                    },
+                    {
+                      "export": "x.exclude",
+                      "label": "X",
+                      "args": {
+                        "audience": {
+                          "row": "key"
+                        }
+                      }
+                    }
+                  ],
+                  "empty": "No saved people audiences. Create one in Audiences first."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

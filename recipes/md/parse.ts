@@ -9,7 +9,7 @@ import { parseLayout, pageKeys, LAYOUT_GRAMMAR, type LayoutTree } from "../layou
  * (a Canon built-in or a name the recipe's TypeScript registers), the plays data and the evals. Every problem comes
  * with its line. Pure, so it runs in a Convex action at install time, in the browser and in Node.
  */
-import { BLOCKS, SECTION_ATTRIBUTES, whenOf, isRecordBlock, parseRecordProps, RECORD_PROPS } from "../blocks.ts";
+import { BLOCKS, SECTION_ATTRIBUTES, whenOf, isRecordBlock, parseRecordProps, RECORD_PROPS, isListPage, LIST_FILTERS } from "../blocks.ts";
 import { themeDeclProblems, type ThemeDecl } from "../theme.ts";
 import { DEAL_ROLES } from "../../convex/lib/objects/registry.ts";
 import { DEAL_STAGES, PLAY_CHANNELS, type DealStage } from "../../convex/lib/plays/model.ts";
@@ -568,7 +568,7 @@ export function parseRecipe(source: string, opts: { objectFields?: Partial<Recor
 
   // ── Pages: the sections under a {page=<object>} heading lay out that object's page, and any others the deal's ──
   for (const h of headings.filter((x) => x.role === "page")) {
-    if (pageKind(h.attrs.page) === "custom" && h.attrs.nav && h.attrs.nav !== "hidden") at(h.line, "a custom record page has hidden navigation");
+    if ((pageKind(h.attrs.page) === "custom" || isListPage(h.attrs.page)) && h.attrs.nav && h.attrs.nav !== "hidden") at(h.line, "a built-in list or custom record page has hidden navigation");
     if (!PAGE_OBJECTS.some((object) => object === h.attrs.page)) {
       if (pageKind(h.attrs.page) === "workspace" && !validPageSlug(h.attrs.page)) at(h.line, "page slug must be lowercase kebab and cannot name an existing dashboard route");
       if (!h.title || h.title.length > 80) at(h.line, "a page needs a title of 1 to 80 characters");
@@ -939,10 +939,11 @@ export function parseRecipe(source: string, opts: { objectFields?: Partial<Recor
   }
   const opened = (object: string) => sections.filter((s) => s.object === object);
   const [dealPage, accountPage, contactPage] = PAGE_OBJECTS.map((o) => opened(o).map((s) => s.section));
-  const workspacePages = headings.filter((h) => h.role === "page" && !PAGE_OBJECTS.some((object) => object === h.attrs.page)).map((h) => ({ slug: h.attrs.page, title: h.title, ...(h.attrs.icon ? { icon: h.attrs.icon } : {}), nav: (pageKind(h.attrs.page) === "custom" ? "hidden" : h.attrs.nav ?? "main") as "main" | "hidden", sections: opened(h.attrs.page).map((s) => s.section) }));
+  const workspacePages = headings.filter((h) => h.role === "page" && !PAGE_OBJECTS.some((object) => object === h.attrs.page)).map((h) => ({ slug: h.attrs.page, title: h.title, ...(h.attrs.icon ? { icon: h.attrs.icon } : {}), nav: (pageKind(h.attrs.page) === "custom" || isListPage(h.attrs.page) ? "hidden" : h.attrs.nav ?? "main") as "main" | "hidden", sections: opened(h.attrs.page).map((s) => s.section) }));
   const layouts: Partial<Record<string, LayoutTree>> = {};
   for (const f of fences.filter((f) => f.lang === "layout")) {
-    const object = (enclosing(f.heading, "page")?.attrs.page ?? "deal") as PageObject;
+    const object = enclosing(f.heading, "page")?.attrs.page ?? "deal";
+    if (isListPage(object)) { at(f.line, "list blocks have fixed positions on the list page"); continue; }
     if (layouts[object]) { at(f.line, `only one layout block per ${object} page`); continue; }
     try { layouts[object] = parseLayout(f.lines.map((l) => l.text).join("\n"), pageKeys(opened(object).map((s) => s.section))); }
     catch (e) { at(f.line, `layout: ${e instanceof Error ? e.message : String(e)}`); }
@@ -1038,7 +1039,7 @@ export function parseRecipe(source: string, opts: { objectFields?: Partial<Recor
 export const RECORD_PROPS_GRAMMAR = Object.fromEntries(Object.entries(RECORD_PROPS).map(([id, schema]) => [id, z.toJSONSchema(schema)]));
 
 export const RECIPE_GRAMMAR = {
-  workspacePages: { reserved: RESERVED_PAGE_SLUGS, icons: PAGE_ICONS, nav: ["main", "hidden"] },
+  workspacePages: { reserved: RESERVED_PAGE_SLUGS, lists: LIST_FILTERS, icons: PAGE_ICONS, nav: ["main", "hidden"] },
   layout: LAYOUT_GRAMMAR,
   query: DATA_QUERY_GRAMMAR,
   frontmatter: { keys: FRONT_KEYS, objects: RECIPE_OBJECTS, sources: RECIPE_SOURCES, permissions: ["read", "llm", "sources"] },

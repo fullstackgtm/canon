@@ -22,9 +22,9 @@ const layout = (md: string) => {
 };
 const wrap: LayoutOp = { op: "wrapSections", object: "account", sections: [{ component: "timeline" }, { component: "history" }], kind: "columns", id: "activity" };
 
-test("format-3 recipes retain the entire compiled output captured before WC2", () => {
+test("first-party recipes and Velocity retain their compiled baselines", () => {
   const hashes: Record<string, string> = {
-  "canon-base": "63897596bb57d3e0b5d3415469b3bdcb415a4ddcc925508eea5b8d8be94ec965",
+  "canon-base": "8073de76c59141e7afee2c0e3b8f3dc0db2ecf41136bc546c529d7cabf975a9b",
   "canon-ledger": "b6b38d0d01fb242ce0527755dbf4d76e0e4ceb15c2c30ae5b9d1bf1c39f3dfc5",
   "canon-plain-html": "1e2a1ce08d9a4da80c781d4ccc7633eb9884ee7e80461e38685c9d1add97a55d",
   "fsgtm-enterprise-deal": "8da8013944845320ed775236709c7a9b7df0a14e69c499468030f6f00f4e11c3",

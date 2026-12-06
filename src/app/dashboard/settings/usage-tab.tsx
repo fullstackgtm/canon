@@ -1,5 +1,6 @@
 "use client";
 
+import { CreditControls } from "./credit-controls";
 import { useQuery } from "convex/react";
 import { Gauge } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
@@ -19,6 +20,7 @@ export function UsageTab() {
 
   return (
     <div className="max-w-3xl space-y-6">
+      <CreditControls />
       <section className="rounded-xl border border-border bg-card p-6">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div className="flex items-center gap-2">
