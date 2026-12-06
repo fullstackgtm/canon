@@ -14,8 +14,8 @@ import { ConvexError, v } from "convex/values";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { DEFAULT_MODELS, forcedToolCall } from "../engine/src/llm.ts";
-import { resolveLlm } from "./lib/llmResolver";
+import { DEFAULT_MODELS, forcedToolCall, type LlmCallOptions } from "../engine/src/llm.ts";
+import { resolveClaudeLlm, resolveLlm } from "./lib/llmResolver";
 import { requireCaller } from "./records";
 import { may } from "./lib/access";
 import { decryptFromStorage } from "./lib/tokenHelpers";
@@ -45,11 +45,10 @@ function draftable(plane: ControlPlane, s: PlayStep, horizon: string | null): bo
 }
 
 /**
- * Draft one step on `userId`'s plan, then have the model review it (emails and LinkedIn notes). A review that
+ * Draft one step on the resolved plan, then have the model review it (emails and LinkedIn notes). A review that
  * fails leaves the draft without one; the rule checks still run on it.
  */
-async function writeDraft(ctx: ActionCtx, orgId: Id<"organizations">, userId: Id<"users">, plane: ControlPlane, step: PlayStep, sender: string): Promise<{ subject?: string; body: string; review?: DraftReview } | null> {
-  const llm = await resolveLlm(ctx, userId);
+async function writeDraft(ctx: ActionCtx, orgId: Id<"organizations">, llm: LlmCallOptions | null, plane: ControlPlane, step: PlayStep, sender: string): Promise<{ subject?: string; body: string; review?: DraftReview } | null> {
   if (!llm) return null;
   const plays = playsFor(plane.recipe);
   const model = llm.model ?? DEFAULT_MODELS[llm.provider];
@@ -133,7 +132,7 @@ async function check(ctx: ActionCtx, caller: PlaneCaller, streamId: string, opts
     const drafts: Array<{ stepId: Id<"dealPlaySteps">; contactId: string; subject?: string; body: string; review?: DraftReview }> = [];
     for (const step of plane.steps.filter((s) => draftable(plane, s, horizon) && !(researching && s.channel === "call")).slice(0, plays.drafts.perCheck)) {
       try {
-        const d = await writeDraft(ctx, orgId, opts.llmUserId, plane, step, caller.name ?? "the account owner");
+        const d = await writeDraft(ctx, orgId, await resolveLlm(ctx, opts.llmUserId), plane, step, caller.name ?? "the account owner");
         if (d) drafts.push({ stepId: step.id, contactId: step.targetId!, ...d });
       } catch (cause) {
         error = cause instanceof Error ? cause.message.slice(0, 300) : String(cause);
@@ -222,7 +221,7 @@ export const checkNow = action({
 
 /** Draft one step now on the caller's plan, whatever its due date. Replaces a keeper draft, never a person's. */
 export const draftStep = action({
-  args: { streamId: v.string(), stepId: v.id("dealPlaySteps") },
+  args: { streamId: v.string(), stepId: v.id("dealPlaySteps"), useClaude: v.optional(v.literal(true)) },
   handler: async (ctx, args): Promise<{ subject?: string; body: string; review?: DraftReview }> => {
     const caller = await editor(ctx, args.streamId);
     const plane = await buildPlane(ctx, caller, args.streamId);
@@ -232,8 +231,13 @@ export const draftStep = action({
       throw new ConvexError("Only a planned email, LinkedIn or call step for someone on the deal can be drafted");
     }
     const userId = caller.userId as Id<"users">;
-    if (!(await resolveLlm(ctx, userId))) throw new ConvexError("Drafts are written on your ChatGPT plan. Sign in with ChatGPT under Integrations → ChatGPT.");
-    const draft = await writeDraft(ctx, caller.orgId as Id<"organizations">, userId, plane, step, caller.name ?? "the account owner");
+    const llm = args.useClaude
+      ? await resolveClaudeLlm(ctx, userId, { trigger: "user-click", actingUserId: userId })
+      : await resolveLlm(ctx, userId);
+    if (!llm) throw new ConvexError(args.useClaude
+      ? "Connect your Claude plan under Integrations → Claude."
+      : "Drafts are written on your ChatGPT plan. Sign in with ChatGPT under Integrations → ChatGPT.");
+    const draft = await writeDraft(ctx, caller.orgId as Id<"organizations">, llm, plane, step, caller.name ?? "the account owner");
     if (!draft) throw new ConvexError("The model returned no draft. Try again.");
     await ctx.runMutation(internal.dealPlays.saveDrafts, { orgId: caller.orgId as Id<"organizations">, streamId: args.streamId, drafts: [{ stepId: step.id, contactId: step.targetId!, ...draft }] });
     return draft;
@@ -249,12 +253,17 @@ export const FIRST_TOUCHES_MAX = FIRST_TOUCH_BATCH;
  * plan. A person who already has an open step keeps it; a person's own draft is never replaced. Never sends.
  */
 export const firstTouches = action({
-  args: { streamId: v.string(), contactIds: v.array(v.string()) },
+  args: { streamId: v.string(), contactIds: v.array(v.string()), useClaude: v.optional(v.literal(true)) },
   handler: async (ctx, args): Promise<{ drafted: number; error: string | null }> => {
     const caller = await editor(ctx, args.streamId);
     const orgId = caller.orgId as Id<"organizations">;
     const userId = caller.userId as Id<"users">;
-    if (!(await resolveLlm(ctx, userId))) throw new ConvexError("Drafts are written on your ChatGPT plan. Sign in with ChatGPT under Integrations → ChatGPT.");
+    const llm = args.useClaude
+      ? await resolveClaudeLlm(ctx, userId, { trigger: "user-click", actingUserId: userId })
+      : await resolveLlm(ctx, userId);
+    if (!llm) throw new ConvexError(args.useClaude
+      ? "Connect your Claude plan under Integrations → Claude."
+      : "Drafts are written on your ChatGPT plan. Sign in with ChatGPT under Integrations → ChatGPT.");
     let plane = await buildPlane(ctx, caller, args.streamId);
     if (!plane) throw new ConvexError("Deal not found");
     // Only people this deal's page offers: on the deal already, or at its company and visible to the caller.
@@ -281,7 +290,7 @@ export const firstTouches = action({
     let error: string | null = null;
     for (const step of plane.steps.filter((s) => s.targetId && ids.includes(s.targetId) && draftable(plane!, { ...s, draft: s.draft?.by === "keeper" ? null : s.draft }, null))) {
       try {
-        const d = await writeDraft(ctx, orgId, userId, plane, step, caller.name ?? "the account owner");
+        const d = await writeDraft(ctx, orgId, llm, plane, step, caller.name ?? "the account owner");
         if (d) drafts.push({ stepId: step.id, contactId: step.targetId!, ...d });
       } catch (cause) {
         error = cause instanceof Error ? cause.message.slice(0, 300) : String(cause);

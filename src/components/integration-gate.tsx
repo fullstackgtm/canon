@@ -31,6 +31,7 @@ const ROUTES: readonly [string, IntegrationRequirement][] = [
   ["/dashboard/settings/billing", "billing"],
   ["/dashboard/settings/email-logging", "emailLog"],
   ["/dashboard/integrations/chatgpt", "chatgpt"],
+  ["/dashboard/integrations/claude", "claude"],
   ["/dashboard/integrations/gmail", "unipile"],
   ["/dashboard/integrations/linkedin", "unipile"],
   ["/dashboard/integrations/dialer", "dialer"],

@@ -1,6 +1,6 @@
 import { assertLegacyIcpsWritable } from "./lib/modules/interfaceOwnership";
 import { ConvexError, v } from "convex/values";
-import { internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import { internalAction, internalMutation, internalQuery, mutation, query, type MutationCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { requireCap } from "./lib";
 // CP14: these pages read the CRM mirror and deal tables whole, so a role whose rules narrow its reads sees them empty.
@@ -9,7 +9,7 @@ import { startPopulation } from "./populateActions";
 import { proposalQuickEnrich } from "./lib/tam/challengeIcp";
 import type { ChallengeContext } from "../modules/kernel/icpChallenge";
 import type { Icp } from "../engine/src/icp.ts";
-import type { Doc } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 
 /**
  * Challenge my ICP: the run row and its reads/writes. The work (LLM proposals,
@@ -49,23 +49,33 @@ export const latest = query({
   },
 });
 
+async function claim(ctx: MutationCtx, expectedUserId?: Id<"users">) {
+  const user = await requireCap(ctx, "strategy.edit");
+  if (expectedUserId && expectedUserId !== user._id) throw new ConvexError("The signed-in user changed.");
+  await assertLegacyIcpsWritable(ctx, user.orgId);
+  const last = await ctx.db
+    .query("icpChallengeRuns")
+    .withIndex("by_orgId_and_createdAt", (q) => q.eq("orgId", user.orgId))
+    .order("desc")
+    .first();
+  if (last?.status === "proposing" && Date.now() - last.updatedAt < STALL_MS) throw new ConvexError("A challenge is already running.");
+  const now = Date.now();
+  const runId = await ctx.db.insert("icpChallengeRuns", {
+    orgId: user.orgId, status: "proposing", proposals: [], createdBy: user._id, createdAt: now, updatedAt: now,
+  });
+  return { runId, userId: user._id };
+}
+
+export const claimForClaude = internalMutation({
+  args: { expectedUserId: v.id("users") },
+  handler: async (ctx, { expectedUserId }) => (await claim(ctx, expectedUserId)).runId,
+});
+
 export const start = mutation({
   args: {},
   handler: async (ctx) => {
-    const user = await requireCap(ctx, "strategy.edit");
-    await assertLegacyIcpsWritable(ctx, user.orgId);
-    const last = await ctx.db
-      .query("icpChallengeRuns")
-      .withIndex("by_orgId_and_createdAt", (q) => q.eq("orgId", user.orgId))
-      .order("desc")
-      .first();
-    if (last?.status === "proposing" && Date.now() - last.updatedAt < STALL_MS) throw new ConvexError("A challenge is already running.");
-    const now = Date.now();
-    const runId = await ctx.db.insert("icpChallengeRuns", {
-      orgId: user.orgId, status: "proposing", proposals: [], createdBy: user._id, createdAt: now, updatedAt: now,
-    });
-    // The user's id rides along: their ChatGPT plan pays for the proposals.
-    await ctx.scheduler.runAfter(0, internal.icpChallengeActions.run, { runId, userId: user._id });
+    const { runId, userId } = await claim(ctx);
+    await ctx.scheduler.runAfter(0, internal.icpChallengeActions.run, { runId, userId });
     return { runId };
   },
 });

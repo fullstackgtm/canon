@@ -1,5 +1,6 @@
 export const INTEGRATIONS_AVAILABLE = {
   billing: { label: "Stripe billing", keys: ["STRIPE_BILLING_KEY"] },
+  claude: { label: "Claude Code", keys: ["TOKEN_ENCRYPTION_KEY", "RECORD_SERVICE_URL", "RECORD_SERVICE_TOKEN"] },
   chatgpt: { label: "ChatGPT", keys: ["TOKEN_ENCRYPTION_KEY"] },
   openrouter: { label: "OpenRouter AI", keys: ["OPENROUTER_API_KEY"] },
   treg: { label: "treg data", keys: ["TREG_TOKEN"] },
@@ -43,10 +44,10 @@ export function integrationNeeds(feature: IntegrationFeature): string {
 export const ACTION_INTEGRATIONS: Readonly<Record<string, IntegrationFeature | readonly IntegrationFeature[]>> = {
   "kernel.researchAccount": ["chatgpt", "openrouter"],
   "kernel.researchPeople": ["chatgpt", "openrouter"],
-  "kernel.firstTouches": "chatgpt",
-  "kernel.firstTouch": "chatgpt",
-  "kernel.draftStep": "chatgpt",
-  "kernel.redraftStep": "chatgpt",
+  "kernel.firstTouches": ["chatgpt", "claude"],
+  "kernel.firstTouch": ["chatgpt", "claude"],
+  "kernel.draftStep": ["chatgpt", "claude"],
+  "kernel.redraftStep": ["chatgpt", "claude"],
   "kernel.checkNow": "chatgpt",
   "kernel.sendEmail": "unipile",
   "kernel.saveGmailDraft": "unipile",

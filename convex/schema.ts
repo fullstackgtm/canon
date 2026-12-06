@@ -1696,6 +1696,15 @@ export default defineSchema({
     updatedAt: v.number(),
   }).index("by_userId", ["userId"]),
 
+  claudeAuth: defineTable({
+    userId: v.id("users"),
+    token: sealedV,
+    status: v.literal("connected"),
+    last4: v.string(),
+    connectedAt: v.number(),
+    lastError: v.optional(v.string()),
+  }).index("by_userId", ["userId"]),
+
   // Durable acquisition traversal checkpoints shared by paired CLIs. The
   // opaque key binds provider/list/filter/ICP identity; no prospect PII or
   // provider credential is stored here. userId/cliTokenId are attribution,

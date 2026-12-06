@@ -3,7 +3,7 @@
  * unless the host passes `writes` and tools that change records (the dashboard
  * panel, src/app/api/ask/route.ts, adds the /mcp tools).
  * Pure: the model call and the tools are injected, so the Convex action binds
- * them to the caller's org and ChatGPT plan, and tests drive the loop with a
+ * them to the caller's org and connected plan, and tests drive the loop with a
  * scripted model.
  *
  * Each round the model either calls one tool or answers. The loop is capped

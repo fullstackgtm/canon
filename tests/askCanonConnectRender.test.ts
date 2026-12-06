@@ -30,6 +30,7 @@ test("mounting the Ask Canon connection prompt waits for a click to start device
       useQuery: (ref: string) => ref === "status" ? { status: "signed-out" } : null,
     },
     "@/lib/utils": {},
+    "@/lib/use-click-plan": { useClickPlan: () => ({ chatgpt: { status: "signed-out" }, loading: false, useClaude: false }) },
     "@/lib/toast": {},
     "@/lib/clipboard": { copyText: noop },
     "@/components/dashboard": { LoadingRows: noop },

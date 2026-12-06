@@ -1,7 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { useMutation, useQuery } from "convex/react";
+import Link from "next/link";
+import { useClickPlan } from "@/lib/use-click-plan";
+import { IntegrationGate } from "@/components/integration-gate";
+import { useAction, useMutation, useQuery } from "convex/react";
 import { Check, Loader2, Swords } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
@@ -36,8 +39,9 @@ function shape(p: Proposal): string {
  */
 export function ChallengeIcpDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const run = useQuery(api.icpChallenge.latest);
-  const chatgpt = useQuery(api.chatgptAuth.status);
+  const { chatgpt, loading, useClaude } = useClickPlan();
   const start = useMutation(api.icpChallenge.start);
+  const startWithClaude = useAction(api.icpChallengeActions.startWithClaude);
   const accept = useMutation(api.icpChallenge.accept);
   const dismiss = useMutation(api.icpChallenge.dismiss);
   const [busy, setBusy] = useState<string | null>(null);
@@ -48,7 +52,7 @@ export function ChallengeIcpDialog({ open, onOpenChange }: { open: boolean; onOp
   // A run killed mid-way stays "proposing" forever; once it is stale, show the start button again (start allows it).
   const stale = useDeadlinePassed(run?.status === "proposing" ? run.updatedAt + run.stallMs : null);
   const working = run?.status === "proposing" && !stale;
-  const connected = chatgpt?.status === "connected";
+  const connected = chatgpt?.status === "connected" || useClaude;
 
   async function act(key: string, fn: () => Promise<unknown>) {
     setBusy(key);
@@ -75,17 +79,17 @@ export function ChallengeIcpDialog({ open, onOpenChange }: { open: boolean; onOp
           <Swords className="size-4 text-primary" /> Challenge my ICP
         </DialogTitle>
         <DialogDescription className="text-sm leading-relaxed">
-          An agent on your ChatGPT plan reads your ICP, what you sell and your won deals, then proposes adjacent markets
+          Canon reads your ICP, what you sell and your won deals, then proposes adjacent markets
           you are not selling to. It reads public pages to check its ideas: a claim shows its quote only if the quote is
           word for word in a page it read, otherwise it is labelled a hypothesis.
         </DialogDescription>
 
-        {chatgpt !== undefined && !connected ? (
+        {loading ? null : !connected ? (
           <div className="grid gap-2 border border-border p-3">
             <p className="text-sm text-muted-foreground">
-              Challenge my ICP runs on your own ChatGPT plan, so Canon never pays for it. Connect ChatGPT to start.
+              Connect ChatGPT or <Link href="/dashboard/integrations/claude" className="underline">connect your Claude plan</Link> to start.
             </p>
-            <ChatgptConnect />
+            <IntegrationGate feature="chatgpt"><ChatgptConnect /></IntegrationGate>
           </div>
         ) : working ? (
           <div className="flex items-center gap-2 border border-border px-3 py-3 text-sm text-muted-foreground">
@@ -95,11 +99,12 @@ export function ChallengeIcpDialog({ open, onOpenChange }: { open: boolean; onOp
         ) : (
           <div className="flex items-center justify-between gap-3">
             <p className="text-xs text-muted-foreground">
+              {useClaude && <span className="block">Uses your Claude plan via Claude Code.</span>}
               {stale ? "The last run stopped before it finished." : run?.status === "done" ? `Last run ${new Date(run.createdAt).toLocaleString()}${run.model ? ` · ${run.model}` : ""}` : "Takes about a minute."}
             </p>
             <button
               type="button"
-              onClick={() => void act("start", () => start({}))}
+              onClick={() => void act("start", () => useClaude ? startWithClaude({}) : start({}))}
               disabled={busy !== null}
               className="flex shrink-0 items-center gap-1.5 bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-60"
             >

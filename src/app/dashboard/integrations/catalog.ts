@@ -17,13 +17,14 @@ export type IntegrationKey =
   | "granola"
   | "avoma"
   | "slack"
-  | "chatgpt";
+  | "chatgpt"
+  | "claude";
 
 export type IntegrationDef = {
   key: IntegrationKey;
   name: string;
   /** The provider's logo, under public/. */
-  logo: string;
+  logo?: string;
   /** Two-letter mark shown if the logo fails to load. */
   mark: string;
   /** One line for the table row. */
@@ -86,6 +87,14 @@ export const INTEGRATION_GROUPS: { title: string; items: IntegrationDef[] }[] = 
         description:
           "Connect your ChatGPT account and the AI tasks you start (Ask Canon, research, call insights, market classification and your agents' turns) run on your ChatGPT plan instead of a workspace API key. Your session is encrypted on the server and never sent to the browser.",
         href: "/dashboard/integrations/chatgpt",
+      },
+      {
+        key: "claude",
+        name: "Claude",
+        mark: "CL",
+        summary: "Run supported actions on your Claude plan",
+        description: "Connect your Claude plan for Ask Canon, Challenge my ICP and deal drafts. Canon uses Claude Code when you start an action on your account.",
+        href: "/dashboard/integrations/claude",
       },
     ],
   },
@@ -227,5 +236,5 @@ export function isIntegrationKey(value: string | null | undefined): value is Int
 }
 
 export const INTEGRATION_FEATURES: Partial<Record<IntegrationKey, IntegrationFeature>> = {
-  chatgpt: "chatgpt", gmail: "unipile", linkedin: "unipile", dialer: "dialer",
+  chatgpt: "chatgpt", claude: "claude", gmail: "unipile", linkedin: "unipile", dialer: "dialer",
 };
