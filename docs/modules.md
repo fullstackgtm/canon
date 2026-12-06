@@ -1297,6 +1297,17 @@ This call summarizes a visit from its notes. In the open modules, `draftReview` 
 
 ### Research reads and member completion
 
+`web.watch { urls, domain }` is an explicit free action read that system calls may use.
+It requires `reads.web: ["url", "text"]` and `reads.social: ["search"]`.
+One call may declare one watch read. It re-fetches at most six public HTTPS
+URLs and samples ten jobs from the supplied company's own board. An empty domain
+skips jobs. It never resolves a company name, searches the web, calls a paid
+provider, reads ads or runs AI. It returns page and job rows with `kind`, and a
+`jobs-read` marker on success. Missing pages and a `jobs-unavailable` marker mean
+unavailable, not removed. The same snapshot, principal and apply fences cover
+member and system calls. Printing, exports and live bindings refuse it.
+
+
 `web.pages` is an explicit action read. Declare `reads.web: ["url", "text"]`
 and `{ "canon": "web.pages", "args": { "domain": { "arg": "domain" } } }`
 in the call's read plan. It takes one public HTTP(S) company domain without

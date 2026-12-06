@@ -9,7 +9,7 @@ import { superseded } from "./revision";
 
 /** Bound requests and transactional inputs, before any action fills their results. */
 export function actionReadFence(snap: Snapshot): string {
-  return canonicalJson({ principal: snap.principalFence ?? null, revision: snap.revision, reads: snap.reads, records: snap.records ?? {}, web: snap.webPages ?? {}, webSearches: snap.webSearches ?? {}, samples: snap.marketSamples ?? {}, me: snap.meContexts ?? {}, ads: snap.adLibraries ?? {}, social: snap.socialSearches ?? {}, companies: snap.dealCompanies ?? {} });
+  return canonicalJson({ principal: snap.principalFence ?? null, revision: snap.revision, reads: snap.reads, records: snap.records ?? {}, watches: snap.webWatches ?? {}, web: snap.webPages ?? {}, webSearches: snap.webSearches ?? {}, samples: snap.marketSamples ?? {}, me: snap.meContexts ?? {}, ads: snap.adLibraries ?? {}, social: snap.socialSearches ?? {}, companies: snap.dealCompanies ?? {} });
 }
 
 export async function readActionSources(ctx: ActionCtx, module: string, snap: Snapshot, reads: Record<string, ReadValue>, fresh: () => Promise<Snapshot>, explicit = true) {
@@ -43,6 +43,11 @@ export async function readActionSources(ctx: ActionCtx, module: string, snap: Sn
     if (request.userId !== snap.caller.userId) throw new ConvexError("The web search principal changed.");
     if (actionReadFence(await fresh()) !== fence) throw superseded();
     reads[name] = await ctx.runAction(internal.moduleWebActions.search, { queries: request.queries, userId: request.userId as Id<"users"> });
+  }
+  for (const [name, request] of Object.entries(snap.webWatches ?? {})) {
+    if (!explicit || request.userId !== snap.caller.userId) throw new ConvexError("Watch reads require an explicit call with the same principal.");
+    if (actionReadFence(await fresh()) !== fence) throw superseded();
+    reads[name] = await ctx.runAction(internal.moduleWebActions.watch, { urls: request.urls, domain: request.domain });
   }
   for (const [name, request] of Object.entries(snap.webPages ?? {})) {
     if (!explicit) throw new ConvexError("Public websites are read only by explicit calls, never by printing or exports.");

@@ -1,5 +1,7 @@
 "use node";
 
+import { webWatchRequest } from "../modules/kernel/webWatch.ts";
+import { searchSocial } from "./lib/social/search";
 import { ConvexError, v } from "convex/values";
 import { internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -176,4 +178,20 @@ export const postWebhook = internalAction({
     timeoutMs: v.optional(v.number()),
   },
   handler: async (_ctx, args): Promise<WebhookPostResult> => deliverPinnedWebhook(args),
+});
+
+export const watch = internalAction({
+  args: { urls: v.array(v.string()), domain: v.string() },
+  handler: async (_ctx, raw): Promise<Array<Record<string, unknown>>> => {
+    const request = webWatchRequest(raw), fake = fakeModel();
+    const pages = await readWebPages({ urls: request.urls }, fake);
+    const rows: Array<Record<string, unknown>> = pages.map(p => ({ ...p, kind: "page" }));
+    if (request.domain) {
+      try {
+        const jobs = await searchSocial({ source: "jobs", query: request.domain, limit: 10 }, { fake, orgId: "system-watch" });
+        rows.push(...jobs.map(j => ({ ...j, kind: "job" })), { kind: "jobs-read" });
+      } catch { rows.push({ kind: "jobs-unavailable" }); }
+    }
+    return rows;
+  },
 });

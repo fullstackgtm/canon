@@ -1,3 +1,4 @@
+import { webWatchRequest, type WebWatchRequest } from "../../../modules/kernel/webWatch.ts";
 import { adsRequest, type AdsRequest } from "../../../modules/kernel/ads.ts";
 import { boundedInboundRecipients } from './intake';
 /**
@@ -394,6 +395,7 @@ export type Snapshot = {
   adLibraries?: Record<string, AdsRequest & { orgId: string; userId: string }>;
   socialSearches?: Record<string, SocialSearch & { orgId: string; userId: string }>;
   webSearches?: Record<string, WebSearchRequest & { orgId: string; userId: string }>;
+  webWatches?: Record<string, WebWatchRequest & { userId: string }>;
   webPages?: Record<string, WebPagesRequest & { orgId: string; userId: string }>;
   revision: string;
   canonFence?: Record<string, ReadValue>;
@@ -2296,6 +2298,7 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
     const meContexts: NonNullable<Snapshot["meContexts"]> = {};
     const adLibraries: NonNullable<Snapshot["adLibraries"]> = {};
     const socialSearches: NonNullable<Snapshot["socialSearches"]> = {};
+    const webWatches: NonNullable<Snapshot["webWatches"]> = {};
     const webPages: NonNullable<Snapshot["webPages"]> = {};
     const webSearches: NonNullable<Snapshot["webSearches"]> = {};
     const marketSamples: NonNullable<Snapshot["marketSamples"]> = {};
@@ -2463,6 +2466,13 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
         reads[key] = [];
         continue;
       }
+      if ("canon" in r && r.canon === "web.watch") {
+        if (!(manifest.reads?.web?.includes("url") && manifest.reads.web.includes("text") && manifest.reads?.social?.includes("search"))) return refuse("web.watch requires web url/text and social search grants.");
+        if (Object.keys(webWatches).length) return refuse("One bounded watch read per call.");
+        webWatches[key] = { ...webWatchRequest(given), userId: access.userId };
+        reads[key] = [];
+        continue;
+      }
       if ("canon" in r && r.canon === "web.pages") {
         if (!(manifest.reads?.web?.includes("url") && manifest.reads.web.includes("text"))) return refuse("web.pages requires the url and text install grants.");
         webPages[key] = { ...webPagesRequest(given), orgId, userId: access.userId };
@@ -2512,7 +2522,7 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
       reads[key] = rows.map(toDoc);
     }
     return {
-      label: call.label, returns: call.returns, caller: { userId: system ? "system" : access.userId, role: callerRole }, reads, reports, aggregates, companyNames, records, researchAnswers, markets, trees, icpTrees, meContexts, adLibraries, socialSearches, webPages, webSearches, marketSamples, dealCompanies, principalFence: canonicalJson({ access, agent, capabilities: principal.kind === "user" ? principal.capabilities ?? [] : [] }), revision, ...(agent && call.agent === "propose" ? { propose: { summary: call.proposal?.summary ?? call.label } } : {}), bundle,
+      label: call.label, returns: call.returns, caller: { userId: system ? "system" : access.userId, role: callerRole }, reads, reports, aggregates, companyNames, records, researchAnswers, markets, trees, icpTrees, meContexts, adLibraries, socialSearches, webWatches, webPages, webSearches, marketSamples, dealCompanies, principalFence: canonicalJson({ access, agent, capabilities: principal.kind === "user" ? principal.capabilities ?? [] : [] }), revision, ...(agent && call.agent === "propose" ? { propose: { summary: call.proposal?.summary ?? call.label } } : {}), bundle,
       canonFence: Object.fromEntries(Object.entries(call.reads).filter(([, r]) => "canon" in r && r.canon === "research.signup").map(([key]) => [key, reads[key]])),
       isolate: system ? `${orgId}:system` : `${orgId}:user:${access.userId}`, epoch, workspace: ws,
       ...(call.ai ? { ai: await aiRunOf(call, args, reads) } : {}),

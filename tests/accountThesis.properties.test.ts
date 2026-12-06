@@ -73,3 +73,40 @@ test("workspace methods never run before approval and share one global research 
     assert.deepEqual(plan, researchPlan([...docs].reverse(), "Fable Orchard", "fable.test", 2026));
   }, settings);
 });
+
+test("watches can be active only on their owning live thesis version, and stopping is irreversible", async () => {
+  const { lifecycle, diffWatches } = await import("../modules/examples/account-thesis/watches.ts");
+  hegel.test(tc => {
+    const version = tc.draw(gs.integers({ minValue: 1, maxValue: 20 }));
+    const stopped = tc.draw(gs.booleans());
+    const watches = Array.from({ length: tc.draw(gs.integers({ minValue: 0, maxValue: 6 })) }, () => ({ methodKey: "page", lookFor: "Mandate removed", meaning: "retires" as const, evidenceUrl: "https://example.com/", thesisVersion: tc.draw(gs.integers({ minValue: 1, maxValue: 20 })), source: "web.search", params: ["https://example.com/"], baseline: ["An exact purchasing mandate."], active: tc.draw(gs.booleans()), lastChecked: 0, change: "" }));
+    const result = lifecycle(watches, version, stopped);
+    result.forEach((w,i) => assert.equal(w.active, watches[i].active && watches[i].thesisVersion === version && !stopped));
+    assert.deepEqual(lifecycle(result, version, false), result);
+    const checked = diffWatches(result, [{ kind: "page", url: "https://example.com/", text: "The mandate has been removed." }], 123);
+    assert.equal(diffWatches(checked.watches, [{ kind: "page", url: "https://example.com/", text: "The mandate has been removed." }], 124).hits.length, 0);
+    checked.watches.forEach((w,i) => {
+      assert.deepEqual(w.baseline, watches[i].baseline);
+      assert.equal(Boolean(w.change), result[i].active);
+    });
+  }, settings);
+});
+
+test("the free watch request admits no paid source, inference, company-name lookup or excess pages", async () => {
+  const { webWatchRequest } = await import("../modules/kernel/webWatch.ts");
+  assert.deepEqual(webWatchRequest({ urls: [], domain: "example.com" }), { urls: [], domain: "example.com" });
+  for (const args of [{ urls: [], domain: "Fable Orchard" }, { urls: [], domain: "", source: "ads.library" }, { urls: ["http://example.com/"], domain: "" }, { urls: Array.from({length: 7}, (_,i) => `https://example.com/${i}`), domain: "" }]) assert.throws(() => webWatchRequest(args));
+});
+
+
+test("jobs watches compare sampled title keywords and report only new changes", async () => {
+  const { deriveWatches, diffWatches } = await import("../modules/examples/account-thesis/watches.ts");
+  const { watches } = deriveWatches([{ methodKey: "hiring", lookFor: "Purchasing owner hired", meaning: "retires", evidenceUrl: "" }], [{ key: "hiring", label: "Hiring", detects: "Unfilled purchasing mandate", source: "jobs", params: ["Purchasing"], skipped: "" }], [], [{ url: "https://example.com/jobs/1", text: "Purchasing Lead\nOwn purchasing" }, { url: "https://example.com/jobs/2", text: "Designer" }], 1);
+  assert.deepEqual(watches[0].baseline, ["Purchasing Lead"]);
+  const changed = diffWatches(watches, [{ kind: "jobs-read", url: "", text: "" }], 100);
+  assert.equal(changed.hits.length, 1);
+  assert.match(changed.hits[0].change, /Removed: Purchasing Lead/);
+  assert.equal(diffWatches(changed.watches, [{ kind: "jobs-read", url: "", text: "" }], 101).hits.length, 0);
+  assert.equal(diffWatches(watches, [], 102).hits.length, 0);
+  assert.deepEqual(changed.watches[0].baseline, ["Purchasing Lead"]);
+});

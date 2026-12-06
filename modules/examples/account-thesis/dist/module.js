@@ -5,6 +5,65 @@ function quoteFound(quote, text, minLength = QUOTE_MIN_CHARS) {
   return foldText(text).includes(foldText(quote));
 }
 
+var titles = (jobs, keywords) => [...new Set(jobs.map((j) => j.text.split("\n")[0].trim()).filter((t) => !keywords.length || keywords.some((k) => t.toLowerCase().includes(k.toLowerCase()))))].sort();
+function deriveWatches(proposals, plan, evidence, jobs, version) {
+  if (!Array.isArray(proposals)) return { watches: [], note: "No usable watch proposals were returned. Run the thesis again to derive watches." };
+  const watches = [], dropped = [];
+  for (const [i, raw] of proposals.entries()) {
+    const p = raw;
+    const method = p && plan.find((m) => m.key === p.methodKey && !m.skipped);
+    const quotes = evidence.filter((e) => e.verified && e.url === p?.evidenceUrl && e.sourceKind !== "ad_library");
+    let reason = "";
+    if (!method || !["web.search", "jobs", "ads.library"].includes(method.source)) reason = "method did not run";
+    else if (typeof p?.lookFor !== "string" || !p.lookFor.trim() || !["strengthens", "weakens", "retires"].includes(String(p.meaning))) reason = "missing change or meaning";
+    else if (method.source === "web.search" && !quotes.length) reason = "URL has no verified evidence from this run";
+    else if (watches.length === 6) reason = "six-watch cap";
+    if (reason) {
+      dropped.push(`Watch ${i + 1} dropped: ${reason}.`);
+      continue;
+    }
+    const proposal = { methodKey: method.key, lookFor: p.lookFor, meaning: p.meaning, evidenceUrl: typeof p.evidenceUrl === "string" ? p.evidenceUrl : "" };
+    watches.push({ ...proposal, thesisVersion: version, source: method.source, params: method.source === "web.search" ? [proposal.evidenceUrl] : method.params, baseline: method.source === "jobs" ? titles(jobs, method.params) : method.source === "web.search" ? quotes.map((e) => e.quote) : evidence.filter((e) => e.verified && e.sourceKind === "ad_library").map((e) => e.quote), active: true, lastChecked: 0, change: "", lastResult: "" });
+  }
+  if (proposals.length < 3) dropped.push("Fewer than three watches were proposed; valid watches were kept.");
+  if (!watches.length) dropped.push("No active watches. Run the thesis again to derive watches.");
+  return { watches, note: dropped.join(" ").slice(0, 2e3) };
+}
+function lifecycle(watches, version, stopped) {
+  return watches.map((w) => ({ ...w, active: w.active && w.thesisVersion === version && !stopped }));
+}
+function watchInputs(watches, domain) {
+  const active = watches.filter((w) => w.active);
+  return { checkUrls: [...new Set(active.filter((w) => w.source === "web.search").flatMap((w) => w.params))].slice(0, 6), checkDomain: active.some((w) => w.source === "jobs") ? domain : "" };
+}
+function diffWatches(watches, rows, now) {
+  const hits = [];
+  const checked = watches.map((w) => {
+    if (!w.active || w.source === "ads.library") return w;
+    let detail = "";
+    if (w.source === "jobs") {
+      if (!rows.some((r) => r.kind === "jobs-read")) return { ...w, lastChecked: now, change: w.change || "Jobs unavailable; baseline retained." };
+      const current = titles(rows.filter((r) => r.kind === "job"), w.params);
+      const added = current.filter((t) => !w.baseline.includes(t));
+      const removed = w.baseline.filter((t) => !current.includes(t));
+      if (added.length || removed.length) detail = `Sampled titles added: ${added.join("; ") || "none"}. Removed: ${removed.join("; ") || "none"}.`;
+    } else {
+      const page = rows.find((r) => r.kind === "page" && r.url === w.params[0]);
+      if (!page) return { ...w, lastChecked: now, change: w.change || "Evidence page unavailable; baseline retained." };
+      const missing = w.baseline.filter((q) => !quoteFound(q, page.text));
+      if (missing.length) detail = `Quotes no longer found: ${missing.join("; ")}`;
+    }
+    const lastResult = detail ? `${w.meaning}: ${w.lookFor}. ${detail}`.slice(0, 2e3) : "";
+    const checked2 = { ...w, lastChecked: now, lastResult, change: lastResult || w.change };
+    if (lastResult && lastResult !== (w.lastResult ?? w.change)) hits.push(checked2);
+    return checked2;
+  });
+  return { watches: checked, hits };
+}
+function expired(whyNow, now) {
+  return [...whyNow.matchAll(/\b\d{4}-\d{2}-\d{2}\b/g)].some(([date]) => Number.isFinite(Date.parse(date)) && Date.parse(date) + 864e5 <= now);
+}
+
 function gateEvidence(evidence, strength, pages, ads = []) {
   const checked = evidence.map((e) => ({ ...e, verified: /^https:\/\//.test(e.url) && (e.sourceKind === "ad_library" ? ads.some((a) => a.sampled > 0 && a.url === e.url && a.metricLine === e.quote) : pages.some((p) => p.url === e.url && quoteFound(e.quote, p.text))) }));
   if (!checked.some((e) => e.verified)) throw new Error("No verbatim evidence from a fetched page or recorded ad metric. No thesis was saved.");
@@ -175,26 +234,50 @@ var calls = {
     if (disproofs.length < 2 || disproofs.length > 3 || candidates.length < 1 || candidates.length > 3) problems.push("Research needs 2–3 disproofs and 1–3 alternate triggers.");
     if (problems.length) throw new Error(problems.join(" "));
     const key = String(d.companyId);
-    const data = { companyId: key, owner: ctx.caller.userId, runAt: d.runAt, runBy: ctx.caller.userId, version: Number(current?.data.version ?? 0) + 1, methods: (d.researchPlan ?? []).filter((m) => !m.skipped).map((m) => m.key), researchPlan: d.researchPlan ?? [], adResearch: d.adResearch ?? { pages: [], skipped: "" }, status: "untested", trigger: d.trigger, ownerPersona: d.ownerPersona, costOfInaction: d.costOfInaction, whyNow: d.whyNow, observation: d.observation, question: d.question, disproofs, candidates, ...checked };
+    const version = Number(current?.data.version ?? 0) + 1;
+    const stale = expired(String(d.whyNow), ctx.now);
+    const derived = deriveWatches(d.watchNext, d.researchPlan ?? [], checked.evidence, d.jobs ?? [], version);
+    const watches = lifecycle(derived.watches, version, stale);
+    const data = { watches, watchNote: derived.note, ...watchInputs(watches, String(d.domain ?? "")), domain: String(d.domain ?? ""), needsReview: stale, reviewChanges: stale ? "The explicit why-now date has passed." : "", stale, checkedAt: ctx.now, companyId: key, owner: ctx.caller.userId, runAt: d.runAt, runBy: ctx.caller.userId, version: Number(current?.data.version ?? 0) + 1, methods: (d.researchPlan ?? []).filter((m) => !m.skipped).map((m) => m.key), researchPlan: d.researchPlan ?? [], adResearch: d.adResearch ?? { pages: [], skipped: "" }, status: "untested", trigger: d.trigger, ownerPersona: d.ownerPersona, costOfInaction: d.costOfInaction, whyNow: d.whyNow, observation: d.observation, question: d.question, disproofs, candidates, ...checked };
     const intents = [];
-    if (current) intents.push({ op: "put", collection: "history", key: `${key}|${current.data.version}`, data: current.data, expect: [expect("history", `${key}|${current.data.version}`, null)] });
+    if (current) intents.push({ op: "put", collection: "history", key: `${key}|${current.data.version}`, data: { ...current.data, watches: lifecycle(current.data.watches ?? [], Number(current.data.version), true), checkUrls: [], checkDomain: "" }, expect: [expect("history", `${key}|${current.data.version}`, null)] });
     intents.push({ op: "put", collection: "theses", key, data, expect: [expect("theses", key, current)] }, { op: "patch", collection: "runs", key: run.key, data: { error: "" }, expect: [expect("runs", run.key, run)] });
     return { intents };
   },
   grade(ctx, reads) {
     const doc = owned(ctx, reads.current);
     const grade = personGrade(ctx.args.status, ctx.args.note, ctx.caller.userId, ctx.now);
-    return { intents: [{ op: "patch", collection: "theses", key: doc.key, data: { status: grade.status, grade }, expect: [expect("theses", doc.key, doc)] }] };
+    return { intents: [{ op: "patch", collection: "theses", key: doc.key, data: { status: grade.status, grade, needsReview: false, reviewChanges: "", stale: false, ...grade.status === "disproved" ? { watches: lifecycle(doc.data.watches ?? [], Number(doc.data.version), true), checkUrls: [], checkDomain: "" } : {} }, expect: [expect("theses", doc.key, doc)] }] };
+  },
+  scheduleChecks(ctx, reads) {
+    const due = docs(reads.theses).filter((d) => d.data.status !== "disproved" && (d.data.watches ?? []).some((w) => w.active) && Number(d.data.checkedAt ?? 0) <= ctx.now - 7 * 864e5).sort((a, b) => Number(a.data.checkedAt ?? 0) - Number(b.data.checkedAt ?? 0)).slice(0, 10);
+    return { intents: due.map((d) => ({ op: "dirty", job: "check", key: d.key })) };
+  },
+  checkScheduled(ctx, reads) {
+    const current = reads.current;
+    return { byKey: Object.fromEntries(ctx.args.keys.map((key) => [key, current?.key === key ? check(ctx, current, reads.sources) : []])) };
+  },
+  checkNow(ctx, reads) {
+    const doc = owned(ctx, reads.current);
+    if (!(doc.data.watches ?? []).some((w) => w.active)) return { value: { message: "No active watches. Run the thesis again to derive watches." } };
+    return { intents: check(ctx, doc, reads.sources), value: { message: "Watch checks completed." } };
   },
   show(ctx, reads) {
     if (!reads.current) return { value: { evidence: [], disproofs: [], ads: [], adSkipped: "", methods: [] } };
     const doc = owned(ctx, reads.current);
-    return { value: { methods: (doc.data.researchPlan ?? []).map((m) => ({ ...m, params: m.params.join("; "), outcome: m.skipped || "Ran" })), evidence: doc.data.evidence, ads: doc.data.adResearch?.pages ?? [], adSkipped: doc.data.adResearch?.skipped ?? "", disproofs: doc.data.disproofs.map((text) => ({ text })) } };
+    return { value: { watchNote: doc.data.watchNote || (!(doc.data.watches ?? []).some((w) => w.active) ? "No active watches. Run the thesis again to derive watches." : ""), review: doc.data.needsReview ? `Needs review: ${doc.data.reviewChanges}` : "", status: doc.data.status !== "disproved" && (doc.data.stale || expired(String(doc.data.whyNow), ctx.now)) ? "stale" : doc.data.status, watches: (doc.data.watches ?? []).map((w) => ({ ...w, paramsText: w.params.join("; "), checked: w.lastChecked ? new Date(w.lastChecked).toISOString() : "Not checked yet", cadence: !w.active ? "Stopped" : w.source === "ads.library" ? "Checked when you run the thesis again" : "Weekly, free" })), methods: (doc.data.researchPlan ?? []).map((m) => ({ ...m, params: m.params.join("; "), outcome: m.skipped || "Ran" })), evidence: doc.data.evidence, ads: doc.data.adResearch?.pages ?? [], adSkipped: doc.data.adResearch?.skipped ?? "", disproofs: doc.data.disproofs.map((text) => ({ text })) } };
   }
 };
 function retain(ctx, reads, source, data) {
   const run = owned(ctx, reads.run);
   return { intents: [{ op: "patch", collection: "runs", key: run.key, data, expect: [expect("runs", run.key, run)] }, { op: "transition", machine: "run", name: nextStage(run.data.researchPlan, source), key: run.key }] };
+}
+function check(ctx, doc, sources) {
+  if (doc.data.status === "disproved") return [];
+  const { watches, hits } = diffWatches(lifecycle(doc.data.watches ?? [], Number(doc.data.version), false), sources, ctx.now);
+  const stale = !!doc.data.stale || expired(String(doc.data.whyNow), ctx.now) || hits.some((w) => w.meaning === "retires");
+  const stopped = lifecycle(watches, Number(doc.data.version), stale);
+  return [{ op: "patch", collection: "theses", key: doc.key, data: { watches: stopped, ...watchInputs(stopped, String(doc.data.domain ?? "")), checkedAt: ctx.now, stale, needsReview: !!doc.data.needsReview || hits.length > 0 || stale, reviewChanges: hits.map((w) => w.change).join("\n").slice(0, 8e3) || (stale ? "The explicit why-now date has passed." : String(doc.data.reviewChanges ?? "")) }, expect: [expect("theses", doc.key, doc)] }];
 }
 export {
   calls

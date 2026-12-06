@@ -8,7 +8,7 @@ import type { CallContext, ReadDoc } from "../../../kernel/calls.ts";
 
 const ctx: CallContext = { now: 1234, caller: { userId: "member", role: "rep" }, args: { key: "acc_test" } };
 const page = { id: "homepage", url: "https://acme.test/", text: "This fictional company supplies warehouse inventory tools to regional manufacturers." };
-const run: ReadDoc = { key: "acc_test", version: 2, owner: "member", parentKey: null, createdAt: 1, updatedAt: 2, data: { ...accountThesisFixture({ pages: [page] }), state: "researching", offer: "Lumen: creative analytics", productName: "Lumen", companyId: "acc_test", runAt: 1234, pages: [page] } };
+const run: ReadDoc = { key: "acc_test", version: 2, owner: "member", parentKey: null, createdAt: 1, updatedAt: 2, data: { ...accountThesisFixture({ pages: [page] }), researchPlan: [{ key: "executive-and-earnings", source: "web.search", params: [], skipped: "" }], state: "researching", offer: "Lumen: creative analytics", productName: "Lumen", companyId: "acc_test", runAt: 1234, pages: [page] } };
 test("only gated completion saves an untested thesis; reruns retain the graded previous version", async () => {
   const first = await calls.keepThesis(ctx, { run, current: null });
   const put = first.intents!.find((i) => i.op === "put" && i.collection === "theses")!;
@@ -21,7 +21,7 @@ test("only gated completion saves an untested thesis; reruns retain the graded p
   const prior = { ...current, data: { ...current.data, ...patch.data } };
   const next = await calls.keepThesis(ctx, { run, current: prior });
   const history = next.intents!.find((i) => i.op === "put" && i.collection === "history");
-  assert.ok(history && history.op === "put"); assert.deepEqual(history.data, prior.data);
+  assert.ok(history && history.op === "put"); assert.deepEqual(history.data.watches, (prior.data.watches as Array<Record<string, unknown>>).map(w => ({ ...w, active: false })));
   const saved = next.intents!.find((i) => i.op === "put" && i.collection === "theses");
   assert.ok(saved && saved.op === "put"); assert.equal(saved.data.status, "untested"); assert.equal(saved.data.version, 2);
   await assert.rejects(async () => calls.keepThesis(ctx, { run: { ...run, data: { ...run.data, pages: [] } }, current: prior }));
@@ -35,4 +35,17 @@ test("manifest exposes research and human-only grading through the ordinary modu
   assert.equal(manifest.calls.grade.agent, "human");
   assert.equal(manifest.calls.research.ai.credits, false);
   assert.equal(manifest.calls.writeThesis.agent, "allowed");
+});
+
+
+test("bad watch proposals do not discard a verified thesis and valid proposals survive", async () => {
+  const valid = { methodKey: "executive-and-earnings", lookFor: "Mandate disappears", meaning: "weakens", evidenceUrl: page.url };
+  for (const [watchNext, count] of [[undefined, 0], [[], 0], [[{ ...valid, methodKey: "unknown" }, { ...valid, evidenceUrl: "https://example.com/unverified" }, valid], 1], [Array.from({ length: 8 }, () => valid), 6]] as const) {
+    const result = await calls.keepThesis(ctx, { run: { ...run, data: { ...run.data, watchNext } }, current: null });
+    const thesis = result.intents!.find(i => i.op === "put" && i.collection === "theses");
+    assert.ok(thesis && thesis.op === "put");
+    assert.equal(thesis.data.status, "untested");
+    assert.equal((thesis.data.watches as unknown[]).length, count);
+    assert.ok(thesis.data.watchNote);
+  }
 });

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
-import { parseModuleManifest, type ModuleManifest } from "../modules/kernel/manifest.ts";
+import { type ModuleManifest } from "../modules/kernel/manifest.ts";
 import { calls } from "../modules/examples/account-thesis/server.ts";
 import type { CallContext, ReadValue } from "../modules/kernel/calls.ts";
 
@@ -21,7 +21,7 @@ async function desk(adRefuses = false) {
   });
   let agent: string | null = null;
   const queued: Array<{ ref: unknown; args: Record<string, unknown> }> = [];
-  const f = loadConvex(["modules.ts", "moduleWebActions.ts", "moduleAi.ts", "moduleSocialActions.ts", "records.ts", "permissions.ts"], {
+  const f = loadConvex(["modules.ts", "moduleWebActions.ts", "moduleAi.ts", "moduleSocialActions.ts", "moduleJobs.ts", "records.ts", "permissions.ts"], {
     "lib/ads/library.ts": (real) => adRefuses ? { ...real, readAdLibrary: async () => { throw new Error("fixture provider refusal"); } } : real,
     "records.ts": (real) => ({ ...real, clientFor: () => client, callerClient: () => client }),
     "lib.ts": (real) => ({ ...real, getCurrentUser: async () => user, agentClientOf: async () => agent }),
@@ -121,4 +121,52 @@ test("workspace method proposals require a strategy editor and human approval be
   assert.deepEqual(thesis.data.methods, [proposals[0].key]);
   assert.ok(thesis.data.researchPlan[0].params[0].includes("Acme incident review"));
   assert.equal(thesis.data.adResearch.pages.length, 0);
+});
+
+test("free watch checks reopen one thesis version without grading or rewriting it and system reads stay bounded", async (t) => {
+  const previous = process.env.MODULE_AI_MODEL;
+  process.env.MODULE_AI_MODEL = "fake";
+  t.after(() => { if (previous === undefined) delete process.env.MODULE_AI_MODEL; else process.env.MODULE_AI_MODEL = previous; });
+  const h = await desk();
+  await h.call("writeThesis", { companyId: "acc_1", offer: "Lumen: creative analytics" });
+  await h.drain();
+  const before = await h.view("theses.one", { key: "acc_1" });
+  assert.equal(before.data.watches.length, 3);
+  await h.call("checkNow", { companyId: "acc_1" });
+  const after = await h.view("theses.one", { key: "acc_1" });
+  assert.equal(after.data.needsReview, true);
+  assert.match(after.data.reviewChanges, /weakens:/);
+  for (const field of ["observation", "question", "version", "status"]) assert.deepEqual(after.data[field], before.data[field]);
+  await h.call("grade", { companyId: "acc_1", status: "confirmed", note: "Buyer confirms despite this evidence change." });
+  await h.call("checkNow", { companyId: "acc_1" });
+  const acknowledged = await h.view("theses.one", { key: "acc_1" });
+  assert.equal(acknowledged.data.needsReview, false);
+  assert.equal(acknowledged.data.status, "confirmed");
+  assert.match(acknowledged.data.watches[0].change, /weakens:/);
+  const stored = h.db.rows("moduleDocs").find(d => d.collection === "theses")!;
+  const storedData = stored.data as Record<string, unknown>;
+  await h.db.patch(stored._id, { data: { ...storedData, watches: (storedData.watches as Array<Record<string, unknown>>).map((w: Record<string, unknown>) => ({ ...w, change: "", lastResult: "" })), checkedAt: 0, needsReview: false, reviewChanges: "" } });
+  await h.f["moduleJobs.ts"].scheduled.handler(h.ctx, { orgId: "org", moduleId: manifest.id, schedule: "weekly" });
+  await h.drain();
+  assert.equal((await h.view("theses.one", { key: "acc_1" })).data.needsReview, true);
+  const live = h.db.rows("moduleDocs").find(d => d.collection === "theses")!;
+  const liveData = live.data as Record<string, unknown>;
+  await h.db.patch(live._id, { data: { ...liveData, watches: (liveData.watches as Array<Record<string, unknown>>).map((w: Record<string, unknown>) => ({ ...w, meaning: "retires", change: "", lastResult: "" })) } });
+  await h.call("checkNow", { companyId: "acc_1" });
+  const retired = await h.view("theses.one", { key: "acc_1" });
+  assert.equal(retired.data.stale, true);
+  assert.equal(retired.data.status, "confirmed");
+  assert.ok(retired.data.watches.every((w: {active: boolean}) => !w.active));
+  await h.call("grade", { companyId: "acc_1", status: "disproved", note: "Buyer says solved." });
+  const stopped = await h.view("theses.one", { key: "acc_1" });
+  assert.ok(stopped.data.watches.every((w: {active: boolean}) => !w.active));
+  assert.deepEqual(stopped.data.checkUrls, []);
+  assert.equal(stopped.data.checkDomain, "");
+  const legacyData = { ...storedData };
+  delete legacyData.watches; delete legacyData.checkUrls; delete legacyData.checkDomain;
+  await h.db.patch(stored._id, { data: legacyData });
+  const noWatches = await h.call("checkNow", { companyId: "acc_1" });
+  assert.equal(noWatches.writes, 0);
+  assert.match(noWatches.value.message, /No active watches/);
+  assert.match((await h.call("show", { companyId: "acc_1" })).value.watchNote, /No active watches/);
 });
