@@ -46,7 +46,7 @@ import { fieldClaimStore } from "./lib/fieldClaimStore";
 import { resolveAttribute, type FactValue, type Resolution } from "./lib/canon/policy";
 import { project } from "./lib/objects/fold";
 import { coerce, customFieldType, resolveObjectDef, STANDARD_OBJECTS, withCustomField, matchPicklistOption, withPicklistOption, type CoerceError, type OrgObjectExtension, type ResolvedObjectDef } from "./lib/objects/registry";
-import { partyFieldValue, fromStored, toStored as storedShape } from "./lib/objects/validators";
+import { accountSnapshot, contactSnapshot, partyFieldValue, fromStored, toStored as storedShape } from "./lib/objects/validators";
 import { afterDealWrite, projectedStage } from "./lib/agents/crmEvents";
 import { asState, convexObjectStore, readStore, recordLabel } from "./objects";
 
@@ -881,16 +881,6 @@ export async function saveCrmContact(ctx: MutationCtx, row: Doc<"crmContacts">, 
   return saveParty(ctx, { orgId: row.orgId, object: "contact", seed: null, identity: { entityId: out.entityId }, source: { kind: provider, crmId: row.crmId }, values: extra, ...opts });
 }
 
-const accountSnapshot = v.object({
-  id: v.string(), domain: v.string(), name: v.string(), updatedAt: v.number(),
-  industry: v.optional(v.string()), employees: v.optional(v.number()), country: v.optional(v.string()),
-  linkedinUrl: v.optional(v.string()), status: v.optional(v.string()), ownerId: v.optional(v.string()),
-});
-const contactSnapshot = v.object({
-  id: v.string(), fullName: v.string(), updatedAt: v.number(),
-  email: v.optional(v.string()), title: v.optional(v.string()), linkedinUrl: v.optional(v.string()), emailStatus: v.optional(v.string()),
-});
-
 /** Whether a record-service account or contact already has a ledger stream (records.edit reads its row only when not). */
 export const recordHasStream = internalQuery({
   args: { orgId: v.id("organizations"), object: v.union(v.literal("account"), v.literal("contact")), recordId: v.string() },
@@ -972,7 +962,7 @@ export const saveSyncedRecordPatch = internalMutation({
  * The stream a register row names, when it is this org's record of that object. A row merged into another
  * names its survivor (CP15a): a Salesforce change to the merged record lands on the record it became.
  */
-async function registerStream(ctx: QueryCtx, orgId: Id<"organizations">, object: "account" | "contact", streamId: string) {
+export async function registerStream(ctx: QueryCtx, orgId: Id<"organizations">, object: "account" | "contact", streamId: string) {
   const named = ctx.db.normalizeId("canonEntities", streamId);
   const entityId = named ? await survivorOf(ctx, named) : null;
   const entity = entityId ? await ctx.db.get(entityId) : null;
@@ -1046,7 +1036,14 @@ export const saveRecordLifecycle = internalMutation({
     /** The version the stream must be at, 0 for a row with no stream yet. */
     expectedVersion: v.optional(v.number()),
   },
-  handler: async (ctx, args): Promise<{ status: string; message?: string; version?: number; expectedVersion?: number }> => {
+  handler: (ctx, args) => saveRecordLifecycleIn(ctx, args),
+});
+
+/** saveRecordLifecycle's write in the caller's transaction (objects.lifecycleFor), its answer as bulkRegister reports it. */
+export async function saveRecordLifecycleIn(ctx: MutationCtx, args: {
+  orgId: Id<"organizations">; userId: Id<"users">; object: PartyObject; recordId: string; op: "delete" | "restore";
+  snapshot?: RecordAccountSnapshot | RecordContactSnapshot; streamId?: string; expectedVersion?: number;
+}): Promise<{ status: string; message?: string; version?: number; expectedVersion?: number }> {
     const streamId = args.streamId ? await registerStream(ctx, args.orgId, args.object, args.streamId) : undefined;
     const { result } = await writeRecordLifecycle(partyStores(ctx), {
       ...(streamId ? { streamId } : {}), ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}),
@@ -1061,8 +1058,7 @@ export const saveRecordLifecycle = internalMutation({
         : { status: "conflict", version: result.version, expectedVersion: args.expectedVersion };
     }
     return { status: result.status, version: result.version };
-  },
-});
+}
 
 /**
  * Would saveRecordEdit take this edit whole? The fields it would leave out

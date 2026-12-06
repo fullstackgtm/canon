@@ -22,14 +22,14 @@ import { action, internalMutation, internalQuery, type ActionCtx } from "./_gene
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { loadDef, saveAsCaller, view } from "./objects";
-import { callerClient, clientFor, recordEditPorts, requireCaller } from "./records";
+import { callerClient, clientFor, editRecord, requireCaller } from "./records";
 import { canSeeRecord, lockedFields, may, type Access } from "./lib/access";
 import { edgeStore } from "./associations";
 import { createDealAsUser } from "./deals";
 import { orgPipelines } from "./pipelines";
 import { planDealCreate } from "./lib/pipelines";
 import { applyEdgeCommand, EDGES_PER_RECORD_MAX } from "./lib/objects/associations";
-import { editPartyRecord, type RecordPatch } from "./lib/canon/partyLedger";
+import type { RecordPatch } from "./lib/canon/partyLedger";
 import { lifecycleAfterConversion, planConversion, writesFor, type ConversionPlan, type MappedField } from "./lib/objects/leadConversion";
 import { indexObjectDef, plainObjectDef, type FieldValue, type ObjectDef, type ResolvedObjectDef } from "./lib/objects/registry";
 import { fromStored, toStored, type Stored } from "./lib/objects/validators";
@@ -310,7 +310,8 @@ export const convert = action({
     if (writes.personPatch) edits.push({ object: "contact", id: contactId, patch: writes.personPatch as RecordPatch });
     // No op check here: a role with field limits never gets this far (refuseFieldLimitedConversion), an existing company or
     // person was checked visible in matchesOf, and a new one has no owner until this very edit sets the lead's (CP14).
-    for (const e of edits) await editPartyRecord(await recordEditPorts(ctx, caller, { ...e, idempotencyKey: `${key}:edit:${e.object}:${e.id}` }));
+    // Each in one transaction (editRecord without `op`: no role, row or reference check), the projector waited on below.
+    for (const e of edits) await editRecord(ctx, caller, { ...e, idempotencyKey: `${key}:edit:${e.object}:${e.id}` });
 
     const done = await ctx.runMutation(internal.leadConversion.finish, { orgId, userId, leadId: args.leadId, accountId, contactId, ...(args.deal ? { deal: args.deal } : {}) });
     if (client.mode === "http") {

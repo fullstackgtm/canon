@@ -226,3 +226,21 @@ export const relatedCondition = v.union(
   v.object({ path: v.literal("company.deals"), has: v.union(v.literal("some"), v.literal("none")), filter: v.array(listFilter) }),
 );
 export type RelatedCondition = Infer<typeof relatedCondition>;
+
+/** A record-service account row as a ledger stream starts from it (lib/canon/partyLedger.ts RecordAccountSnapshot). */
+export const accountSnapshot = v.object({
+  id: v.string(), domain: v.string(), name: v.string(), updatedAt: v.number(),
+  industry: v.optional(v.string()), employees: v.optional(v.number()), country: v.optional(v.string()),
+  linkedinUrl: v.optional(v.string()), status: v.optional(v.string()), ownerId: v.optional(v.string()),
+});
+/** A record-service contact row as a ledger stream starts from it (lib/canon/partyLedger.ts RecordContactSnapshot). */
+export const contactSnapshot = v.object({
+  id: v.string(), fullName: v.string(), updatedAt: v.number(),
+  email: v.optional(v.string()), title: v.optional(v.string()), linkedinUrl: v.optional(v.string()), emailStatus: v.optional(v.string()),
+});
+/** A register row an action read for a write about its record (lib/canon/partyLedger.ts RegisterRead). */
+export const registerRead = v.object({
+  stream: v.optional(v.string()),
+  ownerId: v.optional(v.string()),
+  snapshot: v.optional(v.union(accountSnapshot, contactSnapshot)),
+});

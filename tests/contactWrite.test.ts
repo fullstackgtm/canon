@@ -30,6 +30,8 @@ const service = {
   ahead: SERVICE_AHEAD,
   contacts: new Map<string, Contact>(),
   edits: [] as Array<{ id: string; patch: Record<string, unknown> }>,
+  /** Every contacts/get it answered, by id. */
+  reads: [] as string[],
 };
 /** What the stub providers find next, and every call they answered. */
 const lookup = { email: null as string | null, phone: null as string | null, calls: [] as string[] };
@@ -39,7 +41,7 @@ const stubClient = {
   mode: "http" as const,
   contractVersion: async () => service.version,
   get: async (_ws: string, id: string) => (id === "acc_1" ? { account: { id: "acc_1", domain: "atlas.example", name: "Atlas", status: "new", updatedAt: 1 }, contacts: [...service.contacts.values()] } : null),
-  getContact: async (_ws: string, id: string) => service.contacts.get(id) ?? null,
+  getContact: async (_ws: string, id: string) => { service.reads.push(id); return service.contacts.get(id) ?? null; },
   edit: async (_ws: string, req: { id: string; patch: Record<string, unknown> }) => {
     service.edits.push({ id: req.id, patch: req.patch });
     const row = service.contacts.get(req.id)!;
@@ -72,6 +74,7 @@ async function world(opts: { ownership?: Array<Record<string, unknown>>; members
   service.ahead = SERVICE_AHEAD;
   service.contacts.clear();
   service.edits.length = 0;
+  service.reads.length = 0;
   Object.assign(lookup, { email: null, phone: null, calls: [] });
   const members = opts.members ?? [];
   const db = memoryDb({
@@ -257,11 +260,19 @@ test("a write of a title and an emailStatus on the one path dates only emailStat
   const w = await world();
   await w.person("con_ada", { emailStatus: "valid", updatedAt: clock + SERVICE_AHEAD });
   await w.remember("con_ada");
+  const before = clock;
   await w.write({ id: "con_ada", values: { title: "CTO", emailStatus: "invalid" }, idempotencyKey: "t1", handedOver: true });
-  const last = (await w.entriesOf("con_ada")).at(-1);
-  const byField = Object.fromEntries(assertionsOf(last).map((a) => [a.fieldId, a]));
+  const entries = await w.entriesOf("con_ada");
+  const byField = Object.fromEntries(assertionsOf(entries.at(-1)).map((a) => [a.fieldId, a]));
   assert.equal(byField.title!.validFrom, undefined);
-  assert.ok(typeof byField.emailStatus!.validFrom === "number" && byField.emailStatus!.validFrom > clock, JSON.stringify(byField));
+  // The promotion's seed is dated no later than the edit that promoted it (R7), whatever the service's clock said;
+  // this write's emailStatus is dated after it.
+  const seeded = entries.flatMap(assertionsOf).find((a) => a.fieldId === "emailStatus" && a.value === "valid")!;
+  assert.ok(typeof seeded.validFrom === "number" && seeded.validFrom < clock, JSON.stringify(seeded));
+  assert.ok(typeof byField.emailStatus!.validFrom === "number" && byField.emailStatus!.validFrom > seeded.validFrom!, JSON.stringify(byField));
+  // Dated on Convex's clock, during this write: no record-service commit dated it.
+  assert.ok(byField.emailStatus!.validFrom! > before && byField.emailStatus!.validFrom! <= clock, JSON.stringify(byField));
+  assert.equal((await w.hot("con_ada")).values.emailStatus, "invalid");
 });
 
 test("a second Find email or Find phone right after a hit, before the register row has it, answers from the stream and calls no provider", async () => {
@@ -347,10 +358,13 @@ test("through objects.writeScoped a member edits a person their role lets them s
   await w.as("users:ana");
   assert.equal((await title("con_ana", "ana1")).status, "applied");
   await assert.rejects(title("con_zed", "ana2"), (cause: any) => code(cause) !== "promotion_required");
-  // A stream that names no owner leaves the owner to the register row, which only records.edit reads.
-  const before = w.entries();
-  await assert.rejects(title("con_nobody", "ana3"), (cause) => code(cause) === "promotion_required");
-  assert.equal(w.entries(), before);
+  // A stream that names no owner leaves the owner to the register row: objects.writeScoped reads it (W5) and judges
+  // the member by it, in the one transaction. Unowned, which this role sees.
+  const reads = service.reads.length;
+  assert.equal((await title("con_nobody", "ana3")).status, "applied");
+  assert.deepEqual(service.reads.slice(reads), ["con_nobody"]);
+  service.contacts.get("con_nobody")!.ownerId = "users:admin";
+  await assert.rejects(title("con_nobody", "ana4"), /Contact not found/);
   await w.as("users:ben");
   assert.equal((await title("con_ana", "ben1")).status, "applied");
   await assert.rejects(title("con_zed", "ben2"), (cause: any) => code(cause) !== "promotion_required");
@@ -454,4 +468,44 @@ test("a write named by a stream that has a register row but no ledger entries ye
   // A stream id of no person of this workspace is refused, not sent on.
   const other = await w.db.insert("canonEntities", { orgId: "organizations:other", entityType: "contact", projectionTable: "recordContacts", projectionId: "con_x" });
   await assert.rejects(w.write({ id: other, values: { title: "CTO" }, idempotencyKey: "n2" }), (cause: any) => code(cause) !== "promotion_required");
+});
+
+test("Find email on a person nobody worked starts their stream from the row it read and lands the email and its verdict in one entry, sending records/edit nothing", async () => {
+  const w = await world();
+  await w.person("con_new", { title: "Engineer" }, false);
+  lookup.email = "new@atlas.example";
+  const out = await w.findEmail("con_new");
+  assert.equal(out.status, "found");
+  assert.deepEqual(service.edits, []);
+  await w.remember("con_new");
+  const entries = await w.entriesOf("con_new");
+  assert.equal(entries.at(-1).source.kind, "enrichment");
+  assert.equal(assertionsOf(entries.at(-1)).map((a) => a.fieldId).sort().join(), "email,emailStatus");
+  assert.equal(out.version, entries.at(-1).version);
+  const row = await w.hot("con_new");
+  assert.deepEqual([row.values.email, row.values.emailStatus, row.values.title], ["new@atlas.example", "valid", "Engineer"]);
+});
+
+test("Find phone on a person nobody worked starts their stream from the row it read and lands the phone, sending records/edit nothing", async () => {
+  const w = await world();
+  await w.person("con_new", { title: "Engineer" }, false);
+  lookup.phone = "+1 415 555 0123";
+  const out = await w.findPhone("con_new");
+  assert.equal(out.status, "found");
+  assert.deepEqual(service.edits, []);
+  const row = await w.hot("con_new");
+  assert.deepEqual([row.values.phone, row.values.title], ["+1 415 555 0123", "Engineer"]);
+});
+
+test("against a record service at 1.57.0 Find email on a person nobody worked takes records.edit's path without a mutation that could only refuse", async () => {
+  const w = await world();
+  service.version = "1.57.0";
+  await w.person("con_new", {}, false);
+  lookup.email = "new@atlas.example";
+  const mutations: string[] = [];
+  const run = w.ctx.runMutation;
+  w.ctx.runMutation = (ref: unknown, args: unknown) => { mutations.push(String(ref)); return run(ref, args); };
+  assert.equal((await w.findEmail("con_new")).status, "found");
+  assert.ok(!mutations.includes("internal.objects.writeAdmitted"), mutations.join());
+  assert.equal(service.edits.length, 1);
 });

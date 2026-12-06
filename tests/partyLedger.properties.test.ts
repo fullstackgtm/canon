@@ -10,6 +10,7 @@ import {
   copyRegisterEmailStatus, emailStatusOn, ledgerOwnerRow, standing, streamState, writeParty, writeRecordEdit, type PartyWriteResult, type RecordPatch,
 } from "../convex/lib/canon/partyLedger.ts";
 import { project, type FoldState } from "../convex/lib/objects/fold.ts";
+import { foldStream } from "../convex/lib/objects/write.ts";
 import { EMAIL_STATUSES, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
 import { DEFAULT_POLICY, policyFor } from "../convex/lib/canon/policy.ts";
 import { memory, ORG, type Memory } from "./support/partyMemory.ts";
@@ -264,4 +265,54 @@ test("only a contact's emailStatus resolves by a policy of its own", () => {
   for (const [object, def] of Object.entries(STANDARD_OBJECTS)) {
     for (const f of def.fields) assert.equal(policyFor(object, f.apiName) === DEFAULT_POLICY, !(object === "contact" && f.apiName === "emailStatus"), `${object}.${f.apiName}`);
   }
+});
+
+/** One write about a row nobody had worked: a first edit made from the row as read (`promote`), or an edit of the stream. */
+const promotionOp = gs.record({
+  promote: gs.booleans(),
+  patch: gs.oneOf<RecordPatch>(
+    gs.record({ industry: gs.sampledFrom(["Fintech", "Biotech"]) }),
+    gs.record({ status: gs.sampledFrom(["working", "qualified"]) }),
+    gs.record({ country: gs.sampledFrom(["US", "DE"]) }),
+  ),
+  key: gs.sampledFrom(["k0", "k1", "k2"]),
+});
+
+test("I6 (W5): first edits of a row nobody worked, retried from stale reads or by either path, seed its stream once; its hot row is the fold of its stream, each field the last landed edit's or the row's, and a field the row left empty unresolved", async () => {
+  await hegel.testAsync(async (tc) => {
+    const m = memory();
+    // The row as the action read it, last changed on the record service's clock, which may run far ahead of Convex's.
+    const snapshot = {
+      id: RECORD, domain: "atlas.example", name: "Atlas", updatedAt: tc.draw(gs.integers({ minValue: 0, maxValue: 2_000_000 })),
+      ...(tc.draw(gs.booleans()) ? { industry: "Retail" } : {}), ...(tc.draw(gs.booleans()) ? { status: "new" } : {}),
+    };
+    const model: Record<string, unknown> = { name: "Atlas", ...("industry" in snapshot ? { industry: snapshot.industry } : {}), ...("status" in snapshot ? { status: snapshot.status } : {}) };
+    const claims = new Map<string, string>();
+    let now = 1_000;
+    let streamId: string | undefined;
+    for (const op of tc.draw(gs.arrays(promotionOp, { minSize: 1, maxSize: 8 }))) {
+      const out = await writeRecordEdit(m.stores, {
+        orgId: ORG, object: "account", recordId: RECORD, patch: op.patch, userId: "u1", key: op.key, now: ++now,
+        ...(op.promote || !streamId ? { snapshot } : { streamId }),
+      });
+      streamId = out.entityId;
+      const request = JSON.stringify(op.patch);
+      if (!claims.has(op.key) && (out.result.status === "applied" || out.result.status === "unchanged")) {
+        claims.set(op.key, request);
+        Object.assign(model, op.patch);
+      }
+    }
+    const entries = m.entries.filter((e) => e.streamId === streamId);
+    assert.equal(entries.filter((e) => e.source.kind === "import").length, 2, "the seed: the stream's creation and the row's values, once");
+    const hot = m.hotRows.get(streamId!)!;
+    const fold = (await foldStream(m.stores.objects, streamId!))!;
+    const def = await m.stores.defWith(ORG, "account", {});
+    assert.equal(hot.state.version, fold.version);
+    assert.deepEqual(project(def, hot.state).values, project(def, fold).values);
+    const row = project(def, fold);
+    for (const field of ["name", "industry", "status", "country", "ownerId"]) {
+      if (field in model) assert.equal(row.values[field], model[field], field);
+      else assert.equal(row.meta[field]?.factId ?? null, null, `${field} stays the register's`);
+    }
+  }, settings);
 });
