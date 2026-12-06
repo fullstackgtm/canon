@@ -304,19 +304,32 @@ may edit every deal). The answers:
   `Idempotency-Key` header or an `idempotencyKey` in the body; send both only
   with the same value.
 - `202` with `status` `started` and a `job` for a job method, or `200` with
-  `status` `done` and its `value` when it finished inside the call.
+  `status` `done` and its `value` when it finished inside the call. A method
+  that reads, such as `deal.roles` or `account.related`, answers `done` with
+  what it read.
+- `409` `version_conflict` when something the call said it read has changed,
+  and nothing was saved: a stale `expectedVersion` gives `currentVersion`, and
+  stale line items (`deal.replaceLineItems`, `deal.applyLineItemsAmount`) give
+  the deal's lines and their versions now in `current`.
 - `422` `validation_failed` when an argument is wrong, `403` when your role may
   not run it, `404` for an unknown method or a record you cannot see, and `405`
   when the method does not run on one record.
 
 `POST /api/v1/records/<object>/methods/<method>` is for a method on several
-records or on the object. No method takes that form yet, so it answers `404` or
-`405`.
+records or on the object. A method on several records takes their ids in the
+body, `{"ids": ["acc_1", "acc_2"]}` (`previewMerge`, `dismissDuplicates`); a
+method on the object takes none (`duplicates`). Every record named must be one
+you see.
 
-A `dangerous` method (today `deal.removeRole`) is held as `canon_call` holds
-it: when the workspace holds `canon_call.deal_remove_role` or the older
-`canon_deal_roles.remove` for approval, a paired token's call answers `403`
-with `approval`, and the agent makes the change through `/mcp`. A person's own
+A lead's and a custom object's records take `logActivity` too, with the same
+arguments as a company's.
+
+A `dangerous` method is held as `canon_call` holds it: when the workspace holds
+`canon_call.deal_remove_role` or the older `canon_deal_roles.remove` for
+approval, a paired token's call answers `403` with `approval`, and the agent
+makes the change through `/mcp`. `deal.replaceLineItems` archives the lines it
+leaves out, so it is `dangerous` too, and a hold on `canon_delete_record` holds
+it. A person's own
 session is never held. A method that reads counts against the read budget;
 every other call counts as a write.
 

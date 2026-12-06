@@ -4,6 +4,7 @@
  * their real actions; every provider and model call is a stub that records what it was asked (`providerCalls`).
  */
 import { canSeeRecord, type Access, type ObjectRule } from "../convex/lib/access.ts";
+import { findDuplicates } from "../convex/lib/objects/duplicates.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
 export const ORG = "organizations:o";
@@ -16,24 +17,52 @@ export const OWNER = "users:owner";
 export type Member = { id: string; role: string; capabilities?: string[]; rules?: ObjectRule[]; hides?: string[] };
 
 let signedIn: { user: Record<string, unknown> | null; agent: string | null; hides: readonly string[] } = { user: null, agent: null, hides: [] };
-/** The register: the companies and people the record service holds, unowned. A member sees those their role's rules admit and they do not hide. */
-const REGISTER = new Set(["acc_1", "con_1"]);
+/**
+ * The register: the companies and people the record service holds, unowned. A member sees those their role's rules
+ * admit and they do not hide. acc_2 is a second Atlas at the same domain, so the two read as duplicates.
+ */
 const ACCOUNT = { id: "acc_1", domain: "atlas.example", name: "Atlas", updatedAt: "2026-12-01T00:00:00Z" };
-const CONTACT = { id: "con_1", accountId: "acc_1", fullName: "Ada Lovelace", updatedAt: "2026-12-01T00:00:00Z" };
+const ACCOUNT_2 = { id: "acc_2", domain: "atlas.example", name: "Atlas Inc", updatedAt: "2026-12-01T00:00:00Z" };
+const CONTACT = { id: "con_1", accountId: "acc_1", fullName: "Ada Lovelace", title: "CFO", updatedAt: "2026-12-01T00:00:00Z" } as { id: string; accountId: string; fullName: string; title: string; updatedAt: string; email?: string };
+/** A second Ada Lovelace at Atlas: the two people read as duplicates. */
+const CONTACT_2 = { id: "con_2", accountId: "acc_1", fullName: "Ada Lovelace", title: "Finance", updatedAt: "2026-12-01T00:00:00Z" };
+const ACCOUNTS = [ACCOUNT, ACCOUNT_2];
+const CONTACTS = [CONTACT, CONTACT_2];
+const REGISTER = new Set([...ACCOUNTS, ...CONTACTS].map((r) => r.id));
 const sees = (access: Access, id: string) => REGISTER.has(id) && !signedIn.hides.includes(id) && canSeeRecord(access, id.startsWith("acc_") ? "account" : "contact", true, null);
+/** A register row as listRegister returns it. */
+const registerRow = (id: string) => {
+  const account = ACCOUNTS.find((a) => a.id === id);
+  if (account) return { id, title: account.name, values: { name: account.name, domain: account.domain }, stream: null, updatedAt: account.updatedAt };
+  const c = CONTACTS.find((r) => r.id === id)!;
+  return { id, title: c.fullName, values: { fullName: c.fullName, title: c.title, accountId: c.accountId }, accountId: c.accountId, stream: null, updatedAt: c.updatedAt };
+};
 
 /** What a test sets for the stubs: the email or phone a lookup finds, and whether the caller has ChatGPT connected. */
 export const stubs = { email: null as string | null, phone: null as string | null, llm: false };
 /** Every provider or model call the stubs answered. */
 export const providerCalls: string[] = [];
 
-const M = loadConvex(["objects.ts", "records.ts", "dealCommittee.ts", "activityTargets.ts", "companyPeople.ts", "dealState.ts", "dealStateActions.ts", "dealPlays.ts", "canon.ts"], {
+const M = loadConvex(["objects.ts", "records.ts", "dealCommittee.ts", "activityTargets.ts", "companyPeople.ts", "dealState.ts", "dealStateActions.ts", "dealPlays.ts", "canon.ts", "dealLineItems.ts", "associations.ts", "duplicates.ts", "recordMerges.ts"], {
   "lib.ts": (real) => ({ ...real, getCurrentUser: async () => signedIn.user, requireUser: async () => signedIn.user, agentClientOf: async () => signedIn.agent }),
   "records.ts": (real) => ({
     ...real,
     callerClient: (_ctx: unknown, caller: { access: Access }) => ({
-      listRegister: async (_ws: string, _object: string, req: { filter: Array<{ value: string[] }> }) => ({ rows: req.filter[0]!.value.filter((id) => sees(caller.access, id)).map((id) => ({ id })) }),
-      get: async (_ws: string, id: string) => (id === ACCOUNT.id && sees(caller.access, id) ? { account: ACCOUNT, contacts: sees(caller.access, CONTACT.id) ? [CONTACT] : [] } : null),
+      listRegister: async (_ws: string, object: string, req: { filter: Array<{ value: string | string[] }>; deleted?: boolean }) => ({
+        rows: req.deleted ? [] : [req.filter[0]!.value].flat().filter((id) => id.startsWith(object === "account" ? "acc_" : "con_") && sees(caller.access, id)).map(registerRow),
+      }),
+      listContacts: async (_ws: string, req: { filter: { accountId?: string } }) => ({ rows: CONTACTS.filter((c) => c.accountId === req.filter.accountId && sees(caller.access, c.id)), nextCursor: null }),
+      listDuplicates: async (_ws: string, object: string, limit: number) => {
+        const rows = object === "account"
+          ? ACCOUNTS.filter((a) => sees(caller.access, a.id)).map((a) => ({ id: a.id, name: a.name, domain: a.domain }))
+          : CONTACTS.filter((c) => sees(caller.access, c.id)).map((c) => ({ id: c.id, name: c.fullName, accountId: c.accountId, detail: c.title }));
+        const groups = findDuplicates(object as "account" | "contact", rows);
+        return { groups: groups.slice(0, limit), total: groups.length };
+      },
+      get: async (_ws: string, id: string) => {
+        const account = ACCOUNTS.find((a) => a.id === id);
+        return account && sees(caller.access, id) ? { account: { ...account, stream: null }, contacts: CONTACTS.filter((c) => c.accountId === id && sees(caller.access, c.id)) } : null;
+      },
     }),
   }),
   "lib/providers/emailFind.ts": (real) => ({ ...real, findWorkEmail: async () => { providerCalls.push("email"); return { email: stubs.email, emailStatus: stubs.email ? "valid" : "invalid", provider: "treg", call: "providerCalls:stub", paid: Boolean(stubs.email) }; } }),
@@ -58,8 +87,8 @@ export function world(members: readonly Member[]) {
   providerCalls.length = 0;
   const db = memoryDb({
     organizations: [{ _id: ORG }],
-    fakeRecordAccounts: [{ _id: "fakeRecordAccounts:1", ws: ORG, recordId: ACCOUNT.id, row: ACCOUNT }],
-    fakeRecordContacts: [{ _id: "fakeRecordContacts:1", ws: ORG, recordId: CONTACT.id, accountId: ACCOUNT.id, row: CONTACT }],
+    fakeRecordAccounts: ACCOUNTS.map((a, i) => ({ _id: `fakeRecordAccounts:${i + 1}`, ws: ORG, recordId: a.id, row: a })),
+    fakeRecordContacts: CONTACTS.map((c, i) => ({ _id: `fakeRecordContacts:${i + 1}`, ws: ORG, recordId: c.id, accountId: c.accountId, row: c })),
     users: [{ id: OWNER, role: "rep" }, ...members].map((m) => ({ _id: m.id, orgId: ORG, role: m.role, name: m.id, isActive: true })),
     orgRoles: members.filter((m) => m.capabilities).map((m) => ({ _id: `orgRoles:${m.id}`, orgId: ORG, key: m.role, name: m.role, base: "rep", capabilities: m.capabilities })),
     rolePermissions: members.filter((m) => m.rules).map((m) => ({ _id: `rolePermissions:${m.id}`, orgId: ORG, role: m.role, rules: m.rules })),
@@ -80,6 +109,13 @@ export function world(members: readonly Member[]) {
       signedIn = { user: { ...user, ...(member?.capabilities ? { capabilities: member.capabilities } : {}) }, agent, hides: member?.hides ?? [] };
     },
     call: (args: Record<string, unknown>) => objects.call!.handler(ctx, args),
+    /** A lead `owner` owns, made through objects.write as them; leaves them signed in. */
+    async leadOf(owner: string) {
+      this.as(owner);
+      return (await run("api.objects.write", { object: "lead", values: { lastName: "Byron", company: "Analytical", ownerId: owner } })).streamId as string;
+    },
+    /** Run any Convex function as the signed-in member, by its name in the api: "dealLineItems.replace". */
+    fn: (name: string, args: Record<string, unknown>) => run(`api.${name}`, args),
     callScoped: (args: Record<string, unknown>) => objects.callScoped!.handler(ctx, args),
     job: (args: Record<string, unknown>) => objects.job!.handler(ctx, args),
     describe: (object: string) => objects.describe!.handler(ctx, { object }),

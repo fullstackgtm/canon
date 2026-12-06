@@ -7,7 +7,7 @@ import { ConvexError } from "convex/values";
 import { actionArgumentText } from "../scripts/lib/mcp-action-description.ts";
 import { canonTools, toolResultText } from "../src/app/mcp/_canonTools.ts";
 import { canonCallTool, canonJobTool, METHOD_COVERS } from "../src/app/mcp/_canonCallTool.ts";
-import { allMethods, methodAction } from "../convex/lib/objects/methods.ts";
+import { allMethods, CUSTOM, methodAction } from "../convex/lib/objects/methods.ts";
 
 /** Records which Convex functions a tool calls, and how. */
 function fakeConvex(recordRefs?: boolean) {
@@ -93,6 +93,16 @@ test("canon_call runs a method by its declared risk, holds its approval key, and
   await canonJobTool.run(jobs.client, { kind: "companyPeople", id: "r1" });
   assert.deepEqual(jobs.calls, [{ kind: "action", name: "objects:callScoped", args: find }, { kind: "action", name: "objects:job", args: { kind: "companyPeople", id: "r1" } }]);
   assert.equal(canonCallTool.riskFor!(find), "write");
+  // A method on several records passes ids and no id; a custom object's method takes the object's own name.
+  const preview = { object: "account", ids: ["acc_1", "acc_2"], method: "previewMerge" };
+  const custom = { object: "custom_projects", id: "s9", method: "logActivity", args: { kind: "note", values: { body: "Kickoff" } } };
+  const more = fakeConvex();
+  await canonCallTool.run(more.client, preview);
+  await canonCallTool.run(more.client, custom);
+  assert.deepEqual(more.calls.map((c) => c.args), [preview, custom]);
+  assert.equal(z.object(canonCallTool.inputSchema).safeParse(custom).success, true);
+  assert.deepEqual([canonCallTool.riskFor!(preview), canonCallTool.riskFor!(custom), canonCallTool.actionFor!(custom)], ["read", "write", "custom_projects_log_activity"]);
+  assert.equal(canonCallTool.riskFor!({ object: "deal", id: "s1", method: "replaceLineItems" }), "dangerous");
 });
 
 test("record updates accept typed splits while fact proposals retain their scalar input contract", () => {
@@ -191,7 +201,7 @@ test("every grouped action calls its Convex function as the kind it is registere
   const kinds = new Map<string, string>();
   for (const m of allMethods()) {
     const f = fakeConvex();
-    await canonCallTool.run(f.client, { object: m.object, id: "s1", method: m.name });
+    await canonCallTool.run(f.client, { object: m.object === CUSTOM ? "custom_projects" : m.object, id: "s1", method: m.name });
     for (const c of f.calls) kinds.set(c.name, c.kind);
   }
   for (const tool of canonTools) {
