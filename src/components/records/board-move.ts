@@ -4,7 +4,7 @@
  * of the app's path aliases, so a test drives it against the real mutations.
  */
 import type { ListRow, Scalar } from "../../../convex/lib/objects/listSpec";
-import { editParty, type Patch, type PartyEditCalls } from "./party-edit.ts";
+import { editParty, type Patch } from "./party-edit.ts";
 
 export type Save = { shard: number; seq: number };
 export type SaveResult = { status: string; version?: number; expectedVersion?: number; shard?: number; seq?: number; errors?: Array<{ field: string; message: string }> };
@@ -33,10 +33,9 @@ function messageOf(cause: unknown): string {
   return cause instanceof Error ? cause.message : "Something went wrong";
 }
 
-/** The edit endpoints the record pages call: `objects.write` for ledger records and worked companies, `records.edit` for the rest (party-edit.ts). */
+/** The edit endpoint the record pages call: objects.writeScoped, for ledger records and companies and people alike (party-edit.ts). */
 export type MoveCalls = {
   write: (args: { object: string; streamId?: string; id?: string; values: Patch; expectedVersion?: number; idempotencyKey?: string }) => Promise<SaveResult>;
-  edit: PartyEditCalls["edit"];
 };
 
 /** `version`: the record's version after the save, which a second move of the same card expects. */
@@ -47,7 +46,7 @@ export async function moveRecord(calls: MoveCalls, target: { object: string; reg
   try {
     if (target.register) {
       // A company's move answers its save, a first move of one nobody worked included, so the columns reload once the
-      // projector passes it; records.edit (a field only the register takes) returns once the row shows the move.
+      // projector passes it.
       const r = await editParty(calls, { object: target.object as "account" | "contact", id: row.id, values: { [target.field]: key }, idempotencyKey, expectedVersion: row.version });
       return { saves: r.status === "applied" ? r.saves : [], problem: saveProblem(r), ...("version" in r ? { version: r.version } : {}) };
     }

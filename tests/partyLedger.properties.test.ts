@@ -127,7 +127,7 @@ function verdict(access: ReturnType<typeof accessOf>, row: { ownerId?: string })
   }
 }
 
-test("I8: the ledger path admits an account edit exactly when records.edit admits it on the register row, with or without a hot row", async () => {
+test("I8: the one path admits an account edit exactly when the register row's owner would admit it, with or without a hot row", async () => {
   await hegel.testAsync(async (tc) => {
     const m = memory();
     const ownerFromRow = tc.draw(gs.booleans());
@@ -148,7 +148,7 @@ test("I8: the ledger path admits an account edit exactly when records.edit admit
     const folded = await standing(m.stores, ORG, "account", streamId);
     for (const now of [hot, folded]) {
       const row = ledgerOwnerRow(now);
-      // No owner on the stream: the edit goes to records.edit, which judges the register row itself.
+      // No owner on the stream: the edit reads the register row first (objects.ts registerRowNeeded) and is judged by it.
       assert.equal(row === null, !given);
       if (row) assert.equal(verdict(access, row), verdict(access, register));
       // A role that sees every company is judged without the owner, as the row with any owner would judge it.
@@ -158,63 +158,55 @@ test("I8: the ledger path admits an account edit exactly when records.edit admit
 });
 
 const statusOp = gs.record({
-  kind: gs.sampledFrom(["lookup", "person", "copy", "staleCopy", "retry"] as const),
+  kind: gs.sampledFrom(["lookup", "person", "copy", "staleCopy"] as const),
   status: gs.sampledFrom<string | null>([...EMAIL_STATUSES, null]),
-  /** A lookup's or a person's ledger write failed after the record service took it: the person was told it was not saved. */
-  lost: gs.booleans(),
 });
 
-test("W4: a worked contact's emailStatus is the register's once every write that failed is retried, after any backfill copies and however far apart the two clocks are", async () => {
+test("W6: every person's edit and lookup of a worked contact's emailStatus lands as the newest write on the ledger alone, which the register then shows; a backfill copy never takes it back, however far apart the two clocks are", async () => {
   await hegel.testAsync(async (tc) => {
     const m = memory();
     const recordId = "con_ada";
     const streamId = await ensureEntity(m.factStore, { orgId: ORG, entityType: "contact", projectionTable: "recordContacts", projectionId: recordId, externalIds: contactExternalIds({ recordId }) });
     // The record service's clock (`service`) stamps each write of the row; Convex's runs `offset` ms from it, either way.
-    const offset = tc.draw(gs.integers({ minValue: -1_000, maxValue: 1_000 }));
-    let service = 10_000;
+    // Up to a day apart either way: no window of skew is assumed anywhere.
+    const offset = tc.draw(gs.integers({ minValue: -86_400_000, maxValue: 86_400_000 }));
+    let service = 100_000_000;
     const convex = () => service + offset;
     await writeParty(m.stores, { orgId: ORG, object: "contact", streamId, now: convex(), values: { fullName: "Ada" }, source: { kind: "import", ref: `record:contact:${recordId}`, actorId: "record-service", validFrom: service } });
-    // The register row's emailStatus and when it last changed (its fieldUpdatedAt). While the record service is older than
-    // 1.58.0 (HANDOVER_CONTRACT) every write reaches it before the ledger; after, the projector writes the stream's value back.
+    const def = await m.stores.defWith(ORG, "contact", {});
+    const onStream = async () => {
+      const on = emailStatusOn(def, (await streamState(m.stores.objects, streamId)) as FoldState);
+      return on.resolved ? on.value : null;
+    };
+    // The register row's emailStatus and when it last changed: since W6 only the projector writes it, from the stream.
     const row: { status: string | null; at: number } = { status: null, at: service };
+    const project = async () => {
+      const status = await onStream();
+      if (status !== row.status) Object.assign(row, { status, at: ++service });
+    };
     const copy = (read = row) => copyRegisterEmailStatus(m.stores, { orgId: ORG, row: { recordId, streamId, emailStatus: read.status, at: read.at }, now: convex() });
-    /** Writes the person was told failed, which they retry: the record service replays its first answer, the ledger lands it. */
-    const failed: Array<() => Promise<void>> = [];
-    const write = async (i: number, op: { kind: string; status: string | null; lost: boolean }) => {
-      const at = ++service;
-      if (row.status !== op.status) Object.assign(row, { status: op.status, at });
-      const land = async () => {
-        await writeRecordEdit(m.stores, {
-          orgId: ORG, object: "contact", recordId, streamId, patch: { emailStatus: op.status }, userId: "u1", key: `k${i}`, now: convex(), keptAt: at,
-          ...(op.kind === "lookup" ? { found: { provider: "treg", callId: `call${i}` } } : {}),
-        });
-      };
-      if (op.lost) failed.push(land);
-      else await land();
-    };
-    const agrees = async () => {
-      if (failed.length) return;
-      const on = emailStatusOn(await m.stores.defWith(ORG, "contact", {}), (await streamState(m.stores.objects, streamId)) as FoldState);
-      assert.equal(on.resolved ? on.value : null, row.status);
-    };
-    const retry = async () => {
-      for (const land of failed.splice(0)) await land();
+    // objects.writeParty's write (no record-service commit dates it: handedOverDates), then the projector's write-back.
+    const write = async (i: number, op: { kind: string; status: string | null }) => {
+      await writeRecordEdit(m.stores, {
+        orgId: ORG, object: "contact", recordId, streamId, patch: { emailStatus: op.status }, userId: "u1", key: `k${i}`, now: convex(),
+        ...(op.kind === "lookup" ? { found: { provider: "treg", callId: `call${i}` } } : {}),
+      });
+      assert.equal(await onStream(), op.status, "the newest write wins, whatever the clocks");
+      await project();
     };
     for (const [i, op] of tc.draw(gs.arrays(statusOp, { maxSize: 10 })).entries()) {
       if (op.kind === "copy") await copy();
-      else if (op.kind === "retry") await retry();
       else if (op.kind === "staleCopy") {
-        // The backfill read the row, then a write landed on both stores, then its copy ran.
+        // The backfill read the row, then a write landed, then its copy ran: the copy never takes the field back.
         const read = { ...row };
-        await write(i, { ...op, kind: "person", lost: false });
+        await write(i, { ...op, kind: "person" });
         await copy(read);
       } else if (op.kind === "person" || op.status !== null) await write(i, op); // a lookup always has a verdict; only a person clears one
-      await agrees();
+      assert.equal(await onStream(), row.status, "the register shows the stream");
       service += tc.draw(gs.integers({ minValue: 0, maxValue: 3 }));
     }
-    await retry();
     await copy();
-    await agrees();
+    assert.equal(await onStream(), row.status);
   }, settings);
 });
 
@@ -278,7 +270,7 @@ const promotionOp = gs.record({
   key: gs.sampledFrom(["k0", "k1", "k2"]),
 });
 
-test("I6 (W5): first edits of a row nobody worked, retried from stale reads or by either path, seed its stream once; its hot row is the fold of its stream, each field the last landed edit's or the row's, and a field the row left empty unresolved", async () => {
+test("I6 (W5, W6): first edits of a row nobody worked, retried from stale reads or sent twice, seed its stream once; its hot row is the fold of its stream, each field the last landed edit's or the row's, and a field the row left empty unresolved", async () => {
   await hegel.testAsync(async (tc) => {
     const m = memory();
     // The row as the action read it, last changed on the record service's clock, which may run far ahead of Convex's.

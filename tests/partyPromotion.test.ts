@@ -4,9 +4,10 @@
  * Only the record service is a stub; it records every call it answers.
  */
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
+import { editParty as dashboardEdit } from "../src/components/records/party-edit.ts";
+import { editParty as apiEdit } from "../src/app/mcp/_partyEdit.ts";
 
 process.env.RECORD_SERVICE_URL = "http://record-service.test";
 process.env.RECORD_SERVICE_TOKEN = "test";
@@ -51,7 +52,7 @@ const stubClient = {
     service.calls.push(`edit:${req.id}`);
     service.edits.push({ id: req.id, patch: req.patch, key: req.idempotencyKey });
     const row = (req.object === "account" ? service.accounts : service.contacts).get(req.id) as Record<string, unknown> | undefined;
-    if (!row) throw new Error(`records.edit: ${req.object} ${req.id} not found`);
+    if (!row) throw new Error(`records/edit: ${req.object} ${req.id} not found`);
     Object.assign(row, req.patch);
     return { id: req.id, version: 1, at: clock };
   },
@@ -128,10 +129,9 @@ async function world(opts: { members?: Member[] } = {}) {
   };
   const writeScoped = (args: Record<string, unknown>) => M["objects.ts"]!.writeScoped!.handler(ctx, { object: "account", ...args });
   const writeAdmitted = (args: Record<string, unknown>) => M["objects.ts"]!.writeAdmitted!.handler(ctx, { object: "account", admitted: [], ...args });
-  const edit = (args: Record<string, unknown>) => M["records.ts"]!.edit!.handler(ctx, { object: "account", ...args });
   const bulk = (args: Record<string, unknown>) => M["records.ts"]!.bulkRegister!.handler(ctx, { object: "account", ...args });
   const reset = () => { service.calls.length = 0; service.edits.length = 0; ran.mutations.length = 0; ran.queries.length = 0; ran.plans.length = 0; };
-  return { db, ctx, ran, as, company, person, streamOf, entriesOf, hot, resolved, writeScoped, writeAdmitted, edit, bulk, reset, entries: () => db.rows("ledgerEntries").length };
+  return { db, ctx, ran, as, company, person, streamOf, entriesOf, hot, resolved, writeScoped, writeAdmitted, bulk, reset, entries: () => db.rows("ledgerEntries").length };
 }
 
 const code = (cause: unknown) => (cause as { data?: { code?: string } }).data?.code;
@@ -159,11 +159,15 @@ test("a first edit of a company nobody worked reads its row once, then seeds its
   assert.deepEqual(await w.resolved("account", "acc_mkt"), ["domain", "industry", "name", "status"]);
 });
 
-test("a first edit lands once whichever path takes it, in either order, and a replay of it seeds nothing again", async () => {
-  for (const order of [["new", "new"], ["new", "old"], ["old", "new"]] as const) {
+test("a first edit lands once, sent twice through the action or the mutation in either order, and a replay of it seeds nothing again (R4)", async () => {
+  for (const order of [["scoped", "scoped"], ["scoped", "mutation"], ["mutation", "scoped"]] as const) {
     const w = await world();
-    w.company("acc_mkt");
-    const by = { new: () => w.writeScoped({ id: "acc_mkt", values: { industry: "Fintech" }, idempotencyKey: "first" }), old: () => w.edit({ id: "acc_mkt", patch: { industry: "Fintech" }, idempotencyKey: "first" }) };
+    const row = w.company("acc_mkt");
+    const read = { snapshot: { id: row.id, domain: row.domain, name: row.name, updatedAt: row.updatedAt, status: "new" } };
+    const by = {
+      scoped: () => w.writeScoped({ id: "acc_mkt", values: { industry: "Fintech" }, idempotencyKey: "first" }),
+      mutation: () => w.writeAdmitted({ id: "acc_mkt", values: { industry: "Fintech" }, idempotencyKey: "first", row: read }),
+    };
     const first = await by[order[0]]();
     const after = w.entries();
     const second = await by[order[1]]();
@@ -211,7 +215,7 @@ test("through objects.writeScoped a member's first edit is judged by the owner a
   assert.equal(w.entries(), moved);
 });
 
-test("against a record service at 1.57.0 a person's first title edit takes the one transaction and their emailStatus takes records.edit; with no record service every edit does", async () => {
+test("against a record service at 1.57.0 a person's first title edit takes the one transaction and their emailStatus is refused unread; with no record service every edit takes the one transaction", async () => {
   const w = await world();
   service.version = "1.57.0";
   w.person("con_ada", { title: "Engineer", emailStatus: "valid" });
@@ -221,22 +225,28 @@ test("against a record service at 1.57.0 a person's first title edit takes the o
   assert.deepEqual([(await w.hot("contact", "con_ada")).values.title, (await w.hot("contact", "con_ada")).values.emailStatus], ["CTO", "valid"]);
   w.person("con_bob");
   w.reset();
-  await assert.rejects(w.writeScoped({ object: "contact", id: "con_bob", values: { emailStatus: "invalid" }, idempotencyKey: "s1" }), (cause) => code(cause) === "promotion_required");
-  assert.deepEqual(service.calls, [], "no row is read for an edit records.edit's path takes");
+  const entries = w.entries();
+  await assert.rejects(w.writeScoped({ object: "contact", id: "con_bob", values: { emailStatus: "invalid" }, idempotencyKey: "s1" }), /cannot be saved until the record service is updated to contract 1\.58\.0/);
+  assert.deepEqual([service.calls, w.ran.mutations, w.entries()], [[], [], entries], "refused before any row is read, and nothing written anywhere");
 
+  // No record service (the fake client, W6): a first edit, a bulk edit and an emailStatus edit each take the one transaction.
   const v = await world();
   delete process.env.RECORD_SERVICE_URL;
   stubClient.mode = "fake";
   try {
     v.company("acc_mkt");
-    await assert.rejects(v.writeScoped({ id: "acc_mkt", values: { industry: "Fintech" }, idempotencyKey: "k" }), (cause) => code(cause) === "promotion_required");
-    assert.equal(v.entries(), 0);
+    v.company("acc_two");
+    v.person("con_cy", { emailStatus: "not_found" });
+    const first = await v.writeScoped({ id: "acc_mkt", values: { industry: "Fintech" }, idempotencyKey: "k" });
+    assert.deepEqual([first.status, kinds(await v.entriesOf("account", "acc_mkt"))], ["applied", [...SEED, "user:assert"]]);
     v.reset();
-    // A bulk edit falls back to records.edit's path, which writes the row and the ledger, as on main.
-    const bulk = await v.bulk({ op: "update", ids: ["acc_mkt"], values: { industry: "Fintech" }, batchKey: "b" });
-    assert.deepEqual(plain(bulk.results.map((r: any) => r.result.status)), ["applied"]);
-    assert.equal(service.accounts.get("acc_mkt")!.industry, "Fintech");
-    assert.deepEqual(v.ran.mutations.filter((m) => m.startsWith("internal.objects")), []);
+    const bulk = await v.bulk({ op: "update", ids: ["acc_mkt", "acc_two"], values: { country: "US" }, batchKey: "b" });
+    assert.deepEqual(plain(bulk.results.map((r: any) => r.result.status)), ["applied", "applied"]);
+    assert.deepEqual(v.ran.mutations, ["internal.objects.writeFor", "internal.objects.writeFor"]);
+    assert.equal((await v.hot("account", "acc_two")).values.country, "US");
+    assert.equal((await v.writeScoped({ object: "contact", id: "con_cy", values: { emailStatus: "valid" }, idempotencyKey: "e" })).status, "applied");
+    assert.equal((await v.hot("contact", "con_cy")).values.emailStatus, "valid");
+    assert.deepEqual(service.edits, [], "the fake's row is never sent a person's edit; its reads lay the stream over it");
   } finally {
     process.env.RECORD_SERVICE_URL = "http://record-service.test";
     stubClient.mode = "http";
@@ -270,17 +280,27 @@ test("a fill the register takes between the row's read and the promoting write i
   assert.equal(hot.values.country, "US");
 });
 
-test("a company whose history is too large to convert here takes records.edit's deferred path and the mutation writes nothing", async () => {
-  const w = await world();
-  w.company("acc_big");
-  const entity = await w.db.insert("canonEntities", { orgId: ORG, entityType: "account", projectionTable: "recordAccounts", projectionId: "acc_big" });
-  for (let i = 0; i < 257; i++) await w.db.insert("canonFieldState", { orgId: ORG, entityId: entity, attribute: `custom.f${i}`, value: "x", state: "resolved", updatedAt: 1 });
-  await assert.rejects(w.writeScoped({ id: "acc_big", values: { industry: "Fintech" }, idempotencyKey: "k1" }), (cause) => code(cause) === "promotion_required");
-  assert.equal(w.entries(), 0);
-  // records.edit then writes the row itself, as on main.
-  await w.edit({ id: "acc_big", patch: { industry: "Fintech" }, idempotencyKey: "k1" });
-  assert.deepEqual(plain(service.edits.at(-1)), { id: "acc_big", patch: { industry: "Fintech" }, key: "k1:deferred" });
-  assert.equal(w.entries(), 0);
+test("a company whose history is too large to convert takes the deferred path: facts only, then its register row directly; objects.write refuses it", async () => {
+  for (const mode of ["http", "fake"] as const) {
+    const w = await world();
+    stubClient.mode = mode;
+    try {
+      w.company("acc_big");
+      const entity = await w.db.insert("canonEntities", { orgId: ORG, entityType: "account", projectionTable: "recordAccounts", projectionId: "acc_big" });
+      for (let i = 0; i < 257; i++) await w.db.insert("canonFieldState", { orgId: ORG, entityId: entity, attribute: `custom.f${i}`, value: "x", state: "resolved", updatedAt: 1 });
+      // objects.write reads no register row, so it cannot start the stream or reach the deferred path: it writes nothing.
+      const facts = w.db.rows("facts").length;
+      await assert.rejects(M["objects.ts"]!.write!.handler(w.ctx, { object: "account", id: "acc_big", values: { industry: "Fintech" }, idempotencyKey: "k0" }), /reads its register row first/);
+      assert.deepEqual([w.entries(), w.db.rows("facts").length, service.edits.length], [0, facts, 0], mode);
+      const out = plain(await w.writeScoped({ id: "acc_big", values: { industry: "Fintech" }, idempotencyKey: "k1" }));
+      assert.deepEqual(out, { status: "applied", id: "acc_big", streamId: entity, version: 0, shard: 0, seq: 0 }, mode);
+      // The row takes the edit itself (POST records/edit), under the operation's key; no ledger entry, facts only.
+      assert.deepEqual(plain(service.edits.at(-1)), { id: "acc_big", patch: { industry: "Fintech" }, key: "k1:deferred" }, mode);
+      assert.equal(service.accounts.get("acc_big")!.industry, "Fintech", mode);
+      assert.equal(w.entries(), 0, mode);
+      assert.ok(w.db.rows("facts").length > facts, mode);
+    } finally { stubClient.mode = "http"; }
+  }
 });
 
 test("a bulk edit writes each row in its own mutation, reads only the rows nobody worked, reports a missing one alone, and waits for the projector once", async () => {
@@ -337,16 +357,6 @@ test("an approved owner change lands only while the company holds the owner the 
   assert.equal(w.entries(), entries);
 });
 
-test("no caller outside records.ts writes a company or person through records.edit's path", () => {
-  const files = readdirSync("convex", { recursive: true }).map(String).filter((f) => f.endsWith(".ts") && !f.startsWith("_generated"));
-  const callers = files.filter((f) => /\b(editPartyRecord|recordEditPorts)\(/.test(readFileSync(`convex/${f}`, "utf8")) && f !== "records.ts" && f !== "lib/canon/partyLedger.ts");
-  assert.deepEqual(callers, []);
-  // The probe keeps records.edit only to time the old path beside the new one (W6 deletes both).
-  const named = files.filter((f) => /api\.records\.edit\b/.test(readFileSync(`convex/${f}`, "utf8")));
-  assert.deepEqual(named, ["devObjects.ts"]);
-  assert.equal(readFileSync("convex/devObjects.ts", "utf8").split("export const accountEditProof")[1]!.split("export const")[0]!.includes("api.records.edit"), false);
-});
-
 /** What a call answered: its status, or the refusal's message or code. */
 async function answerOf(run: () => Promise<any>): Promise<string> {
   try { return `answered ${(await run()).status}`; }
@@ -373,7 +383,8 @@ test("a member who may not see a company gets one answer for an id that does not
     field: { values: { industry: "Fintech" } },
     locked: { values: { country: "US" } },
     agent: { values: { industry: "Fintech" }, sourceKind: "agent_run" },
-    promotesNothing: { values: { bogus: "x" } },
+    // A field nobody edits: refused, named, before any record is read (W6), so every id answers it alike.
+    unknownField: { values: { bogus: "x" } },
   };
   const entries = w.entries();
   for (const member of ["users:ana", "users:vic"]) {
@@ -382,7 +393,8 @@ test("a member who may not see a company gets one answer for an id that does not
       const answers = [];
       for (const id of ["acc_none", "acc_mkt", "acc_wrk"]) answers.push(await answerOf(() => w.writeScoped({ id, ...patch, idempotencyKey: `${member}:${name}:${id}` })));
       assert.equal(new Set(answers).size, 1, `${member} ${name}: ${answers.join(" | ")}`);
-      assert.ok(!answers[0]!.startsWith("answered"), `${member} ${name}: ${answers[0]}`);
+      // A refusal or an invalid answer (a field nobody edits, named the same for every record): never a write.
+      assert.ok(!/^answered (applied|unchanged)/.test(answers[0]!), `${member} ${name}: ${answers[0]}`);
     }
   }
   assert.equal(w.entries(), entries);
@@ -406,6 +418,59 @@ test("a member who may not see a company gets one answer for an id that does not
   }
   assert.equal(await answerOf(() => w.writeScoped({ id: foreign, values: { industry: "Fintech" }, idempotencyKey: "sf" })), await answerOf(() => w.writeScoped({ id: hidden, values: { industry: "Fintech" }, idempotencyKey: "sh" })));
   assert.equal(w.entries(), entries);
+});
+
+test("R5 for people with no fallback left (W6): missing, nobody worked, worked and hidden and merged answer alike, by register or stream id, whatever the patch, at 1.58.0, 1.57.0 and with no record service, through objects.writeScoped and both editParty wrappers", async () => {
+  for (const setting of ["1.58.0", "1.57.0", "fake"] as const) {
+    const w = await world({ members: [{ id: "users:ana", role: "ownRep", rules: [{ object: "contact", visibility: "own", unowned: false }] }] });
+    if (setting === "fake") stubClient.mode = "fake";
+    else service.version = setting;
+    try {
+      for (const id of ["con_mkt", "con_wrk", "con_mrg", "con_srv"]) w.person(id, { ownerId: ADMIN });
+      for (const id of ["con_wrk", "con_mrg", "con_srv"]) await w.writeScoped({ object: "contact", id, values: { title: "CTO" }, idempotencyKey: `work:${id}` });
+      const [wrk, mrg, srv] = await Promise.all(["con_wrk", "con_mrg", "con_srv"].map((id) => w.streamOf("contact", id)));
+      await w.db.patch(mrg!, { mergedInto: srv });
+      const entries = w.entries();
+      w.reset();
+      await w.as("users:ana");
+      const scoped = (args: Record<string, unknown>) => w.writeScoped({ object: "contact", ...args });
+      const viaDashboard = (id: string, values: Record<string, unknown>, key: string) => answerOf(async () => {
+        const out = await dashboardEdit({ write: (a) => scoped(a) }, { object: "contact", id, values: values as never, idempotencyKey: key });
+        return out.status === "invalid" ? { status: `invalid ${JSON.stringify(out.errors)}` } : out;
+      });
+      const viaApi = (id: string, values: Record<string, unknown>, key: string) => answerOf(async () => {
+        const out = await apiEdit({ action: (_ref: unknown, a: Record<string, unknown>) => scoped(a) } as never, { object: "contact", id, values: values as never, idempotencyKey: key });
+        return out.status === "invalid" ? { status: `invalid ${JSON.stringify(out.errors)}` } : out;
+      });
+      const patches: Record<string, Record<string, unknown>> = {
+        title: { title: "VP" }, status: { status: "working" }, emailStatus: { emailStatus: "invalid" }, both: { title: "VP", emailStatus: "invalid" },
+      };
+      for (const [name, values] of Object.entries(patches)) {
+        const answers: string[] = [];
+        for (const id of ["con_none", "con_mkt", "con_wrk", "con_mrg", wrk!, mrg!]) {
+          answers.push((await answerOf(async () => {
+            const out = await scoped({ id, values, idempotencyKey: `${setting}:${name}:${id}` });
+            return out.status === "invalid" ? { status: `invalid ${JSON.stringify(out.errors)}` } : out;
+          })).split(id).join("<id>"));
+        }
+        for (const id of ["con_none", "con_mkt", "con_wrk", "con_mrg"]) {
+          // The dashboard shows a thrown refusal's message; an invalid answer comes back as it is.
+          answers.push((await viaDashboard(id, values, `${setting}:${name}:d:${id}`)).split(id).join("<id>"));
+          answers.push((await viaApi(id, values, `${setting}:${name}:a:${id}`)).split(id).join("<id>"));
+        }
+        assert.equal(new Set(answers).size, 1, `${setting} ${name}: ${answers.join(" | ")}`);
+        assert.ok(!/^answered (applied|unchanged)/.test(answers[0]!), `${setting} ${name}: ${answers[0]}`);
+        assert.doesNotMatch(answers[0]!, /merged|promotion/, `${setting} ${name}`);
+      }
+      assert.equal(w.entries(), entries, setting);
+      assert.deepEqual(service.edits, [], setting);
+      // What needs no record is refused before any row is read: the triage status and, below 1.58.0, emailStatus.
+      w.reset();
+      await answerOf(() => scoped({ id: "con_mkt", values: { status: "working" }, idempotencyKey: `${setting}:unread` }));
+      if (setting === "1.57.0") await answerOf(() => scoped({ id: "con_mkt", values: { emailStatus: "invalid" }, idempotencyKey: `${setting}:unread2` }));
+      assert.deepEqual(service.calls, [], setting);
+    } finally { stubClient.mode = "http"; }
+  }
 });
 
 test("an approved plan whose projector wait fails still records every committed row as applied, and the run", async () => {

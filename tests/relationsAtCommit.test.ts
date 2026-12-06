@@ -450,8 +450,7 @@ test("a member who may not see a record gets one answer for it, missing, hidden 
   const archived = plain(await bulk({ op: "delete", ids: ["acc_none", "acc_hid", "acc_x"], batchKey: "hid" })) as { results: Array<{ result: { status: string; errors?: Array<{ message: string }> } }> };
   const messages = archived.results.map((r) => (r.result.errors?.[0]?.message ?? r.result.status));
   assert.equal(new Set(messages.map((m, i) => m.split(["acc_none", "acc_hid", "acc_x"][i]!).join("<id>"))).size, 1, messages.join(" | "));
-  // What only records.edit's path writes (here: no record service) is sent there before the record is looked at, so the
-  // three still answer alike, and records.edit judges the record.
+  // With no record service the same edits take the same transaction (W6: no other path), so the three still answer alike.
   const token = process.env.RECORD_SERVICE_TOKEN;
   delete process.env.RECORD_SERVICE_TOKEN;
   try {

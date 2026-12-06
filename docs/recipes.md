@@ -701,8 +701,8 @@ On the account and contact pages:
 
 | `runs` | Sits in | Acts on | Calls |
 |---|---|---|---|
-| `kernel.setStatus`, `kernel.setOwner` | account `header` | the company | `records.edit` |
-| `kernel.editField` | `fields` | the record; left out, the fields read only | `records.edit` |
+| `kernel.setStatus`, `kernel.setOwner` | account `header` | the company | `objects.writeScoped` |
+| `kernel.editField` | `fields` | the record; left out, the fields read only | `objects.writeScoped` |
 | `kernel.findEmail`, `kernel.findPhone` | contact `header`; account `related` | the person; a person's row | `records.findEmail`, `records.findPhone` |
 | `kernel.merge`, `kernel.archive`, `kernel.restore` | `header` | the record | `recordMerges.merge`, `records.bulkRegister` |
 | `kernel.logActivity` | `timeline` | the record; `<kind>` names Note, Task, Call or Meeting | `activityTargets.logScoped` |

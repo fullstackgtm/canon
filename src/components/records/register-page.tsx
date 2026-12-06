@@ -3,10 +3,10 @@
 /**
  * An account's or a contact's page, laid out by the workspace's account.page or contact.page recipe (docs/recipes.md,
  * "Record pages"): its sections in the recipe's order, each drawn by its kernel component, with the recipe's actions.
- * A worked company's or person's edit commits in one transaction and shows at once: the page lays the record's live
- * hot row over the register row, which trails until the projector writes the edit back, and the saved edit over both
- * until they show it (pending-edits.ts). Any other edit goes through records.edit, which puts a row nobody has worked
- * onto the ledger first and returns once the row shows it (party-edit.ts). History exists once the row is on the ledger.
+ * A company's or person's edit commits in one transaction and shows at once (party-edit.ts): the page lays the
+ * record's live hot row over the register row, which trails until the projector writes the edit back, and the saved
+ * edit over both until they show it (pending-edits.ts). A first edit of a row nobody has worked puts it on the ledger
+ * in that same transaction, and the page follows the stream it started. History exists once the row is on the ledger.
  */
 import { RecordActionControl } from "@/components/ui/record-action-control";
 import { useRecordBlockRenderers, type RecordActionHost } from "./record-blocks";
@@ -110,7 +110,6 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
   const seesSome = Boolean(perms && perms.objects[object]?.visibility !== "all");
   const list = useAction(api.objects.list);
   const writeScoped = useAction(api.objects.writeScoped);
-  const edit = useAction(api.records.edit);
   const [listed, setRow] = useState<RegisterListRow | null | undefined>(undefined);
   // A row in the recycle bin: shown read-only, with Restore, instead of as missing.
   const [deleted, setDeleted] = useState(false);
@@ -220,7 +219,7 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
       const started: SavedEdit = { object, id, values: patch, version: row?.version ?? 0, inFlight: true };
       handedOver = started;
       inDialog?.onSaved([], [object], [started], true);
-      const out = await editParty({ write: (args) => writeScoped(args), edit: (args) => edit(args) },
+      const out = await editParty({ write: (args) => writeScoped(args) },
         { object, id, values: patch, idempotencyKey: crypto.randomUUID(), ...(startedAt !== undefined ? { expectedVersion: startedAt } : {}) });
       if (out.status === "conflict") {
         handedOver = null;
@@ -239,8 +238,6 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
       // Shown at once and at the saved version, so the next edit starts from it; the hot row or a re-read then brings the stored value.
       // `from`: a save that answers at the version the row already showed (the register alone took it) is shown by its values.
       setPending((p) => addPending(p, { id, values, version: out.version, at: performance.now(), from: started.version }));
-      // records.edit answered once the row shows the edit: read it now. A failed read leaves the edit pending, which reads again.
-      if (out.settled) await readRow().then(show, () => undefined);
       return true;
     } catch (cause) {
       if (handedOver) inDialog?.onSaved([], [object], [{ ...handedOver, withdrawn: true }], true);

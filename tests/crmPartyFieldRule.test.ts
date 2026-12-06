@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
+import { editFixture } from "./partyEditFixture.ts";
 
 /** A clock that moves a second each time it is read, so every write is newer than the last. */
 let clock = Date.UTC(2026, 10, 10);
@@ -56,7 +57,7 @@ function world() {
     patch, at: TickingDate.now(), reassert: true, idempotencyKey: `op${++op}`,
   });
   /** A person's edit on the record's page (records.edit). */
-  const edit = async (object: Party, patch: Record<string, unknown>, provider = "hubspot") => canon.saveRecordEdit.handler(ctx(), {
+  const edit = async (object: Party, patch: Record<string, unknown>, provider = "hubspot") => editFixture(canon)(ctx(), {
     orgId: "org", userId: "users:admin", object, recordId: object === "account" ? "acc_1" : "con_1", patch, idempotencyKey: `edit${++op}`, streamId: await stream(object, provider),
   });
   const claims = () => db.rows("parentDisagreements").map((d: any) => `${d.object}.${d.attribute}:${d.provider}:${JSON.stringify(d.crmValue)}`).sort();

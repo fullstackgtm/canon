@@ -173,43 +173,39 @@ test("a retired tool's answer names its methods and canon_call's arguments, the 
   assert.equal(retiredToolAnswer("canon_call"), null);
 });
 
-test("update_record edits a worked account in one transaction, falls back to records.edit for the rest, and versions other objects", async () => {
+test("update_record edits a company in one transaction, worked or not, sends a refusal back as it came, and versions other objects", async () => {
   const tool = canonTools.find((t) => t.name === "canon_update_record")!;
-  // A worked account saves through writeScoped; one it cannot write there yet goes to records.edit under the same key.
+  // W6: every company edit is objects.writeScoped's, the first edit of one nobody worked included; nothing falls back.
   const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
-  const account = (worked: boolean) => ({
+  const account = (refuse: boolean) => ({
     action: async (ref: unknown, args: Record<string, unknown>) => {
       calls.push({ name: getFunctionName(ref as never), args });
-      if (getFunctionName(ref as never) === "records:edit") return { version: 4 };
-      if (!worked) throw new ConvexError({ code: "promotion_required", message: "Write this account with records.edit", id: String(args.id) });
+      if (refuse) throw new ConvexError("Save this company with objects.writeScoped, which reads its register row first; nothing was written");
       return { status: "applied", id: args.id, streamId: "s9", version: 7, shard: 2, seq: 40 };
     },
   }) as never;
-  assert.deepEqual(await tool.run(account(true), { object: "account", id: "r1", values: { industry: "Software" } }), { status: "applied", id: "r1", version: 7, shard: 2, seq: 40 });
-  assert.deepEqual(await tool.run(account(false), { object: "account", id: "r2", values: { industry: "Software" } }), { status: "applied", id: "r2", version: 4 });
-  assert.deepEqual(calls.map((c) => c.name), ["objects:writeScoped", "objects:writeScoped", "records:edit"]);
-  assert.equal(calls[1]!.args.idempotencyKey, calls[2]!.args.idempotencyKey);
-  assert.deepEqual(calls[2]!.args.patch, { industry: "Software" });
+  assert.deepEqual(await tool.run(account(false), { object: "account", id: "r1", values: { industry: "Software" } }), { status: "applied", id: "r1", version: 7, shard: 2, seq: 40 });
+  await assert.rejects(tool.run(account(true), { object: "account", id: "r2", values: { industry: "Software" } }), /nothing was written/);
+  assert.deepEqual(calls.map((c) => c.name), ["objects:writeScoped", "objects:writeScoped"]);
   const deal = fakeConvex();
   await tool.run(deal.client, { object: "deal", id: "s1", values: { stage: "Won" }, expectedVersion: 3 });
   assert.deepEqual(deal.calls, [{ kind: "action", name: "objects:writeScoped", args: { object: "deal", streamId: "s1", values: { stage: "Won" }, expectedVersion: 3 } }]);
 });
 
-test("update_record edits a worked person in one transaction, and a person nobody worked or their triage status through records.edit", async () => {
+test("update_record edits a person in one transaction, and their triage status answers invalid, named, with no second call", async () => {
   const tool = canonTools.find((t) => t.name === "canon_update_record")!;
   const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
-  const person = (worked: boolean) => ({
+  const person = {
     action: async (ref: unknown, args: Record<string, unknown>) => {
       calls.push({ name: getFunctionName(ref as never), args });
-      if (getFunctionName(ref as never) === "records:edit") return { version: 2 };
-      if (!worked) throw new ConvexError({ code: "promotion_required", message: "Write this record with records.edit", id: String(args.id) });
+      const values = args.values as Record<string, unknown>;
+      if ("status" in values) return { status: "invalid", errors: [{ field: "status", message: "A person's status is not edited; set leadStatus instead" }] };
       return { status: "applied", id: args.id, streamId: "s7", version: 5, shard: 1, seq: 12 };
     },
-  }) as never;
-  assert.deepEqual(await tool.run(person(true), { object: "contact", id: "con_1", values: { title: "CTO" } }), { status: "applied", id: "con_1", version: 5, shard: 1, seq: 12 });
-  assert.deepEqual(await tool.run(person(false), { object: "contact", id: "con_2", values: { status: "working" } }), { status: "applied", id: "con_2", version: 2 });
-  assert.deepEqual(calls.map((c) => `${c.name}:${String(c.args.object)}`), ["objects:writeScoped:contact", "objects:writeScoped:contact", "records:edit:contact"]);
-  assert.equal(calls[1]!.args.idempotencyKey, calls[2]!.args.idempotencyKey);
+  } as never;
+  assert.deepEqual(await tool.run(person, { object: "contact", id: "con_1", values: { title: "CTO" } }), { status: "applied", id: "con_1", version: 5, shard: 1, seq: 12 });
+  assert.deepEqual(await tool.run(person, { object: "contact", id: "con_2", values: { status: "working" } }), { status: "invalid", errors: [{ field: "status", message: "A person's status is not edited; set leadStatus instead" }] });
+  assert.deepEqual(calls.map((c) => `${c.name}:${String(c.args.object)}`), ["objects:writeScoped:contact", "objects:writeScoped:contact"]);
 });
 
 test("upserts keep a caller's idempotency key so a retried batch is not added twice", async () => {

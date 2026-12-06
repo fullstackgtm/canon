@@ -11,7 +11,8 @@
  * The stream is the authority; its projections are the hot row (recordRows),
  * the `facts` mirror and `canonFieldState`. The CRM mirror rows
  * (crmAccounts, crmContacts) stay each provider's own copy, written by the
- * sync as before, and the record-service row is still written by records.edit.
+ * sync as before. The record-service row takes a worked record's values from
+ * the projector's write-back (docs/object-contract.md W6).
  *
  * Written against StreamStores so it runs in Convex (convex/canon.ts) and in
  * unit tests. Everything runs in one transaction.
@@ -33,7 +34,7 @@ import { coerce, isEmailStatus, ruleModeFor, type CoerceError, type EmailStatus,
 import type { CrmProvider } from "./personHold.ts";
 import { checkUnique, checkUpdate, foldStream, save, StreamTooLongError, type ObjectReader, type SaveResult } from "../objects/write.ts";
 import { isHandedOver, isRegisterKept } from "../objects/registerKept.ts";
-import { EDITABLE_CONTACT_FIELDS, reusedEditKeyMessage, type EditResponse } from "../recordContract.ts";
+import { reusedEditKeyMessage } from "../recordContract.ts";
 
 export type PartyObject = "account" | "contact";
 
@@ -73,7 +74,7 @@ export type PartySource =
   | { kind: "salesforce" | "hubspot"; crmId: string; rawData?: unknown; takenBy?: string }
   /**
    * A person's write: a patch of the fields it names. `key` names the
-   * operation (a records.edit's idempotency key) and `at` is its time, both
+   * operation (an edit's idempotency key) and `at` is its time, both
    * the same on every replay. Each operation is its own source record, so a
    * replay of it changes nothing while any other operation lands its fields,
    * whatever order they arrive in; `at` makes the newer edit win per field.
@@ -183,7 +184,7 @@ export function recordSeed(object: PartyObject, row: RecordAccountSnapshot | Rec
  */
 export type RegisterRead = { stream?: string; ownerId?: string; snapshot?: RecordAccountSnapshot | RecordContactSnapshot };
 
-/** The record-service edit fields that are registry fields (records/edit uses the registry's names); others stay record-service only. */
+/** The fields of an account or contact a person edits that are registry fields; others stay the record service's own. */
 const EDIT_FIELDS: Readonly<Record<PartyObject, readonly string[]>> = {
   account: ["name", "industry", "employees", "country", "linkedinUrl", "status", "ownerId"],
   // The owner, lifecycle stage and lead status are the ledger's alone: the record service takes them from the projector's write-back.
@@ -192,19 +193,10 @@ const EDIT_FIELDS: Readonly<Record<PartyObject, readonly string[]>> = {
 
 export { isRegisterKept };
 
-/**
- * Whether the register takes `field` in an edit, so only records.edit's path writes it (`promotion_required`): a
- * person's triage `status`, which only the register keeps, and a handed-over field (emailStatus) while the record
- * service is older than HANDOVER_CONTRACT (`handedOver` false), which both stores take.
- */
-export const registerTakes = (object: PartyObject, field: string, handedOver: boolean): boolean =>
-  (object === "contact" && (EDITABLE_CONTACT_FIELDS as readonly string[]).includes(field) && !isLedgerEditField(object, field))
-  || (isHandedOver(object, field) && !handedOver);
-
-/** A standard field a records.edit writes to the ledger. */
+/** A standard field a person's edit writes to the ledger (objects.ts writeParty). */
 export const isStandardEditField = (object: PartyObject, field: string) => EDIT_FIELDS[object].includes(field);
 
-/** A field a records.edit writes to the ledger: a standard edit field, or a custom field (`custom.<slug>`, CP7a), which only the ledger keeps. */
+/** A field a person's edit writes to the ledger: a standard edit field, or a custom field (`custom.<slug>`, CP7a), which only the ledger keeps. */
 export const isLedgerEditField = (object: PartyObject, field: string) => isStandardEditField(object, field) || CUSTOM_ATTRIBUTE.test(field);
 
 /**
@@ -222,10 +214,10 @@ export function ledgerEditValues(
     .map((f) => [f.fieldId, row.values[f.fieldId]]));
 }
 
-/** A records.edit patch: field to value, null clearing the field. Lists and booleans are custom fields' (multi-selects, checkboxes, emails). */
+/** A person's patch of a company or person: field to value, null clearing the field. Lists and booleans are custom fields' (multi-selects, checkboxes, emails). */
 export type RecordPatch = Record<string, string | number | boolean | null | string[]>;
 
-/** A records.edit patch as registry values, employees rounded as the record service stores them. */
+/** A person's patch as registry values, employees rounded as the record service stores them. */
 export function recordEditValues(object: PartyObject, patch: Readonly<RecordPatch>): PartyValues {
   const out: PartyValues = {};
   for (const [field, value] of Object.entries(patch)) {
@@ -236,7 +228,7 @@ export function recordEditValues(object: PartyObject, patch: Readonly<RecordPatc
 }
 
 /**
- * A records.edit patch with its registry fields as the ledger stores them
+ * A person's patch with its registry fields as the ledger stores them
  * (text trimmed, blank cleared to null, employees whole), given to both the
  * record service and the ledger so the two store the same values. Null is how
  * the record service clears a field. Other fields pass through, and a patch
@@ -251,7 +243,7 @@ export function normalizeRecordEdit(def: ResolvedObjectDef, object: PartyObject,
 }
 
 /**
- * A person's edit of a record-service row (records.edit): the values it
+ * A person's edit of a register row (objects.ts writeParty): the values it
  * writes, the identity its stream is found or created from, and, for a record
  * worked for the first time, the row as it was before the edit to start the
  * stream from. The stream is found from the record's identity before the edit
@@ -374,7 +366,7 @@ type ClaimedAnswer = { status: "applied"; version: number; shard: number; seq: n
 export type OpClaim = { streamId: string; request: string | null; answer?: ClaimedAnswer };
 
 /**
- * The claim of a person's operation (a records.edit idempotency key), one canonExternalIds row: its provider names the
+ * The claim of a person's operation (an edit's idempotency key), one canonExternalIds row: its provider names the
  * key, its external id holds the request's hash and the answer. A claim made before claims held a hash is the row
  * `op:<object>` = key.
  */
@@ -568,18 +560,12 @@ export async function findRecordStream(s: { facts: Pick<LedgerStore, "findEntity
   return (await s.objects.readEntries(streamId, 0, 1)).length ? streamId : null;
 }
 
-/** The canonExternalIds provider an account's or contact's operation (a records.edit idempotency key) is claimed under. */
+/** The canonExternalIds provider an account's or contact's operation (an edit's idempotency key) is claimed under. */
 export const opProvider = (object: PartyObject) => `op:${object}`;
 
 /**
- * objects.write's refusal of a company's or person's edit that records.edit must make (convex/objects.ts writeParty):
- * a record with no stream yet, one whose owner only its register row knows, or a field the register still takes.
- */
-export const PROMOTION_REQUIRED = "promotion_required";
-
-/**
- * Would the ledger take this records.edit whole? Normalizes the patch
- * (normalizeRecordEdit), resolves the record's stream as saveRecordEdit does
+ * Would the ledger take this edit whole? Normalizes the patch
+ * (normalizeRecordEdit), resolves the record's stream as writeRecordEdit does
  * (none yet for a record worked for the first time) and runs the save's own
  * checks on its values: coercion, the user's field ownership and unique
  * values another record holds (its claim, or the identity a contact's email
@@ -634,19 +620,16 @@ export function handedOverAt(state: FoldState | null, fields: Iterable<string>, 
 
 /**
  * How a write of handed-over fields (lib/objects/registerKept.ts, a contact's emailStatus) dates them: the one rule every
- * writer of them follows (writeRecordEdit, so records.edit and objects.write; a merge's pick). When the record service
- * took the field in this write (`keptAt`, its commit time: a service older than HANDOVER_CONTRACT, or a row nobody has
- * worked), the stream dates it on the service's clock, as the row does. Every other write reaches the ledger alone and
- * dates it after every value the stream holds for it (handedOverAt), read in the writing transaction, and after the
- * row a stream this write starts takes (`seedAt`), so it lands whatever clock dated the rest. Undefined when `fields`
- * names none.
+ * writer of them follows (writeRecordEdit, so every person's edit and lookup; a merge's pick). The write reaches the
+ * ledger alone, so it dates the field after every value the stream holds for it (handedOverAt), read in the writing
+ * transaction, and after the row a stream this write starts takes (`seedAt`), so it lands whatever clock dated the rest.
+ * Undefined when `fields` names none.
  */
 export async function handedOverDates(
-  s: Pick<PartyStores, "objects">, a: { object: PartyObject; streamId: string; fields: readonly string[]; now: number; keptAt?: number; seedAt?: number },
+  s: Pick<PartyStores, "objects">, a: { object: PartyObject; streamId: string; fields: readonly string[]; now: number; seedAt?: number },
 ): Promise<Record<string, number> | undefined> {
   const handed = a.fields.filter((field) => isHandedOver(a.object, field));
   if (!handed.length) return undefined;
-  if (a.keptAt !== undefined) return Object.fromEntries(handed.map((field) => [field, a.keptAt!]));
   const state = await streamState(s.objects, a.streamId);
   const floor = a.seedAt === undefined ? a.now : Math.max(a.now, a.seedAt + 1);
   return Object.fromEntries(handed.map((field) => [field, handedOverAt(state === "tooLong" ? null : state, [field], floor)]));
@@ -669,20 +652,19 @@ export function promotingSeed(seed: PartySeed, editAt: number): PartySeed {
 }
 
 /**
- * A person's edit of a record-service account or contact, appended to its
- * stream (convex/canon.ts saveRecordEdit). The stream is found or created from
- * the record's identity; a record worked for the first time starts from
- * `snapshot`, the row before the edit, else from `identitySeed`. The edit is
- * one operation named by `key`, and `at`, the record service's time for it,
- * orders it against other edits of the same field.
+ * A person's edit of a register account or contact, appended to its stream
+ * (convex/canon.ts saveRecordEditIn, called by objects.ts writeParty alone).
+ * The stream is found or created from the record's identity; a record worked
+ * for the first time starts from `snapshot`, the row before the edit, else
+ * from `identitySeed`. The edit is one operation named by `key`, dated by
+ * Convex's clock (`now`); only a handed-over field is dated otherwise
+ * (handedOverDates).
  */
 export async function writeRecordEdit(
   s: PartyStores,
   a: {
     orgId: string; object: PartyObject; recordId: string; patch: Readonly<RecordPatch>;
-    userId: string; key: string; at?: number; found?: FoundBy; snapshot?: RecordAccountSnapshot | RecordContactSnapshot;
-    /** The record service's commit time of the edit, which dates an edit of a handed-over field (isHandedOver). */
-    keptAt?: number;
+    userId: string; key: string; found?: FoundBy; snapshot?: RecordAccountSnapshot | RecordContactSnapshot;
     ownership?: readonly OwnershipOverride[]; now: number; identitySeed?: (streamId: string) => Promise<PartySeed | null>;
     /**
      * The stream the register links the row to (one register): the record's id becomes its identity, so the
@@ -702,19 +684,17 @@ export async function writeRecordEdit(
     if ((await s.objects.findByExternalId(a.orgId, provider, a.recordId)) === null) await s.objects.addExternalId(a.orgId, a.streamId, provider, a.recordId);
   }
   const edit = recordEditTarget(a.object, a.recordId, a.patch, a.snapshot);
-  const seed = edit.seed && promotingSeed(edit.seed, a.at ?? a.now);
+  const seed = edit.seed && promotingSeed(edit.seed, a.now);
   const entityId = await ensureEntity(s.facts, {
     orgId: a.orgId, entityType: a.object, projectionTable: a.object === "account" ? "recordAccounts" : "recordContacts", projectionId: a.recordId,
     externalIds: edit.identity.externalIds, ...(edit.identity.label ? { label: edit.identity.label } : {}),
   });
-  // A field the register kept until the projector took it over (emailStatus) is dated by handedOverDates: at the record
-  // service's commit when the service took it in this write, else after every value the stream holds for it. Every
-  // other field keeps its own time (`at`), so one field's clock never decides another's. A lookup's verdict is filed
+  // A field the register kept until the projector took it over (emailStatus) is dated by handedOverDates, after every
+  // value the stream holds for it. Every other field keeps Convex's time, so one field's clock never decides another's. A lookup's verdict is filed
   // with its email as enrichment, in one entry: for emailStatus a check's verdict outranks a copy
   // (lib/canon/policy.ts CHECK_VERDICT_POLICY).
   const validFromOf = await handedOverDates(s, {
     object: a.object, streamId: entityId, fields: Object.keys(edit.values), now: a.now,
-    ...((a.keptAt ?? a.at) !== undefined ? { keptAt: (a.keptAt ?? a.at)! } : {}),
     // A stream this write starts takes the row as it was, dated at the row's last change on the service's clock.
     ...(seed?.source.kind === "import" && seed.source.validFrom !== undefined ? { seedAt: seed.source.validFrom } : {}),
   });
@@ -742,7 +722,7 @@ export async function writeRecordEdit(
   }
   const out = await writeParty(s, {
     orgId: a.orgId, object: a.object, streamId: entityId, now: a.now, values: edit.values, ...(a.evidence !== undefined ? { evidence: a.evidence } : {}),
-    source: { ...(a.found ? { kind: "enrichment" as const, lookup: a.found } : { kind: "user" as const }), userId: a.userId, key: a.key, ...(a.at !== undefined ? { at: a.at } : {}) },
+    source: { ...(a.found ? { kind: "enrichment" as const, lookup: a.found } : { kind: "user" as const }), userId: a.userId, key: a.key },
     ...(a.ownership ? { ownership: a.ownership } : {}), ...(validFromOf ? { validFromOf } : {}),
     seed: async () => seed ?? (a.identitySeed ? a.identitySeed(entityId) : null),
   });
@@ -862,54 +842,6 @@ export async function writeRecordLifecycle(
   return { result, entityId };
 }
 
-/**
- * How records.edit writes an account or contact (convex/records.ts). The
- * record-service row is the register's copy (docs/cp0-object-layer.md, "One
- * register"): fields the ledger tracks go only to the ledger, and the projector
- * writes them back to the row; a field only the service keeps (a contact's
- * triage status) goes to the service. A field the projector took over at
- * HANDOVER_CONTRACT (a contact's emailStatus) goes to both while the service is
- * older than that, and to the register alone on a row nobody has worked.
- */
-export interface RecordEditPorts {
-  object: PartyObject;
-  /**
-   * Whether the record service keeps the register (contract 1.8.0): its
-   * projector writes the ledger's fields back to the row. Without it (an older
-   * service mid-deploy, or the fake), the row is also sent the ledger's fields.
-   */
-  register: boolean;
-  /**
-   * Whether the record service's projector owns the handed-over fields (lib/objects/registerKept.ts, contract
-   * HANDOVER_CONTRACT): it refuses records/edit of them on a linked row, so a worked record's edit of one goes to the
-   * ledger alone.
-   */
-  handedOver?: boolean;
-  /** The edit holds only while the record has the values it expects (`expect`): without the register, the ledger's check runs before the row is written. */
-  conditional?: boolean;
-  /** The version the record's stream must be at, 0 for none yet, compared in the ledger's transaction (docs/object-contract.md D7). */
-  expectedVersion?: number;
-  /** checkPartyEdit for this edit, read before anything is written: the normalized patch, what the ledger would refuse, and the stream's version now (0 for none). */
-  check(): Promise<{ patch: RecordPatch; refused: readonly CoerceError[]; version: number }>;
-  /**
-   * saveRecordEdit of the ledger's fields: the ones it left out, and the stream's version after the write. `keptAt`
-   * is the record service's commit time of this edit, which dates the fields it keeps too.
-   * `deferred`: the record's history did not fit this transaction to convert, so the edit went to `facts`
-   * only and no entry reaches the projector.
-   */
-  ledger(patch: RecordPatch, at?: number, keptAt?: number): Promise<{ rejected: readonly CoerceError[]; version?: number; deferred?: boolean; conflict?: boolean }>;
-  /** Wait until the projector has written the ledger's values back to the row, so the next read of the row shows the edit. */
-  settle(): Promise<void>;
-  /**
-   * The record-service edit, under the operation's idempotency key (or `keySuffix` added to it). `payload`
-   * claims the key for the whole operation when the patch is only part of it, so a missing record is a 404 and
-   * a key reused for a different operation is refused before the ledger is written.
-   */
-  service(patch: RecordPatch, opts?: { payload?: string; keySuffix?: string }): Promise<EditResponse>;
-}
-
-const refusal = (errors: readonly CoerceError[]) => errors.map((e) => e.message).join("; ");
-
 /** An edit made on a condition (`expect`) the record no longer meets when the ledger writes: nothing was written. */
 export class EditConflictError extends Error {
   constructor() { super("Changed since it was read; nothing was written"); this.name = "EditConflictError"; }
@@ -931,71 +863,6 @@ export function splitRecordPatch(object: PartyObject, patch: Readonly<RecordPatc
     if (!isLedgerEditField(object, field) || keptToo(field)) service[field] = value;
   }
   return { ledger, service };
-}
-
-/**
- * Write an edit: refused whole if the ledger would leave out any field,
- * before anything is written. The ledger's fields go to the ledger, and the
- * edit returns once the projector has written them back to the row; the
- * service-only fields go to the record service. A field the ledger still
- * refuses (a claim that landed after the check) fails the edit with its
- * operation unclaimed (writeParty), so a retry of the same key, once the
- * conflict is resolved, lands what is missing.
- */
-export async function editPartyRecord(ports: RecordEditPorts): Promise<EditResponse> {
-  const { patch, refused, version: current } = await ports.check();
-  if (refused.length) throw new ConvexError(refusal(refused));
-  const expected = ports.expectedVersion;
-  // A handed-over field (emailStatus) is the register's too while the service is older than HANDOVER_CONTRACT, and on a
-  // row nobody has worked when it is all the edit writes (a miss): an owning service is never sent it ahead of the ledger.
-  // A write that carries another ledger field promotes the row, so it is the ledger's whole: the projector writes both back.
-  const promotes = Object.keys(patch).some((field) => isLedgerEditField(ports.object, field) && !isHandedOver(ports.object, field));
-  const keptToo = (field: string) => isHandedOver(ports.object, field) && !(ports.handedOver && (current > 0 || expected !== undefined || promotes));
-  const split = splitRecordPatch(ports.object, patch, keptToo);
-  // The projector writes back only `owned`. A field the register keeps too reaches the ledger only on a record already
-  // worked (version above 0), so on its own it never promotes a row.
-  const owned: RecordPatch = Object.fromEntries(Object.entries(split.ledger).filter(([field]) => !keptToo(field)));
-  const projected = Object.keys(owned).length > 0;
-  const ledger = projected || current > 0 ? split.ledger : {};
-  const ledgerFields = Object.keys(ledger).length > 0;
-  if (expected !== undefined) {
-    // A field the record service keeps (a contact's status; emailStatus on a service older than HANDOVER_CONTRACT) is not checked against a version.
-    const unversioned = Object.keys(split.service);
-    if (unversioned.length) throw new ConvexError(`${unversioned.join(", ")} cannot be sent with expectedVersion`);
-    if (!ledgerFields && current !== expected) throw versionConflict(current, expected);
-  }
-  const conflicted = (version: number | undefined) => expected !== undefined ? versionConflict(version ?? current, expected) : new EditConflictError();
-  if (!ports.register && (ports.conditional || (expected !== undefined && ledgerFields))) {
-    // Without the register the row would take the patch before the ledger checks the condition: check it first.
-    const { rejected, conflict, version } = await ports.ledger(ledger);
-    if (conflict) throw conflicted(version);
-    if (rejected.length) throw new ConvexError(`Not saved: ${refusal(rejected)}. Resolve that and retry the edit.`);
-    return { ...(await ports.service(patch)), version: version ?? current };
-  }
-  // The record service claims the key for the whole operation first, as before the register: it 404s a missing
-  // record and refuses a key reused for a different edit before the ledger is written. It takes only the fields
-  // it keeps; without the register (an older service, the fake) it takes the whole patch, as it always did.
-  let response = ports.register
-    ? await ports.service(split.service, projected ? { payload: operationDigest(patch) } : {})
-    : await ports.service(patch);
-  if (!ledgerFields) return { ...response, version: current };
-  // Without the register the row took the whole patch first: the service's commit time orders the ledger's
-  // copy of it, so concurrent edits resolve in the order the row applied them.
-  // The service's commit time dates a handed-over field only when the service took it in this write (handedOverDates).
-  const sent = ports.register ? split.service : patch;
-  const tookHanded = Object.keys(sent).some((field) => isHandedOver(ports.object, field));
-  const { rejected: refusedNow, version, deferred, conflict } = await ports.ledger(ledger, ports.register ? undefined : response.at, tookHanded ? response.at : undefined);
-  if (conflict) throw conflicted(version);
-  // A record whose history is still moving onto the ledger has no stream yet, and the row already holds its register-kept fields.
-  const rejected = deferred ? refusedNow.filter((e) => !keptToo(e.field)) : refusedNow;
-  if (rejected.length) throw new ConvexError(`Not saved: ${refusal(rejected)}. Resolve that and retry the edit.`);
-  if (ports.register && projected) {
-    // A deferred edit has no entry for the projector to write back: the row, still unlinked, takes it directly.
-    if (deferred) response = await ports.service(owned, { keySuffix: ":deferred" });
-    else await ports.settle();
-  }
-  // The record's version is its stream's (docs/object-contract.md D7), never the service row's own count.
-  return { ...response, version: version ?? current };
 }
 
 /**
@@ -1037,11 +904,12 @@ export type EmailStatusOutcome = "copied" | "same" | "held" | "checked" | "unkno
 
 /**
  * Copy a worked contact's register emailStatus onto its stream (docs/object-contract.md W4 step 2), null included, as
- * an import dated at the row's change. Both times come from the record service's clock: an emailStatus write is dated
- * at the service's commit of it (editPartyRecord), and the row's change is that same commit's time. A stream value
- * dated before the row's change lost its later write's ledger half, so the copy replaces it. One dated at or after it
- * is that write or a newer one, so it stays; the one clock never gives two different writes one time. A newer write
- * whose ledger half lands after this copy is dated after it and wins over it.
+ * an import dated at the register's last write of the field (`at`, 0 when it recorded none). A stream value a copy or
+ * a seed gave, dated before that write, is older than the row, so the copy replaces it; one dated at or after it stays.
+ * A lookup's verdict (CHECK_VERDICT_POLICY) and a person's value are never replaced: since W6 a person's write reaches
+ * the ledger alone, dated on Convex's clock (handedOverDates), and the row's time is on the record service's, so their
+ * times cannot order them (tests/partyLedger.properties.test.ts W6). A row that differs from such a value is reported by
+ * the checker for a person to decide.
  */
 export async function copyRegisterEmailStatus(
   s: PartyStores, a: { orgId: string; row: RegisterEmailStatus; now: number },
@@ -1053,7 +921,11 @@ export async function copyRegisterEmailStatus(
   if (!state) return "noStream";
   const on = emailStatusOn(await s.defWith(a.orgId, "contact", {}), state);
   if ((on.resolved ? on.value : null) === row.emailStatus) return "same";
-  if (on.resolved && (on.at ?? 0) >= row.at) return "held";
+  // A person's value is never a copy's to replace: since W6 their write reaches the ledger whole, dated on Convex's clock,
+  // while the row's time is on the record service's, so no comparison of the two times can say which came first. A
+  // register-only write that lost its ledger half before W6 stays as it is and the checker reports it (`differs`, its id
+  // in `samples`) for a person to decide.
+  if (on.resolved && (on.source === "user" || (on.at ?? 0) >= row.at)) return "held";
   if (state.fields.emailStatus?.candidates.some((f) => f.sourceKind === "enrichment")) return "checked";
   const out = await writeParty(s, {
     // Reasserted: a copy of a value an earlier copy said is a new fact dated at the row's change, not a confirmation of the old one.
@@ -1079,13 +951,8 @@ export function emailStatusVerdict(def: ResolvedObjectDef, state: FoldState, reg
   return { verdict, ledger, source: on.source };
 }
 
-/** A stable digest of an operation's whole normalized patch (FNV-1a, any runtime). */
-export function operationDigest(patch: Readonly<RecordPatch>): string {
-  return payloadHash(patch as PartyValues);
-}
-
 /**
- * A work-email lookup's answer (convex/records.ts findEmail) as a records.edit of the contact, found by `call`. `status`
+ * A work-email lookup's answer (convex/records.ts findEmail) as an edit of the contact, found by `call`. `status`
  * is the verifier's verdict, when the lookup had one.
  */
 export function foundEmailEdit<C extends FoundBy>(contactId: string, day: string, email: string | null, call: C, status?: EmailStatus): {

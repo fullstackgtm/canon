@@ -94,8 +94,8 @@ const SEED_ENTRY_POINTS: Record<string, string[]> = {
   // Promotion: promoteAccounts and promoteContacts, given ids the caller's client admitted.
   "internal.canonEntities.promoteRecords": ["convex/lib/recordPromotion.ts"],
   "internal.canonEntities.anchorContacts": ["convex/lib/recordPromotion.ts"],
-  // A first edit, archive or restore of an unworked row (recordEditPorts, bulkRegister): clientFor.
-  "internal.canon.saveRecordEdit": ["convex/records.ts"],
+  // A person's first edit of an unworked row, in the writing transaction (objects.ts writeParty, the row its action read).
+  "saveRecordEditIn(": ["convex/canon.ts", "convex/objects.ts"],
   // Still an entry point, with no caller since bulkRegister archives through objects.lifecycleFor.
   "internal.canon.saveRecordLifecycle": [],
   // The same in one Convex transaction (docs/object-contract.md W5): the row an action read with clientFor

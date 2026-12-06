@@ -173,21 +173,24 @@ test("one rule says a person was already looked up, for the list and a bulk run 
   assert.deepEqual([preview.recentlyLookedUp, preview.lookups.map((c) => c.id)], [1, ["b", "c"]]);
 });
 
-test("the dashboard writes a person in one transaction first, and through records.edit when the write says it must", async () => {
+test("the dashboard writes a person in one transaction, and a refusal of it is shown, never sent anywhere else", async () => {
   const calls: string[] = [];
   const worked: PartyEditCalls = {
-    write: async (args) => { calls.push(`write:${args.object}:${args.id}`); return { status: "applied", version: 7, shard: 1, seq: 9 }; },
-    edit: async () => { calls.push("edit"); return { version: 0 }; },
+    write: async (args) => { calls.push(`write:${args.object}:${args.id}`); return { status: "applied", version: 7, shard: 1, seq: 9, streamId: "s1" }; },
   };
   const out = await editParty(worked, { object: "contact", id: "con_1", values: { title: "CTO" }, idempotencyKey: "k" });
-  assert.deepEqual([calls, out], [["write:contact:con_1"], { status: "applied", version: 7, saves: [{ shard: 1, seq: 9 }], settled: false }]);
+  assert.deepEqual([calls, out], [["write:contact:con_1"], { status: "applied", version: 7, saves: [{ shard: 1, seq: 9 }], stream: "s1" }]);
   calls.length = 0;
-  const unworked: PartyEditCalls = {
-    write: async () => { calls.push("write"); throw Object.assign(new Error("promotion"), { data: { code: "promotion_required", id: "con_1" } }); },
-    edit: async (args) => { calls.push(`edit:${args.object}:${args.id}:${JSON.stringify(args.patch)}`); return { version: 1 }; },
+  // W6: what the one transaction refuses (here a field nobody edits) answers as such; there is no second path to try.
+  const refused: PartyEditCalls = {
+    write: async () => { calls.push("write"); return { status: "invalid", errors: [{ field: "status", message: "A person's status is not edited; set leadStatus instead" }] }; },
   };
-  const settled = await editParty(unworked, { object: "contact", id: "s1", values: { status: "working" }, idempotencyKey: "k" });
-  assert.deepEqual([calls, settled], [["write", "edit:contact:con_1:{\"status\":\"working\"}"], { status: "applied", version: 1, saves: [], settled: true }]);
+  const answer = await editParty(refused, { object: "contact", id: "con_1", values: { status: "working" }, idempotencyKey: "k" });
+  assert.deepEqual([calls, answer], [["write"], { status: "invalid", errors: [{ field: "status", message: "A person's status is not edited; set leadStatus instead" }] }]);
+  calls.length = 0;
+  const thrown: PartyEditCalls = { write: async () => { calls.push("write"); throw new Error("Save this person with objects.writeScoped, which reads its register row first; nothing was written"); } };
+  await assert.rejects(editParty(thrown, { object: "contact", id: "con_1", values: { title: "CTO" }, idempotencyKey: "k" }), /nothing was written/);
+  assert.deepEqual(calls, ["write"]);
 });
 
 // W5b: links, parents and merges answer at commit, so a page shows them until its reads do.

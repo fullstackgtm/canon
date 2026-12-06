@@ -503,9 +503,9 @@ export async function saveBatch<T extends string>(
 /**
  * The checks an update's values must pass before anything is appended: the
  * registry's coercion, field ownership (`mayWrite`) and unique claims, as
- * `save` runs them. A caller that writes another store first (records.edit
- * writes the record service) runs these beforehand, so a value the ledger
- * would refuse is refused everywhere. `streamId` is null for a record with no
+ * `save` runs them. A caller that checks before it writes (objects.ts
+ * writeParty's checkRecordEditIn) runs these beforehand, so a value the ledger
+ * would refuse is refused before anything is written. `streamId` is null for a record with no
  * stream yet. Empty when the update would be accepted.
  */
 export async function checkUpdate(

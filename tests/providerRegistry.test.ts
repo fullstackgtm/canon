@@ -86,9 +86,6 @@ const edits: unknown[] = [];
 const fakeClient = { mode: "fake", get: async () => ({ account: { id: "a1", domain: "acme.example", name: "Acme" }, contacts: [contact] }), getContact: async () => contact, contractVersion: async () => null };
 const Paths = loadConvex(["records.ts", "lib/researchEnrich.ts"], {
   "lib/recordClient.ts": (real) => ({ ...real, recordClient: () => fakeClient }),
-  // As the real one, it answers the record's version after the edit, which a lookup returns.
-  "lib/canon/partyLedger.ts": (real) => ({ ...real, editPartyRecord: async (ports: unknown) => { edits.push(ports); return { version: 0 }; } }),
-  "records.ts": (real) => ({ ...real, recordEditPorts: async (_ctx: unknown, _caller: unknown, args: unknown) => args }),
 }, { fetch: treg.fetchImpl });
 
 function pathCtx(db: ReturnType<typeof memoryDb>, extra: Record<string, (args: any) => unknown> = {}) {
@@ -102,9 +99,11 @@ function pathCtx(db: ReturnType<typeof memoryDb>, extra: Record<string, (args: a
     "internal.records.settlePaidLookup": (a) => R.settlePaidLookup.handler({ db }, a),
     "internal.records.recordProviderCall": (a) => R.recordProviderCall.handler({ db }, a),
     "internal.providers.workspaceKeys": () => [],
-    "internal.canon.recordHasStream": () => true,
-    // records.edit's path asks whether the named person was merged away before it writes (lib/mergedAway.ts).
-    "internal.objects.isMergedAway": () => false,
+    // The one transaction a lookup's answer is written in (objects.writeAdmitted); as the real one, it answers the record's version.
+    "internal.objects.writeAdmitted": (a) => { edits.push(a); return { status: "applied", id: a.id, streamId: "s1", version: 0, shard: 0, seq: 1 }; },
+    // An action's edit for a member (records.editRecord): the row it needs read, none for a worked record, then its one transaction.
+    "internal.objects.rowsNeeded": () => ({ needs: [null], access: { userId: "u1", role: "admin", teamOwners: ["u1"], rules: {} } }),
+    "internal.objects.writeFor": (a) => { edits.push(a); return { status: "applied", id: a.id, streamId: "s1", version: 1, shard: 0, seq: 1 }; },
     ...extra,
   };
   const run = async (ref: unknown, args: unknown) => {

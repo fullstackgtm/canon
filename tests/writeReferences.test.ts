@@ -10,19 +10,20 @@ import { join } from "node:path";
 import test from "node:test";
 
 const ROOT = join(import.meta.dirname, "..");
-const WRITER = /\b(saveAsCaller|saveDealAsCaller|createDealAsUser|recordEditPorts|editRecord|userSaveContext)\(/g;
+const WRITER = /\b(saveAsCaller|saveDealAsCaller|createDealAsUser|editRecord|userSaveContext)\(/g;
 
 /** Calls on a caller's write path: each passes the caller's scope, so the writer checks the references. */
 const CHECKED = [
-  "convex/objects.ts#writeAs", // objects.write, writeScoped: the record page, the record API and the MCP record tools
+  // objects.write, writeScoped, and objects.writeFor through writeParty: the record page, the record API, the MCP record
+  // tools, and an action's edit of a company or person (records.editRecord admits the patch's references with `op`).
+  "convex/objects.ts#writeAs",
   "convex/objects.ts#createBatchRows",
   "convex/objects.ts#createManyAdmitted", // scoped create batch admits each row before the shared single writer
   "convex/objects.ts#bulkAs", // a list's bulk edit (objects.bulk, bulkScoped)
   "convex/deals.ts#create", "convex/deals.ts#createAdmitted", // New deal, the API's and MCP's deal create (deals.createScoped)
   "convex/activityTargets.ts#logAsUser", // Log activity, POST /api/v1/activities, canon_activities log
-  "convex/records.ts#edit", "convex/records.ts#bulkRegister", // a company's or person's edit, from every surface
-  "convex/records.ts#editRecord", // an action's edit of a company or person (W5): admits the patch's references with `op`
-  "convex/accountHierarchy.ts#changeFields", // an approved account hierarchy field fix, as the approver's records.edit
+  "convex/records.ts#bulkRegister", // a list's bulk edit of companies or people
+  "convex/accountHierarchy.ts#changeFields", // an approved account hierarchy field fix, as the approver's own edit
 ];
 
 /** Calls that are not a caller naming values, and why. */
@@ -48,7 +49,6 @@ const NOT_A_CALLER: Record<string, string> = {
   "convex/lib/researchEnrich.ts#checkJobChanges": "a job change check's answer",
   "convex/moduleRecords.ts#applyMeeting": "a module proposal a person approved",
   "convex/moduleRecords.ts#applyRecordRows": "a module proposal a person approved",
-  "convex/records.ts#writeLookup": "a work-email or phone lookup's answer (records.findEmail, records.findPhone)",
   "convex/devPerfSeed.ts#seedDb": "the local stack's seed",
   "convex/devSeed.ts#seedDealProspectsDb": "the local stack's seed",
 };

@@ -263,7 +263,7 @@ export async function updateRecord(client: V1Client, object: string, id: string,
     if (refused.length) {
       throw new V1Error("validation_failed", "Some values were rejected", { errors: refused.map((field) => ({ field, message: `${field} cannot be edited on ${object} records` })) });
     }
-    // Lists and booleans are custom fields' values (multi-selects, checkboxes, emails); records.edit checks each against the registry.
+    // Lists and booleans are custom fields' values (multi-selects, checkboxes, emails); objects.writeScoped checks each against the registry.
     const patch: Record<string, string | number | boolean | null | string[]> = {};
     for (const [field, value] of Object.entries(b.values)) {
       if (value !== null && typeof value === "object") {

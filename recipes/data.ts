@@ -49,7 +49,7 @@ export function validateDataQuery(kind: DataComponent, input: unknown, pageObjec
   if (pageObject === "workspace" && (kind === "detail" || q.filter.some((f) => recordReference(f.value)) || ("defaults" in q && Object.values(q.defaults).some(recordReference)))) throw new Error("Standalone pages cannot use record references or detail blocks");
   if (q.from && (pageObject !== "account" || q.object !== "deal" || !["table", "list", "metric", "chart"].includes(kind))) throw new Error("companyDeals is a read-only deal relation on the account page");
   const def = standardDef(q.object), page = standardDef(pageObject);
-  if (kind === "board" && ["account", "contact"].includes(q.object)) throw new Error("Boards cannot move register cards until records.edit supports compare-and-set");
+  if (kind === "board" && ["account", "contact"].includes(q.object)) throw new Error("A data block's board cannot move company or person cards yet");
   for (const f of q.filter) if (recordReference(f.value)) {
     if (f.value.record !== "id" && page && !page.byApiName.has(f.value.record) && !page.fields.some((x) => x.fieldId === (f.value as { record: string }).record) && !CUSTOM_FIELD_API_NAME.test(f.value.record)) throw new Error(`unknown record field ${f.value.record}`);
     if (f.op === "empty" || f.op === "notEmpty") throw new Error(`${f.op} takes no value`);

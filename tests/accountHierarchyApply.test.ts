@@ -33,7 +33,9 @@ async function fixture(opts: { provider?: "canon" | "salesforce"; companies?: st
   ];
   const db = memoryDb({
     organizations: [{ _id: "org", clerkOrgId: "clerk_org" }],
-    users: [{ _id: "admin", clerkUserId: "clerk_admin", orgId: "org", role: "admin", isActive: true, name: "Ada" }],
+    // The member as the database holds them too: an edit's transaction reads their access there (objects.writeFor), as callerContext does.
+    users: [{ _id: "admin", clerkUserId: "clerk_admin", orgId: "org", role: opts.rules ? "manager" : "admin", isActive: true, name: "Ada" }],
+    rolePermissions: opts.rules ? [{ _id: "rolePermissions:manager", orgId: "org", role: "manager", rules: opts.rules }] : [],
     hierarchyScans: [{ _id: "scan", orgId: "org", provider: opts.provider ?? "canon", status: "done", startedBy: "admin", startedAt: 1 }],
     hierarchyGroups: [{ _id: "group", orgId: "org", scanId: "scan", rank: 0, groupKey: "g", size: 3, shellCount: 0, accounts: companies.map((id) => ({ id, name: id, shell: false })), reasons: [], suggestedRootId: "top" }],
     hierarchyResearch: [{
@@ -71,9 +73,11 @@ async function fixture(opts: { provider?: "canon" | "salesforce"; companies?: st
   const holds = (values: Record<string, string | null>) => files["canon.ts"].recordHolds.handler(ctx(), { orgId: "org", object: "account", recordId: "child", values });
   const country = (value: string | null) => holds({ country: value });
   /** The company's row in the stand-in record service. */
-  const row = async () => plain((await files["records.ts"].fakeGetAccounts.handler(ctx(), { ws: "org", ids: ["child"] }))[0]);
+  // The company as the fake store reads it: its row with its stream laid over it.
+  const row = async () => plain(await (files["records.ts"] as any).convexFakeStore(actionCtx).getAccount("org", "child"));
   const ledger = (): any[] => plain(f.db.rows("ledgerEntries").filter((e: any) => e.body?.kind === "assert"));
-  const edit = (patch: Record<string, unknown>, id = "child") => files["records.ts"].edit.handler(actionCtx, { object: "account", id, patch, idempotencyKey: `edit:${id}:${JSON.stringify(patch)}` });
+  // A person's edit of the company (W6: objects.writeScoped, the one path; the fake reads the stream back over the row).
+  const edit = (patch: Record<string, unknown>, id = "child") => files["objects.ts"].writeScoped.handler(actionCtx, { object: "account", id, values: patch, idempotencyKey: `edit:${id}:${JSON.stringify(patch)}` });
   const hubspotIndustry = (industry: string, id = "child") =>
     files["hubspot.ts"].upsertAccounts.handler(ctx(), { orgId: "org", accounts: [{ crmId: `hs-${id}`, name: id, domain: `${id}.test`, industry }] });
   /** The company as a HubSpot sync first wrote it, its register row linked to that stream, as the projector links it. */

@@ -38,7 +38,7 @@ export const LINE_INPUT_FIELDS = ["dealId", "productId", "quantity", "unitPrice"
 export type DescribedObject = ObjectDef & {
   /** The generic list and record pages serve it. */
   pages: boolean;
-  /** Accounts and contacts: listed from the register by record id, edited through records.edit. */
+  /** Accounts and contacts: listed from the register by record id, edited through objects.writeScoped. */
   register: boolean;
   /** The caller's role may list and read its records. */
   readable: boolean;
@@ -84,12 +84,12 @@ function describeFields({ object, def: loaded, access, dealsWrite, icpOptions, a
   const hiddenSet = new Set([...(access ? hiddenFields(access, object) : []), ...(withheld ?? [])]);
   const locked = access ? lockedFields(access, object).filter((f) => !hiddenSet.has(f)) : [];
   if (isRegisterObject(object)) {
-    // Accounts and contacts list from the register, by record-service id; an edit goes through records.edit, which
+    // Accounts and contacts list from the register, by record-service id; an edit goes through objects.writeScoped, which
     // promotes an unworked row onto the ledger, as a delete does (records.bulkRegister). Created on their own pages for now.
     const listed = registerListDef(object, loaded);
     const fields = listed.fields.filter((f) => !hiddenSet.has(f.apiName)).map((f) => (ICP_FIELDS.includes(f.apiName) ? { ...f, options: icpOptions } : f));
     const editable: readonly string[] = object === "account" ? EDITABLE_ACCOUNT_FIELDS : EDITABLE_CONTACT_FIELDS;
-    // Custom fields are edited through records.edit too, except an AI field's answers, which come from its runs.
+    // Custom fields are edited the same way, except an AI field's answers, which come from its runs.
     // A formula or rollup field (CP7c) is computed, never edited.
     const mayEdit = (f: { apiName: string; type: string }) => f.type !== "formula" && (editable.includes(f.apiName) || isStandardEditField(object, f.apiName) || builderOwns(f, aiSlugs));
     return {

@@ -8,6 +8,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
+import { editFixture, checkFixture } from "./partyEditFixture.ts";
 
 /** A clock that moves a second each time it is read, so every write is newer than the last. */
 let clock = Date.UTC(2026, 10, 10);
@@ -117,10 +118,10 @@ for (const object of ["account", "contact"] as const) {
       return project(await objects.loadDef(w.ctx(), "org", object), await objects.convexObjectStore(w.ctx()).getHotRow(streamId)).values;
     };
     let op = 0;
-    const edit = (recordId: string, patch: Record<string, unknown>, more: Record<string, unknown> = {}) => canon.saveRecordEdit.handler(w.ctx(), {
+    const edit = (recordId: string, patch: Record<string, unknown>, more: Record<string, unknown> = {}) => editFixture(canon)(w.ctx(), {
       orgId: "org", userId: "users:admin", object, recordId, patch, idempotencyKey: `edit${++op}`, ...more,
     });
-    const check = (recordId: string, patch: Record<string, unknown>, more: Record<string, unknown> = {}) => canon.checkRecordEdit.handler(w.ctx(), {
+    const check = (recordId: string, patch: Record<string, unknown>, more: Record<string, unknown> = {}) => checkFixture(canon)(w.ctx(), {
       orgId: "org", object, recordId, patch, idempotencyKey: `check${++op}`, ...more,
     });
 
@@ -137,7 +138,7 @@ for (const object of ["account", "contact"] as const) {
       assert.deepEqual(plain((await check(p.other.id, taken, { snapshot: p.other })).refused.map((e: any) => e.field)), [p.unique]);
       assert.deepEqual(plain((await edit(p.other.id, taken, { snapshot: p.other })).rejected.map((e: any) => e.field)), [p.unique]);
     } else {
-      // A company's domain is not a records.edit field: a second HubSpot company that later says the first one's domain is refused it.
+      // A company's domain is not a person's edit field: a second HubSpot company that later says the first one's domain is refused it.
       const second = (domain: string) => hubspot.upsertAccounts.handler(w.ctx(), { orgId: "org", accounts: [{ crmId: "C2", name: "Beta", domain, industry: "Software", employeeCount: 5 }] });
       await second("beta.test");
       await second(p.taken);
@@ -187,7 +188,7 @@ test("a deal and a company written to facts only hold a person's value against a
   await w.db.insert("canonExternalIds", { orgId: "org", entityId: company, provider: "hubspot:account", externalId: "C1" });
   for (let i = 0; i <= 256; i++) await w.db.insert("canonFieldState", { orgId: "org", entityId: company, attribute: `custom.f${i}`, value: null, factId: null, sourceKind: "import", state: "empty", updatedAt: 1 });
   await PARTY.account.sync(w);
-  const edited = await canon.saveRecordEdit.handler(w.ctx(), { orgId: "org", userId: "users:admin", object: "account", recordId: "acc_1", patch: { name: "Ours" }, idempotencyKey: "e1", streamId: company });
+  const edited = await editFixture(canon)(w.ctx(), { orgId: "org", userId: "users:admin", object: "account", recordId: "acc_1", patch: { name: "Ours" }, idempotencyKey: "e1", streamId: company });
   await PARTY.account.sync(w, { name: "Acme Corp" });
   const named = await w.db.query("canonFieldState").withIndex("by_entityId_attribute", (q: any) => q.eq("entityId", company).eq("attribute", "name")).first();
   assert.deepEqual(plain([edited.status, named.value, w.db.rows("ledgerEntries").length, claims(w)]), ["deferred", "Ours", 0, ["account.name:hubspot", "deal.name:hubspot"]]);

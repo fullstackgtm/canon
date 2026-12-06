@@ -31,7 +31,7 @@ function workspace() {
     const checkpoint = db.checkpoint();
     try { return plain(await M[file]![name]!.handler(ctx as never, args as never)); } catch (error) { db.rollback(checkpoint); throw error; }
   };
-  const calls: MoveCalls = { write: (args) => call("objects.ts", "write", args), edit: async () => { throw new Error("not a register object"); } };
+  const calls: MoveCalls = { write: (args) => call("objects.ts", "write", args) };
   return { call, calls };
 }
 
@@ -113,15 +113,15 @@ test("a stale board card cannot overwrite a newer ledger edit", async () => {
   assert.equal((await call("objects.ts", "get", { streamId: created.streamId })).values.status, "working");
 });
 
-test("a company card the one transaction cannot write moves through records.edit, by its register id and the version it showed", async () => {
-  const edits: unknown[] = [];
+test("a company card the one transaction refuses shows the refusal on the card, and the move is sent nowhere else", async () => {
+  // W6: records.edit is gone; what objects.writeScoped refuses stays refused, named on the card.
+  const writes: unknown[] = [];
   const calls: MoveCalls = {
-    write: async () => { throw Object.assign(new Error("Write this account with records.edit"), { data: { code: "promotion_required", id: "acc_1" } }); },
-    edit: async (args) => { edits.push(args); return { version: 1 }; },
+    write: async (args) => { writes.push(args); throw Object.assign(new Error("refused"), { data: "Your role may not edit this company" }); },
   };
   const out = await moveRecord(calls, { object: "account", register: true, field: "status" }, { id: "acc_1", version: 0 }, "working", "move-1");
-  assert.deepEqual(out, { saves: [], problem: null, version: 1 });
-  assert.deepEqual(edits, [{ object: "account", id: "acc_1", patch: { status: "working" }, idempotencyKey: "move-1", expectedVersion: 0 }]);
+  assert.deepEqual(out, { saves: [], problem: "Your role may not edit this company" });
+  assert.deepEqual(writes, [{ object: "account", id: "acc_1", values: { status: "working" }, idempotencyKey: "move-1", expectedVersion: 0 }]);
 });
 
 test("a company card listed with no stream moves in the one transaction, which starts its stream, and answers its save", async () => {
@@ -129,7 +129,6 @@ test("a company card listed with no stream moves in the one transaction, which s
   const writes: unknown[] = [];
   const calls: MoveCalls = {
     write: async (args) => { writes.push(args); return { status: "applied", id: "acc_1", streamId: "s1", version: 2, shard: 3, seq: 9 }; },
-    edit: async () => assert.fail("records.edit is only for what the one transaction refuses"),
   };
   const out = await moveRecord(calls, { object: "account", register: true, field: "status" }, { id: "acc_1", version: 0, stream: null }, "working", "move-2");
   assert.deepEqual(out, { saves: [{ shard: 3, seq: 9 }], problem: null, version: 2 });
