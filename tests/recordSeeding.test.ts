@@ -96,7 +96,15 @@ const SEED_ENTRY_POINTS: Record<string, string[]> = {
   "internal.canonEntities.anchorContacts": ["convex/lib/recordPromotion.ts"],
   // A first edit, archive or restore of an unworked row (recordEditPorts, bulkRegister): clientFor.
   "internal.canon.saveRecordEdit": ["convex/records.ts"],
-  "internal.canon.saveRecordLifecycle": ["convex/records.ts"],
+  // Still an entry point, with no caller since bulkRegister archives through objects.lifecycleFor.
+  "internal.canon.saveRecordLifecycle": [],
+  // The same in one Convex transaction (docs/object-contract.md W5): the row an action read with clientFor
+  // (registerRowOf; a lookup's row from findEmail's and findPhone's clientFor read), passed as `row`.
+  "internal.objects.writeAdmitted": ["convex/objects.ts", "convex/records.ts"],
+  "internal.objects.writeFor": ["convex/records.ts"],
+  "internal.objects.lifecycleFor": ["convex/records.ts"],
+  "registerRowOf(": ["convex/objects.ts", "convex/records.ts"],
+  "registerReadOf(": ["convex/records.ts"],
   // A merge's unworked rows (partyOf): clientFor, for rows the caller's client listed.
   "internal.recordMerges.apply": ["convex/recordMerges.ts"],
   // A CSV row that updates an unworked row: the register rows lookupMatches reads with clientFor.

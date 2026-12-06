@@ -8,9 +8,9 @@ import { dealVisible, principalAccess, unrestrictedUser, workspaceMembers } from
 import type { Access } from "./lib/access";
 import { can, refusal } from "./lib/capabilities";
 import { applyAsUser, changeAs, crmParentsOf, edgesOf } from "./associations";
-import { recordEditPorts, requireCaller } from "./records";
+import { editRecord, requireCaller } from "./records";
 import type { EdgeResult } from "./lib/objects/associations";
-import { EditConflictError, editPartyRecord, isLedgerEditField, recordHolds } from "./lib/canon/partyLedger";
+import { EditConflictError, isLedgerEditField, recordHolds } from "./lib/canon/partyLedger";
 import { mergeableFields } from "./lib/canon/partyMerge";
 import { resolveObjectDef, STANDARD_OBJECTS } from "./lib/objects/registry";
 import { mergeAs, mergeWriteArgs, undoAs, writeMerge } from "./recordMerges";
@@ -410,12 +410,13 @@ async function changeFields(ctx: ActionCtx, args: { researchId: Id<"hierarchyRes
   if (problem) return refuse(problem);
   const patch = undo ? fix.expect : fix.fields;
   try {
-    await editPartyRecord(await recordEditPorts(ctx, caller, {
+    // Settled, as records.edit's path was: the company's row shows the fix when the approval answers.
+    await editRecord(ctx, caller, {
       object: "account", id: fix.accountId, patch, expect: undo ? fix.fields : fix.expect,
       // A fresh key per attempt: an approval after an undo is a new edit, not a replay of the first.
       idempotencyKey: `hierarchy:${args.researchId}:${args.itemKey}:${undo ? "undo" : "apply"}:${Date.now()}`,
       ...(undo ? {} : { evidence: fix.evidence }),
-    }, "edit"));
+    }, "edit", { settle: true });
   } catch (error) {
     if (error instanceof EditConflictError) {
       // Already holding what this would write (an earlier attempt landed, or someone made the same change) counts as done.

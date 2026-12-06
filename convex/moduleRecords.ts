@@ -9,8 +9,8 @@ import { TARGET_CHANGED } from "./targets";
 import { internalAction, internalMutation, internalQuery, type ActionCtx, type QueryCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { clientFor, recordEditPorts, requireCaller } from "./records";
-import { EditConflictError, editPartyRecord } from "./lib/canon/partyLedger";
+import { clientFor, editRecord, requireCaller, waitForProjector } from "./records";
+import { EditConflictError } from "./lib/canon/partyLedger";
 import { chunked } from "../modules/kernel/calls.ts";
 import { judgeRow, MAX_PROPOSAL_ROWS, MAX_SKIPPED_NAMED, MODULE_RECORDS, type ProposalSetRow, type MeetingLogArgs, type TargetsSetArgs } from "../modules/kernel/proposals.ts";
 import { canonicalMeetingArgs, meetingProposalRow, type AppliedOutcome, type RecordProposalArgs } from "./lib/modules/recordProposals";
@@ -97,6 +97,7 @@ export async function applyRecordRows(ctx: ActionCtx, caller: { orgId: string; u
   const client = clientFor(ctx);
   const results: Result[] = [];
   const outcome: AppliedOutcome = { applied: 0, skipped: 0, failed: 0, skippedRows: [] };
+  let unsettled = false;
   for (const op of args.operations as Row[]) {
     const before = (op.beforeValue ?? {}) as { value?: string | null; version?: number; name?: string };
     const row: ProposalSetRow = { id: String(op.objectId), name: before.name ?? String(op.objectId), field: op.fieldOrAction, before: before.value ?? null, after: String(op.afterValue), version: Number(before.version) };
@@ -139,9 +140,10 @@ export async function applyRecordRows(ctx: ActionCtx, caller: { orgId: string; u
         continue;
       }
       // The ledger writes it only while the record still holds the value the proposal read, in its own transaction.
-      await editPartyRecord(await recordEditPorts(ctx, caller, {
+      const saved = await editRecord(ctx, caller, {
         object: "account", id: row.id, patch: { [row.field]: row.after }, idempotencyKey: `plan:${args.patchPlanId}:${op.packageOpId ?? op._id}`, expect: { [row.field]: row.before },
-      }, "edit"));
+      }, "edit");
+      unsettled ||= !saved.settled;
       outcome.applied++;
       results.push({ operationId: op._id, status: "applied" });
     } catch (cause) {
@@ -154,10 +156,15 @@ export async function applyRecordRows(ctx: ActionCtx, caller: { orgId: string; u
         continue;
       }
       outcome.failed++;
-      results.push({ operationId: op._id, status: "failed", error: cause instanceof Error ? (cause as { data?: unknown }).data ? String((cause as { data?: unknown }).data) : cause.message : String(cause) });
+      const data = (cause as { data?: unknown }).data;
+      const said = data && typeof data === "object" && typeof (data as { message?: unknown }).message === "string" ? (data as { message: string }).message : data ? String(data) : null;
+      results.push({ operationId: op._id, status: "failed", error: cause instanceof Error ? said ?? cause.message : String(cause) });
     }
   }
   for (const chunk of chunked(results, 200, 200_000)) await ctx.runMutation(internal.patchPlans.recordOperationResults, { results: chunk });
   await ctx.runMutation(internal.patchPlans.recordPatchPlanRun, { patchPlanId: args.patchPlanId, runRecord: { outcome } });
+  // The projector writes each edit back to its account; wait once, so the accounts read next show them. The edits and
+  // their results are committed: a wait that fails is logged, never reported as the plan failing.
+  if (unsettled) await waitForProjector(ctx, client, caller.orgId).catch((e) => console.warn(`applyRecordRows: projector wait failed: ${e instanceof Error ? e.message.slice(0, 200) : e}`));
   return { applied: outcome.applied, skipped: outcome.skipped, failed: outcome.failed };
 }

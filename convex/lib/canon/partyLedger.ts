@@ -33,7 +33,7 @@ import { coerce, isEmailStatus, ruleModeFor, type CoerceError, type EmailStatus,
 import type { CrmProvider } from "./personHold.ts";
 import { checkUnique, checkUpdate, foldStream, save, StreamTooLongError, type ObjectReader, type SaveResult } from "../objects/write.ts";
 import { isHandedOver, isRegisterKept } from "../objects/registerKept.ts";
-import { reusedEditKeyMessage, type EditResponse } from "../recordContract.ts";
+import { EDITABLE_CONTACT_FIELDS, reusedEditKeyMessage, type EditResponse } from "../recordContract.ts";
 
 export type PartyObject = "account" | "contact";
 
@@ -176,6 +176,13 @@ export function recordSeed(object: PartyObject, row: RecordAccountSnapshot | Rec
   };
 }
 
+/**
+ * A register row as an action read it for a write about its record (docs/object-contract.md W5, convex/objects.ts
+ * writeParty): the stream the register links it to, its owner, and, for a row with no stream, the row a stream starts
+ * from. The mutation that writes judges a role that sees only some records by this owner when the stream resolved none.
+ */
+export type RegisterRead = { stream?: string; ownerId?: string; snapshot?: RecordAccountSnapshot | RecordContactSnapshot };
+
 /** The record-service edit fields that are registry fields (records/edit uses the registry's names); others stay record-service only. */
 const EDIT_FIELDS: Readonly<Record<PartyObject, readonly string[]>> = {
   account: ["name", "industry", "employees", "country", "linkedinUrl", "status", "ownerId"],
@@ -184,6 +191,15 @@ const EDIT_FIELDS: Readonly<Record<PartyObject, readonly string[]>> = {
 };
 
 export { isRegisterKept };
+
+/**
+ * Whether the register takes `field` in an edit, so only records.edit's path writes it (`promotion_required`): a
+ * person's triage `status`, which only the register keeps, and a handed-over field (emailStatus) while the record
+ * service is older than HANDOVER_CONTRACT (`handedOver` false), which both stores take.
+ */
+export const registerTakes = (object: PartyObject, field: string, handedOver: boolean): boolean =>
+  (object === "contact" && (EDITABLE_CONTACT_FIELDS as readonly string[]).includes(field) && !isLedgerEditField(object, field))
+  || (isHandedOver(object, field) && !handedOver);
 
 /** A standard field a records.edit writes to the ledger. */
 export const isStandardEditField = (object: PartyObject, field: string) => EDIT_FIELDS[object].includes(field);
@@ -637,6 +653,22 @@ export async function handedOverDates(
 }
 
 /**
+ * The row a first edit promotes, as its stream starts from it (docs/object-contract.md W5, R7). Only the fields the row
+ * holds are seeded: a field it left empty stays unresolved, so a fill the register takes between the row's read and
+ * this write (an upsert fills only empty fields) is never blanked by the projector's write-back, which leaves an
+ * unresolved field as the row has it. And the seed is dated no later than the edit (`editAt`, less a millisecond): the
+ * row's time is on the record service's clock, which may run ahead of Convex's, and the row as it was before an edit
+ * never outranks the edit's own fields.
+ */
+export function promotingSeed(seed: PartySeed, editAt: number): PartySeed {
+  const values = Object.fromEntries(Object.entries(seed.values).filter(([, value]) => value !== null && value !== undefined));
+  const source = seed.source.kind === "import" && seed.source.validFrom !== undefined
+    ? { ...seed.source, validFrom: Math.min(seed.source.validFrom, editAt - 1) }
+    : seed.source;
+  return { source, values };
+}
+
+/**
  * A person's edit of a record-service account or contact, appended to its
  * stream (convex/canon.ts saveRecordEdit). The stream is found or created from
  * the record's identity; a record worked for the first time starts from
@@ -670,6 +702,7 @@ export async function writeRecordEdit(
     if ((await s.objects.findByExternalId(a.orgId, provider, a.recordId)) === null) await s.objects.addExternalId(a.orgId, a.streamId, provider, a.recordId);
   }
   const edit = recordEditTarget(a.object, a.recordId, a.patch, a.snapshot);
+  const seed = edit.seed && promotingSeed(edit.seed, a.at ?? a.now);
   const entityId = await ensureEntity(s.facts, {
     orgId: a.orgId, entityType: a.object, projectionTable: a.object === "account" ? "recordAccounts" : "recordContacts", projectionId: a.recordId,
     externalIds: edit.identity.externalIds, ...(edit.identity.label ? { label: edit.identity.label } : {}),
@@ -683,7 +716,7 @@ export async function writeRecordEdit(
     object: a.object, streamId: entityId, fields: Object.keys(edit.values), now: a.now,
     ...((a.keptAt ?? a.at) !== undefined ? { keptAt: (a.keptAt ?? a.at)! } : {}),
     // A stream this write starts takes the row as it was, dated at the row's last change on the service's clock.
-    ...(edit.seed?.source.kind === "import" && edit.seed.source.validFrom !== undefined ? { seedAt: edit.seed.source.validFrom } : {}),
+    ...(seed?.source.kind === "import" && seed.source.validFrom !== undefined ? { seedAt: seed.source.validFrom } : {}),
   });
   const replay = await replayOf(s, { orgId: a.orgId, object: a.object, streamId: entityId, key: a.key, values: edit.values });
   if (replay) return { ...replay, entityId };
@@ -711,7 +744,7 @@ export async function writeRecordEdit(
     orgId: a.orgId, object: a.object, streamId: entityId, now: a.now, values: edit.values, ...(a.evidence !== undefined ? { evidence: a.evidence } : {}),
     source: { ...(a.found ? { kind: "enrichment" as const, lookup: a.found } : { kind: "user" as const }), userId: a.userId, key: a.key, ...(a.at !== undefined ? { at: a.at } : {}) },
     ...(a.ownership ? { ownership: a.ownership } : {}), ...(validFromOf ? { validFromOf } : {}),
-    seed: async () => edit.seed ?? (a.identitySeed ? a.identitySeed(entityId) : null),
+    seed: async () => seed ?? (a.identitySeed ? a.identitySeed(entityId) : null),
   });
   // An edited email or domain becomes this stream's identity through its unique claim (syncUniqueClaims in
   // lib/objects/write.ts), from the value the record resolves to, so a replayed older edit never restores one.
@@ -777,7 +810,7 @@ export type RegisterRecordRef = {
 
 /**
  * A register row's stream, found or created: a row nobody has worked is promoted onto the ledger, its stream
- * starting from `snapshot` as an import from the row, as a first edit promotes it (writeRecordEdit).
+ * starting from `snapshot` as an import from the row, as a first edit promotes it (writeRecordEdit, promotingSeed).
  */
 export async function promoteRecord(s: PartyStores, a: RegisterRecordRef): Promise<{ entityId: string; init: StreamInit }> {
   if (a.streamId) {
@@ -789,8 +822,10 @@ export async function promoteRecord(s: PartyStores, a: RegisterRecordRef): Promi
     orgId: a.orgId, entityType: a.object, projectionTable: a.object === "account" ? "recordAccounts" : "recordContacts", projectionId: a.recordId,
     externalIds: target.identity.externalIds, ...(target.identity.label ? { label: target.identity.label } : {}),
   });
+  // The row as read: only the fields it holds, dated no later than this write (promotingSeed).
+  const seed = target.seed && promotingSeed(target.seed, a.now);
   const init = await ensurePartyStream(s, { orgId: a.orgId, object: a.object, streamId: entityId, now: a.now },
-    async () => target.seed ?? (a.identitySeed ? a.identitySeed(entityId) : null));
+    async () => seed ?? (a.identitySeed ? a.identitySeed(entityId) : null));
   return { entityId, init };
 }
 

@@ -8,7 +8,7 @@
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v, type Infer } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
-import { action, internalAction, internalMutation, internalQuery, type ActionCtx } from "./_generated/server";
+import { action, internalAction, internalMutation, internalQuery, type ActionCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser } from "./lib";
@@ -18,7 +18,7 @@ import { permissionOf, refuseLockedWrite, requireRowAccess, type Access, type Re
 export { requireRowAccess };
 import { scopedRecordClient } from "./lib/scopedRecordClient";
 import { peopleFilterClient } from "./lib/peopleFilterClient";
-import { editPartyRecord, foundEmailEdit, isLedgerEditField, PROMOTION_REQUIRED, resubmitSplitting, type RecordAccountSnapshot, type RegisterEmailStatus, type RowOutcome, type RecordContactSnapshot, type RecordEditPorts, type RecordPatch } from "./lib/canon/partyLedger";
+import { EditConflictError, editPartyRecord, foundEmailEdit, isLedgerEditField, PROMOTION_REQUIRED, registerTakes, resubmitSplitting, versionConflict, type RecordAccountSnapshot, type RegisterEmailStatus, type RegisterRead, type RowOutcome, type RecordContactSnapshot, type RecordEditPorts, type RecordPatch } from "./lib/canon/partyLedger";
 import { partyFieldValue as fieldValue } from "./lib/objects/validators";
 import { HANDOVER_CONTRACT, isHandedOver } from "./lib/objects/registerKept";
 import { TREG_PHONE_ENDPOINT } from "./lib/phoneFinder";
@@ -367,13 +367,16 @@ export function clientFor(ctx: ActionCtx): RecordClient {
  */
 export type ActionCaller = { orgId: string; userId: string; name: Doc<"users">["name"]; role: Doc<"users">["role"]; capabilities?: readonly string[]; access: Access };
 
+/** The signed-in caller as an action sees them (callerContext), read in the caller's query. */
+export async function callerOf(ctx: QueryCtx): Promise<ActionCaller | null> {
+  const user = await getCurrentUser(ctx);
+  if (!user) return null;
+  return { orgId: user.orgId as string, userId: user._id as string, name: user.name, role: user.role, ...(user.capabilities ? { capabilities: user.capabilities } : {}), access: await accessFor(ctx, user) };
+}
+
 export const callerContext = internalQuery({
   args: {},
-  handler: async (ctx): Promise<ActionCaller | null> => {
-    const user = await getCurrentUser(ctx);
-    if (!user) return null;
-    return { orgId: user.orgId as string, userId: user._id as string, name: user.name, role: user.role, ...(user.capabilities ? { capabilities: user.capabilities } : {}), access: await accessFor(ctx, user) };
-  },
+  handler: (ctx): Promise<ActionCaller | null> => callerOf(ctx),
 });
 
 /**
@@ -383,7 +386,11 @@ export const callerContext = internalQuery({
  * blocked without anyone having to remember to check (CP14).
  */
 export async function requireCaller(ctx: ActionCtx, opts: { read?: boolean } = {}): Promise<ActionCaller> {
-  const caller = await ctx.runQuery(internal.records.callerContext, {});
+  return admitCaller(await ctx.runQuery(internal.records.callerContext, {}), opts);
+}
+
+/** requireCaller's refusals of a caller read some other way (objects.writeTarget): signed out, or a preview that writes. */
+export function admitCaller(caller: ActionCaller | null, opts: { read?: boolean } = {}): ActionCaller {
   if (!caller) throw new ConvexError("Not authenticated");
   if (caller.access.preview && !opts.read) throw new ConvexError(`You are viewing as ${caller.access.preview.asName}: changes are off until you exit the preview`);
   return caller;
@@ -617,9 +624,9 @@ const bulkResult = v.object({
 /**
  * One change to up to 25 register rows (a list view's selection): set `values`
  * on each (a person's own edit, so receipts and history work), delete them, or
- * restore them. Edits take the records.edit path; a delete appends a
- * `lifecycle` entry, promoting an unworked row first
- * (lib/canon/partyLedger.ts writeRecordLifecycle). Each row gets its own
+ * restore them. Each row is one Convex transaction (editRecord, objects.lifecycleFor), its register row read first
+ * only when the transaction needs it; a delete appends a `lifecycle` entry, promoting an unworked row first
+ * (lib/canon/partyLedger.ts writeRecordLifecycle). The action waits once for the projector at the end. Each row gets its own
  * result, keyed `streamId` (the row's id) so views.ts runBulk can drive it. A
  * retry with the same `batchKey` replays its edits instead of repeating them.
  * Only admins and managers delete and restore, as on the Deals page.
@@ -649,26 +656,23 @@ export const bulkRegister = action({
     if (unknown.length) throw new ConvexError(`${unknown.join(", ")} is not edited here`);
     const client = clientFor(ctx);
     const orgId = caller.orgId as Id<"organizations">;
+    const ids = [...new Set(args.ids)];
+    // The rows whose register row the mutation needs (objects.rowsNeeded), in one query for the whole selection: a
+    // row nobody has worked, which its stream starts from, or one whose owner only the register knows.
+    const { needs, access } = await ctx.runQuery(internal.objects.rowsNeeded, {
+      orgId, userId: caller.userId as Id<"users">, object: args.object, ids, ...(args.op === "update" ? {} : { lifecycle: true }),
+    });
     const results: Array<Infer<typeof bulkResult>> = [];
-    for (const id of new Set(args.ids)) {
+    let unsettled = false;
+    for (const [i, id] of ids.entries()) {
       try {
         if (args.op === "update") {
-          await editPartyRecord(await recordEditPorts(ctx, caller, { object: args.object, id, patch: args.values!, idempotencyKey: `${args.batchKey}:${id}` }, "edit"));
+          const out = await editRecord(ctx, caller, { object: args.object, id, patch: args.values!, idempotencyKey: `${args.batchKey}:${id}` }, "edit", { needsRow: needs[i]!, access });
+          unsettled ||= !out.settled;
           results.push({ streamId: id, result: { status: "applied" } });
           continue;
         }
-        const row = args.object === "account"
-          ? await client.get(caller.orgId, id).then((detail) => detail?.account ?? null)
-          : await client.getContact(caller.orgId, id);
-        if (!row) throw new ConvexError(`${args.object === "account" ? "Company" : "Person"} not found`);
-        requireRowAccess(caller.access, args.object, "delete", row);
-        const out = await ctx.runMutation(internal.canon.saveRecordLifecycle, {
-          orgId, userId: caller.userId as Id<"users">, object: args.object, recordId: id, op: args.op,
-          ...(row.stream ? { streamId: row.stream } : {}),
-          // An unworked row is promoted from the row as it is now, so its stream starts from what the list showed.
-          ...(row.stream ? {} : { snapshot: args.object === "account" ? recordSnapshotOf(row as AccountRow) : contactSnapshotOf(row as ContactRow) }),
-          ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}),
-        });
+        const out = await writeLifecycle(ctx, client, caller, { object: args.object, id, op: args.op, needsRow: needs[i]!, ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}) });
         const { message, ...answer } = out;
         results.push({ streamId: id, result: out.status === "invalid" ? { status: "invalid", errors: [{ field: "", message: message ?? "Not saved" }] } : answer });
       } catch (cause) {
@@ -678,9 +682,9 @@ export const bulkRegister = action({
       }
     }
     // The projector writes each entry back to its row; wait for it once, so the list the caller reloads is current.
-    if (args.op !== "update" && client.mode === "http") {
-      const heads = await ctx.runQuery(internal.ledgerFeed.shardHeadsOf, { orgId });
-      await client.nudgeProjector(caller.orgId, heads, process.env.CONVEX_SITE_URL, { wait: true });
+    // The writes are committed: a wait that fails is logged, and the results still answer.
+    if (args.op !== "update" || unsettled) {
+      await waitForProjector(ctx, client, caller.orgId).catch((e) => console.warn(`bulkRegister: projector wait failed: ${e instanceof Error ? e.message.slice(0, 200) : e}`));
     }
     return { results, unprocessed: [] };
   },
@@ -794,6 +798,115 @@ export function contactSnapshotOf(row: ContactRow): RecordContactSnapshot {
   return { id, fullName, updatedAt, ...defined({ email, title, linkedinUrl, emailStatus }) };
 }
 
+/** A register row as a write about it reads it (objects.writeParty `row`): the stream it links, its owner, and the row a stream starts from when it has none. */
+export function registerReadOf(object: "account" | "contact", row: AccountRow | ContactRow): RegisterRead {
+  return {
+    ...(row.stream ? { stream: row.stream } : { snapshot: object === "account" ? recordSnapshotOf(row as AccountRow) : contactSnapshotOf(row as ContactRow) }),
+    ...(row.ownerId ? { ownerId: row.ownerId } : {}),
+  };
+}
+
+/** The register row a write needs (objects.rowsNeeded), read whole: never through a caller's scope, since the mutation judges the caller by it. */
+export async function registerRowOf(client: RecordClient, orgId: string, object: "account" | "contact", id: string, missing?: string): Promise<RegisterRead> {
+  const row = object === "account" ? await client.get(orgId, id).then((detail) => detail?.account ?? null) : await client.getContact(orgId, id);
+  if (!row) throw new ConvexError(missing ?? `${object === "account" ? "Account" : "Contact"} not found`);
+  return registerReadOf(object, row);
+}
+
+/** Whether a write refused itself for records.edit's path to make (objects.ts promotionRequired). */
+export function isPromotionRequired(cause: unknown): cause is ConvexError<{ code: string; id?: string }> {
+  return cause instanceof ConvexError && typeof cause.data === "object" && cause.data !== null && (cause.data as { code?: unknown }).code === PROMOTION_REQUIRED;
+}
+
+/** Wait until the record service's projector has written the ledger back to the register, so a list read next shows it. */
+export async function waitForProjector(ctx: ActionCtx, client: Pick<RecordClient, "mode" | "nudgeProjector">, orgId: string): Promise<void> {
+  if (client.mode !== "http") return;
+  const heads = await ctx.runQuery(internal.ledgerFeed.shardHeadsOf, { orgId: orgId as Id<"organizations"> });
+  await client.nudgeProjector(orgId, heads, process.env.CONVEX_SITE_URL, { wait: true });
+}
+
+/**
+ * A person's edit of a company or person made from an action (docs/object-contract.md W5): bulk edits, an approved
+ * proposal (`expect`), research's enrichment (`found`), lead conversion. It commits in one Convex transaction
+ * (objects.writeFor), which seeds the stream of a row nobody has worked from the row read here first. The row is read
+ * only when that transaction needs it (`needsRow`, else objects.rowsNeeded asks): a row with no stream, or one whose
+ * owner only the register knows, judged for a role that sees only some records. An edit the ledger alone cannot take
+ * (`promotion_required`: no record service, a field the register takes, a miss on a person nobody worked, a history
+ * too large to convert here) takes records.edit's path. With `op` the caller's role, row and field locks are checked,
+ * in the transaction, against the record as it stands; without it (lead conversion's own records) none is. One access
+ * judges the whole edit: the member's as it stands now (objects.rowsNeeded, or `access` a caller read the same way),
+ * for the references it admits and for records.edit's path; with no record service, the caller's.
+ *
+ * Throws as editPartyRecord does: a refusal, EditConflictError for an `expect` the record no longer holds, and
+ * version_conflict for a stale `expectedVersion`. `settled`: the register row already shows the edit (records.edit's
+ * path waits for the projector); with `settle` this waits too.
+ */
+export async function editRecord(
+  ctx: ActionCtx, caller: { orgId: string; userId: string; access?: Access }, args: RecordEditArgs, op?: "edit",
+  opts: { needsRow?: boolean; access?: Access | null; settle?: boolean } = {},
+): Promise<{ version: number; settled: boolean }> {
+  const client = clientFor(ctx);
+  const orgId = caller.orgId as Id<"organizations">;
+  const userId = caller.userId as Id<"users">;
+  const fields = Object.keys(args.patch);
+  const handedOver = await handedOverFor(client, args.object, fields);
+  if (client.mode === "http" && !fields.some((field) => registerTakes(args.object, field, handedOver ?? false))) {
+    const checked = op !== undefined && caller.access !== undefined;
+    const target = opts.needsRow !== undefined && opts.access !== undefined
+      ? { needs: [opts.needsRow], access: opts.access }
+      : await ctx.runQuery(internal.objects.rowsNeeded, { orgId, userId, object: args.object, ids: [args.id], ...(checked ? {} : { unchecked: true }) });
+    const access = checked ? target.access ?? caller.access! : undefined;
+    // What needs no record is refused before one is read (objects.writeScoped does the same), so a member who may not
+    // see a record gets one answer whether it is missing, never worked or worked.
+    if (access) {
+      requireRowAccess(access, args.object, "edit", null);
+      refuseLockedWrite(access, args.object, fields);
+    }
+    const row = target.needs[0] ? await registerRowOf(client, caller.orgId, args.object, args.id) : undefined;
+    // The members and records the edit names are theirs to name (lib/recordReferences.ts).
+    const admitted = access ? await admitRegisterIds(callerClient(ctx, { orgId: caller.orgId, access }), caller.orgId, args.patch) : [];
+    try {
+      const out = await ctx.runMutation(internal.objects.writeFor, {
+        orgId, userId, object: args.object, id: args.id, values: args.patch, idempotencyKey: args.idempotencyKey, admitted,
+        ...(checked ? {} : { unchecked: true }), ...(row ? { row } : {}), ...(handedOver !== undefined ? { handedOver } : {}),
+        ...(args.found ? { found: args.found } : {}), ...(args.expect ? { expect: args.expect } : {}),
+        ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}), ...(args.evidence !== undefined ? { evidence: args.evidence } : {}),
+      });
+      // Named by field, as records.edit's check names them, so a bulk edit reports each (bulkRegister) and the record API answers 422.
+      if (out.status === "invalid") throw new ConvexError({ code: "validation_failed", message: out.errors.map((e) => e.message).join("; ") || "Not saved", errors: out.errors });
+      if (out.status === "conflict") throw args.expect === undefined && args.expectedVersion !== undefined ? versionConflict(out.version, args.expectedVersion) : new EditConflictError();
+      if (opts.settle) await waitForProjector(ctx, client, caller.orgId);
+      return { version: out.version, settled: opts.settle === true };
+    } catch (cause) {
+      if (!isPromotionRequired(cause)) throw cause;
+    }
+    return { version: (await editPartyRecord(await recordEditPorts(ctx, { ...caller, ...(access ? { access } : {}) }, args, op))).version, settled: true };
+  }
+  return { version: (await editPartyRecord(await recordEditPorts(ctx, caller, args, op))).version, settled: true };
+}
+
+/**
+ * Archive or restore one register row (bulkRegister) in one Convex transaction (objects.lifecycleFor), its row read
+ * first when the transaction needs it. A row the query judged worked and the transaction did not is read and tried once more.
+ */
+async function writeLifecycle(
+  ctx: ActionCtx, client: RecordClient, caller: ActionCaller,
+  a: { object: "account" | "contact"; id: string; op: "delete" | "restore"; needsRow: boolean; expectedVersion?: number },
+): Promise<{ status: string; message?: string; version?: number; expectedVersion?: number }> {
+  const base = {
+    orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users">, object: a.object, id: a.id, op: a.op,
+    ...(a.expectedVersion !== undefined ? { expectedVersion: a.expectedVersion } : {}),
+  };
+  // A missing row answers as a hidden one does (requireRowAccess's "not found"), so the answer tells nothing about rows the caller may not see.
+  const read = () => registerRowOf(client, caller.orgId, a.object, a.id);
+  try {
+    return await ctx.runMutation(internal.objects.lifecycleFor, { ...base, ...(a.needsRow ? { row: await read() } : {}) });
+  } catch (cause) {
+    if (a.needsRow || !isPromotionRequired(cause)) throw cause;
+    return ctx.runMutation(internal.objects.lifecycleFor, { ...base, row: await read() });
+  }
+}
+
 // ───────────────────────────── Email on demand ─────────────────────────────
 
 /** Paid email hits this workspace has used since the start of the UTC month. */
@@ -855,31 +968,34 @@ function refuseDenied(live: { denied: string[] }) {
 }
 
 /**
- * A lookup's answer written to the contact, after the provider was paid for it: a worked contact's in one Convex
- * transaction (objects.writeAdmitted, docs/object-contract.md W4), else, or for a field the register still takes, by
+ * A lookup's answer written to the contact, after the provider was paid for it: in one Convex transaction
+ * (objects.writeAdmitted, docs/object-contract.md W4, W5), a person nobody worked starting their stream from the row
+ * read before the lookup, else, for a field the register still takes or a miss on a person nobody worked, by
  * records.edit's path (`promotion_required`). Nothing is caught and dropped: a write that fails or is refused throws an
  * error that names what the lookup found, so the person who paid for it sees it. Returns the record's version after it.
  */
 async function writeLookup(
-  ctx: ActionCtx, caller: ActionCaller, contact: { id: string; stream?: string },
+  ctx: ActionCtx, caller: ActionCaller, contact: ContactRow,
   edit: { patch: Record<string, string | number | null>; idempotencyKey: string; found: { provider: string; callId: Id<"providerCalls"> } },
   found: string,
 ): Promise<number> {
   const failed = (message: string) => new ConvexError(`${found}, but it was not saved: ${message}`);
   try {
-    if (contact.stream) {
+    const client = clientFor(ctx);
+    // With no record service only records.edit's path writes the row, and below HANDOVER_CONTRACT a lookup's
+    // emailStatus is the register's too (registerTakes): the mutation would only refuse, so it is not tried.
+    const handedOver = client.mode === "http" ? await handedOverFor(client, "contact", Object.keys(edit.patch)) : false;
+    if (client.mode === "http" && handedOver !== false) {
       try {
-        const handedOver = await handedOverFor(clientFor(ctx), "contact", Object.keys(edit.patch));
         const out = await ctx.runMutation(internal.objects.writeAdmitted, {
           object: "contact", id: contact.id, values: edit.patch, idempotencyKey: edit.idempotencyKey, found: edit.found, admitted: [],
-          ...(handedOver !== undefined ? { handedOver } : {}),
+          row: registerReadOf("contact", contact), ...(handedOver !== undefined ? { handedOver } : {}),
         });
         if (out.status === "invalid") throw failed(out.errors.map((e) => e.message).join("; ") || "refused");
         if (out.status === "conflict" || out.status === "proposed") throw failed(`the write answered ${out.status}`);
         return out.version;
       } catch (cause) {
-        const data = cause instanceof ConvexError && typeof cause.data === "object" && cause.data !== null ? (cause.data as { code?: unknown }) : null;
-        if (data?.code !== PROMOTION_REQUIRED) throw cause;
+        if (!isPromotionRequired(cause)) throw cause;
       }
     }
     return (await editPartyRecord(await recordEditPorts(ctx, caller, { object: "contact", id: contact.id, ...edit }, "edit"))).version;
@@ -1176,4 +1292,72 @@ export const checkContactEmailStatus = internalAction({
     }, out);
     return out;
   }),
+});
+
+/** Contacts countContactStatus samples by id, across every workspace it reads. */
+const CONTACT_STATUS_SAMPLES = 20;
+
+const contactStatusTotals = v.object({
+  contacts: v.number(),
+  statusNotNew: v.number(),
+  /** Contacts per triage status, `new` included. */
+  byStatus: v.record(v.string(), v.number()),
+  samples: v.array(v.object({ orgId: v.string(), id: v.string(), status: v.string() })),
+  failedOrgs: v.array(v.string()),
+});
+type ContactStatusTotals = typeof contactStatusTotals.type;
+
+/**
+ * How many register contacts have a triage `status` other than `new`, worked or not, with up to 20 sample ids
+ * (docs/object-contract.md W4: `status` leaves EDITABLE_CONTACT_FIELDS only if none does). It reads only. One page of
+ * one workspace's contacts per invocation (`contacts/list`, whose rows carry `status`), through every workspace or only
+ * `orgId`, scheduling the next as checkContactEmailStatus does. The last logs `countContactStatus done {...}` and
+ * returns the totals with `done: true`. A workspace whose page fails after three tries is listed in `failedOrgs`.
+ */
+export const countContactStatus = internalAction({
+  args: {
+    orgId: v.optional(v.id("organizations")),
+    current: v.optional(v.id("organizations")), orgCursor: v.optional(v.union(v.string(), v.null())),
+    cursor: v.optional(v.string()), totals: v.optional(contactStatusTotals),
+  },
+  handler: async (ctx, a): Promise<ContactStatusTotals & { done: boolean }> => {
+    const totals: ContactStatusTotals = a.totals ?? { contacts: 0, statusNotNew: 0, byStatus: {}, samples: [], failedOrgs: [] };
+    const finish = () => {
+      console.log(`countContactStatus done ${JSON.stringify(totals)}`);
+      return { ...totals, done: true };
+    };
+    let org = a.orgId ?? a.current;
+    let orgCursor = a.orgCursor ?? null;
+    if (!org) {
+      const page = await ctx.runQuery(internal.canon.nextOrganization, { cursor: orgCursor });
+      if (!page.orgId) {
+        if (page.done) return finish();
+        await ctx.scheduler.runAfter(0, internal.records.countContactStatus, { orgCursor: page.cursor, totals });
+        return { ...totals, done: false };
+      }
+      org = page.orgId;
+      orgCursor = page.cursor;
+    }
+    const here = a.orgId ? { orgId: a.orgId } : { current: org, orgCursor };
+    let cursor: string | null = null;
+    try {
+      const page = await readAgain(() => clientFor(ctx).listContacts(org, { limit: 200, ...(a.cursor ? { cursor: a.cursor } : {}) }));
+      cursor = page.nextCursor;
+      for (const c of page.rows) {
+        const status = c.status || "new";
+        totals.contacts++;
+        totals.byStatus[status] = (totals.byStatus[status] ?? 0) + 1;
+        if (status === "new") continue;
+        totals.statusNotNew++;
+        if (totals.samples.length < CONTACT_STATUS_SAMPLES) totals.samples.push({ orgId: org, id: c.id, status });
+      }
+    } catch (error) {
+      console.error(`countContactStatus: ${org} failed at cursor ${a.cursor ?? "(start)"}: ${error instanceof Error ? error.message.slice(0, 300) : String(error)}`);
+      totals.failedOrgs.push(org);
+    }
+    if (cursor) await ctx.scheduler.runAfter(0, internal.records.countContactStatus, { ...here, cursor, totals });
+    else if (a.orgId) return finish();
+    else await ctx.scheduler.runAfter(0, internal.records.countContactStatus, { orgCursor, totals });
+    return { ...totals, done: false };
+  },
 });

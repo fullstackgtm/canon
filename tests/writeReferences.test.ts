@@ -10,7 +10,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 const ROOT = join(import.meta.dirname, "..");
-const WRITER = /\b(saveAsCaller|saveDealAsCaller|createDealAsUser|recordEditPorts|userSaveContext)\(/g;
+const WRITER = /\b(saveAsCaller|saveDealAsCaller|createDealAsUser|recordEditPorts|editRecord|userSaveContext)\(/g;
 
 /** Calls on a caller's write path: each passes the caller's scope, so the writer checks the references. */
 const CHECKED = [
@@ -21,6 +21,7 @@ const CHECKED = [
   "convex/deals.ts#create", "convex/deals.ts#createAdmitted", // New deal, the API's and MCP's deal create (deals.createScoped)
   "convex/activityTargets.ts#logAsUser", // Log activity, POST /api/v1/activities, canon_activities log
   "convex/records.ts#edit", "convex/records.ts#bulkRegister", // a company's or person's edit, from every surface
+  "convex/records.ts#editRecord", // an action's edit of a company or person (W5): admits the patch's references with `op`
   "convex/accountHierarchy.ts#changeFields", // an approved account hierarchy field fix, as the approver's records.edit
 ];
 

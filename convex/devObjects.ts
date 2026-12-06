@@ -15,7 +15,7 @@ import { save, shardOf, SHARDS, type SaveResult } from "./lib/objects/write";
 import { DEAL_ATTRIBUTES } from "./lib/canon/attributes";
 import { convexObjectStore } from "./objects";
 import { recordClient } from "./lib/recordClient";
-import { clientFor } from "./records";
+import { clientFor, waitForProjector } from "./records";
 
 function requireDev() {
   if (!isDevAuthBypassEnabled()) throw new ConvexError("devObjects runs on local stacks only");
@@ -231,9 +231,12 @@ export const partyLedgerView = internalQuery({
 });
 
 /**
- * Edit a TAM account through the public `records.edit` action, as the
- * account page does, and show the ledger entry, the hot row and the
- * record-service row it wrote. Needs the TAM seed (devSeed:seedTam).
+ * Edit a TAM account through the public `objects.writeScoped` action, as the
+ * record API does (one Convex transaction; an unworked row's stream starts
+ * from the row, docs/object-contract.md W5), and show the ledger entry, the
+ * hot row and the record-service row it wrote. Needs the TAM seed
+ * (devSeed:seedTam). The record-service row shows the edit once the projector
+ * has written it back.
  */
 export const accountEditProof = internalAction({
   args: { domain: v.string(), patch: v.record(v.string(), v.union(v.string(), v.number(), v.null())) },
@@ -244,7 +247,8 @@ export const accountEditProof = internalAction({
     const page = await client.list(orgId, { filter: { q: args.domain }, limit: 10 });
     const row = page.rows.find((r) => r.domain === args.domain);
     if (!row) throw new ConvexError(`No TAM account ${args.domain}; run devSeed:seedTam`);
-    const edit = await ctx.runAction(api.records.edit, { object: "account", id: row.id, patch: args.patch, idempotencyKey: `proof:${Date.now()}` });
+    const edit = await ctx.runAction(api.objects.writeScoped, { object: "account", id: row.id, values: args.patch, idempotencyKey: `proof:${Date.now()}` });
+    await waitForProjector(ctx, client, orgId);
     const after = await client.get(orgId, row.id);
     const picked = after && Object.fromEntries(Object.keys(args.patch).map((k) => [k, (after.account as Record<string, unknown>)[k] ?? null]));
     return {
@@ -317,11 +321,15 @@ export const benchProjector = internalAction({
  * old path), objects.writeScoped (the record API's path), its mutation alone, and a lead save for reference, taken in
  * turn, after one untimed warm-up of each; the first works the account onto the ledger. Needs a record service
  * (RECORD_SERVICE_URL), as benchProjector does.
+ *
+ * `unworked` (docs/object-contract.md W5): each timed edit is the first edit of a different company nobody has worked,
+ * through records.edit and through objects.writeScoped (one record-service read, one mutation), each on its own row,
+ * with a lead save beside them; `mutation` is then null. Needs 2 × (edits + 1) unworked companies (devSeed:seedTam).
  */
 export const benchPartyEdit = internalAction({
   /** `object`: the company (an industry edit, the default) or person (a title edit, docs/object-contract.md W4) the probe edits. */
-  args: { edits: v.optional(v.number()), object: v.optional(v.union(v.literal("account"), v.literal("contact"))) },
-  handler: async (ctx, args): Promise<{ edits: number; recordId: string; edit: Spread; write: Spread; mutation: Spread; lead: Spread; writeStatus: Record<string, number> }> => {
+  args: { edits: v.optional(v.number()), object: v.optional(v.union(v.literal("account"), v.literal("contact"))), unworked: v.optional(v.boolean()) },
+  handler: async (ctx, args): Promise<{ edits: number; recordId: string; edit: Spread; write: Spread; mutation: Spread | null; lead: Spread; writeStatus: Record<string, number> }> => {
     requireDev();
     const client = recordClient();
     if (client.mode !== "http") throw new ConvexError("Set RECORD_SERVICE_URL on this deployment first");
@@ -340,6 +348,25 @@ export const benchPartyEdit = internalAction({
     const created: SaveResult = await ctx.runMutation(api.objects.write, { object: "lead", values: { lastName: `Bench ${run}`, status: "new" } });
     if (created.status !== "applied") throw new ConvexError(`lead create returned ${created.status}`);
     const leadId = created.streamId as Id<"canonEntities">;
+    if (args.unworked) {
+      if (object !== "account") throw new ConvexError("unworked edits companies");
+      const fresh = (await client.list(orgId, { limit: 2 * (n + 1) + 50 })).rows.filter((r) => !r.stream);
+      if (fresh.length < 2 * (n + 1)) throw new ConvexError(`Need ${2 * (n + 1)} companies nobody has worked, found ${fresh.length}; run devSeed:seedTam`);
+      for (let i = 0; i <= n; i++) {
+        const [old, neu] = [fresh[2 * i]!, fresh[2 * i + 1]!];
+        let t = Date.now();
+        await ctx.runAction(api.records.edit, { object, id: old.id, patch: { [field]: `Bench ${run} ${i}` }, idempotencyKey: `bench:${run}:${i}` });
+        if (i > 0) edit.push(Date.now() - t);
+        t = Date.now();
+        const saved = await ctx.runAction(api.objects.writeScoped, { object, id: neu.id, values: { [field]: `Bench ${run} ${i} w` }, idempotencyKey: `bench:${run}:${i}:w` });
+        if (i > 0) write.push(Date.now() - t);
+        writeStatus[saved.status] = (writeStatus[saved.status] ?? 0) + 1;
+        t = Date.now();
+        await ctx.runMutation(api.objects.write, { object: "lead", streamId: leadId, values: { company: `Bench ${run} ${i}` } });
+        if (i > 0) lead.push(Date.now() - t);
+      }
+      return { edits: n, recordId: fresh[1]!.id, edit: spread(edit), write: spread(write), mutation: null, lead: spread(lead), writeStatus };
+    }
     for (let i = 0; i <= n; i++) {
       let t = Date.now();
       await ctx.runAction(api.records.edit, { object, id: row.id, patch: { [field]: `Bench ${run} ${i}` }, idempotencyKey: `bench:${run}:${i}` });

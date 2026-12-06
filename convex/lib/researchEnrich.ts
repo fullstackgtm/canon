@@ -9,10 +9,9 @@
 import type { ActionCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
-import { clientFor, recordEditPorts } from "../records";
+import { clientFor, editRecord } from "../records";
 import { promoteContacts } from "./recordPromotion";
 import type { RecordClient } from "./recordClient";
-import { editPartyRecord } from "./canon/partyLedger";
 import type { Access } from "./access";
 import { paidCallsAllowed } from "./treg";
 import { MICRO, creditsForCost } from "./creditPacks";
@@ -64,9 +63,9 @@ async function writeAndCharge(
   const custom = Object.entries(a.patch).filter(([k]) => k.startsWith("custom.")).map(([attribute, value]) => ({ attribute, value }));
   if (custom.length) await ctx.runMutation(internal.canon.ensureCustomFields, { orgId, object: a.object, fields: custom });
   if (Object.keys(a.patch).length) {
-    await editPartyRecord(await recordEditPorts(ctx, caller, {
+    await editRecord(ctx, caller, {
       object: a.object, id: a.id, patch: a.patch, idempotencyKey: `${ref}:write`, found: { provider: a.provider, callId: a.callId },
-    }, "edit"));
+    }, "edit", { settle: true });
   }
   if (!(await ctx.runMutation(internal.credits.charge, { orgId, ref, amountMicro: a.credits * MICRO, note: a.note }))) return false;
   await ctx.runAction(internal.credits.meterCharge, { ref, provider: a.provider }).catch((e) => console.warn(`enrich: Metronome report failed: ${e instanceof Error ? e.message.slice(0, 160) : e}`));
@@ -185,9 +184,9 @@ export async function checkJobChanges(
       }
       // The old contact keeps the record of their time here.
       await ctx.runMutation(internal.canon.ensureCustomFields, { orgId, object: "contact", fields: [{ attribute: "custom.job_change", value: note }] });
-      await editPartyRecord(await recordEditPorts(ctx, caller, {
+      await editRecord(ctx, caller, {
         object: "contact", id: p.id, patch: { "custom.job_change": note }, idempotencyKey: `${ref}:left`, found: { provider: "leadmagic", callId },
-      }, "edit"));
+      }, "edit", { settle: true });
       const domain = jc.company ? await companyDomain({ name: jc.company, meta: { customer: caller.orgId, feature: "job_change" }, baseUrl: process.env.TREG_BASE_URL }).catch(() => null) : null;
       let movedTo: string | null = null;
       if (domain && jc.company) {
@@ -200,13 +199,13 @@ export async function checkJobChanges(
         });
         const newId = added.ids[0];
         if (newId && newId !== p.id) {
-          await editPartyRecord(await recordEditPorts(ctx, caller, {
+          await editRecord(ctx, caller, {
             object: "contact", id: newId, patch: { linkedinUrl: p.linkedinUrl, "custom.job_change": arrivalNote(p.company, jc) },
             idempotencyKey: `${ref}:joined`, found: { provider: "leadmagic", callId },
-          }, "edit"));
+          }, "edit", { settle: true });
           // Only once the new contact holds the profile does the old one give it up. Cleared as the person's own edit:
           // a provider's value only fills a field, so it can't clear the row's.
-          await editPartyRecord(await recordEditPorts(ctx, caller, { object: "contact", id: p.id, patch: { linkedinUrl: null }, idempotencyKey: `${ref}:unlink` }, "edit"));
+          await editRecord(ctx, caller, { object: "contact", id: p.id, patch: { linkedinUrl: null }, idempotencyKey: `${ref}:unlink` }, "edit", { settle: true });
           movedTo = jc.company;
         }
       }
