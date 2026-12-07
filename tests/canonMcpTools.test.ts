@@ -86,7 +86,13 @@ test("canon_call runs a method by its declared risk, holds its approval key, and
   const unknown = { object: "account", id: "acc_1", method: "setRole" };
   assert.equal(canonCallTool.riskFor!(unknown), "write");
   await assert.rejects(canonCallTool.run(fakeConvex().client, unknown), /no method setRole/);
-  assert.equal(z.object(canonCallTool.inputSchema).safeParse({ ...remove, method: "dropEverything" }).success, false);
+  await assert.rejects(canonCallTool.run(fakeConvex().client, { ...remove, method: "rule_../invalid" }), /canon_describe_object/);
+  const manual = { object: "deal", id: "s1", method: "rule_manualrule1" };
+  const rules = fakeConvex();
+  await canonCallTool.run(rules.client, z.object(canonCallTool.inputSchema).parse(manual));
+  assert.deepEqual(rules.calls, [{ kind: "action", name: "objects:callScoped", args: manual }]);
+  assert.equal(canonCallTool.riskFor!(manual), "write");
+  assert.equal(canonCallTool.actionFor!(manual), "manual_rule");
   assert.deepEqual(Object.keys(METHOD_COVERS).sort(), allMethods().map((m) => m.key).sort());
   const find = { object: "account", id: "acc_1", method: "findPeople", args: { maxCredits: 30 } };
   const jobs = fakeConvex();

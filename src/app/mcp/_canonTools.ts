@@ -36,12 +36,18 @@ export type CanonTool = {
   inputSchema: z.ZodRawShape;
   risk: ToolRisk;
   riskFor?: (args: Record<string, unknown>) => ToolRisk;
+  /** A write with an existing approval policy to enforce regardless of its risk label. */
+  requiresApproval?: (args: Record<string, unknown>) => boolean;
   actionRisks?: Readonly<Record<string, ToolRisk>>;
   /** The action an approval key and error text name, for a tool whose action is not an `action` field. */
   actionFor?: (args: Record<string, unknown>) => string;
   outputSchema?: z.ZodRawShape | z.ZodObject;
   run: (convex: ConvexHttpClient, args: Record<string, unknown>, request?: Request, context?: ServerContext) => Promise<unknown>;
 };
+
+export function toolRequiresApproval(tool: CanonTool, args: Record<string, unknown>): boolean {
+  return (tool.riskFor?.(args) ?? tool.risk) === "dangerous" || tool.requiresApproval?.(args) === true;
+}
 
 /** The action a call names: its approval key is `<tool>.<action>`. */
 export function actionOf(tool: Pick<CanonTool, "actionFor">, args: Record<string, unknown>): string | undefined {

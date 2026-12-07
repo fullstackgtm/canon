@@ -44,7 +44,9 @@ import { localTime, validTimezone } from "./lib/linkedin/limits";
 import { isRegisterObject, listViewDef, type ListFilter, type ListRow } from "./lib/objects/listSpec";
 import { may, withoutHidden } from "./lib/access";
 import { shardHeads } from "./ledgerFeed";
-import { asEntry, convexObjectStore, loadDef, recordVisibleTo, requireWritable, saveAsCaller, saveDealAsCaller } from "./objects";
+import { asEntry, convexObjectStore, loadDef, recordVisibleTo, registerStreamOf, requireWritable, saveAsCaller, saveDealAsCaller } from "./objects";
+import { admitManualRuleMethod } from "./lib/objects/methods";
+import { mergedAwayEntity, mergedAwayMessage } from "./lib/mergedAway";
 import { LEAD_READ_ONLY } from "./lib/objects/describe";
 import { attachTargets } from "./activityTargets";
 import { hostOf, sendStep } from "./lib/automationOutbound";
@@ -1745,7 +1747,7 @@ async function recordNamed(ctx: MutationCtx, orgId: Id<"organizations">, def: Re
   let streamId: Id<"canonEntities"> | null;
   if (match === "id") {
     streamId = ctx.db.normalizeId("canonEntities", value)
-      ?? (def.apiName === "account" ? await find(ID.recordAccount, value) : def.apiName === "contact" ? await find(ID.recordContact, value) : null);
+      ?? (isRegisterAutomationObject(def.apiName) ? await registerStreamOf(ctx, orgId, def.apiName, value) : null);
   } else if (def.apiName === "account" || def.apiName === "contact") {
     streamId = def.apiName === "account" ? await find(ID.domain, normalizeDomain(value)) : await find(ID.email, normalizeEmail(value));
   } else {
@@ -1792,40 +1794,83 @@ async function startOnDemand(
  * Run a "manual" rule on one record (`id`: its stream id, or a company's or person's record-service id). Any member who
  * can edit the record may, in person or through their agent; the rule still acts as the admin who approved it.
  */
-const CANT_RUN = "You can run a rule only on a record you can edit";
+export async function runManualRuleOnRecord(
+  ctx: MutationCtx, rawRuleId: string, id: string, target?: { object: string; admitted: ReadonlySet<string> | null },
+) {
+  const user = await requireUser(ctx);
+  const ruleId = ctx.db.normalizeId("automationRules", rawRuleId);
+  if (!ruleId) throw new ConvexError("Rule not found");
+  const rule = await ownRule(ctx, user.orgId, ruleId);
+  const object = rule.object;
+  if ((target && target.object !== object) || !isAutomationObject(object)) throw new ConvexError("Rule not found");
+  if (rule.trigger.kind !== "manual") throw new ConvexError("This rule runs on its own trigger, not on request");
+  if (rule.status !== "active") throw new ConvexError(rule.pausedReason ?? "The rule is paused");
+  const access = await accessFor(ctx, user);
+  const refused = admitManualRuleMethod({ access }, object);
+  if (refused) throw new ConvexError(refused);
+
+  const recordId = id.trim();
+  const register = isRegisterAutomationObject(object);
+  if (target && register) {
+    if (!target.admitted) throw new ConvexError("This call names a company or person: run it with objects.callScoped");
+    if (!target.admitted.has(recordId)) throw new ConvexError("Record not found");
+  }
+  if (register && await mergedAwayEntity(ctx, user.orgId, object, recordId)) {
+    throw new ConvexError(mergedAwayMessage(recordId));
+  }
+  const def = await loadDef(ctx, user.orgId, object);
+  const streamId = def.archivedAt === undefined ? await recordNamed(ctx, user.orgId, def, "id", recordId) : null;
+  if (!streamId && register) throw new ConvexError("A rule runs on a company or person once someone has worked it in Canon: edit it once, then run the rule");
+  if (!streamId || !(await recordVisibleTo(ctx, access, user.orgId, streamId))) {
+    throw new ConvexError(target ? "Record not found" : "You can run a rule only on a record you can edit");
+  }
+  const publicId = target && register ? await registerIdOf(ctx, streamId) : streamId;
+  if (target && !publicId) throw new ConvexError("Record not found");
+  const agent = await agentClientOf(ctx);
+  const started = await startOnDemand(ctx, rule, streamId, { startedBy: user._id });
+  if ("runId" in started) {
+    await audit(ctx, user, "automation_rule.run", { ruleId, runId: started.runId, streamId, ...(agent ? { agent } : {}) });
+  }
+  return { publicId: publicId ?? streamId, started };
+}
+
 export const runOnRecord = mutation({
   args: { ruleId: v.id("automationRules"), id: v.string() },
-  handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
-    const rule = await ownRule(ctx, user.orgId, args.ruleId);
-    if (rule.trigger.kind !== "manual") throw new ConvexError("This rule runs on its own trigger, not on request");
-    if (rule.status !== "active") throw new ConvexError(rule.pausedReason ?? "The rule is paused");
-    const streamId = await recordNamed(ctx, user.orgId, await loadDef(ctx, user.orgId, rule.object), "id", args.id);
-    const access = await accessFor(ctx, user);
-    // Whoever starts it must be able to edit the record themselves: the rule's actions are its approver's, not a way round their own role.
-    // A company or person nobody has worked in Canon has no history for a rule to read; any other id names nothing.
-    if (!streamId) throw new ConvexError(isRegisterAutomationObject(rule.object) ? "A rule runs on a company or person once someone has worked it in Canon: edit it once, then run the rule" : CANT_RUN);
-    if (!may(access, rule.object, "edit") || !(await recordVisibleTo(ctx, access, user.orgId, streamId))) {
-      throw new ConvexError(CANT_RUN);
-    }
-    const agent = await agentClientOf(ctx);
-    const started = await startOnDemand(ctx, rule, streamId, { startedBy: user._id });
-    if ("refused" in started) return started;
-    await audit(ctx, user, "automation_rule.run", { ruleId: rule._id, runId: started.runId, streamId, ...(agent ? { agent } : {}) });
-    return started;
-  },
+  handler: async (ctx, { ruleId, id }) => (await runManualRuleOnRecord(ctx, ruleId, id)).started,
 });
+
+export async function activeManualRules(ctx: QueryCtx, orgId: Id<"organizations">, object: string) {
+  const rules = await ctx.db.query("automationRules").withIndex("by_orgId_and_status", (q) => q.eq("orgId", orgId).eq("status", "active")).take(RULES_MAX);
+  const mine = rules.filter((r) => r.object === object && r.trigger.kind === "manual");
+  const names = mine.length ? await namesFor(ctx, orgId, object) : {};
+  return mine.map((r) => ({ id: r._id, name: r.name, sentence: describe(r, names) }));
+}
 
 /** The rules a member may run on a record of `object` now: active "manual" rules, by name and sentence. */
 export const manualRules = query({
   args: { object: v.string() },
-  handler: async (ctx, args) => {
+  handler: async (ctx, { object }) => {
     const user = await getCurrentUser(ctx);
-    if (!user) return [];
-    const rules = await ctx.db.query("automationRules").withIndex("by_orgId_and_status", (q) => q.eq("orgId", user.orgId).eq("status", "active")).take(RULES_MAX);
-    const mine = rules.filter((r) => r.object === args.object && r.trigger.kind === "manual");
-    const names = mine.length ? await namesFor(ctx, user.orgId, args.object) : {};
-    return mine.map((r) => ({ id: r._id, name: r.name, sentence: describe(r, names) }));
+    return user ? activeManualRules(ctx, user.orgId, object) : [];
+  },
+});
+
+/** The step summary omits outputs from actions that ran with the approver's access. */
+export const manualRunFor = internalQuery({
+  args: { id: v.string() },
+  handler: async (ctx, { id }) => {
+    const user = await getCurrentUser(ctx);
+    const runId = ctx.db.normalizeId("automationRuns", id);
+    const run = runId && await ctx.db.get(runId);
+    if (!user || !run || run.orgId !== user.orgId || run.event !== "manual") return null;
+    const access = await accessFor(ctx, user);
+    if (!may(access, run.object, "read") || !(await recordVisibleTo(ctx, access, user.orgId, run.streamId))) return null;
+    const registerId = isRegisterAutomationObject(run.object) ? await registerIdOf(ctx, run.streamId) : null;
+    if (isRegisterAutomationObject(run.object) && !registerId) return null;
+    return {
+      object: run.object, registerId, status: run.status, ruleId: run.ruleId,
+      steps: run.steps.map(({ kind, status }) => ({ kind, status })),
+    };
   },
 });
 

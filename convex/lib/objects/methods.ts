@@ -201,7 +201,7 @@ const undoMerge: MethodDecl = {
 };
 
 /** The kinds of job a `job` method starts, each read by objects.job from the store it already writes. */
-export const JOB_KINDS = ["companyPeople", "dealState"] as const;
+export const JOB_KINDS = ["companyPeople", "dealState", "automationRun"] as const;
 export type JobKind = (typeof JOB_KINDS)[number];
 
 const job = { target: "record", kind: "write", latency: "job", risk: "write", agent: "allowed", stability: "preview", since: "2026-12-05" } as const;
@@ -281,6 +281,23 @@ export const allMethods = (): Method[] => (Object.keys(CORE_METHODS) as MethodOb
  */
 export const methodAction = ({ of, name }: { of: string; name: string }) => `${of}_${name.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)}`;
 
+export const RULE_METHOD_PREFIX = "rule_";
+export const ruleMethodName = (ruleId: string) => `${RULE_METHOD_PREFIX}${ruleId}`;
+export const parseRuleMethodName = (name: string): string | null => {
+  const suffix = name.slice(RULE_METHOD_PREFIX.length);
+  return name.startsWith(RULE_METHOD_PREFIX) && /^[A-Za-z0-9_-]+$/.test(suffix) ? suffix : null;
+};
+
+const MANUAL_RULE_METHOD = {
+  target: "record", kind: "write", latency: "job", risk: "write", agent: "allowed", stability: "preview", since: "2026-12-06",
+  args: { type: "object", value: {} },
+} as const;
+
+export function callableMethodOf(object: string, name: string) {
+  const ruleId = parseRuleMethodName(name);
+  return ruleId === null ? methodOf(object, name) : { object, name, key: `${object}.${name}`, ruleId, decl: MANUAL_RULE_METHOD };
+}
+
 export const methodOfAction = (action: string): Method | null => allMethods().find((m) => methodAction(m) === action) ?? null;
 
 /**
@@ -288,6 +305,14 @@ export const methodOfAction = (action: string): Method | null => allMethods().fi
  * role's capabilities with it), and the agent client a service token names (lib.ts agentClientOf), null for a person.
  */
 export type MethodCaller = { access: Access; member: { role: string; capabilities?: readonly string[] }; agent: string | null };
+export function admitManualRuleMethod(caller: Pick<MethodCaller, "access"> | null, object: string): string | null {
+  const access = caller?.access;
+  if (access?.preview) return `You are viewing as ${access.preview.asName}: changes are off until you exit the preview`;
+  if (!access || !may(access, object, "edit")) return `Your role cannot edit ${object} records`;
+  if (!may(access, object, "read")) return `Your role cannot read ${object} records`;
+  return null;
+}
+
 /** The record a call targets, as its object's resolver read it: whether the caller sees it, and its owner. */
 export type MethodRecord = { seen: boolean; ownerId: string | null };
 
@@ -344,6 +369,8 @@ export type MethodResult =
 
 export type DescribedMethod = Pick<MethodDecl, "label" | "description" | "target" | "kind" | "latency" | "risk" | "heldAs" | "agent" | "reason" | "cost" | "stability" | "since"> & {
   name: string;
+  source?: "core" | "module" | "rule";
+  ruleId?: string;
   allowed: boolean;
   args: Record<string, unknown>;
 };
@@ -353,10 +380,19 @@ export function describeMethods(caller: MethodCaller | null, object: string): De
   return methodsOf(object).map((m) => {
     const { label, description, target, kind, latency, risk, heldAs, agent, reason, cost, stability, since, args } = m.decl;
     return {
-      name: m.name, label, description, target, kind, latency, risk, agent, stability, since,
+      name: m.name, source: "core", label, description, target, kind, latency, risk, agent, stability, since,
       ...(heldAs ? { heldAs } : {}), ...(reason ? { reason } : {}), ...(cost ? { cost } : {}),
       allowed: caller !== null && admitMethod(caller, m) === null,
       args: jsonSchema(args ?? { type: "object", value: {} }),
     };
   });
+}
+
+export function describeRuleMethod(caller: MethodCaller | null, object: string, rule: { id: string; name: string; sentence: string }): DescribedMethod {
+  const { args, ...decl } = MANUAL_RULE_METHOD;
+  return {
+    ...decl, name: ruleMethodName(rule.id), source: "rule", ruleId: rule.id, label: rule.name, description: rule.sentence,
+    allowed: admitManualRuleMethod(caller, object) === null,
+    args: jsonSchema(args),
+  };
 }

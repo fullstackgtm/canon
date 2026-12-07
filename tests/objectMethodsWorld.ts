@@ -76,7 +76,7 @@ export const providerCalls: string[] = [];
 export const serviceReads: string[] = [];
 const read = <T>(name: string, answer: T): T => (serviceReads.push(name), answer);
 
-const M = loadConvex(["objects.ts", "records.ts", "dealCommittee.ts", "activityTargets.ts", "companyPeople.ts", "dealState.ts", "dealStateActions.ts", "dealPlays.ts", "canon.ts", "dealLineItems.ts", "associations.ts", "duplicates.ts", "recordMerges.ts", "moduleActivities.ts"], {
+const M = loadConvex(["objects.ts", "automations.ts", "records.ts", "dealCommittee.ts", "activityTargets.ts", "companyPeople.ts", "dealState.ts", "dealStateActions.ts", "dealPlays.ts", "canon.ts", "dealLineItems.ts", "associations.ts", "duplicates.ts", "recordMerges.ts", "moduleActivities.ts"], {
   "lib.ts": (real) => ({ ...real, getCurrentUser: async () => signedIn.user, requireUser: async () => signedIn.user, agentClientOf: async () => signedIn.agent }),
   "records.ts": (real) => ({
     ...real,
