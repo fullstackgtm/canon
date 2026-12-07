@@ -317,7 +317,7 @@ export const CANON_FIELDS = {
   senders: ["ownerId", "name", "address", "status"],
   recording: ["consent", "internalRecording", "internalDomains", "retentionDays", "region"],
   targets: ["year", "fyStart", "coverage", "total", "months", "repMonths", "teamMonths", "repTeam"],
-  companies: ["name", "domain", "industry", "employees", "annualRevenue", "country", "city", "status", "ownerId"],
+  companies: ["name", "domain", "industry", "employees", "annualRevenue", "country", "city", "status", "ownerId", "icpIds"],
   people: ["name", "title", "email", "phone", "additionalEmails", "additionalPhones", "linkedinUrl", "companyId", "ownerId", "lifecycleStage", "suppression"],
   activities: ["kind", "activityKind", "source", "href", "at", "date", "ownerId", "dealId", "companyId", "personId", "subject", "status", "dueDate", "direction", "outcome", "durationSeconds", "text", "transcript", "insights"],
   /** A person's touches from their observations: email, LinkedIn, deal room visits and cold-email replies, never their text. */
@@ -592,6 +592,7 @@ export type CallDecl = {
   proposal?: { summary: Text };
   reason?: string;
   companyRead?: string;
+  companyListRead?: string;
   reads: Record<string, ReadDecl>;
   /** The collections its writes may touch. Anything else refuses the whole call. */
   writes: readonly string[];
@@ -2193,9 +2194,11 @@ const MANIFEST = obj({
       }, ["filter", "minOwners"]) }),
     ), MAX_READS),
     companyRead: fieldName,
+    companyListRead: fieldName,
     writes: list(str(1, 40), MAX_COLLECTIONS), returns: oneOf(["none", "value"]), result: callResult, confirm: text(300),
     step: obj({ key: str(1, 40, FIELD), machine: str(1, 40, NAME), fail: str(1, 40, NAME), logFailure: obj({ domain: str(1, 40, FIELD), stage: oneOf(["deriving"]) }) }, ["logFailure"]),
     ai: obj({
+      context: obj({ call: str(1, 60, DOTTED), omit: list(str(1, 40, FIELD), 10) }),
       sources: dict(obj({ read: str(1, 40), field: str(1, 40, FIELD) }), 10, FIELD),
       credits: oneOf([false]), evidencePolicy: obj({ minimum: num(1, 10), repair: oneOf([true]), exact: oneOf([true]) }),
       prompt: str(1, AI_PROMPT_MAX), output: obj({ op: str(1, 60, DOTTED, "an op name"), key: callExpr, fields: list(str(1, 40, FIELD, "a field name"), 40, 1), set: dict(scalar, 10, AI_PATH), provenance: obj({ model: str(1, 40, FIELD), provider: str(1, 40, FIELD) }), copy: dict(str(1, 40), 10, FIELD) }, ["set", "provenance", "copy"]),
@@ -2206,8 +2209,8 @@ const MANIFEST = obj({
       }, ["source", "text", "minLength", "dropParent", "onInvalid", "exact", "sourceField"]), 10, 1),
       budget: obj({ inputChars: num(1, AI_INPUT_MAX), perDay: num(1, AI_PER_DAY_MAX) }, ["inputChars", "perDay"]),
       queue: obj({ machine: str(1, 40, NAME, "a machine name"), then: str(1, 40, NAME, "a transition name"), fail: str(1, 40, NAME, "a transition name"), next: str(1, 60, DOTTED, "a call name"), logFailure: obj({ domain: str(1, 40, FIELD), stage: oneOf(["deriving"]) }) }, ["then", "next", "logFailure"]),
-    }, ["choices", "evidence", "budget", "queue", "credits", "evidencePolicy", "sources"]),
-  }, ["capability", "companyRead", "args", "reason", "system", "result", "confirm", "ai", "step", "proposal", "canon"]), MAX_CALLS, DOTTED),
+    }, ["choices", "evidence", "budget", "queue", "credits", "evidencePolicy", "sources", "context"]),
+  }, ["capability", "companyRead", "companyListRead", "args", "reason", "system", "result", "confirm", "ai", "step", "proposal", "canon"]), MAX_CALLS, DOTTED),
   jobs: dict(obj({
     label: text(60), call: str(1, 60, DOTTED, "a call name"), key: list(str(1, 40, NAME, "a key part's name"), MAX_KEY_PARTS, 1),
     batchBy: num(0, MAX_KEY_PARTS), order: str(1, 40, NAME, "a key part's name"), batch: num(1, MAX_JOB_BATCH), attempts: num(1, 10),
@@ -2762,6 +2765,15 @@ function callChecks(m: ModuleManifest, e: string[]) {
     const at = `calls.${name}`;
     const protectedReads = Object.values(call.reads).some(r => "view" in r && m.collections[m.views[r.view]?.collection]?.companyAccess);
     if (!call.system && (protectedReads || call.writes.some(c => m.collections[c]?.companyAccess)) && !call.companyRead) e.push(`${at} requires companyRead for company-scoped documents`);
+    if (call.companyListRead) {
+      const protectedLists = new Set(Object.entries(call.reads).flatMap(([key, r]) => "view" in r && m.views[r.view]?.kind === "list" && m.collections[m.views[r.view].collection]?.companyAccess ? [key] : []));
+      const fromProtected = (x: unknown): boolean => !!x && typeof x === "object" && (("read" in x && typeof x.read === "string" && protectedLists.has(x.read)) || Object.values(x).some(fromProtected));
+      for (const [name, r] of Object.entries(call.reads)) {
+        if (name !== call.companyListRead && "args" in r && fromProtected(r.args)) e.push(`${at}.reads.${name} cannot derive action inputs from unfiltered company lists`);
+      }
+      const read = call.reads[call.companyListRead];
+      if (!read || !("canon" in read) || read.canon !== "companies.byIds") e.push(`${at}.companyListRead must name a companies.byIds read`);
+    }
     if (call.companyRead) {
       const read = call.reads[call.companyRead];
       if (!read || !("canon" in read) || read.canon !== "companies.byIds") e.push(`${at}.companyRead must name a companies.byIds read`);

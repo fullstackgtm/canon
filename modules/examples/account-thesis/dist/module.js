@@ -1,3 +1,45 @@
+var TRIGGER_CLASSES = ["capacity", "cost", "compliance", "reliability", "handoff", "adoption", "leadership-change", "other"];
+function triggerClass(value) {
+  const key = String(value ?? "").trim().toLowerCase().replace(/[ _]+/g, "-");
+  return TRIGGER_CLASSES.some((c) => c === key) ? key : "unclassified";
+}
+function verifiedMethods(evidence, plan) {
+  return [...new Set(evidence.filter((e) => e.verified).flatMap((e) => plan.filter((m) => !m.skipped && m.key === e.methodKey && (e.sourceKind === "ad_library" ? m.source === "ads.library" : m.source === "web.search")).map((m) => m.key)))].sort();
+}
+function aggregateTheses(rows, visibleIds) {
+  const allowed = new Set(visibleIds);
+  const versions = /* @__PURE__ */ new Map();
+  for (const row of rows) if (allowed.has(String(row.data.companyId))) versions.set(`${row.data.companyId}|${row.data.version}`, row);
+  const groups = /* @__PURE__ */ new Map();
+  const members = /* @__PURE__ */ new Map();
+  let unknownMethods = 0;
+  for (const row of versions.values()) {
+    const d = row.data;
+    const cls = triggerClass(d.triggerClass);
+    const icps = Array.isArray(d.icpIds) ? [...new Set(d.icpIds.map(String))] : ["unknown"];
+    const methods = Array.isArray(d.verifiedMethods) ? [...new Set(d.verifiedMethods.map(String))] : [];
+    if (!Array.isArray(d.verifiedMethods)) unknownMethods++;
+    const dimensions = [...(icps.length ? icps : ["none"]).map((icp) => ({ kind: "trigger", parts: [cls, icp], known: cls !== "unclassified" && icp !== "unknown", label: `${cls} × ${icp}` })), ...methods.map((method) => ({ kind: "method", parts: [method], known: true, label: method }))];
+    for (const dim of dimensions) {
+      const key = JSON.stringify([dim.kind, ...dim.parts]).split("").map((c) => c.charCodeAt(0).toString(16).padStart(4, "0")).join("");
+      const g = groups.get(key) ?? { key, label: dim.label, kind: dim.kind, parts: dim.parts, known: dim.known, written: 0, graded: 0, confirmed: 0, disproved: 0, untested: 0, rate: null, rateText: "" };
+      g.written++;
+      const grade = d.grade;
+      if (grade && grade.by && grade.by !== "system" && grade.note?.trim() && (grade.status === "confirmed" || grade.status === "disproved")) {
+        g[grade.status]++;
+        g.graded++;
+      } else g.untested++;
+      groups.set(key, g);
+      members.set(key, [...members.get(key) ?? [], row]);
+    }
+  }
+  for (const g of groups.values()) {
+    g.rate = g.known && g.graded >= 5 ? g.confirmed / g.graded : null;
+    g.rateText = !g.known ? `Unknown class or ICP: ${g.confirmed}/${g.graded} graded` : g.rate === null ? `Thin: ${g.confirmed}/${g.graded} graded (need 5)` : `${Math.round(g.rate * 100)}% (${g.confirmed}/${g.graded} graded)`;
+  }
+  return { groups: [...groups.values()].sort((a, b) => (b.rate ?? -1) - (a.rate ?? -1) || a.key.localeCompare(b.key)), members, unknownMethods, versions: versions.size };
+}
+
 var QUOTE_MIN_CHARS = 12;
 var foldText = (s) => s.replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, " ").trim().toLowerCase();
 function quoteFound(quote, text, minLength = QUOTE_MIN_CHARS) {
@@ -142,6 +184,26 @@ var visibleCompany = (reads, key) => {
 };
 var expect = (collection, key, doc) => ({ collection, key, version: doc?.version ?? null });
 var calls = {
+  learningContext(_ctx, reads) {
+    const companies = reads.learningCompanies ?? [];
+    const result = aggregateTheses([...docs(reads.learningHistory), ...docs(reads.learningCurrent)], companies.map((c) => c.id));
+    return { value: { workspaceHistory: result.groups.filter((g) => g.rate !== null && g.confirmed > 0 && !g.label.startsWith("unclassified")).slice(0, 10).map((g) => ({ ...g, context: "This workspace's history, visible companies only; evidence contribution, not causation." })) } };
+  },
+  learning(ctx, reads) {
+    const companies = reads.learningCompanies ?? [];
+    const result = aggregateTheses([...docs(reads.learningHistory), ...docs(reads.learningCurrent)], companies.map((c) => c.id));
+    const selected = result.members.get(String(ctx.args.group ?? "")) ?? [];
+    return { value: {
+      groups: result.groups.map((g) => {
+        const parts = g.parts;
+        const label = g.kind === "method" ? docs(reads.methods).find((m) => m.key === parts[0])?.data.label : Array.isArray(reads.icps) ? docs(reads.icps).find((i) => i.key === parts[1])?.data.name : null;
+        return { ...g, label: label ? g.kind === "method" ? String(label) : `${parts[0]} × ${label}` : g.label };
+      }),
+      methods: docs(reads.methods).map((m) => ({ key: m.key, ...m.data, rateText: result.groups.find((g) => g.kind === "method" && g.label === m.key)?.rateText ?? "No attributed evidence yet" })),
+      summary: `${result.versions} visible versions. ${result.unknownMethods} versions have unknown method attribution.`,
+      theses: selected.map((d) => ({ companyId: d.data.companyId, companyName: companies.find((c) => c.id === d.data.companyId)?.name ?? "Unnamed company", version: d.data.version, status: d.data.status, trigger: d.data.trigger, note: d.data.grade?.note ?? "Ungraded" }))
+    } };
+  },
   writeThesis(ctx, reads) {
     const company = reads.company[0];
     if (!company?.name || !company.domain) throw new Error("A visible company name and domain are required.");
@@ -168,7 +230,7 @@ var calls = {
     const job = active.find((m) => m.source === "jobs"), ad = active.find((m) => m.source === "ads.library");
     return { intents: [
       ...defaults,
-      { op: "put", collection: "runs", key, data: { companyId: key, owner: ctx.caller.userId, name: String(company.name ?? "").slice(0, 300), domain: company.domain, offer, productName, runAt: ctx.now, researchPlan: plan, runWeb: active.some((m) => m.source === "web.search"), runJobs: !!job, runAds: !!ad, queries: active.filter((m) => m.source === "web.search").flatMap((m) => m.params), jobQuery: company.domain, adCountry: ad?.params[0] ?? "ALL", pages: [], searchPages: [], jobs: [], adResearch: { pages: [], skipped: ad ? "" : "No approved enabled ad method" } }, expect: [expect("runs", key, run), expect("theses", key, current)] },
+      { op: "put", collection: "runs", key, data: { companyId: key, owner: ctx.caller.userId, ...Array.isArray(company.icpIds) ? { icpIds: company.icpIds } : {}, name: String(company.name ?? "").slice(0, 300), domain: company.domain, offer, productName, runAt: ctx.now, researchPlan: plan, runWeb: active.some((m) => m.source === "web.search"), runJobs: !!job, runAds: !!ad, queries: active.filter((m) => m.source === "web.search").flatMap((m) => m.params), jobQuery: company.domain, adCountry: ad?.params[0] ?? "ALL", pages: [], searchPages: [], jobs: [], adResearch: { pages: [], skipped: ad ? "" : "No approved enabled ad method" } }, expect: [expect("runs", key, run), expect("theses", key, current)] },
       { op: "transition", machine: "run", name: nextStage(plan), key }
     ] };
   },
@@ -238,7 +300,7 @@ var calls = {
     const stale = expired(String(d.whyNow), ctx.now);
     const derived = deriveWatches(d.watchNext, d.researchPlan ?? [], checked.evidence, d.jobs ?? [], version);
     const watches = lifecycle(derived.watches, version, stale);
-    const data = { watches, watchNote: derived.note, ...watchInputs(watches, String(d.domain ?? "")), domain: String(d.domain ?? ""), needsReview: stale, reviewChanges: stale ? "The explicit why-now date has passed." : "", stale, checkedAt: ctx.now, companyId: key, owner: ctx.caller.userId, runAt: d.runAt, runBy: ctx.caller.userId, version: Number(current?.data.version ?? 0) + 1, methods: (d.researchPlan ?? []).filter((m) => !m.skipped).map((m) => m.key), researchPlan: d.researchPlan ?? [], adResearch: d.adResearch ?? { pages: [], skipped: "" }, status: "untested", trigger: d.trigger, ownerPersona: d.ownerPersona, costOfInaction: d.costOfInaction, whyNow: d.whyNow, observation: d.observation, question: d.question, disproofs, candidates, ...checked };
+    const data = { triggerClass: triggerClass(d.triggerClass), ...Array.isArray(d.icpIds) ? { icpIds: d.icpIds } : {}, verifiedMethods: verifiedMethods(checked.evidence, d.researchPlan ?? []), watches, watchNote: derived.note, ...watchInputs(watches, String(d.domain ?? "")), domain: String(d.domain ?? ""), needsReview: stale, reviewChanges: stale ? "The explicit why-now date has passed." : "", stale, checkedAt: ctx.now, companyId: key, owner: ctx.caller.userId, runAt: d.runAt, runBy: ctx.caller.userId, version: Number(current?.data.version ?? 0) + 1, methods: (d.researchPlan ?? []).filter((m) => !m.skipped).map((m) => m.key), researchPlan: d.researchPlan ?? [], adResearch: d.adResearch ?? { pages: [], skipped: "" }, status: "untested", trigger: d.trigger, ownerPersona: d.ownerPersona, costOfInaction: d.costOfInaction, whyNow: d.whyNow, observation: d.observation, question: d.question, disproofs, candidates, ...checked };
     const intents = [];
     if (current) intents.push({ op: "put", collection: "history", key: `${key}|${current.data.version}`, data: { ...current.data, watches: lifecycle(current.data.watches ?? [], Number(current.data.version), true), checkUrls: [], checkDomain: "" }, expect: [expect("history", `${key}|${current.data.version}`, null)] });
     intents.push({ op: "put", collection: "theses", key, data, expect: [expect("theses", key, current)] }, { op: "patch", collection: "runs", key: run.key, data: { error: "" }, expect: [expect("runs", run.key, run)] });

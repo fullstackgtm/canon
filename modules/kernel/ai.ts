@@ -20,6 +20,7 @@ import { coreOf, jsonSchema, valueProblems, type ObjectValidator, type Validator
  */
 export type AiDecl = {
   prompt: string;
+  context?: { call: string; omit: readonly string[] };
   credits?: false;
   /** Evidence rows retained by an earlier declared read, projected from an own document. */
   sources?: Record<string, { read: string; field: string }>;

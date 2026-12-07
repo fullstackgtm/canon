@@ -110,3 +110,29 @@ test("jobs watches compare sampled title keywords and report only new changes", 
   assert.equal(diffWatches(watches, [], 102).hits.length, 0);
   assert.deepEqual(changed.watches[0].baseline, ["Purchasing Lead"]);
 });
+
+test("learning partitions human grades and ignores hidden versions for every group", async () => {
+  const { aggregateTheses } = await import("../modules/examples/account-thesis/learning.ts");
+  hegel.test(tc => {
+    const count = tc.draw(gs.integers({ minValue: 0, maxValue: 40 }));
+    const rows = Array.from({ length: count }, (_, i) => {
+      const status = tc.draw(gs.sampledFrom(["confirmed", "disproved", "untested"]));
+      const by = tc.draw(gs.sampledFrom(["member", "system", ""]));
+      return { key: `row-${i}`, version: 1, owner: null, parentKey: null, createdAt: 0, updatedAt: 0, data: { companyId: i % 2 ? "visible" : "hidden", version: i, status, grade: { status, by, note: "Buyer words" }, triggerClass: tc.draw(gs.sampledFrom(["cost", "handoff", "unknown"])), icpIds: [tc.draw(gs.sampledFrom(["icp-a", "icp-b"]))], verifiedMethods: ["method-a", "method-a"] } };
+    });
+    const visible = rows.filter(r => r.data.companyId === "visible");
+    const all = aggregateTheses([...rows, ...rows], ["visible"]);
+    const alone = aggregateTheses(visible, ["visible"]);
+    assert.deepEqual(all, alone);
+    for (const group of all.groups) {
+      assert.equal(group.written, group.graded + group.untested);
+      assert.equal(group.graded, group.confirmed + group.disproved);
+      assert.equal(group.rate, group.known && group.graded >= 5 ? group.confirmed / group.graded : null);
+    }
+    const methodGroups = all.groups.filter(g => g.kind === "method");
+    assert.equal(methodGroups.reduce((n,g) => n + g.written, 0), visible.length);
+    assert.equal(methodGroups.reduce((n,g) => n + g.graded, 0), visible.filter(r => r.data.grade.by === "member" && r.data.status !== "untested").length);
+    assert.equal(methodGroups.reduce((n,g) => n + g.confirmed, 0), visible.filter(r => r.data.grade.by === "member" && r.data.status === "confirmed").length);
+    assert.deepEqual(aggregateTheses(rows, []).groups, []);
+  }, settings);
+});

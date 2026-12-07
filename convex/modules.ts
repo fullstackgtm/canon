@@ -803,7 +803,15 @@ export function requireCompanyAccess(snap: Pick<Snapshot, "companyAccess">, read
   if (!snap.companyAccess) return;
   const rows = reads[snap.companyAccess.read];
   const visible = new Set((Array.isArray(rows) ? rows : []).map(r => r.id));
-  if (!visible.size || snap.companyAccess.ids.some(id => !visible.has(id))) throw new ConvexError("You cannot see this company.");
+  if ((!visible.size && (!snap.companyAccess.listRead || snap.companyAccess.ids.length > 0)) || snap.companyAccess.ids.some(id => !visible.has(id))) throw new ConvexError("You cannot see this company.");
+  if (snap.companyAccess.listRead) {
+    const companies = reads[snap.companyAccess.listRead];
+    const allowed = new Set((Array.isArray(companies) ? companies : []).map(r => r.id));
+    for (const [name, field] of Object.entries(snap.companyAccess.lists ?? {})) {
+      const rows = reads[name];
+      reads[name] = Array.isArray(rows) ? rows.filter(r => allowed.has(r.data?.[field])) : [];
+    }
+  }
 }
 
 /**
@@ -837,7 +845,17 @@ async function runCall(ctx: ActionCtx, a: CallArgs, system?: Id<"organizations">
   await readActionSources(ctx, a.module, snap, reads, () => ctx.runQuery(internal.modules.callPlan, { module: a.module, call: a.call, args: given, epoch: snap.epoch, ...as }), actionReads && !system);
   // A hosted AI step: no code; the caller's model fills one doc, gated and written as the caller (lib/modules/ai.ts).
   if (snap.ai) {
-    return runAiStep(ctx, { call: a.call, label: snap.label, run: snap.ai, reads, userId: snap.caller.userId, returns: snap.returns, credits: person ? person.credits : true },
+    let modelReads = reads;
+    const context = snap.ai.decl.context;
+    if (context) {
+      if (!snap.bundle) throw new ConvexError("AI context requires module server code.");
+      const prepared = await runModuleCall(ctx, snap.bundle, { isolate: snap.isolate, call: context.call, ctx: { now: Date.now(), caller: snap.caller, args: given, workspace: snap.workspace }, reads });
+      if (!prepared.ok) throw new ConvexError("Could not prepare model context.");
+      const output = prepared.value as CallOutput;
+      if (output.intents?.length || output.byKey || !output.value || typeof output.value !== "object" || Array.isArray(output.value)) throw new ConvexError("AI context must return read values without writes.");
+      modelReads = { ...Object.fromEntries(Object.entries(reads).filter(([name]) => !context.omit.includes(name))), ...output.value } as typeof reads;
+    }
+    return runAiStep(ctx, { call: a.call, label: snap.label, run: snap.ai, reads: modelReads, userId: snap.caller.userId, returns: snap.returns, credits: person ? person.credits : true },
       (intents) => stageAndApply(ctx, { ...a, label: snap.label, epoch: snap.epoch }, system, intents, (applied, admit) => ctx.runMutation(internal.modules.applyCall, { module: a.module, call: a.call, epoch: snap.epoch, intents: applied, ...as, admit, ...(readAdmission ? { readAdmission } : {}) }), who));
   }
   if (!snap.bundle) throw new ConvexError(`${snap.label}: the module has no server code installed.`);
