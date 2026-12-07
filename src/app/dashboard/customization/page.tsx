@@ -66,6 +66,7 @@ export default function CustomizationPage() {
   const enable = useMutation(api.recipes.enableContribution);
   const disable = useMutation(api.recipes.disableContribution);
   const resetPersonal = useMutation(api.workspaceRecipes.resetPersonal);
+  const setPersonalActive = useMutation(api.workspaceRecipes.setPersonalActive);
   const uninstall = useMutation(api.recipes.uninstall);
   const customize = useAction(api.workspaceRecipes.customize);
   const router = useRouter();
@@ -144,7 +145,11 @@ export default function CustomizationPage() {
               {personal.own.length > 0 && (
                 <ul className={list}>
                   {personal.own.map((p) => {
+                    // A version set aside from the pencil stays here, marked, until it is switched back on or deleted.
+                    const inactive = p.version.active === false;
                     const actions = <>
+                      {inactive && p.primary && <button type="button" className={btn} disabled={busy}
+                        onClick={() => void run(() => setPersonalActive({ object: p.object, layerId: p.version._id, active: true }), "Using your version again")}>Use my version</button>}
                       <PageLinks href={p.href} />
                       {resetButton(p)}
                     </>;
@@ -153,6 +158,7 @@ export default function CustomizationPage() {
                       <li key={p.href} className={catalogLine}>
                         <div>
                           <Link href={p.href} className="break-words text-sm font-medium hover:underline">{p.standalone ? p.title : `Your version of the ${p.title}`}</Link>
+                          {inactive && <span className={cn(tag, "ml-2 align-middle")} title="Set aside: you see the workspace page until you switch back">Inactive</span>}
                           {p.standalone && <p className="break-all text-xs text-muted-foreground">{p.object}</p>}
                         </div>
                         <div className="text-xs text-muted-foreground">{p.standalone ? "Your own page" : `${p.changedLines} ${p.changedLines === 1 ? "changed line" : "changed lines"}`}</div>

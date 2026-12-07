@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
 import { scopeTierLabel, scopedAskQuestion, suggestScopeTier } from "../src/components/customize/scope-tier.ts";
 import { methodBadge, railHasContent, recordRail } from "../src/components/records/record-actions.ts";
 import type { ActionMethod } from "../recipes/methodActions.ts";
@@ -65,4 +71,62 @@ test("the Actions & rules rail lists runnable methods and manual rules apart fro
   assert.deepEqual(recordRail("deal", methods, rules, { deleted: true }).actions, []);
   assert.equal(railHasContent(recordRail("deal", [], null)), false);
   assert.equal(railHasContent(recordRail("deal", [], [rule("r2", "deal", "record_changed")])), true);
+});
+
+test("the pencil tray's Page versions shelf switches with pills and deletes as its own step, with no raw select", () => {
+  const source = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+  assert.doesNotMatch(source("../src/components/customize/customize-mode.tsx"), /<select|Use the workspace page/);
+  const require = createRequire(import.meta.url);
+  const { outputText } = ts.transpileModule(source("../src/components/customize/page-versions.tsx"), { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS } });
+  const exports: Partial<typeof import("../src/components/customize/page-versions")> = {};
+  const stubs: Record<string, unknown> = { "@/lib/utils": { cn: (...values: unknown[]) => values.filter(Boolean).join(" ") } };
+  runInNewContext(outputText, { exports, require: (id: string) => (Object.hasOwn(stubs, id) ? stubs[id] : require(id)) });
+  const shelf = (versions: Record<string, unknown> | undefined, conflict = false) => renderToStaticMarkup(createElement(exports.PageVersionsShelf!, {
+    versions: versions && { hasPersonal: true, active: "personal", canEditWorkspace: false, switchable: true, selectVersion: () => {}, ...versions } as never, conflict }));
+  const radios = (html: string) => [...html.matchAll(/role="radio" aria-checked="(true|false)" data-version="(\w+)"/g)].map((m) => `${m[2]}:${m[1]}`);
+
+  const admin = shelf({ canEditWorkspace: true, promote: () => {}, deletePersonal: () => {} });
+  assert.match(admin, /Page versions[\s\S]*Viewing your version/);
+  assert.deepEqual(radios(admin), ["personal:true", "workspace:false"]);
+  // Deleting sits outside the switcher, apart from choosing Workspace.
+  const switcher = /<div role="radiogroup"[^]*?<\/div>/.exec(admin)![0];
+  assert.doesNotMatch(switcher, /Delete|Promote/);
+  assert.match(admin.slice(admin.indexOf(switcher) + switcher.length), />Promote to workspace<\/button><button[^>]*>Delete my version<\/button>/);
+
+  // A member who set their version aside sees their role's page; theirs waits on the shelf, still deletable.
+  const aside = shelf({ active: "workspace", roleLabel: "Rep", deletePersonal: () => {} });
+  assert.deepEqual(radios(aside), ["personal:false", "workspace:true"]);
+  assert.match(aside, /Viewing Rep version/);
+  assert.match(aside, /Your version<span[^>]*>Saved<\/span>/);
+  assert.match(aside, />Rep · Workspace<\/button>/);
+  assert.match(aside, />Delete my version<\/button>/);
+  assert.doesNotMatch(aside, /Promote to workspace|<select/);
+
+  assert.match(shelf({ hasPersonal: false, active: "personal" }, true), /The workspace page changed/);
+  assert.equal(shelf({ hasPersonal: false, active: "personal" }), "", "a member with no version of this page sees no shelf");
+  assert.equal(shelf(undefined), "");
+});
+
+test("a direct section edit beside a set-aside version lands on that saved version, not on a copy of the workspace page", async () => {
+  const { FIRST_PARTY_MARKDOWN } = await import("../recipes/_bundles.generated.ts");
+  const { apply } = await import("../recipes/md/edit.ts");
+  const { pageOf } = await import("../recipes/kernel.ts");
+  const { parseRecipe } = await import("../recipes/md/parse.ts");
+  const { sectionIn } = await import("../src/components/records/shape/edit-base.ts");
+  const workspace = FIRST_PARTY_MARKDOWN["canon-base"];
+  const shown = pageOf(parseRecipe(workspace).recipe, "account");
+  const history = shown.find((s) => s.component === "history")!;
+  // The saved version folded another section; the member now folds History from the toolbar.
+  const other = shown.find((s) => s.component !== "history" && !s.collapsed)!;
+  const mine = apply(workspace, { op: "setCollapsed", object: "account", section: { component: other.component }, collapsed: true });
+  assert.ok("markdown" in mine);
+  const saved = mine.markdown;
+  const ref = sectionIn(saved, "account", history, history.title ?? "History");
+  assert.deepEqual(ref, { component: "history", nth: 0 });
+  const edited = apply(saved, { op: "setCollapsed", object: "account", section: ref!, collapsed: true });
+  assert.ok("markdown" in edited);
+  const after = pageOf(parseRecipe(edited.markdown).recipe, "account");
+  assert.deepEqual([after.find((s) => s.component === "history")?.collapsed, after.find((s) => s.component === other.component)?.collapsed], [true, true],
+    "the edit lands and the saved version's own change survives");
+  assert.equal(sectionIn(saved, "account", { ...history, component: "nope" as never }, "Nope"), null);
 });

@@ -415,3 +415,60 @@ test("role promotion applies only to the destination role, keeps personal preced
   assert.equal(await w.recipes.workspacePage.handler(w.ctx, { slug: "ae-pipeline" }), null);
   assert.deepEqual(w.db.rows("pageLayers").map((layer) => layer._id), [args.layerId], "reset leaves the original author's version in place");
 });
+
+test("setting a personal version aside serves the role or workspace page and keeps the row; switching or saving puts it back", async () => {
+  let viewer = { ...user, _id: "jordan", name: "Jordan", role: "rep" };
+  let agent: string | null = null;
+  let previewing = false;
+  const mods = loadConvex(["workspaceRecipes.ts", "recipes.ts", "lib/recipes.ts"], {
+    "lib.ts": (real) => ({ ...real, getCurrentUser: async () => viewer, agentClientOf: async () => agent,
+      requireUser: async () => { if (previewing) throw new Error("You are viewing as another member"); return viewer; } }),
+  });
+  const w = workspace(mods);
+  await w.db.insert("users", viewer);
+  const base = FIRST_PARTY_MARKDOWN["canon-base"];
+  const { apply } = await import("../recipes/md/edit.ts");
+  const mine = apply(base, { op: "setCollapsed", object: "account", section: { component: "history" }, collapsed: true });
+  assert.ok("markdown" in mine);
+  await w.db.insert("rolePageLayers", { orgId: "org", roleKey: "rep", target: { point: "account.page", key: "page" }, recipeId: "canon-base",
+    markdown: base.replace(/(\{page=account\}[\s\S]*?)## History \{section=history\}/, "$1## Rep history {section=history}"), baseMarkdown: base, revision: 1, note: "", updatedAt: 1 });
+  await w.fn.savePersonal.handler(w.ctx, { object: "account", recipeId: "canon-base", markdown: mine.markdown, baseMarkdown: base, layerRevision: 0 });
+  const [layer] = w.db.rows("pageLayers");
+  const history = async () => (await w.recipes.recordPage.handler(w.ctx, { object: "account" })).sections.find((s: { component: string }) => s.component === "history");
+  assert.equal((await history()).collapsed, true);
+
+  await w.fn.setPersonalActive.handler(w.ctx, { object: "account", layerId: layer._id, active: false });
+  assert.deepEqual(w.db.rows("pageLayers").map((row) => [row._id, row.active, row.revision]), [[layer._id, false, 1]], "the row is kept, set aside");
+  assert.notEqual((await history()).collapsed, true);
+  assert.equal((await history()).title, "Rep history", "the role's page shows in its place");
+  const shelf = await w.fn.personal.handler(w.ctx, { object: "account", recipeId: "canon-base" });
+  assert.deepEqual([shelf.hasPersonal, shelf.personalActive, shelf.layerId, shelf.layerRevision, shelf.roleLabel, shelf.hasWorkspace], [true, false, layer._id, 1, "Rep", true]);
+  const { pageOf } = await import("../recipes/kernel.ts");
+  const { parseRecipe } = await import("../recipes/md/parse.ts");
+  const historyIn = (markdown: string) => pageOf(parseRecipe(markdown).recipe, "account").find((s) => s.component === "history");
+  assert.deepEqual([historyIn(shelf.markdown)?.title, historyIn(shelf.markdown)?.collapsed], ["Rep history", undefined], "the page the person sees is the role's");
+  assert.equal(historyIn(shelf.personalMarkdown)?.collapsed, true, "their own version is still offered");
+
+  await w.fn.setPersonalActive.handler(w.ctx, { object: "account", layerId: layer._id, active: true });
+  assert.equal((await history()).collapsed, true, "switching back restores the person's version");
+  await w.fn.setPersonalActive.handler(w.ctx, { object: "account", layerId: layer._id, active: false });
+  await w.fn.savePersonal.handler(w.ctx, { object: "account", recipeId: "canon-base", markdown: shelf.personalMarkdown, baseMarkdown: base, layerRevision: 1 });
+  assert.deepEqual(w.db.rows("pageLayers").map((row) => [row.active, row.revision]), [[true, 2]], "a save puts the person's version back in use");
+  assert.equal((await history()).collapsed, true);
+
+  const refused = (args: Record<string, unknown>) => assert.rejects(w.fn.setPersonalActive.handler(w.ctx, { object: "account", layerId: layer._id, active: false, ...args }));
+  await refused({ object: "contact" });
+  const owner = viewer;
+  viewer = { ...owner, _id: "teammate" };
+  await refused({});
+  viewer = { ...owner, orgId: "elsewhere" };
+  await refused({});
+  viewer = owner;
+  agent = "automation";
+  await refused({});
+  agent = null;
+  previewing = true;
+  await refused({});
+  previewing = false;
+  assert.equal(w.db.rows("pageLayers")[0].active, true, "no refused call changed the row");
+});

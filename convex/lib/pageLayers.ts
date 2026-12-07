@@ -78,16 +78,30 @@ export async function viewerRoleBase(ctx: Pick<QueryCtx, "db">, user: Doc<"users
   return source ? rolePageBase(ctx, user.orgId, source.target, source.recipeId, source) : base;
 }
 
-export async function viewerPageLayers(ctx: Pick<QueryCtx, "db">, user: Doc<"users">) {
-  const [role, personal] = await Promise.all([roleLayers(ctx, user.orgId, user.role), ownLayers(ctx, user)]);
-  return [{ layers: role, scope: "role" as const }, { layers: personal, scope: "viewer" as const }];
+/** A personal layer the person set aside (`active: false`) stays saved but no page draws from it; absent means active. */
+export const isActiveLayer = (layer: Pick<Doc<"pageLayers">, "active">) => layer.active !== false;
+
+/** Whether the workspace (or the viewer's role) has its own version of the page, so setting a personal one aside leaves a page. */
+export function hasWorkspaceVersion(markdown: string, target: PageTarget) {
+  if (target.point !== "workspace.pages" || isListPage(target.key) || isCustomObjectName(target.key)) return true;
+  return parseRecipe(markdown).recipe.workspacePages?.some((page) => page.slug === target.key) ?? false;
 }
 
-export async function layeredPage(ctx: Pick<QueryCtx, "db">, user: Doc<"users">, target: PageTarget, recipeId: string, scope: "viewer" | "role" = "viewer") {
-  const [role, personal] = await Promise.all([
+export async function viewerPageLayers(ctx: Pick<QueryCtx, "db">, user: Doc<"users">) {
+  const [role, personal] = await Promise.all([roleLayers(ctx, user.orgId, user.role), ownLayers(ctx, user)]);
+  return [{ layers: role, scope: "role" as const }, { layers: personal.filter(isActiveLayer), scope: "viewer" as const }];
+}
+
+/**
+ * The page the viewer sees at `target`: the workspace's, under their role's version, under their own. A personal layer
+ * they set aside is skipped unless `inactive` asks for it (the pencil's shelf shows it, and edits made on it reactivate it).
+ */
+export async function layeredPage(ctx: Pick<QueryCtx, "db">, user: Doc<"users">, target: PageTarget, recipeId: string, scope: "viewer" | "role" = "viewer", opts: { inactive?: boolean } = {}) {
+  const [role, own] = await Promise.all([
     roleLayer(ctx, user.orgId, user.role, target),
     scope === "viewer" ? ownLayer(ctx, user, target) : null,
   ]);
+  const personal = own && (opts.inactive || isActiveLayer(own)) ? own : null;
   if (!role && !personal) return null;
   const base = personal && !role ? await viewerRoleBase(ctx, user, target, recipeId) : await rolePageBase(ctx, user.orgId, target, recipeId, role);
   const roleBased = base.hasRole || personal?.roleBased;
@@ -97,7 +111,7 @@ export async function layeredPage(ctx: Pick<QueryCtx, "db">, user: Doc<"users">,
   return {
     ...resolved,
     basePages: lower.flatMap((text) => (parseRecipe(text).recipe.workspacePages ?? []).map((p) => p.slug)),
-    layerId: personal?._id ?? null, revision: personal?.revision ?? 0,
+    layerId: personal?._id ?? null, revision: personal?.revision ?? 0, active: personal ? isActiveLayer(personal) : true,
     recipe: fromManifest(toManifest(parseRecipe(resolved.markdown).recipe)),
   };
 }

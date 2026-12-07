@@ -39,7 +39,8 @@ import { metadataFields } from "./lib/metadataFields";
 import { isAutomationObject } from "../modules/kernel/automation";
 import { activeManualRules } from "./automations";
 import { promotePreview } from "./lib/promotePreview";
-import { layeredPage, MAX_ROLE_PAGES, objectForTarget, ownLayer, ownLayers, pageBase, rebaseLayer, roleLayer, roleLayers, rolePageBase, targetFor, viewerPageLayers, viewerRoleBase, workspacePagesInLayer } from "./lib/pageLayers";
+import { requireUser } from "./lib";
+import { hasWorkspaceVersion, isActiveLayer, layeredPage, MAX_ROLE_PAGES, objectForTarget, ownLayer, ownLayers, pageBase, rebaseLayer, roleLayer, roleLayers, rolePageBase, targetFor, viewerPageLayers, viewerRoleBase, workspacePagesInLayer } from "./lib/pageLayers";
 
 const REVISIONS_SHOWN = 20;
 const NOTE_MAX = 300;
@@ -495,9 +496,10 @@ export const personal = query({
     const { user } = caller;
     const target = targetFor(args.object);
     const base = await viewerRoleBase(ctx, user, target, args.recipeId);
-    let layer = await layeredPage(ctx, user, target, args.recipeId);
+    // The person's own version, also when they set it aside: the pencil's shelf offers it back.
+    let layer = await layeredPage(ctx, user, target, args.recipeId, "viewer", { inactive: true });
     if (!layer && !isListPage(args.object) && targetFor(args.object).point === "workspace.pages") {
-      for (const source of await ownLayers(ctx, caller.user)) {
+      for (const source of (await ownLayers(ctx, caller.user)).filter(isActiveLayer)) {
         const candidate = await layeredPage(ctx, caller.user, source.target, source.recipeId);
         if (candidate?.recipe.workspacePages?.some((p) => p.slug === args.object) && !candidate.basePages.includes(args.object)) {
           layer = { ...candidate, revision: 0 };
@@ -505,8 +507,35 @@ export const personal = query({
         }
       }
     }
-    return { userId: user._id, markdown: layer?.markdown ?? base.roleMarkdown, revision: base.revision, layerRevision: layer?.revision ?? 0,
-      layerId: layer?.layerId ?? null, conflict: layer?.conflict ?? false, canDecide: mayDecide(caller), workspaceMarkdown: base.markdown };
+    const hasPersonal = Boolean(layer?.layerId), personalActive = layer?.active ?? true;
+    const roleLabel = base.hasRole ? (await promotionRoles(ctx, user.orgId)).find((r) => r.role === user.role)?.name ?? user.role : null;
+    return { userId: user._id, markdown: personalActive ? layer?.markdown ?? base.roleMarkdown : base.roleMarkdown, revision: base.revision, layerRevision: layer?.revision ?? 0,
+      layerId: layer?.layerId ?? null, conflict: personalActive ? layer?.conflict ?? false : false, canDecide: mayDecide(caller), workspaceMarkdown: base.markdown,
+      hasPersonal, personalActive, personalMarkdown: hasPersonal ? layer!.markdown : null, roleLabel,
+      hasWorkspace: hasWorkspaceVersion(base.roleMarkdown, target) };
+  },
+});
+
+/**
+ * Switch between the person's own version of a page and the workspace's (or their role's) without losing either:
+ * `active: false` sets the personal layer aside and keeps its row, `true` puts it back. resetPersonal deletes it.
+ */
+export const setPersonalActive = mutation({
+  args: { object: v.string(), layerId: v.id("pageLayers"), active: v.boolean() },
+  handler: async (ctx, args) => {
+    const user = await requireUser(ctx);
+    const caller = await callerOf(ctx);
+    if (!caller || caller.agent) throw new ConvexError("Sign in to switch your page.");
+    const layer = await ctx.db.get(args.layerId);
+    const target = targetFor(args.object);
+    if (!layer || layer.orgId !== user.orgId || layer.userId !== user._id || layer.target.point !== target.point || layer.target.key !== target.key) {
+      throw new ConvexError("No personal version of this page.");
+    }
+    if (!args.active && !hasWorkspaceVersion((await viewerRoleBase(ctx, user, target, layer.recipeId)).roleMarkdown, target)) {
+      throw new ConvexError("This page is only yours; there is no workspace version to switch to. Delete it instead.");
+    }
+    if (isActiveLayer(layer) !== args.active) await ctx.db.patch(layer._id, { active: args.active, updatedAt: Date.now() });
+    return { active: args.active };
   },
 });
 
@@ -532,7 +561,9 @@ async function savePersonalPage(ctx: MutationCtx, args: PersonalSave) {
   const validationText = firstParty ? forkMarkdown(merged.markdown, { id: validationId, title: mergedParse.recipe.meta.title, org: "personal" }) : merged.markdown;
   checked(validationText, { id: validationId, frozen: runnable(parseRecipe(base.markdown).recipe) }, firstParty ? undefined : mergedParse);
   const fields = { orgId: user.orgId, userId: user._id, target, recipeId: args.recipeId, markdown: merged.markdown,
-    baseMarkdown: base.roleMarkdown, baseRevision: base.revision, roleBased: base.hasRole || undefined, revision: (existing?.revision ?? 0) + 1, updatedAt: Date.now() };
+    baseMarkdown: base.roleMarkdown, baseRevision: base.revision, roleBased: base.hasRole || undefined, revision: (existing?.revision ?? 0) + 1, updatedAt: Date.now(),
+    // A save is on the person's own version, so it is the one they see again.
+    active: true };
   // The layer's id: the pencil's workflow can wrap the saved pages in a change set (convex/workspaceProposals.ts).
   const layerId = existing ? existing._id : await ctx.db.insert("pageLayers", fields);
   if (existing) await ctx.db.patch(existing._id, fields);
@@ -574,9 +605,10 @@ export const workflowBases = internalQuery({
       if (isCustomObjectName(target) && !may(access, target, "read")) continue;
       const pageTarget = targetFor(target);
       const base = await viewerRoleBase(ctx, user, pageTarget, recipeId);
-      let personal = await layeredPage(ctx, user, targetFor(target), base.recipeId);
+      // A version set aside is still the person's: the workflow edits it, and saving puts it back.
+      let personal = await layeredPage(ctx, user, targetFor(target), base.recipeId, "viewer", { inactive: true });
       if (!personal && !["deal", "account", "contact"].includes(target)) {
-        for (const layer of await ownLayers(ctx, user)) {
+        for (const layer of (await ownLayers(ctx, user)).filter(isActiveLayer)) {
           const candidate = await layeredPage(ctx, user, layer.target, layer.recipeId);
           if (candidate?.recipe.workspacePages?.some((p) => p.slug === target) && !candidate.basePages.includes(target)) { personal = { ...candidate, revision: 0 }; break; }
         }
