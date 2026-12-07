@@ -129,6 +129,7 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   // docs/recipes.md "Customizing in the app": agents read a workspace recipe's markdown and revisions (canon_customization get_markdown, list_revisions); a person edits it.
   "api.workspaceRecipes.savePersonal": "a person saves their own page in the pencil",
   "api.workspaceRecipes.resetPersonal": "a person resets their own page in the pencil",
+  "api.workspaceRecipes.setPersonalActive": "a person switches between their own version of a page and the workspace's in the pencil",
   "api.workspaceRecipes.saveWorkflow": "a person saves the pages their own workflow request changed, as their personal versions",
   "api.pageCustomize.workflow": "a person describes how they work in the pencil and judges the proposed pages live; an agent proposes customization.md edits with canon_customization propose_edit instead",
   "api.pageCustomize.suggest": "the pencil shows optional inline prompts on the signed-in person’s ChatGPT plan",

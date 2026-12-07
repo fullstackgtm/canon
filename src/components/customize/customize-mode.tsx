@@ -7,6 +7,7 @@ import { IntegrationGate } from "@/components/integration-gate";
 import { DEFAULT_IMAGE_REQUEST } from "../../../recipes/imageReferences";
 import { useReferenceImages } from "./use-reference-images";
 import type { ScopeRecord } from "./scope-tier";
+import { PageVersionsShelf, type PageVersions } from "./page-versions";
 
 /**
  * Customize mode (prototype): the pencil in the lower-right dock. Hover it for what this page can change; click it and the
@@ -32,8 +33,8 @@ export type CustomizeAdapter = {
   object: string;
   scope?: { value: "personal" | "workspace"; set: (v: "personal" | "workspace") => void };
   conflict?: boolean;
-  useWorkspace?: () => void;
-  promote?: () => void;
+  /** This page's versions: the person's own and the workspace's, switched without losing either (page-versions.tsx). */
+  versions?: PageVersions;
   label: string;
   detail?: string;
   sectionEditor?: (el: HTMLElement, close: () => void) => ReactNode;
@@ -161,12 +162,7 @@ function CustomizeTrayEnabled() {
           </div>
           {customizing && <button type="button" onClick={() => setCustomizing(false)} className="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] text-stone-400 ring-1 ring-white/15 hover:text-white">Esc · Done</button>}
         </div>
-        {adapter && <div className="space-y-2 px-4 py-2 text-xs">
-          {adapter.scope && <select aria-label="Save destination" value={adapter.scope.value} onChange={(e) => adapter.scope!.set(e.target.value as "personal" | "workspace")} className="bg-stone-900"><option value="personal">Personal</option><option value="workspace">Workspace</option></select>}
-          {adapter.conflict && <p>The workspace page changed; your version kept. Review.</p>}
-          {adapter.useWorkspace && <button type="button" onClick={adapter.useWorkspace} className="block underline">Use the workspace page</button>}
-          {adapter.promote && <button type="button" onClick={adapter.promote} className="block underline">Promote to workspace</button>}
-        </div>}
+        {adapter && <PageVersionsShelf versions={adapter.versions} conflict={adapter.conflict} />}
         {customizing && <WorkflowTray />}
         {jobs.length > 0 && <div className="max-h-[50vh] overflow-y-auto px-2 py-2 text-xs"><JobList jobs={jobs} /></div>}
         {adapter && (adapter.kept > 0 || adapter.saved) && <div className="border-t border-white/10 px-3 py-2 text-xs"><SaveBar adapter={adapter} /></div>}

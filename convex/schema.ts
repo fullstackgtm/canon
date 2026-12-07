@@ -190,6 +190,8 @@ export default defineSchema({
     target: v.object({ point: v.string(), key: v.string() }),
     recipeId: v.string(), markdown: v.string(), baseRevision: v.union(v.number(), v.null()),
     baseMarkdown: v.string(), roleBased: v.optional(v.boolean()), revision: v.number(), updatedAt: v.number(),
+    // false: the person set their version aside and sees the workspace (or role) page; the row is kept so they can switch back.
+    active: v.optional(v.boolean()),
   }).index("by_orgId_and_userId_and_target_point_and_target_key", ["orgId", "userId", "target.point", "target.key"])
     .index("by_orgId_and_target_point_and_target_key", ["orgId", "target.point", "target.key"]),
 

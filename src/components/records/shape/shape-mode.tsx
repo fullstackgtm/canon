@@ -21,6 +21,7 @@ import { parseRecipe } from "../../../../recipes/md/parse";
 import { useCustomizeAdapter, useCustomizeMode, type CustomizeAdapter, type CustomizeJob, type CustomizeTarget } from "@/components/customize/customize-mode";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { lensFor, readLens } from "./lens";
+import { sectionIn } from "./edit-base";
 
 const STAGE_NAMES: Record<DealStage, string> = { in: "Get in", case: "Build the case", close: "Close" };
 type Shape = { indexOf: (s: PageSection) => number; changed: (s: PageSection) => boolean; fresh: (s: PageSection) => boolean; stage: DealStage | null };
@@ -52,10 +53,16 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
   const personal = useQuery(api.workspaceRecipes.personal, recipeId ? { object, recipeId } : "skip");
   const [scope, setScope] = useState<"personal" | "workspace">("personal");
   const resetPersonal = useMutation(api.workspaceRecipes.resetPersonal);
+  const setPersonalActive = useMutation(api.workspaceRecipes.setPersonalActive);
   const promote = useAction(api.pageCustomize.promote);
-  const effectiveMarkdown = scope === "workspace" ? personal?.workspaceMarkdown ?? markdown : personal?.markdown ?? markdown;
   const [drafts, setDrafts] = useState<string[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
+  // The person's version set aside: the page shows the workspace's, and an edit in their own scope starts from theirs
+  // (saving puts it back), so it is never replaced by a copy of the workspace page.
+  const shelved = Boolean(personal?.hasPersonal && !personal.personalActive);
+  const editingShelved = shelved && scope === "personal" && (drafts.length > 0 || jobs.length > 0);
+  const effectiveMarkdown = scope === "workspace" ? personal?.workspaceMarkdown ?? markdown
+    : editingShelved ? personal?.personalMarkdown ?? markdown : personal?.markdown ?? markdown;
   const run = useAction(api.pageCustomize.edit);
   const saveDraft = useAction(api.pageCustomize.save);
   const [saved, setSaved] = useState<CustomizeAdapter["saved"]>(null);
@@ -64,9 +71,15 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
   const personalBase = useRef<{ markdown: string; revision: number } | null>(null);
   // The workspace copy a blocked save already made, so Save anyway saves into it instead of making another.
   const [into, setInto] = useState<string | null>(null);
-  useEffect(() => {
-    setDrafts([]); setJobs([]); setInto(null); setSaved(null); setScope("personal");
+  const clearSession = () => {
+    setDrafts([]); setJobs([]); setInto(null); setSaved(null);
     draftBase.current = null; personalBase.current = null;
+  };
+  // An admin who set their version aside is on the workspace page, so their edits save there until they switch back.
+  const startScope = personal?.canDecide && personal.hasPersonal && !personal.personalActive ? "workspace" : "personal";
+  useEffect(() => {
+    clearSession(); setScope(startScope);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [personal?.userId, object, recipeId]);
   const workflowDraft = customize?.workflow?.targets.find((t) => t.target === object);
   const draft = workflowDraft?.markdown ?? drafts.at(-1) ?? effectiveMarkdown;
@@ -148,12 +161,21 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
       if (i === null || !page[i] || !draft) return null;
       return sectionEditor(page[i], (props) => {
         if (saved?.state === "saving" || customize?.workflow?.targets.length) return;
-        const edited = apply(draft, { op: "setProps", object, section: refOf(page, i), props });
+        // A member editing beside a version they set aside edits that saved version (saving puts it back), never a
+        // copy of the workspace page: find the section again in it by its component and title, as a queued job does.
+        let from = draft, section = refOf(page, i);
+        if (shelved && scope === "personal" && !drafts.length && personal?.personalMarkdown) {
+          from = personal.personalMarkdown;
+          const found = sectionIn(from, object, page[i], page[i].title ?? lens[i]?.title ?? page[i].component);
+          if (!found) { setSaved({ state: "failed", message: "That part isn't in your saved version. Switch to Your version to edit it." }); return; }
+          section = found;
+        }
+        const edited = apply(from, { op: "setProps", object, section, props });
         if ("error" in edited) {
           setSaved({ state: "failed", message: edited.error });
           return;
         }
-        if (edited.markdown !== draft) {
+        if (edited.markdown !== from || from !== draft) {
           rememberBase();
           setDrafts((d) => [...d, edited.markdown]);
           setSaved(null);
@@ -164,12 +186,36 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
     detail: recipeTitle,
     scope: personal?.canDecide ? { value: scope, set: (v) => { setScope(v); setDrafts([]); setJobs([]); } } : undefined,
     conflict: personal?.conflict,
-    useWorkspace: personal?.layerId ? () => { void resetPersonal({ object, layerId: personal.layerId! }).then(() => { setDrafts([]); setJobs([]); }); } : undefined,
-    promote: personal?.canDecide && personal.layerId ? () => {
-      void promote({ layerId: personal.layerId! }).then((r) => {
-        if (r.conflict) { setScope("workspace"); setDrafts([]); draftBase.current = personal.revision; setSaved({ state: "failed", message: "Resolve the workspace conflict markers in Customization before promoting." }); }
-        else setSaved({ state: r.blocked ? "blocked" : "saved", message: r.blocked ? "Workspace evals failed. Review in Customization." : "Promoted to workspace." });
-      }).catch((e) => setSaved({ state: "failed", message: getErrorMessage(e) }));
+    versions: personal ? {
+      hasPersonal: personal.hasPersonal,
+      active: scope === "workspace" ? "workspace" : !personal.hasPersonal || personal.personalActive || editingShelved ? "personal" : "workspace",
+      roleLabel: personal.roleLabel,
+      canEditWorkspace: personal.canDecide,
+      switchable: personal.hasWorkspace,
+      // Switching keeps both versions: it sets the person's aside or puts it back, and drops only this session's unsaved edits.
+      selectVersion: (v) => {
+        if (saved?.state === "saving") return;
+        const layerId = personal.layerId;
+        if (personal.hasPersonal && layerId && personal.hasWorkspace) {
+          clearSession();
+          setScope(v === "workspace" && personal.canDecide ? "workspace" : "personal");
+          if (personal.personalActive !== (v === "personal")) {
+            void setPersonalActive({ object, layerId, active: v === "personal" }).catch((e) => setSaved({ state: "failed", message: getErrorMessage(e) }));
+          }
+        } else if (!personal.hasPersonal && personal.canDecide && v !== scope) {
+          clearSession(); setScope(v);
+        }
+      },
+      deletePersonal: personal.hasPersonal && personal.layerId ? () => {
+        void resetPersonal({ object, layerId: personal.layerId! }).then(() => { clearSession(); setScope("personal"); })
+          .catch((e) => setSaved({ state: "failed", message: getErrorMessage(e) }));
+      } : undefined,
+      promote: personal.canDecide && personal.hasPersonal && personal.layerId ? () => {
+        void promote({ layerId: personal.layerId! }).then((r) => {
+          if (r.conflict) { setScope("workspace"); setDrafts([]); draftBase.current = personal.revision; setSaved({ state: "failed", message: "Resolve the workspace conflict markers in Customization before promoting." }); }
+          else setSaved({ state: r.blocked ? "blocked" : "saved", message: r.blocked ? "Workspace evals failed. Review in Customization." : "Promoted to workspace." });
+        }).catch((e) => setSaved({ state: "failed", message: getErrorMessage(e) }));
+      } : undefined,
     } : undefined,
     describe: (el) => {
       const i = sectionOf(el);
