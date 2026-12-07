@@ -117,12 +117,12 @@ export function ConversationThread({ conversationId, compact }: { conversationId
   );
 }
 
+/** A thread's messages, newest first, like every list on a record page. */
 function Messages({ thread, compact }: { thread: Thread; compact?: boolean }) {
   if (!thread.messages.length) return <p className="text-sm text-muted-foreground">No messages kept. Its owner may have deleted what was read.</p>;
   return (
     <ol className="grid gap-3" aria-label="Messages">
-      {thread.more && <li className="text-xs text-muted-foreground">Earlier messages aren&apos;t shown.</li>}
-      {thread.messages.map((m) => (
+      {[...thread.messages].reverse().map((m) => (
         <li key={m.id} className={cn("min-w-0 border-l-2 pl-3", m.direction === "out" ? "border-primary/40" : "border-border")}>
           <div className="text-xs text-muted-foreground">
             <span className="font-medium text-foreground">{m.direction === "out" ? thread.ownerName : thread.counterpart}</span> · <time>{when(m.at)}</time>
@@ -134,6 +134,7 @@ function Messages({ thread, compact }: { thread: Thread; compact?: boolean }) {
           )}
         </li>
       ))}
+      {thread.more && <li className="text-xs text-muted-foreground">Earlier messages aren&apos;t shown.</li>}
     </ol>
   );
 }
