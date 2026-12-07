@@ -34,7 +34,7 @@ const PROJECT: OrgObjectExtension & { apiName: string } = {
 };
 
 let user = ADMIN;
-const FILES = ["ledgerFeed.ts", "objects.ts", "records.ts", "deals.ts", "customObjects.ts", "permissions.ts", "canon.ts", "activityTargets.ts", "apiIdempotency.ts", "leadConversion.ts", "companyPeople.ts", "associations.ts", "recordMerges.ts", "moduleActivities.ts", "dealLineItems.ts"];
+const FILES = ["ledgerFeed.ts", "objects.ts", "automations.ts", "records.ts", "deals.ts", "customObjects.ts", "permissions.ts", "canon.ts", "activityTargets.ts", "apiIdempotency.ts", "leadConversion.ts", "companyPeople.ts", "associations.ts", "recordMerges.ts", "moduleActivities.ts", "dealLineItems.ts"];
 const M = loadConvex(FILES, { "lib.ts": (real) => ({ ...real, getCurrentUser: async () => user, requireUser: async () => user, currentMemberInOrg: async (_ctx: unknown, orgId: string) => (user.orgId === orgId ? user : null) }) });
 
 // ---- the workspace ----
@@ -449,6 +449,36 @@ test("a method over HTTP is held, refused and hidden as the routes and canon_cal
     user = ADMIN;
   }
   assert.deepEqual(people(), [person]);
+});
+
+test("the live record method route starts a workspace rule and keeps the existing approval hold", async () => {
+  const { id: deal } = (await call([staticDoc], "post", "/records/deal", {
+    body: { values: { name: "Manual rule deal", closeDate: "2026-12-31", stage: "prospecting" } },
+  })).body as { id: string };
+  const ruleId = await db.insert("automationRules", {
+    _id: "httpmanualrule", orgId: ORG, object: "deal", name: "Set next step", status: "active", createdBy: ADMIN._id,
+    trigger: { kind: "manual" }, conditions: [], actions: [{ kind: "set_field", field: "nextStep", value: "Follow up" }],
+  });
+  const name = `rule_${ruleId}`;
+  const path = `/records/deal/${deal}/methods/${name}`;
+  const live = (await call([staticDoc], "get", "/openapi.json")).body as Doc;
+  const method = (live.paths["/records/deal/{id}/methods/{method}"]!.post!.parameters as Schema[]).find((p) => p.name === "method");
+  assert.ok(((method?.schema as Schema).enum as string[]).includes(name));
+
+  const held = { mode: "automatic" as const, overrides: { "canon_automations.run_on_record": "agent" as const } };
+  STUBS["mcpApprovals:restMode"] = ({ tool, action }: { tool: string; action?: string }) => workspaceMode(held, tool, action);
+  try {
+    const rejected = await call([live], "post", path, { body: {} });
+    assert.equal(rejected.status, 403);
+  } finally {
+    STUBS["mcpApprovals:restMode"] = "automatic";
+  }
+  assert.equal((await call([], "post", `/records/deal/methods/${name}`, { body: {} })).status, 405);
+  const started = await call([live], "post", path, { body: {} });
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  const { job } = started.body as { job: { id: string; kind: string } };
+  const polled = await call([live, staticDoc], "get", `/jobs/${job.kind}/${job.id}`);
+  assert.equal((polled.body as { data: { state: string } }).data.state, "running");
 });
 
 test("links, a parent, a merge and its undo run by method over HTTP; a held merge or line replacement is refused, and a stale amount is 409", async () => {

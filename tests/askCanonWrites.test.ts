@@ -61,6 +61,18 @@ test("a write runs; a dangerous call is held, ends the turn's tool calls, and ru
   assert.deepEqual(ran, ["canon_create_record", "canon_delete_record"]);
 });
 
+test("Ask Canon holds a manual rule called as a record method under its approval key", async () => {
+  const store = approvals();
+  const bridge = canonBridge(canonTools, {
+    hold: store.hold,
+    run: async () => assert.fail("A held rule ran before approval"),
+  });
+  const args = { object: "deal", id: "deal_1", method: "rule_manualrule1" };
+  const call = bridge.tools.find((tool) => tool.name === "canon")!;
+  await call.run({ tool: "canon_call", args }, new Map());
+  assert.deepEqual(bridge.pending(), { id: "held1", tool: "canon_call", action: "manual_rule", args });
+});
+
 test("a held call whose stored arguments changed, or that the person denied, never runs", async () => {
   let ran = 0;
   const run = async () => (ran++, null);

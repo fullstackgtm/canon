@@ -167,6 +167,8 @@ export const GroupsBody = z.object({
 });
 /** What a method declares (convex/lib/objects/methods.ts), and whether the caller's role may run it. */
 const MethodSchema = z.object({
+  source: z.enum(["core", "module", "rule"]).optional(),
+  ruleId: z.string().optional(),
   name: z.string(),
   label: z.string(),
   description: z.string(),

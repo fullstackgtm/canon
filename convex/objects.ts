@@ -17,6 +17,8 @@ import { canSeeRecord, hiddenFields, may, ownerScope, refuseLockedWrite, require
 import { orgObjectDefs, scheduleNudge, shardHeads } from "./ledgerFeed";
 import { scheduleDealHistory } from "./dealHistory";
 import { scheduleWebhookFanout } from "./recordWebhooks";
+import { activeManualRules, runManualRuleOnRecord } from "./automations";
+import { isAutomationObject } from "../modules/kernel/automation";
 import { scheduleAutomationFanout } from "./lib/automationWake";
 import { scheduleModuleFeed } from "./lib/modules/jobs";
 import { wakesHeld } from "./lib/heldWakes";
@@ -52,7 +54,7 @@ import { currentLines, parentDeal } from "./lib/objects/lineItemRecords";
 import { lineProblem, lineTotal, MAX_DEAL_LINES, orderedProducts } from "./lib/objects/lineItems";
 import { createOnce, createdOrProposed } from "./lib/idempotency";
 import { admitRegisterIds, referenceErrors } from "./lib/recordReferences";
-import { admitMethod, admitRecord, JOB_KINDS, methodOf, methodsOf, type JobMethodKey, type Method, type MethodCaller, type MethodKey, type MethodObject, type MethodRecord, type MethodResult } from "./lib/objects/methods";
+import { admitManualRuleMethod, admitMethod, admitRecord, callableMethodOf, describeRuleMethod, JOB_KINDS, methodOf, methodsOf, parseRuleMethodName, type JobMethodKey, type Method, type MethodCaller, type MethodKey, type MethodObject, type MethodRecord, type MethodResult } from "./lib/objects/methods";
 import { isRecordRef, refsIn, valueProblems } from "../modules/kernel/schema";
 import { targetObjectOf, type ActivityObject } from "./lib/activities";
 import { ACTIVITY_TARGETS_MAX } from "./lib/objects/associations";
@@ -903,13 +905,14 @@ function requireMethod(object: string, name: string): Method {
 const REF_OBJECT = { companies: "account", people: "contact" } as const;
 const stringsIn = (value: unknown): string[] =>
   typeof value === "string" ? [value] : Array.isArray(value) ? value.flatMap(stringsIn) : value && typeof value === "object" ? Object.values(value).flatMap(stringsIn) : [];
-const argsDecl = (method: Method) => method.decl.args ?? { type: "object" as const, value: {} };
+type CallableMethod = NonNullable<ReturnType<typeof callableMethodOf>>;
+const argsDecl = (method: CallableMethod) => method.decl.args ?? { type: "object" as const, value: {} };
 
 /** The records a call runs on: its `id`, or its `ids`; none for a method on the object. */
 const targetsOf = (call: CallRequest) => (call.id !== undefined ? [call.id] : call.ids ?? []);
 
 /** Refuse a call whose `id` or `ids` do not fit its method's target. */
-function requireTarget(method: Method, call: CallRequest) {
+function requireTarget(method: CallableMethod, call: CallRequest) {
   const { target } = method.decl;
   if (target === "record" && (call.id === undefined || call.ids !== undefined)) throw new ConvexError(`${method.key} runs on one record: pass its id`);
   if (target === "records" && (call.id !== undefined || !call.ids?.length)) throw new ConvexError(`${method.key} runs on several records: pass their ids`);
@@ -917,7 +920,7 @@ function requireTarget(method: Method, call: CallRequest) {
 }
 
 /** The company and person ids a call names: its targets, its declared refs, and its field `values` (trimmed, as admitRegisterIds reads them). */
-const registerIdsOf = (method: Method, call: CallRequest) => [
+const registerIdsOf = (method: CallableMethod, call: CallRequest) => [
   ...targetsOf(call),
   ...refsIn(call.args ?? {}, argsDecl(method)).filter((r) => isRecordRef(r.ref.to)).map((r) => r.id),
   ...stringsIn(call.args?.values),
@@ -1188,7 +1191,7 @@ const methodCaller = async (ctx: QueryCtx, user: Caller, access: Access): Promis
  * ids (duplicates.dismiss, recordMerges.preview) and a merge's losers, each named once and at most the merge dialog's
  * limit. Over the limit, nothing past it is admitted or read.
  */
-function listProblems(method: Method, call: CallRequest): Invalid | null {
+function listProblems(method: CallableMethod, call: CallRequest): Invalid | null {
   const lists: Array<[field: string, ids: unknown, min: number, max: number]> = [];
   if (method.decl.target === "records") lists.push(["ids", call.ids, 2, GROUP_IDS_MAX]);
   if (method.name === "merge") lists.push(["loserIds", call.args?.loserIds, 1, MERGE_RECORDS_MAX - 1]);
@@ -1208,7 +1211,9 @@ export const admitRole = internalQuery({
   returns: v.union(v.null(), v.string()),
   handler: async (ctx, { object, method }): Promise<string | null> => {
     const user = await requireUser(ctx);
-    return admitMethod(await methodCaller(ctx, user, await accessFor(ctx, user)), requireMethod(object, method));
+    const access = await accessFor(ctx, user);
+    if (parseRuleMethodName(method) !== null) return admitManualRuleMethod({ access }, object);
+    return admitMethod(await methodCaller(ctx, user, access), requireMethod(object, method));
   },
 });
 
@@ -1237,7 +1242,17 @@ async function admitCall(ctx: QueryCtx, call: CallRequest, admitted: ReadonlySet
 }
 
 async function callAs(ctx: MutationCtx, call: CallRequest, admitted: ReadonlySet<string> | null): Promise<MethodResult> {
-  const method = requireMethod(call.object, call.method);
+  const method = callableMethodOf(call.object, call.method) ?? requireMethod(call.object, call.method);
+  if ("ruleId" in method) {
+    requireTarget(method, call);
+    if (call.idempotencyKey !== undefined) throw new ConvexError(`${method.key} takes no idempotencyKey`);
+    const problems = valueProblems(call.args ?? {}, argsDecl(method), "args", () => false);
+    if (problems.length) return { status: "invalid", id: call.id!, errors: problems.map((message) => ({ message })) };
+    const { publicId, started } = await runManualRuleOnRecord(ctx, method.ruleId, call.id!, { object: call.object, admitted });
+    return "refused" in started
+      ? { status: "invalid", id: publicId, errors: [{ message: started.refused }] }
+      : { status: "started", id: publicId, job: { id: started.runId, kind: "automationRun" } };
+  }
   if (inAction(method)) throw new ConvexError(`${method.key} runs in an action: call it with objects.callScoped`);
   const run = await admitCall(ctx, call, admitted);
   if ("status" in run) return run;
@@ -1276,10 +1291,10 @@ export const callScoped = action({
   args: callArgs,
   returns: methodResult,
   handler: async (ctx, args): Promise<MethodResult> => {
-    const method = requireMethod(args.object, args.method);
+    const method = callableMethodOf(args.object, args.method) ?? requireMethod(args.object, args.method);
     const caller = await requireCaller(ctx, { read: method.decl.kind === "read" });
-    const resolveParty = async (id: string) => (method.of === "account" || method.of === "contact") && targetObjectOf(id) !== method.of
-      ? (await ctx.runQuery(internal.objects.resolvePartyTarget, { object: method.of, id })) ?? id
+    const resolveParty = async (id: string) => isRegisterObject(method.object) && targetObjectOf(id) !== method.object
+      ? (await ctx.runQuery(internal.objects.resolvePartyTarget, { object: method.object, id })) ?? id
       : id;
     const call = {
       ...args,
@@ -1295,7 +1310,7 @@ export const callScoped = action({
     const client = callerClient(ctx, caller);
     const of = (object: "account" | "contact") => ids.filter((id) => targetObjectOf(id) === object);
     const admitted = [...await visibleIds(client, caller.orgId, "account", of("account")), ...await visibleIds(client, caller.orgId, "contact", of("contact"))];
-    if (!inAction(method)) return ctx.runMutation(internal.objects.callAdmitted, { ...call, admitted });
+    if ("ruleId" in method || !inAction(method)) return ctx.runMutation(internal.objects.callAdmitted, { ...call, admitted });
     const invalid: Invalid | null = await ctx.runQuery(internal.objects.admitAction, { ...call, admitted });
     if (invalid) return invalid;
     // After admission, so a caller the method refuses is told that and not that the key is unwelcome.
@@ -1306,7 +1321,12 @@ export const callScoped = action({
 
 const jobState = v.union(v.literal("running"), v.literal("done"), v.literal("failed"));
 const jobDetail = v.optional(v.string());
+const automationRunResult = v.object({
+  ruleId: v.id("automationRules"),
+  steps: v.array(v.object({ kind: v.string(), status: v.union(v.literal("pending"), v.literal("done"), v.literal("failed"), v.literal("skipped")) })),
+});
 type JobRead =
+  | { kind: "automationRun"; id: string; state: "running" | "done" | "failed"; detail?: string; result: Infer<typeof automationRunResult> }
   | { kind: "companyPeople"; id: string; state: "running" | "done" | "failed"; detail?: string; result: { people: Doc<"companyPeopleRuns">["people"]; spentCredits: number } }
   | { kind: "dealState"; id: string; state: "running" | "done" | "failed"; detail?: string; result: { stateSummary: Infer<typeof stateSummaryValidator> | null; stateHidden: boolean } };
 
@@ -1319,12 +1339,25 @@ export const job = action({
   returns: v.union(
     v.object({ kind: v.literal("companyPeople"), id: v.string(), state: jobState, detail: jobDetail, result: v.object({ people: v.array(keptPerson), spentCredits: v.number() }) }),
     v.object({ kind: v.literal("dealState"), id: v.string(), state: jobState, detail: jobDetail, result: v.object({ stateSummary: v.union(stateSummaryValidator, v.null()), stateHidden: v.boolean() }) }),
+    v.object({ kind: v.literal("automationRun"), id: v.string(), state: jobState, detail: jobDetail, result: automationRunResult }),
   ),
   handler: async (ctx, { kind, id }): Promise<JobRead> => {
     if (kind === "companyPeople") {
       const run = await readRun(ctx, id);
       if (!run) throw new ConvexError("Job not found");
       return { kind, id, state: run.status === "queued" ? "running" : run.status, ...(run.notes.length ? { detail: run.notes.join(" ") } : {}), result: { people: run.people, spentCredits: run.spentCredits } };
+    }
+    if (kind === "automationRun") {
+      const run = await ctx.runQuery(internal.automations.manualRunFor, { id });
+      if (!run) throw new ConvexError("Job not found");
+      if (run.registerId && isRegisterObject(run.object)) {
+        const caller = await requireCaller(ctx, { read: true });
+        const seen = await visibleIds(callerClient(ctx, caller), caller.orgId, run.object, [run.registerId]);
+        if (!seen.has(run.registerId)) throw new ConvexError("Job not found");
+      }
+      const state = run.status === "done" ? "done" : run.status === "failed" || run.status === "skipped" ? "failed" : "running";
+      const detail = run.status === "skipped" ? "The rule stopped before finishing" : run.status === "failed" ? "The rule failed" : run.status === "waiting" ? "Waiting to resume" : undefined;
+      return { kind, id, state, ...(detail ? { detail } : {}), result: { ruleId: run.ruleId, steps: run.steps } };
     }
     const read: { run: NonNullable<Doc<"dealPlays">["stateRun"]>; stateSummary: Infer<typeof stateSummaryValidator> | null; stateHidden: boolean } | null = await ctx.runQuery(internal.dealState.runFor, { streamId: id });
     const run = stateRunOf(read?.run, Date.now());
@@ -1615,14 +1648,22 @@ export const describe = query({
     // An org's own object that does not exist, or is archived, is not there for pages, the API or the tools.
     const def = register ? await loadDef(ctx, user.orgId, object) : await loadOrgObject(ctx, user.orgId, object);
     if (!def || def.archivedAt !== undefined) return null;
-    return toStored(describeObject({
+    const member = access ? await methodMember(ctx, user, access) : user;
+    const agent = methodsOf(object).some((m) => m.decl.agent === "human") ? await agentClientOf(ctx) : null;
+    const described = describeObject({
       object, def, access, withheld: access ? (await metadataFields(ctx, user.orgId, access)).get(object) : undefined, dealsWrite: can(user, "deals.write"),
-      // Whether the caller is an agent changes the answer only for a method an agent may not run.
-      member: access ? await methodMember(ctx, user, access) : user, agent: methodsOf(object).some((m) => m.decl.agent === "human") ? await agentClientOf(ctx) : null,
+      member, agent,
       // The ICP columns pick from the workspace's saved ICPs, by name.
       icpOptions: register ? (await readIcps(ctx, user.orgId)).map((i) => ({ value: i.key, label: i.name, active: true })) : [],
       aiSlugs: register ? await aiFieldSlugs(ctx, user.orgId) : new Set(),
-    }));
+    });
+    if (isAutomationObject(object)) {
+      const caller = access && { access, member, agent };
+      for (const rule of await activeManualRules(ctx, user.orgId, object)) {
+        described.methods.push(describeRuleMethod(caller, object, rule));
+      }
+    }
+    return toStored(described);
   },
 });
 

@@ -5,18 +5,20 @@
  * over /mcp, under both its own approval key and the older tool's (lib/mcpApproval.ts workspaceMode).
  */
 import { api } from "../../../../convex/_generated/api.js";
-import { CALL_TOOL } from "../../../../convex/lib/mcpApproval.ts";
-import { JOB_KINDS, methodAction, methodOf, type JobKind, type Method, type MethodResult } from "../../../../convex/lib/objects/methods.ts";
+import { CALL_TOOL, MANUAL_RULE_ACTION } from "../../../../convex/lib/mcpApproval.ts";
+import { JOB_KINDS, callableMethodOf, methodAction, type JobKind, type MethodResult } from "../../../../convex/lib/objects/methods.ts";
 import { MethodCallBody, parseBody } from "./_contract.ts";
 import { idempotencyKeyOf, jsonBody, requireUnheld, toV1Error, V1Error, type V1Client, type V1Result } from "./_lib.ts";
 import type { RateKind } from "./_rateLimit.ts";
 
 export type MethodParams = { object: string; method: string; id?: string };
 
-export const methodRateKind = ({ object, method }: MethodParams): RateKind => (methodOf(object, method)?.decl.kind === "read" ? "read" : "write");
+type CallableMethod = NonNullable<ReturnType<typeof callableMethodOf>>;
 
-function methodFor({ object, method: name, id }: MethodParams): Method {
-  const method = methodOf(object, name);
+export const methodRateKind = ({ object, method }: MethodParams): RateKind => (callableMethodOf(object, method)?.decl.kind === "read" ? "read" : "write");
+
+function methodFor({ object, method: name, id }: MethodParams): CallableMethod {
+  const method = callableMethodOf(object, name);
   if (!method) throw new V1Error("not_found", `${object} has no method ${name}; GET /api/v1/objects lists each object's methods`);
   const onRecord = method.decl.target === "record";
   if (onRecord && id === undefined) throw new V1Error("unsupported", `${object}.${name} runs on one record: POST /api/v1/records/${object}/<id>/methods/${name}`);
@@ -24,7 +26,7 @@ function methodFor({ object, method: name, id }: MethodParams): Method {
   return method;
 }
 
-async function refusalOf(client: V1Client, method: Method, error: unknown): Promise<V1Error> {
+async function refusalOf(client: V1Client, method: CallableMethod, error: unknown): Promise<V1Error> {
   const mapped = toV1Error(error);
   if (mapped.code !== "invalid_request") return mapped;
   const described = await client.query(api.objects.describe, { object: method.object }).catch(() => null);
@@ -58,7 +60,8 @@ export async function callMethod(client: V1Client, request: Request, params: Met
   const idempotencyKey = inBody ?? header;
   if (method.decl.target === "records" && !body.ids?.length) throw new V1Error("invalid_request", `${method.key} runs on several records: send their ids`);
   if (method.decl.target !== "records" && body.ids !== undefined) throw new V1Error("invalid_request", `${method.key} takes no ids`);
-  if (method.decl.risk === "dangerous") await requireUnheld(client, CALL_TOOL, methodAction(method));
+  if ("ruleId" in method) await requireUnheld(client, CALL_TOOL, MANUAL_RULE_ACTION);
+  else if (method.decl.risk === "dangerous") await requireUnheld(client, CALL_TOOL, methodAction(method));
   let result: MethodResult;
   try {
     result = await client.action(api.objects.callScoped, {

@@ -7,6 +7,7 @@ export function approvalMode(workspace: ApprovalMode, requested?: string | null)
   return APPROVAL_MODES[Math.max(APPROVAL_MODES.indexOf(workspace), APPROVAL_MODES.indexOf(requested as ApprovalMode))];
 }
 export const CALL_TOOL = "canon_call";
+export const MANUAL_RULE_ACTION = "manual_rule";
 
 type ApprovalPolicy = { mode: ApprovalMode; overrides: Record<string, ApprovalMode> } | null;
 
@@ -20,6 +21,10 @@ const dangerous = (key: MethodKey) => allMethods().find((m) => m.key === key)?.d
  * tool is; a hold on the method does not hold the rest of that tool. Null for an action no other key holds.
  */
 function actionKeys(tool: string, action?: string): { old: [tool: string, action?: string]; methods: string[] } | null {
+  const manual: [string, string] = ["canon_automations", "run_on_record"];
+  if ((tool === CALL_TOOL && action === MANUAL_RULE_ACTION) || (tool === manual[0] && action === manual[1])) {
+    return { old: manual, methods: [MANUAL_RULE_ACTION] };
+  }
   const method = tool === CALL_TOOL && action ? methodOfAction(action) : null;
   if (method?.decl.heldAs) {
     const [oldTool, oldAction] = method.decl.heldAs.split(".");

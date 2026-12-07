@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { accessOf } from "../convex/lib/access.ts";
-import { admitMethod, type MethodDecl } from "../convex/lib/objects/methods.ts";
+import { admitMethod, ruleMethodName, type DescribedMethod, type MethodDecl } from "../convex/lib/objects/methods.ts";
 import { newObject } from "../convex/lib/objects/customObjects.ts";
 import { METHOD_COVERS, methodCoverGaps } from "../src/app/mcp/_canonCallTool.ts";
 import type { ModuleScope } from "../convex/lib/modules/scope.ts";
@@ -129,6 +129,101 @@ test("describe lists each object's methods, allowed by the caller's role", async
   w.as("users:viewer");
   assert.deepEqual(await allowed("deal"), { setRole: false, removeRole: false, logActivity: true, regenerateState: false, roles: true, replaceLineItems: false, applyLineItemsAmount: false, activities: true });
   assert.deepEqual(await allowed("account"), { logActivity: true, findPeople: false, findPeopleStatus: true, related: true, dealRoles: true, duplicates: true, previewMerge: false, dismissDuplicates: false, setParent: true, merge: false, undoMerge: false, activities: true });
+});
+
+const MANUAL_RULE = {
+  _id: "manualrule1", orgId: ORG, object: "deal", name: "Set next step", status: "active",
+  trigger: { kind: "manual" }, conditions: [], actions: [{ kind: "set_field", field: "nextStep", value: "Follow up" }],
+  createdBy: "users:admin",
+};
+
+test("describe lists active manual rules for the workspace and object with the caller's write admission", async () => {
+  const w = world([
+    { id: "users:admin", role: "admin" },
+    { id: "users:viewer", role: "role_viewer", capabilities: [], rules: NO_DEAL_EDITS },
+  ]);
+  for (const rule of [
+    MANUAL_RULE,
+    { ...MANUAL_RULE, _id: "paused", status: "paused" },
+    { ...MANUAL_RULE, _id: "created", trigger: { kind: "created" } },
+    { ...MANUAL_RULE, _id: "foreign", orgId: "organizations:other" },
+    { ...MANUAL_RULE, _id: "lead", object: "lead" },
+  ]) await w.db.insert("automationRules", rule);
+  const methods = async () => (await w.describe("deal")).methods as DescribedMethod[];
+  const ruleMethods = async () => Array.from(await methods()).filter((m) => m.source === "rule");
+  w.as(OWNER);
+  assert.deepEqual((await ruleMethods()).map(({ name, ruleId, target, risk, latency, allowed }) => ({ name, ruleId, target, risk, latency, allowed })), [
+    { name: ruleMethodName(MANUAL_RULE._id), ruleId: MANUAL_RULE._id, target: "record", risk: "write", latency: "job", allowed: true },
+  ]);
+  const [rule] = await w.fn("automations.manualRules", { object: "deal" });
+  const [method] = await ruleMethods();
+  assert.deepEqual([method?.label, method?.description], [rule.name, rule.sentence]);
+  assert.equal((await methods()).find((m) => m.name === "setRole")?.source, "core");
+  w.as("users:viewer");
+  assert.equal((await ruleMethods())[0]?.allowed, false);
+  await w.preview("users:admin", OWNER);
+  w.as("users:admin");
+  assert.equal((await ruleMethods())[0]?.allowed, false);
+});
+
+test("calling a manual rule starts an audited job that only readers of the target may poll", async () => {
+  const w = world([
+    { id: "users:admin", role: "admin" },
+    { id: "users:viewer", role: "role_viewer", capabilities: [], rules: NO_DEAL_EDITS },
+    { id: "users:hidden", role: "role_hidden", capabilities: [], rules: [{ object: "deal", visibility: "own", unowned: false }] },
+  ]);
+  await w.db.insert("automationRules", MANUAL_RULE);
+  await w.db.insert("automationRules", { ...MANUAL_RULE, _id: "foreign", orgId: "organizations:other" });
+  await w.db.insert("ledgerEntries", { orgId: ORG, streamId: DEAL, version: 1, observedAt: 1, source: { kind: "user" }, body: { kind: "lifecycle", op: "create" } });
+  const call = { object: "deal", id: DEAL, method: ruleMethodName(MANUAL_RULE._id) };
+  w.as(OWNER);
+  await assert.rejects(w.callScoped({ ...call, object: "lead" }), /Rule not found/);
+  await assert.rejects(w.callScoped({ ...call, method: ruleMethodName("foreign") }), /Rule not found/);
+  await assert.rejects(w.callScoped({ ...call, ids: [DEAL] }), /runs on one record/);
+  await assert.rejects(w.callScoped({ ...call, idempotencyKey: "retry" }), /takes no idempotencyKey/);
+  assert.equal((await w.callScoped({ ...call, args: { nextStep: "Override" } })).status, "invalid");
+  const started = await w.callScoped(call);
+  assert.equal(started.status, "started");
+  assert.equal(started.id, DEAL);
+  assert.equal(started.job?.kind, "automationRun");
+  assert.equal((await w.call(call)).status, "started");
+  assert.equal(w.db.rows("operationAuditLog").filter((row) => row.operation === "automation_rule.run").length, 2);
+  w.as("users:viewer");
+  await assert.rejects(w.callScoped(call), /cannot edit/);
+  assert.equal((await w.job(started.job)).state, "running");
+  await w.db.patch(started.job.id, { status: "done", steps: [{ kind: "set_field", status: "done", detail: "approver-only detail" }] });
+  assert.deepEqual(plain(await w.job(started.job)), {
+    kind: "automationRun", id: started.job.id, state: "done",
+    result: { ruleId: MANUAL_RULE._id, steps: [{ kind: "set_field", status: "done" }] },
+  });
+  w.as("users:hidden");
+  await assert.rejects(w.callScoped(call), /Record not found/);
+  await assert.rejects(w.job(started.job), /Job not found/);
+  w.as(OWNER);
+  await w.db.patch(started.job.id, { orgId: "organizations:other" });
+  await assert.rejects(w.job(started.job), /Job not found/);
+  await w.db.patch(MANUAL_RULE._id, { status: "paused" });
+  await assert.rejects(w.callScoped(call), /paused/);
+});
+
+test("manual rules require scoped register admission to run or poll a worked account", async () => {
+  const w = world([{ id: "users:admin", role: "admin" }, { id: "users:hidden", role: "rep", hides: ["acc_1"] }]);
+  const streamId = "canonEntities:acc1";
+  await w.db.insert("canonEntities", { _id: streamId, orgId: ORG, entityType: "account", projectionTable: "recordAccounts", projectionId: "acc_1" });
+  await w.db.insert("ledgerEntries", { orgId: ORG, streamId, version: 1, observedAt: 1, source: { kind: "user" }, body: { kind: "lifecycle", op: "create" } });
+  await w.db.insert("automationRules", { ...MANUAL_RULE, object: "account", actions: [{ kind: "set_field", field: "industry", value: "Software" }] });
+  const call = { object: "account", id: "acc_1", method: ruleMethodName(MANUAL_RULE._id) };
+  w.as(OWNER);
+  await assert.rejects(w.call(call), /objects.callScoped/);
+  await assert.rejects(w.callScoped({ ...call, id: "acc_2" }), /worked it in Canon/);
+  const started = await w.callScoped({ ...call, id: streamId });
+  assert.equal(started.status, "started");
+  assert.equal(started.id, "acc_1");
+  assert.equal((await w.job(started.job)).state, "running");
+  w.as("users:hidden");
+  await assert.rejects(w.callScoped(call), /Record not found/);
+  await assert.rejects(w.job(started.job), /Job not found/);
+  assert.equal(w.db.rows("automationRuns").length, 1);
 });
 
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));

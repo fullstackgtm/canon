@@ -109,7 +109,7 @@ test("a workspace hold on canon_deal_roles.remove holds deal.removeRole through 
   try {
     const db = memoryDb({ users: [{ _id: "ada", clerkUserId: "user_ada", orgId: "acme", role: "admin", isActive: true }],
       organizations: [{ _id: "acme", clerkOrgId: "org_acme" }], orgMemberships: [{ _id: "member_ada", userId: "ada", orgId: "acme", role: "admin", isActive: true }],
-      mcpApprovalPolicy: [{ _id: "policy", orgId: "acme", mode: "automatic", overrides: { "canon_deal_roles.remove": "agent", canon_delete_record: "agent" } }] });
+      mcpApprovalPolicy: [{ _id: "policy", orgId: "acme", mode: "automatic", overrides: { "canon_deal_roles.remove": "agent", canon_delete_record: "agent", "canon_automations.run_on_record": "agent" } }] });
     const ctx = { db, auth: { getUserIdentity: async () => ({ subject: "user_ada", issuer: "https://service.test", tokenIdentifier: "https://service.test|user_ada", azp: "test-client", org_id: "org_acme" }) } };
     const methodCalls: unknown[] = [];
     const approvals = (ref: never, args: Record<string, unknown>) => M[getFunctionName(ref).split(":")[1]!]!.handler(ctx, args);
@@ -135,9 +135,15 @@ test("a workspace hold on canon_deal_roles.remove holds deal.removeRole through 
     // A workspace that holds archiving records holds replacing a deal's line items, which archives the lines left out.
     const replace = { object: "deal", id: "s1", method: "replaceLineItems", args: { expected: [], lines: [] } };
     assert.equal((await tool("canon_call", replace)).status, "pending");
+    const rule = { object: "deal", id: "s1", method: "rule_manualrule1" };
+    const heldRule = await tool("canon_call", rule);
+    assert.equal(heldRule.status, "pending");
+    assert.equal(methodCalls.length, 2);
+    assert.equal((await tool("canon_approvals", { action: "confirm", args: { id: heldRule.pendingActionId } })).status, "applied");
+    assert.deepEqual(methodCalls[2], rule);
     // Reads run without a hold; the duplicates view's methods reach callScoped with their ids.
     assert.equal((await tool("canon_call", { object: "account", ids: ["acc_1", "acc_2"], method: "previewMerge" })).status, "applied");
-    assert.deepEqual(methodCalls.slice(2), [{ object: "account", ids: ["acc_1", "acc_2"], method: "previewMerge" }]);
+    assert.deepEqual(methodCalls.slice(3), [{ object: "account", ids: ["acc_1", "acc_2"], method: "previewMerge" }]);
     await handler.close();
   } finally {
     globalThis.setInterval = interval;

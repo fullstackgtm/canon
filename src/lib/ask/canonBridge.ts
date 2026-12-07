@@ -16,7 +16,7 @@ import { z } from "zod/v4";
 import type { AskTool } from "../../../convex/lib/ask/askLoop.ts";
 import { approvalArgsJson } from "../../../convex/lib/mcpApproval.ts";
 import { retiredToolAnswer } from "../../../convex/lib/objects/retiredTools.ts";
-import { actionOf, toolErrorMessage, toolResultText, toolResultValue, type CanonTool, type ToolRisk } from "../../app/mcp/_canonTools.ts";
+import { actionOf, toolErrorMessage, toolResultText, toolResultValue, toolRequiresApproval, type CanonTool, type ToolRisk } from "../../app/mcp/_canonTools.ts";
 
 /** A dangerous call the model made, held in mcpApprovals until the person decides. */
 export type PendingCall = { id: string; tool: string; action?: string; args: Record<string, unknown> };
@@ -141,7 +141,7 @@ export function canonBridge(tools: readonly CanonTool[], deps: { run: CanonRunne
       const args = parse(tool, input.args);
       const action = actionOf(tool, args);
       const risk = riskOf(tool, args);
-      if (risk === "dangerous") {
+      if (toolRequiresApproval(tool, args)) {
         if (pending) return { error: "Another call is already waiting for the user's approval. Answer now." };
         const id = await deps.hold({ tool: tool.name, ...(action ? { action } : {}), args, argsHash: argsHash(args) });
         if (id) {
