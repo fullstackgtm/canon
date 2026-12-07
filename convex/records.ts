@@ -1363,7 +1363,7 @@ const oversizedTotals = v.object({
   /** Of those, the ones whose history no one transaction converts: an edit of one takes the deferred path (writeDeferred). */
   oversized: v.number(),
   byObject: v.record(v.string(), v.number()),
-  samples: v.array(v.object({ orgId: v.string(), entityId: v.string(), object: v.string(), attributes: v.number(), facts: v.number() })),
+  samples: v.array(v.object({ orgId: v.string(), entityId: v.string(), object: v.string(), attributes: v.number(), facts: v.number(), bytes: v.optional(v.number()) })),
 });
 type OversizedTotals = typeof oversizedTotals.type;
 

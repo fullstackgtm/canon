@@ -6,3 +6,7 @@ export function waitlistSlackText(raw: { email: string; domain: string; role?: s
   const details = [lead.role, lead.teamSize && `team ${lead.teamSize}`].filter(Boolean).join(" · ");
   return `New CanonCRM waitlist signup: ${lead.email} (researched ${lead.domain})${details ? ` — ${details}` : ""}`;
 }
+
+export function domainSlackText(raw: { domain: string; cached: boolean }) {
+  return `Someone entered ${plain(raw.domain)} on CanonCRM /start${raw.cached ? " (recent research reused)" : ""}`;
+}

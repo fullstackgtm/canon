@@ -130,6 +130,7 @@ export const start = internalMutation({
       });
       await ctx.scheduler.runAfter(0, internal.recordActions.prepareSession, { sessionId });
       if (!cached.briefStatus) await ctx.scheduler.runAfter(0, internal.researchSessionActions.buildBrief, { sessionId });
+      if (!args.example) await ctx.scheduler.runAfter(0, internal.waitlistSlack.notifyDomain, { domain, cached: true });
       return { token, cached: true };
     }
 
@@ -143,6 +144,7 @@ export const start = internalMutation({
       updatedAt: now,
     });
     await ctx.scheduler.runAfter(0, internal.researchSessionActions.run, { sessionId });
+    await ctx.scheduler.runAfter(0, internal.waitlistSlack.notifyDomain, { domain, cached: false });
     return { token, cached: false };
   },
 });
