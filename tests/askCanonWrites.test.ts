@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ask, type ToolCaller } from "../convex/lib/ask/askLoop.ts";
-import { argsHash, canonBridge, catalog, outcomeError, runHeld, type ClaimedCall } from "../src/lib/ask/canonBridge.ts";
+import { argsHash, canonBridge, catalog, MAX_HELD, outcomeError, runHeld, type ClaimedCall } from "../src/lib/ask/canonBridge.ts";
 
 const ready = () => {};
 import { canonTools, type CanonTool } from "../src/app/mcp/_canonTools.ts";
@@ -134,4 +134,28 @@ test("a held call that throws once started may have applied, and refusals answer
   assert.match(outcomeError({ status: "invalid", errors: ["record not found"] }) ?? "", /invalid: record not found/);
   assert.equal(outcomeError({ refused: "the approver left" }), "the approver left");
   assert.equal(outcomeError({ status: "applied", version: 2 }), null);
+});
+
+test("a turn holds several dangerous calls up to the cap, changes nothing else meanwhile, and each runs on its own approval", async () => {
+  const ran: string[] = [];
+  const run = async (tool: CanonTool, args: Record<string, unknown>) => (ran.push(`${tool.name}:${String(args.streamId ?? "")}`), { ok: true });
+  const store = approvals();
+  const bridge = canonBridge(canonTools, { run, hold: store.hold });
+  const canon = bridge.tools[1];
+  const archive = (n: number) => ({ tool: "canon_delete_record", args: { object: "task", streamId: `task_${n}` } });
+  for (let n = 1; n <= MAX_HELD; n++) assert.equal(((await canon.run(archive(n), new Map())) as { status?: string }).status, "awaiting_approval");
+  assert.match(String(((await canon.run(archive(MAX_HELD + 1), new Map())) as { error?: string }).error), /already waiting/);
+  // A write after a held call would run ahead of it: refused, and nothing ran.
+  assert.match(String(((await canon.run({ tool: "canon_create_record", args: { object: "task", values: { subject: "x" } } }, new Map())) as { error?: string }).error), /waiting/);
+  assert.deepEqual(ran, []);
+  assert.equal(bridge.pendingCalls().length, MAX_HELD);
+  assert.deepEqual(bridge.pending(), bridge.pendingCalls()[0], "pending() stays the first held call");
+
+  // Approve the second and the fourth: each runs once, the rest stay unrun.
+  for (const id of ["held2", "held4"]) {
+    store.decide(id, true);
+    assert.equal((await runHeld(canonTools, { ready, claim: store.claim(id), finish: store.finish(id), run })).status, "ran");
+  }
+  assert.deepEqual(ran, ["canon_delete_record:task_2", "canon_delete_record:task_4"]);
+  assert.equal(store.rows.get("held1")!.status, "pending");
 });

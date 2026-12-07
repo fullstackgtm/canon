@@ -78,6 +78,7 @@ test("Your workspace stacks its layers and lets a rep open, edit and delete thei
     "./recipe-modules": { CanonModules: empty, InstallModuleSheet: empty, InstalledModules: empty },
     "./recipe-packages": { InstallSheet: empty, UpgradeSheet: empty, permissionLines: () => [] },
     "./personal-versions": { VersionPromotion: empty },
+    "./change-sets": { ChangeSets: empty },
     "./recipe-settings": { RecipeSettingsSheet: empty },
   };
   const { outputText } = ts.transpileModule(readFileSync(new URL("../src/app/dashboard/customization/page.tsx", import.meta.url), "utf8"), {

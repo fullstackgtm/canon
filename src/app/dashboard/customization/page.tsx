@@ -20,6 +20,7 @@ import { GithubConnections } from "./recipe-github";
 import { CanonModules, InstallModuleSheet, InstalledModules } from "./recipe-modules";
 import { InstallSheet, UpgradeSheet, permissionLines } from "./recipe-packages";
 import { VersionPromotion } from "./personal-versions";
+import { ChangeSets } from "./change-sets";
 import { RecipeSettingsSheet } from "./recipe-settings";
 
 type View = NonNullable<FunctionReturnType<typeof api.recipes.forOrg>>;
@@ -164,6 +165,8 @@ export default function CustomizationPage() {
                 </ul>
               )}
             </Layer>
+
+            <ChangeSets list={list} Layer={Layer} />
 
             {view.canEdit && teammates.length > 0 && (
               <Layer tone="border-l-chart-3/50" title="Teammates' changes" who="Each person, until promoted" count={teammates.reduce((n, person) => n + person.pages.length, 0)}

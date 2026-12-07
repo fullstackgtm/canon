@@ -8,7 +8,7 @@ import { readBoundedJson } from "../../../lib/readBoundedJson.ts";
 import { serverSession } from "../../../lib/serverSession.ts";
 import { explainConvexError } from "../../../lib/convexErrorText.ts";
 import { serviceJwtConfig, signServiceJwt } from "../../../lib/canonServiceJwt.ts";
-import { canonBridge, runHeld, RUN_TOOL, type CanonRunner, type Change, type PendingCall } from "../../../lib/ask/canonBridge.ts";
+import { canonBridge, runHeld, MAX_HELD, RUN_TOOL, type CanonRunner, type Change, type PendingCall } from "../../../lib/ask/canonBridge.ts";
 import { canonTools } from "../../mcp/_canonTools.ts";
 import { apiLimiter, limitsFrom, type RateKind } from "../v1/_rateLimit.ts";
 import { clientIp } from "../cli/_lib.ts";
@@ -25,8 +25,12 @@ const TURN_MS = 240_000;
 const ASK_CLIENT_ID = "canon-ask";
 
 export type AskRouteReply =
-  /** `approval` says what became of an approved call once it was claimed: it ran, or it was spent without applying. */
-  | { status: "ok"; answer: string; sources: Source[]; pending?: PendingCall; changes?: Change[]; writes: boolean; approval?: "ran" | "failed" | "unknown" }
+  /**
+   * `approval` says what became of an approved call once it was claimed: it ran, or it was spent without applying.
+   * `held` is every call this turn holds for approval, in order (the panel reviews them together); `pending` is its
+   * first, for a panel from before a turn could hold more than one.
+   */
+  | { status: "ok"; answer: string; sources: Source[]; pending?: PendingCall; held?: PendingCall[]; changes?: Change[]; writes: boolean; approval?: "ran" | "failed" | "unknown" }
   | { status: "not_connected" }
   /** On an approval that could not run, what the stored approval now says: spent (it may have run), expired, denied, or still waiting. */
   | { status: "error"; message: string; held?: "spent" | "expired" | "denied" | "waiting" };
@@ -52,6 +56,9 @@ function readTools(convex: ConvexHttpClient, refresh: () => Promise<void>): AskT
 }
 
 const errorText = (error: unknown) => explainConvexError(error).message.slice(0, 300) || "Ask Canon failed.";
+
+/** A turn's held calls as the reply carries them: all of them, and the first as `pending` for an older panel. */
+const heldOf = (held: PendingCall[]) => (held.length ? { pending: held[0], held } : {});
 
 function historyOf(value: unknown): AskMessage[] {
   if (!Array.isArray(value)) return [];
@@ -151,11 +158,13 @@ export async function POST(request: Request): Promise<Response> {
       ran = { tool: done.tool, ...(done.action ? { action: done.action } : {}), ...(done.error ? { error: done.error } : {}), ...(done.status === "unknown" ? { unknown: true as const } : {}) };
       const name = `${done.tool}${done.action ? ` ${done.action}` : ""}`;
       seedRounds.push({ tool: RUN_TOOL, args: { approved: name }, result: resultText({ approvedByUser: true, ...(done.error ? { applied: false, error: done.error } : {}), result: done.result ?? null }) });
-      question = done.status === "ran"
+      // Approve all runs a change set's calls one request each: the ones still waiting are not the model's to redo.
+      const others = body.others === true ? " Other calls from the same request are still waiting for my decision: don't make them again." : "";
+      question = (done.status === "ran"
         ? `I approved ${name}, and it ran; its result is above. Tell me what changed. Don't repeat any change listed earlier in our conversation.`
         : done.status === "unknown"
           ? `I approved ${name}. It started, then failed with the error above, so it may or may not have applied. Read the record to check what it shows now, tell me, and don't retry it.`
-          : `I approved ${name}, but it did not apply; the error is above. Tell me why in a sentence, and don't retry it.`;
+          : `I approved ${name}, but it did not apply; the error is above. Tell me why in a sentence, and don't retry it.`) + others;
     }
     if (!question) return reply({ status: "error", message: "Ask a question first." });
 
@@ -178,7 +187,8 @@ export async function POST(request: Request): Promise<Response> {
           maxRounds: MAX_ROUNDS,
           maxPromptChars: MAX_PROMPT_CHARS,
           seedRounds,
-          answerNow: () => bridge.pending() !== null,
+          // Held calls wait for the person; the model may hold more (up to MAX_HELD) but changes nothing else meanwhile.
+          answerNow: () => bridge.pendingCalls().length >= MAX_HELD,
           signal: controller.signal,
           call: async (prompt, _tool, schema) => {
             await fresh();
@@ -193,16 +203,16 @@ export async function POST(request: Request): Promise<Response> {
     } catch (error) {
       // Writes that already ran, or a call now waiting for approval, must reach the panel even when the model failed:
       // a retried question would otherwise repeat them, and a held call would have no card.
-      const pending = bridge.pending();
+      const held = bridge.pendingCalls();
       const changes = [...(ran ? [ran] : []), ...bridge.changes()];
-      if (!changes.length && !pending && !approval) throw error;
+      if (!changes.length && !held.length && !approval) throw error;
       const why = error instanceof NotConnected ? "your ChatGPT connection dropped" : controller.signal.aborted ? "it ran out of time" : errorText(error);
-      return reply({ status: "ok", answer: `Ask Canon stopped before it finished (${why}).${changes.length ? " It made the changes listed below." : ""}${pending ? " One call is waiting for your approval." : ""}`, sources: [], writes,
-        ...(pending ? { pending } : {}), ...(changes.length ? { changes } : {}), ...(approval ? { approval } : {}) });
+      const waiting = held.length === 1 ? " One call is waiting for your approval." : held.length ? ` ${held.length} calls are waiting for your approval.` : "";
+      return reply({ status: "ok", answer: `Ask Canon stopped before it finished (${why}).${changes.length ? " It made the changes listed below." : ""}${waiting}`, sources: [], writes,
+        ...heldOf(held), ...(changes.length ? { changes } : {}), ...(approval ? { approval } : {}) });
     }
-    const pending = bridge.pending();
     const changes = [...(ran ? [ran] : []), ...bridge.changes()];
-    return reply({ status: "ok", answer: result.answer, sources: result.sources, writes, ...(pending ? { pending } : {}), ...(changes.length ? { changes } : {}), ...(approval ? { approval } : {}) });
+    return reply({ status: "ok", answer: result.answer, sources: result.sources, writes, ...heldOf(bridge.pendingCalls()), ...(changes.length ? { changes } : {}), ...(approval ? { approval } : {}) });
   } catch (error) {
     if (error instanceof NotConnected) return reply({ status: "not_connected" });
     return reply({ status: "error", message: controller.signal.aborted ? "Ask Canon ran out of time. Try a narrower question." : errorText(error) });

@@ -601,6 +601,7 @@ import type * as lib_workspaceArchive_register from "../lib/workspaceArchive/reg
 import type * as lib_workspaceArchive_rows from "../lib/workspaceArchive/rows.js";
 import type * as lib_workspaceArchive_tables from "../lib/workspaceArchive/tables.js";
 import type * as lib_workspaceDomain from "../lib/workspaceDomain.js";
+import type * as lib_workspaceProposalItems from "../lib/workspaceProposalItems.js";
 import type * as lib_xClient from "../lib/xClient.js";
 import type * as linkedin from "../linkedin.js";
 import type * as linkedinActions from "../linkedinActions.js";
@@ -719,6 +720,7 @@ import type * as users from "../users.js";
 import type * as visits from "../visits.js";
 import type * as waitlistSlack from "../waitlistSlack.js";
 import type * as workspaceImport from "../workspaceImport.js";
+import type * as workspaceProposals from "../workspaceProposals.js";
 import type * as workspaceRecipes from "../workspaceRecipes.js";
 import type * as workspaceTransfer from "../workspaceTransfer.js";
 
@@ -1322,6 +1324,7 @@ declare const fullApi: ApiFromModules<{
   "lib/workspaceArchive/rows": typeof lib_workspaceArchive_rows;
   "lib/workspaceArchive/tables": typeof lib_workspaceArchive_tables;
   "lib/workspaceDomain": typeof lib_workspaceDomain;
+  "lib/workspaceProposalItems": typeof lib_workspaceProposalItems;
   "lib/xClient": typeof lib_xClient;
   linkedin: typeof linkedin;
   linkedinActions: typeof linkedinActions;
@@ -1440,6 +1443,7 @@ declare const fullApi: ApiFromModules<{
   visits: typeof visits;
   waitlistSlack: typeof waitlistSlack;
   workspaceImport: typeof workspaceImport;
+  workspaceProposals: typeof workspaceProposals;
   workspaceRecipes: typeof workspaceRecipes;
   workspaceTransfer: typeof workspaceTransfer;
 }>;

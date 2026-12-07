@@ -316,6 +316,7 @@ export const DEFERRED: Readonly<Record<string, { group: "C" | "code" | "rebuilt"
   recipeMarkdownRevisions: { group: "code", why: "a workspace recipe's revisions run with its package's bundle, and code is never installed from an archive" },
   pageLayers: { group: "code", why: "a personal page version is based on a workspace recipe revision, and those arrive only with the recipe's code, which is never installed from an archive" },
   rolePageLayers: { group: "code", why: "a role page version depends on its workspace recipe, which is never installed from an archive" },
+  workspaceProposals: { group: "code", why: "a change set wraps personal page versions, which arrive only with their recipe's code, and held MCP calls, which never replay after import" },
   icpScores: { group: "rebuilt", why: "scores of CRM mirror accounts, which archives never carry; the rescore after import scores the register" },
   accountEnrichments: { group: "rebuilt", why: "enrichment of CRM mirror accounts, which archives never carry" },
   leadScores: { group: "rebuilt", why: "scores of CRM mirror contacts, which archives never carry" },

@@ -6,14 +6,14 @@ import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } fr
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useMutation, useQuery } from "convex/react";
-import { Check, List, Loader2, MessageSquare, Plus, SendHorizontal, ShieldAlert, Trash2, X } from "lucide-react";
+import { Check, CheckCheck, List, Loader2, MessageSquare, Plus, SendHorizontal, ShieldAlert, Trash2, X } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { formatRelativeTime } from "@/lib/background-activity";
 import {
-  askThreads, changeText, useAskThreads,
-  type AskDecide, type AskReply, type AskSend, type AskThread, type Decided, type PendingCall,
+  askThreads, changeText, decisionOf, undecided, useAskThreads,
+  type AskDecide, type AskReply, type AskSend, type AskThread, type AskTurn, type Decided, type PendingCall,
 } from "@/lib/ask-canon-threads";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { ChatgptConnect } from "@/app/dashboard/integrations/chatgpt-card";
@@ -30,15 +30,17 @@ async function post(body: Record<string, unknown>): Promise<AskReply> {
   return { status: "error", message: reply?.error ?? `Ask Canon failed (${response.status}).` };
 }
 
+const callButton = "inline-flex items-center gap-1 border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50";
+
 /** The call as the person reads it before approving: the tool, its action and its arguments. */
-function PendingCard({ call, decided, busy, onApprove, onSkip }: { call: PendingCall; decided?: Decided; busy: boolean; onApprove(): void; onSkip(): void }) {
+function PendingCard({ call, decided, busy, onApprove, onSkip, index }: { call: PendingCall; decided?: Decided; busy: boolean; onApprove(): void; onSkip(): void; index?: number }) {
   // Every argument, however long: a person approves only what they can read (mcpApprovals.hold caps a call at 100 KB).
   const args = JSON.stringify(call.args, null, 2);
-  const button = "inline-flex items-center gap-1 border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50";
+  const button = callButton;
   return (
-    <div className="mt-2 space-y-2 border border-border p-2">
+    <div className={cn("space-y-2 border border-border p-2", index === undefined && "mt-2")} data-held-call={call.id}>
       <p className="flex items-center gap-1.5 text-xs font-medium">
-        <ShieldAlert className="size-3.5" /> Needs your approval: {call.tool}{call.action ? ` ${call.action}` : ""}
+        <ShieldAlert className="size-3.5" /> {index === undefined ? "Needs your approval: " : `${index + 1}. `}{call.tool}{call.action ? ` ${call.action}` : ""}
       </p>
       <pre className="max-h-60 overflow-auto bg-muted p-2 font-mono text-[11px] whitespace-pre-wrap break-all">{args}</pre>
       {decided === "approving" ? (
@@ -68,6 +70,40 @@ function PendingCard({ call, decided, busy, onApprove, onSkip }: { call: Pending
           </button>
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * A turn's held calls. One reads as before; several are a change set: each call with its own Approve and Skip, and
+ * Approve all, which decides and runs each still-undecided call in order through the same route its own Approve uses.
+ */
+function HeldCalls({ turn, busy, onApprove, onSkip, onApproveAll }: {
+  turn: AskTurn; busy: boolean; onApprove(call: PendingCall): void; onSkip(call: PendingCall): void; onApproveAll(): void;
+}) {
+  const held = turn.held ?? [];
+  if (held.length === 1) {
+    const call = held[0];
+    return <PendingCard call={call} decided={decisionOf(turn, call.id)} busy={busy} onApprove={() => onApprove(call)} onSkip={() => onSkip(call)} />;
+  }
+  const open = undecided(turn).length;
+  return (
+    <div className="mt-2 space-y-2 border border-border p-2" aria-label="Change set">
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="flex flex-1 items-center gap-1.5 text-xs font-medium">
+          <ShieldAlert className="size-3.5" /> Change set: {held.length} calls need your approval
+        </p>
+        {open > 0 && (
+          <button type="button" disabled={busy} onClick={onApproveAll} className={callButton}>
+            <CheckCheck className="size-3.5" /> Approve all{open < held.length ? ` ${open}` : ""}
+          </button>
+        )}
+      </div>
+      <p className="text-[11px] text-muted-foreground">Each runs on its own, in this order, once you approve it.</p>
+      {held.map((call, i) => (
+        <PendingCard key={call.id} index={i} call={call} decided={decisionOf(turn, call.id)} busy={busy}
+          onApprove={() => onApprove(call)} onSkip={() => onSkip(call)} />
+      ))}
     </div>
   );
 }
@@ -348,10 +384,11 @@ function AskCanonEnabled() {
                 ) : (
                   <div key={i} className={cn("mr-4", t.error && "text-destructive")}>
                     <Answer text={t.content} />
-                    {t.pending && thread && (
-                      <PendingCard call={t.pending} decided={t.decided} busy={busy}
-                        onApprove={() => void askThreads.approve(thread.id, t.pending!, send, decide)}
-                        onSkip={() => void askThreads.skip(thread.id, t.pending!, decide)} />
+                    {!!t.held?.length && thread && (
+                      <HeldCalls turn={t} busy={busy}
+                        onApprove={(call) => void askThreads.approve(thread.id, call, send, decide)}
+                        onSkip={(call) => void askThreads.skip(thread.id, call, decide)}
+                        onApproveAll={() => void askThreads.approveAll(thread.id, t, send, decide)} />
                     )}
                     {!!t.changes?.length && (
                       <p className="mt-2 text-xs text-muted-foreground">Changed: {t.changes.map(changeText).join("; ")}</p>
