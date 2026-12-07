@@ -697,6 +697,21 @@ const versionView = async (ctx: QueryCtx, access: Access, row: Doc<"automationVe
   sentence: describe(row.spec, await namesFor(ctx, row.orgId, row.spec.object, row.spec.actions)),
 });
 
+/**
+ * A version as a change set item shows it (convex/workspaceProposals.ts): its sentence, the replay's count and caveats
+ * (never the records it names, which the change set's reader may not see), and its credit and approval notes.
+ */
+export async function versionBrief(ctx: QueryCtx, row: Doc<"automationVersions">) {
+  const head = row.ruleId ? await ctx.db.get(row.ruleId) : null;
+  return {
+    status: row.status, name: row.spec.name, object: row.spec.object,
+    sentence: describe(row.spec, await namesFor(ctx, row.orgId, row.spec.object, row.spec.actions)),
+    replay: row.replay ? { wouldRun: row.replay.wouldRun, notes: row.replay.notes, partial: row.replay.partial } : null,
+    costNotes: jobCostNotes(row.spec.object, row.spec.actions),
+    stale: row.status === "proposed" && row.ruleId !== undefined && (head?.version ?? 0) !== row.parent,
+  };
+}
+
 /** Proposals waiting for an admin, each with the rule in force it would change, then the latest decided ones. */
 export const proposals = query({
   args: {},

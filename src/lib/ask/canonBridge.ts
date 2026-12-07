@@ -9,7 +9,10 @@
  * runs inside a turn: it is held in /mcp's approval store (mcpApprovals.hold,
  * browser mode), the person approves or denies it in the panel
  * (mcpApprovals.decide, their own session), and the next request runs the
- * stored call once (`runHeld`: claim, integrity check, run, finish).
+ * stored call once (`runHeld`: claim, integrity check, run, finish). A turn
+ * may hold up to MAX_HELD calls, which the panel shows together as one change
+ * set; once one is held, the turn makes no other change, so nothing runs ahead
+ * of a call still waiting for the person.
  */
 import { createHash } from "node:crypto";
 import { z } from "zod/v4";
@@ -31,6 +34,8 @@ export type CanonRunner = (tool: CanonTool, args: Record<string, unknown>) => Pr
 export type CanonHolder = (call: { tool: string; action?: string; args: Record<string, unknown>; argsHash: string }) => Promise<string | null>;
 
 export const HELP_TOOL = "canon_tool_help";
+/** Dangerous calls one turn may hold for the person's approval: the panel reviews them together. */
+export const MAX_HELD = 10;
 export const RUN_TOOL = "canon";
 /** What canon_tool_help may spend on a description: the schema comes first, and the whole result fits one tool result. */
 const HELP_DESCRIPTION_MAX = 4_000;
@@ -112,9 +117,9 @@ async function runCall(tool: CanonTool, args: Record<string, unknown>, run: Cano
 }
 
 export function canonBridge(tools: readonly CanonTool[], deps: { run: CanonRunner; hold: CanonHolder }): {
-  tools: AskTool[]; pending: () => PendingCall | null; changes: () => Change[];
+  tools: AskTool[]; pending: () => PendingCall | null; pendingCalls: () => PendingCall[]; changes: () => Change[];
 } {
-  let pending: PendingCall | null = null;
+  const held: PendingCall[] = [];
   const changes: Change[] = [];
   const help: AskTool = {
     name: HELP_TOOL,
@@ -133,7 +138,8 @@ export function canonBridge(tools: readonly CanonTool[], deps: { run: CanonRunne
     name: RUN_TOOL,
     description: "Run one of Canon's MCP tools as the user: reads, and changes to records, fields, views, reports and automations. "
       + `Pass the tool's arguments exactly as ${HELP_TOOL} gives them (grouped tools take { action, args }). `
-      + "A dangerous call is not run: it waits for the user's approval, and you answer saying what it will do.\nTools:\n"
+      + `A dangerous call is not run: it waits for the user's approval. You may hold up to ${MAX_HELD} such calls in one turn, `
+      + "which the user reviews together; after the first one, make no other change and answer saying what each will do.\nTools:\n"
       + catalog(tools),
     args: "tool (a tool name below), args (that tool's arguments)",
     async run(input) {
@@ -141,14 +147,17 @@ export function canonBridge(tools: readonly CanonTool[], deps: { run: CanonRunne
       const args = parse(tool, input.args);
       const action = actionOf(tool, args);
       const risk = riskOf(tool, args);
+      const waiting = held.length > 0;
       if (toolRequiresApproval(tool, args)) {
-        if (pending) return { error: "Another call is already waiting for the user's approval. Answer now." };
+        if (held.length >= MAX_HELD) return { error: `${MAX_HELD} calls are already waiting for the user's approval. Answer now.` };
         const id = await deps.hold({ tool: tool.name, ...(action ? { action } : {}), args, argsHash: argsHash(args) });
         if (id) {
-          pending = { id, tool: tool.name, ...(action ? { action } : {}), args };
-          return { status: "awaiting_approval", note: "Not run yet. The user sees this call with Approve and Skip. Answer now: say what it will do." };
+          held.push({ id, tool: tool.name, ...(action ? { action } : {}), args });
+          return { status: "awaiting_approval", note: `Not run yet. The user reviews ${held.length === 1 ? "this call" : `these ${held.length} calls`} with Approve and Skip. Hold any other dangerous call this request needs, or answer now: say what each will do.` };
         }
       }
+      // A change made after a call that waits would run ahead of it: the person decides the held calls first.
+      if (waiting && risk !== "read") return { error: "Calls are waiting for the user's approval, so nothing else changes this turn. Answer now." };
       if (risk === "read") return runCall(tool, args, deps.run);
       try {
         const result = await runCall(tool, args, deps.run);
@@ -162,7 +171,7 @@ export function canonBridge(tools: readonly CanonTool[], deps: { run: CanonRunne
       }
     },
   };
-  return { tools: [help, call], pending: () => pending, changes: () => [...changes] };
+  return { tools: [help, call], pending: () => held[0] ?? null, pendingCalls: () => [...held], changes: () => [...changes] };
 }
 
 /** The stored call mcpApprovals.claim hands back once, after the person approved it. */

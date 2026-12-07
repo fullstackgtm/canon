@@ -133,6 +133,14 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.pageCustomize.workflow": "a person describes how they work in the pencil and judges the proposed pages live; an agent proposes customization.md edits with canon_customization propose_edit instead",
   "api.pageCustomize.suggest": "the pencil shows optional inline prompts on the signed-in person’s ChatGPT plan",
   "api.workspaceRecipes.promote": "an admin or manager promotes a personal page to everyone or to one role",
+  // convex/workspaceProposals.ts: a change set wraps a person's own saved pages, rule proposals and held calls for one
+  // review. Agents propose through canon_customization and canon_automations; approving and rejecting are a person's.
+  "api.workspaceProposals.create": "a person bundles their own saved pages and held calls for review in the app; agents propose each change through its own tool",
+  "api.workspaceProposals.toggleItem": "choosing which changes in a change set apply is its creator's or decider's choice in the review drawer",
+  "api.workspaceProposals.submit": "a person sends their own change set to the workspace's admins from the app",
+  "api.workspaceProposals.discard": "a person withdraws their own change set from the app",
+  "api.workspaceProposals.approve": "approving a change set promotes pages, approves rules and decides held calls as the approving person; agents propose, never decide",
+  "api.workspaceProposals.reject": "rejecting a change set is an admin's or manager's decision; agents propose, never decide",
   "api.workspaceRecipes.resetRole": "an admin or manager resets the page for a role",
   "api.pageCustomize.promote": "an admin or manager promotes a personal page to the workspace",
   "api.workspaceRecipes.customize": "customizing makes a workspace copy of a package that can then lay out every page; an admin or manager makes it",

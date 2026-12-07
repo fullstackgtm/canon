@@ -18,9 +18,13 @@ export type AskChange = { tool: string; action?: string; error?: string; unknown
  * failed, or it was already spent when retried, so it may have applied. expired: approved too late. skipped: denied.
  */
 export type Decided = "approving" | "authorized" | "approved" | "failed" | "unknown" | "expired" | "skipped";
+/**
+ * `held`: the calls this answer holds for approval, in the order the model made them (one turn holds up to ten, shown
+ * together as a change set); `decisions` says what became of each, by its approval id.
+ */
 export type AskTurn = {
   role: "user" | "assistant"; content: string; sources?: AskSource[]; error?: boolean;
-  pending?: PendingCall; decided?: Decided; changes?: AskChange[];
+  held?: PendingCall[]; decisions?: Record<string, Decided>; changes?: AskChange[];
 };
 export type AskThread = {
   id: string;
@@ -35,7 +39,7 @@ export type AskThread = {
   updatedAt: number;
 };
 export type AskReply =
-  | { status: "ok"; answer: string; sources: AskSource[]; pending?: PendingCall; changes?: AskChange[]; approval?: "ran" | "failed" | "unknown" }
+  | { status: "ok"; answer: string; sources: AskSource[]; pending?: PendingCall; held?: PendingCall[]; changes?: AskChange[]; approval?: "ran" | "failed" | "unknown" }
   | { status: "not_connected" }
   | { status: "error"; message: string; held?: "spent" | "expired" | "denied" | "waiting" };
 type History = Array<{ role: "user" | "assistant"; content: string }>;
@@ -43,7 +47,7 @@ type History = Array<{ role: "user" | "assistant"; content: string }>;
  * One request to /api/ask: a question, or the approval of a held call, named by the workspace the run started in
  * (never the one current when the request goes out). The caller turns a thrown error into an error reply.
  */
-export type AskSend = (body: { question?: string; history: History; approve?: string; orgId?: string }) => Promise<AskReply>;
+export type AskSend = (body: { question?: string; history: History; approve?: string; others?: boolean; orgId?: string }) => Promise<AskReply>;
 /** Approves or denies a held call as the person (mcpApprovals.decide). Throws an Error whose message reads well. */
 export type AskDecide = (callId: string, approve: boolean) => Promise<void>;
 
@@ -55,10 +59,15 @@ const SETTLED: Record<string, Decided> = { spent: "unknown", expired: "expired",
 const historyText = (t: AskTurn) => (t.changes?.length ? `${t.content}\n[Changes made this turn: ${t.changes.map(changeText).join("; ")}]` : t.content);
 const historyOf = (turns: readonly AskTurn[]): History => turns.filter((t) => !t.error).map((t) => ({ role: t.role, content: historyText(t) }));
 const messageOf = (cause: unknown) => (cause instanceof Error ? cause.message : "Ask Canon failed.");
-const answerOf = (reply: Extract<AskReply, { status: "ok" }>): AskTurn => ({
-  role: "assistant", content: reply.answer, sources: reply.sources,
-  ...(reply.pending ? { pending: reply.pending } : {}), ...(reply.changes ? { changes: reply.changes } : {}),
-});
+const answerOf = (reply: Extract<AskReply, { status: "ok" }>): AskTurn => {
+  // A route from before a turn could hold more than one call answers only `pending`.
+  const held = reply.held?.length ? reply.held : reply.pending ? [reply.pending] : [];
+  return { role: "assistant", content: reply.answer, sources: reply.sources, ...(held.length ? { held } : {}), ...(reply.changes ? { changes: reply.changes } : {}) };
+};
+/** What became of one held call in a turn. */
+export const decisionOf = (turn: AskTurn, callId: string): Decided | undefined => turn.decisions?.[callId];
+/** Held calls in a turn nobody has decided yet: what Approve all runs. */
+export const undecided = (turn: AskTurn): PendingCall[] => (turn.held ?? []).filter((c) => !turn.decisions?.[c.id] || turn.decisions[c.id] === "authorized");
 
 /** `listing`: the sheet shows the thread list instead of the active thread. */
 type State = { threads: AskThread[]; activeId: string | null; open: boolean; listing: boolean; lostPlan: boolean };
@@ -87,7 +96,11 @@ const onScreen = (id: string) => state.open && !state.listing && state.activeId 
 const threadOf = (id: string) => state.threads.find((t) => t.id === id);
 /** Set a held call's card by its approval id, never by position: the conversation may have moved since. */
 const decide = (turns: AskTurn[], callId: string, decided: Decided | undefined) =>
-  turns.map((turn) => (turn.pending?.id === callId ? { ...turn, decided } : turn));
+  turns.map((turn) => {
+    if (!turn.held?.some((c) => c.id === callId)) return turn;
+    const rest = Object.fromEntries(Object.entries(turn.decisions ?? {}).filter(([id]) => id !== callId));
+    return { ...turn, decisions: decided ? { ...rest, [callId]: decided } : rest };
+  });
 /** A reply landed: append its turns, end the run, and mark it new when its thread is not on screen. */
 function land(id: string, change: (turns: AskTurn[]) => AskTurn[], fresh: boolean) {
   patch(id, (t) => ({ turns: change(t.turns), busy: false, unseen: t.unseen || (fresh && !onScreen(id)), updatedAt: Date.now() }));
@@ -219,12 +232,13 @@ export const askThreads = {
    * Approves a held call, then has /api/ask run it once. The person's own session approves it (mcpApprovals.decide);
    * a retry after a failed request finds it already approved, which is fine: the route's claim is what spends it.
    */
-  async approve(id: string, call: PendingCall, send: AskSend, decideCall: AskDecide) {
+  async approve(id: string, call: PendingCall, send: AskSend, decideCall: AskDecide, opts: { others?: boolean } = {}) {
     const thread = threadOf(id);
     if (!thread || thread.busy) return;
     const question = `Approve ${callName(call)}`;
     const history = historyOf(thread.turns);
-    const before = thread.turns.find((t) => t.pending?.id === call.id)?.decided;
+    const owner = thread.turns.find((t) => t.held?.some((c) => c.id === call.id));
+    const before = owner ? decisionOf(owner, call.id) : undefined;
     const asked = generation;
     const askedIn = orgId;
     patch(id, (t) => ({ turns: decide(t.turns, call.id, "approving"), busy: true, updatedAt: Date.now() }));
@@ -242,7 +256,7 @@ export const askThreads = {
       }
       // The workspace switched while approving: never run this workspace's call in the next one.
       if (asked !== generation) return;
-      const reply = await send({ history, approve: call.id, orgId: askedIn });
+      const reply = await send({ history, approve: call.id, ...(opts.others ? { others: true } : {}), orgId: askedIn });
       if (reply.status === "ok") {
         const decided: Decided = reply.approval === "failed" ? "failed" : reply.approval === "unknown" ? "unknown" : "approved";
         result = (turns) => [...decide(turns, call.id, decided), { role: "user", content: question }, answerOf(reply)];
@@ -262,6 +276,20 @@ export const askThreads = {
     }
     if (asked !== generation) return;
     land(id, result, fresh);
+  },
+
+  /**
+   * Approve all in a change set: each call still undecided, in order, one /api/ask request each, exactly as its own
+   * Approve would (mcpApprovals.decide, then the route's claim and run). Stops if the workspace switches or the thread
+   * is gone; a call that fails keeps its card's outcome and the rest still run.
+   */
+  async approveAll(id: string, turn: AskTurn, send: AskSend, decideCall: AskDecide) {
+    const asked = generation;
+    const calls = undecided(turn);
+    for (const [i, call] of calls.entries()) {
+      if (asked !== generation || !threadOf(id)) return;
+      await askThreads.approve(id, call, send, decideCall, { others: i < calls.length - 1 });
+    }
   },
 
   /** Denies a held call first, so its card says skipped only when nothing can run it later. */

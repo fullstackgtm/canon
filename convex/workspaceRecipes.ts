@@ -533,8 +533,10 @@ async function savePersonalPage(ctx: MutationCtx, args: PersonalSave) {
   checked(validationText, { id: validationId, frozen: runnable(parseRecipe(base.markdown).recipe) }, firstParty ? undefined : mergedParse);
   const fields = { orgId: user.orgId, userId: user._id, target, recipeId: args.recipeId, markdown: merged.markdown,
     baseMarkdown: base.roleMarkdown, baseRevision: base.revision, roleBased: base.hasRole || undefined, revision: (existing?.revision ?? 0) + 1, updatedAt: Date.now() };
-  if (existing) await ctx.db.patch(existing._id, fields); else await ctx.db.insert("pageLayers", fields);
-  return { revision: fields.revision };
+  // The layer's id: the pencil's workflow can wrap the saved pages in a change set (convex/workspaceProposals.ts).
+  const layerId = existing ? existing._id : await ctx.db.insert("pageLayers", fields);
+  if (existing) await ctx.db.patch(existing._id, fields);
+  return { revision: fields.revision, layerId };
 }
 export const savePersonal = mutation({ args: personalArgs, handler: savePersonalPage });
 export const saveWorkflow = mutation({

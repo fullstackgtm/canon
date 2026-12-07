@@ -27,6 +27,7 @@ import * as observations from "./lib/signals/observations";
 import { sealedV } from "./lib/sealed";
 import { icpGateValidator, icpVersionWeightsValidator } from "./lib/scoreHistory";
 import { icpGapCheckValidator } from "./lib/icpGapCheck";
+import { proposalItem, proposalSourceContext, proposalStatus } from "./lib/workspaceProposalItems";
 import { icpSpecValidator } from "../modules/kernel/icpSpec";
 import { targetPlanFields } from "./lib/reports/validators";
 import { FORECAST_CATEGORIES } from "./lib/pipelines";
@@ -198,6 +199,19 @@ export default defineSchema({
     recipeId: v.string(), markdown: v.string(), baseMarkdown: v.string(),
     revision: v.number(), note: v.string(), updatedAt: v.number(),
   }).index("by_orgId_and_roleKey_and_target_point_and_target_key", ["orgId", "roleKey", "target.point", "target.key"]),
+
+  // A change set (convex/workspaceProposals.ts, docs/object-contract.md D5): one review of several existing changes
+  // (personal page versions, proposed automation versions, held MCP calls), each named by its id. Applying an item
+  // runs that change's own approval path; this row records only what was selected and what became of each.
+  workspaceProposals: defineTable({
+    orgId: v.id("organizations"), createdBy: v.id("users"), title: v.string(), summary: v.string(),
+    sourceContext: v.optional(proposalSourceContext),
+    status: proposalStatus,
+    items: v.array(proposalItem),
+    decidedBy: v.optional(v.id("users")), decidedAt: v.optional(v.number()), decisionNote: v.optional(v.string()),
+    createdAt: v.number(), updatedAt: v.number(),
+  }).index("by_orgId_and_status", ["orgId", "status"])
+    .index("by_orgId_and_createdBy", ["orgId", "createdBy"]),
 
   // Each saved recipe.md of a workspace recipe (docs/recipes.md, "Customizing in the app"). Rows are never rewritten
   // except to supersede: one `current` row per org and recipe is the markdown its recipePackages row runs.

@@ -12,6 +12,8 @@ import { useReferenceImages } from "./use-reference-images";
 import { SCOPE_TIERS, scopeTierAvailable, scopeTierLabel, scopedAskQuestion, suggestScopeTier, type ScopeRecord, type ScopeTier } from "./scope-tier";
 import { openAskCanon } from "@/lib/open-ask-canon";
 import { cn } from "@/lib/utils";
+import { ChangeSetDrawer } from "@/components/proposals/change-set-drawer";
+import type { Id } from "../../../convex/_generated/dataModel";
 
 export function WorkflowTray() {
   const ctx = useCustomizeMode()!;
@@ -22,6 +24,10 @@ export function WorkflowTray() {
   const suggestions = usePromptSuggestions(ctx.suggestionCache, { target });
   const run = useAction(api.pageCustomize.workflow);
   const save = useMutation(api.workspaceRecipes.saveWorkflow);
+  const createChangeSet = useMutation(api.workspaceProposals.create);
+  // The pages the last save kept just for this person: they can go to an admin as one change set.
+  const [saved, setSaved] = useState<{ layerIds: Id<"pageLayers">[]; summary: string; request: string } | null>(null);
+  const [changeSet, setChangeSet] = useState<Id<"workspaceProposals"> | null>(null);
   const [request, setRequest] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -60,8 +66,20 @@ export function WorkflowTray() {
     if (!proposal) return;
     setBusy(true); setMessage("");
     try {
-      await save({ targets: proposal.targets.map((t) => ({ object: t.target, recipeId: t.recipeId, markdown: t.markdown, baseMarkdown: t.baseMarkdown, layerRevision: t.layerRevision })) });
+      const revisions = await save({ targets: proposal.targets.map((t) => ({ object: t.target, recipeId: t.recipeId, markdown: t.markdown, baseMarkdown: t.baseMarkdown, layerRevision: t.layerRevision })) });
+      setSaved({ layerIds: [...new Set(revisions.map((r) => r.layerId))], summary: proposal.summary, request });
       ctx.setWorkflow(null); setMessage("Saved all pages just for you.");
+    } catch (e) { setMessage(getErrorMessage(e)); }
+    finally { setBusy(false); }
+  }
+  async function sendChangeSet() {
+    if (!saved) return;
+    setBusy(true); setMessage("");
+    try {
+      const title = saved.request.trim().replace(/\s+/g, " ").slice(0, 80) || "Workflow pages";
+      const id = await createChangeSet({ title, summary: saved.summary, status: "submitted", ...(target ? { sourceContext: { pageTarget: target } } : {}),
+        items: saved.layerIds.map((layerId) => ({ kind: "page_layer" as const, layerId, promoteTarget: { kind: "everyone" as const } })) });
+      setSaved(null); setChangeSet(id);
     } catch (e) { setMessage(getErrorMessage(e)); }
     finally { setBusy(false); }
   }
@@ -87,6 +105,11 @@ export function WorkflowTray() {
       {!proposal.targets.length && <button onClick={() => ctx.setWorkflow(null)}>Try again</button>}
     </div>}
     {message && <p role="status">{message}</p>}
+    {saved && !proposal && <div className="flex flex-wrap items-center gap-2">
+      <button type="button" disabled={busy} onClick={() => void sendChangeSet()} className="rounded-md bg-amber-600 px-2 py-1">Send to admin as change set</button>
+      <span className="text-stone-500">{admin ? "Review and apply them for everyone." : "An admin reviews them for everyone."}</span>
+    </div>}
+    <ChangeSetDrawer id={changeSet} onClose={() => setChangeSet(null)} />
   </div>;
 }
 // One color per tier, on the editor's dark chrome: green stays with you, blue is this record, amber reaches everyone.
