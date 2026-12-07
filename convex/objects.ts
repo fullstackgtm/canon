@@ -941,6 +941,35 @@ export async function methodMember(ctx: QueryCtx, user: Caller & { capabilities?
   return (await memberInOrg(ctx, access.preview.asUserId as Id<"users">, user.orgId)) ?? { role: access.role, capabilities: [] };
 }
 
+async function partyRegisterId(ctx: QueryCtx, orgId: Id<"organizations">, object: "account" | "contact", id: string): Promise<string | null> {
+  if (targetObjectOf(id) === object) return id;
+  const named = ctx.db.normalizeId("canonEntities", id);
+  if (!named) return null;
+  const entity = await ctx.db.get(named);
+  if (!entity || entity.orgId !== orgId || entity.entityType !== object) return null;
+  const ids = await ctx.db.query("canonExternalIds").withIndex("by_entityId", (q) => q.eq("entityId", named)).take(50);
+  const provider = object === "account" ? ID.recordAccount : ID.recordContact;
+  const expectedTable = object === "account" ? "recordAccounts" : "recordContacts";
+  return ids.find((x) => x.provider === provider)?.externalId ?? (entity.projectionTable === expectedTable ? entity.projectionId : null);
+}
+
+/** Resolve a company's or person's stream id to its public register id (docs/object-contract.md, D6). */
+export const resolvePartyTarget = internalQuery({
+  args: { object: v.union(v.literal("account"), v.literal("contact")), id: v.string() },
+  returns: v.union(v.string(), v.null()),
+  handler: async (ctx, { object, id }) => {
+    const user = await getCurrentUser(ctx);
+    return user ? partyRegisterId(ctx, user.orgId, object, id) : null;
+  },
+});
+
+async function partyOwnerOf(ctx: QueryCtx, orgId: Id<"organizations">, object: "account" | "contact", id: string): Promise<string | null> {
+  const streamId = await registerStreamOf(ctx, orgId, object, id);
+  if (!streamId) return null;
+  const record = await view(ctx, orgId, streamId, GET_FOLD_CAP, new Map(), true);
+  return record?.complete && typeof record.values.ownerId === "string" ? record.values.ownerId : null;
+}
+
 /**
  * A lead's or a custom object's record by its stream id, as activityTargets.logAs reads a target: one of that object
  * in the workspace, which the caller sees. A custom object's must also be active.
@@ -956,13 +985,13 @@ async function ledgerRecordOf(ctx: QueryCtx, user: Caller, access: Access, objec
   return { seen: await sightJudge(ctx, [access], admitted).entity(entity), ownerId: null };
 }
 
-const RECORD_OF: Record<MethodObject, (ctx: QueryCtx, user: Caller, access: Access, id: string, admitted: ReadonlySet<string>, object: string) => Promise<MethodRecord | null>> = {
+const RECORD_OF: Record<MethodObject, (ctx: QueryCtx, user: Caller, access: Access, id: string, admitted: ReadonlySet<string>, object: string, needOwner: boolean) => Promise<MethodRecord | null>> = {
   deal: async (ctx, user, access, id) => {
     const deal = await dealOfStream(ctx, user.orgId, id);
     return deal && { seen: dealVisible(access, deal), ownerId: deal.primaryRepId ?? null };
   },
-  account: async (_ctx, _user, _access, id, admitted) => (targetObjectOf(id) === "account" && admitted.has(id) ? { seen: true, ownerId: null } : null),
-  contact: async (_ctx, _user, _access, id, admitted) => (targetObjectOf(id) === "contact" && admitted.has(id) ? { seen: true, ownerId: null } : null),
+  account: async (ctx, user, _access, id, admitted, _object, needOwner) => (targetObjectOf(id) === "account" && admitted.has(id) ? { seen: true, ownerId: needOwner ? await partyOwnerOf(ctx, user.orgId, "account", id) : null } : null),
+  contact: async (ctx, user, _access, id, admitted, _object, needOwner) => (targetObjectOf(id) === "contact" && admitted.has(id) ? { seen: true, ownerId: needOwner ? await partyOwnerOf(ctx, user.orgId, "contact", id) : null } : null),
   lead: (ctx, user, access, id, admitted) => ledgerRecordOf(ctx, user, access, "lead", id, admitted),
   custom: async (ctx, user, access, id, admitted, object) => {
     const def = await loadOrgObject(ctx, user.orgId, object);
@@ -1193,7 +1222,7 @@ async function admitCall(ctx: QueryCtx, call: CallRequest, admitted: ReadonlySet
   const seen = admitted ?? new Set<string>();
   let refused = admitMethod(caller, method);
   // Each record the method runs on must pass, one it does not see reading as missing; a method on the object has none.
-  for (const id of targetsOf(call)) refused ??= admitRecord(caller, method, await RECORD_OF[method.of](ctx, user, access, id, seen, method.object));
+  for (const id of targetsOf(call)) refused ??= admitRecord(caller, method, await RECORD_OF[method.of](ctx, user, access, id, seen, method.object, method.decl.access.row === "owner"));
   if (refused) throw new ConvexError(refused);
   // A company or person merged a moment ago still lists in the register: a method on it never runs on its survivor.
   if (method.of === "account" || method.of === "contact") {
@@ -1249,7 +1278,14 @@ export const callScoped = action({
   handler: async (ctx, args): Promise<MethodResult> => {
     const method = requireMethod(args.object, args.method);
     const caller = await requireCaller(ctx, { read: method.decl.kind === "read" });
-    const call = { ...args, ...(args.id !== undefined ? { id: args.id.trim() } : {}), ...(args.ids ? { ids: args.ids.map((id) => id.trim()) } : {}) };
+    const resolveParty = async (id: string) => (method.of === "account" || method.of === "contact") && targetObjectOf(id) !== method.of
+      ? (await ctx.runQuery(internal.objects.resolvePartyTarget, { object: method.of, id })) ?? id
+      : id;
+    const call = {
+      ...args,
+      ...(args.id !== undefined ? { id: await resolveParty(args.id.trim()) } : {}),
+      ...(args.ids ? { ids: await Promise.all(args.ids.map((id) => resolveParty(id.trim()))) } : {}),
+    };
     requireTarget(method, call);
     const listed = listProblems(method, call);
     if (listed) return listed;
@@ -1545,7 +1581,10 @@ export async function recordVisibleTo(ctx: QueryCtx, access: Access, orgId: Id<"
     const sight = await entitySight(ctx, [access], entity);
     if ("seen" in sight) return sight.seen;
     const hot = await ctx.db.query("recordRows").withIndex("by_orgId_streamId", (q) => q.eq("orgId", orgId).eq("streamId", streamId)).unique();
-    return hot !== null && canSeeRecord(access, entity.entityType, true, fromStored<Record<string, unknown>>(hot.values).ownerId ?? null);
+    if (hot) return canSeeRecord(access, entity.entityType, true, fromStored<Record<string, unknown>>(hot.values).ownerId ?? null);
+    // Accounts and contacts are residency: "onDemand", so a worked stream may lack a hot row; fold it to judge ownership.
+    const record = await view(ctx, orgId, streamId, GET_FOLD_CAP, new Map(), true);
+    return record !== null && record.complete && Boolean(record.meta.ownerId?.factId) && canSeeRecord(access, entity.entityType, true, record.values.ownerId ?? null);
   }
   const record = await view(ctx, orgId, streamId, GET_FOLD_CAP, new Map());
   return record !== null && (await recordVisible(ctx, access, record));
@@ -1709,15 +1748,20 @@ export const hotRows = query({
 });
 
 const partyObject = v.union(v.literal("account"), v.literal("contact"));
-const registerNow = v.union(v.null(), v.object({ stream: v.string(), version: v.number(), title: v.union(v.string(), v.null()), updatedAt: v.number(), values: v.record(v.string(), objectValidators.fieldValue) }));
+const registerNow = v.union(
+  v.null(),
+  v.object({ hidden: v.literal(true) }),
+  v.object({ stream: v.string(), version: v.number(), title: v.union(v.string(), v.null()), updatedAt: v.number(), values: v.record(v.string(), objectValidators.fieldValue) }),
+);
 
 /**
  * A company or person read by its register id, as Convex has it (docs/object-contract.md D7). The register reports the
  * stream version the projector last wrote back (`version`); when the stream is past it, a write the projector has
  * not reached yet, this answers the stream's version with the fields a person edits that the stream resolved, so a
  * read just after a write never reports the older version. A field or title the stream never resolved is left as
- * the register has it. Null when the register is current, or when the record as it now stands is one the caller no
- * longer sees: the register row their client listed may trail a change of owner. Fields hidden from their role stay out.
+ * the register has it. Null when the register is current; `{ hidden: true }` when the record as it now stands is one
+ * the caller no longer sees (the register row their client listed may trail a change of owner). Fields hidden from
+ * their role stay out.
  */
 export const registerRowNow = internalQuery({
   args: { object: partyObject, id: v.string(), stream: v.union(v.string(), v.null()), version: v.number() },
@@ -1725,7 +1769,8 @@ export const registerRowNow = internalQuery({
   handler: async (ctx, args) => {
     const user = await getCurrentUser(ctx);
     if (!user) return null;
-    const streamId = (args.stream ? ctx.db.normalizeId("canonEntities", args.stream) : null) ?? await registerStreamOf(ctx, user.orgId, args.object, args.id);
+    const rawStreamId = (args.stream ? ctx.db.normalizeId("canonEntities", args.stream) : null) ?? await registerStreamOf(ctx, user.orgId, args.object, args.id);
+    const streamId = rawStreamId ? await survivorOf(ctx, rawStreamId) : null;
     if (!streamId) return null;
     const hot = await ctx.db.query("recordRows").withIndex("by_orgId_streamId", (q) => q.eq("orgId", user.orgId).eq("streamId", streamId)).unique();
     // Companies and people keep a hot row only once read or saved: without one, the stream's last entry is its version.
@@ -1736,7 +1781,8 @@ export const registerRowNow = internalQuery({
     if (!record || record.object !== args.object) return null;
     // The caller's scoped client listed the register row this read lays over.
     const shown = partyForCaller(await accessFor(ctx, user), defs.get(args.object)!, record, true);
-    return shown && { stream: streamId, version: shown.version, title: shown.title || null, updatedAt: shown.updatedAt, values: shown.values };
+    if (!shown) return { hidden: true as const };
+    return { stream: streamId, version: shown.version, title: shown.title || null, updatedAt: shown.updatedAt, values: shown.values };
   },
 });
 
@@ -1861,11 +1907,11 @@ function writtenBack<R extends Record<string, unknown> & { updatedAt: number }>(
 /** The stream a register row with no `stream` on it may still have: the projector has not linked it, or there is no record service. */
 export async function registerStreamOf(ctx: QueryCtx, orgId: Id<"organizations">, object: "account" | "contact", id: string): Promise<Id<"canonEntities"> | null> {
   const projected = await ctx.db.query("canonEntities").withIndex("by_orgId_projectionId", (q) => q.eq("orgId", orgId).eq("projectionId", id)).first();
-  if (projected) return projected.entityType === object ? projected._id : null;
+  if (projected) return projected.entityType === object ? await survivorOf(ctx, projected._id) : null;
   const named = await ctx.db.query("canonExternalIds")
     .withIndex("by_orgId_provider_externalId", (q) => q.eq("orgId", orgId).eq("provider", object === "account" ? ID.recordAccount : ID.recordContact).eq("externalId", id))
     .first();
-  return named?.entityId ?? null;
+  return named ? await survivorOf(ctx, named.entityId) : null;
 }
 
 /**
@@ -1873,10 +1919,13 @@ export async function registerStreamOf(ctx: QueryCtx, orgId: Id<"organizations">
  * (a merge or a first write just promoted it) reads with the stream it is written on, so a page follows its live row.
  * `registerVersion` is the version the register row itself reports, present only while it trails: what the register
  * alone derives from a write (a company's fit, rescored as the projector writes it back) is not in this read yet.
+ * Returns null when the ledger moved the record out of the caller's sight.
  */
-async function registerRowAsOf<R extends { id: string; version: number; stream: string | null; title: string; updatedAt: number; values: ListRow["values"] }>(ctx: ActionCtx, object: "account" | "contact", row: R): Promise<R & { registerVersion?: number }> {
+async function registerRowAsOf<R extends { id: string; version: number; stream: string | null; title: string; updatedAt: number; values: ListRow["values"] }>(ctx: ActionCtx, object: "account" | "contact", row: R): Promise<(R & { registerVersion?: number }) | null> {
   const now = await ctx.runQuery(internal.objects.registerRowNow, { object, id: row.id, stream: row.stream, version: row.version });
-  return now ? { ...row, stream: row.stream ?? now.stream, version: now.version, registerVersion: row.version, title: now.title ?? row.title, updatedAt: now.updatedAt, values: { ...row.values, ...now.values } } : row;
+  if (!now) return row;
+  if ("hidden" in now) return null;
+  return { ...row, stream: row.stream ?? now.stream, version: now.version, registerVersion: row.version, title: now.title ?? row.title, updatedAt: now.updatedAt, values: { ...row.values, ...now.values } };
 }
 
 /**
@@ -2103,7 +2152,9 @@ export const list = action({
       const page = await client.listRegister(caller.orgId, object, req);
       // One record read by id (its page, the record API's get) reports the version a write just answered.
       const byId = req.filter?.length === 1 && req.filter[0].field === "id" && req.filter[0].op === "eq";
-      return byId && page.rows.length === 1 ? { ...page, rows: [await registerRowAsOf(ctx, object, page.rows[0])] } : page;
+      if (!byId || page.rows.length !== 1) return page;
+      const row = await registerRowAsOf(ctx, object, page.rows[0]);
+      return row ? { ...page, rows: [row] } : { ...page, rows: [], total: 0 };
     });
     return asListError(() => client.listObjects(caller.orgId, object, req));
   },
@@ -2218,16 +2269,22 @@ export const read = action({
     if (record) return record;
     // A company or person with no stream reads at version 0; a linked one at its stream's version, as a list reads it.
     // When the stream is past the register, its standard fields come with its version, so the two always match.
-    const asOf = async <R extends { id: string; stream?: string; ledgerVersion?: number }>(object: "account" | "contact", row: R): Promise<R & { version: number }> => {
+    const asOf = async <R extends { id: string; stream?: string; ledgerVersion?: number }>(object: "account" | "contact", row: R): Promise<(R & { version: number }) | null> => {
       const base = row.stream ? row.ledgerVersion ?? 0 : 0;
       const now = await ctx.runQuery(internal.objects.registerRowNow, { object, id: row.id, stream: row.stream ?? null, version: base });
       if (!now) return { ...row, version: base };
+      if ("hidden" in now) return null;
       return { ...row, ...Object.fromEntries(Object.entries(now.values).filter(([field]) => isStandardEditField(object, field))), version: now.version };
     };
     const account = await client.get(caller.orgId, id);
-    if (account) return { ...account, account: await asOf("account", account.account) };
+    if (account) {
+      const current = await asOf("account", account.account);
+      return current ? { ...account, account: current } : null;
+    }
     const contact = await client.getContact(caller.orgId, id);
-    return contact ? { contact: await asOf("contact", contact) } : null;
+    if (!contact) return null;
+    const current = await asOf("contact", contact);
+    return current ? { contact: current } : null;
   },
 });
 

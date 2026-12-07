@@ -258,6 +258,7 @@ export const examples = query({
     if (!caller) return null;
     const rows = await ctx.db.query("modulePackages").withIndex("by_orgId_and_status", (q) => q.eq("orgId", caller.user.orgId).eq("status", "installed")).take(50);
     return {
+      orgId: caller.user.orgId,
       canEdit: mayDecide(caller),
       examples: catalogManifests().map(({ slug, ex, manifest: m }) => {
         const row = rows.find((r) => r.moduleId === m.id);

@@ -551,3 +551,11 @@ export async function visitorScope(ctx: MutationCtx, envelope: string, fn: Visit
   } };
   return { ok: true, value: scope };
 }
+
+/** Revoke one page of a deleted workspace's external share grants (convex/clerkOrgDeletion.ts). */
+export async function revokeOrgShareGrantsPage(ctx: MutationCtx, orgId: Id<"organizations">, cursor: string | null, numItems: number) {
+  const page = await ctx.db.query("moduleShareGrants").withIndex("by_orgId_moduleId_collection_key", (q) => q.eq("orgId", orgId)).paginate({ numItems, cursor });
+  const now = Date.now();
+  for (const grant of page.page) if (grant.revokedAt === undefined) await ctx.db.patch(grant._id, { revokedAt: now });
+  return { done: page.isDone, cursor: page.continueCursor };
+}

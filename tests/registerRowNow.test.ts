@@ -81,11 +81,25 @@ test("a company with no hot row still reads at its stream's version", async () =
   assert.equal((await w.now("users:admin")).version, version);
 });
 
-test("a member who no longer owns the company gets nothing laid over the row their role still lists", async () => {
+test("a member who no longer owns the company is answered hidden, and a merged loser follows its survivor", async () => {
   const w = await world();
   await w.edit({ ownerId: "users:ben" });
-  assert.equal(await w.now("users:ana"), null);
+  assert.deepEqual(JSON.parse(JSON.stringify(await w.now("users:ana"))), { hidden: true });
   assert.equal((await w.now("users:ben")).values.ownerId, "users:ben");
+  // A merged loser follows mergedInto to the survivor's stream.
+  await w.db.patch(w.ownerless, { mergedInto: w.stream });
+  signedIn = await w.db.get("users:ben");
+  const survivor = await files["objects.ts"]!.registerRowNow!.handler({ db: w.db } as any, { object: "account", id: "acc_2", stream: w.ownerless, version: 0 });
+  assert.equal(survivor.values.ownerId, "users:ben");
+});
+
+test("recordVisibleTo folds an onDemand account without a hot row so automations see owned accounts and refuse others", async () => {
+  const w = await world();
+  for (const row of w.db.rows("recordRows")) await w.db.delete(row._id);
+  const visible = files["objects.ts"]!.recordVisibleTo as unknown as (ctx: unknown, access: unknown, orgId: string, streamId: string) => Promise<boolean>;
+  const accessFor = (userId: string) => ({ userId, role: "rep", teamIds: [], teamMemberIds: [], rules: { account: { object: "account", visibility: "own" } }, preview: null });
+  assert.equal(await visible({ db: w.db }, accessFor("users:ana"), "org", w.stream), true);
+  assert.equal(await visible({ db: w.db }, accessFor("users:ben"), "org", w.stream), false);
 });
 
 /**

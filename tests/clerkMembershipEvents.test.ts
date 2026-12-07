@@ -41,6 +41,14 @@ function workspace() {
     ],
     agents: [{ _id: "agent-1", orgId: "acme", slug: "scout", label: "Scout", kind: "hosted", ownerUserId: "ada", ledgerKey: "agent:scout" }],
     automationRules: [{ _id: "rule-1", orgId: "acme", name: "Route", object: "deal", status: "active", createdBy: "ada" }],
+    reportViews: [
+      { _id: "rv-acme", orgId: "acme", reportId: "rep-1", createdBy: "ada", tokenHash: "h1", visibility: "public", version: 1 },
+      { _id: "rv-beta", orgId: "beta", reportId: "rep-2", createdBy: "bo", tokenHash: "h2", visibility: "public", version: 1 },
+    ],
+    moduleShareGrants: [
+      { _id: "sg-acme", orgId: "acme", moduleId: "@canon/deal-rooms", share: "room", policyHash: "p", collection: "rooms", key: "k1", rootCreatedAt: 0, tokenHash: "t1", publicId: "p1", issuedTo: {}, identity: "link", expiresAt: Date.now() + 86_400_000, issuedBy: "ada", issuedAt: 0, opens: 0, sessions: 0 },
+      { _id: "sg-beta", orgId: "beta", moduleId: "@canon/deal-rooms", share: "room", policyHash: "p", collection: "rooms", key: "k2", rootCreatedAt: 0, tokenHash: "t2", publicId: "p2", issuedTo: {}, identity: "link", expiresAt: Date.now() + 86_400_000, issuedBy: "bo", issuedAt: 0, opens: 0, sessions: 0 },
+    ],
     deals: [{ _id: "deal-1", orgId: "acme", name: "Kept" }],
   });
 }
@@ -102,6 +110,8 @@ test("Clerk deleting an organization turns its members off, revokes their creden
   assert.deepEqual([Boolean((await db.get("tok-bo-acme"))!.revokedAt), Boolean((await db.get("tok-bo-beta"))!.revokedAt)], [true, false]);
   assert.equal(((await db.get("agent-1"))!.pause as { reason?: string } | undefined)?.reason, "owner_not_member");
   assert.equal((await db.get("rule-1"))!.status, "paused");
+  assert.deepEqual([Boolean((await db.get("rv-acme"))!.revokedAt), Boolean((await db.get("rv-beta"))!.revokedAt)], [true, false]);
+  assert.deepEqual([Boolean((await db.get("sg-acme"))!.revokedAt), Boolean((await db.get("sg-beta"))!.revokedAt)], [true, false]);
   assert.equal((await db.get("deal-1"))!.name, "Kept");
   // A late membership event brings nobody back to a deleted workspace, and lets nobody new in.
   await send(db, "organizationMembership.updated", membership("cy"));

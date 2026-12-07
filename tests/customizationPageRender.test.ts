@@ -44,6 +44,9 @@ test("pencil records group a decider's visible versions by person and list each 
   ]);
   assert.deepEqual(own, people[0].pages);
   assert.deepEqual(review, people[1].pages);
+  assert.deepEqual(["accounts", "contacts", "deals", "open-deals"].map(standaloneHref), [
+    "/dashboard/accounts", "/dashboard/contacts", "/dashboard/deals", "/dashboard/p/open-deals",
+  ]);
 });
 
 test("a page is changed when something other than a new workspace's default runs there", () => {

@@ -3,6 +3,7 @@ import { action, internalMutation, internalQuery, mutation, query, type QueryCtx
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { getCurrentUser, requireUser } from "./lib";
+import { accessFor, requireWriteAccess } from "./permissions";
 import { sha256 } from "./lib/modules/shares";
 import { viewAccessible } from "./lib/reports/viewAccess";
 import { present } from "./lib/reports/present";
@@ -14,6 +15,8 @@ async function policy(ctx: QueryCtx, orgId: Id<"organizations">) {
 }
 async function context(ctx: QueryCtx, reportId: Id<"reports">, viewId?: Id<"reportViews">) {
   const user = await requireUser(ctx);
+  const access = await accessFor(ctx, user);
+  if (access.preview) throw new ConvexError(`You are viewing as ${access.preview.asName}: changes are off until you exit the preview`);
   const report = await ctx.db.get(reportId);
   if (!report || report.orgId !== user.orgId || (!report.shared && report.createdBy !== user._id) || report.module?.moduleId !== "@canon/reports") throw new ConvexError("Report not found");
   const view = viewId ? await ctx.db.get(viewId) : null;
@@ -68,6 +71,7 @@ export const list = query({ args: { reportId: v.id("reports") }, handler: async 
 } });
 export const revoke = mutation({ args: { reportId: v.id("reports"), viewId: v.id("reportViews") }, handler: async (ctx, a) => {
   const user = await requireUser(ctx);
+  await requireWriteAccess(ctx, user);
   const view = await ctx.db.get(a.viewId);
   if (!view || view.orgId !== user.orgId || view.reportId !== a.reportId || (view.createdBy !== user._id && user.role !== "admin")) throw new ConvexError("View not found");
   await ctx.db.patch(view._id, { revokedAt: Date.now() });
@@ -76,8 +80,9 @@ export const read = query({ args: { token: v.string(), version: v.optional(v.num
   if (!/^[a-f0-9]{64}$/.test(a.token)) return null;
   const hash = await sha256(a.token);
   const view = await ctx.db.query("reportViews").withIndex("by_tokenHash", q => q.eq("tokenHash", hash)).unique();
+  const org = view ? await ctx.db.get(view.orgId) : null;
   const user = await getCurrentUser(ctx);
-  if (!viewAccessible(view, user?.orgId) || !view) return null;
+  if (!viewAccessible(view, user?.orgId, org?.clerkDeletedAt !== undefined) || !view) return null;
   const result = await ctx.db.query("reportViewVersions").withIndex("by_viewId_version", q => q.eq("viewId", view._id).eq("version", a.version ?? view.version)).unique();
   if (!result) return null;
   const { version, publishedAt, title, headers, rows, total, truncated } = result;
@@ -86,6 +91,7 @@ export const read = query({ args: { token: v.string(), version: v.optional(v.num
 export const settings = query({ args: {}, handler: async ctx => { const user = await requireUser(ctx); return { publicSharing: await policy(ctx, user.orgId), admin: user.role === "admin" }; } });
 export const setPolicy = mutation({ args: { publicSharing: v.union(v.literal("admins"), v.literal("members")) }, handler: async (ctx, a) => {
   const user = await requireUser(ctx);
+  await requireWriteAccess(ctx, user);
   if (user.role !== "admin") throw new ConvexError("Admins only");
   const row = await ctx.db.query("reportViewPolicies").withIndex("by_orgId", q => q.eq("orgId", user.orgId)).unique();
   if (row) await ctx.db.patch(row._id, a); else await ctx.db.insert("reportViewPolicies", { orgId: user.orgId, ...a });
