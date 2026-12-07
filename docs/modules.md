@@ -4542,8 +4542,14 @@ Company-scoped evidence collections declare `companyAccess` with their company-i
 field. Raw views, pages, pickers, exports and reports cannot read these documents,
 even for an admin. Member calls that read or write them must declare `companyRead`
 pointing to a `companies.byIds` read. The action checks that the caller sees every
-company named by those documents before returning values, reading web sources or
-running AI. Queued completions check again. Only trusted internal call scopes and
+company named by single-document reads before returning values, reading web sources or
+running AI. A call can also declare `companyListRead`, another `companies.byIds`
+read: company-scoped list reads are filtered to that result before server code
+or AI receives them. An empty visible list yields an empty result. These lists
+cannot supply inputs to other action reads before filtering. Queued completions check again. Only trusted internal call scopes and
 system jobs can read the stored documents. Account thesis uses this boundary for
 theses, history, runs and grade suggestions. Its panel loads through `show`; the
 unfiltered workspace list is removed. Suggestion dismissal stays owner-only.
+
+
+An AI call can declare `context: { call, omit }`. After visibility checks, Canon runs that pure server function with the filtered reads. It must return `{ value: { readName: value } }` without writes. Canon omits the named reads and adds these derived values to model input. Use this for bounded summaries, such as rates over graded thesis versions. The ordinary prompt size limit still applies.

@@ -386,7 +386,7 @@ export type Snapshot = {
   ai?: AiRun;
   /** The plan's companies, people and activities reads, which the call's action reads from the record service (recordReads.ts). */
   records?: Record<string, RecordReadSpec>;
-  companyAccess?: { read: string; ids: string[] };
+  companyAccess?: { read: string; ids: string[]; listRead?: string; lists?: Record<string, string> };
   researchAnswers?: Record<string, { slug: string; limit: number; fields: string[] }>;
   markets?: Record<string, MarketReadSpec>;
   /** The plan's territory trees (docs/modules.md, "Territories"), which the call's action counts in the record service. */
@@ -2523,13 +2523,24 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
       reads[key] = rows.map(toDoc);
     }
     return {
-      ...(call.companyRead ? { companyAccess: { read: call.companyRead, ids: Object.entries(call.reads).flatMap(([key, r]) => {
-        if (!("view" in r)) return [];
-        const field = manifest.collections[manifest.views[r.view]?.collection]?.companyAccess;
-        if (!field) return [];
-        const value = reads[key];
-        return (Array.isArray(value) ? value : value ? [value] : []).flatMap(d => d && typeof d === "object" && "data" in d ? [String((d.data as Record<string, unknown>)[field])] : []);
-      }) } } : {}),
+      ...(call.companyRead ? { companyAccess: {
+        read: call.companyRead,
+        ...(call.companyListRead ? {
+          listRead: call.companyListRead,
+          lists: Object.fromEntries(Object.entries(call.reads).flatMap(([key, r]) => {
+            if (!("view" in r) || manifest.views[r.view]?.kind !== "list") return [];
+            const field = manifest.collections[manifest.views[r.view].collection]?.companyAccess;
+            return field ? [[key, field]] : [];
+          })),
+        } : {}),
+        ids: Object.entries(call.reads).flatMap(([key, r]) => {
+          if (!("view" in r) || (call.companyListRead && manifest.views[r.view]?.kind === "list")) return [];
+          const field = manifest.collections[manifest.views[r.view]?.collection]?.companyAccess;
+          if (!field) return [];
+          const value = reads[key];
+          return (Array.isArray(value) ? value : value ? [value] : []).flatMap(d => d && typeof d === "object" && "data" in d ? [String((d.data as Record<string, unknown>)[field])] : []);
+        }),
+      } } : {}),
       label: call.label, returns: call.returns, caller: { userId: system ? "system" : access.userId, role: callerRole }, reads, reports, aggregates, companyNames, records, researchAnswers, markets, trees, icpTrees, meContexts, adLibraries, socialSearches, webWatches, webPages, webSearches, marketSamples, dealCompanies, principalFence: canonicalJson({ access, agent, capabilities: principal.kind === "user" ? principal.capabilities ?? [] : [] }), revision, ...(agent && call.agent === "propose" ? { propose: { summary: call.proposal?.summary ?? call.label } } : {}), bundle,
       canonFence: Object.fromEntries(Object.entries(call.reads).filter(([, r]) => "canon" in r && r.canon === "research.signup").map(([key]) => [key, reads[key]])),
       isolate: system ? `${orgId}:system` : `${orgId}:user:${access.userId}`, epoch, workspace: ws,

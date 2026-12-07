@@ -2,7 +2,7 @@ import type { AdMetrics } from "../../kernel/ads.ts";
 import { quoteFound } from "../../kernel/evidence.ts";
 
 export type Strength = "strong" | "indirect" | "speculative";
-export type Evidence = { quote: string; url: string; sourceKind: string; date?: string; verified: boolean };
+export type Evidence = { quote: string; url: string; sourceKind: string; date?: string; verified: boolean; methodKey?: string };
 export type Page = { url: string; text: string };
 
 export function gateEvidence(evidence: Evidence[], strength: Strength, pages: Page[], ads: AdMetrics[] = []) {

@@ -94,3 +94,12 @@ Drafts retain the recipe's checks. No module install means no change to prep.
 Company-scoped storage has no raw member views. The panel and thesis detail load
 through the guarded show call. The workspace index directs members to companies
 rather than listing documents for companies they may not see.
+
+
+## What gets confirmed
+
+Research methods shows counts by trigger class × matched ICP and by verified evidence method. Click a row to read its thesis versions and buyer notes. Sort the confirm-rate column to compare groups. The methods list shows the same rate beside each method.
+
+Each version counts once, including archived versions. Confirmed and disproved human grades form the denominator; untested versions never do. Rates need at least five grades. Thin groups show their known counts. Older versions remain unclassified, with unknown ICPs and method attribution. Unknown class or ICP cohorts show counts without a rate. New versions snapshot matched ICP ids at research start. No match is distinct from unknown. An account matching several ICPs contributes to each ICP row.
+
+Hidden companies are excluded from counts, drill-down and model context. Learning reads at most 1,000 current and 1,000 archived versions and refuses above either cap. The top confirmed groups with at least five grades enter thesis research and method proposals as this workspace's history. No method changes automatically. Method attribution requires a verified quote or metric and a method that ran with the matching source type. It describes contribution, not causation.

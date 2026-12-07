@@ -151,7 +151,7 @@ function companyOf(row: ListRow, fields: readonly string[]) {
   const v = row.values;
   return { id: row.id, createdAt: row.createdAt, ...pick({
     name: text(v.name) ?? row.title, domain: text(v.domain), industry: text(v.industry), employees: num(v.employees), annualRevenue: num(v.annualRevenue),
-    country: text(v.country), city: text(v.city), status: text(v.status), ownerId: text(v.ownerId),
+    country: text(v.country), city: text(v.city), status: text(v.status), ownerId: text(v.ownerId), icpIds: Array.isArray(v.icpIds) ? v.icpIds : null,
   }, fields) };
 }
 function personOf(row: ListRow & { accountId?: string }, fields: readonly string[]) {

@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
-import { type ModuleManifest } from "../modules/kernel/manifest.ts";
+import { parseModuleManifest, type ModuleManifest } from "../modules/kernel/manifest.ts";
+import { fillPath } from "../modules/kernel/text.ts";
 import { calls } from "../modules/examples/account-thesis/server.ts";
 import type { CallContext, ReadValue } from "../modules/kernel/calls.ts";
 
@@ -11,7 +12,7 @@ const manifest = JSON.parse(readFileSync("modules/examples/account-thesis/module
 
 async function desk(adRefuses = false) {
   const store = createMemoryRecordStore();
-  await store.putAccounts("org", [{ id: "acc_1", name: "Acme", domain: "acme.test", status: "new", fit: 35, source: "test", segmentIds: [], updatedAt: 1, version: 1 }]);
+  await store.putAccounts("org", [{ id: "acc_1", name: "Acme", domain: "acme.test", status: "new", fit: 35, source: "test", segmentIds: [], icpIds: ["icp-one"], updatedAt: 1, version: 1 }]);
   const client = createFakeRecordClient({ store });
   const user = { _id: "member", orgId: "org", role: "rep", name: "Rep", isActive: true };
   const db = memoryDb({
@@ -57,6 +58,9 @@ test("queued account research applies its evidence gate before publishing and ke
   assert.equal(run.data.state, "ready", run.data.error);
   const thesis = await h.view("theses.one", { key: "acc_1" });
   assert.equal(thesis.data.status, "untested");
+  assert.deepEqual(thesis.data.icpIds, ["icp-one"]);
+  assert.equal(thesis.data.triggerClass, "handoff");
+  assert.ok(thesis.data.verifiedMethods.includes("ad-library"));
   assert.ok(thesis.data.evidence.some((e: { verified: boolean }) => e.verified));
   assert.equal(thesis.data.adResearch.pages[0].totalActive, 112);
   assert.ok(thesis.data.evidence.some((e: { sourceKind: string; verified: boolean }) => e.sourceKind === "ad_library" && e.verified));
@@ -78,7 +82,20 @@ test("queued account research applies its evidence gate before publishing and ke
   h.user._id = "other";
   assert.equal((await h.view("theses.one", { key: "acc_1" })).data.version, 2);
   await h.call("grade", { companyId: "acc_1", status: "disproved", note: "Other member confirmed it is solved" });
+  const learning = await h.call("learning", {});
+  assert.equal(learning.value.groups.find((g: any) => g.kind === "trigger").written, 2);
+  assert.equal(learning.value.groups.find((g: any) => g.kind === "trigger").graded, 2);
+  const groupKey = learning.value.groups[0].key;
+  assert.match(groupKey, /^[a-f0-9]+$/);
+  const routeKey = decodeURIComponent(fillPath("learning/:key", { key: groupKey }).split("/")[1]);
+  assert.equal(routeKey, groupKey);
+  const detail = await h.call("learning", { group: routeKey });
+  assert.equal(detail.value.theses.length, 2);
+  assert.ok(detail.value.theses.every((row: { companyName: string }) => row.companyName === "Acme"));
   h.hide();
+  const hiddenLearning = await h.call("learning", {});
+  assert.deepEqual(hiddenLearning.value.groups, []);
+  assert.deepEqual((await h.call("learning", { group: learning.value.groups[0].key })).value.theses, []);
   assert.equal(await h.rawView("theses.one", { key: "acc_1" }), null);
   assert.equal((await h.rawView("theses.all")).length, 0);
   await assert.rejects(h.call("show", { companyId: "acc_1" }), /cannot see/);
@@ -182,4 +199,23 @@ test("free watch checks reopen one thesis version without grading or rewriting i
   assert.equal(noWatches.writes, 0);
   assert.match(noWatches.value.message, /No active watches/);
   assert.match((await h.call("show", { companyId: "acc_1" })).value.watchNote, /No active watches/);
+});
+
+test("model context contains only top confirmed groups with sufficient human grades", async () => {
+  const rows = Array.from({ length: 6 }, (_, version) => ({ key: `v${version}`, version: 1, owner: null, parentKey: null, createdAt: 0, updatedAt: 0, data: { companyId: "visible", version, triggerClass: "handoff", icpIds: ["icp-a"], verifiedMethods: ["method-a"], status: "confirmed", grade: { by: "member", note: "Private buyer quote", status: "confirmed" } } }));
+  const ctx: CallContext = { caller: { userId: "member", role: "rep" }, args: {}, now: 0 };
+  const context = await calls.learningContext(ctx, { learningCurrent: rows, learningCompanies: [{ id: "visible" }] });
+  assert.equal((context.value as any).workspaceHistory.length, 2);
+  assert.ok(!JSON.stringify(context).includes("Private buyer quote"));
+  assert.deepEqual((await calls.learningContext(ctx, { learningCurrent: rows.slice(0,4), learningCompanies: [{ id: "visible" }] })).value, { workspaceHistory: [] });
+  assert.deepEqual((await calls.learningContext(ctx, { learningCurrent: rows, learningCompanies: [] })).value, { workspaceHistory: [] });
+});
+
+
+test("company learning lists cannot feed external action inputs before filtering", () => {
+  const changed = structuredClone(manifest);
+  changed.calls!.learning.reads.search = { canon: "web.search", args: { queries: { read: "learningCurrent", field: "trigger" } } };
+  const parsed = parseModuleManifest(changed);
+  assert.ok(!parsed.ok);
+  if (!parsed.ok) assert.ok(parsed.errors.some(e => e.includes("unfiltered company lists")));
 });
