@@ -138,6 +138,9 @@ function ModuleRow({ m, status: { fromCanon, update }, canEdit, busy, grants, on
   );
 }
 
+const READINESS_TTL_MS = 60_000;
+let readinessCache: { key: string; at: number; modules: Record<string, Readiness> } | null = null;
+
 /**
  * The modules Canon ships (docs/modules.md, "Modules Canon ships"), to browse: installed in one click with no
  * GitHub, and upgraded on the install screen once Canon ships a newer build.
@@ -148,16 +151,27 @@ export function CanonModules({ onUpgrade, builtIn }: { onUpgrade: (source: strin
   const install = useAction(api.modules.install);
   const readinessOf = useAction(api.modules.readiness);
   const [busy, setBusy] = useState<string | null>(null);
-  // Readiness counts the workspace's records, so it is an action: read once, and again when what is installed changes.
-  // `undefined` while it loads; `null` when it failed, and the tiles show no bar.
+  // Stages start collapsed: defer the workspace-wide readiness count until someone opens a stage, and reuse a recent
+  // answer across tab switches so opening Customization doesn't fire dozens of aggregates before any tile is shown.
+  const [expanded, setExpanded] = useState(false);
   const [readiness, setReadiness] = useState<Record<string, Readiness> | null | undefined>(undefined);
-  const installedKey = view?.examples.map((x) => (x.installed ? `${x.slug}@${x.installed.version}` : "")).join(",");
+  const installedKey = view ? `${view.orgId}:${view.examples.map((x) => (x.installed ? `${x.slug}@${x.installed.version}` : "")).join(",")}` : undefined;
   useEffect(() => {
-    if (installedKey === undefined) return;
+    if (!expanded || installedKey === undefined) return;
+    if (readinessCache && readinessCache.key === installedKey && Date.now() - readinessCache.at < READINESS_TTL_MS) {
+      setReadiness(readinessCache.modules);
+      return;
+    }
     let live = true;
-    readinessOf({}).then((r) => { if (live) setReadiness(r.modules); }, () => { if (live) setReadiness(null); });
+    readinessOf({}).then(
+      (r) => {
+        readinessCache = { key: installedKey, at: Date.now(), modules: r.modules };
+        if (live) setReadiness(r.modules);
+      },
+      () => { if (live) setReadiness(null); },
+    );
     return () => { live = false; };
-  }, [installedKey, readinessOf]);
+  }, [expanded, installedKey, readinessOf]);
   if (!view) return <div className="h-40 animate-pulse border border-border bg-muted/40" />;
 
   async function installNow(source: string) {
@@ -179,7 +193,7 @@ export function CanonModules({ onUpgrade, builtIn }: { onUpgrade: (source: strin
       {STAGES.map((stage) => {
         const count = examples.filter((x) => asStage(x.stage) === stage.id).length;
         return (
-          <details key={stage.id} className="group/stage border border-border bg-card" data-testid={`stage-${stage.id}`}>
+          <details key={stage.id} className="group/stage border border-border bg-card" data-testid={`stage-${stage.id}`} onToggle={(e) => { if (e.currentTarget.open && !expanded) setExpanded(true); }}>
             <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-3 [&::-webkit-details-marker]:hidden">
               <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform group-open/stage:rotate-90" />
               <span className="text-sm font-semibold">{stage.title}</span>

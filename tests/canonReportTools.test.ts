@@ -30,4 +30,8 @@ test("Canon report tool aliases preserve arguments and use the authenticated mod
     ["reportPacing:run", { measure: "booked" }],
     ["reports:run", { reportId: "saved" }],
   ]);
+  const views = tool("canon_report_views");
+  assert.deepEqual(views.actionRisks, {
+    create: "dangerous", refresh: "dangerous", list: "read", read: "read", revoke: "dangerous", settings: "read", set_policy: "dangerous",
+  });
 });

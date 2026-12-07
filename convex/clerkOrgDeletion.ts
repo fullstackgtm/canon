@@ -8,6 +8,7 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { internalMutation, type MutationCtx } from "./_generated/server";
+import { revokeOrgShareGrantsPage } from "./lib/modules/visitors";
 import { endMembershipFromClerk } from "./users";
 
 /** Members, agents or rules one transaction turns off: a member's credentials are a few reads and writes each. */
@@ -44,6 +45,13 @@ const STEPS: Array<(ctx: MutationCtx, orgId: Id<"organizations">, cursor: string
     for (const rule of rules) await ctx.db.patch(rule._id, { status: "paused", pausedReason: RULE_PAUSED_REASON, updatedAt: Date.now() });
     return { done: rules.length < PAGE, cursor: null };
   },
+  async (ctx, orgId, cursor) => {
+    const page = await ctx.db.query("reportViews").withIndex("by_orgId_reportId", (q) => q.eq("orgId", orgId)).paginate({ numItems: PAGE, cursor });
+    const now = Date.now();
+    for (const view of page.page) if (view.revokedAt === undefined) await ctx.db.patch(view._id, { revokedAt: now });
+    return { done: page.isDone, cursor: page.continueCursor };
+  },
+  (ctx, orgId, cursor) => revokeOrgShareGrantsPage(ctx, orgId, cursor, PAGE),
 ];
 
 async function run(ctx: MutationCtx, orgId: Id<"organizations">, step: number, cursor: string | null) {

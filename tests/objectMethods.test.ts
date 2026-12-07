@@ -181,6 +181,15 @@ test("regenerateState answers started, and objects.job reads the deal's state ru
   await assert.rejects(w.job(started.job), /Job not found/);
 });
 
+test("callScoped accepts an account stream id and answers its public register id (D6)", async () => {
+  const w = world([{ id: "users:admin", role: "admin" }]);
+  await w.db.insert("canonEntities", { _id: "canonEntities:acc1", orgId: ORG, entityType: "account", projectionTable: "recordAccounts", projectionId: "acc_1", createdAt: 0 });
+  w.as("users:admin");
+  const out = await w.callScoped({ object: "account", id: "canonEntities:acc1", method: "logActivity", args: { kind: "note", values: { body: "Stream target" } } });
+  assert.equal(out.status, "applied");
+  assert.equal(out.id, "acc_1");
+});
+
 const ADMIN = { id: "users:admin", role: "admin" };
 /**
  * What a call came to, for comparing a method with the function it wraps: denied, or the value it read. A read function

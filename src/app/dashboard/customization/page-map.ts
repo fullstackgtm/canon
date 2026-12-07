@@ -4,6 +4,7 @@
  * Pure: the browser and tests import it.
  */
 import { isCustomObjectName } from "../../../../modules/kernel/reportLanguage.ts";
+import { isListPage } from "../../../../recipes/blocks.ts";
 import { isPointId, pointOf, type PointId } from "../../../../recipes/points.ts";
 import { pageMarkdown } from "../../../../recipes/md/edit.ts";
 import { lineDiff } from "../../../../recipes/workspace.ts";
@@ -95,7 +96,9 @@ const RECORD_PAGES = {
   "deal.page": { object: "deal", title: "Deal page", href: "/dashboard/deals" },
 } as const;
 
-export const standaloneHref = (slug: string) => `/dashboard/${isCustomObjectName(slug) ? "records" : "p"}/${encodeURIComponent(slug)}`;
+export const standaloneHref = (slug: string) => isListPage(slug)
+  ? `/dashboard/${slug}`
+  : `/dashboard/${isCustomObjectName(slug) ? "records" : "p"}/${encodeURIComponent(slug)}`;
 
 type Version = {
   userId: string;

@@ -119,6 +119,7 @@ test("snapshot token lookup gates latest and historical versions, and revocation
   })["reportViews.ts"];
   const token = "ab".repeat(32);
   const db = memoryDb({
+    organizations: [{ _id: "a" }],
     reportViews: [{ _id: "view", reportId: "report", orgId: "a", createdBy: "owner", tokenHash: await sha256(token), visibility: "workspace", version: 2 }],
     reportViewVersions: [1, 2].map(version => ({ _id: "v" + version, viewId: "view", version, title: "Snapshot", headers: [], rows: [], total: [] })),
   });
@@ -130,24 +131,36 @@ test("snapshot token lookup gates latest and historical versions, and revocation
   }
   await db.patch("view", { visibility: "public" });
   assert.equal((await handlers.read.handler({ ...ctx, user: null }, { token })).version, 2);
+  await db.patch("a", { clerkDeletedAt: 123 });
+  assert.equal(await handlers.read.handler({ ...ctx, user: null }, { token }), null);
+  await db.patch("a", { clerkDeletedAt: undefined });
   await assert.rejects(handlers.revoke.handler({ ...ctx, user: { ...ctx.user, orgId: "b", role: "admin" } }, { reportId: "report", viewId: "view" }));
   await handlers.revoke.handler(ctx, { reportId: "report", viewId: "view" });
   for (const version of [undefined, 1]) assert.equal(await handlers.read.handler({ ...ctx, user: null }, { token, version }), null);
 });
 
-test("public snapshots default to admins and another workspace's policy cannot authorize publication", async () => {
+test("public snapshots default to admins, another workspace's policy cannot authorize publication, and View As blocks writes", async () => {
   const { loadConvex, memoryDb } = await import("./convexHandlers.ts");
   const h = loadConvex(["reportViews.ts"], {
     "lib.ts": real => ({ ...real, requireUser: async (ctx: { user: unknown }) => ctx.user }),
   })["reportViews.ts"];
-  const db = memoryDb({ reports: [{ _id: "report", orgId: "a", createdBy: "owner", shared: false, name: "Report", module: { moduleId: "@canon/reports" } }] });
+  const db = memoryDb({
+    users: [{ _id: "admin", orgId: "a", role: "admin", name: "Admin", isActive: true }, { _id: "owner", orgId: "a", role: "rep", name: "Owner", isActive: true }],
+    reports: [{ _id: "report", orgId: "a", createdBy: "owner", shared: false, name: "Report", module: { moduleId: "@canon/reports" } }],
+  });
   const ctx = { db, user: { _id: "owner", orgId: "a", role: "rep" } };
   const args = { reportId: "report", visibility: "public", tokenHash: "hash", expectedVersion: 0, expectedReport: JSON.stringify(await db.get("report")), snapshot: { title: "Report", headers: [], rows: [], total: [], truncated: false } };
   await assert.rejects(h.publish.handler(ctx, args));
   await h.setPolicy.handler({ ...ctx, user: { ...ctx.user, orgId: "b", role: "admin" } }, { publicSharing: "members" });
   await assert.rejects(h.publish.handler(ctx, args));
   await assert.rejects(h.setPolicy.handler(ctx, { publicSharing: "members" }));
-  await h.setPolicy.handler({ ...ctx, user: { ...ctx.user, role: "admin" } }, { publicSharing: "members" });
+  await h.setPolicy.handler({ ...ctx, user: { _id: "admin", orgId: "a", role: "admin" } }, { publicSharing: "members" });
   const id = await h.publish.handler(ctx, args);
   assert.equal((await db.get(id))?.orgId, "a");
+  // Previewing as another member blocks publishing, revoking, and changing sharing policy.
+  await db.insert("accessPreviews", { orgId: "a", userId: "admin", asUserId: "owner", expiresAt: Date.now() + 60_000 });
+  const previewing = { db, user: { _id: "admin", orgId: "a", role: "admin" } };
+  await assert.rejects(h.setPolicy.handler(previewing, { publicSharing: "admins" }), /viewing as/i);
+  await assert.rejects(h.revoke.handler(previewing, { reportId: "report", viewId: id }), /viewing as/i);
+  await assert.rejects(h.publish.handler(previewing, { ...args, expectedVersion: 1, viewId: id }), /viewing as/i);
 });
