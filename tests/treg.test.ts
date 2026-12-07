@@ -64,7 +64,7 @@ test("Hunter via treg: a verified hit is found, a miss or an invalid address is 
   const hitHeaders = { "X-Treg-Call-Id": "c_3", "X-Treg-Cost-Micro": "4500" };
   assert.deepEqual(
     await findWorkEmailViaTreg({ ...opts, fetchImpl: stub(200, { data: { email: "Bo@A.com", verification: { status: "valid" } } }, hitHeaders) }),
-    { email: "bo@a.com", status: "found", provider: "treg:hunter", costMicro: 4500, callId: "c_3" },
+    { email: "bo@a.com", status: "found", provider: "treg:hunter", costMicro: 4500, callId: "c_3", verdict: "valid" },
   );
   assert.equal((await findWorkEmailViaTreg({ ...opts, fetchImpl: stub(200, { data: { email: null } }) })).status, "not_found");
   assert.equal((await findWorkEmailViaTreg({ ...opts, fetchImpl: stub(404, { errors: [{ id: "not_found" }] }) })).status, "not_found");

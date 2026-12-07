@@ -1,4 +1,5 @@
 import { groundedThesisGrade } from "../convex/lib/conversations/facts.ts";
+import { EMAIL_LOOKUP_MAX_COST_USD, EMAIL_LOOKUP_MAX_VERIFIED_ADDRESSES, EMAIL_PATTERNS, emailGuesses, findVerifiedWorkEmail } from "../convex/lib/emailFinder.ts";
 import { canReserveNetwork, needsNetworkHistory, NETWORK_STALE_MS } from "../convex/lib/linkedin/networkMap.ts";
 import { companySize, warmPaths } from "../convex/lib/linkedin/warmPaths.ts";
 import assert from "node:assert/strict";
@@ -632,4 +633,57 @@ test("thesis suggestions require a buyer quote and never carry an applied grade"
     assert.deepEqual(proposal, { status, evidence: quote });
     assert.equal(groundedThesisGrade({ thesisGrade: { status, evidence: quote } }, { ...c, thesis: null, theirText: quote }), null);
   }, settings);
+});
+
+test("an email lookup verifies at most three addresses, never one twice, and guesses only a learned pattern", async () => {
+  const old = process.env.TREG_PAID_CALLS;
+  process.env.TREG_PAID_CALLS = "on";
+  try {
+    await hegel.testAsync(async (tc) => {
+      const guesses = emailGuesses("Jane Brown", "paving.example").map((g) => g.email);
+      const addresses = [...guesses, "jb@paving.example"];
+      const known = tc.draw(gs.sampledFrom([...EMAIL_PATTERNS, "none"]));
+      const mv = new Map(addresses.map((a) => [a, tc.draw(gs.sampledFrom(["ok", "invalid", "catch_all"]))]));
+      const bb = new Map(addresses.map((a) => [a, tc.draw(gs.sampledFrom(["deliverable", "undeliverable"]))]));
+      const getleads = tc.draw(gs.sampledFrom(["down", "miss", ...addresses]));
+      const hunter = tc.draw(gs.sampledFrom(["miss", ...addresses]));
+      const hunterStatus = tc.draw(gs.sampledFrom(["valid", "accept_all", "unknown", "invalid", "none"]));
+      const free = tc.draw(gs.booleans()), paid = tc.draw(gs.booleans());
+      const calls: Array<{ endpoint: string; email: string }> = [];
+      const learned: string[] = [];
+      let spentUsd = 0;
+      const fetchImpl = (async (url: string | URL | Request) => {
+        const u = new URL(String(url)), endpoint = u.pathname.split("/call/")[1], email = u.searchParams.get("email") ?? "";
+        calls.push({ endpoint, email });
+        if (endpoint.startsWith("millionverifier")) { spentUsd += 0.00178; return Response.json({ result: mv.get(email) }); }
+        if (endpoint.startsWith("bounceban")) { spentUsd += 0.004; return Response.json({ status: "success", result: bb.get(email) }); }
+        if (endpoint.startsWith("getleadsio")) return getleads === "down" ? new Response("down", { status: 503 }) : Response.json({ results: [getleads === "miss" ? { success: false } : { success: true, email: getleads }] });
+        if (hunter === "miss") return Response.json({}, { status: 404 });
+        spentUsd += 0.0245;
+        return Response.json({ data: { email: hunter, verification: hunterStatus === "none" ? null : { status: hunterStatus } } });
+      }) as typeof fetch;
+      const result = await findVerifiedWorkEmail({ token: "t", fullName: "Jane Brown", domain: "paving.example", meta: { customer: "org" }, knownPattern: known === "none" ? undefined : known, fetchImpl,
+        learn: async (p) => { learned.push(p); }, allowFreeFinder: async () => free, allowPaidFinder: async () => paid, receipt: async () => {} });
+      const verified = calls.filter((c) => c.endpoint.startsWith("millionverifier")).map((c) => c.email);
+      assert.ok(verified.length <= EMAIL_LOOKUP_MAX_VERIFIED_ADDRESSES);
+      assert.equal(new Set(verified).size, verified.length, "an address is verified once per lookup");
+      const resolved = calls.filter((c) => c.endpoint.startsWith("bounceban")).map((c) => c.email);
+      assert.equal(new Set(resolved).size, resolved.length, "an address goes to BounceBan once per lookup");
+      assert.ok(new Set([...verified, ...resolved]).size <= EMAIL_LOOKUP_MAX_VERIFIED_ADDRESSES);
+      if (result.email) {
+        const live = verified.includes(result.email) ? (mv.get(result.email) === "ok" || (mv.get(result.email) === "catch_all" && bb.get(result.email) === "deliverable")) : resolved.includes(result.email) ? bb.get(result.email) === "deliverable" : true;
+        assert.ok(live, "an address a verifier rejected in this lookup is never returned");
+      } else assert.deepEqual(learned, [], "nothing is learned from a lookup that found nothing");
+      const hunterCatchAll = calls.some((c) => c.endpoint.startsWith("hunter")) && hunterStatus === "accept_all" ? hunter : null;
+      for (const c of calls.filter((c) => c.endpoint.startsWith("bounceban"))) {
+        assert.ok(verified.includes(c.email) ? mv.get(c.email) === "catch_all" : c.email === hunterCatchAll, "BounceBan runs only on a catch-all verdict");
+      }
+      const firstFinder = calls.findIndex((c) => !c.endpoint.includes("email.verify"));
+      const before = (firstFinder < 0 ? calls : calls.slice(0, firstFinder)).filter((c) => c.endpoint.startsWith("millionverifier")).map((c) => c.email);
+      assert.deepEqual(before, known === "none" ? [] : [emailGuesses("Jane Brown", "paving.example", known)[0].email], "only a learned pattern's guess precedes the finders");
+      assert.ok(spentUsd <= EMAIL_LOOKUP_MAX_COST_USD);
+      assert.equal(result.paid === true, result.provider === "treg:hunter");
+      assert.equal(Boolean(result.email), result.emailStatus === "valid", "only a valid address is returned");
+    }, settings);
+  } finally { if (old === undefined) delete process.env.TREG_PAID_CALLS; else process.env.TREG_PAID_CALLS = old; }
 });

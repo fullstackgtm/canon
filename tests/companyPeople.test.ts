@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classifyPerson, findCompanyPeople, signedReviewReplies, type PeoplePorts } from "../convex/lib/tam/companyPeople.ts";
-import { findVerifiedWorkEmail, guessAndVerifyEmail, type EmailPattern, type VerifiedEmail } from "../convex/lib/emailFinder.ts";
+import { findVerifiedWorkEmail, type EmailPattern } from "../convex/lib/emailFinder.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
 const context = { companyType: "Paving contractor", whatYouSell: "Estimating software", buyerTitles: ["Project director"], departments: ["Estimating", "Operations", "Engineering"] };
@@ -58,43 +58,95 @@ test("suppressed names, existing contacts and rejected writes are free; only qua
 test("review replies require a signed full name and preserve the owner's quote", () => {
   assert.deepEqual(signedReviewReplies([{ text: "We appreciate it!\nJane Brown", url: "https://maps.google.com/review" }, { text: "Thank you for visiting", url: "https://maps.google.com/review" }, { text: "Thanks!\nJane", url: "https://maps.google.com/review" }]), [{ fullName: "Jane Brown", title: "Owner", url: "https://maps.google.com/review", quote: "We appreciate it!\nJane Brown" }]);
 });
-test("email waterfall learns a verified domain pattern and uses it first for the next person; catch-all is never sendable", async () => {
-  let knownPattern: EmailPattern | undefined;
-  const seen: string[] = [];
-  const verify = async (email: string): Promise<VerifiedEmail> => { seen.push(email); return { email: email.split("@")[0] === "abrown" ? email : null, emailStatus: email.startsWith("a") && email.split("@")[0] === "abrown" ? "valid" : "invalid", provider: "treg:millionverifier" }; };
-  const first = await guessAndVerifyEmail({ fullName: "Ada Brown", domain: "paving.example", verify, find: async () => { throw new Error("Finder must be last"); }, learn: async (p) => { knownPattern = p; } });
-  assert.equal(first.email, "abrown@paving.example"); assert.equal(knownPattern, "flast");
-  seen.length = 0;
-  const second = await guessAndVerifyEmail({ fullName: "Amy Brown", domain: "paving.example", knownPattern, verify, find: async () => null, learn: async () => {} });
-  assert.deepEqual([second.email, seen], ["abrown@paving.example", ["abrown@paving.example"]]);
-  const catchAll = await guessAndVerifyEmail({ fullName: "Sam Brown", domain: "paving.example", verify: async () => ({ email: null, emailStatus: "catch_all", provider: "treg:bounceban" }), find: async () => null, learn: async () => {} });
-  assert.deepEqual(catchAll, { email: null, emailStatus: "catch_all", provider: "treg:millionverifier" });
+/** A treg fake for the email waterfall: verifier verdicts by address, the free finder's answer, and Hunter's. */
+function emailLookup(script: { known?: EmailPattern; verify?: Record<string, string>; bounceban?: Record<string, string>; getleads?: string | null | "down"; hunter?: { email: string; status?: string } | null; free?: boolean; paid?: boolean }) {
+  const calls: string[] = [], learned: string[] = [], receipts: Array<[string, number | null, boolean | undefined]> = [];
+  const fetchImpl = (async (url: string | URL | Request) => {
+    const u = new URL(String(url)), endpoint = u.pathname.split("/call/")[1], email = u.searchParams.get("email") ?? "";
+    calls.push(email ? `${endpoint.split(".")[0]}:${email}` : endpoint.split(".")[0]);
+    if (endpoint === "millionverifier.people.email.verify") return Response.json({ result: script.verify?.[email] ?? "invalid" });
+    if (endpoint === "bounceban.people.email.verify") return Response.json({ status: "success", result: script.bounceban?.[email] ?? "undeliverable" });
+    if (endpoint === "getleadsio.people.enrich.from_person") return script.getleads === "down" ? new Response("upstream down", { status: 503 }) : Response.json({ results: [script.getleads ? { success: true, email: script.getleads } : { success: false }] });
+    if (!script.hunter) return Response.json({ errors: [{ id: "not_found" }] }, { status: 404 });
+    return Response.json({ data: { email: script.hunter.email, verification: script.hunter.status ? { status: script.hunter.status } : null } }, { headers: { "X-Treg-Cost-Micro": "24500" } });
+  }) as typeof fetch;
+  const run = () => findVerifiedWorkEmail({ token: "fixture", fullName: "Jane Brown", domain: "paving.example", meta: { customer: "org" }, knownPattern: script.known, fetchImpl,
+    learn: async (p) => { learned.push(p); }, allowFreeFinder: async () => script.free ?? true, allowPaidFinder: async () => script.paid ?? true,
+    receipt: async (endpoint, r, hit) => { receipts.push([endpoint.split(".")[0], r.costMicro, hit]); } });
+  return { run, calls, learned, receipts };
+}
+async function withPaidCalls(fn: () => Promise<void>) {
+  const old = process.env.TREG_PAID_CALLS;
+  process.env.TREG_PAID_CALLS = "on";
+  try { await fn(); } finally { if (old === undefined) delete process.env.TREG_PAID_CALLS; else process.env.TREG_PAID_CALLS = old; }
+}
+
+test("email lookup stays offline with paid calls off", async () => {
+  const old = process.env.TREG_PAID_CALLS;
+  delete process.env.TREG_PAID_CALLS;
+  try {
+    const lookup = emailLookup({ known: "flast" });
+    assert.deepEqual(await lookup.run(), { email: null, emailStatus: "not_checked", provider: "treg:millionverifier" });
+    assert.deepEqual(lookup.calls, []);
+  } finally { if (old !== undefined) process.env.TREG_PAID_CALLS = old; }
 });
 
-test("shared email HTTP path stays offline with paid calls off, upgrades a catch-all only after verification, and marks Hunter hits paid", async () => {
-  const oldPaid = process.env.TREG_PAID_CALLS;
-  const calls: string[] = [], patterns: string[] = [];
-  const opts = { token: "fixture", fullName: "Jane Brown", domain: "paving.example", meta: { customer: "org" }, learn: async (p: EmailPattern) => { patterns.push(p); }, allowFreeFinder: async () => false, allowPaidFinder: async () => false, receipt: async () => {}, fetchImpl: (async (url: string | URL | Request) => {
-    const endpoint = String(url).split("/call/")[1].split("?")[0]; calls.push(endpoint);
-    return new Response(JSON.stringify(endpoint === "millionverifier.people.email.verify" ? { result: "catch_all" } : { status: "success", result: "deliverable", is_accept_all: false }), { status: 200 });
-  }) as typeof fetch };
-  try {
-    delete process.env.TREG_PAID_CALLS;
-    assert.deepEqual(await findVerifiedWorkEmail(opts), { email: null, emailStatus: "not_checked", provider: "treg:millionverifier" });
-    assert.deepEqual(calls, []);
-    process.env.TREG_PAID_CALLS = "on";
-    const result = await findVerifiedWorkEmail(opts);
-    assert.deepEqual(result, { email: "jane.brown@paving.example", emailStatus: "valid", provider: "treg:bounceban" });
-    assert.deepEqual(calls, ["millionverifier.people.email.verify", "bounceban.people.email.verify"]);
-    assert.deepEqual(patterns, ["first.last"]);
-    const hunter = await findVerifiedWorkEmail({ ...opts, allowPaidFinder: async () => true, fetchImpl: (async (url: string | URL | Request) => {
-      const u = new URL(String(url)), endpoint = u.pathname.split("/call/")[1];
-      if (endpoint === "hunter.people.email.find") return new Response(JSON.stringify({ data: { email: "jb@paving.example" } }), { status: 200 });
-      return new Response(JSON.stringify({ result: u.searchParams.get("email") === "jb@paving.example" ? "ok" : "invalid" }), { status: 200 });
-    }) as typeof fetch });
-    assert.deepEqual(hunter, { email: "jb@paving.example", emailStatus: "valid", provider: "treg:hunter", paid: true }, "a Hunter hit counts against the monthly allowance");
-  } finally { if (oldPaid === undefined) delete process.env.TREG_PAID_CALLS; else process.env.TREG_PAID_CALLS = oldPaid; }
-});
+test("a learned domain pattern costs one verification, and only the finders run when it misses", () => withPaidCalls(async () => {
+  const hit = emailLookup({ known: "flast", verify: { "jbrown@paving.example": "ok" } });
+  assert.deepEqual(await hit.run(), { email: "jbrown@paving.example", emailStatus: "valid", provider: "treg:millionverifier" });
+  assert.deepEqual([hit.calls, hit.learned], [["millionverifier:jbrown@paving.example"], ["flast"]]);
+
+  // A catch-all guess is never returned: the finders answer, and Hunter's answer teaches the domain its real pattern.
+  const miss = emailLookup({ known: "flast", verify: { "jbrown@paving.example": "catch_all" }, hunter: { email: "jane.brown@paving.example", status: "valid" } });
+  assert.deepEqual(await miss.run(), { email: "jane.brown@paving.example", emailStatus: "valid", provider: "treg:hunter", paid: true });
+  assert.deepEqual(miss.calls, ["millionverifier:jbrown@paving.example", "bounceban:jbrown@paving.example", "getleadsio", "hunter"]);
+  assert.deepEqual(miss.learned, ["first.last"]);
+}));
+
+test("without a pattern nothing is guessed: the free finder's answer is verified once, before any paid finder", () => withPaidCalls(async () => {
+  const free = emailLookup({ getleads: "Jane.Brown@paving.example", verify: { "jane.brown@paving.example": "ok" } });
+  assert.deepEqual(await free.run(), { email: "jane.brown@paving.example", emailStatus: "valid", provider: "treg:millionverifier" });
+  assert.deepEqual([free.calls, free.learned], [["getleadsio", "millionverifier:jane.brown@paving.example"], ["first.last"]]);
+
+  // A wrong free answer goes on to Hunter.
+  const wrong = emailLookup({ getleads: "jb@paving.example", hunter: { email: "jane@paving.example", status: "valid" } });
+  assert.equal((await wrong.run()).email, "jane@paving.example");
+  assert.deepEqual(wrong.calls, ["getleadsio", "millionverifier:jb@paving.example", "hunter"]);
+}));
+
+test("Hunter's own verdict stands; only an answer without one is verified", () => withPaidCalls(async () => {
+  const valid = emailLookup({ hunter: { email: "jane.brown@paving.example", status: "valid" } });
+  assert.deepEqual(await valid.run(), { email: "jane.brown@paving.example", emailStatus: "valid", provider: "treg:hunter", paid: true });
+  assert.deepEqual(valid.calls, ["getleadsio", "hunter"]);
+  assert.deepEqual(valid.receipts, [["getleadsio", 0, false], ["hunter", 24500, true]]);
+
+  // A catch-all answer skips MillionVerifier (Hunter already said it) and is resolved by BounceBan or not returned at all.
+  const acceptAll = emailLookup({ hunter: { email: "jane.brown@paving.example", status: "accept_all" }, bounceban: { "jane.brown@paving.example": "deliverable" } });
+  assert.deepEqual(await acceptAll.run(), { email: "jane.brown@paving.example", emailStatus: "valid", provider: "treg:hunter", paid: true });
+  assert.deepEqual(acceptAll.calls, ["getleadsio", "hunter", "bounceban:jane.brown@paving.example"]);
+  const unresolved = emailLookup({ hunter: { email: "jane.brown@paving.example", status: "accept_all" } });
+  assert.deepEqual(await unresolved.run(), { email: null, emailStatus: "catch_all", provider: "treg:millionverifier" }, "an unresolved catch-all is never saved");
+
+  // Hunter's stored "valid" does not override a live rejection of the same address earlier in this lookup.
+  const rejected = emailLookup({ known: "first.last", verify: { "jane.brown@paving.example": "invalid" }, hunter: { email: "jane.brown@paving.example", status: "valid" } });
+  assert.deepEqual(await rejected.run(), { email: null, emailStatus: "invalid", provider: "treg:millionverifier" });
+  assert.deepEqual([rejected.calls, rejected.learned], [["millionverifier:jane.brown@paving.example", "getleadsio", "hunter"], []]);
+
+  const unverified = emailLookup({ hunter: { email: "jane.brown@paving.example", status: "unknown" }, verify: { "jane.brown@paving.example": "ok" } });
+  assert.equal((await unverified.run()).emailStatus, "valid");
+  assert.deepEqual(unverified.calls, ["getleadsio", "hunter", "millionverifier:jane.brown@paving.example"]);
+}));
+
+test("a free finder outage is filed as a $0 miss and Hunter still answers; a Hunter miss is free", () => withPaidCalls(async () => {
+  const down = emailLookup({ getleads: "down", hunter: { email: "jane.brown@paving.example", status: "valid" } });
+  assert.equal((await down.run()).email, "jane.brown@paving.example");
+  assert.deepEqual(down.receipts, [["getleadsio", 0, false], ["hunter", 24500, true]]);
+
+  const none = emailLookup({ hunter: null });
+  assert.deepEqual(await none.run(), { email: null, emailStatus: "invalid", provider: "treg:millionverifier" });
+  assert.deepEqual(none.calls, ["getleadsio", "hunter"]);
+  assert.deepEqual(none.receipts, [["getleadsio", 0, false], ["hunter", 0, false]], "a Hunter miss settles the paid reservation unspent");
+}));
 
 const handlers = loadConvex(["companyPeople.ts"], {
   "lib.ts": (real) => ({ ...real, getCurrentUser: async () => ({ _id: "user", orgId: "org", role: "admin" }) }),
