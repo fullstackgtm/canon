@@ -18,6 +18,13 @@ export function splitFullName(fullName: string): { first: string; last: string }
 }
 
 export const EMAIL_PATTERNS = ["first.last", "flast", "first", "firstlast", "firstl", "first_last", "last"] as const;
+const VERIFY_COST_USD = 0.00178;
+const CATCH_ALL_COST_USD = 0.004;
+const HUNTER_COST_USD = 0.25;
+
+// At most one pass over the guesses, then verification of one finder result.
+export const EMAIL_LOOKUP_MAX_COST_USD = (EMAIL_PATTERNS.length + 1) * (VERIFY_COST_USD + CATCH_ALL_COST_USD) + HUNTER_COST_USD;
+
 export type EmailPattern = typeof EMAIL_PATTERNS[number];
 export type VerifiedEmail = { email: string | null; emailStatus: "valid" | "catch_all" | "invalid" | "not_checked"; provider: EmailResult["provider"]; callId?: string; /** A Hunter hit: it spent a slot of the monthly allowance. */ paid?: boolean };
 const namePart = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z]/g, "");
@@ -76,7 +83,7 @@ export async function findVerifiedWorkEmail(opts: {
   const result = await guessAndVerifyEmail({ ...opts,
     verify: async (email, catchAll) => {
       const endpoint = catchAll ? "bounceban.people.email.verify" : "millionverifier.people.email.verify";
-      const res = await tregCall({ ...opts, endpoint, query: catchAll ? { email } : { email, timeout: "5" }, timeoutMs: timeout(), maxCostUsd: catchAll ? 0.004 : 0.00178, onResponse: (r) => opts.receipt(endpoint, r) });
+      const res = await tregCall({ ...opts, endpoint, query: catchAll ? { email } : { email, timeout: "5" }, timeoutMs: timeout(), maxCostUsd: catchAll ? CATCH_ALL_COST_USD : VERIFY_COST_USD, onResponse: (r) => opts.receipt(endpoint, r) });
       if (res.status !== 200) throw new Error("Email verification unavailable.");
       const body = res.body as { result?: string; status?: string; is_accept_all?: boolean };
       const valid = catchAll ? body.status === "success" && body.result === "deliverable" : body.result === "ok";
@@ -125,7 +132,7 @@ export async function findWorkEmailViaTreg(opts: {
     idempotencyKey: opts.idempotencyKey,
     timeoutMs: opts.timeoutMs,
     // One Hunter search credit is a few cents; refuse anything far above that.
-    maxCostUsd: 0.25,
+    maxCostUsd: HUNTER_COST_USD,
     baseUrl: opts.baseUrl,
     fetchImpl: opts.fetchImpl,
   });

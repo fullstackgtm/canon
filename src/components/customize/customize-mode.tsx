@@ -6,6 +6,7 @@ import { SuggestedPrompt, usePromptSuggestions, type SuggestionCache } from "./s
 import { IntegrationGate } from "@/components/integration-gate";
 import { DEFAULT_IMAGE_REQUEST } from "../../../recipes/imageReferences";
 import { useReferenceImages } from "./use-reference-images";
+import type { ScopeRecord } from "./scope-tier";
 
 /**
  * Customize mode (prototype): the pencil in the lower-right dock. Hover it for what this page can change; click it and the
@@ -16,7 +17,7 @@ import { useReferenceImages } from "./use-reference-images";
  * A page that knows how to change itself registers an adapter (the deal page does, from its recipe). On any other page
  * a comment is kept as a request.
  */
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import { usePathname, useSearchParams } from "next/navigation";
@@ -51,9 +52,25 @@ export type CustomizeAdapter = {
   saved: { state: "saving" | "saved" | "blocked" | "failed"; message?: string } | null;
 };
 
-type Ctx = { suggestionCache: SuggestionCache | null; workflow: (WorkflowProposal & { model: string; ms: number }) | null; setWorkflow: (value: (WorkflowProposal & { model: string; ms: number }) | null) => void; customizing: boolean; setCustomizing: (on: boolean) => void; adapter: CustomizeAdapter | null; setAdapter: (a: CustomizeAdapter | null) => void };
+type Ctx = {
+  suggestionCache: SuggestionCache | null; workflow: (WorkflowProposal & { model: string; ms: number }) | null; setWorkflow: (value: (WorkflowProposal & { model: string; ms: number }) | null) => void;
+  customizing: boolean; setCustomizing: (on: boolean) => void; adapter: CustomizeAdapter | null; setAdapter: (a: CustomizeAdapter | null) => void;
+  /** The record the page shows, which the composer's "This record" tier acts on; a record page's Actions & rules registers it. */
+  record: ScopeRecord | null; setRecord: Dispatch<SetStateAction<ScopeRecord | null>>;
+};
 const CustomizeContext = createContext<Ctx | null>(null);
 export const useCustomizeMode = () => useContext(CustomizeContext);
+
+/** A record page names its record to the pencil while it is mounted; the last one mounted wins, and leaving clears only its own. */
+export function useScopeRecord(record: ScopeRecord | null) {
+  const set = useCustomizeMode()?.setRecord;
+  const { object, id, title, label } = record ?? {};
+  useEffect(() => {
+    if (!set || !object || !id) return;
+    set({ object, id, title, label });
+    return () => set((current) => (current?.object === object && current.id === id ? null : current));
+  }, [set, object, id, title, label]);
+}
 
 /** A page registers how it changes itself while it is mounted. */
 /** Whether two boxes sit in the same place at the same size. */
@@ -79,6 +96,7 @@ export function CustomizeProvider({ children }: { children: ReactNode }) {
   const [customizing, setCustomizing] = useState(false);
   const [workflow, setWorkflow] = useState<(WorkflowProposal & { model: string; ms: number }) | null>(null);
   const [adapter, setAdapter] = useState<CustomizeAdapter | null>(null);
+  const [record, setRecord] = useState<ScopeRecord | null>(null);
   const pathname = usePathname();
   const searchParams = useSearchParams();
   useEffect(() => {
@@ -92,7 +110,7 @@ export function CustomizeProvider({ children }: { children: ReactNode }) {
     return () => cancelAnimationFrame(frame);
   }, [pathname, searchParams]);
   return (
-    <CustomizeContext.Provider value={{ suggestionCache, workflow, setWorkflow, customizing, setCustomizing, adapter, setAdapter }}>
+    <CustomizeContext.Provider value={{ suggestionCache, workflow, setWorkflow, customizing, setCustomizing, adapter, setAdapter, record, setRecord }}>
       {children}
       {customizing && <CustomizeOverlay />}
     </CustomizeContext.Provider>

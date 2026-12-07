@@ -168,12 +168,20 @@ test("a save runs the draft's evals in the runtime, and failing ones stop it unt
     source: { kind: "github-public", owner: "fsgtm", repo: "recipes", ref: "v3.0.0", sha: "a".repeat(40) }, installedBy: "user", installedAt: 1, status: "installed",
   });
   const { recipeId } = await fnOf(w.fn, "copyOf")(w.ctx, { recipeId: "@fsgtm/velocity-deal" }, velocity);
-  const looser = (await w.fn.editor.handler(w.ctx, { recipeId })).markdown.replace("| emailMaxWords | int | 60 |", "| emailMaxWords | int | 80 |");
+  const base = (await w.fn.editor.handler(w.ctx, { recipeId })).markdown;
+  const looser = base.replace("| emailMaxWords | int | 60 |", "| emailMaxWords | int | 80 |");
 
   const blocked = await w.fn.save.handler(w.ctx, { recipeId, markdown: looser, baseRevision: 1 });
   assert.deepEqual(plain({ blocked: blocked.blocked, changed: blocked.changed, failing: blocked.evals.filter((e: { ok: boolean }) => !e.ok).map((e: { name: string }) => e.name), of: blocked.evals.length }),
     { blocked: true, changed: false, failing: ["70 words is too long"], of: 6 });
   assert.equal(w.db.rows("recipeMarkdownRevisions").length, 1, "nothing saved");
+
+  await w.recipes.enableContribution.handler(w.ctx, { point: "deal.page", recipeId, key: "page" });
+  await w.fn.savePersonal.handler(w.ctx, { object: "deal", recipeId, markdown: looser, baseMarkdown: base, layerRevision: 0 });
+  const promotion = { layerId: w.db.rows("pageLayers")[0]._id, target: { kind: "role", roleKey: "rep" } };
+  assert.equal((await w.fn.promote.handler(w.ctx, promotion)).blocked, true);
+  assert.equal(w.db.rows("rolePageLayers").length, 0);
+  assert.equal(w.db.rows("pageLayers").length, 1);
 
   const anyway = await w.fn.save.handler(w.ctx, { recipeId, markdown: looser, baseRevision: 1, acceptFailingEvals: true });
   assert.deepEqual([anyway.blocked, anyway.revision], [false, 2]);
@@ -325,4 +333,85 @@ test("workflow context resolves personal markdown and refuses agents", async () 
   assert.equal(context.pages.find((p: { target: string }) => p.target === "contact").layerRevision, 1);
   const agent = loadConvex(["workspaceRecipes.ts"], { "recipes.ts": (real) => ({ ...real, callerOf: async () => ({ user, agent: { id: "agent" } }) }) });
   await assert.rejects(agent["workspaceRecipes.ts"].workflowBases.handler(w.ctx, {}), /Sign in/);
+});
+
+test("role promotion applies only to the destination role, keeps personal precedence and can be reset", async () => {
+  let viewer = user;
+  let agent: string | null = null;
+  const roleMods = loadConvex(["workspaceRecipes.ts", "recipes.ts", "lib/recipes.ts"], {
+    "lib.ts": (real) => ({ ...real, getCurrentUser: async () => viewer, requireUser: async () => viewer, agentClientOf: async () => agent }),
+  });
+  const w = workspace(roleMods);
+  const jordan = { ...user, _id: "jordan", name: "Jordan", role: "rep", isActive: true };
+  const ae = { ...jordan, _id: "ae", role: "role_aes" };
+  await w.db.insert("orgRoles", { orgId: user.orgId, key: ae.role, name: "AEs", base: "rep", capabilities: [] });
+  await w.db.insert("users", jordan);
+  await w.db.insert("users", ae);
+  const teammate = { ...jordan, _id: "teammate", name: "Avery" };
+  await w.db.insert("users", teammate);
+  const base = FIRST_PARTY_MARKDOWN["canon-base"];
+  const { apply } = await import("../recipes/md/edit.ts");
+  const edit = apply(base, { op: "setCollapsed", object: "account", section: { component: "history" }, collapsed: true });
+  assert.ok("markdown" in edit);
+  const add = apply(edit.markdown, { op: "addPage", slug: "ae-pipeline", title: "AE pipeline", icon: "chart" });
+  assert.ok("markdown" in add);
+  viewer = jordan;
+  await w.fn.savePersonal.handler(w.ctx, { object: "account", recipeId: "canon-base", markdown: add.markdown, baseMarkdown: base, layerRevision: 0 });
+  const args = { layerId: w.db.rows("pageLayers")[0]._id, target: { kind: "role", roleKey: ae.role } };
+  const previewArgs = { layerId: args.layerId, promoteTarget: args.target };
+  assert.equal(await w.fn.previewPromote.handler(w.ctx, previewArgs), null);
+  await assert.rejects(w.fn.promote.handler(w.ctx, args), /admin or manager/);
+
+  viewer = { ...user, role: "manager" };
+  agent = "automation";
+  assert.equal(await w.fn.previewPromote.handler(w.ctx, previewArgs), null);
+  await assert.rejects(w.fn.promote.handler(w.ctx, args), /admin or manager/);
+  agent = null;
+  await assert.rejects(w.fn.promote.handler(w.ctx, { ...args, target: { kind: "role", roleKey: "role_elsewhere" } }), /no role/);
+  const preview = await w.fn.previewPromote.handler(w.ctx, previewArgs);
+  assert.deepEqual(plain(preview.previews), [{
+    roleKey: ae.role, roleName: "AEs", memberCount: 1, allowedActions: [], hiddenActions: [], readOnlyFields: [], hiddenFields: [],
+  }]);
+  await assert.rejects(w.fn.promote.handler(w.ctx, { ...args, stamp: "stale" }), /changed/);
+  assert.equal((await w.fn.promote.handler(w.ctx, { ...args, stamp: preview.stamp })).blocked, false);
+  assert.deepEqual(w.db.rows("pageLayers").map((layer) => layer._id), [args.layerId]);
+  assert.equal(w.db.rows("rolePageLayers")[0].note, "Promoted from Jordan");
+  assert.equal(w.db.rows("operationAuditLog")[0].operation, "page_layer.promote_to_role");
+
+  const history = async () => (await w.recipes.recordPage.handler(w.ctx, { object: "account" })).sections.find((section: { component: string }) => section.component === "history");
+  assert.notEqual((await history()).collapsed, true, "the manager's workspace page is unchanged");
+  assert.equal(await w.recipes.workspacePage.handler(w.ctx, { slug: "ae-pipeline" }), null);
+  viewer = jordan;
+  assert.equal((await history()).collapsed, true, "the author keeps their original personal page");
+  viewer = teammate;
+  assert.notEqual((await history()).collapsed, true, "another rep outside the destination role keeps the workspace page");
+  viewer = ae;
+  assert.equal((await history()).collapsed, true);
+  assert.ok((await w.recipes.workspacePages.handler(w.ctx, {})).some((page: { slug: string }) => page.slug === "ae-pipeline"));
+  assert.equal((await w.recipes.workspacePage.handler(w.ctx, { slug: "ae-pipeline" })).title, "AE pipeline");
+  const personal = apply(add.markdown, { op: "setCollapsed", object: "account", section: { component: "history" }, collapsed: false });
+  assert.ok("markdown" in personal);
+  await w.fn.savePersonal.handler(w.ctx, { object: "account", recipeId: "canon-base", markdown: personal.markdown, baseMarkdown: base, layerRevision: 0 });
+  assert.notEqual((await history()).collapsed, true, "the AE's personal layer takes precedence");
+
+  const aeLayer = w.db.rows("pageLayers").find((layer) => layer.userId === ae._id);
+  assert.ok(aeLayer);
+  viewer = user;
+  const promoted = await w.fn.promote.handler(w.ctx, { layerId: aeLayer._id, target: args.target });
+  assert.equal(promoted.conflict, false);
+  assert.equal(promoted.blocked, false);
+  assert.deepEqual(w.db.rows("pageLayers").map((layer) => layer._id), [args.layerId], "an author covered by the role page no longer needs a personal version");
+  viewer = ae;
+  assert.notEqual((await history()).collapsed, true, "the updated role page carries the promoted AE edit");
+
+  const roleVersion = w.db.rows("rolePageLayers")[0];
+  const reset = { layerId: roleVersion._id, revision: roleVersion.revision };
+  await assert.rejects(w.fn.resetRole.handler(w.ctx, reset));
+  viewer = { ...ae, orgId: "different" };
+  assert.notEqual((await history()).collapsed, true, "an identical role key in another workspace has no effect");
+  viewer = user;
+  await w.fn.resetRole.handler(w.ctx, reset);
+  viewer = ae;
+  assert.equal(await w.recipes.workspacePage.handler(w.ctx, { slug: "ae-pipeline" }), null);
+  assert.deepEqual(w.db.rows("pageLayers").map((layer) => layer._id), [args.layerId], "reset leaves the original author's version in place");
 });

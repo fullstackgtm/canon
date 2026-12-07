@@ -55,6 +55,7 @@ test("mounting the Ask Canon connection prompt waits for a click to start device
 
   stubs["@/lib/background-activity"] = { formatRelativeTime: () => "" };
   stubs["@/lib/ask-canon-threads"] = load("../src/lib/ask-canon-threads.ts");
+  stubs["@/lib/open-ask-canon"] = load("../src/lib/open-ask-canon.ts");
   stubs["@/app/dashboard/integrations/chatgpt-card"] = load("../src/app/dashboard/integrations/chatgpt-card.tsx");
   const { AskCanon } = load("../src/components/shell/ask-canon.tsx");
   renderToStaticMarkup(createElement(AskCanon));

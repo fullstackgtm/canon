@@ -44,6 +44,15 @@ export const regenerate = action({
   },
 });
 
+export const regenerateFor = internalAction({
+  args: { orgId: v.id("organizations"), userId: v.id("users"), streamId: v.string() },
+  handler: async (ctx, args): Promise<{ started: boolean; connected: boolean }> => {
+    const caller = await ctx.runQuery(internal.dealPlays.principalCaller, { orgId: args.orgId, userId: args.userId });
+    if (!caller) throw new ConvexError("The rule's approver is no longer a workspace member");
+    return startState(ctx, caller, args.streamId, true);
+  },
+});
+
 export const generate = internalAction({
   args: { orgId: v.id("organizations"), userId: v.id("users"), streamId: v.string() },
   handler: async (ctx, args): Promise<null> => {

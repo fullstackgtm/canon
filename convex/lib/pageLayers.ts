@@ -8,9 +8,10 @@ import { parseRecipe } from "../../recipes/md/parse.ts";
 import { enabledFor, orgRecipe } from "./recipes";
 import { apply } from "../../recipes/md/edit.ts";
 import { isCustomObjectName } from "../../modules/kernel/reportLanguage.ts";
-import { merge3 } from "../../recipes/merge.ts";
+import { conflictsIn, merge3, resolveConflict } from "../../recipes/merge.ts";
 
 export type PageTarget = { point: string; key: string };
+export const objectForTarget = (target: PageTarget) => target.point === "workspace.pages" ? target.key : target.point.split(".")[0];
 export function workspacePagesInLayer(layer: Pick<Doc<"pageLayers">, "target" | "markdown" | "baseMarkdown">) {
   const base = new Set(parseRecipe(layer.baseMarkdown).recipe.workspacePages?.map((p) => p.slug));
   return (parseRecipe(layer.markdown).recipe.workspacePages ?? []).filter((p) =>
@@ -23,6 +24,12 @@ export const ownLayers = (ctx: Pick<QueryCtx, "db">, user: Doc<"users">) => ctx.
   .withIndex("by_orgId_and_userId_and_target_point_and_target_key", (q) => q.eq("orgId", user.orgId).eq("userId", user._id)).take(20);
 export const ownLayer = (ctx: Pick<QueryCtx, "db">, user: Doc<"users">, target: PageTarget) => ctx.db.query("pageLayers")
   .withIndex("by_orgId_and_userId_and_target_point_and_target_key", (q) => q.eq("orgId", user.orgId).eq("userId", user._id).eq("target.point", target.point).eq("target.key", target.key)).unique();
+
+export const MAX_ROLE_PAGES = 20;
+export const roleLayers = (ctx: Pick<QueryCtx, "db">, orgId: Id<"organizations">, roleKey: string) => ctx.db.query("rolePageLayers")
+  .withIndex("by_orgId_and_roleKey_and_target_point_and_target_key", (q) => q.eq("orgId", orgId).eq("roleKey", roleKey)).take(MAX_ROLE_PAGES);
+export const roleLayer = (ctx: Pick<QueryCtx, "db">, orgId: Id<"organizations">, roleKey: string, target: PageTarget) => ctx.db.query("rolePageLayers")
+  .withIndex("by_orgId_and_roleKey_and_target_point_and_target_key", (q) => q.eq("orgId", orgId).eq("roleKey", roleKey).eq("target.point", target.point).eq("target.key", target.key)).unique();
 
 function withRecordPage(markdown: string, target?: PageTarget) {
   if (target?.point !== "workspace.pages" || !isCustomObjectName(target.key)) return markdown;
@@ -52,10 +59,45 @@ export function rebaseLayer(layer: Pick<Doc<"pageLayers">, "baseMarkdown" | "mar
   return { markdown: merged.conflicts ? layer.markdown : merged.text, conflict: merged.conflicts > 0, merge: merged.text };
 }
 
-export async function personalPage(ctx: Pick<QueryCtx, "db">, user: Doc<"users">, target: PageTarget, recipeId: string) {
-  const layer = await ownLayer(ctx, user, target);
-  if (!layer) return null;
-  const base = await pageBase(ctx, user.orgId, recipeId, target);
-  const resolved = rebaseLayer(layer, base.markdown);
-  return { ...resolved, basePages: (parseRecipe(base.markdown).recipe.workspacePages ?? []).map((p) => p.slug), layerId: layer._id, revision: layer.revision, recipe: fromManifest(toManifest(parseRecipe(resolved.markdown).recipe)) };
+function resolvedMarkdown(layer: Pick<Doc<"pageLayers">, "baseMarkdown" | "markdown">, base: string) {
+  const { merge, conflict } = rebaseLayer(layer, base);
+  return { conflict, markdown: conflictsIn(merge).reduceRight((markdown, _, i) => resolveConflict(markdown, i, "ours"), merge) };
+}
+
+export async function rolePageBase(ctx: Pick<QueryCtx, "db">, orgId: Id<"organizations">, target: PageTarget, recipeId: string, layer: Doc<"rolePageLayers"> | null) {
+  const base = await pageBase(ctx, orgId, recipeId, target);
+  return { ...base, roleMarkdown: layer ? resolvedMarkdown(layer, base.markdown).markdown : base.markdown, hasRole: layer !== null };
+}
+
+export async function viewerRoleBase(ctx: Pick<QueryCtx, "db">, user: Doc<"users">, target: PageTarget, recipeId: string) {
+  const direct = await roleLayer(ctx, user.orgId, user.role, target);
+  const base = await rolePageBase(ctx, user.orgId, target, recipeId, direct);
+  if (direct || target.point !== "workspace.pages" || isListPage(target.key) || isCustomObjectName(target.key)) return base;
+  if (parseRecipe(base.markdown).recipe.workspacePages?.some((page) => page.slug === target.key)) return base;
+  const source = (await roleLayers(ctx, user.orgId, user.role)).find((layer) => workspacePagesInLayer(layer).some((page) => page.slug === target.key));
+  return source ? rolePageBase(ctx, user.orgId, source.target, source.recipeId, source) : base;
+}
+
+export async function viewerPageLayers(ctx: Pick<QueryCtx, "db">, user: Doc<"users">) {
+  const [role, personal] = await Promise.all([roleLayers(ctx, user.orgId, user.role), ownLayers(ctx, user)]);
+  return [{ layers: role, scope: "role" as const }, { layers: personal, scope: "viewer" as const }];
+}
+
+export async function layeredPage(ctx: Pick<QueryCtx, "db">, user: Doc<"users">, target: PageTarget, recipeId: string, scope: "viewer" | "role" = "viewer") {
+  const [role, personal] = await Promise.all([
+    roleLayer(ctx, user.orgId, user.role, target),
+    scope === "viewer" ? ownLayer(ctx, user, target) : null,
+  ]);
+  if (!role && !personal) return null;
+  const base = personal && !role ? await viewerRoleBase(ctx, user, target, recipeId) : await rolePageBase(ctx, user.orgId, target, recipeId, role);
+  const roleBased = base.hasRole || personal?.roleBased;
+  const resolved = personal ? (roleBased ? resolvedMarkdown(personal, base.roleMarkdown) : rebaseLayer(personal, base.roleMarkdown))
+    : { markdown: base.roleMarkdown, conflict: false };
+  const lower = personal ? [base.roleMarkdown, ...(roleBased ? [personal.baseMarkdown] : [])] : [base.markdown];
+  return {
+    ...resolved,
+    basePages: lower.flatMap((text) => (parseRecipe(text).recipe.workspacePages ?? []).map((p) => p.slug)),
+    layerId: personal?._id ?? null, revision: personal?.revision ?? 0,
+    recipe: fromManifest(toManifest(parseRecipe(resolved.markdown).recipe)),
+  };
 }

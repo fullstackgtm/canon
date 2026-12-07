@@ -328,6 +328,7 @@ function usePartyRecordBlocks(p: Page) {
       companyId: p.object === "contact" ? p.row.accountId || undefined : undefined },
     page: p.page, context: p.ctx,
     actions: (actions, host, control) => partyHeaderControls(p, actions, host, control?.menu),
+    refresh: () => p.refresh(),
   });
 }
 
@@ -350,7 +351,7 @@ function partyRenderers(p: Page, title: { aside?: ReactNode; extra?: ReactNode }
             {title.aside}
             {deleted && <p className="mt-1 text-sm text-destructive">Archived. Restore it to edit.</p>}
           </div>
-          <div className="record-header-actions">{held}{controls}<RunRule object={object} id={id} /></div>
+          <div className="record-header-actions">{held}{controls}<RunRule object={object} id={id} title={row.title} deleted={deleted} companyId={object === "contact" ? row.accountId || undefined : undefined} /></div>
         </div>
       );
     },

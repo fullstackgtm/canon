@@ -162,12 +162,12 @@ export const apply = internalMutation({
 
 /** `apply`, the one writer of a person's change to a deal's people: the deal page's actions and the deal's methods (objects.call). */
 export async function changeDealPeople(
-  ctx: MutationCtx, orgId: Id<"organizations">, userId: Id<"users">, streamId: string, cmd: DealPeopleCommand, crm?: string,
+  ctx: MutationCtx, orgId: Id<"organizations">, userId: Id<"users">, streamId: string, cmd: DealPeopleCommand, crm?: string, scope?: Access,
 ): Promise<EdgeResult> {
   const user = await memberInOrg(ctx, userId, orgId);
   const deal = user ? await dealOfStream(ctx, orgId, streamId) : null;
   if (!user || !deal) throw new ConvexError("Deal not found");
-  const access = await requireWriteAccess(ctx, user);
+  const access = scope ?? await requireWriteAccess(ctx, user);
   if (!dealVisible(access, deal) || !may(access, "deal", "edit") || !mayEdit(user, deal)) {
     throw new ConvexError("Only admins, managers and the deal's owner can change its people");
   }

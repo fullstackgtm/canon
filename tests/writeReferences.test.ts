@@ -17,10 +17,12 @@ const CHECKED = [
   // objects.write, writeScoped, and objects.writeFor through writeParty: the record page, the record API, the MCP record
   // tools, and an action's edit of a company or person (records.editRecord admits the patch's references with `op`).
   "convex/objects.ts#writeAs",
+  "convex/objects.ts#saveDealAsCaller", // Deal automation creation delegates to the same reference-checked writer.
   "convex/objects.ts#createBatchRows",
   "convex/objects.ts#createManyAdmitted", // scoped create batch admits each row before the shared single writer
   "convex/objects.ts#bulkAs", // a list's bulk edit (objects.bulk, bulkScoped)
   "convex/deals.ts#create", "convex/deals.ts#createAdmitted", // New deal, the API's and MCP's deal create (deals.createScoped)
+  "convex/automations.ts#perform", // A create_record checks references; create_task derives its links from the run.
   "convex/activityTargets.ts#logAsUser", // Log activity, POST /api/v1/activities, canon_activities log
   "convex/records.ts#bulkRegister", // a list's bulk edit of companies or people
   "convex/accountHierarchy.ts#changeFields", // an approved account hierarchy field fix, as the approver's own edit
@@ -34,7 +36,6 @@ const NOT_A_CALLER: Record<string, string> = {
   "convex/objects.ts#saveDealLinesAsCaller": "line items: their deal and product are checked by saveDealLinesAsCaller",
   "convex/objects.ts#lifecycle": "an archive or restore names no values",
   "convex/automations.ts#writeRecord": "an automation's action, as the rule's principal, with the values an admin saved on the rule",
-  "convex/automations.ts#perform": "an automation's task, as the rule's principal",
   "convex/calendarEvents.ts#logEvent": "calendar sync",
   "convex/granola.ts#purgeImported": "meeting sync",
   "convex/granola.ts#logMeeting": "meeting sync: records it matched from the meeting",

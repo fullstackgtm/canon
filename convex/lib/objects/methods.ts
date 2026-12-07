@@ -43,6 +43,8 @@ export type MethodDecl = {
   agent: "allowed" | "human";
   reason?: string;
   cost?: string;
+  /** An automation must authorize a workspace credit cap for this job. */
+  automationCredits?: true;
   stability: "preview" | "stable";
   since: string;
 };
@@ -206,14 +208,14 @@ export type JobKind = (typeof JOB_KINDS)[number];
 
 const job = { target: "record", kind: "write", latency: "job", risk: "write", agent: "allowed", stability: "preview", since: "2026-12-05" } as const;
 const contactFind = (kind: "email" | "phone", noun: string, unlocked: readonly string[], cost: string) => ({
-  ...job, access: { may: "edit", row: "visible", unlocked }, cost,
+  ...job, access: { may: "edit", row: "visible", unlocked }, cost, automationCredits: true,
   label: `Find ${noun}`,
   description: `Look up the person's ${noun} and write what is found onto them. Answers done with the lookup's result: found, not_found, already_has_${kind} or limit_reached.`,
   args: { type: "object", value: { accountId: field({ type: "ref", to: "companies" }, "The person's company") } },
 }) satisfies MethodDecl;
 
 const findPeople = {
-  ...job, capability: "imports.run",
+  ...job, capability: "imports.run", automationCredits: true,
   access: { may: "read", row: "visible", unrestricted: "reads", writes: { object: "contact", may: ["create", "edit"], unlocked: ["fullName", "title", "email", "emailStatus", "linkedinUrl"] } },
   label: "Find people",
   description: "Find up to five buyers at the company from its website and public sources, and add them as people. Starts a background run, or answers the run already going; read it with objects.job. The company needs a public website domain.",
@@ -240,7 +242,7 @@ export const CORE_METHODS = {
   account: { logActivity, findPeople, findPeopleStatus, related, dealRoles, duplicates, previewMerge, dismissDuplicates, setParent, merge: mergeInto("account", companies), undoMerge, activities },
   contact: {
     logActivity, related, duplicates, previewMerge, dismissDuplicates, linkAccount, unlinkAccount, makePrimaryAccount, merge: mergeInto("contact", people), undoMerge, activities,
-    findEmail: contactFind("email", "work email", ["email", "emailStatus"], "Billed only on a hit, within the workspace's daily and monthly lookup limits. A workspace that connected its own Deepline account is billed by Deepline first. A person who already has an email answers it without a lookup."),
+    findEmail: contactFind("email", "work email", ["email", "emailStatus"], "Billed only on a hit, within the workspace's daily and monthly lookup limits. For lookups a person starts, workspaces with a connected Deepline account use Deepline first. A person who already has an email answers it without a lookup."),
     findPhone: contactFind("phone", "phone number", ["phone"], "Billed only on a hit, within the workspace's daily and monthly phone lookup limits. A person who already has a phone answers it without a lookup."),
   },
   deal: { setRole, removeRole, logActivity, regenerateState, roles, replaceLineItems, applyLineItemsAmount, activities },

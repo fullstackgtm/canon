@@ -25,19 +25,21 @@ import { partyFieldValue as fieldValue } from "./lib/objects/validators";
 import { HANDOVER_CONTRACT, isHandedOver } from "./lib/objects/registerKept";
 // objects.ts imports this module too; these run only inside handlers, after both have loaded.
 import { fakeRowsWithStreams, handoverRefusal, KEPT_BY_REGISTER, partyFieldErrors } from "./objects";
-import { TREG_PHONE_ENDPOINT } from "./lib/phoneFinder";
+import { PHONE_LOOKUP_MAX_COST_USD, TREG_PHONE_ENDPOINT } from "./lib/phoneFinder";
 import { paidLookupReservationId, reservePhoneLookupSpend, reservePaidEmailLookupSpend, settlePaidLookupSpend, type PhoneLookupReservation } from "./lib/spendLimits";
 import { TregRefusal } from "./lib/treg";
 import { EmailLookupLimit, findWorkEmail, type FoundEmail } from "./lib/providers/emailFind";
 import { findPhone as findPhoneOn } from "./lib/providers/phoneFind";
 import { meter, resolveFor } from "./lib/providers/meter";
 import { EMAIL_LOOKUPS_PER_DAY, ProviderUnavailable } from "./lib/providers/registry";
+import type { AutomationMark } from "./lib/automations";
+import { CREDIT_USD } from "./lib/creditPacks";
 import { filterValidator } from "./lib/scopeValidators";
 import { foldFitChart, type AccountsChart } from "./lib/chartBins";
 import { parseQuery } from "../modules/kernel/icpQuery";
 import { accountCriteria } from "./lib/icpCriteria";
 import { insertProviderCall, paidLookupHits, phoneCallsToday } from "./lib/providerCallUsage";
-import { TREG_EMAIL_ENDPOINT } from "./lib/emailFinder";
+import { EMAIL_LOOKUP_MAX_COST_USD, TREG_EMAIL_ENDPOINT } from "./lib/emailFinder";
 import {
   accountIdFor,
   normalizeDomain,
@@ -932,8 +934,8 @@ export type FindEmailOutcome =
  * of `fields`, or the person was archived or merged on the ledger since the register row was read, since the write
  * would refuse it after the provider charged. The write's own refusal stays as the backstop for a race.
  */
-async function lookupPreflight(ctx: ActionCtx, contact: { id: string; stream?: string }, fields: string[]) {
-  const live = await ctx.runQuery(internal.objects.lookupTarget, { id: contact.id, ...(contact.stream ? { stream: contact.stream } : {}), fields });
+async function lookupPreflight(ctx: ActionCtx, contact: { id: string; stream?: string }, fields: string[], principal?: LookupPrincipal) {
+  const live = await ctx.runQuery(internal.objects.lookupTarget, { id: contact.id, ...(contact.stream ? { stream: contact.stream } : {}), fields, ...(principal ? { principal } : {}) });
   if (live.status === "unreadable") throw new ConvexError("This person's history is too long to check before a lookup; nothing was looked up.");
   if (live.status !== "active") throw new ConvexError(`This person was ${live.status === "deleted" ? "archived" : live.status}; nothing was looked up.`);
   return live;
@@ -958,6 +960,7 @@ async function writeLookup(
   ctx: ActionCtx, caller: ActionCaller, contact: ContactRow,
   edit: { patch: Record<string, string | number | null>; idempotencyKey: string; found: { provider: string; callId: Id<"providerCalls"> } },
   found: string,
+  automation?: AutomationLookup,
 ): Promise<number> {
   const failed = (message: string) => new ConvexError(`${found}, but it was not saved: ${message}`);
   try {
@@ -969,10 +972,13 @@ async function writeLookup(
     if (handover) throw failed(handover);
     let out;
     try {
-      out = await ctx.runMutation(internal.objects.writeAdmitted, {
-        object: "contact", id: contact.id, values: edit.patch, idempotencyKey: edit.idempotencyKey, found: edit.found, admitted: [],
+      const request = {
+        object: "contact" as const, id: contact.id, values: edit.patch, idempotencyKey: edit.idempotencyKey, found: edit.found, admitted: [],
         row: registerReadOf("contact", contact), ...(handedOver !== undefined ? { handedOver } : {}),
-      });
+      };
+      out = automation
+        ? await ctx.runMutation(internal.objects.writeFor, { ...request, ...lookupPrincipal(caller), automation: automation.mark })
+        : await ctx.runMutation(internal.objects.writeAdmitted, request);
     } catch (cause) {
       const code = cause instanceof ConvexError && typeof cause.data === "object" && cause.data !== null ? (cause.data as { code?: unknown }).code : undefined;
       if (code !== KEPT_BY_REGISTER) throw cause;
@@ -989,6 +995,18 @@ async function writeLookup(
   }
 }
 
+type LookupPrincipal = { orgId: Id<"organizations">; userId: Id<"users"> };
+type AutomationLookup = { maxCredits: number; mark: AutomationMark };
+const lookupPrincipal = (caller: ActionCaller): LookupPrincipal =>
+  ({ orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users"> });
+
+export const EMAIL_LOOKUP_CREDIT_CAP = Math.ceil(EMAIL_LOOKUP_MAX_COST_USD / CREDIT_USD);
+export const PHONE_LOOKUP_CREDIT_CAP = Math.ceil(PHONE_LOOKUP_MAX_COST_USD / CREDIT_USD);
+
+function requireLookupBudget(maxCredits: number | undefined, required: number) {
+  if (maxCredits !== undefined && maxCredits < required) throw new ConvexError(`This lookup needs a cap of at least ${required} credits. Raise this step’s credit cap to run it.`);
+}
+
 /**
  * Find a contact's work email when a rep acts on it. The contact and its
  * employer domain are read from the caller's workspace (never trusted from the
@@ -1002,43 +1020,46 @@ async function writeLookup(
  */
 export const findEmail = action({
   args: { accountId: v.string(), contactId: v.string() },
-  handler: async (ctx, args): Promise<FindEmailOutcome> => {
-    const caller = await requireCaller(ctx);
-    const client = clientFor(ctx);
-    // The verdict could not be saved (a record service older than HANDOVER_CONTRACT): refused before any read or spend,
-    // as the write would be, so every person answers it alike, a missing or hidden one included.
-    if (handoverRefusal("contact", ["emailStatus"], await handedOverFor(client, "contact", ["emailStatus"]))) {
-      throw new ConvexError(`Find email is paused until the record service is updated to contract ${HANDOVER_CONTRACT}; nothing was looked up. Try again in a few minutes.`);
-    }
-    const detail = await client.get(caller.orgId, args.accountId);
-    const contact = detail?.contacts.find((c) => c.id === args.contactId);
-    if (!detail || !contact) throw new ConvexError("Contact not found");
-    // A paid lookup runs only on a person the caller sees and may edit (CP14), before any spend.
-    requireRowAccess(caller.access, "contact", "edit", contact);
-    // A role that may not write the field neither reads it here nor fills it (CP14).
-    refuseLockedWrite(caller.access, "contact", ["email", "emailStatus"]);
-    // The person as the ledger has them now, before any spend: a second click right after a first finds its answer.
-    const live = await lookupPreflight(ctx, contact, ["email", "emailStatus"]);
-    const email = live.resolved.includes("email") ? live.values.email ?? null : contact.email ?? null;
-    if (email) return { status: "already_has_email", email, version: live.version };
-    refuseDenied(live);
-    let found: FoundEmail;
-    try { found = await findWorkEmail(ctx, { orgId: caller.orgId, fullName: contact.fullName, domain: detail.account.domain }); }
-    catch (error) {
-      if (error instanceof EmailLookupLimit) return { status: "limit_reached", email: null, limit: error.limit, message: error.message };
-      if (error instanceof ProviderUnavailable) throw new ConvexError(error.message);
-      throw error instanceof TregRefusal ? new ConvexError(`Email lookup unavailable: ${error.message}`) : error;
-    }
-    // A provider that filed no receipt of its own answer (treg's waterfall files one per step) is cited by one here.
-    const call = found.call ?? await meter(ctx, { orgId: caller.orgId, provider: "treg", capability: "email.find", endpoint: "guess_and_verify", costMicro: 0, outcome: found.email ? "hit" : "miss" });
-    // A found email is enrichment from the call, accepted by the rep who ran it: it fills an empty email and loses to
-    // a CRM's, and an email another contact holds is refused in the ledger and the record service alike.
-    const edit = foundEmailEdit(contact.id, new Date().toISOString().slice(0, 10), found.email, { provider: found.provider, callId: call }, found.emailStatus);
-    const version = await writeLookup(ctx, caller, contact, edit, found.email ? `Found ${found.email}` : `No work email found for ${contact.fullName}`);
-    // The verdict the lookup stored (a miss may be `not_found`, or `not_checked` when nothing could check it), so a page shows what the record holds.
-    return { status: found.email ? "found" : "not_found", email: found.email, paid: found.paid, version, emailStatus: String(edit.patch.emailStatus) };
-  },
+  handler: async (ctx, args): Promise<FindEmailOutcome> => findEmailAs(ctx, await requireCaller(ctx), args),
 });
+
+export async function findEmailAs(ctx: ActionCtx, caller: ActionCaller, args: { accountId: string; contactId: string }, automation?: AutomationLookup): Promise<FindEmailOutcome> {
+  const principal = automation ? lookupPrincipal(caller) : undefined;
+  const client = clientFor(ctx);
+  // The verdict could not be saved (a record service older than HANDOVER_CONTRACT): refused before any read or spend,
+  // as the write would be, so every person answers it alike, a missing or hidden one included.
+  if (handoverRefusal("contact", ["emailStatus"], await handedOverFor(client, "contact", ["emailStatus"]))) {
+    throw new ConvexError(`Find email is paused until the record service is updated to contract ${HANDOVER_CONTRACT}; nothing was looked up. Try again in a few minutes.`);
+  }
+  const detail = await (principal ? callerClient(ctx, caller) : client).get(caller.orgId, args.accountId);
+  const contact = detail?.contacts.find((c) => c.id === args.contactId);
+  if (!detail || !contact) throw new ConvexError("Contact not found");
+  // A paid lookup runs only on a person the caller sees and may edit (CP14), before any spend.
+  requireRowAccess(caller.access, "contact", "edit", contact);
+  // A role that may not write the field neither reads it here nor fills it (CP14).
+  refuseLockedWrite(caller.access, "contact", ["email", "emailStatus"]);
+  // The person as the ledger has them now, before any spend: a second click right after a first finds its answer.
+  const live = await lookupPreflight(ctx, contact, ["email", "emailStatus"], principal);
+  const email = live.resolved.includes("email") ? live.values.email ?? null : contact.email ?? null;
+  if (email) return { status: "already_has_email", email, version: live.version };
+  refuseDenied(live);
+  requireLookupBudget(automation?.maxCredits, EMAIL_LOOKUP_CREDIT_CAP);
+  let found: FoundEmail;
+  try { found = await findWorkEmail(ctx, { orgId: caller.orgId, fullName: contact.fullName, domain: detail.account.domain, ...(principal ? { sources: ["deployment"] } : {}) }); }
+  catch (error) {
+    if (error instanceof EmailLookupLimit) return { status: "limit_reached", email: null, limit: error.limit, message: error.message };
+    if (error instanceof ProviderUnavailable) throw new ConvexError(error.message);
+    throw error instanceof TregRefusal ? new ConvexError(`Email lookup unavailable: ${error.message}`) : error;
+  }
+  // A provider that filed no receipt of its own answer (treg's waterfall files one per step) is cited by one here.
+  const call = found.call ?? await meter(ctx, { orgId: caller.orgId, provider: "treg", capability: "email.find", endpoint: "guess_and_verify", costMicro: 0, outcome: found.email ? "hit" : "miss" });
+  // A found email is enrichment from the call, accepted by the rep who ran it: it fills an empty email and loses to
+  // a CRM's, and an email another contact holds is refused in the ledger and the record service alike.
+  const edit = foundEmailEdit(contact.id, new Date().toISOString().slice(0, 10), found.email, { provider: found.provider, callId: call }, found.emailStatus);
+  const version = await writeLookup(ctx, caller, contact, edit, found.email ? (principal ? "Found work email" : `Found ${found.email}`) : (principal ? "No work email found" : `No work email found for ${contact.fullName}`), automation);
+  // The verdict the lookup stored (a miss may be `not_found`, or `not_checked` when nothing could check it), so a page shows what the record holds.
+  return { status: found.email ? "found" : "not_found", email: found.email, paid: found.paid, version, emailStatus: String(edit.patch.emailStatus) };
+}
 
 // ───────────────────────────── Phone on demand ─────────────────────────────
 
@@ -1082,49 +1103,51 @@ export type FindPhoneOutcome =
  */
 export const findPhone = action({
   args: { accountId: v.string(), contactId: v.string() },
-  handler: async (ctx, args): Promise<FindPhoneOutcome> => {
-    const caller = await requireCaller(ctx);
-    const client = clientFor(ctx);
-    const detail = await client.get(caller.orgId, args.accountId);
-    const contact = detail?.contacts.find((c) => c.id === args.contactId);
-    if (!detail || !contact) throw new ConvexError("Contact not found");
-    // A paid lookup runs only on a person the caller sees and may edit (CP14), before any spend.
-    requireRowAccess(caller.access, "contact", "edit", contact);
-    // A role that may not write the field neither reads it here nor fills it (CP14).
-    refuseLockedWrite(caller.access, "contact", ["phone"]);
-    const live = await lookupPreflight(ctx, contact, ["phone"]);
-    const phone = live.resolved.includes("phone") ? live.values.phone ?? null : contact.phone ?? null;
-    if (phone) return { status: "already_has_phone", phone, version: live.version };
-    refuseDenied(live);
-    const resolution = await resolveFor(ctx, caller.orgId, "phone.find");
-    if (!resolution.chain.length) throw new ConvexError("Phone lookup is not configured on this deployment.");
-    const reservation = await ctx.runMutation(internal.records.reservePhoneLookup, { orgId: caller.orgId });
-    if ("limit" in reservation) return { status: "limit_reached", phone: null, limit: reservation.limit, message: `${reservation.limit === "daily" ? "Daily" : "Monthly"} phone lookup limit reached.` };
-    const day = new Date().toISOString().slice(0, 10);
-    let result;
-    try {
-      result = await findPhoneOn(ctx, resolution, {
-        orgId: caller.orgId,
-        fullName: contact.fullName,
-        domain: detail.account.domain,
-        ...(contact.linkedinUrl ? { linkedinUrl: contact.linkedinUrl } : {}),
-        ...(contact.email ? { email: contact.email } : {}),
-        idempotencyKey: `find-phone:${caller.orgId}:${contact.id}:${day}`,
-      });
-    } catch (err) {
-      await ctx.runMutation(internal.records.settlePaidLookup, { reservationId: reservation.reservationId, hit: false });
-      throw err instanceof TregRefusal ? new ConvexError(`Phone lookup unavailable: ${err.message}`) : err;
-    }
-    await ctx.runMutation(internal.records.settlePaidLookup, { reservationId: reservation.reservationId, hit: Boolean(result.phone) });
-    const call = result.call;
-    if (result.phone) {
-      // Enrichment the rep accepted: it fills the empty phone and loses to a CRM's.
-      const edit = { patch: { phone: result.phone }, idempotencyKey: `find-phone:${contact.id}:${day}:${result.phone}`, found: { provider: result.provider, callId: call } };
-      return { status: result.status, phone: result.phone, version: await writeLookup(ctx, caller, contact, edit, `Found ${result.phone}`) };
-    }
-    return { status: result.status, phone: result.phone };
-  },
+  handler: async (ctx, args): Promise<FindPhoneOutcome> => findPhoneAs(ctx, await requireCaller(ctx), args),
 });
+
+export async function findPhoneAs(ctx: ActionCtx, caller: ActionCaller, args: { accountId: string; contactId: string }, automation?: AutomationLookup): Promise<FindPhoneOutcome> {
+  const principal = automation ? lookupPrincipal(caller) : undefined;
+  const detail = await (principal ? callerClient(ctx, caller) : clientFor(ctx)).get(caller.orgId, args.accountId);
+  const contact = detail?.contacts.find((c) => c.id === args.contactId);
+  if (!detail || !contact) throw new ConvexError("Contact not found");
+  // A paid lookup runs only on a person the caller sees and may edit (CP14), before any spend.
+  requireRowAccess(caller.access, "contact", "edit", contact);
+  // A role that may not write the field neither reads it here nor fills it (CP14).
+  refuseLockedWrite(caller.access, "contact", ["phone"]);
+  const live = await lookupPreflight(ctx, contact, ["phone"], principal);
+  const phone = live.resolved.includes("phone") ? live.values.phone ?? null : contact.phone ?? null;
+  if (phone) return { status: "already_has_phone", phone, version: live.version };
+  refuseDenied(live);
+  requireLookupBudget(automation?.maxCredits, PHONE_LOOKUP_CREDIT_CAP);
+  const resolution = await resolveFor(ctx, caller.orgId, "phone.find");
+  if (!resolution.chain.length) throw new ConvexError("Phone lookup is not configured on this deployment.");
+  const reservation = await ctx.runMutation(internal.records.reservePhoneLookup, { orgId: caller.orgId });
+  if ("limit" in reservation) return { status: "limit_reached", phone: null, limit: reservation.limit, message: `${reservation.limit === "daily" ? "Daily" : "Monthly"} phone lookup limit reached.` };
+  const day = new Date().toISOString().slice(0, 10);
+  let result;
+  try {
+    result = await findPhoneOn(ctx, resolution, {
+      orgId: caller.orgId,
+      fullName: contact.fullName,
+      domain: detail.account.domain,
+      ...(contact.linkedinUrl ? { linkedinUrl: contact.linkedinUrl } : {}),
+      ...(contact.email ? { email: contact.email } : {}),
+      idempotencyKey: `find-phone:${caller.orgId}:${contact.id}:${day}`,
+    });
+  } catch (err) {
+    await ctx.runMutation(internal.records.settlePaidLookup, { reservationId: reservation.reservationId, hit: false });
+    throw err instanceof TregRefusal ? new ConvexError(`Phone lookup unavailable: ${err.message}`) : err;
+  }
+  await ctx.runMutation(internal.records.settlePaidLookup, { reservationId: reservation.reservationId, hit: Boolean(result.phone) });
+  const call = result.call;
+  if (result.phone) {
+    // Enrichment the rep accepted: it fills the empty phone and loses to a CRM's.
+    const edit = { patch: { phone: result.phone }, idempotencyKey: `find-phone:${contact.id}:${day}:${result.phone}`, found: { provider: result.provider, callId: call } };
+    return { status: result.status, phone: result.phone, version: await writeLookup(ctx, caller, contact, edit, principal ? "Found phone number" : `Found ${result.phone}`, automation) };
+  }
+  return { status: result.status, phone: result.phone };
+}
 
 // ───────────────────── A contact's emailStatus onto the ledger ─────────────────────
 

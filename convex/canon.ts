@@ -19,6 +19,7 @@
  * - backfillDeals: records every existing deal's values as an `import`.
  * - dealAsOf: replays a deal's facts through the policy at a point in time.
  */
+import type { AutomationMark } from "./lib/automations";
 import { wakesHeld } from "./lib/heldWakes";
 import { ConvexError, v } from "convex/values";
 import { internalAction, internalMutation, internalQuery, query, type MutationCtx, type QueryCtx } from "./_generated/server";
@@ -957,6 +958,7 @@ type RecordEditSave = {
   /** The stream the register row is linked to (one register): the edit goes there, and the row's id becomes its identity. */
   streamId?: string;
   /** The paid provider call that found the values, when the person ran a work-email lookup rather than typing them. */
+  automation?: AutomationMark;
   found?: { provider: string; callId: Id<"providerCalls"> };
   /** Values the record must still hold when this writes (a module's approved proposal, CAS): else nothing is written. */
   expect?: Record<string, string | null>;
@@ -979,7 +981,7 @@ export async function saveRecordEditIn(ctx: MutationCtx, args: RecordEditSave) {
     ...(args.evidence !== undefined ? { evidence: args.evidence } : {}), ...(streamId ? { streamId } : {}),
     orgId: args.orgId, object: args.object, recordId: args.recordId, patch: args.patch, userId: args.userId, key: args.idempotencyKey,
     now: Date.now(), ownership: await transactionOwnership(ctx, args.orgId), identitySeed: (entityId) => identitySeed(ctx, entityId as Id<"canonEntities">),
-    ...(args.snapshot ? { snapshot: args.snapshot } : {}), ...(args.found ? { found: args.found } : {}),
+    ...(args.snapshot ? { snapshot: args.snapshot } : {}), ...(args.found ? { found: args.found } : {}), ...(args.automation ? { automation: args.automation } : {}),
   });
   if (out.result.status !== "invalid" && out.result.status !== "conflict") await letGoFollowed(ctx, args.orgId, args.object, out.entityId as Id<"canonEntities">, Object.keys(args.patch));
   return out;

@@ -553,21 +553,30 @@ function namers(pattern: RegExp): string[] {
 
 /**
  * I7: every way to run a method. A new one must be listed here, and must refuse what admitMethod and admitRecord
- * refuse. A method runs in callAs, or its action (ACTION_RUNNERS) runs from callScoped only after admitAction.
+ * refuse. A method runs in callAs, or its action runs after the scoped call or job passes admission.
  */
 const WAYS_IN = { call: "mutation", callScoped: "action" } as const;
-/** The surfaces that run a method through a way in: the MCP tool and the record API's method routes call objects.callScoped. */
-const SURFACES = ["src/app/api/v1/_methods.ts#callMethod", "src/app/mcp/_canonCallTool.ts#canonCallTool"];
+/**
+ * The surfaces that run a method through a way in: the MCP tool, the record API's method routes and a record page's
+ * method button (pinned, or a row of its Actions & rules rail) all call objects.callScoped.
+ */
+const SURFACES = ["src/app/api/v1/_methods.ts#callMethod", "src/app/mcp/_canonCallTool.ts#canonCallTool", "src/components/records/method-action.tsx#MethodAction"];
 const body = (name: string) => readFileSync("convex/objects.ts", "utf8").match(new RegExp(`(?:async function|export const) ${name}\\b[\\s\\S]*?\\n}\\)?;?\\n`))![0];
 
 test("every way to run a method passes admitMethod and admitRecord", async () => {
   assert.match(body("admitCall"), /let refused = admitMethod\(caller, method\);\n.*\n  for \(const id of targetsOf\(call\)\) refused \?\?= admitRecord\(caller, method,[\s\S]*throw new ConvexError\(refused\)/);
-  assert.deepEqual(namers(/(?<!function )\badmitCall\(/), ["convex/objects.ts#admitAction", "convex/objects.ts#callAs"]);
+  assert.deepEqual(namers(/(?<!function )\badmitCall\(/), ["convex/objects.ts#admitAction", "convex/objects.ts#admitAutomationJob", "convex/objects.ts#callAs"]);
   assert.deepEqual(namers(/\bMETHOD_HANDLERS\b/), ["convex/objects.ts#METHOD_HANDLERS", "convex/objects.ts#callAs"]);
+  assert.match(body("admitAutomationJob"), /await admitCall\(/);
+  assert.deepEqual(namers(/\bobjects\.admitAutomationJob\b/), ["convex/objects.ts#runAutomationJob"]);
+  assert.deepEqual(namers(/(?<!function )\brunAutomationJob\(/), ["convex/automations.ts#execute"]);
+  assert.match(body("runAutomationJob"), /await ctx\.runQuery\(internal\.objects\.admitAutomationJob[\s\S]*ACTION_RUNNERS\[/);
   assert.match(body("callAs"), /await admitCall\([\s\S]*METHOD_HANDLERS\[/);
-  assert.deepEqual(namers(/\bACTION_RUNNERS\b/), ["convex/objects.ts#ACTION_RUNNERS", "convex/objects.ts#callScoped", "convex/objects.ts#inAction"]);
+  assert.deepEqual(namers(/\bACTION_RUNNERS\b/), ["convex/objects.ts#ACTION_RUNNERS", "convex/objects.ts#callScoped", "convex/objects.ts#inAction", "convex/objects.ts#runAutomationJob"]);
   assert.match(body("callScoped"), /await ctx\.runQuery\(internal\.objects\.admitAction[\s\S]*ACTION_RUNNERS\[/);
-  assert.deepEqual(namers(/(?<!function )\bcallAs\(/), ["convex/objects.ts#call", "convex/objects.ts#callAdmitted"]);
+  assert.deepEqual(namers(/(?<!function )\bcallAs\(/), ["convex/objects.ts#call", "convex/objects.ts#callAdmitted", "convex/objects.ts#callAutomationMethod"]);
+  assert.deepEqual(namers(/(?<!function )\bcallAutomationMethod\(/), ["convex/automations.ts#perform"]);
+  assert.match(body("callAutomationMethod"), /checkAutomationMethod\([\s\S]*return callAs\(/);
   assert.deepEqual(namers(/\bobjects\.(?:callAdmitted|admitAction)\b/), ["convex/objects.ts#callScoped"]);
   assert.deepEqual(namers(/\bapi\.objects\.call(?:Scoped)?\b/), SURFACES);
   const w = world([
