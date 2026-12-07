@@ -469,6 +469,7 @@ import type * as lib_populationStop from "../lib/populationStop.js";
 import type * as lib_profiler from "../lib/profiler.js";
 import type * as lib_programmaticOnboarding from "../lib/programmaticOnboarding.js";
 import type * as lib_programmaticOnboardingRoutes from "../lib/programmaticOnboardingRoutes.js";
+import type * as lib_promotePreview from "../lib/promotePreview.js";
 import type * as lib_providerCallUsage from "../lib/providerCallUsage.js";
 import type * as lib_providers_emailFind from "../lib/providers/emailFind.js";
 import type * as lib_providers_enrich from "../lib/providers/enrich.js";
@@ -1189,6 +1190,7 @@ declare const fullApi: ApiFromModules<{
   "lib/profiler": typeof lib_profiler;
   "lib/programmaticOnboarding": typeof lib_programmaticOnboarding;
   "lib/programmaticOnboardingRoutes": typeof lib_programmaticOnboardingRoutes;
+  "lib/promotePreview": typeof lib_promotePreview;
   "lib/providerCallUsage": typeof lib_providerCallUsage;
   "lib/providers/emailFind": typeof lib_providers_emailFind;
   "lib/providers/enrich": typeof lib_providers_enrich;

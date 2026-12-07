@@ -22,8 +22,8 @@ import { isAutomationObject } from "../modules/kernel/automation";
 import { scheduleAutomationFanout } from "./lib/automationWake";
 import { scheduleModuleFeed } from "./lib/modules/jobs";
 import { wakesHeld } from "./lib/heldWakes";
-import { automationRefPrefix, type AutomationMark } from "./lib/automations";
-import { admitCaller, callerClient, callerOf, clientFor, handedOverFor, registerRowOf, requireCaller, writeDeferred, type ActionCaller } from "./records";
+import { automationRefPrefix, MAX_METHOD_CREDITS, validMethodCredits, type AutomationMark } from "./lib/automations";
+import { admitCaller, callerClient, callerOf, clientFor, EMAIL_LOOKUP_CREDIT_CAP, PHONE_LOOKUP_CREDIT_CAP, findEmailAs, findPhoneAs, handedOverFor, principalClient, registerRowOf, requireCaller, writeDeferred, type ActionCaller } from "./records";
 import { peopleColumnRows } from "./lib/peopleFilterClient";
 import { normalizeDomain } from "./lib/recordClient";
 import { isRegisterObject, ListRequestError, listRowOf, REGISTER_COLUMNS, type ListResponse, type ListRow, type ProjectedThrough, type SearchResponse } from "./lib/objects/listSpec";
@@ -45,7 +45,7 @@ import { findRecordStream, lookupDenied, isLedgerEditField, isRegisterKept, isSt
 import { ID } from "./lib/canon/identity";
 import { mergedAway, mergedAwayEntity, mergedAwayMessage } from "./lib/mergedAway";
 import { markOnboardingStep } from "./onboarding";
-import { saveDealEdit } from "./deals";
+import { createDealAsUser, saveDealEdit } from "./deals";
 import type { FactValue } from "./lib/canon/policy";
 import { coerce } from "./lib/objects/registry";
 import { readIcps } from "./lib/icpsInterface";
@@ -55,17 +55,17 @@ import { lineProblem, lineTotal, MAX_DEAL_LINES, orderedProducts } from "./lib/o
 import { createOnce, createdOrProposed } from "./lib/idempotency";
 import { admitRegisterIds, referenceErrors } from "./lib/recordReferences";
 import { admitManualRuleMethod, admitMethod, admitRecord, callableMethodOf, describeRuleMethod, JOB_KINDS, methodOf, methodsOf, parseRuleMethodName, type JobMethodKey, type Method, type MethodCaller, type MethodKey, type MethodObject, type MethodRecord, type MethodResult } from "./lib/objects/methods";
-import { isRecordRef, refsIn, valueProblems } from "../modules/kernel/schema";
+import { isRecordRef, refsIn, valueProblems, type ObjectValidator } from "../modules/kernel/schema";
 import { targetObjectOf, type ActivityObject } from "./lib/activities";
 import { ACTIVITY_TARGETS_MAX } from "./lib/objects/associations";
 import { changeDealPeople, dealOfStream } from "./dealCommittee";
-import { activitiesForRecord, logAs } from "./activityTargets";
+import { activitiesForRecord, logAsCaller } from "./activityTargets";
 import { changeAs, type EdgeChange } from "./associations";
 import { mergeAs, undoAs } from "./recordMerges";
 import { MERGE_RECORDS_MAX } from "./lib/canon/partyMerge";
 import { GROUP_IDS_MAX } from "./lib/objects/duplicates";
 import { replaceLines, amountFromLines, type InputLine } from "./dealLineItems";
-import { peopleCapCredits, readRun } from "./companyPeople";
+import { peopleCapCredits, readRun, startPeopleAs } from "./companyPeople";
 import { keptPerson } from "./lib/tam/companyPeopleValidator";
 import { stateRunOf, stateSummaryValidator } from "./lib/plays/state";
 
@@ -333,6 +333,7 @@ type SaveOpts = {
   sourceKind?: "user" | (typeof AGENT_SOURCES)[number]; evidence?: string; confidence?: number; automation?: AutomationMark; intake?: { formKey: string }; moduleProposal?: { module: string; plan: Id<"patchPlans"> };
   /** The caller names the write's users and lookups (lib/recordReferences.ts): checked, with these companies and people an action admitted. */
   references?: ReadonlySet<string>;
+  access?: Access;
 };
 
 async function userSaveContext(ctx: MutationCtx, user: Caller, object: string, opts: SaveOpts = {}): Promise<SaveContext> {
@@ -354,7 +355,7 @@ async function userSaveContext(ctx: MutationCtx, user: Caller, object: string, o
 
 export async function saveAsCaller(ctx: MutationCtx, user: Caller, object: string, cmd: SaveCommand, opts: SaveOpts = {}): Promise<SaveResult> {
   if (opts.references && (cmd.op === "create" || cmd.op === "update")) {
-    const errors = await callerReferenceErrors(ctx, user, opts.references, await loadDef(ctx, user.orgId, object), cmd.values);
+    const errors = await callerReferenceErrors(ctx, user, opts.references, await loadDef(ctx, user.orgId, object), cmd.values, opts.access);
     if (errors.length) return { status: "invalid", errors };
   }
   if (object === "lineItem") {
@@ -368,15 +369,14 @@ export async function saveAsCaller(ctx: MutationCtx, user: Caller, object: strin
 }
 
 /** referenceErrors for `user` in their workspace. */
-export async function callerReferenceErrors(ctx: QueryCtx, user: Caller, admitted: ReadonlySet<string>, def: ResolvedObjectDef, values: Record<string, unknown>) {
-  return referenceErrors(ctx, { orgId: user.orgId, access: await accessFor(ctx, user), admitted }, def, values);
+export async function callerReferenceErrors(ctx: QueryCtx, user: Caller, admitted: ReadonlySet<string>, def: ResolvedObjectDef, values: Record<string, unknown>, access?: Access) {
+  return referenceErrors(ctx, { orgId: user.orgId, access: access ?? await accessFor(ctx, user), admitted }, def, values);
 }
 
 /** One transaction for single-record edits and whole-list replacement; validate the final set, never an intermediate total. */
 export async function saveDealLinesAsCaller(ctx: MutationCtx, user: Caller, dealId: Id<"canonEntities">, commands: readonly SaveCommand[], opts: SaveOpts = {}): Promise<SaveResult[]> {
   if (opts.sourceKind && opts.sourceKind !== "user") throw new ConvexError("Line-item proposals are not available yet");
-  if (opts.automation) throw new ConvexError("Change line items with an explicit version check");
-  const access = await requireWriteAccess(ctx, user);
+  const access = opts.access ?? await requireWriteAccess(ctx, user);
   if (!can(user, "deals.write") || !may(access, "deal", "edit") || !may(access, "lineItem", "read")) throw new ConvexError("Your role cannot change deal line items");
   const deal = await parentDeal(ctx, user.orgId, access, dealId);
   if (!deal) throw new ConvexError("Deal not found");
@@ -440,9 +440,30 @@ export async function saveDealLinesAsCaller(ctx: MutationCtx, user: Caller, deal
  * row, as `save` checks it.
  */
 export async function saveDealAsCaller(
-  ctx: MutationCtx, user: Caller, streamId: Id<"canonEntities">, values: Record<string, unknown>, expectedVersion?: number, automation?: AutomationMark, references?: ReadonlySet<string>,
+  ctx: MutationCtx, user: Caller, streamId: Id<"canonEntities"> | undefined, values: Record<string, unknown>, expectedVersion?: number, automation?: AutomationMark, references?: ReadonlySet<string>, access?: Access,
 ): Promise<SaveResult> {
   if (!can(user, "deals.write")) throw new ConvexError(refusal("deals.write"));
+  if (streamId === undefined) {
+    const { name, closeDate, stage, amount, currency, dealType, ownerId, companyId, nextStep, description } = values;
+    const owner = typeof ownerId === "string" ? ctx.db.normalizeId("users", ownerId) : null;
+    if (typeof ownerId === "string" && !owner) throw new ConvexError("That owner is not in this workspace");
+    const made = await createDealAsUser(ctx, user, {
+      name: typeof name === "string" ? name : "",
+      closeDate: typeof closeDate === "string" ? closeDate : "",
+      stage: typeof stage === "string" ? stage : "",
+      ...(typeof amount === "number" ? { amount } : {}),
+      ...(typeof currency === "string" ? { currency } : {}),
+      ...(typeof dealType === "string" ? { dealType } : {}),
+      ...(owner ? { primaryRepId: owner } : {}),
+      ...(typeof companyId === "string" ? { companyId } : {}),
+      custom: Object.fromEntries(Object.entries(values).filter(([key]) => key.startsWith("custom."))),
+    }, { admitted: references ?? new Set(), access, automation, initial: {
+      ...(typeof nextStep === "string" ? { nextStep } : {}),
+      ...(typeof description === "string" ? { description } : {}),
+    } });
+    if (made.result.status !== "applied") throw new ConvexError("Could not create the deal");
+    return made.result;
+  }
   const entity = await ctx.db.get(streamId);
   const dealId = entity && entity.orgId === user.orgId && entity.projectionTable === "deals" ? ctx.db.normalizeId("deals", entity.projectionId) : null;
   const deal = dealId ? await ctx.db.get(dealId) : null;
@@ -510,7 +531,8 @@ type WriteArgs = { object: string; streamId?: Id<"canonEntities">; id?: string; 
  * (registerRowNeeded); `expect`, values the record must still hold (an approved proposal); and `evidence`, why the person
  * made the edit (records.editRecord only: writeArgs' `evidence` is an agent's, for ledger objects).
  */
-type PartyWriteOpts = { found?: { provider: string; callId: Id<"providerCalls"> }; handedOver?: boolean; row?: RegisterRead; expect?: Record<string, string | null>; evidence?: string };
+const automationMarkArg = v.object({ ruleId: v.string(), depth: v.number() });
+type PartyWriteOpts = { automation?: AutomationMark; found?: { provider: string; callId: Id<"providerCalls"> }; handedOver?: boolean; row?: RegisterRead; expect?: Record<string, string | null>; evidence?: string };
 /** A write writeParty took to `facts` only (an oversized history): the action sends the register row its fields (records.ts writeDeferred). */
 type DeferredWrite = { status: "deferred"; id: string; streamId: string; key: string };
 const deferredWrite = v.object({ status: v.literal("deferred"), id: v.string(), streamId: v.string(), key: v.string() });
@@ -689,7 +711,7 @@ async function writeParty(
   if (errors.length) return { status: "invalid", errors };
   const { result, rejected, entityId } = await saveRecordEditIn(ctx, {
     ...edit, userId, patch: checked.patch, ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}),
-    ...(opts.found ? { found: opts.found } : {}), ...(opts.expect ? { expect: opts.expect } : {}), ...(opts.evidence !== undefined ? { evidence: opts.evidence } : {}),
+    ...(opts.found ? { found: opts.found } : {}), ...(opts.automation ? { automation: opts.automation } : {}), ...(opts.expect ? { expect: opts.expect } : {}), ...(opts.evidence !== undefined ? { evidence: opts.evidence } : {}),
   });
   if (result.status === "deferred") {
     // A history too large to convert here (docs/object-contract.md Appendix D): the edit went to `facts` only. objects.write
@@ -777,12 +799,12 @@ export const writeFor = internalMutation({
   args: {
     orgId: v.id("organizations"), userId: v.id("users"), object: partyObjectArg, id: v.string(), values: inputValues,
     idempotencyKey: v.string(), expectedVersion: v.optional(v.number()), admitted: v.array(v.string()), unchecked: v.optional(v.boolean()),
-    evidence: v.optional(v.string()), ...partyWriteOpts,
+    evidence: v.optional(v.string()), automation: v.optional(automationMarkArg), ...partyWriteOpts,
   },
   returns: partyWriteResult,
-  handler: async (ctx, { orgId, userId, unchecked, admitted, found, handedOver, row, expect, evidence, ...args }) => {
+  handler: async (ctx, { orgId, userId, unchecked, admitted, found, handedOver, row, expect, evidence, automation, ...args }) => {
     const access = await memberAccess(ctx, orgId, userId);
-    return writeParty(ctx, { orgId, userId, access: unchecked ? null : access }, args.object, args, new Set(admitted), partyOpts({ found, handedOver, row, expect, evidence }), true);
+    return writeParty(ctx, { orgId, userId, access: unchecked ? null : access }, args.object, args, new Set(admitted), { ...partyOpts({ found, handedOver, row, expect, evidence }), ...(automation ? { automation } : {}) }, true);
   },
 });
 
@@ -906,7 +928,7 @@ const REF_OBJECT = { companies: "account", people: "contact" } as const;
 const stringsIn = (value: unknown): string[] =>
   typeof value === "string" ? [value] : Array.isArray(value) ? value.flatMap(stringsIn) : value && typeof value === "object" ? Object.values(value).flatMap(stringsIn) : [];
 type CallableMethod = NonNullable<ReturnType<typeof callableMethodOf>>;
-const argsDecl = (method: CallableMethod) => method.decl.args ?? { type: "object" as const, value: {} };
+const argsDecl = (method: CallableMethod): ObjectValidator => method.decl.args ?? { type: "object", value: {} };
 
 /** The records a call runs on: its `id`, or its `ids`; none for a method on the object. */
 const targetsOf = (call: CallRequest) => (call.id !== undefined ? [call.id] : call.ids ?? []);
@@ -1003,7 +1025,8 @@ const RECORD_OF: Record<MethodObject, (ctx: QueryCtx, user: Caller, access: Acce
 };
 
 type Run = CallRequest & { args: Record<string, unknown> };
-type Handler = (ctx: MutationCtx, user: Caller, call: Run, admitted: ReadonlySet<string>) => Promise<MethodResult>;
+type AutomationMethodScope = { access: Access; automation: AutomationMark };
+type Handler = (ctx: MutationCtx, user: Caller, call: Run, admitted: ReadonlySet<string>, scope?: AutomationMethodScope) => Promise<MethodResult>;
 
 /** The record a `record` method runs on: requireTarget has checked the call names one. */
 const recordOf = (call: CallRequest): string => {
@@ -1012,25 +1035,25 @@ const recordOf = (call: CallRequest): string => {
 };
 const NO_KEY = "idempotencyKey applies to a method that creates a record";
 
-const dealPeople = (op: "setRole" | "removeFromDeal"): Handler => async (ctx, user, call) => {
+const dealPeople = (op: "setRole" | "removeFromDeal"): Handler => async (ctx, user, call, _admitted, scope) => {
   if (call.idempotencyKey !== undefined) throw new ConvexError(NO_KEY);
   const { args } = call;
   const id = recordOf(call);
   const contactId = String(args.contactId);
   const result = await changeDealPeople(ctx, user.orgId, user._id, id, op === "setRole"
     ? { op, contactId, role: args.role as DealRole, ...(typeof args.reason === "string" && args.reason ? { reason: args.reason } : {}) }
-    : { op, contactId });
+    : { op, contactId }, undefined, scope?.access);
   return result.status === "invalid" ? { status: "invalid", id, errors: [{ message: result.message }] } : { status: result.status, id };
 };
 
-const logActivity: Handler = async (ctx, user, call, admitted) => {
+const logActivity: Handler = async (ctx, user, call, admitted, scope) => {
   const { object, args, idempotencyKey } = call;
   const id = recordOf(call);
   const kind = args.kind as ActivityObject;
   const also = (key: string, target: string) => ((args[key] as string[] | undefined) ?? []).map((otherId) => ({ object: target, id: otherId }));
   const targets = [{ object, id }, ...also("accounts", "account"), ...also("contacts", "contact"), ...also("deals", "deal")];
   if (new Set(targets.map((t) => t.id)).size > ACTIVITY_TARGETS_MAX) return { status: "invalid", id, errors: [{ message: `An activity can be about at most ${ACTIVITY_TARGETS_MAX} records` }] };
-  const result = await logAs(ctx, { object: kind, values: args.values as Record<string, unknown>, targets, ...(idempotencyKey !== undefined ? { idempotencyKey } : {}) }, admitted);
+  const result = await logAsCaller(ctx, user, { object: kind, values: args.values as Record<string, unknown>, targets, ...(idempotencyKey !== undefined ? { idempotencyKey } : {}) }, admitted, scope);
   if (result.status === "invalid") return { status: "invalid", id, errors: result.errors.map(({ field, message }) => ({ field, message })) };
   if (result.status !== "applied") throw new ConvexError(`Logging the activity answered ${result.status}`);
   return { status: "applied", id, created: { object: kind, id: result.streamId } };
@@ -1044,7 +1067,7 @@ function lineIds(ctx: MutationCtx, ids: readonly unknown[]): Array<Id<"canonEnti
 type LineVersionArg = { id: string; version: number };
 const linesConflict = (id: string, stale: { message: string; current: LineVersionArg[] }): MethodResult => ({ status: "conflict", id, errors: [{ message: stale.message }], value: { expected: stale.current } });
 
-const replaceLineItems: Handler = async (ctx, user, call) => {
+const replaceLineItems: Handler = async (ctx, user, call, _admitted, scope) => {
   if (call.idempotencyKey !== undefined) throw new ConvexError(NO_KEY);
   const id = recordOf(call);
   const expected = call.args.expected as LineVersionArg[];
@@ -1056,17 +1079,17 @@ const replaceLineItems: Handler = async (ctx, user, call) => {
     ...(l.id !== undefined ? { id: l.id as Id<"canonEntities"> } : {}), ...(l.version !== undefined ? { version: l.version } : {}),
     productId: l.productId as Id<"canonEntities">, quantity: l.quantity, unitPrice: l.unitPrice, totalPrice: l.totalPrice,
   }));
-  const stale = await replaceLines(ctx, user, deal[0], expected, input);
+  const stale = await replaceLines(ctx, user, deal[0], expected, input, scope);
   return stale ? linesConflict(id, stale) : { status: "applied", id };
 };
 
-const applyLineItemsAmount: Handler = async (ctx, user, call) => {
+const applyLineItemsAmount: Handler = async (ctx, user, call, _admitted, scope) => {
   if (call.idempotencyKey !== undefined) throw new ConvexError(NO_KEY);
   const id = recordOf(call);
   const expected = call.args.expected as LineVersionArg[];
   const deal = lineIds(ctx, [id]);
   if (!deal || !lineIds(ctx, expected.map((l) => l.id))) return { status: "invalid", id, errors: [{ message: "A line item id names no record" }] };
-  const result = await amountFromLines(ctx, user, deal[0], Number(call.args.expectedVersion), expected);
+  const result = await amountFromLines(ctx, user, deal[0], Number(call.args.expectedVersion), expected, scope);
   if ("message" in result) return linesConflict(id, result);
   switch (result.status) {
     case "conflict": return { status: "conflict", id, version: result.version, errors: [{ field: "expectedVersion", message: `The deal changed: it is at version ${result.version}, not ${result.expectedVersion}` }] };
@@ -1077,7 +1100,8 @@ const applyLineItemsAmount: Handler = async (ctx, user, call) => {
 };
 
 /** A method run in an action, as the caller callScoped admitted. */
-type Runner = (ctx: ActionCtx, call: Run, caller: ActionCaller) => Promise<MethodResult>;
+type AutomationJobPrincipal = { orgId: Id<"organizations">; userId: Id<"users">; mark: AutomationMark; maxCredits?: number };
+type Runner = (ctx: ActionCtx, call: Run, caller: ActionCaller, automation?: AutomationJobPrincipal) => Promise<MethodResult>;
 const party = (call: Run) => call.object as Party;
 
 /**
@@ -1136,20 +1160,43 @@ const METHOD_HANDLERS: Record<Exclude<MethodKey, InAction>, Handler> = {
 };
 
 const ACTION_RUNNERS: Record<InAction, Runner> = {
-  "account.findPeople": async (ctx, call) => {
+  "account.findPeople": async (ctx, call, caller, automation) => {
     const id = recordOf(call);
     const cap = peopleCapCredits();
     if (!(typeof call.args.maxCredits === "number" && call.args.maxCredits >= cap)) return { status: "invalid", id, errors: [{ field: "maxCredits", message: `Finding people reserves up to ${cap} credits: show the person that, and pass maxCredits of at least ${cap} once they agree` }] };
-    const runId: Id<"companyPeopleRuns"> = await ctx.runAction(api.companyPeople.start, { accountId: id, ...(typeof call.args.icpId === "string" ? { icpId: call.args.icpId } : {}) });
+    const args = { accountId: id, ...(typeof call.args.icpId === "string" ? { icpId: call.args.icpId } : {}) };
+    const runId: Id<"companyPeopleRuns"> = automation
+      ? await startPeopleAs(ctx, caller, args, { orgId: automation.orgId, userId: automation.userId, maxCredits: call.args.maxCredits })
+      : await ctx.runAction(api.companyPeople.start, args);
     return { status: "started", id, job: { id: runId, kind: "companyPeople" } };
   },
-  "deal.regenerateState": async (ctx, call) => {
+  "deal.regenerateState": async (ctx, call, _caller, automation) => {
     const id = recordOf(call);
-    const out: { started: boolean; connected: boolean } = await ctx.runAction(api.dealStateActions.regenerate, { streamId: id });
+    const out: { started: boolean; connected: boolean } = automation
+      ? await ctx.runAction(internal.dealStateActions.regenerateFor, { orgId: automation.orgId, userId: automation.userId, streamId: id })
+      : await ctx.runAction(api.dealStateActions.regenerate, { streamId: id });
+    if (automation) {
+      if (!out.connected) throw new ConvexError("The rule's approver needs to connect ChatGPT to regenerate deal state");
+      return { status: "done", id, value: out };
+    }
     return out.connected ? { status: "started", id, job: { id, kind: "dealState" } } : { status: "done", id, value: out };
   },
-  "contact.findEmail": async (ctx, call) => ({ status: "done", id: recordOf(call), value: await ctx.runAction(api.records.findEmail, { accountId: String(call.args.accountId), contactId: recordOf(call) }) }),
-  "contact.findPhone": async (ctx, call) => ({ status: "done", id: recordOf(call), value: await ctx.runAction(api.records.findPhone, { accountId: String(call.args.accountId), contactId: recordOf(call) }) }),
+  "contact.findEmail": async (ctx, call, caller, automation) => {
+    const args = { accountId: String(call.args.accountId), contactId: recordOf(call) };
+    if (automation && !validMethodCredits(automation.maxCredits)) throw new ConvexError("The lookup needs an approved credit cap");
+    const value = automation
+      ? await findEmailAs(ctx, caller, args, { maxCredits: automation.maxCredits!, mark: automation.mark })
+      : await ctx.runAction(api.records.findEmail, args);
+    return { status: "done", id: args.contactId, value };
+  },
+  "contact.findPhone": async (ctx, call, caller, automation) => {
+    const args = { accountId: String(call.args.accountId), contactId: recordOf(call) };
+    if (automation && !validMethodCredits(automation.maxCredits)) throw new ConvexError("The lookup needs an approved credit cap");
+    const value = automation
+      ? await findPhoneAs(ctx, caller, args, { maxCredits: automation.maxCredits!, mark: automation.mark })
+      : await ctx.runAction(api.records.findPhone, args);
+    return { status: "done", id: args.contactId, value };
+  },
   "deal.roles": async (ctx, call) => ({ status: "done", id: recordOf(call), value: await ctx.runAction(api.dealCommittee.forDeal, { streamId: recordOf(call) }) }),
   "account.findPeopleStatus": async (ctx, call) => ({ status: "done", id: recordOf(call), value: await ctx.runAction(api.companyPeople.read, { accountId: recordOf(call) }) }),
   "account.dealRoles": async (ctx, call) => ({
@@ -1181,6 +1228,74 @@ const ACTION_RUNNERS: Record<InAction, Runner> = {
   "custom.activities": activities,
 };
 const inAction = (method: Method) => Object.hasOwn(ACTION_RUNNERS, method.key);
+
+/** What a rule can call, before it has a record id. */
+export function automationMethodProblem(method: Method, args: Record<string, unknown> = {}): string | null {
+  const { decl } = method;
+  if (decl.target !== "record" || decl.kind !== "write" || decl.agent !== "allowed") return "Automations can call only agent-allowed write methods on one record";
+  if (decl.latency === "job" && inAction(method)) return null;
+  if (inAction(method) || isParty(method.object) || method.key === "deal.setRole") return `${method.key} requires an action or register admission and cannot run in an automation step`;
+  const call = { object: method.object, method: method.name, args };
+  if (registerIdsOf(method, call).length || refsIn(args, argsDecl(method)).some(({ ref }) => isRecordRef(ref.to))) {
+    return `${method.key} cannot name companies or people in an automation step`;
+  }
+  return null;
+}
+
+export function automationMethodArgs(method: Method) {
+  const declared = argsDecl(method);
+  if (method.key === "account.findPeople") {
+    return { ...declared, value: { ...declared.value, maxCredits: { ...declared.value.maxCredits!, optional: true } } };
+  }
+  if (method.of === "contact" && method.decl.latency === "job") {
+    return { ...declared, value: { ...declared.value, accountId: { ...declared.value.accountId!, optional: true } } };
+  }
+  return declared;
+}
+
+export function automationMethodCost(method: Method, maxCredits?: number): string | null {
+  if (method.decl.latency !== "job" || !method.decl.cost) return null;
+  const cap = method.decl.automationCredits && maxCredits !== undefined ? ` (up to ${maxCredits} credits per run)` : "";
+  const budget = method.key === "contact.findEmail" ? ` Automation uses Canon’s hosted lookup and needs a cap of at least ${EMAIL_LOOKUP_CREDIT_CAP} credits before searching.`
+    : method.key === "contact.findPhone" ? ` Automation needs a cap of at least ${PHONE_LOOKUP_CREDIT_CAP} credits before searching.`
+    : method.key === "account.findPeople" ? ` The current reservation is ${peopleCapCredits()} credits.` : "";
+  return `${method.decl.label}${cap}. ${method.decl.cost}${budget}`;
+}
+
+export function checkAutomationMethod(object: string, name: string, args: Record<string, unknown>, caller: MethodCaller, maxCredits?: number): Method {
+  const method = requireMethod(object, name);
+  const problem = automationMethodProblem(method, args) ?? admitMethod(caller, method);
+  if (problem) throw new ConvexError(problem);
+  if (method.decl.automationCredits) {
+    if (!validMethodCredits(maxCredits)) throw new ConvexError(`Set maxCredits to a whole number from 1 to ${MAX_METHOD_CREDITS}. ${method.decl.cost}`);
+    if (method.key === "account.findPeople" && args.maxCredits !== undefined && (!Number.isInteger(args.maxCredits) || Number(args.maxCredits) < 1 || Number(args.maxCredits) > maxCredits)) {
+      throw new ConvexError(`args.maxCredits must be a positive whole number within the step's maxCredits. ${method.decl.cost}`);
+    }
+  } else if (maxCredits !== undefined) throw new ConvexError("This method does not use a workspace credit cap");
+  const errors = valueProblems(args, automationMethodArgs(method), "args", (ref, id) =>
+    ref.to === "deals" ? Boolean(id.trim()) : method.decl.latency === "job" && ref.to === "companies" && targetObjectOf(id) === "account");
+  if (errors.length) throw new ConvexError(errors.join("; "));
+  return method;
+}
+
+export async function requireAutomationJobRecord(ctx: QueryCtx, user: Caller, access: Access, method: Method, streamId: Id<"canonEntities">): Promise<string> {
+  if (!(await recordVisibleTo(ctx, access, user.orgId, streamId))) throw new ConvexError("Record not found");
+  const caller = { access, member: user, agent: "automation" };
+  const { object } = method;
+  const register = isParty(object);
+  const id = register ? await partyRegisterId(ctx, user.orgId, object, streamId) : streamId;
+  if (!id) throw new ConvexError("Record not found");
+  // The ledger sight above admits this stream. Register jobs also check the live scoped register before they run.
+  const denied = admitRecord(caller, method, await RECORD_OF[method.of](ctx, user, access, id, new Set(register ? [id] : []), method.object, method.decl.access.row === "owner"));
+  if (denied) throw new ConvexError(denied);
+  return id;
+}
+
+/** Run the same admission and handler as objects.call, with the rule approver's current access. */
+export async function callAutomationMethod(ctx: MutationCtx, user: Caller, scope: AutomationMethodScope, call: CallRequest): Promise<MethodResult> {
+  checkAutomationMethod(call.object, call.method, call.args ?? {}, { access: scope.access, member: user, agent: "automation" });
+  return callAs(ctx, call, null, { user, scope });
+}
 
 type Admitted = { user: Caller; method: Method; args: Record<string, unknown>; seen: ReadonlySet<string> };
 
@@ -1217,13 +1332,13 @@ export const admitRole = internalQuery({
   },
 });
 
-async function admitCall(ctx: QueryCtx, call: CallRequest, admitted: ReadonlySet<string> | null): Promise<Admitted | Invalid> {
-  const user = await requireUser(ctx);
+async function admitCall(ctx: QueryCtx, call: CallRequest, admitted: ReadonlySet<string> | null, as?: { user: Caller; scope: Pick<AutomationMethodScope, "access"> }): Promise<Admitted | Invalid> {
+  const user = as?.user ?? await requireUser(ctx);
   const method = requireMethod(call.object, call.method);
   requireTarget(method, call);
   if (admitted === null && registerIdsOf(method, call).length) throw new ConvexError("This call names a company or person: run it with objects.callScoped");
-  const access = await accessFor(ctx, user);
-  const caller = await methodCaller(ctx, user, access);
+  const access = as?.scope.access ?? await accessFor(ctx, user);
+  const caller = as ? { access, member: user, agent: "automation" } : await methodCaller(ctx, user, access);
   const seen = admitted ?? new Set<string>();
   let refused = admitMethod(caller, method);
   // Each record the method runs on must pass, one it does not see reading as missing; a method on the object has none.
@@ -1241,7 +1356,7 @@ async function admitCall(ctx: QueryCtx, call: CallRequest, admitted: ReadonlySet
   return { user, method, args, seen };
 }
 
-async function callAs(ctx: MutationCtx, call: CallRequest, admitted: ReadonlySet<string> | null): Promise<MethodResult> {
+async function callAs(ctx: MutationCtx, call: CallRequest, admitted: ReadonlySet<string> | null, as?: { user: Caller; scope: AutomationMethodScope }): Promise<MethodResult> {
   const method = callableMethodOf(call.object, call.method) ?? requireMethod(call.object, call.method);
   if ("ruleId" in method) {
     requireTarget(method, call);
@@ -1254,9 +1369,9 @@ async function callAs(ctx: MutationCtx, call: CallRequest, admitted: ReadonlySet
       : { status: "started", id: publicId, job: { id: started.runId, kind: "automationRun" } };
   }
   if (inAction(method)) throw new ConvexError(`${method.key} runs in an action: call it with objects.callScoped`);
-  const run = await admitCall(ctx, call, admitted);
+  const run = await admitCall(ctx, call, admitted, as);
   if ("status" in run) return run;
-  return METHOD_HANDLERS[run.method.key as Exclude<MethodKey, InAction>](ctx, run.user, { ...call, args: run.args }, run.seen);
+  return METHOD_HANDLERS[run.method.key as Exclude<MethodKey, InAction>](ctx, run.user, { ...call, args: run.args }, run.seen, as?.scope);
 }
 
 /** Run a method that names no company or person, in one mutation. */
@@ -1281,6 +1396,57 @@ export const admitAction = internalQuery({
     return "status" in run ? run : null;
   },
 });
+
+export type AutomationJob = AutomationJobPrincipal & { object: string; method: string; id: string; args: Record<string, unknown> };
+
+export const admitAutomationJob = internalQuery({
+  args: { ...callArgs, orgId: v.id("organizations"), userId: v.id("users"), maxCredits: v.optional(v.number()), admitted: v.array(v.string()) },
+  handler: async (ctx, { orgId, userId, maxCredits, admitted, ...call }): Promise<Invalid | ActionCaller> => {
+    const user = await memberInOrg(ctx, userId, orgId);
+    const access = user ? (await principalAccess(ctx, orgId, [userId]))?.[0] : undefined;
+    if (!user || !access) throw new ConvexError("The rule's approver is no longer a workspace member");
+    checkAutomationMethod(call.object, call.method, call.args ?? {}, { access, member: user, agent: "automation" }, maxCredits);
+    const run = await admitCall(ctx, call, new Set(admitted), { user, scope: { access } });
+    if ("status" in run) return run;
+    return { orgId, userId, name: user.name, role: user.role, access, ...(user.capabilities ? { capabilities: user.capabilities } : {}) };
+  },
+});
+
+export async function runAutomationJob(ctx: ActionCtx, job: AutomationJob): Promise<string> {
+  const { orgId, userId, maxCredits, mark, ...request } = job;
+  const caller: ActionCaller | null = await ctx.runQuery(internal.dealPlays.principalCaller, { orgId, userId });
+  if (!caller) throw new ConvexError("The rule's approver is no longer a workspace member");
+  const method = checkAutomationMethod(job.object, job.method, job.args, { access: caller.access, member: caller, agent: "automation" }, maxCredits);
+  if (method.decl.latency !== "job") throw new ConvexError("This method does not start a background job");
+  const client = principalClient(ctx, orgId, [caller.access]);
+  const args = { ...request.args };
+  if (method.key === "account.findPeople") args.maxCredits ??= maxCredits;
+  if (method.of === "contact" && args.accountId === undefined) {
+    const contact = await client.getContact(orgId, job.id);
+    if (!contact) throw new ConvexError("Record not found");
+    if (!contact.accountId) throw new ConvexError("This person has no primary company");
+    args.accountId = contact.accountId;
+  }
+  const call = { ...request, args };
+  const ids = registerIdsOf(method, call);
+  const admitted = [
+    ...await visibleIds(client, orgId, "account", ids.filter((id) => targetObjectOf(id) === "account")),
+    ...await visibleIds(client, orgId, "contact", ids.filter((id) => targetObjectOf(id) === "contact")),
+  ];
+  const current = await ctx.runQuery(internal.objects.admitAutomationJob, { ...call, orgId, userId, ...(maxCredits !== undefined ? { maxCredits } : {}), admitted });
+  if ("status" in current) throw new ConvexError(current.errors.map((error) => error.message).join("; "));
+  const result = await ACTION_RUNNERS[method.key as JobMethodKey](ctx, call, current, { orgId, userId, mark, ...(maxCredits !== undefined ? { maxCredits } : {}) });
+  if (result.status === "started") return `Started ${method.decl.label} (job ${result.job.id})`;
+  if (result.status !== "done") throw new ConvexError(result.status === "invalid" ? result.errors.map((e) => e.message).join("; ") : `${method.decl.label} answered ${result.status}`);
+  if (method.key === "deal.regenerateState") return (result.value as { started: boolean }).started ? "Started deal state regeneration" : "Deal state regeneration already running";
+  const outcome = result.value as { status: string; message?: string };
+  if (outcome.status === "limit_reached") throw new ConvexError(outcome.message ?? "Lookup limit reached");
+  const noun = method.key === "contact.findEmail" ? "work email" : "phone number";
+  if (outcome.status === "found") return `Found ${noun}`;
+  if (outcome.status === "not_found") return `No ${noun} found`;
+  if (outcome.status === "already_has_email" || outcome.status === "already_has_phone") return `Already has ${noun}`;
+  throw new ConvexError("Lookup returned an unknown result");
+}
 
 /**
  * Run any method: the companies and people it names are admitted through the caller's scoped client. Then one
@@ -1738,13 +1904,13 @@ function partyForCaller(access: Access, def: ResolvedObjectDef, record: Viewed, 
  * so nothing of the person is answered and nothing is spent. A person with no stream answers active at version 0.
  */
 export const lookupTarget = internalQuery({
-  args: { id: v.string(), stream: v.optional(v.string()), fields: v.array(v.string()) },
+  args: { id: v.string(), stream: v.optional(v.string()), fields: v.array(v.string()), principal: v.optional(v.object({ orgId: v.id("organizations"), userId: v.id("users") })) },
   returns: v.object({
     denied: v.array(v.string()), status: v.string(), version: v.number(),
     values: v.record(v.string(), v.union(v.string(), v.null())), resolved: v.array(v.string()),
   }),
   handler: async (ctx, args) => {
-    const user = await getCurrentUser(ctx);
+    const user = args.principal ? await memberInOrg(ctx, args.principal.userId, args.principal.orgId) : await getCurrentUser(ctx);
     if (!user) throw new ConvexError("Not authenticated");
     const denied = lookupDenied("contact", Object.fromEntries(args.fields.map((f) => [f, null])), await orgOwnership(ctx, user.orgId)).map((e) => e.field);
     const none = { denied, status: "active", version: 0, values: {} as Record<string, string | null>, resolved: [] as string[] };
@@ -1757,7 +1923,7 @@ export const lookupTarget = internalQuery({
     // row was read, whose owner moved off the caller first, is "not found", not "merged" (refuseMergedAway's order).
     if (record?.complete && record.meta.ownerId?.factId) {
       const owner = typeof record.values.ownerId === "string" ? record.values.ownerId : undefined;
-      requireRowAccess(await accessFor(ctx, user), "contact", "edit", owner ? { ownerId: owner } : {});
+      requireRowAccess(args.principal ? await memberAccess(ctx, user.orgId, user._id) : await accessFor(ctx, user), "contact", "edit", owner ? { ownerId: owner } : {});
     }
     if ((await survivorOf(ctx, named)) !== named) return { ...none, status: "merged" };
     if (!record) return none;

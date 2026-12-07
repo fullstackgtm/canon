@@ -65,6 +65,7 @@ export function askPrompt(a: { vocabulary: string; workspace: string; request: s
   return [
     "You write one Canon automation rule for an admin, as a JSON document, by calling the tool. Canon checks it and shows the admin what it does in a sentence; nothing runs until a person approves it.",
     "Use only this vocabulary. Field names are the apiName values listed for each object; ids are the ids listed. Money is in cents.",
+    "For create_record, use the target's writable fields and set every required field. For call_method, use a listed method on the triggering object and provide its literal arguments. When the method lists a required credit cap, put maxCredits on the step and keep it within the request’s budget. The admin sees that cap before approval.",
     a.vocabulary,
     "The workspace:",
     a.workspace,

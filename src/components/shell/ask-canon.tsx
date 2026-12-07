@@ -18,8 +18,10 @@ import {
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { ChatgptConnect } from "@/app/dashboard/integrations/chatgpt-card";
 
-/** Opens the panel from anywhere: window.dispatchEvent(new Event("fsgtm:open-ask-canon")). */
-export const OPEN_ASK_EVENT = "fsgtm:open-ask-canon";
+import { OPEN_ASK_EVENT, type OpenAskDetail } from "@/lib/open-ask-canon";
+
+/** Opens the panel from anywhere: openAskCanon() in lib/open-ask-canon.ts. */
+export { OPEN_ASK_EVENT };
 
 async function post(body: Record<string, unknown>): Promise<AskReply> {
   const response = await fetch("/api/ask", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -223,13 +225,16 @@ function AskCanonEnabled() {
         askThreads.setOpen(!askThreads.get().open);
       }
     };
-    // The ⌘K palette opens Ask and sends what was typed there, in a new thread.
+    // The ⌘K palette opens Ask and sends what was typed there, in a new thread. A draft (the pencil, a record's
+    // Actions & rules) starts a new thread with it typed in, for the person to finish and send.
     const onOpen = (e: Event) => {
-      const question = (e as CustomEvent<{ question?: string } | undefined>).detail?.question?.trim();
+      const detail = (e as CustomEvent<OpenAskDetail | undefined>).detail;
+      const question = detail?.question?.trim();
+      const draft = detail?.draft;
       if (question) {
         pending.current = { question, orgId: orgRef.current };
         setPendingTick((n) => n + 1);
-      }
+      } else if (draft?.trim()) askThreads.setDraft(askThreads.create(), draft);
       askThreads.setOpen(true);
       window.setTimeout(() => promptRef.current?.focus(), 0);
     };

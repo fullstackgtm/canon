@@ -18,6 +18,7 @@ import { accessOf, canSeeRecord, CONFIGURABLE_ROLES, hasOwnerField, hiddenFields
 import { loadOrgObject } from "./lib/objects/orgDefs";
 import { ID } from "./lib/canon/identity";
 import { STANDARD_OBJECTS } from "./lib/objects/registry";
+import { roleLayers } from "./lib/pageLayers";
 
 /** Teams one workspace reads for visibility; Settings refuses a team past it. */
 export const MAX_TEAMS = 100;
@@ -32,7 +33,7 @@ export async function roleIn(ctx: QueryCtx, user: Pick<Doc<"users">, "_id">, org
   return activeRoleIn(ctx, user, orgId);
 }
 
-async function accessAs(ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">, role: RoleKey, preview?: Access["preview"]): Promise<Access> {
+export async function accessAs(ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">, role: RoleKey, preview?: Access["preview"]): Promise<Access> {
   const row = role === "admin" ? null : await ctx.db.query("rolePermissions").withIndex("by_orgId_and_role", (q) => q.eq("orgId", orgId).eq("role", role)).unique();
   const teams = await ctx.db.query("teamGroups").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).take(MAX_TEAMS);
   return accessOf({
@@ -406,9 +407,10 @@ export async function roleBasesOf(ctx: QueryCtx, orgId: Id<"organizations">): Pr
 
 /** A role a member can hold here: a built-in one, or one of the workspace's own. */
 export async function requireRoleKey(ctx: QueryCtx, orgId: Id<"organizations">, key: string) {
-  if (isBuiltInRole(key)) return;
+  if (isBuiltInRole(key)) return null;
   const row = await ctx.db.query("orgRoles").withIndex("by_orgId_and_key", (q) => q.eq("orgId", orgId).eq("key", key)).unique();
   if (!row) throw new ConvexError(`There is no role ${key}`);
+  return row;
 }
 
 /** Settings, Permissions and Teams: every role's rules, the teams and the members to pick from. Admins only. */
@@ -491,6 +493,7 @@ export const removeWorkspaceRole = mutation({
     }
     const rules = await ctx.db.query("rolePermissions").withIndex("by_orgId_and_role", (q) => q.eq("orgId", user.orgId).eq("role", args.key)).unique();
     if (rules) await ctx.db.delete(rules._id);
+    for (const layer of await roleLayers(ctx, user.orgId, args.key)) await ctx.db.delete(layer._id);
     await ctx.db.delete(row._id);
   },
 });

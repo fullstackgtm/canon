@@ -3,7 +3,7 @@ import { action, internalMutation, internalQuery, type ActionCtx, type QueryCtx 
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { callerClient, requireCaller, type ActionCaller } from "./records";
-import { getCurrentUser, withRole } from "./lib";
+import { getCurrentUser, memberInOrg, withRole } from "./lib";
 import { accessFor, roleIn } from "./permissions";
 import { can } from "./lib/capabilities";
 import { permissionOf, refuseLockedWrite, refuseNarrowed } from "./lib/access";
@@ -78,16 +78,17 @@ export const runOf = internalQuery({
 });
 export const start = action({
   args: { accountId: v.string(), icpId: v.optional(v.string()) },
-  handler: async (ctx, a): Promise<Id<"companyPeopleRuns">> => {
-    const caller = await requireCaller(ctx);
-    requirePeopleAccess(caller);
-    const detail = await callerClient(ctx, caller).get(caller.orgId, a.accountId);
-    const domain = detail && companyRootDomain(detail.account.domain);
-    if (!domain) throw new ConvexError("This company needs a public website domain.");
-    const icpId = a.icpId ?? detail?.account.icpIds?.[0];
-    return ctx.runMutation(internal.companyPeople.begin, { accountId: a.accountId, domain, ...(icpId ? { icpId } : {}) });
-  },
+  handler: async (ctx, a): Promise<Id<"companyPeopleRuns">> => startPeopleAs(ctx, await requireCaller(ctx), a),
 });
+
+export async function startPeopleAs(ctx: ActionCtx, caller: ActionCaller, a: { accountId: string; icpId?: string }, consent?: { orgId: Id<"organizations">; userId: Id<"users">; maxCredits: number }): Promise<Id<"companyPeopleRuns">> {
+  requirePeopleAccess(caller);
+  const detail = await callerClient(ctx, caller).get(caller.orgId, a.accountId);
+  const domain = detail && companyRootDomain(detail.account.domain);
+  if (!domain) throw new ConvexError("This company needs a public website domain.");
+  const icpId = a.icpId ?? detail.account.icpIds?.[0];
+  return ctx.runMutation(internal.companyPeople.begin, { accountId: a.accountId, domain, ...(icpId ? { icpId } : {}), ...(consent ? { consent } : {}) });
+}
 export const latest = internalQuery({
   args: { orgId: v.id("organizations"), accountId: v.string(), domain: v.string() },
   handler: async (ctx, a): Promise<{ run: Doc<"companyPeopleRuns"> | null; contacts: KeptPerson[] }> => {
@@ -101,9 +102,9 @@ export const latest = internalQuery({
   },
 });
 export const begin = internalMutation({
-  args: { accountId: v.string(), domain: v.string(), icpId: v.optional(v.string()) },
+  args: { accountId: v.string(), domain: v.string(), icpId: v.optional(v.string()), consent: v.optional(v.object({ orgId: v.id("organizations"), userId: v.id("users"), maxCredits: v.number() })) },
   handler: async (ctx, a) => {
-    const user = await getCurrentUser(ctx);
+    const user = a.consent ? await memberInOrg(ctx, a.consent.userId, a.consent.orgId) : await getCurrentUser(ctx);
     if (!user) throw new ConvexError("Not authenticated.");
     const prior = await ctx.db.query("companyPeopleRuns").withIndex("by_orgId_and_accountId", (q) => q.eq("orgId", user.orgId).eq("accountId", a.accountId)).order("desc").first();
     if (prior && ["queued", "running"].includes(prior.status)) return prior._id;
@@ -111,6 +112,7 @@ export const begin = internalMutation({
     const icp = a.icpId ? icps.find((i) => i.key === a.icpId) : icps.find((i) => i.active);
     if (a.icpId && !icp) throw new ConvexError("ICP not found.");
     const now = Date.now(), cap = peopleCapCredits();
+    if (a.consent && !(a.consent.maxCredits >= cap)) throw new ConvexError(`Finding people reserves up to ${cap} credits. Raise this step’s credit cap to run it.`);
     const jobId = await ctx.db.insert("backgroundJobs", { orgId: user.orgId, kind: "contact_sweep", title: "Find people", detail: "Finding the company's buyers", href: `/dashboard/accounts/${encodeURIComponent(a.accountId)}`, status: "processing", phases: [], counters: { cap_micro: cap * MICRO, spent_micro: 0 }, startedAt: now, updatedAt: now });
     const runId = await ctx.db.insert("companyPeopleRuns", { accountId: a.accountId, domain: a.domain, ...(icp ? { icpId: icp.key } : {}), orgId: user.orgId, userId: user._id, jobId, status: "queued", people: [], notes: [], sourceCounts: {}, spentCredits: 0, createdAt: now });
     const run = (await ctx.db.get(runId))!;

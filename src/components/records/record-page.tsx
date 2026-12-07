@@ -252,7 +252,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
           )}
           {record!.lifecycle.status === "merged" && <p className="mt-1 record-value text-muted-foreground">Merged into another record.</p>}
         </div>
-        <div className="record-header-actions">{actions}{!deleted && <RunRule object={object} id={streamId} />}</div>
+        <div className="record-header-actions">{actions}{!deleted && <RunRule object={object} id={streamId} title={record!.title} companyId={object === "deal" && typeof record!.values.companyId === "string" ? record!.values.companyId : undefined} />}</div>
       </div>
     );
   }

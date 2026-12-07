@@ -76,6 +76,8 @@ test("every trigger, condition operator, owner choice and action the rule shape 
   };
   const actions: Record<string, AutomationAction> = {
     set_field: { kind: "set_field", field: "stage", value: "won" },
+    create_record: { kind: "create_record", object: "deal", values: { name: "Renewal for {record}", closeDate: "{today+330}" } },
+    call_method: { kind: "call_method", method: "logActivity", args: { kind: "note", values: { body: "Renewal reviewed" } } },
     create_task: { kind: "create_task", subject: "Call", dueInDays: 1, owner: owners.member },
     assign_owner: { kind: "assign_owner", owner: owners.round_robin },
     wait: { kind: "wait", days: 2 },

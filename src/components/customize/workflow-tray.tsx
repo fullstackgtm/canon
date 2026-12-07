@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useAction, useMutation } from "convex/react";
+import { useAction, useMutation, useQuery } from "convex/react";
 import { useId, useState } from "react";
 import { api } from "../../../convex/_generated/api";
 import { SuggestedPrompt, useDealRecordId, usePromptSuggestions } from "./suggested-prompt";
@@ -9,6 +9,9 @@ import { useCustomizeMode } from "./customize-mode";
 import { getErrorMessage } from "@/lib/utils";
 import { isCustomObjectName } from "../../../modules/kernel/reportLanguage";
 import { useReferenceImages } from "./use-reference-images";
+import { SCOPE_TIERS, scopeTierAvailable, scopeTierLabel, scopedAskQuestion, suggestScopeTier, type ScopeRecord, type ScopeTier } from "./scope-tier";
+import { openAskCanon } from "@/lib/open-ask-canon";
+import { cn } from "@/lib/utils";
 
 export function WorkflowTray() {
   const ctx = useCustomizeMode()!;
@@ -24,9 +27,27 @@ export function WorkflowTray() {
   const [message, setMessage] = useState("");
   const attachments = useReferenceImages();
   const proposal = ctx.workflow;
-  const canSubmit = !busy && !attachments.pending && (!!request.trim() || attachments.images.length > 0) && !proposal?.targets.length && !ctx.adapter?.pending && !ctx.adapter?.kept;
+  const record = ctx.record;
+  const admin = useQuery(api.users.me)?.role === "admin";
+  // The tier the person picked, or else the one the request suggests; a picked tier holds until they pick again.
+  const [picked, setPicked] = useState<ScopeTier | null>(null);
+  const suggestion = suggestScopeTier(request, Boolean(record));
+  const wanted = picked ?? suggestion?.tier ?? "page";
+  const tier: ScopeTier = scopeTierAvailable(wanted, Boolean(record)) ? wanted : "page";
+  const handoff = tier !== "page";
+  const canSubmit = handoff
+    ? !busy && !!request.trim()
+    : !busy && !attachments.pending && (!!request.trim() || attachments.images.length > 0) && !proposal?.targets.length && !ctx.adapter?.pending && !ctx.adapter?.kept;
   async function submit() {
     if (!canSubmit) return;
+    // A record action or a workspace change goes to Ask Canon, which runs record methods with canon_call (admitted
+    // again, risky ones held for approval) and proposes workspace changes for an admin; the pencil closes so its answer shows.
+    if (tier !== "page") {
+      openAskCanon({ question: scopedAskQuestion(tier, request, { record, admin }) });
+      setRequest(""); setPicked(null); attachments.clear();
+      ctx.setCustomizing(false);
+      return;
+    }
     setBusy(true); setMessage("");
     try {
       const images = attachments.images.map((image) => image.url);
@@ -45,10 +66,18 @@ export function WorkflowTray() {
     finally { setBusy(false); }
   }
   return <div className="space-y-2 border-t border-white/10 px-4 py-3 text-xs">
-    <label htmlFor={inputId} className="block font-semibold">Describe how you work</label>
+    <ScopeChips tier={tier} record={record} admin={admin} onPick={setPicked} />
+    {!picked && suggestion && tier !== "page" && <p className="flex flex-wrap items-center gap-x-2 text-stone-400" data-testid="scope-suggestion">
+      <span>{suggestion.reason}.</span>
+      <button type="button" onClick={() => setPicked("page")} className="text-emerald-300 underline">Narrow to this page ↺</button>
+    </p>}
+    <label htmlFor={inputId} className="block font-semibold">{tier === "page" ? "Describe how you work" : tier === "record" ? "What should happen to this record?" : "What should change for the workspace?"}</label>
     <SuggestedPrompt id={inputId} rows={3} maxLength={2000} value={request} onValueChange={setRequest}
-      onSubmit={() => void submit()} attachments={attachments} {...suggestions} disabled={busy || Boolean(proposal?.targets.length)} />
-    <button type="button" disabled={!canSubmit} onClick={() => void submit()} className="rounded-md bg-violet-600 px-3 py-1.5 disabled:opacity-50">{busy ? "Working…" : "Shape my pages"}</button>
+      onSubmit={() => void submit()} attachments={attachments} {...suggestions} disabled={busy || (!handoff && Boolean(proposal?.targets.length))} />
+    <button type="button" disabled={!canSubmit} onClick={() => void submit()} className={cn("rounded-md px-3 py-1.5 disabled:opacity-50", TIER_STYLE[tier].button)}>
+      {busy ? "Working…" : tier === "page" ? "Shape my pages" : tier === "record" ? "Ask Canon to do it" : admin ? "Ask Canon to set it up" : "Ask Canon to propose it"}
+    </button>
+    {handoff && <p className="text-stone-500">{tier === "record" ? "Ask Canon runs it on this record as you; risky changes wait for your approval." : admin ? "Ask Canon proposes it; you approve it for everyone." : "Ask Canon proposes it; an admin approves it for everyone."}</p>}
     {proposal && <div className="max-h-[35vh] space-y-2 overflow-y-auto" role="status">
       <p>{proposal.summary}</p>
       {!proposal.dropped.length && proposal.targets.length > 0 && <ul className="space-y-1">{proposal.plan.map((p) => <li key={p.target}><strong>{p.create?.title ?? p.target}</strong> · {p.why}</li>)}</ul>}
@@ -60,6 +89,25 @@ export function WorkflowTray() {
     {message && <p role="status">{message}</p>}
   </div>;
 }
+// One color per tier, on the editor's dark chrome: green stays with you, blue is this record, amber reaches everyone.
+const TIER_STYLE: Record<ScopeTier, { chip: string; button: string }> = {
+  page: { chip: "border-emerald-400/50 bg-emerald-500/15 text-emerald-200", button: "bg-violet-600" },
+  record: { chip: "border-sky-400/50 bg-sky-500/15 text-sky-200", button: "bg-sky-600" },
+  workspace: { chip: "border-amber-400/50 bg-amber-500/15 text-amber-200", button: "bg-amber-600" },
+};
+
+/** Who the request changes things for: this page only for you, this record, or the workspace. Always switchable. */
+function ScopeChips({ tier, record, admin, onPick }: { tier: ScopeTier; record: ScopeRecord | null; admin: boolean; onPick: (tier: ScopeTier) => void }) {
+  return <div role="radiogroup" aria-label="Who this changes" className="flex flex-wrap gap-1.5">
+    {SCOPE_TIERS.filter((t) => scopeTierAvailable(t, Boolean(record))).map((t) => (
+      <button key={t} type="button" role="radio" aria-checked={t === tier} data-scope-tier={t} onClick={() => onPick(t)}
+        className={cn("max-w-full truncate rounded-full border px-2 py-0.5 text-[11px]", t === tier ? cn(TIER_STYLE[t].chip, "font-semibold") : "border-white/15 text-stone-400 hover:text-stone-200")}>
+        {scopeTierLabel(t, { record, admin })}
+      </button>
+    ))}
+  </div>;
+}
+
 function routeTarget(pathname: string): string | null {
   const [, , area, target, record] = pathname.split("/");
   if (area === "p" && target) return target;

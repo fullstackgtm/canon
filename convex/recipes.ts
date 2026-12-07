@@ -33,7 +33,7 @@ import { NAV_ADDABLE } from "../recipes/models.ts";
 import { declaredTheme, themeProblems } from "../recipes/theme.ts";
 import { bundleHash } from "../services/recipe-runtime/src/protocol.ts";
 
-import { ownLayers, personalPage } from "./lib/pageLayers";
+import { layeredPage, viewerPageLayers } from "./lib/pageLayers";
 
 const REVISIONS_SHOWN = 20;
 const NOTE_MAX = 300;
@@ -213,7 +213,7 @@ export const forOrg = query({
     if (!caller) return null;
     const orgId = caller.user.orgId;
     const found = await orgRecipe(ctx, orgId);
-    const personal = await personalPage(ctx, caller.user, { point: "deal.page", key: "page" }, found.recipe.id);
+    const personal = await layeredPage(ctx, caller.user, { point: "deal.page", key: "page" }, found.recipe.id);
     const available = await availableRecipes(ctx, orgId);
     return {
       dealPage: { ...card(found), sections: personal?.recipe.dealPage ?? found.recipe.dealPage, layoutTree: personal?.recipe.layouts?.deal ?? found.recipe.layouts?.deal, oldFrame: oldFrame(found), ref: found.ref, coreRoles: found.plays?.coreRoles ?? [], settings: await settingsView(ctx, orgId, found) },
@@ -229,6 +229,8 @@ export const forOrg = query({
   },
 });
 
+const isDirectPage = (target: { point: string; key: string }, slug: string) => target.point === "workspace.pages" && target.key === slug;
+
 export const workspacePages = query({
   args: {},
   handler: async (ctx) => {
@@ -239,13 +241,17 @@ export const workspacePages = query({
       const page = recipe.workspacePages?.find((p) => p.slug === contribution.key);
       return page ? [[page.slug, { slug: page.slug, title: page.title, icon: page.icon, nav: page.nav }] as const] : [];
     }));
-    for (const layer of await ownLayers(ctx, caller.user)) {
-      const personal = await personalPage(ctx, caller.user, layer.target, layer.recipeId);
-      if (!personal) continue;
-      for (const page of personal.recipe.workspacePages ?? []) {
-        const direct = layer.target.point === "workspace.pages" && page.slug === layer.target.key;
-        if (direct || (!pages.has(page.slug) && !personal.basePages.includes(page.slug)))
-          pages.set(page.slug, { slug: page.slug, title: page.title, icon: page.icon, nav: page.nav });
+    const enabledSlugs = new Set(pages.keys());
+    for (const group of await viewerPageLayers(ctx, caller.user)) {
+      const ordered = [...group.layers].sort((a, b) => Number(a.target.point === "workspace.pages") - Number(b.target.point === "workspace.pages"));
+      for (const layer of ordered) {
+        const resolved = await layeredPage(ctx, caller.user, layer.target, layer.recipeId, group.scope);
+        for (const page of resolved?.recipe.workspacePages ?? []) {
+          const direct = layer.target.point === "workspace.pages" && page.slug === layer.target.key;
+          if (direct || (!enabledSlugs.has(page.slug) && !resolved!.basePages.includes(page.slug))) {
+            pages.set(page.slug, { slug: page.slug, title: page.title, icon: page.icon, nav: page.nav });
+          }
+        }
       }
     }
     return [...pages.values()].filter((p) => !isCustomObjectName(p.slug) && !isListPage(p.slug));
@@ -258,17 +264,21 @@ export const workspacePage = query({
     if (!caller || isListPage(slug)) return null;
     const found = (await enabledFor(ctx, caller.user.orgId, "workspace.pages")).find((e) => e.contribution.key === slug);
     if (!found) {
-      const layers = await ownLayers(ctx, caller.user);
-      const direct = layers.find((layer) => layer.target.point === "workspace.pages" && layer.target.key === slug);
-      for (const layer of direct ? [direct, ...layers.filter((layer) => layer !== direct)] : layers) {
-        const personal = await personalPage(ctx, caller.user, layer.target, layer.recipeId);
-        const page = personal?.recipe.workspacePages?.find((p) => p.slug === slug);
-        if (personal && page && (layer === direct || !personal.basePages.includes(slug))) return { ...page, recipeId: layer.recipeId, recipeTitle: personal.recipe.title, layoutTree: personal.recipe.layouts?.[slug], canEdit: true };
+      const groups = await viewerPageLayers(ctx, caller.user);
+      for (const group of groups.reverse()) {
+        const ordered = [...group.layers].sort((a, b) => Number(isDirectPage(b.target, slug)) - Number(isDirectPage(a.target, slug)));
+        for (const layer of ordered) {
+          const resolved = await layeredPage(ctx, caller.user, layer.target, layer.recipeId, group.scope);
+          const page = resolved?.recipe.workspacePages?.find((p) => p.slug === slug);
+          if (resolved && page && (isDirectPage(layer.target, slug) || !resolved.basePages.includes(slug))) {
+            return { ...page, recipeId: resolved.recipe.id, recipeTitle: resolved.recipe.title, layoutTree: resolved.recipe.layouts?.[slug], canEdit: true };
+          }
+        }
       }
       return null;
     }
-    const personal = found ? await personalPage(ctx, caller.user, { point: "workspace.pages", key: slug }, found.recipe.id) : null;
-    const recipe = personal?.recipe ?? found?.recipe;
+    const layered = await layeredPage(ctx, caller.user, { point: "workspace.pages", key: slug }, found.recipe.id);
+    const recipe = layered?.recipe ?? found.recipe;
     const page = recipe?.workspacePages?.find((p) => p.slug === slug);
     return found && page ? { ...page, recipeId: found.recipe.id, recipeTitle: found.recipe.title, layoutTree: recipe?.layouts?.[slug], canEdit: true } : null;
   },
@@ -279,7 +289,9 @@ export const listPage = query({
     const caller = await callerOf(ctx);
     if (!caller) return null;
     const found = (await enabledFor(ctx, caller.user.orgId, "workspace.pages")).find((entry) => entry.contribution.key === slug);
-    const recipe = found?.recipe ?? RECIPES["canon-base"];
+    const base = found?.recipe ?? RECIPES["canon-base"];
+    const layered = await layeredPage(ctx, caller.user, { point: "workspace.pages", key: slug }, base.id);
+    const recipe = layered?.recipe ?? base;
     return { recipeId: recipe.id, title: recipe.title, sections: pageOf(recipe, slug) };
   },
 });
@@ -291,7 +303,7 @@ export const recordPage = query({
     const caller = await callerOf(ctx);
     if (!caller) return null;
     const [found] = await enabledFor(ctx, caller.user.orgId, `${args.object}.page`);
-    const personal = await personalPage(ctx, caller.user, { point: `${args.object}.page`, key: "page" }, found.recipe.id);
+    const personal = await layeredPage(ctx, caller.user, { point: `${args.object}.page`, key: "page" }, found.recipe.id);
     const recipe = personal?.recipe ?? found.recipe;
     return { recipeId: recipe.id, title: recipe.title, sections: pageOf(recipe, args.object), layoutTree: recipe.layouts?.[args.object], canEdit: true };
   },

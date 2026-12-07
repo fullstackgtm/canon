@@ -24,6 +24,7 @@ import { dealCreateArgs } from "./lib/objects/createArgs";
 import { orgPipelines } from "./pipelines";
 import { currentPeriod } from "./targets";
 import { planDealCreate, withStageOutcome } from "./lib/pipelines";
+import type { AutomationMark } from "./lib/automations";
 import type { DealValues } from "./lib/canon/dealLedger";
 import type { FactValue } from "./lib/canon/policy";
 import { companyDeals, companyLinkOf, readableCrmAccount } from "./lib/dealCompany";
@@ -470,16 +471,19 @@ export type DealCreateArgs = {
   name: string; amount?: number; currency?: string; closeDate: string; stage: string; pipelineId?: string | null;
   dealType?: string; revenueType?: string; primaryRepId?: Id<"users">; companyId?: string;
   /** Custom field values by `custom.<slug>`. When given (deals.create always gives it), required custom fields and rules are checked (CP7b); lead conversion leaves it out. */
-  custom?: Record<string, string | number | boolean | null>;
+  custom?: Record<string, unknown>;
 };
 
 /** deals.create's work for a caller already known: lead conversion creates its deal inside its own transaction. */
 export async function createDealAsUser(ctx: MutationCtx, user: Doc<"users">, { primaryRepId, companyId, custom, ...input }: DealCreateArgs, opts: {
   /** Companies an action admitted through the caller's scoped client; lead conversion, which matched its company that way already, leaves it out. */
   admitted?: ReadonlySet<string>;
+  access?: Access;
+  automation?: AutomationMark;
+  initial?: { description?: string; nextStep?: string };
 } = {}) {
   if (!can(user, "deals.write")) throw new ConvexError(refusal("deals.write"));
-  const access = await requireWriteAccess(ctx, user);
+  const access = opts.access ?? await requireWriteAccess(ctx, user);
   if (!may(access, "deal", "create")) throw new ConvexError("Your role cannot create deal records");
   // The owner is an active member and the company one the caller sees; a company they may not see reads as missing (CP14).
   if (opts.admitted) {
@@ -488,14 +492,14 @@ export async function createDealAsUser(ctx: MutationCtx, user: Doc<"users">, { p
       .map((e) => (e.field === "ownerId" ? { ...e, field: "primaryRepId" } : e));
     if (errors.length) throw new ConvexError({ code: "validation_failed", message: errors.map((e) => e.message).join("; "), errors });
   }
-  refuseLockedWrite(access, "deal", [...Object.keys(input), ...(primaryRepId ? ["ownerId"] : []), ...(companyId ? ["companyId"] : []), ...Object.keys(custom ?? {})]);
+  refuseLockedWrite(access, "deal", [...Object.keys(input), ...(primaryRepId ? ["ownerId"] : []), ...(companyId ? ["companyId"] : []), ...Object.keys(custom ?? {}), ...Object.keys(opts.initial ?? {})]);
   const rep = primaryRepId ? await ctx.db.get(primaryRepId) : user;
   if (!rep || !await userBelongsToOrg(ctx, rep, user.orgId)) throw new ConvexError("That owner is not in this workspace");
   const plan = planDealCreate(await orgPipelines(ctx, user.orgId), input);
   if (!plan.ok) throw new ConvexError(plan.error);
   // The owner goes into the ledger with the rest, so the deal's history names who owned it from the start.
   const values = { ...plan.deal, ownerId: rep._id, ...(companyId?.trim() ? { companyId: companyId.trim() } : {}) };
-  const source: DealSource = { kind: "user", userId: user._id };
+  const source: DealSource = { kind: "user", userId: user._id, ...(opts.automation ? { automation: opts.automation } : {}) };
   let customValues: Record<string, FactValue> = {};
   if (custom) {
     // Checked before the row exists: the values as the ledger will hold them, then the required custom fields they leave out (the standard ones are planDealCreate's).
@@ -507,10 +511,12 @@ export async function createDealAsUser(ctx: MutationCtx, user: Doc<"users">, { p
     if (refused.length) throw new ConvexError([...new Set(refused.map((e) => e.message))].join("; "));
     if (checked.ok) customValues = Object.fromEntries(checked.values.map((c) => [def.byFieldId.get(c.fieldId)!.apiName, c.value as FactValue]));
   }
-  const { dealId, entityId, result } = await insertDeal(ctx, { orgId: user.orgId, repId: rep._id, plan, values, source });
+  const initial = opts.automation ? { ...values, ...opts.initial, ...customValues } : values;
+  const { dealId, entityId, result, rejected } = await insertDeal(ctx, { orgId: user.orgId, repId: rep._id, plan, values: initial, source });
+  if (opts.automation && rejected.length) throw new ConvexError(rejected.map((e) => e.message).join("; "));
   // A new deal has no people yet, and often no company: Canon looks for them a little later (convex/dealGaps.ts).
   if (!plan.deal.isClosed) await ctx.scheduler.runAfter(GAP_CHECK_DELAY_MS, internal.dealGapActions.check, { orgId: user.orgId, streamId: entityId });
-  if (Object.keys(customValues).length) {
+  if (!opts.automation && Object.keys(customValues).length) {
     const row = await ctx.db.get(dealId);
     if (row) await saveDealEdit(ctx, row, source, customValues);
   }

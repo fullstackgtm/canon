@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useAction, useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { ChevronRight, Copy, FilePenLine, Github, MoreHorizontal, RefreshCw, SlidersHorizontal, Trash2 } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
@@ -167,7 +167,7 @@ export default function CustomizationPage() {
 
             {view.canEdit && teammates.length > 0 && (
               <Layer tone="border-l-chart-3/50" title="Teammates' changes" who="Each person, until promoted" count={teammates.reduce((n, person) => n + person.pages.length, 0)}
-                note="Promote a version to make it the workspace's page for everyone.">
+                note="Promote a version for everyone or for one role.">
                 <ul className={list}>
                   {teammates.map((person) => (
                     <li key={person.userId}>
@@ -188,6 +188,8 @@ export default function CustomizationPage() {
                 </ul>
               </Layer>
             )}
+
+            {view.canEdit && <RoleVersions onConfirm={setConfirm} />}
 
             <Layer tone="border-l-chart-5" title="Modules" who="Everyone" count={modules?.modules.length}
               action={view.canEdit && <button type="button" className={btn} onClick={() => setTab("browse")}>Add a module</button>}>
@@ -309,6 +311,31 @@ export default function CustomizationPage() {
         onConfirm={async () => { await confirm.change(); toast.success(confirm.done); }} onClose={() => setConfirm(null)} />}
     </ViewFrame>
   );
+}
+
+function RoleVersions({ onConfirm }: { onConfirm: (value: { title: string; description: string; label: string; done: string; change: () => Promise<unknown> }) => void }) {
+  const { results, status, loadMore } = usePaginatedQuery(api.workspaceRecipes.roleVersions, {}, { initialNumItems: 10 });
+  const reset = useMutation(api.workspaceRecipes.resetRole);
+  if (!results.length) return null;
+  return <Layer tone="border-l-chart-2" title="Role pages" who="Members of each role">
+    <ul className={list}>
+      {results.map((version) => (
+        <li key={version._id} className={catalogLine}>
+          <span className="break-words text-sm font-medium">{version.object}</span>
+          <div className="text-xs text-muted-foreground">
+            <span className="font-medium text-foreground">{version.roleName}</span> · {version.note} · <Timestamp at={version.updatedAt} />
+          </div>
+          <button type="button" className={btn} onClick={() => onConfirm({
+            title: `Reset the ${version.object} page for ${version.roleName}?`,
+            description: "Members of this role will use the workspace page with any personal changes applied.",
+            label: "Reset role page", done: "Role page reset",
+            change: () => reset({ layerId: version._id, revision: version.revision }),
+          })}>Reset role page</button>
+        </li>
+      ))}
+    </ul>
+    {status === "CanLoadMore" && <button type="button" className={cn(btn, "mt-2")} onClick={() => loadMore(10)}>Show more role pages</button>}
+  </Layer>;
 }
 
 function PageLinks({ href }: { href: string }) {

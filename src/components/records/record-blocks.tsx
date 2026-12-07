@@ -7,7 +7,9 @@ import { api } from "../../../convex/_generated/api";
 import { dealStagePath } from "./deal-stage-path";
 import { offered, type PageAction } from "../../../recipes/actions";
 import type { Context } from "../../../recipes/conditions";
-import { pageKind } from "../../../recipes/blocks";
+import { pageKind, type HighlightKernelAction } from "../../../recipes/blocks";
+import { isMethodActionId, offeredMethod, type ActionMethod, type MethodActionId } from "../../../recipes/methodActions";
+import { MethodAction } from "./method-action";
 import { projectedPast } from "../../../convex/lib/objects/views";
 import type { BoardSaves } from "./board-view";
 import { DATA_QUERIES } from "../../../recipes/data";
@@ -56,17 +58,42 @@ function fold(title: string, collapsed: boolean | undefined, body: ReactNode) {
 
 const standardIcons: Record<string, string> = { deal: "briefcase", account: "building", contact: "users" };
 
-const actionLabels = {
+const actionLabels: Record<HighlightKernelAction, string> = {
   "kernel.archive": "Archive", "kernel.restore": "Restore", "kernel.merge": "Merge",
   "kernel.findEmail": "Find email", "kernel.findPhone": "Find phone",
-} as const;
+};
 
 export type RecordActionHost = "highlights" | "actionBar";
+/** A placed record action: a kernel action the page's own controls draw, or one of the object's methods by name. */
+export type PlacedRecordAction = PageAction | { id: string; method: MethodActionId };
 
-function placedRecordActions(section: SectionOf<RecordActionHost>): PageAction[] {
-  const fromProps = [...new Set(section.props.actions)].map((runs, index) => ({ id: `${section.component}:${index}`, label: actionLabels[runs], runs }));
+export function placedRecordActions(section: Pick<SectionOf<RecordActionHost>, "component" | "props" | "actions">): PlacedRecordAction[] {
   const explicit = new Set(section.actions?.map((action) => action.runs));
-  return [...fromProps.filter((action) => !explicit.has(action.runs)), ...(section.actions ?? [])];
+  const fromProps = [...new Set(section.props.actions)].flatMap((runs, index): PlacedRecordAction[] => {
+    const id = `${section.component}:${index}`;
+    if (isMethodActionId(runs)) return [{ id, method: runs }];
+    return explicit.has(runs) ? [] : [{ id, label: actionLabels[runs as HighlightKernelAction], runs: runs as HighlightKernelAction }];
+  });
+  return [...fromProps, ...(section.actions ?? [])];
+}
+
+/**
+ * The placed actions' controls in their configured order: runs of kernel actions go to the page's own renderer
+ * together, as before methods could be placed, and each method the record offers draws its own button.
+ */
+export function placedControls(placed: readonly PlacedRecordAction[], kernel: (actions: PageAction[]) => ReactNode[], method: (id: MethodActionId, key: string) => ReactNode): ReactNode[] {
+  const out: ReactNode[] = [];
+  let run: PageAction[] = [];
+  const flush = () => { if (run.length) out.push(...kernel(run)); run = []; };
+  for (const item of placed) {
+    if ("method" in item) {
+      flush();
+      const node = method(item.method, item.id);
+      if (node) out.push(node);
+    } else run.push(item);
+  }
+  flush();
+  return out;
 }
 
 const keyFields: Record<string, string[]> = {
@@ -181,10 +208,11 @@ function RelatedRecord({ data, relation, section }: { data: RecordBlockData; rel
 
 type RecordAction = { menu?: boolean };
 type RenderActions = (actions: readonly PageAction[], host: RecordActionHost, control?: RecordAction) => ReactNode[];
+type PlacedRenderer = (placed: readonly PlacedRecordAction[], host: RecordActionHost, control?: RecordAction) => ReactNode[];
 
-function RecordActionBar({ section, actions }: { section: SectionOf<"actionBar">; actions: RenderActions }) {
+function RecordActionBar({ section, controls: render }: { section: SectionOf<"actionBar">; controls: PlacedRenderer }) {
   const placed = placedRecordActions(section);
-  const controls = actions(placed, "actionBar");
+  const controls = render(placed, "actionBar");
   const { buttons, overflow } = splitRecordActions(controls);
   if (!buttons.length) return null;
   return <section aria-label={section.title} className="record-panel flex flex-wrap items-center gap-2 record-panel-pad">
@@ -192,7 +220,7 @@ function RecordActionBar({ section, actions }: { section: SectionOf<"actionBar">
     {overflow.length > 0 && <DropdownMenu>
       <DropdownMenuTrigger className={btn} aria-label="More record actions">⋯</DropdownMenuTrigger>
       <DropdownMenuContent keepMounted align="end">
-        {actions(placed, "actionBar", { menu: true }).slice(buttons.length)}
+        {render(placed, "actionBar", { menu: true }).slice(buttons.length)}
       </DropdownMenuContent>
     </DropdownMenu>}
   </section>;
@@ -340,9 +368,11 @@ function RelatedList({ source, section, relation, context }: { source: RelationS
   </section>;
 }
 
-export function useRecordBlockRenderers({ data, page, context, save, actions }: {
+export function useRecordBlockRenderers({ data, page, context, save, actions, refresh }: {
   data: RecordBlockData | null; page: PageSpec; context: Context; save?: SaveField;
   actions: RenderActions;
+  /** Reloads the record after a method changes it, for a page that doesn't read it live. */
+  refresh?: () => unknown;
 }) {
   const anchor = useId();
   const object = data?.object ?? "";
@@ -352,6 +382,10 @@ export function useRecordBlockRenderers({ data, page, context, save, actions }: 
   const relations = objects && relatedLists ? recordRelations(object, objects) : undefined;
   const parents = objects && relatedRecords ? parentRecordRelations(object, objects) : undefined;
   const idOf = (section: SectionOf<"relatedList">) => `${anchor}-${page.indexOf(section)}`;
+  const controls: PlacedRenderer = (placed, host, control) => placedControls(placed, (kernel) => actions(kernel, host, control), (id, key) => {
+    const method = data && offeredMethod(id, data.desc.methods as readonly ActionMethod[] | undefined, context);
+    return method ? <MethodAction key={key} record={data} method={method} menu={control?.menu} refresh={refresh} /> : null;
+  });
   const jump: NavigateRelation = (event, relation) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const root = event.currentTarget.closest("[data-record-sections]");
@@ -392,7 +426,7 @@ export function useRecordBlockRenderers({ data, page, context, save, actions }: 
   };
   return {
     warmPaths: (section: SectionOf<"warmPaths">) => data?.object === "contact" && fold(section.title, section.collapsed, <WarmPathsBlock key={`${data.id}:${data.version}`} contactId={data.id} title={section.title} />),
-    highlights: (section: SectionOf<"highlights">) => data && fold(section.title, section.collapsed, <Highlights data={data} section={section} actions={actions(placedRecordActions(section), "highlights")} />),
+    highlights: (section: SectionOf<"highlights">) => data && fold(section.title, section.collapsed, <Highlights data={data} section={section} actions={controls(placedRecordActions(section), "highlights")} />),
     path: (section: SectionOf<"path">) => data && <RecordPath data={data} section={section} context={context} save={save} />,
     quickLinks: (section: SectionOf<"quickLinks">) => data && fold(section.title, section.collapsed, <QuickLinks source={data} section={section} relations={relations} jump={jump} />),
     fieldSection: (section: SectionOf<"fieldSection">) => data && <RecordFieldSection data={data} section={section} context={context} save={save} />,
@@ -403,7 +437,7 @@ export function useRecordBlockRenderers({ data, page, context, save, actions }: 
       return fold(title, section.collapsed, relation ? <RelatedRecord data={data} relation={relation} section={section} /> :
         <section className="record-panel record-panel-pad"><h2 className="record-block-heading record-section-title">{title}</h2><p className="record-value text-muted-foreground">{parents ? "Relationship unavailable." : "Loading relationship…"}</p></section>);
     },
-    actionBar: (section: SectionOf<"actionBar">) => data && fold(section.title, section.collapsed, <RecordActionBar section={section} actions={actions} />),
+    actionBar: (section: SectionOf<"actionBar">) => data && fold(section.title, section.collapsed, <RecordActionBar section={section} controls={controls} />),
     richText: (section: SectionOf<"richText">) => data && fold(section.title, section.collapsed, <section aria-label={section.title} className="record-panel record-field-grid grid record-panel-pad">
       <h2 className="record-block-heading record-section-title">{section.title}</h2><RecordText markdown={section.props.markdown} />
     </section>),

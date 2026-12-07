@@ -7,7 +7,8 @@ import { isListPage } from "../recipes/blocks.ts";
  */
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internal } from "./_generated/api";
+import { api, internal } from "./_generated/api";
+import { paginationOptsValidator } from "convex/server";
 import { invalidateFit } from "./lib/fitInvalidation";
 import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type QueryCtx, type MutationCtx } from "./_generated/server";
 import { callerOf, mayDecide, requireDecider, setEnabled } from "./recipes";
@@ -25,11 +26,20 @@ import { apply } from "../recipes/md/edit.ts";
 import { copySlug, copyTitle, forkMarkdown, isWorkspaceId, lineDiff, orgSlug, workspaceId, workspaceProblems, type WorkspaceSource } from "../recipes/workspace.ts";
 import { bundleHash } from "../services/recipe-runtime/src/protocol.ts";
 
-import { customObjectRows } from "./lib/objects/orgDefs";
+import { customObjectRows, loadOrgObject } from "./lib/objects/orgDefs";
 import { isCustomObjectName } from "../modules/kernel/reportLanguage";
 import { may } from "./lib/access";
-import { accessFor } from "./permissions";
-import { ownLayer, ownLayers, pageBase, personalPage, rebaseLayer, targetFor, workspacePagesInLayer } from "./lib/pageLayers";
+import { accessAs, accessFor, orgRolesOf, requireRoleKey, roleIn, workspaceMembers } from "./permissions";
+import { BUILT_IN_ROLES } from "./lib/roles";
+import { can } from "./lib/capabilities";
+import { describeObject } from "./lib/objects/describe";
+import { describeRuleMethod } from "./lib/objects/methods";
+import { isRegisterObject } from "./lib/objects/listSpec";
+import { metadataFields } from "./lib/metadataFields";
+import { isAutomationObject } from "../modules/kernel/automation";
+import { activeManualRules } from "./automations";
+import { promotePreview } from "./lib/promotePreview";
+import { layeredPage, MAX_ROLE_PAGES, objectForTarget, ownLayer, ownLayers, pageBase, rebaseLayer, roleLayer, roleLayers, rolePageBase, targetFor, viewerPageLayers, viewerRoleBase, workspacePagesInLayer } from "./lib/pageLayers";
 
 const REVISIONS_SHOWN = 20;
 const NOTE_MAX = 300;
@@ -248,6 +258,15 @@ type Saved = { revision: number; changed: boolean; ignoredSettings: string[]; ev
 /** The upstream a merge takes: its recipe.md as copied (`markdown`), and the raw text's hash and bundle a save records. */
 type Upstream = { version: string; markdown: string; rawHash: string; kept: { code: string; hash: string } | null };
 
+function markdownEvals({ recipe, manifest, markdown, overrides, orgId, kept }: {
+  recipe: ReturnType<typeof checked>["recipe"]; manifest: Manifest; markdown: string;
+  overrides: Record<string, unknown>; orgId: Id<"organizations">; kept: boolean;
+}) {
+  if (kept) return { evals: [], notRun: "this copy runs the TypeScript bundle it copied, so its evals run where that package's do" };
+  const def = fromManifest(manifest);
+  return proposalEvals(recipe, markdown, runEvals, orgId, { ...def.settings, ...parseOverrides(def, overrides).overrides });
+}
+
 /**
  * Check `markdown` against the recipe in force, run its evals, and make it the current revision on top of
  * `baseRevision`. Failing evals stop the save, with their results, unless `acceptFailingEvals`. A save that merges
@@ -264,9 +283,7 @@ async function saveMarkdown(ctx: ActionCtx, base: EditBase, args: { recipeId: st
   const markdownHash = await bundleHash(args.markdown);
   if (markdownHash === base.markdownHash && !upstream && (!restore || restore.hash === base.bundleHash)) return { revision: base.revision, changed: false, ignoredSettings: [], evals: [], evalsNotRun: null, blocked: false };
   // A kept bundle's evals would run its own TypeScript, which only a package's install runs; a builtins copy's run in the runtime.
-  const def = fromManifest(manifest);
-  const { evals, notRun } = base.bundle === "kept" ? { evals: [], notRun: "this copy runs the TypeScript bundle it copied, so its evals run where that package's do" }
-    : await proposalEvals(recipe, args.markdown, runEvals, base.orgId, { ...def.settings, ...parseOverrides(def, base.overrides).overrides });
+  const { evals, notRun } = await markdownEvals({ recipe, manifest, markdown: args.markdown, overrides: base.overrides, orgId: base.orgId, kept: base.bundle === "kept" });
   const failing = evals.filter((e) => !e.ok).length;
   if (failing && !args.acceptFailingEvals) return { revision: base.revision, changed: false, ignoredSettings: [], evals, evalsNotRun: notRun, blocked: true };
   // A kept copy stores a bundle only when a merge brings one it doesn't have; a revert reuses the revision's.
@@ -475,18 +492,20 @@ export const personal = query({
   handler: async (ctx, args) => {
     const caller = await callerOf(ctx);
     if (!caller) return null;
-    const base = await pageBase(ctx, caller.user.orgId, args.recipeId, targetFor(args.object));
-    let layer = await personalPage(ctx, caller.user, targetFor(args.object), args.recipeId);
+    const { user } = caller;
+    const target = targetFor(args.object);
+    const base = await viewerRoleBase(ctx, user, target, args.recipeId);
+    let layer = await layeredPage(ctx, user, target, args.recipeId);
     if (!layer && !isListPage(args.object) && targetFor(args.object).point === "workspace.pages") {
       for (const source of await ownLayers(ctx, caller.user)) {
-        const candidate = await personalPage(ctx, caller.user, source.target, source.recipeId);
+        const candidate = await layeredPage(ctx, caller.user, source.target, source.recipeId);
         if (candidate?.recipe.workspacePages?.some((p) => p.slug === args.object) && !candidate.basePages.includes(args.object)) {
           layer = { ...candidate, revision: 0 };
           break;
         }
       }
     }
-    return { userId: caller.user._id, markdown: layer?.markdown ?? base.markdown, revision: base.revision, layerRevision: layer?.revision ?? 0,
+    return { userId: user._id, markdown: layer?.markdown ?? base.roleMarkdown, revision: base.revision, layerRevision: layer?.revision ?? 0,
       layerId: layer?.layerId ?? null, conflict: layer?.conflict ?? false, canDecide: mayDecide(caller), workspaceMarkdown: base.markdown };
   },
 });
@@ -497,11 +516,13 @@ async function savePersonalPage(ctx: MutationCtx, args: PersonalSave) {
   const caller = await callerOf(ctx);
   if (!caller || caller.agent) throw new ConvexError("Sign in to customize your page.");
   const user = caller.user, target = targetFor(args.object);
-  const base = await pageBase(ctx, user.orgId, args.recipeId, target);
+  const base = await viewerRoleBase(ctx, user, target, args.recipeId);
   const existing = await ownLayer(ctx, user, target);
   if ((existing?.revision ?? 0) !== args.layerRevision) throw new ConvexError("Your page changed. Reload before saving.");
   if (!existing && (await ownLayers(ctx, user)).length >= 20) throw new ConvexError("You can keep at most 20 personal pages. Use the workspace page for one before saving another.");
-  const merged = rebaseLayer({ baseMarkdown: args.baseMarkdown, markdown: args.markdown }, base.markdown);
+  // Quick edits carry the workspace markdown as their base and open on the viewer's resolved page.
+  const draftBase = args.baseMarkdown === base.markdown ? base.roleMarkdown : args.baseMarkdown;
+  const merged = rebaseLayer({ baseMarkdown: draftBase, markdown: args.markdown }, base.roleMarkdown);
   if (merged.conflict) throw new ConvexError("The workspace page changed; your version kept. Review before saving.");
   if (merged.markdown.length > RECIPE_MAX_BYTES) throw new ConvexError(`A customization.md is at most ${RECIPE_MAX_BYTES / 1024} KB.`);
   const mergedParse = parseRecipe(merged.markdown);
@@ -511,7 +532,7 @@ async function savePersonalPage(ctx: MutationCtx, args: PersonalSave) {
   const validationText = firstParty ? forkMarkdown(merged.markdown, { id: validationId, title: mergedParse.recipe.meta.title, org: "personal" }) : merged.markdown;
   checked(validationText, { id: validationId, frozen: runnable(parseRecipe(base.markdown).recipe) }, firstParty ? undefined : mergedParse);
   const fields = { orgId: user.orgId, userId: user._id, target, recipeId: args.recipeId, markdown: merged.markdown,
-    baseMarkdown: base.markdown, baseRevision: base.revision, revision: (existing?.revision ?? 0) + 1, updatedAt: Date.now() };
+    baseMarkdown: base.roleMarkdown, baseRevision: base.revision, roleBased: base.hasRole || undefined, revision: (existing?.revision ?? 0) + 1, updatedAt: Date.now() };
   if (existing) await ctx.db.patch(existing._id, fields); else await ctx.db.insert("pageLayers", fields);
   return { revision: fields.revision };
 }
@@ -536,9 +557,11 @@ export const workflowBases = internalQuery({
     const fallback = recipe.id;
     const targets = new Map<string, string>([["deal", fallback], ["account", "canon-base"], ["contact", "canon-base"]]);
     for (const row of await enabledFor(ctx, user.orgId, "workspace.pages")) if (!isListPage(row.contribution.key)) targets.set(row.contribution.key, row.recipe.id);
-    for (const layer of await ownLayers(ctx, user)) {
-      const resolved = await personalPage(ctx, user, layer.target, layer.recipeId);
-      for (const page of resolved?.recipe.workspacePages ?? []) if (!isListPage(page.slug) && (!resolved!.basePages.includes(page.slug) || layer.target.key === page.slug)) targets.set(page.slug, layer.recipeId);
+    for (const group of await viewerPageLayers(ctx, user)) {
+      for (const layer of group.layers) {
+        const resolved = await layeredPage(ctx, user, layer.target, layer.recipeId, group.scope);
+        for (const page of resolved?.recipe.workspacePages ?? []) if (!isListPage(page.slug) && (!resolved!.basePages.includes(page.slug) || layer.target.key === page.slug)) targets.set(page.slug, resolved!.recipe.id);
+      }
     }
     const access = await accessFor(ctx, user);
     for (const row of await customObjectRows(ctx, user.orgId)) {
@@ -547,15 +570,16 @@ export const workflowBases = internalQuery({
     const pages = [];
     for (const [target, recipeId] of targets) {
       if (isCustomObjectName(target) && !may(access, target, "read")) continue;
-      const base = await pageBase(ctx, user.orgId, recipeId, targetFor(target));
-      let personal = await personalPage(ctx, user, targetFor(target), base.recipeId);
+      const pageTarget = targetFor(target);
+      const base = await viewerRoleBase(ctx, user, pageTarget, recipeId);
+      let personal = await layeredPage(ctx, user, targetFor(target), base.recipeId);
       if (!personal && !["deal", "account", "contact"].includes(target)) {
         for (const layer of await ownLayers(ctx, user)) {
-          const candidate = await personalPage(ctx, user, layer.target, layer.recipeId);
+          const candidate = await layeredPage(ctx, user, layer.target, layer.recipeId);
           if (candidate?.recipe.workspacePages?.some((p) => p.slug === target) && !candidate.basePages.includes(target)) { personal = { ...candidate, revision: 0 }; break; }
         }
       }
-      pages.push({ target, recipeId: base.recipeId, markdown: personal?.markdown ?? base.markdown, baseMarkdown: base.markdown, layerRevision: personal?.revision ?? 0,
+      pages.push({ target, recipeId: base.recipeId, markdown: personal?.markdown ?? base.roleMarkdown, baseMarkdown: base.roleMarkdown, layerRevision: personal?.revision ?? 0,
         ...(target === "deal" ? { dealPlay: plays ? { available: true as const } : { available: false as const, reason: "This workspace’s deal page has no deal play enabled." } } : {}) });
     }
     return { userId: user._id, pages };
@@ -609,15 +633,181 @@ export const personalVersions = query({
   },
 });
 
+const promoteTarget = v.union(v.object({ kind: v.literal("everyone") }), v.object({ kind: v.literal("role"), roleKey: v.string() }));
+type PromoteTarget = import("convex/values").Infer<typeof promoteTarget>;
+
+async function promotionCandidate(ctx: QueryCtx, orgId: Id<"organizations">, layer: Doc<"pageLayers">, target?: PromoteTarget) {
+  const roleKey = target?.kind === "role" ? target.roleKey : null;
+  const role = roleKey === null ? null : await requireRoleKey(ctx, orgId, roleKey);
+  const existing = roleKey === null ? null : await roleLayer(ctx, orgId, roleKey, layer.target);
+  const current = await rolePageBase(ctx, orgId, layer.target, layer.recipeId, existing);
+  const draft = rebaseLayer(layer, current.roleMarkdown);
+  const stamp = await bundleHash(JSON.stringify([layer._id, layer.revision, roleKey, role?._id ?? null, existing?._id ?? null,
+    existing?.revision ?? null, current.revision, current.markdown]));
+  return { current, existing, draft, stamp };
+}
+
 export const promotionBase = internalQuery({
-  args: { layerId: v.id("pageLayers") },
+  args: { layerId: v.id("pageLayers"), target: v.optional(promoteTarget) },
   handler: async (ctx, args) => {
     const caller = await callerOf(ctx);
     if (!caller || !mayDecide(caller)) throw new ConvexError(REFUSED);
     const layer = await ctx.db.get(args.layerId);
     if (!layer || layer.orgId !== caller.user.orgId) throw new ConvexError("No personal version in this workspace.");
-    const current = await pageBase(ctx, caller.user.orgId, layer.recipeId, layer.target);
-    return { ...layer, recipeId: current.recipeId, ...rebaseLayer(layer, current.markdown), name: (await ctx.db.get(layer.userId))?.name ?? "Someone", baseRevision: current.revision };
+    const { current, draft, stamp } = await promotionCandidate(ctx, caller.user.orgId, layer, args.target);
+    const name = (await ctx.db.get(layer.userId))?.name ?? "Someone";
+    const result = { ...layer, ...draft, recipeId: current.recipeId, name, baseRevision: current.revision, stamp };
+    if (args.target?.kind !== "role") return { ...result, validation: null };
+    const { recipe, pkg } = await requireRecipe(ctx, layer.orgId, current.recipeId);
+    const settings = await currentRevision(ctx, layer.orgId, current.recipeId);
+    const kept = pkg?.source.kind === "workspace" ? pkg.source.bundle === "kept"
+      : pkg !== null || (isFirstParty(current.recipeId) && Boolean(RECIPE_BUNDLES[current.recipeId]) && codeNames(parseRecipe(current.markdown).recipe).length > 0);
+    return { ...result, validation: { currentMarkdown: current.markdown, overrides: storedOverrides(recipe, settings), kept } };
+  },
+});
+
+export const promotionArgs = {
+  layerId: v.id("pageLayers"), target: v.optional(promoteTarget), markdown: v.optional(v.string()),
+  baseRevision: v.optional(v.union(v.number(), v.null())), layerRevision: v.optional(v.number()),
+  stamp: v.optional(v.string()), acceptFailingEvals: v.optional(v.boolean()),
+};
+type PromotionArgs = import("convex/values").ObjectType<typeof promotionArgs>;
+type PromotionResult = { conflict: boolean; markdown: string; blocked: boolean; baseRevision: number | null; layerRevision: number; stamp: string };
+
+export async function runPromotion(ctx: ActionCtx, args: PromotionArgs): Promise<PromotionResult> {
+  const layer = await ctx.runQuery(internal.workspaceRecipes.promotionBase, { layerId: args.layerId, target: args.target });
+  if ((args.stamp !== undefined && args.stamp !== layer.stamp) || (args.markdown !== undefined &&
+      (args.baseRevision !== layer.baseRevision || args.layerRevision !== layer.revision || (args.target?.kind === "role" && args.stamp === undefined)))) {
+    throw new ConvexError("The promotion source or destination changed. Open promotion again.");
+  }
+  const revisions = { baseRevision: layer.baseRevision, layerRevision: layer.revision, stamp: layer.stamp };
+  if (layer.conflict && args.markdown === undefined) return { ...revisions, conflict: true, markdown: layer.merge, blocked: false };
+  const markdown = args.markdown ?? layer.markdown;
+  if (args.target?.kind !== "role") {
+    const result = await ctx.runAction(api.pageCustomize.save, { object: objectForTarget(layer.target), recipeId: layer.recipeId, markdown,
+      scope: "workspace", baseRevision: layer.baseRevision ?? undefined, note: `Promoted from ${layer.name}`, acceptFailingEvals: args.acceptFailingEvals });
+    if (!result.blocked) await ctx.runMutation(internal.workspaceRecipes.removePromoted, { layerId: args.layerId, revision: layer.revision });
+    return { ...revisions, conflict: false, markdown, blocked: result.blocked };
+  }
+  if (!layer.validation) throw new ConvexError("The role page could not be validated.");
+  const { currentMarkdown, overrides, kept } = layer.validation;
+  const parsed = parseRecipe(markdown, { checkTiming: true });
+  if (parsed.recipe.meta.id !== layer.recipeId) throw new ConvexError("The page recipe id cannot change.");
+  const validationId = isWorkspaceId(layer.recipeId) ? layer.recipeId : "@workspace/role-validation";
+  const validationText = validationId === layer.recipeId ? markdown
+    : forkMarkdown(markdown, { id: validationId, title: parsed.recipe.meta.title, org: "workspace" });
+  const { recipe, manifest } = checked(validationText, { id: validationId, frozen: frozenOf(kept ? "kept" : "builtins", currentMarkdown) },
+    validationId === layer.recipeId ? parsed : undefined, { checkTiming: true });
+  const { evals } = await markdownEvals({ recipe, manifest, markdown: validationText, overrides, orgId: layer.orgId, kept });
+  if (!args.acceptFailingEvals && evals.some((result) => !result.ok)) return { ...revisions, conflict: false, markdown, blocked: true };
+  await ctx.runMutation(internal.workspaceRecipes.storeRolePromotion, { layerId: args.layerId, roleKey: args.target.roleKey, markdown, stamp: layer.stamp });
+  return { ...revisions, conflict: false, markdown, blocked: false };
+}
+
+export const promote = action({ args: promotionArgs, handler: runPromotion });
+
+export const storeRolePromotion = internalMutation({
+  args: { layerId: v.id("pageLayers"), roleKey: v.string(), markdown: v.string(), stamp: v.string() },
+  handler: async (ctx, args) => {
+    const user = await requireDecider(ctx);
+    const layer = await ctx.db.get(args.layerId);
+    if (!layer || layer.orgId !== user.orgId) throw new ConvexError("No personal version in this workspace.");
+    const { current, existing, stamp } = await promotionCandidate(ctx, user.orgId, layer, { kind: "role", roleKey: args.roleKey });
+    if (stamp !== args.stamp) throw new ConvexError("The promotion source or destination changed. Open promotion again.");
+    if (!existing && (await roleLayers(ctx, user.orgId, args.roleKey)).length >= MAX_ROLE_PAGES) {
+      throw new ConvexError(`A role can have at most ${MAX_ROLE_PAGES} page versions. Reset one before promoting another.`);
+    }
+    const note = `Promoted from ${(await ctx.db.get(layer.userId))?.name ?? "Someone"}`;
+    const fields = { markdown: args.markdown, baseMarkdown: current.markdown, recipeId: current.recipeId, note,
+      revision: (existing?.revision ?? 0) + 1, updatedAt: Date.now() };
+    if (existing) await ctx.db.patch(existing._id, fields);
+    else await ctx.db.insert("rolePageLayers", { ...fields, orgId: user.orgId, roleKey: args.roleKey, target: layer.target });
+    await ctx.db.insert("operationAuditLog", { orgId: user.orgId, userId: user._id, verb: "do", operation: "page_layer.promote_to_role",
+      status: "applied", details: { roleKey: args.roleKey, target: layer.target, from: layer.userId, note }, createdAt: fields.updatedAt });
+    if (await roleIn(ctx, { _id: layer.userId }, user.orgId) === args.roleKey) await ctx.db.delete(layer._id);
+    return null;
+  },
+});
+
+const ROLE_NAMES = { admin: "Admin", manager: "Manager", rep: "Rep", other: "Other" };
+async function promotionRoles(ctx: QueryCtx, orgId: Id<"organizations">) {
+  const custom = await orgRolesOf(ctx, orgId);
+  return [
+    ...BUILT_IN_ROLES.map((role) => ({ role, name: ROLE_NAMES[role], capabilities: undefined })),
+    ...custom.map(({ key: role, name, capabilities }) => ({ role, name, capabilities })),
+  ];
+}
+
+export const previewPromote = query({
+  args: { layerId: v.id("pageLayers"), promoteTarget, markdown: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const caller = await callerOf(ctx);
+    if (!caller || !mayDecide(caller)) return null;
+    const { orgId } = caller.user;
+    const layer = await ctx.db.get(args.layerId);
+    if (!layer || layer.orgId !== orgId) return null;
+    const [roles, members] = await Promise.all([promotionRoles(ctx, orgId), workspaceMembers(ctx, orgId)]);
+    const groups = roles.map((member) => {
+      const assigned = members.filter(({ role }) => role === member.role);
+      return { member, userId: assigned[0]?.id ?? caller.user._id,
+        role: { roleKey: member.role, roleName: member.name, memberCount: assigned.length } };
+    });
+    const availableRoles = groups.map(({ role }) => role);
+    const selected = args.promoteTarget.kind === "role" ? args.promoteTarget.roleKey : null;
+    const targets = groups.filter(({ role }) => selected === null ? role.memberCount > 0 : role.roleKey === selected);
+    if (selected !== null && !targets.length) return { roles: availableRoles, previews: [], stamp: null };
+    const { draft, stamp } = await promotionCandidate(ctx, orgId, layer, args.promoteTarget);
+    const markdown = args.markdown ?? draft.markdown;
+    if ((draft.conflict && args.markdown === undefined) || markdown.length > RECIPE_MAX_BYTES) return { roles: availableRoles, previews: [], stamp };
+    const parsed = parseRecipe(markdown);
+    if (parsed.problems.some((problem) => problem.level === "error")) return { roles: availableRoles, previews: [], stamp };
+    const object = objectForTarget(layer.target);
+    const recordPage = ["deal", "account", "contact", "lead"].includes(object) || isCustomObjectName(object);
+    const def = recordPage ? await loadOrgObject(ctx, orgId, object) : null;
+    if (recordPage && (!def || def.archivedAt !== undefined)) return { roles: availableRoles, previews: [], stamp };
+    const rules = def && isAutomationObject(object) ? await activeManualRules(ctx, orgId, object) : [];
+    const agents = def && isRegisterObject(object)
+      ? await ctx.db.query("researchAgents").withIndex("by_orgId_and_slug", (q) => q.eq("orgId", orgId)).take(50) : [];
+    const aiSlugs = new Set(agents.map((agent) => agent.slug));
+    const fieldLabels = new Map(def?.fields.map((field) => [field.apiName, field.label]));
+    const previews = await Promise.all(targets.map(async ({ member, userId, role }) => {
+      if (!def) return { ...role, ...promotePreview(parsed.recipe, null) };
+      const access = await accessAs(ctx, orgId, userId, member.role);
+      const methodCaller = { access, member, agent: null };
+      const described = describeObject({ object, def, access, member, agent: null, dealsWrite: can(member, "deals.write"),
+        withheld: (await metadataFields(ctx, orgId, access)).get(object), icpOptions: [], aiSlugs });
+      described.methods.push(...rules.map((rule) => describeRuleMethod(methodCaller, object, rule)));
+      return { ...role, ...promotePreview(parsed.recipe, { object, described, caller: methodCaller, fieldLabels }) };
+    }));
+    return { roles: availableRoles, previews, stamp };
+  },
+});
+
+export const roleVersions = query({
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, args) => {
+    const caller = await callerOf(ctx);
+    if (!caller || !mayDecide(caller)) return { page: [], isDone: true, continueCursor: "" };
+    const { orgId } = caller.user;
+    const roles = new Map((await promotionRoles(ctx, orgId)).map(({ role, name }) => [role, name]));
+    const versions = await ctx.db.query("rolePageLayers").withIndex("by_orgId_and_roleKey_and_target_point_and_target_key", (q) => q.eq("orgId", orgId))
+      .paginate({ ...args.paginationOpts, maximumRowsRead: 20, maximumBytesRead: 8 * 1024 * 1024 });
+    return { ...versions, page: versions.page.map(({ _id, roleKey, target, note, revision, updatedAt }) =>
+      ({ _id, roleName: roles.get(roleKey) ?? roleKey, object: objectForTarget(target), note, revision, updatedAt })) };
+  },
+});
+
+export const resetRole = mutation({
+  args: { layerId: v.id("rolePageLayers"), revision: v.number() },
+  handler: async (ctx, args) => {
+    const user = await requireDecider(ctx);
+    const layer = await ctx.db.get(args.layerId);
+    if (!layer || layer.orgId !== user.orgId) return null;
+    if (layer.revision !== args.revision) throw new ConvexError("This role page changed. Review the latest version before resetting.");
+    await ctx.db.insert("operationAuditLog", { orgId: user.orgId, userId: user._id, verb: "do", operation: "page_layer.reset_role",
+      status: "applied", details: { roleKey: layer.roleKey, target: layer.target }, createdAt: Date.now() });
+    await ctx.db.delete(layer._id);
+    return null;
   },
 });
 

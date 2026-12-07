@@ -17,6 +17,7 @@
  * Written against StreamStores so it runs in Convex (convex/canon.ts) and in
  * unit tests. Everything runs in one transaction.
  */
+import { automationRefPrefix, type AutomationMark } from "../automations.ts";
 import { fnv1a, fnv1a32 } from "../../../engine/src/portable/hash.ts";
 import { ConvexError } from "convex/values";
 import { CORE_ATTRIBUTES, CUSTOM_ATTRIBUTE, isKnownAttribute } from "./attributes.ts";
@@ -85,7 +86,7 @@ export type PartySource =
    * filed as enrichment under the paid call's `providerCalls` id, written and
    * accepted by that person, so it fills an empty field and loses to a CRM's.
    */
-  | { kind: "enrichment"; lookup: FoundBy; userId: string; at?: number; key?: string }
+  | { kind: "enrichment"; lookup: FoundBy; automation?: AutomationMark; userId: string; at?: number; key?: string }
   /** A snapshot from another store, such as a record-service row (`record:account:<id>`). */
   | { kind: "import"; ref: string; actorId: string; validFrom?: number }
   /** A Canon field's decision for this record, made at `at` (a preview). */
@@ -121,7 +122,7 @@ export function partySource(object: PartyObject, source: PartySource, streamId: 
       };
     case "enrichment":
       return {
-        source: { kind: "enrichment", ref: `${source.lookup.provider}:${source.lookup.callId}` }, actor: { kind: "user", id: source.userId },
+        source: { kind: "enrichment", ref: `${source.automation ? automationRefPrefix(source.automation) : ""}${source.lookup.provider}:${source.lookup.callId}` }, actor: { kind: "user", id: source.userId },
         acceptedBy: { kind: "user", userId: source.userId }, ...(source.at !== undefined ? { validFrom: source.at } : {}),
       };
     case "canon_field":
@@ -664,7 +665,7 @@ export async function writeRecordEdit(
   s: PartyStores,
   a: {
     orgId: string; object: PartyObject; recordId: string; patch: Readonly<RecordPatch>;
-    userId: string; key: string; found?: FoundBy; snapshot?: RecordAccountSnapshot | RecordContactSnapshot;
+    userId: string; key: string; found?: FoundBy; automation?: AutomationMark; snapshot?: RecordAccountSnapshot | RecordContactSnapshot;
     ownership?: readonly OwnershipOverride[]; now: number; identitySeed?: (streamId: string) => Promise<PartySeed | null>;
     /**
      * The stream the register links the row to (one register): the record's id becomes its identity, so the
@@ -722,7 +723,7 @@ export async function writeRecordEdit(
   }
   const out = await writeParty(s, {
     orgId: a.orgId, object: a.object, streamId: entityId, now: a.now, values: edit.values, ...(a.evidence !== undefined ? { evidence: a.evidence } : {}),
-    source: { ...(a.found ? { kind: "enrichment" as const, lookup: a.found } : { kind: "user" as const }), userId: a.userId, key: a.key },
+    source: { ...(a.found ? { kind: "enrichment" as const, lookup: a.found, ...(a.automation ? { automation: a.automation } : {}) } : { kind: "user" as const }), userId: a.userId, key: a.key },
     ...(a.ownership ? { ownership: a.ownership } : {}), ...(validFromOf ? { validFromOf } : {}),
     seed: async () => seed ?? (a.identitySeed ? a.identitySeed(entityId) : null),
   });

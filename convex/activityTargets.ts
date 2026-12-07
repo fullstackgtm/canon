@@ -26,9 +26,12 @@ import type { ProjectedThrough } from "./lib/objects/listSpec";
 import { fieldValue } from "./lib/objects/validators";
 import { readModuleActivities } from "./lib/modules/activities";
 import { createOnce, createdOrProposed } from "./lib/idempotency";
-import { may } from "./lib/access";
+import { may, type Access } from "./lib/access";
 import { loadOrgObject } from "./lib/objects/orgDefs";
 import { isCustomObjectName } from "../modules/kernel/reportLanguage";
+import type { AutomationMark } from "./lib/automations";
+
+type RuleScope = { access: Access; automation: AutomationMark };
 
 const activityObject = v.union(...ACTIVITY_OBJECTS.map((o) => v.literal(o)));
 const targetObject = v.union(...ACTIVITY_TARGET_OBJECTS.map((o) => v.literal(o)));
@@ -89,15 +92,18 @@ export const logScoped = action({
 type LogInput = { object: (typeof ACTIVITY_OBJECTS)[number]; values: Record<string, unknown>; targets: Array<{ object: string; id: string }> };
 
 /** The one writer of a logged activity: `log`, `logScoped` and the records' logActivity method (objects.call). */
-export async function logAs(ctx: MutationCtx, { idempotencyKey, ...args }: LogInput & { idempotencyKey?: string }, admitted: ReadonlySet<string>) {
-  const user = await requireUser(ctx);
-  return createOnce(ctx, { orgId: user.orgId, userId: user._id }, idempotencyKey, { op: "activities.log", ...args }, () => logAsUser(ctx, user, args, admitted), createdOrProposed);
+async function logAs(ctx: MutationCtx, args: LogInput & { idempotencyKey?: string }, admitted: ReadonlySet<string>) {
+  return logAsCaller(ctx, await requireUser(ctx), args, admitted);
 }
 
-async function logAsUser(ctx: MutationCtx, user: Doc<"users">, args: LogInput, admitted: ReadonlySet<string>) {
+export async function logAsCaller(ctx: MutationCtx, user: Doc<"users">, { idempotencyKey, ...args }: LogInput & { idempotencyKey?: string }, admitted: ReadonlySet<string>, scope?: RuleScope) {
+  return createOnce(ctx, { orgId: user.orgId, userId: user._id }, idempotencyKey, { op: "activities.log", ...args }, () => logAsUser(ctx, user, args, admitted, scope), createdOrProposed);
+}
+
+async function logAsUser(ctx: MutationCtx, user: Doc<"users">, args: LogInput, admitted: ReadonlySet<string>, scope?: RuleScope) {
   {
     // Every record the activity is about must be one the caller sees; a hidden one reads as missing (CP14).
-    const access = await accessFor(ctx, user);
+    const access = scope?.access ?? await accessFor(ctx, user);
     await requireWritable(ctx, user, access, args.object, "create", undefined, args.values);
     const judge = sightJudge(ctx, [access], admitted);
     if (args.targets.some((t) => !isStandardTarget(t.object) && !isCustomObjectName(t.object))) throw new ConvexError("Unsupported activity target");
@@ -128,7 +134,7 @@ async function logAsUser(ctx: MutationCtx, user: Doc<"users">, args: LogInput, a
       const lookup = isStandardTarget(t.object) && lookupOf[t.object];
       if (lookup) lookups[lookup] = t.id;
     }
-    const result = await saveAsCaller(ctx, user, args.object, { op: "create", values: { ...args.values, ...lookups } }, { references: admitted });
+    const result = await saveAsCaller(ctx, user, args.object, { op: "create", values: { ...args.values, ...lookups } }, { references: admitted, access, automation: scope?.automation });
     if (result.status === "applied" || result.status === "proposed") await attachTargets(ctx, user, result.streamId, targets.map((t) => t.id));
     return result;
   }
