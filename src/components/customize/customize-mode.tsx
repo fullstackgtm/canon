@@ -7,7 +7,7 @@ import { IntegrationGate } from "@/components/integration-gate";
 import { DEFAULT_IMAGE_REQUEST } from "../../../recipes/imageReferences";
 import { useReferenceImages } from "./use-reference-images";
 import type { ScopeRecord } from "./scope-tier";
-import { PageVersionsShelf, type PageVersions } from "./page-versions";
+import { PageVersionsShelf, type PageVersion, type PageVersions } from "./page-versions";
 
 /**
  * Customize mode (prototype): the pencil in the lower-right dock. Hover it for what this page can change; click it and the
@@ -31,7 +31,7 @@ export type CustomizeTarget = { sectionId: string; title: string; purpose?: stri
 export type CustomizeJob = { id: string; request: string; where: string; status: "queued" | "working" | "done" | "failed"; summary?: string; by?: string; ms?: number; route?: string; diff?: string; kind?: "layout" | "behavior" };
 export type CustomizeAdapter = {
   object: string;
-  scope?: { value: "personal" | "workspace"; set: (v: "personal" | "workspace") => void };
+  scope?: PageVersion;
   conflict?: boolean;
   /** This page's versions: the person's own and the workspace's, switched without losing either (page-versions.tsx). */
   versions?: PageVersions;
@@ -48,8 +48,7 @@ export type CustomizeAdapter = {
   kept: number;
   /** Instructions still queued or running; saving waits for them. */
   pending: boolean;
-  /** Save the edits as the workspace's recipe. */
-  save: (acceptFailingEvals?: boolean) => void;
+  save: (acceptFailingEvals?: boolean, targetScope?: PageVersion) => void;
   saved: { state: "saving" | "saved" | "blocked" | "failed"; message?: string } | null;
 };
 
@@ -325,7 +324,7 @@ function CustomizeOverlay() {
             </div>
           )}
           {editor ? (
-            <div key={`${info.sectionId}:${adapter?.scope?.value ?? "personal"}`}>{editor}</div>
+            <div key={`${info.sectionId}:${adapter?.scope ?? "personal"}`}>{editor}</div>
           ) : <>
             <SuggestedPrompt ref={focusComment} rows={2} value={text} onValueChange={setText} onSubmit={submit}
               attachments={attachments} {...suggestions} aria-label="What should this section do?" />
@@ -345,16 +344,25 @@ function CustomizeOverlay() {
 function SaveBar({ adapter }: { adapter: CustomizeAdapter }) {
   const s = adapter.saved;
   if (!adapter.kept && !s) return null;
+  const chooseScope = Boolean(adapter.versions?.canEditWorkspace && !adapter.versions.hasPersonal && !adapter.versions.roleLabel);
+  const saving = s?.state === "saving";
+  const disabled = saving || adapter.pending;
+  const title = adapter.pending ? "Wait for the changes still being worked on" : undefined;
   return (
     <div className="text-stone-400">
       {adapter.kept > 0 && (
-        <div className="flex items-center gap-3 whitespace-nowrap">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 whitespace-nowrap">
           <span>{adapter.kept} unsaved</span>
           <button type="button" onClick={adapter.undo} className="inline-flex items-center gap-1 hover:text-white"><Undo2 className="size-3" /> Undo</button>
-          <button type="button" onClick={adapter.reset} className="inline-flex items-center gap-1 hover:text-white"><RotateCcw className="size-3" /> Reset</button>
-          <button type="button" disabled={s?.state === "saving" || adapter.pending} title={adapter.pending ? "Wait for the changes still being worked on" : undefined} onClick={() => adapter.save()} className="ml-auto inline-flex items-center gap-1 rounded-md bg-violet-600 px-2.5 py-1 font-medium text-white disabled:opacity-50">
-            {s?.state === "saving" ? <Loader2 className="size-3 animate-spin" /> : <Save className="size-3" />} Save {adapter.scope?.value === "workspace" ? "for everyone" : "just for me"}
-          </button>
+          <button type="button" disabled={saving} onClick={adapter.reset} className="inline-flex items-center gap-1 enabled:hover:text-white disabled:opacity-50"><RotateCcw className="size-3" /> Reset</button>
+          <div className="ml-auto flex items-center gap-1.5">
+            <button type="button" disabled={disabled} title={title} onClick={() => chooseScope ? adapter.save(false, "personal") : adapter.save()} className="inline-flex items-center gap-1 rounded-md bg-violet-600 px-2.5 py-1 font-medium text-white disabled:opacity-50">
+              {saving ? <Loader2 className="size-3 animate-spin" /> : <Save className="size-3" />} Save {!chooseScope && adapter.scope === "workspace" ? "for everyone" : "just for me"}
+            </button>
+            {chooseScope && <button type="button" disabled={disabled} title={title} onClick={() => adapter.save(false, "workspace")} className="rounded-md border border-white/15 px-2 py-1 text-stone-200 enabled:hover:bg-white/10 disabled:opacity-50">
+              For everyone
+            </button>}
+          </div>
         </div>
       )}
       {s?.message && (

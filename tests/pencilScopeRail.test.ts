@@ -3,9 +3,11 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
-import { createElement } from "react";
+import { createElement, type ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import type { CustomizeAdapter } from "../src/components/customize/customize-mode.tsx";
+import type { PageVersions } from "../src/components/customize/page-versions.tsx";
 import { scopeTierLabel, scopedAskQuestion, suggestScopeTier } from "../src/components/customize/scope-tier.ts";
 import { methodBadge, railHasContent, recordRail } from "../src/components/records/record-actions.ts";
 import type { ActionMethod } from "../recipes/methodActions.ts";
@@ -81,8 +83,11 @@ test("the pencil tray's Page versions shelf switches with pills and deletes as i
   const exports: Partial<typeof import("../src/components/customize/page-versions")> = {};
   const stubs: Record<string, unknown> = { "@/lib/utils": { cn: (...values: unknown[]) => values.filter(Boolean).join(" ") } };
   runInNewContext(outputText, { exports, require: (id: string) => (Object.hasOwn(stubs, id) ? stubs[id] : require(id)) });
-  const shelf = (versions: Record<string, unknown> | undefined, conflict = false) => renderToStaticMarkup(createElement(exports.PageVersionsShelf!, {
-    versions: versions && { hasPersonal: true, active: "personal", canEditWorkspace: false, switchable: true, selectVersion: () => {}, ...versions } as never, conflict }));
+  const versionsOf = (overrides: Partial<PageVersions>): PageVersions => ({
+    hasPersonal: true, active: "personal", canEditWorkspace: false, switchable: true, selectVersion: () => {}, ...overrides,
+  });
+  const shelf = (versions?: Partial<PageVersions>, conflict = false) => renderToStaticMarkup(createElement(exports.PageVersionsShelf!, {
+    versions: versions && versionsOf(versions), conflict }));
   const radios = (html: string) => [...html.matchAll(/role="radio" aria-checked="(true|false)" data-version="(\w+)"/g)].map((m) => `${m[2]}:${m[1]}`);
 
   const admin = shelf({ canEditWorkspace: true, promote: () => {}, deletePersonal: () => {} });
@@ -105,6 +110,42 @@ test("the pencil tray's Page versions shelf switches with pills and deletes as i
   assert.match(shelf({ hasPersonal: false, active: "personal" }, true), /The workspace page changed/);
   assert.equal(shelf({ hasPersonal: false, active: "personal" }), "", "a member with no version of this page sees no shelf");
   assert.equal(shelf(undefined), "");
+
+  const noPersonal = { hasPersonal: false, roleLabel: null, canEditWorkspace: true };
+  assert.equal(exports.showVersionShelf!(versionsOf(noPersonal), false), false, "admin access alone does not show the shelf");
+  assert.equal(shelf(noPersonal), "");
+
+  const roleOnly = shelf({ ...noPersonal, roleLabel: "Rep" });
+  assert.match(roleOnly, /Page versions[\s\S]*Viewing Rep version/);
+  assert.deepEqual(radios(roleOnly), []);
+});
+
+test("the Pencil save bar offers a first workspace save only for an admin editing the workspace page", () => {
+  const source = readFileSync(new URL("../src/components/customize/customize-mode.tsx", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source + "\nexport { SaveBar };", {
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
+  });
+  const require = createRequire(import.meta.url);
+  const imports = new Set(["react", "react/jsx-runtime", "lucide-react"]);
+  const exports: { SaveBar?: ComponentType<{ adapter: CustomizeAdapter }> } = {};
+  runInNewContext(outputText, {
+    exports,
+    require: (id: string) => imports.has(id) ? require(id) : id === "@/lib/utils" ? { cn: () => "" } : {},
+  });
+  const noop = () => {};
+  const saveBar = (canEditWorkspace: boolean, roleLabel: string | null) => renderToStaticMarkup(createElement(exports.SaveBar!, {
+    adapter: {
+      object: "deal", label: "Deal page", kept: 1, pending: false, jobs: [], saved: null, describe: () => null,
+      submit: noop, undo: noop, reset: noop, save: noop,
+      versions: { canEditWorkspace, roleLabel, hasPersonal: false, active: "personal", switchable: true, selectVersion: noop },
+    },
+  }));
+
+  assert.match(saveBar(true, null), />For everyone<\/button>/);
+  for (const html of [saveBar(true, "Rep"), saveBar(false, null)]) {
+    assert.match(html, /Save just for me/);
+    assert.doesNotMatch(html, /for everyone/i);
+  }
 });
 
 test("a direct section edit beside a set-aside version lands on that saved version, not on a copy of the workspace page", async () => {
