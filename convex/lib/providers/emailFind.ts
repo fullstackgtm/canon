@@ -50,7 +50,7 @@ async function deeplineLookup(ctx: ActionCtx, a: { orgId: string; fullName: stri
   return { email: r.email, provider: "deepline", paid: false, call };
 }
 
-/** Canon's hosted waterfall on treg: pattern guesses verified, then the free and the paid finders, within the allowances. */
+/** Canon's hosted waterfall on treg: a learned pattern's one guess verified, then the free and the paid finders, within the allowances. */
 async function hostedLookup(ctx: ActionCtx, a: { orgId: string; fullName: string; domain: string }): Promise<VerifiedEmail> {
   const token = process.env.TREG_TOKEN;
   if (!token) throw new ConvexError("Email lookup is not configured on this deployment.");

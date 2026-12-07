@@ -1,4 +1,4 @@
-import { paidCallsAllowed, tregCall, type TregMeta, type TregReceipt } from "./treg.ts";
+import { paidCallsAllowed, tregCall, TregRefusal, type TregMeta, type TregReceipt } from "./treg.ts";
 
 /** Work email for one contact, on demand (when a rep acts on the contact). */
 export type EmailResult = {
@@ -9,6 +9,8 @@ export type EmailResult = {
   costMicro: number;
   /** `X-Treg-Call-Id`, to reconcile against treg's usage/by-tag ledger. */
   callId?: string;
+  /** The finder's own verdict on the address it found (Hunter's `verification.status`), when it gave one. */
+  verdict?: "valid" | "catch_all";
 };
 
 /** A full name as first name and the rest, or null when it is one word: email finders need both. */
@@ -22,12 +24,17 @@ const VERIFY_COST_USD = 0.00178;
 const CATCH_ALL_COST_USD = 0.004;
 const HUNTER_COST_USD = 0.25;
 
-// At most one pass over the guesses, then verification of one finder result.
-export const EMAIL_LOOKUP_MAX_COST_USD = (EMAIL_PATTERNS.length + 1) * (VERIFY_COST_USD + CATCH_ALL_COST_USD) + HUNTER_COST_USD;
+/**
+ * Every address one lookup may verify: the learned pattern's guess, the free finder's answer, and Hunter's answer
+ * unless Hunter called it valid. Each is checked at most once: MillionVerifier, then BounceBan on a catch-all.
+ */
+export const EMAIL_LOOKUP_MAX_VERIFIED_ADDRESSES = 3;
+export const EMAIL_LOOKUP_MAX_COST_USD = EMAIL_LOOKUP_MAX_VERIFIED_ADDRESSES * (VERIFY_COST_USD + CATCH_ALL_COST_USD) + HUNTER_COST_USD;
 
 export type EmailPattern = typeof EMAIL_PATTERNS[number];
 export type VerifiedEmail = { email: string | null; emailStatus: "valid" | "catch_all" | "invalid" | "not_checked"; provider: EmailResult["provider"]; callId?: string; /** A Hunter hit: it spent a slot of the monthly allowance. */ paid?: boolean };
 const namePart = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z]/g, "");
+/** A person's address under each pattern, a known pattern first. A found address is matched against them to learn its domain's pattern. */
 export function emailGuesses(fullName: string, domain: string, known?: string) {
   const name = splitFullName(fullName);
   if (!name) return [];
@@ -35,36 +42,21 @@ export function emailGuesses(fullName: string, domain: string, known?: string) {
   if (!first || !last) return [];
   const local: Record<EmailPattern, string> = { "first.last": `${first}.${last}`, flast: `${first[0]}${last}`, first, firstlast: `${first}${last}`, firstl: `${first}${last[0]}`, first_last: `${first}_${last}`, last };
   const patterns = [...new Set([...(EMAIL_PATTERNS.includes(known as EmailPattern) ? [known as EmailPattern] : []), ...EMAIL_PATTERNS])];
-  return patterns.map((pattern) => ({ pattern, email: `${local[pattern]}@${domain}` }));
+  // Finders answer in lower case; guesses match them so a verdict or a learned pattern carries across.
+  const host = domain.trim().toLowerCase();
+  return patterns.map((pattern) => ({ pattern, email: `${local[pattern]}@${host}` }));
 }
 
-export async function guessAndVerifyEmail(opts: {
-  fullName: string; domain: string; knownPattern?: string;
-  verify: (email: string, catchAll: boolean) => Promise<VerifiedEmail>;
-  find: () => Promise<string | null>;
-  learn: (pattern: EmailPattern) => Promise<void>;
-}): Promise<VerifiedEmail> {
-  const guesses = emailGuesses(opts.fullName, opts.domain, opts.knownPattern);
-  let catchAll = false;
-  for (const guess of guesses) {
-    let result = await opts.verify(guess.email, false);
-    if (result.emailStatus === "catch_all") { catchAll = true; result = await opts.verify(guess.email, true); }
-    if (result.emailStatus === "valid") { await opts.learn(guess.pattern); return { ...result, email: guess.email }; }
-  }
-  const found = await opts.find();
-  if (found) {
-    let result = await opts.verify(found, false);
-    if (result.emailStatus === "catch_all") { catchAll = true; result = await opts.verify(found, true); }
-    if (result.emailStatus === "valid") {
-      const pattern = guesses.find((g) => g.email === found)?.pattern;
-      if (pattern) await opts.learn(pattern);
-      return { ...result, email: found };
-    }
-  }
-  return { email: null, emailStatus: catchAll ? "catch_all" : "invalid", provider: "treg:millionverifier" };
-}
-
-/** Both on-demand email and company people use this waterfall; provider finders stay last. */
+/**
+ * Both on-demand email and company people use this waterfall:
+ * 1. a domain with a learned pattern verifies that one guess (cheaper than any finder);
+ * 2. the free finder (getleadsio), whose answer carries no verdict and is verified once;
+ * 3. Hunter, billed only on a hit, whose own verdict stands: `valid` needs no check, `accept_all` goes straight to
+ *    BounceBan, and an answer without one is verified once.
+ * Only a valid address is returned; an unresolved catch-all is never saved (docs/credits.md). There is no sweep over
+ * guessed addresses: on dev, seven guesses took ~19 s and cost more than the Hunter hit after them. A found address
+ * that matches a pattern teaches its domain that pattern, so the next person there costs one verification.
+ */
 export async function findVerifiedWorkEmail(opts: {
   token: string; fullName: string; domain: string; meta: TregMeta; knownPattern?: string;
   learn: (pattern: EmailPattern) => Promise<void>;
@@ -79,32 +71,68 @@ export async function findVerifiedWorkEmail(opts: {
     if (remaining <= 0) throw new Error("Email lookup time budget reached.");
     return Math.min(20_000, remaining);
   };
-  let hunterEmail: string | null = null;
-  const result = await guessAndVerifyEmail({ ...opts,
-    verify: async (email, catchAll) => {
-      const endpoint = catchAll ? "bounceban.people.email.verify" : "millionverifier.people.email.verify";
-      const res = await tregCall({ ...opts, endpoint, query: catchAll ? { email } : { email, timeout: "5" }, timeoutMs: timeout(), maxCostUsd: catchAll ? CATCH_ALL_COST_USD : VERIFY_COST_USD, onResponse: (r) => opts.receipt(endpoint, r) });
-      if (res.status !== 200) throw new Error("Email verification unavailable.");
-      const body = res.body as { result?: string; status?: string; is_accept_all?: boolean };
-      const valid = catchAll ? body.status === "success" && body.result === "deliverable" : body.result === "ok";
-      return { email: valid ? email : null, emailStatus: valid ? "valid" : body.result === "catch_all" || body.is_accept_all || (catchAll && body.status === "verifying") ? "catch_all" : "invalid", provider: catchAll ? "treg:bounceban" : "treg:millionverifier", ...(res.callId ? { callId: res.callId } : {}) };
-    },
-    find: async () => {
-      if (await opts.allowFreeFinder()) {
-        try {
-          const found = await findWorkEmailViaGetleads({ ...opts, timeoutMs: timeout() });
-          await opts.receipt(GETLEADS_EMAIL_ENDPOINT, { status: 200, callId: found.callId ?? null, costMicro: found.costMicro }, Boolean(found.email));
-          if (found.email) return found.email;
-        } catch { /* The paid finder can still answer a free-source outage. */ }
+  const verifyWith = async (email: string, catchAll: boolean): Promise<VerifiedEmail> => {
+    const endpoint = catchAll ? "bounceban.people.email.verify" : "millionverifier.people.email.verify";
+    const res = await tregCall({ ...opts, endpoint, query: catchAll ? { email } : { email, timeout: "5" }, timeoutMs: timeout(), maxCostUsd: catchAll ? CATCH_ALL_COST_USD : VERIFY_COST_USD, onResponse: (r) => opts.receipt(endpoint, r) });
+    if (res.status !== 200) throw new Error("Email verification unavailable.");
+    const body = res.body as { result?: string; status?: string; is_accept_all?: boolean };
+    const valid = catchAll ? body.status === "success" && body.result === "deliverable" : body.result === "ok";
+    return { email: valid ? email : null, emailStatus: valid ? "valid" : body.result === "catch_all" || body.is_accept_all || (catchAll && body.status === "verifying") ? "catch_all" : "invalid", provider: catchAll ? "treg:bounceban" : "treg:millionverifier", ...(res.callId ? { callId: res.callId } : {}) };
+  };
+  // Each address is verified at most once per lookup: a finder that returns the guess already checked reuses its verdict.
+  const verdicts = new Map<string, VerifiedEmail>();
+  let catchAll = false;
+  const check = async (email: string, knownCatchAll = false): Promise<VerifiedEmail> => {
+    const prior = verdicts.get(email);
+    if (prior) return prior;
+    let result: VerifiedEmail = knownCatchAll ? { email: null, emailStatus: "catch_all", provider: "treg:hunter" } : await verifyWith(email, false);
+    if (result.emailStatus === "catch_all") { catchAll = true; result = await verifyWith(email, true); }
+    verdicts.set(email, result);
+    return result;
+  };
+  const guesses = emailGuesses(opts.fullName, opts.domain, opts.knownPattern);
+  const learnFrom = async (email: string) => {
+    const pattern = guesses.find((g) => g.email === email)?.pattern;
+    if (pattern) await opts.learn(pattern);
+  };
+
+  const known = guesses.find((g) => g.pattern === opts.knownPattern);
+  if (known) {
+    const result = await check(known.email);
+    if (result.emailStatus === "valid") { await opts.learn(known.pattern); return { ...result, email: known.email }; }
+  }
+
+  if (await opts.allowFreeFinder()) {
+    const timeoutMs = timeout();
+    let found: EmailResult | null = null;
+    try { found = await findWorkEmailViaGetleads({ ...opts, timeoutMs }); }
+    catch (error) {
+      // The outage is on the record as a $0 miss, not lost; the paid finder can still answer.
+      console.warn(error instanceof Error ? error.message.slice(0, 200) : "getleadsio email lookup failed");
+      await opts.receipt(GETLEADS_EMAIL_ENDPOINT, { status: error instanceof TregRefusal ? error.status : 0, callId: error instanceof TregRefusal ? error.callId : null, costMicro: 0 }, false);
+    }
+    if (found) {
+      await opts.receipt(GETLEADS_EMAIL_ENDPOINT, { status: 200, callId: found.callId ?? null, costMicro: found.costMicro }, Boolean(found.email));
+      if (found.email) {
+        const result = await check(found.email);
+        // Anything short of valid goes on to Hunter, which bills only on a hit.
+        if (result.emailStatus === "valid") { await learnFrom(found.email); return { ...result, email: found.email }; }
       }
-      if (!await opts.allowPaidFinder()) return null;
-      const found = await findWorkEmailViaTreg({ ...opts, timeoutMs: timeout() });
-      hunterEmail = found.email;
-      await opts.receipt(TREG_EMAIL_ENDPOINT, { status: 200, callId: found.callId ?? null, costMicro: found.costMicro }, Boolean(found.email));
-      return found.email;
-    },
-  });
-  return result.email && result.email === hunterEmail ? { ...result, provider: "treg:hunter", paid: true } : result;
+    }
+  }
+
+  if (await opts.allowPaidFinder()) {
+    const found = await findWorkEmailViaTreg({ ...opts, timeoutMs: timeout() });
+    await opts.receipt(TREG_EMAIL_ENDPOINT, { status: 200, callId: found.callId ?? null, costMicro: found.costMicro }, Boolean(found.email));
+    if (found.email) {
+      // A live verdict from this lookup outranks Hunter's stored one: an address just rejected is never returned as valid.
+      const result: VerifiedEmail = verdicts.get(found.email) ?? (found.verdict === "valid"
+        ? { email: found.email, emailStatus: "valid", provider: "treg:hunter", ...(found.callId ? { callId: found.callId } : {}) }
+        : await check(found.email, found.verdict === "catch_all"));
+      if (result.emailStatus === "valid") { await learnFrom(found.email); return { ...result, email: found.email, provider: "treg:hunter", paid: true }; }
+    }
+  }
+  return { email: null, emailStatus: catchAll ? "catch_all" : "invalid", provider: "treg:millionverifier" };
 }
 
 export const TREG_EMAIL_ENDPOINT = "hunter.people.email.find";
@@ -145,7 +173,9 @@ export async function findWorkEmailViaTreg(opts: {
   const data = (res.body as { data?: { email?: unknown; verification?: { status?: string } | null } } | null)?.data;
   const raw = typeof data?.email === "string" && data.email.includes("@") ? data.email.toLowerCase() : null;
   const email = raw && data?.verification?.status !== "invalid" ? raw : null;
-  return { email, status: email ? "found" : "not_found", ...meter };
+  // Hunter verifies what it returns: `valid`, or `accept_all` on a catch-all domain. `unknown` or none is no verdict.
+  const verdict = data?.verification?.status === "valid" ? "valid" : data?.verification?.status === "accept_all" ? "catch_all" : undefined;
+  return { email, status: email ? "found" : "not_found", ...meter, ...(email && verdict ? { verdict } : {}) };
 }
 
 export const GETLEADS_EMAIL_ENDPOINT = "getleadsio.people.enrich.from_person";
