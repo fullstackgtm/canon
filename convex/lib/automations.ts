@@ -118,14 +118,18 @@ export function resolveConditions(def: ResolvedObjectDef, conditions: readonly C
   return conditions.map((c) => {
     const offset = todayOffset(c.value);
     if (offset === null) return c as ListFilter;
-    const type = def.byApiName.get(c.field)?.type;
-    const date = localTime(now, tz).date;
-    const shifted = new Date(Date.parse(`${date}T00:00:00Z`) + offset * 86_400_000).toISOString().slice(0, 10);
-    const instant = now + offset * 86_400_000;
-    const shiftedInstant = instant + (wallAt(now, tz) - now) - (wallAt(instant, tz) - instant);
-    return { ...c, value: type === "datetime" ? shiftedInstant : shifted } as ListFilter;
+    return { ...c, value: relativeToToday(offset, def.byApiName.get(c.field)?.type, now, tz) } as ListFilter;
   });
 }
+
+export function relativeToToday(offset: number, type: string | undefined, now: number, tz: string): string | number {
+  const instant = now + offset * 86_400_000;
+  if (type === "datetime") return instant + (wallAt(now, tz) - now) - (wallAt(instant, tz) - instant);
+  const date = localTime(now, tz).date;
+  return new Date(Date.parse(`${date}T00:00:00Z`) + offset * 86_400_000).toISOString().slice(0, 10);
+}
+
+export const selfLookup = (value: unknown) => value === "{id}" || value === "{self}";
 
 /** Why a rule's conditions cannot be checked on this object, or null: the list views' filter grammar, checked the same way. */
 export function conditionsProblem(def: ResolvedObjectDef, conditions: readonly Condition[]): string | null {
@@ -206,7 +210,7 @@ export function companyField(def: ResolvedObjectDef): string | "self" | null {
 /** Why an action cannot run on this object, or null. */
 export function actionProblem(def: ResolvedObjectDef, a: LeafAction): string | null {
   if ((a.kind === "set_field" || a.kind === "assign_owner") && isRegisterAutomationObject(def.apiName)) {
-    return `A rule doesn't change ${def.pluralLabel.toLowerCase()} yet: it can create a task, wait, notify or call a webhook`;
+    return `A rule cannot set fields or assign owners on ${def.pluralLabel.toLowerCase()}`;
   }
   const owner = a.kind === "create_task" || a.kind === "assign_owner" ? a.owner : null;
   if (owner?.kind === "company_owner" && !companyField(def)) return `${def.pluralLabel} have no company to take an owner from`;
@@ -215,6 +219,7 @@ export function actionProblem(def: ResolvedObjectDef, a: LeafAction): string | n
     return messageProblem(a.message);
   }
   if (a.kind === "notify_email") return a.subject.trim() && a.subject.length <= SUBJECT_MAX ? messageProblem(a.message) : `An email needs a subject of up to ${SUBJECT_MAX} characters`;
+  if (a.kind === "create_record" || a.kind === "call_method") return null;
   if (a.kind === "call_webhook") return a.endpointId ? null : "Pick a webhook";
   if (a.kind === "wait") {
     if ((a.days === undefined) === (a.until === undefined)) return "A wait is a number of days or a date field, not both";
@@ -337,11 +342,15 @@ function plainValue(def: ResolvedObjectDef, apiName: string, value: FieldValue |
  * the workspace (a public form), so a channel with markup of its own passes its escaper.
  */
 export function renderMessage(template: string, def: ResolvedObjectDef, row: ListRow, escape: (value: string) => string = (value) => value): string {
+  return renderTemplate(template, def, row, escape).slice(0, MESSAGE_MAX);
+}
+
+export function renderTemplate(template: string, def: ResolvedObjectDef, row: ListRow, escape: (value: string) => string = (value) => value): string {
   return template.replace(/\{([A-Za-z0-9_.]+)\}/g, (all, name: string) => {
     if (name === "record") return row.title ? escape(row.title) : "the record";
     const f = def.byApiName.get(name);
     return f ? escape(plainValue(def, name, row.values[f.fieldId])) : all;
-  }).slice(0, MESSAGE_MAX);
+  });
 }
 
 /** The instant a date (YYYY-MM-DD) starts in `tz`: its local midnight. */

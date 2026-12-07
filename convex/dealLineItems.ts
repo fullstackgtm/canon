@@ -10,6 +10,9 @@ import { LINE_EDIT_FIELDS, lineTotal, MAX_DEAL_LINES } from "./lib/objects/lineI
 import { currentLines, parentDeal } from "./lib/objects/lineItemRecords";
 import type { SaveCommand, SaveResult } from "./lib/objects/write";
 import type { MutationCtx } from "./_generated/server";
+import type { AutomationMark } from "./lib/automations";
+
+type RuleScope = { access: Access; automation: AutomationMark };
 
 const lineVersion = v.object({ id: v.id("canonEntities"), version: v.number() });
 type LineVersion = { id: string; version: number };
@@ -51,8 +54,8 @@ export type InputLine = { id?: Id<"canonEntities">; version?: number; productId:
  * Replace a deal's lines, as the deal page's Products section saves them: the one writer of `replace` and the deal's
  * replaceLineItems method (objects.callScoped). A line the caller read at another version answers conflict.
  */
-export async function replaceLines(ctx: MutationCtx, user: Doc<"users">, deal: Id<"canonEntities">, expected: readonly LineVersion[], lines: readonly InputLine[]): Promise<LinesChanged | null> {
-  const access = await requireWriteAccess(ctx, user);
+export async function replaceLines(ctx: MutationCtx, user: Doc<"users">, deal: Id<"canonEntities">, expected: readonly LineVersion[], lines: readonly InputLine[], scope?: RuleScope): Promise<LinesChanged | null> {
+  const access = scope?.access ?? await requireWriteAccess(ctx, user);
   if (!(await parentDeal(ctx, user.orgId, access, deal))) throw new ConvexError("Deal not found");
   if (!editable(user, access)) throw new ConvexError("Your role cannot change this deal's line items");
   refuseLockedWrite(access, "lineItem", LINE_EDIT_FIELDS);
@@ -71,7 +74,7 @@ export async function replaceLines(ctx: MutationCtx, user: Doc<"users">, deal: I
     commands.push(line.id ? { op: "update", streamId: line.id, values, expectedVersion: line.version } : { op: "create", values });
   }
   for (const row of current) if (!kept.has(row.streamId)) commands.push({ op: "delete", streamId: row.streamId, expectedVersion: row.version });
-  const results = await saveDealLinesAsCaller(ctx, user, deal, commands);
+  const results = await saveDealLinesAsCaller(ctx, user, deal, commands, scope);
   if (results.some((r) => r.status !== "applied" && r.status !== "unchanged")) throw new ConvexError("Could not save the line items");
   return null;
 }
@@ -89,8 +92,8 @@ export const replace = mutation({
  * Set a deal's amount to its lines' total: the one writer of `useAsAmount` and the deal's applyLineItemsAmount method.
  * Lines the caller read at another version answer conflict; a stale deal version answers the save's own conflict.
  */
-export async function amountFromLines(ctx: MutationCtx, user: Doc<"users">, deal: Id<"canonEntities">, expectedVersion: number, expected: readonly LineVersion[]): Promise<SaveResult | LinesChanged> {
-  const access = await requireWriteAccess(ctx, user);
+export async function amountFromLines(ctx: MutationCtx, user: Doc<"users">, deal: Id<"canonEntities">, expectedVersion: number, expected: readonly LineVersion[], scope?: RuleScope): Promise<SaveResult | LinesChanged> {
+  const access = scope?.access ?? await requireWriteAccess(ctx, user);
   if (!(await parentDeal(ctx, user.orgId, access, deal))) throw new ConvexError("Deal not found");
   if (!can(user, "deals.write") || !may(access, "deal", "edit") || !may(access, "lineItem", "read") || fieldLevel(access, "lineItem", "totalPrice") === "hidden") throw new ConvexError("Your role cannot use the line items total");
   refuseLockedWrite(access, "deal", ["amount"]);
@@ -103,7 +106,7 @@ export async function amountFromLines(ctx: MutationCtx, user: Doc<"users">, deal
   const hot = await ctx.db.query("recordRows").withIndex("by_orgId_streamId", (q) => q.eq("orgId", user.orgId).eq("streamId", deal)).unique();
   const version = hot ? null : (await view(ctx, user.orgId, deal, GET_FOLD_CAP, new Map()))?.version ?? 0;
   if (version !== null && version !== expectedVersion) return { status: "conflict", streamId: deal, version, expectedVersion };
-  return saveDealAsCaller(ctx, user, deal, { amount: lineTotal(rows.map((r) => ({ totalPrice: Number(r.values.totalPrice) }))) }, expectedVersion);
+  return saveDealAsCaller(ctx, user, deal, { amount: lineTotal(rows.map((r) => ({ totalPrice: Number(r.values.totalPrice) }))) }, expectedVersion, scope?.automation);
 }
 
 export const useAsAmount = mutation({

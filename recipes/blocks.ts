@@ -6,6 +6,7 @@ import { isCustomObjectName } from "../modules/kernel/reportLanguage.ts";
 import { ACTIVITY_COMPOSER_KINDS, ACTIVITY_OBJECTS } from "../convex/lib/activities.ts";
 import { RECORD_MARKDOWN_MAX, safeRecordMarkdown } from "./recordText.ts";
 import type { KernelAction } from "./actions.ts";
+import { isMethodActionId, METHOD_ACTION_PATTERN, type MethodActionId } from "./methodActions.ts";
 import type { PageSection } from "./kernel.ts";
 
 export const PAGE_OBJECTS = ["deal", "account", "contact"] as const;
@@ -184,10 +185,19 @@ function dataBlock<K extends keyof typeof DATA_QUERIES, const O extends Partial<
   return { ...block(id, "data", objects, title, "Read records through a declarative query."), query: DATA_QUERIES[id] };
 }
 
+/** The kernel actions a highlights or actionBar block can list by id, beside `method.<name>` methods. */
+export const HIGHLIGHT_KERNEL_ACTIONS = ["kernel.archive", "kernel.restore", "kernel.merge", "kernel.findEmail", "kernel.findPhone"] as const;
+export type HighlightKernelAction = (typeof HIGHLIGHT_KERNEL_ACTIONS)[number];
+
 export const RECORD_PROPS = /* @__PURE__ */ (() => {
   const fieldName = z.string().min(1).max(80);
   const relationshipName = z.string().regex(/^[a-zA-Z][\w.:-]{0,159}$/);
-  const highlightAction = z.enum(["kernel.archive", "kernel.restore", "kernel.merge", "kernel.findEmail", "kernel.findPhone"]);
+  // A kernel record action, or one of the object's declared methods by name (recipes/methodActions.ts); the page offers a
+  // method only when objects.describe lists it as a record write the viewer's role is allowed.
+  const highlightAction = z.union([
+    z.enum(HIGHLIGHT_KERNEL_ACTIONS),
+    z.string().regex(new RegExp(METHOD_ACTION_PATTERN), "a method action is method.<name>, a method objects.describe lists") as unknown as z.ZodType<MethodActionId>,
+  ]);
   const fields = z.array(fieldName).min(1).max(30);
   const title = z.string().trim().min(1).max(80);
   return {
@@ -320,7 +330,11 @@ export function parseRecordProps<K extends RecordBlock>(component: K, input: unk
   if ("axis" in result && result.axis && object !== "accounts") throw new Error("The vertical axis is configurable on Accounts only");
   if ("actions" in result && result.actions) {
     const allowed = BLOCKS[component].actions.filter((action) => action.object === object);
-    for (const id of result.actions) if (!allowed.some((action) => action.id === id)) throw new Error(`${id} cannot run in ${component} on ${object}`);
+    for (const id of result.actions) {
+      // A method is checked against the object's methods where the page runs: the parser has no caller to ask.
+      if (isMethodActionId(id) && (component === "highlights" || component === "actionBar")) continue;
+      if (!allowed.some((action) => action.id === id)) throw new Error(`${id} cannot run in ${component} on ${object}`);
+    }
   }
   if ("composer" in result && result.composer) {
     const allowed = activityComposerKinds(object);

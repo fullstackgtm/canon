@@ -40,6 +40,7 @@ const NUMERIC = new Set(["number", "currency", "datetime"]);
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const clock = (minute: number) => `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
 const ACTION_TITLES: Record<Action["kind"], string> = {
+  create_record: "Create a record", call_method: "Run an object method",
   set_field: "Set a field", create_task: "Create a task", assign_owner: "Assign an owner", wait: "Wait", if: "If",
   notify_slack: "Post to Slack", notify_email: "Email a member", call_webhook: "Call a webhook",
 };
@@ -64,7 +65,7 @@ export function namesFor(ws: Workspace, object: string): RuleNames {
   const related = Object.fromEntries((o?.relations ?? []).map((r) => [r.via, { label: r.label, fields: r.fields }]));
   return {
     object: o ? { label: o.label, fields: o.fields } : undefined, related, members: ws.members, teams: ws.teams, routingRules: ws.routingRules,
-    webhooks: ws.webhooks, timezone: ws.timezone, currency: ws.currency,
+    objects: ws.objects, methods: o?.methods, webhooks: ws.webhooks, timezone: ws.timezone, currency: ws.currency,
   };
 }
 
@@ -639,10 +640,73 @@ function IfConditions({ conditions, onChange, o }: { conditions: readonly Condit
   );
 }
 
+function CreateRecordEditor({ step, ws, onChange }: {
+  step: Extract<RuleStep, { kind: "create_record" }>;
+  ws: Workspace;
+  onChange: (step: Extract<RuleStep, { kind: "create_record" }>) => void;
+}) {
+  const choices = ws.objects.filter((o) => o.canCreate).map((o) => ({ value: o.apiName, label: o.label }));
+  const fields = ws.objects.find((o) => o.apiName === step.object)?.createFields ?? [];
+  const unused = fields.filter((f) => !Object.hasOwn(step.values, f.apiName));
+  return (
+    <div className="space-y-1">
+      <label className="flex items-center gap-2">
+        Create
+        <SelectField aria-label="Object to create" value={step.object} onValueChange={(object) => onChange({ ...step, object, values: {} })}
+          options={choices.some((o) => o.value === step.object) ? choices : [...choices, { value: step.object, label: step.object }]} />
+      </label>
+      {Object.entries(step.values).map(([name, value]) => {
+        const field = fields.find((f) => f.apiName === name);
+        const label = `${field?.label ?? name}${field?.required ? " (required)" : ""}`;
+        return (
+          <div key={name} className="flex flex-wrap items-center gap-2">
+            <span>{label}</span>
+            <ValueInput label={label} field={field} value={formText(value, field)}
+              onChange={(raw) => onChange({ ...step, values: { ...step.values, [name]: field?.type === "datetime" && raw && !/^\d+$/.test(raw) ? raw : parseValue(field, raw) } })} />
+            <button type="button" className={btn} onClick={() => onChange({ ...step, values: Object.fromEntries(Object.entries(step.values).filter(([key]) => key !== name)) })}>Remove field</button>
+          </div>
+        );
+      })}
+      {unused.length > 0 && <SelectField aria-label="Add a field to the new record" value=""
+        onValueChange={(name) => { if (name) onChange({ ...step, values: { ...step.values, [name]: null } }); }}
+        options={[{ value: "", label: "Add a field…" }, ...unused.map((f) => ({ value: f.apiName, label: f.required ? `${f.label} (required)` : f.label }))]} />}
+    </div>
+  );
+}
+
+type MethodStep = Extract<RuleStep, { kind: "call_method" }>;
+
+function MethodArgs({ args, onChange }: { args: MethodStep["args"]; onChange: (args: NonNullable<MethodStep["args"]>) => void }) {
+  const [draft, setDraft] = useState<{ args: MethodStep["args"]; text: string; error: string }>();
+  const current = draft?.args === args ? draft : undefined;
+  return (
+    <label className="block">
+      Arguments (JSON)
+      <textarea className={`${input} block w-full font-mono`} value={current?.text ?? JSON.stringify(args ?? {}, (_key, value) => typeof value === "bigint" ? String(value) : value, 2)}
+        ref={(el) => { el?.setCustomValidity(current?.error ?? ""); }}
+        onChange={(e) => {
+          const text = e.target.value;
+          try {
+            const parsed: unknown = JSON.parse(text);
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
+            const next = parsed as NonNullable<MethodStep["args"]>;
+            setDraft({ args: next, text, error: "" });
+            onChange(next);
+          } catch {
+            setDraft({ args, text, error: "Arguments must be a JSON object." });
+          }
+        }} />
+      {current?.error && <span className="text-destructive">{current.error}</span>}
+    </label>
+  );
+}
+
 /** A rule's steps in order, each editable; an If holds two more lists, Then and Otherwise, down to IF_DEPTH Ifs. */
 function StepList({ steps, onChange, ws, o, depth }: { steps: readonly RuleStep[]; onChange: (s: RuleStep[]) => void; ws: Workspace; o: ObjectInfo | undefined; depth: number }) {
   const fieldOf = (apiName: string) => o?.fields.find((f) => f.apiName === apiName);
   const editable = (o?.fields ?? []).filter((f) => f.apiName !== "ownerId" && f.type !== "formula");
+  const createTarget = ws.objects.find((x) => x.canCreate)?.apiName;
+  const methods = o?.methods ?? [];
   const dates = (o?.fields ?? []).filter((f) => f.type === "date" || f.type === "datetime");
   const set = (i: number, a: RuleStep) => onChange(steps.map((x, j) => (j === i ? a : x)));
   // A rule doesn't change a company or a person (lib/automations.ts actionProblem).
@@ -660,6 +724,17 @@ function StepList({ steps, onChange, ws, o, depth }: { steps: readonly RuleStep[
               <span>to</span>
               <ValueInput label="Value to set" field={fieldOf(a.field)} value={formText(a.value, fieldOf(a.field))} onChange={(raw) => set(i, { ...a, value: parseValue(fieldOf(a.field), raw) })} />
             </>
+          )}
+          {a.kind === "create_record" && <CreateRecordEditor step={a} ws={ws} onChange={(next) => set(i, next)} />}
+          {a.kind === "call_method" && (
+            <div className="space-y-1">
+              <label className="flex items-center gap-2">
+                Run
+                <SelectField aria-label="Object method" value={a.method} onValueChange={(method) => set(i, { kind: "call_method", method, args: {} })}
+                  options={[...methods.map((m) => ({ value: m.name, label: m.label })), ...(methods.some((m) => m.name === a.method) ? [] : [{ value: a.method, label: a.method }])]} />
+              </label>
+              <MethodArgs key={a.method} args={a.args} onChange={(args) => set(i, { ...a, args })} />
+            </div>
           )}
           {a.kind === "create_task" && (
             <>
@@ -719,6 +794,8 @@ function StepList({ steps, onChange, ws, o, depth }: { steps: readonly RuleStep[
       <div className="flex flex-wrap gap-2">
         {writes && <button type="button" className={btn} onClick={() => onChange([...steps, { kind: "set_field", field: "", value: null }])}>Set a field</button>}
         <button type="button" className={btn} onClick={() => onChange([...steps, { kind: "create_task", subject: "Follow up on {record}", dueInDays: 2, owner: { kind: "record_owner" } }])}>Create a task</button>
+        {createTarget && <button type="button" className={btn} onClick={() => onChange([...steps, { kind: "create_record", object: o?.canCreate ? o.apiName : createTarget, values: {} }])}>Create a record</button>}
+        {methods.length > 0 && <button type="button" className={btn} onClick={() => onChange([...steps, { kind: "call_method", method: methods[0].name, args: {} }])}>Run an object method</button>}
         {writes && o?.fields.some((f) => f.apiName === "ownerId") && ws.members.length > 0 && (
           <button type="button" className={btn} onClick={() => onChange([...steps, { kind: "assign_owner", owner: { kind: "round_robin", userIds: [] } }])}>Assign an owner</button>
         )}
@@ -827,7 +904,7 @@ function Builder({ ws, initial, onDone }: { ws: Workspace; initial?: Rule; onDon
     : <ValueInput label={label} field={fieldOf(field)} value={x} onChange={set} />;
 
   return (
-    <section className="space-y-3 border border-border bg-card p-4" data-testid="automation-builder">
+    <form className="space-y-3 border border-border bg-card p-4" data-testid="automation-builder" onSubmit={(e) => { e.preventDefault(); if (!busy && name.trim() && actions.length) void save(); }}>
       <h2 className="font-medium">{initial ? `Change ${initial.name}` : "New rule"}</h2>
       <input aria-label="Rule name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Name, e.g. Proposal follow-up" className={`${input} w-full`} />
 
@@ -908,9 +985,9 @@ function Builder({ ws, initial, onDone }: { ws: Workspace; initial?: Rule; onDon
       <FlowCanvas scenario={{ id: initial ? `automation-edit-${initial.id}` : "automation-draft", title: name || "New rule", nodes: ruleNodes(draft, ws) }} height={220} />
       <DryRun label="Dry run: which records match now" args={{ object, trigger, conditions: conditionList }} />
       <div className="flex flex-wrap gap-2">
-        <button type="button" disabled={busy || !name.trim() || !actions.length} onClick={() => void save()} className="bg-primary px-3 py-1 text-xs text-primary-foreground disabled:opacity-40">Save rule</button>
+        <button type="submit" disabled={busy || !name.trim() || !actions.length} className="bg-primary px-3 py-1 text-xs text-primary-foreground disabled:opacity-40">Save rule</button>
         <button type="button" className={btn} onClick={onDone}>Cancel</button>
       </div>
-    </section>
+    </form>
   );
 }

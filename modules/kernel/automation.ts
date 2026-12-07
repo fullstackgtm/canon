@@ -21,6 +21,10 @@ export const MAX_DEPTH = 3;
 export const AUTOMATION_OBJECTS = ["deal", "lead", "task", "account", "contact"] as const;
 export const isAutomationObject = (o: string): boolean => (AUTOMATION_OBJECTS as readonly string[]).includes(o) || o.startsWith("custom_");
 
+export const CREATE_RECORD_MAX_FIELDS = 30;
+export const isCreatableAutomationObject = (object: string) =>
+  object === "deal" || object === "lead" || object === "task" || object.startsWith("custom_");
+
 /**
  * Companies and people live in the record service, and reach the ledger only once someone works one in Canon. A rule
  * on them starts on what the ledger records: an edit or a delete in Canon. It has no "is created" or schedule trigger
@@ -105,6 +109,8 @@ function actionValidators(id: typeof v.id) {
   /** The actions that each do one thing. */
   const LEAVES = [
     v.object({ kind: v.literal("set_field"), field: v.string(), value: v.union(scalar, v.null()) }),
+    v.object({ kind: v.literal("create_record"), object: v.string(), values: v.record(v.string(), v.union(scalar, v.null())) }),
+    v.object({ kind: v.literal("call_method"), method: v.string(), args: v.optional(v.record(v.string(), v.any())) }),
     v.object({ kind: v.literal("create_task"), subject: v.string(), dueInDays: v.number(), owner: ownerChoiceValidator }),
     v.object({ kind: v.literal("assign_owner"), owner: ownerChoiceValidator }),
     /**
@@ -272,7 +278,7 @@ export const versionAuthorValidator = v.object({ userId: v.id("users"), agent: v
 export type VersionAuthor = Infer<typeof versionAuthorValidator>;
 
 /** A rule document in words, for an agent that writes one: the agent tool's (`canon_automations`) and Ask Canon's. */
-export const AUTOMATION_DOC = "name, object: deal | lead | task | account | contact | custom_<name> (a rule on companies or people starts only on an edit or a delete made in Canon: no created or schedule trigger, and no set_field or assign_owner; check's note says what it sees), trigger: { kind: created | deleted } | { kind: updated, field?, from?: [value], to?: [value] } | { kind: schedule, cadence: daily | weekly, minute (0 to 1439 past local midnight), weekday? (0 Sunday to 6, weekly) } | { kind: manual } (someone runs it on one record: run_on_record, or the record page) | { kind: webhook, match: id | <a unique field> } (a signed POST to the rule's own URL names one record by that key in its body; a person makes its secret on the Automations page), conditions: [{ field, op: eq | neq | in | contains | startsWith | gt | gte | lt | lte | hasAny | hasAll | empty | notEmpty, value? (\"{today}\", \"{today+N}\" or \"{today-N}\" on a date; N is 1 to 3650 whole days in the workspace timezone) }] (up to 10), actions: [{ kind: set_field, field, value } | { kind: create_task, subject (\"{record}\" is the record's name), dueInDays (0 to 365), owner } | { kind: assign_owner, owner } | { kind: notify_slack, channel (a Slack channel name; may be proposed unmapped, but an admin must map it in Settings > Outbound before approval), message } | { kind: notify_email, to: { kind: member, userId } | { kind: record_owner } (members only, never a contact), subject, message } (in a message, {record} is the record's name and {<field>} a field's value, as the rule's admin sees the record) | { kind: call_webhook, endpointId (a record webhook an admin registered) } | { kind: wait, days (1 to 365) } | { kind: wait, until (a date or date-time field of the record; an empty or past date doesn't wait) } | { kind: if, conditions (1 to 10, as above; a related record's field as <lookup>.<field>, e.g. companyId.industry, read as the rule's member sees it), then: [steps], else?: [steps] } (an if holds one more if, which holds only actions)] (1 to 10 in a row, at most 25 steps in all, in order); owner: { kind: member, userId } | { kind: record_owner } (tasks only) | { kind: company_owner } (the owner of the record's company: a company's own, or the one a deal's or task's Account names, as the rule's admin sees it) | { kind: round_robin, userIds } | { kind: team, teamId } | { kind: routing_rule, routingRuleId }; money in cents";
+export const AUTOMATION_DOC = `name, object: deal | lead | task | account | contact | custom_<name> (a rule on companies or people starts only on an edit or a delete made in Canon: no created or schedule trigger, and no set_field or assign_owner; check's note says what it sees), trigger: { kind: created | deleted } | { kind: updated, field?, from?: [value], to?: [value] } | { kind: schedule, cadence: daily | weekly, minute (0 to 1439 past local midnight), weekday? (0 Sunday to 6, weekly) } | { kind: manual } (someone runs it on one record: run_on_record, or the record page) | { kind: webhook, match: id | <a unique field> } (a signed POST to the rule's own URL names one record by that key in its body; a person makes its secret on the Automations page), conditions: [{ field, op: eq | neq | in | contains | startsWith | gt | gte | lt | lte | hasAny | hasAll | empty | notEmpty, value? ("{today}", "{today+N}" or "{today-N}" on a date; N is 1 to 3650 whole days in the workspace timezone) }] (up to 10), actions: [{ kind: set_field, field, value } | { kind: create_task, subject ("{record}" is the record's name), dueInDays (0 to 365), owner } | { kind: create_record, object: deal | lead | task | custom_<name>, values: { <field apiName>: string | number | boolean | null } } (up to ${CREATE_RECORD_MAX_FIELDS} writable fields; a deal needs name, stage and closeDate. Text fields can use {record} and {<field>}; date and datetime fields can use {today}, {today+N}, {today-N} in the workspace timezone; {id} or {self} alone in a lookup points to the triggering record when its object matches) | { kind: call_method, method: <method name on the triggering object>, args?: { <argument name>: value } } (use a method name such as logActivity, with literal arguments. It must be an agent-allowed sync record write that needs no register admission. Background jobs are deferred to Slice A3 with credit caps) | { kind: assign_owner, owner } | { kind: notify_slack, channel (a Slack channel name; may be proposed unmapped, but an admin must map it in Settings > Outbound before approval), message } | { kind: notify_email, to: { kind: member, userId } | { kind: record_owner } (members only, never a contact), subject, message } (in a message, {record} is the record's name and {<field>} a field's value, as the rule's admin sees the record) | { kind: call_webhook, endpointId (a record webhook an admin registered) } | { kind: wait, days (1 to 365) } | { kind: wait, until (a date or date-time field of the record; an empty or past date doesn't wait) } | { kind: if, conditions (1 to 10, as above; a related record's field as <lookup>.<field>, e.g. companyId.industry, read as the rule's member sees it), then: [steps], else?: [steps] } (an if holds one more if, which holds only actions)] (1 to 10 in a row, at most 25 steps in all, in order); owner: { kind: member, userId } | { kind: record_owner } (tasks only) | { kind: company_owner } (the owner of the record's company: a company's own, or the one a deal's or task's Account names, as the rule's admin sees it) | { kind: round_robin, userIds } | { kind: team, teamId } | { kind: routing_rule, routingRuleId }; money in cents`;
 
 // ───────────────────────────── The sentence ─────────────────────────────
 
@@ -284,6 +290,8 @@ export type DescribedField = { apiName: string; label: string; type?: string; op
 /** Names a sentence uses for what a rule points at. Anything missing reads as its id, or as "a former member". */
 export type RuleNames = {
   object?: { label: string; fields: readonly DescribedField[] };
+  objects?: ReadonlyArray<{ apiName: string; label: string; fields: readonly DescribedField[] }>;
+  methods?: ReadonlyArray<{ name: string; label: string }>;
   members?: ReadonlyArray<{ id: string; name: string }>;
   teams?: ReadonlyArray<{ id: string; name: string }>;
   routingRules?: ReadonlyArray<{ id: string; name: string }>;
@@ -338,13 +346,12 @@ function phrases(rule: RuleShape, names: RuleNames) {
     return `${own(rel.via)?.label ?? names.related?.[rel.via]?.label ?? rel.via}'s ${fieldOf(apiName)?.label ?? rel.field}`;
   };
   const member = (id: string) => names.members?.find((m) => m.id === id)?.name ?? "a former member";
-  const value = (apiName: string, x: unknown): string => {
-    const f = fieldOf(apiName);
+  const fieldValue = (f: DescribedField | undefined, x: unknown): string => {
     const relative = relativeDateText(x);
     if (relative) return relative;
     if (x === null || x === undefined || x === "") return "empty";
     if (typeof x === "boolean") return x ? "Yes" : "No";
-    if (Array.isArray(x)) return list(x.map((y) => value(apiName, y)), "or");
+    if (Array.isArray(x)) return list(x.map((y) => fieldValue(f, y)), "or");
     if (f?.options) return f.options.find((o) => o.value === x)?.label ?? String(x);
     if (f?.type === "user" && typeof x === "string") return member(x);
     // Money is stored in cents (convex/schema.ts), as a condition on it compares.
@@ -360,6 +367,7 @@ function phrases(rule: RuleShape, names: RuleNames) {
     if (typeof x === "number") return x.toLocaleString("en-US");
     return String(x);
   };
+  const value = (apiName: string, x: unknown) => fieldValue(fieldOf(apiName), x);
   const values = (apiName: string, xs: readonly Scalar[]) => list(xs.map((x) => value(apiName, x)), "or");
   const isDate = (apiName: string) => ["date", "datetime"].includes(fieldOf(apiName)?.type ?? "");
 
@@ -388,6 +396,17 @@ function phrases(rule: RuleShape, names: RuleNames) {
   const ACTIONS: { [K in RuleStep["kind"]]: (a: Extract<RuleStep, { kind: K }>) => string } = {
     set_field: (a) => (a.value === null || a.value === "" ? `clear ${fieldName(a.field)}` : `set ${fieldName(a.field)} to ${value(a.field, a.value)}`),
     create_task: (a) => `create a task "${a.subject}" for ${owner(a.owner)}, due ${a.dueInDays === 0 ? "the same day" : `in ${plural(a.dueInDays, "day")}`}`,
+    create_record: (a) => {
+      const target = names.objects?.find((o) => o.apiName === a.object);
+      const what = lower(a.object === "deal" ? "deal" : target?.label ?? a.object);
+      const fields = Object.entries(a.values).map(([key, raw]) => {
+        const f = target?.fields.find((field) => field.apiName === key) ?? (a.object === rule.object ? own(key) : undefined);
+        const self = f?.type === "lookup" && (raw === "{id}" || raw === "{self}");
+        return `${f?.label ?? key} = ${self ? `this ${noun}` : fieldValue(f, raw)}`;
+      });
+      return `create ${article(what)} ${what}${fields.length ? ` (${fields.join(", ")})` : ""}`;
+    },
+    call_method: (a) => `run "${names.methods?.find((m) => m.name === a.method)?.label ?? a.method}"${a.args && Object.keys(a.args).length ? ` with ${JSON.stringify(a.args, (_key, value) => typeof value === "bigint" ? String(value) : value)}` : ""}`,
     assign_owner: (a) => `assign it to ${owner(a.owner)}`,
     notify_slack: (a) => `post "${a.message}" to Slack #${a.channel.replace(/^#/, "")}`,
     notify_email: (a) => `email ${owner(a.to)} "${a.subject}"`,

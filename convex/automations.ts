@@ -36,22 +36,22 @@ import { ConvexError, v } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { agentClientOf, getCurrentUser, requireUser } from "./lib";
+import { agentClientOf, getCurrentUser, memberInOrg, requireUser } from "./lib";
 import { accessFor, entitySight, principalAccess, requireWriteAccess, roleIn, workspaceMembers } from "./permissions";
-import { refuseNarrowed, type Access } from "./lib/access";
+import { lockedFields, refuseNarrowed, type Access } from "./lib/access";
 import { callerClient, principalClient, requireCaller } from "./records";
 import { localTime, validTimezone } from "./lib/linkedin/limits";
 import { isRegisterObject, listViewDef, type ListFilter, type ListRow } from "./lib/objects/listSpec";
 import { may, withoutHidden } from "./lib/access";
 import { shardHeads } from "./ledgerFeed";
-import { asEntry, convexObjectStore, loadDef, recordVisibleTo, registerStreamOf, requireWritable, saveAsCaller, saveDealAsCaller } from "./objects";
-import { admitManualRuleMethod } from "./lib/objects/methods";
+import { asEntry, convexObjectStore, loadDef, recordVisibleTo, registerStreamOf, requireWritable, saveAsCaller, saveDealAsCaller, automationMethodProblem, callAutomationMethod, checkAutomationMethod } from "./objects";
+import { admitManualRuleMethod, admitMethod, methodOf, methodsOf } from "./lib/objects/methods";
 import { mergedAwayEntity, mergedAwayMessage } from "./lib/mergedAway";
-import { LEAD_READ_ONLY } from "./lib/objects/describe";
+import { DEAL_READ_ONLY, LEAD_READ_ONLY } from "./lib/objects/describe";
 import { attachTargets } from "./activityTargets";
 import { hostOf, sendStep } from "./lib/automationOutbound";
 import { boundedPage } from "./lib/objects/tail";
-import { foldAll, project, type EntryBody, type FoldState } from "./lib/objects/fold";
+import { foldAll, project, titleOf, type EntryBody, type FoldState } from "./lib/objects/fold";
 import { fromStored } from "./lib/objects/validators";
 import type { Provenance } from "../recipes/templates.ts";
 import { SHARDS } from "./lib/objects/write";
@@ -68,13 +68,14 @@ import { sealedV } from "./lib/sealed";
 import { eventKeyOf, verifyWebhook } from "./lib/agents/webhook";
 import {
   SLOT_CAP, actionProblem, branchSteps, companyField, conditionsMet, conditionsProblem, dueDate, entryOrigin, ifHolds, initialSteps, mayTrigger, nextInTurn, nextSlot, pathThrough,
-  relatedOf, relatedVias, resolveConditions, resumeAt, rowOf, scheduleProblem, triggerFires, weightedCycle, type AutomationMark, type Related,
+  relatedOf, relatedVias, relativeToToday, renderTemplate, selfLookup, resolveConditions, resumeAt, rowOf, scheduleProblem, triggerFires, weightedCycle, type AutomationMark, type Related,
 } from "./lib/automations";
 import {
   ACTIONS_MAX, AUTOMATION_OBJECTS, CONDITIONS_MAX, MAX_DEPTH, RULES_MAX, STEPS_MAX, actionValidator, actionInputValidator, replaySummaryValidator, conditionValidator, describe, describeConditions,
-  isAutomationObject, isOnDemand, isRegisterAutomationObject, reachNote, stepAt, triggerValidator, walkSteps,
+  CREATE_RECORD_MAX_FIELDS, isAutomationObject, isCreatableAutomationObject, isOnDemand, todayOffset, isRegisterAutomationObject, reachNote, stepAt, triggerValidator, walkSteps,
   type AutomationAction, type Branch, type Condition, type IfStep, type LeafAction, type OwnerChoice, type RuleNames, type RuleStep, type Step, type Trigger,
 } from "../modules/kernel/automation";
+import { jsonSchema } from "../modules/kernel/schema";
 
 /** Ledger entries one fan-out reads per shard, and stream entries it may fold in all before it hands the rest to a continuation. */
 const BATCH = 25;
@@ -182,7 +183,8 @@ async function checkOwner(ctx: QueryCtx, orgId: Id<"organizations">, owner: Owne
 }
 
 /** The rule as saved, or a refusal saying what is wrong with it. */
-async function checkRule(ctx: QueryCtx, orgId: Id<"organizations">, input: RuleInput, notes?: string[]): Promise<RuleInput> {
+async function checkRule(ctx: QueryCtx, user: Doc<"users">, input: RuleInput, notes?: string[]): Promise<RuleInput> {
+  const { orgId } = user;
   for (const { ref, step } of walkSteps(input.actions)) {
     const path = `actions.${ref}`;
     const id = (table: "users" | "teamGroups" | "routingRules" | "recordWebhookEndpoints", value: string, field: string) => {
@@ -224,7 +226,7 @@ async function checkRule(ctx: QueryCtx, orgId: Id<"organizations">, input: RuleI
   if (problem) throw new ConvexError(problem);
   if (!input.actions.length) throw new ConvexError("Add at least one action");
   if (walkSteps(input.actions).length > STEPS_MAX) throw new ConvexError(`A rule has at most ${STEPS_MAX} steps, counting each If and the steps in its branches`);
-  await checkSteps(ctx, orgId, def, input.actions, notes);
+  await checkSteps(ctx, { user, access: await accessFor(ctx, user) }, def, input.actions, notes);
   return { ...input, name };
 }
 
@@ -243,8 +245,67 @@ async function slackProblem(ctx: QueryCtx, orgId: Id<"organizations">, channel: 
   return mapped ? null : `No Slack channel is mapped to ${name}. An admin maps it in Settings > Outbound before approving.`;
 }
 
-/** Each step as a save checks it: an action against the object, an If's conditions (a related record's against its object) and both its branches. */
-async function checkSteps(ctx: QueryCtx, orgId: Id<"organizations">, def: ResolvedObjectDef, steps: readonly RuleStep[], notes?: string[]) {
+const CREATE_READ_ONLY = {
+  deal: [...DEAL_READ_ONLY, "forecastCategory", "probability", "splitAllocations"],
+  lead: LEAD_READ_ONLY,
+} as const;
+
+function creatable(p: Principal, object: string): boolean {
+  return isCreatableAutomationObject(object) && may(p.access, object, "create") && (object !== "deal" || can(p.user, "deals.write"));
+}
+
+function createFields(p: Principal, def: ResolvedObjectDef) {
+  const readOnly: readonly string[] = def.apiName === "deal" ? CREATE_READ_ONLY.deal : def.apiName === "lead" ? CREATE_READ_ONLY.lead : [];
+  const locked = lockedFields(p.access, def.apiName);
+  return def.fields.filter((f) => !f.system && f.archivedAt === undefined && f.type !== "formula" && !readOnly.includes(f.apiName) && !locked.includes(f.apiName));
+}
+
+const requiredOnCreate = (def: ResolvedObjectDef, field: ResolvedObjectDef["fields"][number]) =>
+  field.archivedAt === undefined && (def.apiName === "deal"
+    ? ["name", "closeDate", "stage"].includes(field.apiName) || (field.required && field.apiName.startsWith("custom."))
+    : field.required === true);
+
+type CreateStep = Extract<LeafAction, { kind: "create_record" }>;
+
+async function createDefinition(ctx: QueryCtx, p: Principal, a: CreateStep) {
+  if (!isCreatableAutomationObject(a.object)) throw new ConvexError(`Automations cannot create ${a.object} records`);
+  const def = await loadDef(ctx, p.user.orgId, a.object);
+  if (def.archivedAt !== undefined) throw new ConvexError(`${def.label} is archived`);
+  if (!creatable(p, a.object)) throw new ConvexError(`Your role cannot create ${a.object} records`);
+  if (Object.keys(a.values).length > CREATE_RECORD_MAX_FIELDS) throw new ConvexError(`Set at most ${CREATE_RECORD_MAX_FIELDS} fields when creating a record`);
+  const writable = new Set(createFields(p, def).map((f) => f.apiName));
+  for (const key of Object.keys(a.values)) {
+    if (!def.byApiName.has(key)) throw new ConvexError(`${def.label} has no field ${key}`);
+    if (!writable.has(key)) throw new ConvexError(`${def.byApiName.get(key)!.label} is archived or read-only`);
+  }
+  return def;
+}
+
+function shapeCreateValues(def: ResolvedObjectDef, source: ResolvedObjectDef, a: CreateStep, runtime?: { row: ListRow; id: string | null; now: number; tz: string }) {
+  const values: Array<[string, FieldValue]> = [];
+  for (const f of def.fields) {
+    if (requiredOnCreate(def, f) && (a.values[f.apiName] == null || a.values[f.apiName] === "")) throw new ConvexError(`${f.label} is required`);
+  }
+  for (const [key, raw] of Object.entries(a.values)) {
+    const f = def.byApiName.get(key)!;
+    const offset = f.type === "date" || f.type === "datetime" ? todayOffset(raw) : null;
+    const self = f.type === "lookup" && selfLookup(raw);
+    if (self && f.lookupTo !== source.apiName) throw new ConvexError(`${f.label} does not look up the triggering ${source.label}`);
+    const text = f.type === "text" && typeof raw === "string" && /\{[A-Za-z0-9_.]+\}/.test(raw);
+    const value = self ? (runtime ? runtime.id : raw)
+      : offset !== null ? relativeToToday(offset, f.type, runtime?.now ?? Date.now(), runtime?.tz ?? "UTC")
+      : text && runtime ? renderTemplate(raw, source, runtime.row) : raw;
+    if (self && !value) throw new ConvexError("The triggering record has no lookup id");
+    const checked = coerce(def, { [key]: value }, { mode: "update", rules: !runtime && (offset !== null || text || self) ? "off" : "enforce" });
+    if (!checked.ok) throw new ConvexError(checked.errors.map((e) => e.message).join("; "));
+    values.push([key, checked.values[0].value]);
+  }
+  return Object.fromEntries(values);
+}
+
+/** Check the actions and both branches of every If before saving the rule. */
+async function checkSteps(ctx: QueryCtx, p: Principal, def: ResolvedObjectDef, steps: readonly RuleStep[], notes?: string[]) {
+  const { orgId } = p.user;
   if (steps.length > ACTIONS_MAX) throw new ConvexError(`At most ${ACTIONS_MAX} steps in a row`);
   for (const a of steps) {
     if (a.kind === "if") {
@@ -257,8 +318,8 @@ async function checkSteps(ctx: QueryCtx, orgId: Id<"organizations">, def: Resolv
         if (bad) throw new ConvexError(bad);
       }
       if (!a.then.length && !a.else?.length) throw new ConvexError("An If needs a step under Then or Otherwise");
-      await checkSteps(ctx, orgId, def, a.then, notes);
-      await checkSteps(ctx, orgId, def, a.else ?? [], notes);
+      await checkSteps(ctx, p, def, a.then, notes);
+      await checkSteps(ctx, p, def, a.else ?? [], notes);
       continue;
     }
     const bad = actionProblem(def, a);
@@ -269,6 +330,8 @@ async function checkSteps(ctx: QueryCtx, orgId: Id<"organizations">, def: Resolv
       const coerced = coerce(def, { [a.field]: a.value }, { mode: "update" });
       if (!coerced.ok) throw new ConvexError(coerced.errors.map((e) => e.message).join("; "));
     }
+    if (a.kind === "create_record") shapeCreateValues(await createDefinition(ctx, p, a), def, a);
+    if (a.kind === "call_method") checkAutomationMethod(def.apiName, a.method, a.args ?? {}, { access: p.access, member: p.user, agent: "automation" });
     if ("owner" in a) await checkOwner(ctx, orgId, a.owner);
     if (a.kind === "notify_email") await checkOwner(ctx, orgId, a.to);
     if (a.kind === "notify_slack") {
@@ -320,7 +383,7 @@ export async function insertRule(
   ctx: MutationCtx, user: Doc<"users">, input: RuleInput,
   opts: { paused?: string; recipe?: Provenance; version?: number; actsAs?: Id<"users">; createdBy?: Id<"users"> } = {},
 ): Promise<Id<"automationRules">> {
-  const rule = await checkRule(ctx, user.orgId, input);
+  const rule = await checkRule(ctx, user, input);
   const existing = await ctx.db.query("automationRules").withIndex("by_orgId_and_status", (q) => q.eq("orgId", user.orgId)).take(RULES_MAX);
   if (existing.length >= RULES_MAX) throw new ConvexError(`A workspace can have ${RULES_MAX} rules`);
   const now = Date.now();
@@ -352,7 +415,7 @@ async function nextVersion(ctx: QueryCtx, rule: Doc<"automationRules">): Promise
 async function proposeVersion(
   ctx: MutationCtx, user: Doc<"users">, doc: RuleInput, opts: { ruleId?: Id<"automationRules">; note?: string; agent: string | null; notes?: string[] },
 ): Promise<Doc<"automationVersions">> {
-  const spec = await checkRule(ctx, user.orgId, doc, opts.notes);
+  const spec = await checkRule(ctx, user, doc, opts.notes);
   const rule = opts.ruleId ? await ownRule(ctx, user.orgId, opts.ruleId) : null;
   const open = await ctx.db.query("automationVersions").withIndex("by_orgId_and_status", (q) => q.eq("orgId", user.orgId).eq("status", "proposed")).take(OPEN_MAX);
   if (open.length >= OPEN_MAX) throw new ConvexError(`${OPEN_MAX} proposals are waiting for an admin; approve or reject some first`);
@@ -374,7 +437,7 @@ async function proposeVersion(
 async function approveVersion(ctx: MutationCtx, p: Person, row: Doc<"automationVersions">): Promise<Id<"automationRules">> {
   if (row.orgId !== p.orgId) throw new ConvexError("Proposal not found");
   if (row.status !== "proposed") throw new ConvexError(`This proposal was already ${row.status}`);
-  const spec = await checkRule(ctx, p.orgId, row.spec);
+  const spec = await checkRule(ctx, p, row.spec);
   const now = Date.now();
   let ruleId: Id<"automationRules">;
   if (row.ruleId) {
@@ -410,7 +473,7 @@ export const propose = mutation({
     const p = await inPerson(ctx, admin);
     const notes: string[] = [];
     const row = await proposeVersion(ctx, admin, doc, { ruleId, note, agent: p ? null : await agentClientOf(ctx), ...(p ? {} : { notes }) });
-    const sentence = describe(row.spec, await namesFor(ctx, admin.orgId, row.spec.object));
+    const sentence = describe(row.spec, await namesFor(ctx, admin.orgId, row.spec.object, row.spec.actions));
     if (!p) {
       // The approver sees what it would have done over the last two weeks without asking for it.
       if (row.spec.trigger.kind !== "schedule" && !isOnDemand(row.spec.trigger)) await ctx.scheduler.runAfter(0, internal.automations.replayVersion, { versionId: row._id });
@@ -430,7 +493,7 @@ export const proposeAsked = internalMutation({
     const admin = await requireAdmin(ctx);
     const row = await proposeVersion(ctx, admin, args.doc, { ruleId: args.ruleId, note: args.note, agent: args.agent ?? ASK_AGENT, notes: [] });
     if (row.spec.trigger.kind !== "schedule" && !isOnDemand(row.spec.trigger)) await ctx.scheduler.runAfter(0, internal.automations.replayVersion, { versionId: row._id });
-    return { versionId: row._id, sentence: describe(row.spec, await namesFor(ctx, admin.orgId, row.spec.object)) };
+    return { versionId: row._id, sentence: describe(row.spec, await namesFor(ctx, admin.orgId, row.spec.object, row.spec.actions)) };
   },
 });
 
@@ -526,14 +589,21 @@ const ruleView = async (ctx: QueryCtx, r: Doc<"automationRules">) => {
 };
 
 /** The words a rule's sentence uses in this workspace: the object's fields and options, members, teams, routing rules, time zone and currency. */
-async function namesFor(ctx: QueryCtx, orgId: Id<"organizations">, object: string): Promise<RuleNames> {
+async function namesFor(ctx: QueryCtx, orgId: Id<"organizations">, object: string, steps?: readonly RuleStep[]): Promise<RuleNames> {
   const def = isAutomationObject(object) ? await loadDef(ctx, orgId, object).catch(() => null) : null;
+  const targets = new Set(steps ? walkSteps(steps).flatMap(({ step }) => step.kind === "create_record" ? [step.object] : []) : []);
+  const objects = [];
+  for (const target of targets) {
+    const d = target === object ? def : await loadDef(ctx, orgId, target).catch(() => null);
+    if (d) objects.push({ apiName: d.apiName, label: d.label, fields: namedFields(d) });
+  }
   const related: Record<string, { label: string; fields: ReturnType<typeof namedFields> }> = {};
   for (const r of def ? await relationsOf(ctx, orgId, def) : []) related[r.via] = { label: r.label, fields: r.fields };
   const teams = await ctx.db.query("teamGroups").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).take(100);
   const routing = await ctx.db.query("routingRules").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).take(50);
   return {
     ...(def ? { object: { label: def.label, fields: namedFields(def) }, related } : {}),
+    objects, methods: methodsOf(object).map(({ name, decl }) => ({ name, label: decl.label })),
     members: (await workspaceMembers(ctx, orgId)).map((m) => ({ id: m.id, name: m.name })),
     teams: teams.map((t) => ({ id: t._id, name: t.name })),
     routingRules: routing.map((r) => ({ id: r._id, name: r.name })),
@@ -551,7 +621,7 @@ async function webhooksOf(ctx: QueryCtx, orgId: Id<"organizations">) {
 
 /** A definition's fields as a sentence and the builder name them, with their options' labels. */
 const namedFields = (def: ResolvedObjectDef) => def.fields.map((f) => ({
-  apiName: f.apiName, label: f.label, type: f.type, ...("options" in f && f.options ? { options: f.options.map((o) => ({ value: o.value, label: o.label })) } : {}),
+  apiName: f.apiName, label: f.label, type: f.type, ...(f.type === "lookup" ? { lookupTo: f.lookupTo } : {}), ...("options" in f && f.options ? { options: f.options.map((o) => ({ value: o.value, label: o.label })) } : {}),
 }));
 
 /** The records an object's lookups point at, which an If's conditions can read: by lookup, with the related object's fields. */
@@ -605,7 +675,7 @@ const versionView = async (ctx: QueryCtx, access: Access, row: Doc<"automationVe
   stale: row.status === "proposed" && row.ruleId !== undefined && (head?.version ?? 0) !== row.parent,
   ruleGone: row.ruleId !== undefined && !head,
   decidedBy: row.decidedBy ? await nameOf(ctx, row.decidedBy) : null, decidedAt: row.decidedAt ?? null, reason: row.reason ?? null, createdAt: row.createdAt,
-  sentence: describe(row.spec, await namesFor(ctx, row.orgId, row.spec.object)),
+  sentence: describe(row.spec, await namesFor(ctx, row.orgId, row.spec.object, row.spec.actions)),
 });
 
 /** Proposals waiting for an admin, each with the rule in force it would change, then the latest decided ones. */
@@ -636,7 +706,7 @@ export const get = query({
     if (!admin || !rule || rule.orgId !== admin.user.orgId) return null;
     const versions = await ctx.db.query("automationVersions").withIndex("by_ruleId_and_version", (q) => q.eq("ruleId", rule._id)).order("desc").take(20);
     return {
-      ...(await ruleView(ctx, rule)), sentence: describe(rule, await namesFor(ctx, rule.orgId, rule.object)),
+      ...(await ruleView(ctx, rule)), sentence: describe(rule, await namesFor(ctx, rule.orgId, rule.object, rule.actions)),
       versions: await Promise.all(versions.map((row) => versionView(ctx, admin.access, row, rule))),
     };
   },
@@ -654,11 +724,11 @@ export const check = query({
     try {
       if (ruleId) await ownRule(ctx, admin.user.orgId, ruleId);
       const notes: string[] = [];
-      const spec = await checkRule(ctx, admin.user.orgId, doc, notes);
+      const spec = await checkRule(ctx, admin.user, doc, notes);
       const reach = reachNote(spec.object, (await loadDef(ctx, admin.user.orgId, spec.object)).pluralLabel);
       if (reach) notes.unshift(reach);
       const note = notes.join(" ");
-      return { ok: true, sentence: describe(spec, await namesFor(ctx, admin.user.orgId, spec.object)), ...(note ? { note } : {}) };
+      return { ok: true, sentence: describe(spec, await namesFor(ctx, admin.user.orgId, spec.object, spec.actions)), ...(note ? { note } : {}) };
     } catch (cause) {
       return { ok: false, problem: cause instanceof ConvexError ? String(cause.data) : cause instanceof Error ? cause.message : "Invalid rule" };
     }
@@ -690,7 +760,15 @@ export const workspace = query({
     const objects = [];
     for (const name of names) {
       const def = await loadDef(ctx, orgId, name);
+      const canCreate = creatable(admin, name);
+      const methods = methodsOf(name)
+        .filter((m) => !automationMethodProblem(m) && !admitMethod({ access: admin.access, member: admin.user, agent: "automation" }, m))
+        .map(({ name, decl }) => ({ name, label: decl.label, description: decl.description, ...(decl.args ? { args: jsonSchema(decl.args) } : {}) }));
       objects.push({
+        canCreate, methods,
+        createFields: canCreate ? namedFields({ ...def, fields: createFields(admin, def) }).map((field) => ({
+          ...field, required: requiredOnCreate(def, def.byApiName.get(field.apiName)!),
+        })) : [],
         apiName: def.apiName, label: def.label, pluralLabel: def.pluralLabel,
         fields: def.fields.filter((f) => !f.system && f.archivedAt === undefined && !isRegisterKept(def.apiName, f.apiName)).map((f) => ({
           apiName: f.apiName, label: f.label, type: f.type,
@@ -752,18 +830,16 @@ export const labels = query({
 
 // ───────────────────────────── Principal ─────────────────────────────
 
-type Principal = { user: Doc<"users">; access: Access };
+type Principal = { user: Doc<"users"> & { capabilities?: readonly string[] }; access: Access };
 
 /**
  * The member the rule acts as, as they act now in its workspace, or null once they are no longer a member: whoever
  * approved its version in force (`actsAs`), else its creator, as before versions.
  */
 async function principalOf(ctx: QueryCtx, rule: Doc<"automationRules">, as: Id<"users"> = actsAsOf(rule)): Promise<Principal | null> {
-  const creator = await ctx.db.get(as);
-  const role = creator ? await roleIn(ctx, creator, rule.orgId) : null;
-  const accesses = creator && role ? await principalAccess(ctx, rule.orgId, [creator._id]) : null;
-  if (!creator || !role || !accesses) return null;
-  return { user: { ...creator, orgId: rule.orgId, role }, access: accesses[0] };
+  const user = await memberInOrg(ctx, as, rule.orgId);
+  const accesses = user ? await principalAccess(ctx, rule.orgId, [as]) : null;
+  return user && accesses ? { user, access: accesses[0] } : null;
 }
 
 /** Who the rule acts as now: the admin who approved its version in force, else its creator. */
@@ -1028,6 +1104,30 @@ async function perform(
     }
     return sendStep(ctx, { rule, run, ref, actsAs: p.user._id, def, row }, a, to);
   }
+  if (a.kind === "create_record") {
+    const def = await createDefinition(ctx, p, a);
+    const source = await loadDef(ctx, rule.orgId, run.object);
+    const row = await recordNow(ctx, source, p.access, run.streamId, run.object);
+    const party = isRegisterAutomationObject(run.object) ? await registerIdOf(ctx, run.streamId) : null;
+    const values = shapeCreateValues(def, source, a, {
+      row: { ...row, title: titleOf(source, row) },
+      id: isRegisterAutomationObject(run.object) ? party : run.streamId,
+      now: Date.now(), tz: await timezoneOf(ctx, rule.orgId),
+    });
+    const references = new Set(party ? [party] : []);
+    const made = a.object === "deal"
+      ? await saveDealAsCaller(ctx, p.user, undefined, values, undefined, mark, references, p.access)
+      : await saveAsCaller(ctx, p.user, a.object, { op: "create", values }, { automation: mark, references, access: p.access });
+    if (made.status !== "applied") throw saveError(made);
+    return { detail: `Created ${def.label}`, streamId: made.streamId };
+  }
+  if (a.kind === "call_method") {
+    const result = await callAutomationMethod(ctx, p.user, { access: p.access, automation: mark }, {
+      object: run.object, id: run.streamId, method: a.method, ...(a.args ? { args: a.args } : {}),
+    });
+    if (result.status !== "applied" && result.status !== "unchanged") throw saveError(result);
+    return { detail: `Ran ${methodOf(run.object, a.method)?.decl.label ?? a.method}${result.status === "unchanged" ? " (no change)" : ""}`, ...(result.created ? { streamId: result.created.id } : {}) };
+  }
   if (a.kind === "set_field") return { detail: `${await writeRecord(ctx, p, run, { [a.field]: a.value }, mark)}: ${a.field}` };
   if (a.kind === "assign_owner") {
     const owner = await resolveOwner(ctx, rule, run, a.owner, ref, companyOwner);
@@ -1260,7 +1360,12 @@ export const failStep = internalMutation({
   },
 });
 
-const messageOf = (cause: unknown) => (cause instanceof ConvexError ? String(cause.data) : cause instanceof Error ? cause.message : "The action failed");
+function messageOf(cause: unknown): string {
+  if (!(cause instanceof ConvexError)) return cause instanceof Error ? cause.message : "The action failed";
+  const data: unknown = cause.data;
+  if (typeof data === "string") return data;
+  return data && typeof data === "object" && "message" in data && typeof data.message === "string" ? data.message : cause.message;
+}
 
 export const execute = internalAction({
   args: { runId: v.id("automationRuns") },
@@ -1778,7 +1883,7 @@ async function startOnDemand(
   const def = await loadDef(ctx, rule.orgId, rule.object);
   const row = await recordNow(ctx, def, p.access, streamId, rule.object);
   if (!conditionsMet(def, row, rule.conditions, Date.now(), await timezoneOf(ctx, rule.orgId))) {
-    throw new ConvexError(`The record doesn't meet the rule's conditions: ${describeConditions(rule.object, rule.conditions, await namesFor(ctx, rule.orgId, rule.object))}`);
+    throw new ConvexError(`The record doesn't meet the rule's conditions: ${describeConditions(rule.object, rule.conditions, await namesFor(ctx, rule.orgId, rule.object, rule.actions))}`);
   }
   const now = Date.now();
   const runId = await ctx.db.insert("automationRuns", {

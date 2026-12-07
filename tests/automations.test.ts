@@ -9,6 +9,11 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 import { signWebhook } from "../convex/lib/agents/webhook.ts";
+import { MAX_DEPTH } from "../modules/kernel/automation.ts";
+import { entryOrigin } from "../convex/lib/automations.ts";
+import { newObject } from "../convex/lib/objects/customObjects.ts";
+import { accessOf } from "../convex/lib/access.ts";
+import { localTime } from "../convex/lib/linkedin/limits.ts";
 import { editFixture } from "./partyEditFixture.ts";
 
 const ORG = "organizations:org";
@@ -22,7 +27,7 @@ let agentClient: string | null = null;
 /** The companies the record service holds, as list rows by id, and who each read of one ran as: an If reads a related company through its member's sight. */
 const companies = new Map<string, Record<string, unknown>>();
 const companyReads: Array<{ id: unknown; userIds: string[] }> = [];
-const M = loadConvex(["automations.ts", "objects.ts", "recordWebhooks.ts", "outboundDispatch.ts", "canon.ts", "lib/modules/intake.ts"], {
+const M = loadConvex(["automations.ts", "objects.ts", "deals.ts", "recordWebhooks.ts", "outboundDispatch.ts", "canon.ts", "lib/modules/intake.ts"], {
   "lib.ts": (real) => ({
     ...real, getCurrentUser: async () => signedIn, requireUser: async () => { if (!signedIn) throw new Error("Not authenticated"); return signedIn; }, agentClientOf: async () => agentClient,
   }),
@@ -44,9 +49,11 @@ const objects = M["objects.ts"]!;
 const dispatch = M["outboundDispatch.ts"]!;
 const canon = M["canon.ts"]!;
 
-function workspace(riley: Record<string, unknown> = {}) {
+function workspace(riley: Record<string, unknown> = {}, realisticRuleIds = false) {
   const user = (id: string, name: string, role: string) => ({ _id: id, orgId: ORG, role, isActive: true, name, email: `${name}@acme.test` });
   const db = memoryDb({ users: [{ ...user(RILEY, "Riley", "admin"), ...riley }, user(AVERY, "Avery", "rep"), user(MORGAN, "Morgan", "rep")] });
+  const insert = db.insert;
+  if (realisticRuleIds) db.insert = (table, doc) => insert(table, table === "automationRules" ? { ...doc, _id: `rule-${db.rows(table).length + 1}` } : doc);
   const scheduled: Array<{ ref: string; args: Record<string, unknown> }> = [];
   const ctx = { db, scheduler: { runAfter: async (_ms: number, ref: unknown, args: Record<string, unknown>) => void scheduled.push({ ref: String(ref), args }) } };
   return { db, ctx, scheduled };
@@ -868,4 +875,133 @@ test('known account ownership prevents Owner-is-empty rules from reassigning; de
     await fanout(w);await drain(w);const submission:any=w.db.rows('moduleDocs').find((r:any)=>r.collection==='submissions');
     assert.equal((await lead(w,submission.data.leadId)).ownerId,enabled?AVERY:MORGAN);
   }
+});
+
+const RENEWS_FROM = "custom.renews_from";
+const createRenewal = {
+  kind: "create_record", object: "deal",
+  values: { name: "Renewal for {record}", description: "Prior stage: {stage}", closeDate: "{today+330}", stage: "prospecting", dealType: "renewal", [RENEWS_FROM]: "{id}" },
+};
+const closedWon = { kind: "updated", field: "stage", to: ["closed_won"] };
+const logNote = { kind: "call_method", method: "logActivity", args: { kind: "note", values: { body: "Renewal reviewed" } } };
+const dealRule = (action: Record<string, unknown>) => ({ name: "Deal automation", object: "deal", trigger: closedWon, actions: [action], conditions: [] });
+
+async function addRenewalLookup(w: W) {
+  await w.db.insert("objectDefs", {
+    orgId: ORG, apiName: "deal", registryVersion: 1,
+    customFields: [{ fieldId: RENEWS_FROM, apiName: RENEWS_FROM, label: "Renews from", type: "lookup", lookupTo: "deal" }],
+  });
+}
+
+test("check describes a renewal's field templates and refuses non-creatable objects and fields", async () => {
+  const w = workspace();
+  await as(w, RILEY);
+  await addRenewalLookup(w);
+  const { apiName, ext } = newObject({ label: "Project", pluralLabel: "Projects", icon: "briefcase", titleLabel: "Name" }, []);
+  await w.db.insert("objectDefs", { orgId: ORG, apiName, ...ext, object: { ...ext.object, archivedAt: Date.now() } });
+  const check = (action: Record<string, unknown>) => automations.check.handler(w.ctx, dealRule(action));
+  const accepted = await check({ kind: "if", conditions: [{ field: "stage", op: "eq", value: "closed_won" }], then: [createRenewal] });
+  assert.equal(accepted.ok, true);
+  assert.match(accepted.sentence, /create a deal .*Renewal for \{record\}.*330 days from today.*Renews from = this/);
+  for (const [action, problem] of [
+    [{ ...createRenewal, object: "account" }, /cannot create account/],
+    [{ ...createRenewal, object: apiName }, /archived/],
+    [{ ...createRenewal, values: { ...createRenewal.values, isWon: true } }, /read-only/],
+    [{ ...createRenewal, values: { ...createRenewal.values, companyId: "{self}" } }, /does not look up the triggering/],
+    [{ ...createRenewal, values: { ...createRenewal.values, stage: "made_up" } }, /Stage/],
+    [{ ...createRenewal, values: { ...createRenewal.values, closeDate: "{today+4000}" } }, /must be a date/],
+  ] as const) {
+    const refused = await check(action);
+    assert.equal(refused.ok, false);
+    assert.match(refused.problem, problem);
+  }
+});
+
+test("check describes a mutation-safe method and refuses other method kinds, invalid args and roles", async () => {
+  const w = workspace();
+  await as(w, RILEY);
+  const check = (action: Record<string, unknown>, object = "deal") => automations.check.handler(w.ctx, { ...dealRule(action), object, trigger: { kind: "manual" } });
+  const checked = await check(logNote);
+  assert.equal(checked.ok, true);
+  assert.match(checked.sentence, /run "Log an activity".*Renewal reviewed/);
+  for (const [method, object, args, problem] of [
+    ["bogus", "deal", {}, /has no method/],
+    ["roles", "deal", {}, /write methods/],
+    ["findPeople", "account", {}, /Slice A3/],
+    ["setParent", "account", { parentId: null }, /register admission/],
+    ["logActivity", "deal", { ...logNote.args, contacts: ["con_1"] }, /cannot name companies or people/],
+    ["logActivity", "deal", { kind: "note" }, /args.values/],
+  ] as const) {
+    const refused = await check({ kind: "call_method", method, args }, object);
+    assert.equal(refused.ok, false);
+    assert.match(refused.problem, problem);
+  }
+  const helper = objects as unknown as { checkAutomationMethod: (object: string, method: string, args: unknown, caller: unknown) => unknown };
+  const access = accessOf({ role: "rep", userId: AVERY, rules: [{ object: "deal", read: false }] });
+  assert.throws(() => helper.checkAutomationMethod("deal", logNote.method, logNote.args, { access, member: { role: "rep" }, agent: "automation" }), /cannot read deal/);
+});
+
+async function seedDeal(w: W, name: string) {
+  await as(w, RILEY);
+  return M["deals.ts"]!.create.handler(w.ctx, { name, stage: "proposal", closeDate: "2027-01-01" });
+}
+
+test("Closed Won creates one renewal as its approver, with a local date and self-lookup, and stops the chain at MAX_DEPTH", async () => {
+  const w = workspace({}, true);
+  await w.db.insert("organizations", { _id: ORG, timezone: "America/Los_Angeles" });
+  await addRenewalLookup(w);
+  const first = await seedDeal(w, "Galaxy");
+  await rule(w, dealRule(createRenewal));
+  await rule(w, { ...dealRule(logNote), name: "New deals", trigger: { kind: "created" } });
+  await objects.write.handler(w.ctx, { object: "deal", streamId: first.streamId, values: { stage: "closed_won" } });
+  await fanout(w);
+  const [run] = runs(w);
+  assert.ok(run);
+  await w.db.patch(run._id, { depth: MAX_DEPTH - 1 });
+  signedIn = null;
+  await drain(w);
+  await drain(w);
+  const [{ steps }] = runs(w);
+  const [{ streamId, status, attempts }] = steps;
+  assert.deepEqual([status, attempts, w.db.rows("deals").length], ["done", 1, 2]);
+  const values = await lead(w, streamId);
+  assert.equal(values.name, "Renewal for Galaxy");
+  assert.equal(values.dealType, "renewal");
+  assert.equal(values.description, "Prior stage: Closed won");
+  const today = localTime(Date.now(), "America/Los_Angeles").date;
+  const expectedDate = new Date(Date.parse(today) + 330 * 86_400_000).toISOString().slice(0, 10);
+  assert.equal(values.closeDate, expectedDate);
+  assert.equal(values[RENEWS_FROM], first.streamId);
+  for (const entry of entries(w, streamId)) {
+    assert.match(entry.source.ref, new RegExp(`^automation:${run.ruleId}:${MAX_DEPTH}:user:${RILEY}`));
+    assert.equal(entryOrigin(entry.source, entry.actor).ok, false);
+  }
+  await fanout(w);
+  assert.equal(runs(w).length, 1);
+});
+
+test("call_method saves an activity once as the approver and rechecks record ownership at execution", async () => {
+  const w = workspace({}, true);
+  const first = await seedDeal(w, "Galaxy");
+  const second = await seedDeal(w, "Orion");
+  await rule(w, { ...dealRule(logNote), conditions: [{ field: "name", op: "eq", value: "Galaxy" }] });
+  await rule(w, { ...dealRule({ kind: "call_method", method: "removeRole", args: { contactId: "con_1" } }), conditions: [{ field: "name", op: "eq", value: "Orion" }] });
+  for (const streamId of [first.streamId, second.streamId]) await objects.write.handler(w.ctx, { object: "deal", streamId, values: { stage: "closed_won" } });
+  await fanout(w);
+  signedIn = null;
+  const good = runs(w).find((r) => r.streamId === first.streamId && r.status === "pending")!;
+  const bad = runs(w).find((r) => r.streamId === second.streamId && r.status === "pending")!;
+  assert.equal((await automations.step.handler(w.ctx, { runId: good._id })).done, true);
+  await automations.step.handler(w.ctx, { runId: good._id });
+  const step = runs(w).find((r) => r._id === good._id)!.steps[0];
+  assert.deepEqual([step.status, step.attempts], ["done", 1]);
+  assert.equal((await lead(w, step.streamId)).body, "Renewal reviewed");
+  assert.equal(entries(w, step.streamId)[0].source.ref, `automation:${good.ruleId}:1:user:${RILEY}`);
+  assert.equal(w.db.rows("associations").filter((e) => e.fromId === step.streamId && e.toId === first.streamId).length, 1);
+  // The approver still sees the deal, but can no longer act on a deal they do not own.
+  await w.db.patch(second.dealId, { primaryRepId: AVERY });
+  await w.db.patch(RILEY, { role: "rep" });
+  await assert.rejects(automations.step.handler(w.ctx, { runId: bad._id }), /you don't own this record/);
+  assert.equal(runs(w).find((r) => r._id === bad._id)!.steps[0].status, "pending");
+  assert.equal(w.db.rows("recordRows").filter((r) => r.object === "note").length, 1);
 });

@@ -15,9 +15,8 @@ import { connectRequired } from "./lib/connectRequired";
 import { CANON_LAYOUT_SKILL } from "../recipes/skills/canon-layout/skill.generated.ts";
 import { turnMeter } from "./lib/agents/webhook";
 import { customizeModel, NO_PLAN, PROPOSAL_BUDGET, REQUEST_MAX } from "./lib/recipeAgent";
-import { proposeWorkflow, WORKFLOW_TOOL, WORKFLOW_SCHEMA, type WorkflowPage, type WorkflowProposal } from "./lib/workflowAgent";
+import { proposeWorkflow, recordActionMethods, WORKFLOW_TOOL, WORKFLOW_SCHEMA, type WorkflowObject, type WorkflowPage, type WorkflowProposal } from "./lib/workflowAgent";
 import { customizationSuggestionContext, readSuggestions, standInSuggestions, suggestionPrompt, SUGGESTION_SCHEMA, SUGGESTION_TOOL } from "./lib/customizeSuggestions";
-import type { ObjectDef } from "./lib/objects/registry";
 import { integrationEnabled } from "./lib/integrationsAvailable.ts";
 
 import { ConvexError, v } from "convex/values";
@@ -252,7 +251,7 @@ const opsSchema = (object: string) => ({
 /** What Canon draws itself on a deal page, whatever the recipe says. */
 const FIXED = "Every section of the deal page is the customization's, the header (section=header: the deal's name, Archive and Restore), Products, Credit splits and the apps panel included. Some components draw parts a section's heading picks with show=\"…\": the layout lists them as a section's `parts`, and `show` is what it draws now (absent means all). To hide or bring back a part, edit that heading's show= to list the parts to keep (add show= if the heading has none); never remove a part by removing the section. Inside a section, the controls a component draws itself (search boxes, filters, select/clear buttons, counts) aren't in the customization; only its actions and parts are.";
 
-function lunaPrompt(layout: Layout, target: SectionRef | null, request: string, markdown: string, kept: boolean, pointed: string | null) {
+function lunaPrompt(layout: Layout, target: SectionRef | null, request: string, markdown: string, kept: boolean, pointed: string | null, methods: ReturnType<typeof recordActionMethods> = []) {
   const page = pageOf(parseRecipe(markdown).recipe, layout.object);
   return [
     `You change a CRM ${layout.object} page by editing its customization.md, the file that defines what the page shows and how it works. Two kinds of change:`,
@@ -265,6 +264,9 @@ function lunaPrompt(layout: Layout, target: SectionRef | null, request: string, 
     PAGE_STYLE_GUIDE,
     "Return the fewest changes that do what the person asked. Never invent settings, components, actions or data the customization doesn't have. If the request can't be done in this customization, return nothing and say why in the summary.",
     "For record-page references use highlights, path, quickLinks, relatedList, fieldSection, relatedRecord, actionBar and richText for the matching regions. Use activity for a composer and filtered timeline, with group upcomingOverdue for Salesforce-style layouts and email drafts on contacts only. Configure these blocks with props in addSection or setProps.",
+    methods.length
+      ? `highlights and actionBar props.actions list record buttons in order: kernel actions, or these methods of the ${layout.object} by id. To pin, reorder or hide one, setProps the block's actions. Never invent a method id. Methods: ${JSON.stringify(methods)}`
+      : "",
     layout.object === "deal" ? FIXED : "The layout lists the sections and actions this page can customize. Controls drawn inside a component are not recipe actions.",
     pointed ? `The person pointed at ${pointed}.` : "",
     target ? `That is inside the section with ref ${JSON.stringify(target)}. "this", "it" or an unnamed subject means what they pointed at: a button is that action; the section's title means the section, so a request that only gives new words ("change to X", "call it X") renames it; "title", "heading" or "section" in the request always means the section's title, even when they pointed at a field or control inside it, so "change title to X" renames the section; a part is that part of the section's show=. Pointing is only a hint at where: judge by what the request asks for. A request about how the section works (how many, how long, which, when) is a customization change wherever they pointed. Only when the request changes the wording, look or presence of "a control or text the section's component draws" itself, return nothing and say plainly that Canon draws it and it can't change here yet; never rename or change the section in its place.` : "What they pointed at is outside every customization section, so it's one of the parts the customization doesn't control unless the request names a section. Never apply the request to some other section as a guess: if it is about what they pointed at, return nothing and say plainly that Canon draws that part and it can't change here yet.",
@@ -363,7 +365,10 @@ async function runEdit(
   if (!llm) throw new ConvexError("Connect ChatGPT in Integrations: changes that need words run on your own ChatGPT plan.");
   const model = customizeModel(llm, DEFAULT_MODELS);
   const kept = await keptBundle(ctx, args.recipeId);
-  let prompt = lunaPrompt(layout, target ?? null, request, args.markdown, kept, args.pointed?.slice(0, 300) ?? null);
+  const methods = layout.addable.includes("highlights") || layout.addable.includes("actionBar") || layout.sections.some((s) => s.ref.component === "highlights" || s.ref.component === "actionBar")
+    ? recordActionMethods(await ctx.runQuery(api.objects.describe, { object }).catch(() => null) as WorkflowObject | null ?? undefined)
+    : [];
+  let prompt = lunaPrompt(layout, target ?? null, request, args.markdown, kept, args.pointed?.slice(0, 300) ?? null, methods);
   if (images.length) prompt += `\n\n${IMAGE_REFERENCE_INSTRUCTIONS}`;
   let last = "";
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -461,11 +466,11 @@ export const promote = action({
   },
 });
 
-async function visibleWorkflowObjects(ctx: ActionCtx): Promise<ObjectDef[]> {
+async function visibleWorkflowObjects(ctx: ActionCtx): Promise<WorkflowObject[]> {
   const catalog = await ctx.runQuery(api.dataModel.objects, {});
   const defs = await Promise.all((catalog ?? []).filter((object) => !object.archived)
     .map((object) => ctx.runQuery(api.objects.describe, { object: object.apiName })));
-  return defs.flatMap((def) => def?.readable ? [def as unknown as ObjectDef] : []);
+  return defs.flatMap((def) => def?.readable ? [def as unknown as WorkflowObject] : []);
 }
 
 async function workflowPagesForRecord(ctx: ActionCtx, pages: WorkflowPage[], dealId?: Id<"canonEntities">): Promise<WorkflowPage[]> {

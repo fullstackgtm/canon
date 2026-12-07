@@ -556,8 +556,11 @@ function namers(pattern: RegExp): string[] {
  * refuse. A method runs in callAs, or its action (ACTION_RUNNERS) runs from callScoped only after admitAction.
  */
 const WAYS_IN = { call: "mutation", callScoped: "action" } as const;
-/** The surfaces that run a method through a way in: the MCP tool and the record API's method routes call objects.callScoped. */
-const SURFACES = ["src/app/api/v1/_methods.ts#callMethod", "src/app/mcp/_canonCallTool.ts#canonCallTool"];
+/**
+ * The surfaces that run a method through a way in: the MCP tool, the record API's method routes and a record page's
+ * pinned method button all call objects.callScoped.
+ */
+const SURFACES = ["src/app/api/v1/_methods.ts#callMethod", "src/app/mcp/_canonCallTool.ts#canonCallTool", "src/components/records/record-blocks.tsx#MethodAction"];
 const body = (name: string) => readFileSync("convex/objects.ts", "utf8").match(new RegExp(`(?:async function|export const) ${name}\\b[\\s\\S]*?\\n}\\)?;?\\n`))![0];
 
 test("every way to run a method passes admitMethod and admitRecord", async () => {
@@ -567,7 +570,9 @@ test("every way to run a method passes admitMethod and admitRecord", async () =>
   assert.match(body("callAs"), /await admitCall\([\s\S]*METHOD_HANDLERS\[/);
   assert.deepEqual(namers(/\bACTION_RUNNERS\b/), ["convex/objects.ts#ACTION_RUNNERS", "convex/objects.ts#callScoped", "convex/objects.ts#inAction"]);
   assert.match(body("callScoped"), /await ctx\.runQuery\(internal\.objects\.admitAction[\s\S]*ACTION_RUNNERS\[/);
-  assert.deepEqual(namers(/(?<!function )\bcallAs\(/), ["convex/objects.ts#call", "convex/objects.ts#callAdmitted"]);
+  assert.deepEqual(namers(/(?<!function )\bcallAs\(/), ["convex/objects.ts#call", "convex/objects.ts#callAdmitted", "convex/objects.ts#callAutomationMethod"]);
+  assert.deepEqual(namers(/(?<!function )\bcallAutomationMethod\(/), ["convex/automations.ts#perform"]);
+  assert.match(body("callAutomationMethod"), /checkAutomationMethod\([\s\S]*return callAs\(/);
   assert.deepEqual(namers(/\bobjects\.(?:callAdmitted|admitAction)\b/), ["convex/objects.ts#callScoped"]);
   assert.deepEqual(namers(/\bapi\.objects\.call(?:Scoped)?\b/), SURFACES);
   const w = world([

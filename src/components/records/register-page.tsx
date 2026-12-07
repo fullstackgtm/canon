@@ -328,6 +328,7 @@ function usePartyRecordBlocks(p: Page) {
       companyId: p.object === "contact" ? p.row.accountId || undefined : undefined },
     page: p.page, context: p.ctx,
     actions: (actions, host, control) => partyHeaderControls(p, actions, host, control?.menu),
+    refresh: () => p.refresh(),
   });
 }
 

@@ -2,7 +2,10 @@
 
 import { z } from "zod";
 import { useId, useState, type FormEvent } from "react";
+import { useQuery } from "convex/react";
+import { api } from "../../../../convex/_generated/api";
 import { activityComposerKinds, BLOCKS, pageKind, parseRecordProps, type RecordBlock, type RecordProps } from "../../../../recipes/blocks";
+import { methodActionId, pinnableMethods, type ActionMethod } from "../../../../recipes/methodActions";
 
 type Property = { type?: string; enum?: string[]; items?: Property; properties?: Record<string, Property>; minimum?: number; maximum?: number; maxLength?: number; anyOf?: { const?: number }[] };
 const input = "block w-full border border-border bg-background px-2 py-1 text-sm";
@@ -19,7 +22,7 @@ function readProperty(schema: Property, data: FormData, key: string): unknown {
   const raw = String(data.get(key) ?? "");
   const value = key === "markdown" ? raw : raw.trim();
   if (schema.type === "array") {
-    if (schema.items?.enum) {
+    if (schema.items?.enum || key === "actions") {
       const values = data.getAll(key);
       if (key === "composer") return values.includes("") ? undefined : values;
       return values.length ? values : undefined;
@@ -29,7 +32,7 @@ function readProperty(schema: Property, data: FormData, key: string): unknown {
   return value ? schema.type === "integer" || schema.type === "number" || schema.anyOf?.every((option) => typeof option.const === "number") ? Number(value) : value : undefined;
 }
 
-function PropInput({ name, schema, value, allowed, required }: { name: string; schema: Property; value: unknown; allowed?: string[]; required?: boolean }) {
+function PropInput({ name, schema, value, allowed, labels, required }: { name: string; schema: Property; value: unknown; allowed?: string[]; labels?: Record<string, string>; required?: boolean }) {
   const id = useId();
   const label = name.split(".").at(-1)!.replace(/^./, (c) => c.toUpperCase());
   if (schema.type === "object") return <fieldset className="grid gap-2 border border-border p-2">
@@ -44,11 +47,12 @@ function PropInput({ name, schema, value, allowed, required }: { name: string; s
   if (name === "markdown") return <label htmlFor={id} className="block text-xs">{label}
     <textarea id={id} name={name} required={required} rows={5} maxLength={schema.maxLength} className={input} defaultValue={String(value ?? "")} />
   </label>;
-  if (schema.type === "array" && schema.items?.enum) return <label htmlFor={id} className="block text-xs">{label}
-    <select id={id} name={name} multiple size={Math.min(6, (allowed?.length ?? schema.items.enum.length) + (name === "composer" ? 1 : 0))} className={input}
+  const options = schema.type === "array" ? allowed ?? schema.items?.enum : undefined;
+  if (options) return <label htmlFor={id} className="block text-xs">{label}
+    <select id={id} name={name} multiple size={Math.min(6, options.length + (name === "composer" ? 1 : 0))} className={input}
       defaultValue={Array.isArray(value) ? value : name === "composer" ? [""] : []}>
       {name === "composer" && <option value="">Use object defaults</option>}
-      {[...new Set([...(Array.isArray(value) ? value as string[] : []), ...(allowed ?? schema.items.enum)])].map((v) => <option key={v} value={v}>{v.replace("kernel.", "")}</option>)}
+      {[...new Set([...(Array.isArray(value) ? value as string[] : []), ...options])].map((v) => <option key={v} value={v}>{labels?.[v] ?? v.replace("kernel.", "")}</option>)}
     </select>
   </label>;
   const choices = schema.enum ?? schema.anyOf?.flatMap((option) => typeof option.const === "number" ? [String(option.const)] : []);
@@ -71,7 +75,12 @@ export function RecordBlockSettings({ component, object, value, disabled, onSave
   const block = BLOCKS[component];
   const schema = z.toJSONSchema(block.settings) as Property & { required?: string[] };
   const entries = Object.entries(schema.properties ?? {});
-  const allowed = block.actions.filter((a) => a.object === kind).map((a) => a.id);
+  // Besides the kernel actions this block hosts, highlights and an action bar can run the object's methods the viewer's role may.
+  const takesMethods = component === "highlights" || component === "actionBar";
+  const desc = useQuery(api.objects.describe, takesMethods ? { object } : "skip");
+  const methods = pinnableMethods(desc?.methods as readonly ActionMethod[] | undefined);
+  const allowed = [...block.actions.filter((a) => a.object === kind).map((a) => a.id as string), ...methods.map((m) => methodActionId(m.name))];
+  const labels = Object.fromEntries(methods.map((m) => [methodActionId(m.name), `${m.label} (method)`]));
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     try {
@@ -90,7 +99,7 @@ export function RecordBlockSettings({ component, object, value, disabled, onSave
       <legend className="text-xs font-medium">{onCancel ? block.title : "Block settings"}</legend>
       {entries.map(([name, property]) => <PropInput key={name} name={name} schema={property} required={schema.required?.includes(name)}
         value={(value as Record<string, unknown> | undefined)?.[name]}
-        allowed={name === "actions" ? allowed : name === "composer" ? [...activityComposerKinds(kind)] : undefined} />)}
+        allowed={name === "actions" ? allowed : name === "composer" ? [...activityComposerKinds(kind)] : undefined} labels={name === "actions" ? labels : undefined} />)}
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
       <div className="flex gap-2">
         <button type="submit" className="border border-border px-2 py-1 text-xs hover:bg-muted">{onCancel ? "Add section" : "Apply settings"}</button>
