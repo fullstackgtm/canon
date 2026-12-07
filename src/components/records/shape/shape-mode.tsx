@@ -19,6 +19,7 @@ import type { RecordProps } from "../../../../recipes/blocks";
 import { apply, type SectionRef } from "../../../../recipes/md/edit";
 import { parseRecipe } from "../../../../recipes/md/parse";
 import { useCustomizeAdapter, useCustomizeMode, type CustomizeAdapter, type CustomizeJob, type CustomizeTarget } from "@/components/customize/customize-mode";
+import type { PageVersion } from "@/components/customize/page-versions";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { lensFor, readLens } from "./lens";
 import { sectionIn } from "./edit-base";
@@ -51,7 +52,7 @@ type Job = CustomizeJob & { target: { component: string; title: string; nth: num
 export function useShapeMode({ object = "deal", base, markdown, recipeId, revision, recipeTitle, layoutTree, sectionEditor }: { object?: string; base: PageSpec; layoutTree?: LayoutTree; markdown: string | null; recipeId: string | null; revision: number | null; recipeTitle?: string; sectionEditor?: (section: PageSection, edit: (props: RecordProps) => void) => ReactNode }) {
   const customize = useCustomizeMode();
   const personal = useQuery(api.workspaceRecipes.personal, recipeId ? { object, recipeId } : "skip");
-  const [scope, setScope] = useState<"personal" | "workspace">("personal");
+  const [scope, setScope] = useState<PageVersion>("personal");
   const resetPersonal = useMutation(api.workspaceRecipes.resetPersonal);
   const setPersonalActive = useMutation(api.workspaceRecipes.setPersonalActive);
   const promote = useAction(api.pageCustomize.promote);
@@ -69,10 +70,10 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
   // The revision the draft was made from, so a teammate's save in between is refused rather than overwritten.
   const draftBase = useRef<number | null>(null);
   const personalBase = useRef<{ markdown: string; revision: number } | null>(null);
-  // The workspace copy a blocked save already made, so Save anyway saves into it instead of making another.
-  const [into, setInto] = useState<string | null>(null);
+  const blockedSave = useRef<{ scope: PageVersion; into?: string } | null>(null);
   const clearSession = () => {
-    setDrafts([]); setJobs([]); setInto(null); setSaved(null);
+    setDrafts([]); setJobs([]); setSaved(null);
+    blockedSave.current = null;
     draftBase.current = null; personalBase.current = null;
   };
   // An admin who set their version aside is on the workspace page, so their edits save there until they switch back.
@@ -93,25 +94,27 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
   const lens = parsed?.lens ?? baseLens;
   const active = Boolean(effectiveMarkdown && recipeId);
 
-  async function save(acceptFailingEvals = false) {
+  async function save(acceptFailingEvals = false, targetScope?: PageVersion) {
     if (!draft || !recipeId || !drafts.length) return;
+    const dest = targetScope ?? (acceptFailingEvals ? blockedSave.current?.scope : undefined) ?? scope;
+    const into = dest === "workspace" ? blockedSave.current?.into : undefined;
     setSaved({ state: "saving" });
     try {
       const r = await saveDraft({
-        object, recipeId, markdown: draft, scope, layerRevision: personalBase.current?.revision ?? personal?.layerRevision ?? 0, baseMarkdown: personalBase.current?.markdown ?? personal?.workspaceMarkdown ?? markdown ?? draft, acceptFailingEvals, ...(draftBase.current !== null ? { baseRevision: draftBase.current } : {}), ...(into ? { into } : {}),
+        object, recipeId, markdown: draft, scope: dest, layerRevision: personalBase.current?.revision ?? personal?.layerRevision ?? 0, baseMarkdown: personalBase.current?.markdown ?? personal?.workspaceMarkdown ?? markdown ?? draft, acceptFailingEvals, ...(draftBase.current !== null ? { baseRevision: draftBase.current } : {}), ...(into ? { into } : {}),
         note: jobs.filter((j) => j.status === "done").map((j) => `${j.where}: ${j.request}`).join("; ").slice(0, 400),
       });
       if (r.blocked) {
-        if (r.copied) setInto(r.recipeId);
+        blockedSave.current = { scope: dest, into: r.copied ? r.recipeId : undefined };
         setSaved({ state: "blocked", message: `Evals failing: ${r.failing.join(", ")}.` });
         return;
       }
       // The recipe in force now is the saved one, so the page draws from it and the draft is spent. No job ran while
       // saving (the queue waits), so nothing unsaved is dropped here.
       setDrafts([]);
-      setInto(null);
+      blockedSave.current = null;
       draftBase.current = null;
-      setSaved({ state: "saved", message: `${scope === "personal" ? "Saved just for you. " : "Saved for the workspace. "}Saved as revision ${r.revision}${r.copied ? ` of a workspace copy (${r.recipeId}), now the ${object} page for everyone` : ""}${r.evalsNotRun ? `. Evals not run: ${r.evalsNotRun}` : ""}.` });
+      setSaved({ state: "saved", message: `${dest === "personal" ? "Saved just for you. " : "Saved for the workspace. "}Saved as revision ${r.revision}${r.copied ? ` of a workspace copy (${r.recipeId}), now the ${object} page for everyone` : ""}${r.evalsNotRun ? `. Evals not run: ${r.evalsNotRun}` : ""}.` });
     } catch (e) {
       setSaved({ state: "failed", message: getErrorMessage(e) });
     }
@@ -184,7 +187,7 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
       });
     } : undefined,
     detail: recipeTitle,
-    scope: personal?.canDecide ? { value: scope, set: (v) => { setScope(v); setDrafts([]); setJobs([]); } } : undefined,
+    scope: personal?.canDecide ? scope : undefined,
     conflict: personal?.conflict,
     versions: personal ? {
       hasPersonal: personal.hasPersonal,
@@ -202,8 +205,6 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
           if (personal.personalActive !== (v === "personal")) {
             void setPersonalActive({ object, layerId, active: v === "personal" }).catch((e) => setSaved({ state: "failed", message: getErrorMessage(e) }));
           }
-        } else if (!personal.hasPersonal && personal.canDecide && v !== scope) {
-          clearSession(); setScope(v);
         }
       },
       deletePersonal: personal.hasPersonal && personal.layerId ? () => {
@@ -240,11 +241,11 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
     },
     jobs,
     undo: () => setDrafts((d) => d.slice(0, -1)),
-    reset: () => { setDrafts([]); setJobs([]); },
+    reset: clearSession,
     kept: drafts.length,
     pending: jobs.some((j) => j.status === "queued" || j.status === "working"),
     saved,
-    save: (accept) => void save(accept),
+    save: (accept, targetScope) => void save(accept, targetScope),
   } : null;
   useCustomizeAdapter(adapter, [active, jobs, drafts, markdown, base, recipeId, revision, recipeTitle, saved, object, personal, scope, customize?.workflow, sectionEditor]);
 

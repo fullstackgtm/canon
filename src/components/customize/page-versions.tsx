@@ -10,7 +10,7 @@ export type PageVersion = "personal" | "workspace";
 export type PageVersions = {
   /** The person has a saved version of this page, in use or set aside. */
   hasPersonal: boolean;
-  /** The version the page shows, or for someone with no version yet, where an admin's edits save. */
+  /** The selected version when a personal version exists. */
   active: PageVersion;
   /** The person's role has its own version of the page, which is what they see under "Workspace". */
   roleLabel?: string | null;
@@ -23,9 +23,9 @@ export type PageVersions = {
   promote?: () => void;
 };
 
-/** Whether the shelf has anything to say: a member with no version of their own on this page sees no shelf. */
+/** Show the shelf for a personal version, role version, or conflict. */
 export const showVersionShelf = (versions: PageVersions | undefined, conflict?: boolean) =>
-  Boolean(conflict || (versions && (versions.hasPersonal || versions.canEditWorkspace || versions.roleLabel)));
+  Boolean(conflict || (versions && (versions.hasPersonal || versions.roleLabel)));
 
 // The scope chips' colours (workflow-tray.tsx): green stays with you, amber reaches everyone.
 const PILL = "inline-flex max-w-full items-center gap-1.5 truncate rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors";
@@ -41,12 +41,11 @@ export function PageVersionsShelf({ versions, conflict }: { versions?: PageVersi
     : v.active === "personal" && v.hasPersonal ? "Viewing your version"
     : v.roleLabel ? `Viewing ${v.roleLabel} version`
     : "Viewing workspace";
-  const hint = !v ? null
-    : !v.hasPersonal ? (v.canEditWorkspace ? (v.active === "workspace" ? "Edits save for everyone." : "Edits save just for you.") : null)
+  const hint = !v?.hasPersonal ? null
     : !v.switchable ? "This page is only yours."
     : v.active === "workspace" ? (v.canEditWorkspace ? "Your version is saved. Edits here save for everyone." : "Your version is saved. Editing switches back to it.")
     : null;
-  const pills = Boolean(v?.switchable && (v.hasPersonal || v.canEditWorkspace));
+  const pills = Boolean(v?.switchable && v.hasPersonal);
   return (
     <section aria-label="Page versions" data-page-versions className="space-y-2 px-4 py-3 text-xs">
       <div className="flex items-baseline justify-between gap-2">
@@ -59,8 +58,7 @@ export function PageVersionsShelf({ versions, conflict }: { versions?: PageVersi
             className={cn(PILL, v.active === "personal" ? "border-emerald-400/50 bg-emerald-500/15 text-emerald-200" : IDLE)}>
             <span aria-hidden className={cn("size-1.5 rounded-full", v.active === "personal" ? "bg-emerald-400" : "bg-stone-600")} />
             Your version
-            {v.active !== "personal" && v.hasPersonal && <span className="rounded bg-white/10 px-1 text-[10px] font-normal text-stone-300">Saved</span>}
-            {!v.hasPersonal && <span className="rounded bg-white/10 px-1 text-[10px] font-normal text-stone-300">New</span>}
+            {v.active !== "personal" && <span className="rounded bg-white/10 px-1 text-[10px] font-normal text-stone-300">Saved</span>}
           </button>
           <button type="button" role="radio" aria-checked={v.active === "workspace"} data-version="workspace" onClick={() => v.selectVersion("workspace")}
             className={cn(PILL, v.active === "workspace" ? (v.canEditWorkspace ? "border-amber-400/50 bg-amber-500/15 text-amber-200" : "border-white/40 bg-white/10 text-white") : IDLE)}>
