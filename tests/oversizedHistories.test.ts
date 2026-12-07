@@ -81,3 +81,65 @@ test("a page of many small histories stops at its query budget, and a resume who
   assert.ok(pages > 1, `pages ${pages}`);
   assert.deepEqual([out.unconverted, out.oversized], [20, 0]);
 });
+
+test("a page of entities that take only a look (deals, records already converted) stays inside Convex's 4,096 reads per query", async () => {
+  const w = workspace();
+  // Convex counts every db.get and db.query toward the limit; the in-memory tables do not enforce it, so count here.
+  for (let i = 0; i < 2_500; i++) await w.facts(await w.entity(`c${String(i).padStart(4, "0")}`, "opportunity"), 1, 0);
+  for (let i = 0; i < 2_500; i++) {
+    const id = await w.entity(`d${String(i).padStart(4, "0")}`);
+    await w.facts(id, 1, 0);
+    await w.db.insert("ledgerEntries", { streamId: id, version: 1, observedAt: 1, source: { kind: "import", ref: "x" }, actor: { kind: "integration", id: "x" }, body: { kind: "lifecycle", op: "create" } });
+  }
+  const db = w.db as unknown as { query: (table: string) => unknown; get: (id: string) => Promise<unknown> };
+  const [query, get] = [db.query.bind(db), db.get.bind(db)];
+  let calls = 0;
+  let most = 0;
+  db.query = (table) => (calls++, query(table));
+  db.get = (id) => (calls++, get(id));
+  const { out, pages } = await w.count(async () => { most = Math.max(most, calls); calls = 0; });
+  most = Math.max(most, calls);
+  assert.deepEqual([out.unconverted, out.oversized], [0, 0]);
+  assert.ok(pages > 1, `pages ${pages}`);
+  assert.ok(most <= 4_096, `one page made ${most} reads`);
+});
+
+test("a page stops well inside Convex's 16 MiB read, and a record whose facts alone pass one entity's byte cap counts as oversized", async () => {
+  const w = workspace();
+  // Six people of 1,500 facts (under the count bounds) whose evidence makes each about 9 MB to read.
+  const evidence = "e".repeat(6_000);
+  for (let i = 0; i < 6; i++) {
+    const id = await w.entity(`e${i}`, "contact");
+    for (let a = 0; a < 10; a++) {
+      const attribute = `custom.f${a}`;
+      await w.db.insert("canonFieldState", { orgId: "organizations:o", entityId: id, attribute, value: "x", state: "resolved", updatedAt: 1 });
+      for (let f = 0; f < 150; f++) await w.db.insert("facts", { orgId: "organizations:o", entityId: id, attribute, value: `v${f}`, observedAt: f, status: "accepted", evidence });
+    }
+  }
+  // The in-memory tables do not enforce Convex's data-read limit, so count what each page reads here.
+  const size = (doc: unknown) => (doc ? JSON.stringify(doc).length : 0);
+  const db = w.db as unknown as { query: (table: string) => any; get: (id: string) => Promise<unknown> };
+  const [query, get] = [db.query.bind(db), db.get.bind(db)];
+  let bytes = 0;
+  let most = 0;
+  const wrap = (q: any): any => new Proxy(q, {
+    get(target, key) {
+      const value = target[key];
+      if (typeof value !== "function") return value;
+      return (...args: unknown[]) => {
+        const out = value.apply(target, args);
+        if (key === "take" || key === "collect") return Promise.resolve(out).then((rows: unknown[]) => (rows.forEach((r) => (bytes += size(r))), rows));
+        if (key === "first" || key === "unique") return Promise.resolve(out).then((row) => ((bytes += size(row)), row));
+        return out && typeof out === "object" && !("then" in out) ? wrap(out) : out;
+      };
+    },
+  });
+  db.query = (table) => wrap(query(table));
+  db.get = (id) => get(id).then((doc) => ((bytes += size(doc)), doc));
+  const { out, pages } = await w.count(async () => { most = Math.max(most, bytes); bytes = 0; });
+  most = Math.max(most, bytes);
+  assert.deepEqual([out.unconverted, out.oversized], [6, 6]);
+  assert.ok(out.samples.every((s: { facts: number; bytes?: number }) => s.facts < 4_000 && s.bytes! > 8 * 1024 * 1024), JSON.stringify(out.samples.map((s: { facts: number; bytes?: number }) => [s.facts, s.bytes])));
+  assert.ok(pages > 1, `pages ${pages}`);
+  assert.ok(most < 14 * 1024 * 1024, `one page read ${most} bytes`);
+});

@@ -1367,13 +1367,24 @@ export const checkAllAccountContactLedgers = internalAction({
 
 /** The next organization after `cursor`, for a run over every workspace. */
 /**
- * What one oversizedHistoryPage may spend before it hands back where to resume: documents read and index queries run,
- * each well inside Convex's per-query limits (16,384 documents, 4,096 queries). One entity's check reads at most
- * PARTY_ATTRIBUTES_MAX + 1 field states and PARTY_CONVERSION_FACTS_MAX + 1 facts in at most PARTY_ATTRIBUTES_MAX + 4
- * queries, so a page that stops at these bounds never passes the limits.
+ * What one oversizedHistoryPage may spend before it hands back where to resume: documents read, index queries run and
+ * bytes read, each well inside Convex's per-query limits (4,096 reads, which counts every db.get and db.query, and
+ * 16 MiB of data read). One entity's check reads at most PARTY_ATTRIBUTES_MAX + 1 field states and
+ * PARTY_CONVERSION_FACTS_MAX + 1 facts in at most PARTY_ATTRIBUTES_MAX + 4 gets and queries, and stops reading facts once
+ * they pass OVERSIZED_ENTITY_BYTES_MAX: a record whose conversion would read that much is oversized whatever its counts.
+ * A page starts a new entity only under OVERSIZED_BYTES_BUDGET, so it ends under that plus one entity's cap plus one
+ * attribute's FACTS_PER_ATTRIBUTE facts (a few KB each).
  */
 const OVERSIZED_READ_BUDGET = 8_000;
 const OVERSIZED_QUERY_BUDGET = 3_000;
+const OVERSIZED_BYTES_BUDGET = 4 * 1024 * 1024;
+const OVERSIZED_ENTITY_BYTES_MAX = 8 * 1024 * 1024;
+
+const utf8 = new TextEncoder();
+/** Approximate stored size of a document in UTF-8 bytes, as Convex's data-read limit counts it. */
+function docBytes(doc: unknown) {
+  return doc ? utf8.encode(JSON.stringify(doc)).byteLength : 0;
+}
 
 /**
  * One page of records:countOversizedHistories (docs/object-contract.md Appendix D, "Records with oversized histories"):
@@ -1387,12 +1398,13 @@ const OVERSIZED_QUERY_BUDGET = 3_000;
 export const oversizedHistoryPage = internalQuery({
   args: { lastEntity: v.optional(v.string()) },
   handler: async (ctx, a) => {
-    const oversized: Array<{ orgId: string; entityId: string; object: string; attributes: number; facts: number }> = [];
+    const oversized: Array<{ orgId: string; entityId: string; object: string; attributes: number; facts: number; bytes?: number }> = [];
     let unconverted = 0;
     let reads = 0;
     let queries = 0;
+    let bytes = 0;
     let lastEntity = a.lastEntity;
-    while (reads <= OVERSIZED_READ_BUDGET && queries <= OVERSIZED_QUERY_BUDGET) {
+    while (reads <= OVERSIZED_READ_BUDGET && queries <= OVERSIZED_QUERY_BUDGET && bytes <= OVERSIZED_BYTES_BUDGET) {
       const after = lastEntity;
       queries++;
       const next = await ctx.db.query("canonFieldState")
@@ -1400,27 +1412,42 @@ export const oversizedHistoryPage = internalQuery({
         .first();
       if (!next) return { oversized, unconverted, isDone: true };
       lastEntity = next.entityId;
+      // Convex counts a db.get toward the same per-query limit as a db.query, so it is budgeted as one.
+      queries++;
       const entity = await ctx.db.get(next.entityId);
       reads += 2;
+      bytes += docBytes(next) + docBytes(entity);
       if (!entity || !isPartyEntity(entity) || entity.mergedInto) continue;
       queries++;
-      if (await hasEntries(ctx, entity._id)) continue;
+      const entry = await ctx.db.query("ledgerEntries").withIndex("by_streamId_version", (q) => q.eq("streamId", entity._id)).first();
+      reads++;
+      bytes += docBytes(entry);
+      if (entry) continue;
       unconverted++;
       queries++;
       const attributes = await ctx.db.query("canonFieldState").withIndex("by_entityId_attribute", (q) => q.eq("entityId", entity._id)).take(PARTY_ATTRIBUTES_MAX + 1);
       reads += attributes.length;
+      let entityBytes = attributes.reduce((sum, state) => sum + docBytes(state), 0);
       let facts = 0;
-      if (attributes.length <= PARTY_ATTRIBUTES_MAX) {
+      let tooLarge = entityBytes > OVERSIZED_ENTITY_BYTES_MAX;
+      if (!tooLarge && attributes.length <= PARTY_ATTRIBUTES_MAX) {
         for (const { attribute } of attributes) {
           const room = Math.min(FACTS_PER_ATTRIBUTE, PARTY_CONVERSION_FACTS_MAX + 1 - facts);
           queries++;
-          facts += (await ctx.db.query("facts").withIndex("by_entity_attribute_observedAt", (q) => q.eq("entityId", entity._id).eq("attribute", attribute)).take(room)).length;
+          const found = await ctx.db.query("facts").withIndex("by_entity_attribute_observedAt", (q) => q.eq("entityId", entity._id).eq("attribute", attribute)).order("desc").take(room);
+          facts += found.length;
+          entityBytes += found.reduce((sum, fact) => sum + docBytes(fact), 0);
+          if (entityBytes > OVERSIZED_ENTITY_BYTES_MAX) {
+            tooLarge = true;
+            break;
+          }
           if (facts > PARTY_CONVERSION_FACTS_MAX) break;
         }
       }
       reads += facts;
-      if (attributes.length > PARTY_ATTRIBUTES_MAX || facts > PARTY_CONVERSION_FACTS_MAX) {
-        oversized.push({ orgId: entity.orgId, entityId: entity._id, object: entity.entityType, attributes: attributes.length, facts });
+      bytes += entityBytes;
+      if (tooLarge || attributes.length > PARTY_ATTRIBUTES_MAX || facts > PARTY_CONVERSION_FACTS_MAX) {
+        oversized.push({ orgId: entity.orgId, entityId: entity._id, object: entity.entityType, attributes: attributes.length, facts, ...(tooLarge ? { bytes: entityBytes } : {}) });
       }
     }
     return { oversized, unconverted, isDone: false, lastEntity: lastEntity! };

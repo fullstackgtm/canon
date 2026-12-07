@@ -211,9 +211,11 @@ test("waitlist validates, rate limits, retains research privately, and only a ve
     assert.equal(copy.briefStatus, briefStatus);
     assert.equal(copy.invited, false);
     assert.equal(copy.waitlisted, false);
+    const started = scheduled.slice(scheduledBefore);
+    assert.deepEqual(started.filter((call) => String(call[1]).includes("notifyDomain")).map((call) => ({ ...(call[2] as object) })), [{ domain: `${briefStatus}.example`, cached: true }]);
     assert.equal(
-      scheduled.length,
-      scheduledBefore + 1,
+      started.filter((call) => !String(call[1]).includes("notifyDomain")).length,
+      1,
       "cached briefs never start a duplicate model call",
     );
     if (briefStatus === "pending") {

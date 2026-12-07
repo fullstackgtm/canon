@@ -65,7 +65,7 @@ test("uncached research reserves IP, domain and global budgets and schedules the
     const ctx: any = { db, scheduler: { runAfter: async (_delay: number, ref: unknown) => calls.push(String(ref)) } };
     assert.equal((await research.start.handler(ctx, { domain: "vendor.example", ipHash: "new-network" })).cached, false);
     assert.deepEqual(db.rows("researchRateLimits").map((r) => r.key).sort(), ["domain:vendor.example", "global", "ip:new-network"]);
-    assert.deepEqual(calls, ["internal.researchSessionActions.run"]);
+    assert.deepEqual(calls, ["internal.researchSessionActions.run", "internal.waitlistSlack.notifyDomain"]);
   } finally {
     if (prevKey === undefined) delete process.env.OPENROUTER_API_KEY;
     else process.env.OPENROUTER_API_KEY = prevKey;
