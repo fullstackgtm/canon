@@ -15,6 +15,7 @@ import { parentRecordRelations, recordRelations, relatedCount, relatedListQuery 
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
 import { standInWorkflow } from "../convex/lib/workflowStandIn.ts";
 import { checkWorkflow } from "../convex/lib/workflowAgent.ts";
+import { methodNeedsConfirmation, methodResultMessage, offeredMethod, pinnableMethods, type ActionMethod } from "../recipes/methodActions.ts";
 
 const base = readFileSync(new URL("../recipes/canon-base/recipe.md", import.meta.url), "utf8");
 const props = {
@@ -24,7 +25,7 @@ const props = {
   relatedList: { relationship: "companyDeals", columns: ["amount"], limit: 3, sort: { field: "amount", dir: "desc" }, create: true },
   fieldSection: { title: "Opportunity information", fields: ["name", "stage"], columns: 2, collapsible: true, collapsed: false },
   relatedRecord: { relationship: "dealCompany", fields: ["name", "domain"], title: "Account details" },
-  actionBar: { actions: ["kernel.archive", "kernel.restore"] },
+  actionBar: { actions: ["kernel.archive", "method.regenerateState", "kernel.restore"] },
   richText: { markdown: "### Next steps\n\n- **Review** the [account](https://example.com) with *Sales*." },
   activity: { composer: ["note", "task", "call"], filter: { kinds: ["task", "call"], range: "all", mine: true }, group: "upcomingOverdue", limit: 3 },
 } satisfies Record<Exclude<RecordBlock, "warmPaths" | "listToolbar" | "listChart">, RecordProps>;
@@ -46,6 +47,38 @@ test("record block settings validate types, counts and object-specific action pl
   assert.throws(() => parseRecordProps("relatedRecord", { ...props.relatedRecord, fields: [] }, "deal"));
   assert.throws(() => parseRecordProps("actionBar", { actions: ["kernel.findEmail"] }, "deal"));
   assert.deepEqual(parseRecordProps("actionBar", { actions: ["kernel.findEmail"] }, "contact"), { actions: ["kernel.findEmail"] });
+  // Methods are named by id; the page, not the parser, checks them against the object's described methods.
+  assert.deepEqual(parseRecordProps("highlights", { actions: ["kernel.archive", "method.regenerateState", "method.rule_abc123"] }, "deal"),
+    { actions: ["kernel.archive", "method.regenerateState", "method.rule_abc123"] });
+  assert.deepEqual(parseRecordProps("actionBar", { actions: ["method.findPeople"] }, "account"), { actions: ["method.findPeople"] });
+  for (const bad of ["method.", "method.1x", "method.find-people", "method.a.b", "kernel.nope", "regenerateState", `method.${"a".repeat(82)}`]) {
+    assert.throws(() => parseRecordProps("actionBar", { actions: [bad] }, "deal"), bad);
+  }
+});
+
+test("record pages offer only allowed record-write methods, and confirm costly, dangerous or argument-taking ones", () => {
+  const method = (name: string, over: Partial<ActionMethod> = {}): ActionMethod => ({
+    name, label: name, description: "", target: "record", kind: "write", latency: "sync", risk: "write", allowed: true, args: { type: "object", properties: {}, required: [] }, ...over,
+  });
+  const methods = [
+    method("regenerateState", { latency: "job", cost: "Runs on your ChatGPT plan." }),
+    method("rule_abc123", { source: "rule" }),
+    method("refused", { allowed: false }),
+    method("roles", { kind: "read" }),
+    method("everything", { target: "object" }),
+    method("merge", { risk: "dangerous", args: { type: "object", properties: { loserIds: { type: "array", items: { type: "string" } } }, required: ["loserIds"] } }),
+    method("findEmail", { args: { type: "object", properties: { accountId: { type: "string", title: "The person's company" } }, required: ["accountId"] } }),
+  ];
+  assert.deepEqual(pinnableMethods(methods).map((m) => m.name), ["regenerateState", "rule_abc123", "findEmail"]);
+  assert.equal(offeredMethod("method.rule_abc123", methods, { deleted: false })?.label, "rule_abc123");
+  for (const id of ["method.refused", "method.roles", "method.everything", "method.merge", "method.missing"] as const) assert.equal(offeredMethod(id, methods, {}), null, id);
+  assert.equal(offeredMethod("method.rule_abc123", methods, { deleted: true }), null);
+  assert.equal(offeredMethod("method.rule_abc123", undefined, {}), null);
+  assert.deepEqual(methods.filter((m) => pinnableMethods([m]).length && methodNeedsConfirmation(m)).map((m) => m.name), ["regenerateState", "findEmail"]);
+  // A done answer that did nothing says why instead of reporting a change.
+  assert.equal(methodResultMessage("Regenerate", { status: "done", value: { started: false, connected: false } }).ok, false);
+  assert.deepEqual(methodResultMessage("Find email", { status: "done", value: { status: "limit_reached", email: null, message: "Daily limit reached" } }), { ok: false, message: "Daily limit reached", saved: false });
+  assert.equal(methodResultMessage("Find email", { status: "done", value: { status: "found", email: "a@b.co" } }).saved, true);
 });
 
 test("addSection preserves all other bytes and describeLayout round trips block settings", () => {

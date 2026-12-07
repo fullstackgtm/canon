@@ -556,8 +556,11 @@ function namers(pattern: RegExp): string[] {
  * refuse. A method runs in callAs, or its action (ACTION_RUNNERS) runs from callScoped only after admitAction.
  */
 const WAYS_IN = { call: "mutation", callScoped: "action" } as const;
-/** The surfaces that run a method through a way in: the MCP tool and the record API's method routes call objects.callScoped. */
-const SURFACES = ["src/app/api/v1/_methods.ts#callMethod", "src/app/mcp/_canonCallTool.ts#canonCallTool"];
+/**
+ * The surfaces that run a method through a way in: the MCP tool, the record API's method routes and a record page's
+ * pinned method button all call objects.callScoped.
+ */
+const SURFACES = ["src/app/api/v1/_methods.ts#callMethod", "src/app/mcp/_canonCallTool.ts#canonCallTool", "src/components/records/record-blocks.tsx#MethodAction"];
 const body = (name: string) => readFileSync("convex/objects.ts", "utf8").match(new RegExp(`(?:async function|export const) ${name}\\b[\\s\\S]*?\\n}\\)?;?\\n`))![0];
 
 test("every way to run a method passes admitMethod and admitRecord", async () => {

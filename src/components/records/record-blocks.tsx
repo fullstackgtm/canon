@@ -7,7 +7,11 @@ import { api } from "../../../convex/_generated/api";
 import { dealStagePath } from "./deal-stage-path";
 import { offered, type PageAction } from "../../../recipes/actions";
 import type { Context } from "../../../recipes/conditions";
-import { pageKind } from "../../../recipes/blocks";
+import { pageKind, type HighlightKernelAction } from "../../../recipes/blocks";
+import { isMethodActionId, methodNeedsConfirmation, methodResultMessage, offeredMethod, requiredMethodArgs, type ActionMethod, type MethodActionId, type MethodArgField } from "../../../recipes/methodActions";
+import { toast } from "@/lib/toast";
+import { Clock3, Zap } from "lucide-react";
+import { RecordActionControl } from "@/components/ui/record-action-control";
 import { projectedPast } from "../../../convex/lib/objects/views";
 import type { BoardSaves } from "./board-view";
 import { DATA_QUERIES } from "../../../recipes/data";
@@ -56,17 +60,128 @@ function fold(title: string, collapsed: boolean | undefined, body: ReactNode) {
 
 const standardIcons: Record<string, string> = { deal: "briefcase", account: "building", contact: "users" };
 
-const actionLabels = {
+const actionLabels: Record<HighlightKernelAction, string> = {
   "kernel.archive": "Archive", "kernel.restore": "Restore", "kernel.merge": "Merge",
   "kernel.findEmail": "Find email", "kernel.findPhone": "Find phone",
-} as const;
+};
 
 export type RecordActionHost = "highlights" | "actionBar";
+/** A placed record action: a kernel action the page's own controls draw, or one of the object's methods by name. */
+export type PlacedRecordAction = PageAction | { id: string; method: MethodActionId };
 
-function placedRecordActions(section: SectionOf<RecordActionHost>): PageAction[] {
-  const fromProps = [...new Set(section.props.actions)].map((runs, index) => ({ id: `${section.component}:${index}`, label: actionLabels[runs], runs }));
+export function placedRecordActions(section: Pick<SectionOf<RecordActionHost>, "component" | "props" | "actions">): PlacedRecordAction[] {
   const explicit = new Set(section.actions?.map((action) => action.runs));
-  return [...fromProps.filter((action) => !explicit.has(action.runs)), ...(section.actions ?? [])];
+  const fromProps = [...new Set(section.props.actions)].flatMap((runs, index): PlacedRecordAction[] => {
+    const id = `${section.component}:${index}`;
+    if (isMethodActionId(runs)) return [{ id, method: runs }];
+    return explicit.has(runs) ? [] : [{ id, label: actionLabels[runs as HighlightKernelAction], runs: runs as HighlightKernelAction }];
+  });
+  return [...fromProps, ...(section.actions ?? [])];
+}
+
+/**
+ * The placed actions' controls in their configured order: runs of kernel actions go to the page's own renderer
+ * together, as before methods could be placed, and each method the record offers draws its own button.
+ */
+export function placedControls(placed: readonly PlacedRecordAction[], kernel: (actions: PageAction[]) => ReactNode[], method: (id: MethodActionId, key: string) => ReactNode): ReactNode[] {
+  const out: ReactNode[] = [];
+  let run: PageAction[] = [];
+  const flush = () => { if (run.length) out.push(...kernel(run)); run = []; };
+  for (const item of placed) {
+    if ("method" in item) {
+      flush();
+      const node = method(item.method, item.id);
+      if (node) out.push(node);
+    } else run.push(item);
+  }
+  flush();
+  return out;
+}
+
+const initialArgs = (fields: MethodArgField[], data: RecordBlockData): Record<string, string> =>
+  Object.fromEntries(fields.map((f) => [f.name, f.name === "accountId" && data.companyId ? data.companyId : f.type === "boolean" ? "false" : ""]));
+
+function argValues(fields: MethodArgField[], raw: Record<string, string>): Record<string, unknown> | string {
+  const out: Record<string, unknown> = {};
+  for (const f of fields) {
+    const value = (raw[f.name] ?? "").trim();
+    if (f.type === "boolean") { out[f.name] = value === "true"; continue; }
+    if (!value) return `${f.label} is required`;
+    if (f.type === "number") {
+      const n = Number(value);
+      if (!Number.isFinite(n)) return `${f.label} must be a number`;
+      out[f.name] = n;
+    } else out[f.name] = value;
+  }
+  return out;
+}
+
+/** One of the object's methods as a record action: it runs on click, or after a confirmation that asks for its arguments. */
+function MethodAction({ data, method, menu, refresh }: { data: RecordBlockData; method: ActionMethod; menu?: boolean; refresh?: () => unknown }) {
+  const client = useConvex();
+  const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(false);
+  const fields = requiredMethodArgs(method.args) ?? [];
+  const [raw, setRaw] = useState<Record<string, string>>({});
+  const [problem, setProblem] = useState("");
+  async function run(args?: Record<string, unknown>) {
+    setBusy(true);
+    try {
+      const result = await client.action(api.objects.callScoped, { object: data.object, id: data.id, method: method.name, ...(args && Object.keys(args).length ? { args } : {}) });
+      const { ok, message, saved } = methodResultMessage(method.label, result);
+      if (!ok) { void toast.error(message); return false; }
+      void toast.success(message);
+      if (saved) announceRecordsSaved([], [data.object]);
+      await refresh?.();
+      return true;
+    } catch (cause) {
+      void toast.error(getErrorMessage(cause));
+      return false;
+    } finally { setBusy(false); }
+  }
+  function start() {
+    if (!methodNeedsConfirmation(method)) { void run(); return; }
+    setRaw(initialArgs(fields, data));
+    setProblem("");
+    setOpen(true);
+  }
+  async function confirm(event: React.FormEvent) {
+    event.preventDefault();
+    const args = argValues(fields, raw);
+    if (typeof args === "string") { setProblem(args); return; }
+    if (await run(args)) setOpen(false);
+  }
+  const cue = method.source === "rule" ? "From an automation rule" : method.latency === "job" ? "Runs in the background" : undefined;
+  const Cue = method.source === "rule" ? Zap : Clock3;
+  return <>
+    <RecordActionControl menu={menu} disabled={busy} onClick={start} className={btn} title={cue ?? method.description} data-method-action={method.name}>
+      {method.label}{cue && <Cue className="h-3 w-3 opacity-60" aria-label={cue} />}
+    </RecordActionControl>
+    {open && <Dialog open onOpenChange={(next) => { if (!busy) setOpen(next); }}>
+      <DialogContent>
+        <DialogTitle>{method.label}</DialogTitle>
+        <form className="space-y-3" onSubmit={(event) => void confirm(event)}>
+          <p className="record-value text-muted-foreground">{method.description}</p>
+          {method.cost && <p className="record-value"><strong>Cost: </strong>{method.cost}</p>}
+          {method.risk === "dangerous" && <p className="record-value text-destructive">This change is hard to undo.</p>}
+          {fields.map((f) => <label key={f.name} className="block record-label">{f.label}
+            {f.type === "enum" || f.type === "boolean"
+              ? <select className="mt-1 block w-full border border-border bg-background px-2 py-1 record-value" value={raw[f.name] ?? ""} onChange={(e) => setRaw((r) => ({ ...r, [f.name]: e.target.value }))}>
+                {f.type === "boolean" ? <><option value="false">No</option><option value="true">Yes</option></> : <><option value="">Choose…</option>{f.options!.map((o) => <option key={o} value={o}>{o}</option>)}</>}
+              </select>
+              : <input className="mt-1 block w-full border border-border bg-background px-2 py-1 record-value" type={f.type === "number" ? "number" : "text"} required value={raw[f.name] ?? ""}
+                onChange={(e) => setRaw((r) => ({ ...r, [f.name]: e.target.value }))} />}
+            {f.description && <span className="block record-meta text-muted-foreground">{f.description}</span>}
+          </label>)}
+          {problem && <p role="alert" className="record-value text-destructive">{problem}</p>}
+          <div className="flex justify-end gap-2">
+            <button type="button" className={btn} disabled={busy} onClick={() => setOpen(false)}>Cancel</button>
+            <button type="submit" className={cn(btn, "bg-primary text-primary-foreground hover:bg-primary/85")} disabled={busy}>{busy ? "Running…" : method.label}</button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>}
+  </>;
 }
 
 const keyFields: Record<string, string[]> = {
@@ -181,10 +296,11 @@ function RelatedRecord({ data, relation, section }: { data: RecordBlockData; rel
 
 type RecordAction = { menu?: boolean };
 type RenderActions = (actions: readonly PageAction[], host: RecordActionHost, control?: RecordAction) => ReactNode[];
+type PlacedRenderer = (placed: readonly PlacedRecordAction[], host: RecordActionHost, control?: RecordAction) => ReactNode[];
 
-function RecordActionBar({ section, actions }: { section: SectionOf<"actionBar">; actions: RenderActions }) {
+function RecordActionBar({ section, controls: render }: { section: SectionOf<"actionBar">; controls: PlacedRenderer }) {
   const placed = placedRecordActions(section);
-  const controls = actions(placed, "actionBar");
+  const controls = render(placed, "actionBar");
   const { buttons, overflow } = splitRecordActions(controls);
   if (!buttons.length) return null;
   return <section aria-label={section.title} className="record-panel flex flex-wrap items-center gap-2 record-panel-pad">
@@ -192,7 +308,7 @@ function RecordActionBar({ section, actions }: { section: SectionOf<"actionBar">
     {overflow.length > 0 && <DropdownMenu>
       <DropdownMenuTrigger className={btn} aria-label="More record actions">⋯</DropdownMenuTrigger>
       <DropdownMenuContent keepMounted align="end">
-        {actions(placed, "actionBar", { menu: true }).slice(buttons.length)}
+        {render(placed, "actionBar", { menu: true }).slice(buttons.length)}
       </DropdownMenuContent>
     </DropdownMenu>}
   </section>;
@@ -340,9 +456,11 @@ function RelatedList({ source, section, relation, context }: { source: RelationS
   </section>;
 }
 
-export function useRecordBlockRenderers({ data, page, context, save, actions }: {
+export function useRecordBlockRenderers({ data, page, context, save, actions, refresh }: {
   data: RecordBlockData | null; page: PageSpec; context: Context; save?: SaveField;
   actions: RenderActions;
+  /** Reloads the record after a method changes it, for a page that doesn't read it live. */
+  refresh?: () => unknown;
 }) {
   const anchor = useId();
   const object = data?.object ?? "";
@@ -352,6 +470,10 @@ export function useRecordBlockRenderers({ data, page, context, save, actions }: 
   const relations = objects && relatedLists ? recordRelations(object, objects) : undefined;
   const parents = objects && relatedRecords ? parentRecordRelations(object, objects) : undefined;
   const idOf = (section: SectionOf<"relatedList">) => `${anchor}-${page.indexOf(section)}`;
+  const controls: PlacedRenderer = (placed, host, control) => placedControls(placed, (kernel) => actions(kernel, host, control), (id, key) => {
+    const method = data && offeredMethod(id, data.desc.methods as readonly ActionMethod[] | undefined, context);
+    return method ? <MethodAction key={key} data={data} method={method} menu={control?.menu} refresh={refresh} /> : null;
+  });
   const jump: NavigateRelation = (event, relation) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const root = event.currentTarget.closest("[data-record-sections]");
@@ -392,7 +514,7 @@ export function useRecordBlockRenderers({ data, page, context, save, actions }: 
   };
   return {
     warmPaths: (section: SectionOf<"warmPaths">) => data?.object === "contact" && fold(section.title, section.collapsed, <WarmPathsBlock key={`${data.id}:${data.version}`} contactId={data.id} title={section.title} />),
-    highlights: (section: SectionOf<"highlights">) => data && fold(section.title, section.collapsed, <Highlights data={data} section={section} actions={actions(placedRecordActions(section), "highlights")} />),
+    highlights: (section: SectionOf<"highlights">) => data && fold(section.title, section.collapsed, <Highlights data={data} section={section} actions={controls(placedRecordActions(section), "highlights")} />),
     path: (section: SectionOf<"path">) => data && <RecordPath data={data} section={section} context={context} save={save} />,
     quickLinks: (section: SectionOf<"quickLinks">) => data && fold(section.title, section.collapsed, <QuickLinks source={data} section={section} relations={relations} jump={jump} />),
     fieldSection: (section: SectionOf<"fieldSection">) => data && <RecordFieldSection data={data} section={section} context={context} save={save} />,
@@ -403,7 +525,7 @@ export function useRecordBlockRenderers({ data, page, context, save, actions }: 
       return fold(title, section.collapsed, relation ? <RelatedRecord data={data} relation={relation} section={section} /> :
         <section className="record-panel record-panel-pad"><h2 className="record-block-heading record-section-title">{title}</h2><p className="record-value text-muted-foreground">{parents ? "Relationship unavailable." : "Loading relationship…"}</p></section>);
     },
-    actionBar: (section: SectionOf<"actionBar">) => data && fold(section.title, section.collapsed, <RecordActionBar section={section} actions={actions} />),
+    actionBar: (section: SectionOf<"actionBar">) => data && fold(section.title, section.collapsed, <RecordActionBar section={section} controls={controls} />),
     richText: (section: SectionOf<"richText">) => data && fold(section.title, section.collapsed, <section aria-label={section.title} className="record-panel record-field-grid grid record-panel-pad">
       <h2 className="record-block-heading record-section-title">{section.title}</h2><RecordText markdown={section.props.markdown} />
     </section>),
