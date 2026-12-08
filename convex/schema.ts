@@ -4157,6 +4157,9 @@ export default defineSchema({
   // links to the underlying researchSessions execution and persists a full
   // structured snapshot of the company finding, ICP, top leads, brief and X reply.
   onboardingRuns: defineTable({
+    accountId: v.optional(v.string()),
+    orgId: v.optional(v.id("organizations")),
+    requestedByUserId: v.optional(v.id("users")),
     domain: v.string(),
     requestedLeadCount: v.number(),
     forceRefresh: v.boolean(),
@@ -4179,6 +4182,7 @@ export default defineSchema({
     updatedAt: v.number(),
     completedAt: v.optional(v.number()),
   })
+    .index("by_orgId_and_createdAt", ["orgId", "createdAt"])
     .index("by_sessionId", ["sessionId"])
     .index("by_briefSourceSessionId", ["briefSourceSessionId"])
     .index("by_externalId", ["externalId"])
