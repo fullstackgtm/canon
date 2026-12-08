@@ -11,6 +11,7 @@ export const X_MAX_LEAD_COUNT = 10;
 export const X_MAX_TWEET_CHARS = 280;
 
 export const onboardingRunSourceValidator = v.union(
+  v.literal("extension"),
   v.literal("api"),
   v.literal("internal"),
   v.literal("x_mention"),
@@ -51,6 +52,9 @@ export const onboardingLeadValidator = v.object({
 export type OnboardingLead = Infer<typeof onboardingLeadValidator>;
 
 export const onboardingTriggerMetaValidator = v.object({
+  handle: v.optional(v.string()),
+  postUrl: v.optional(v.string()),
+  evidence: v.optional(v.string()),
   authorHandle: v.optional(v.string()),
   authorId: v.optional(v.string()),
   promptText: v.optional(v.string()),
