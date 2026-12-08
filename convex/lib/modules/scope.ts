@@ -3473,6 +3473,20 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
   associateModuleSource(scope, source);
   return scope;
 }
+// ── Imports: a module's docs read as Canon for another module's declared import ──
+
+/**
+ * One page of a module's docs in `collection`, by key after `after`, read as Canon: what a declared import copies
+ * from a module another replaced (Campaigns from Attribution, campaignsImport.ts). Data and keys only.
+ */
+export async function moduleDocsPage(ctx: Pick<QueryCtx, "db">, orgId: Id<"organizations">, moduleId: string, collection: string, after: string | null, n: number): Promise<Array<{ key: string; data: Record<string, unknown>; createdAt: number }>> {
+  const rows = await ctx.db.query("moduleDocs").withIndex("by_orgId_moduleId_collection_key", (q) => {
+    const here = q.eq("orgId", orgId).eq("moduleId", moduleId).eq("collection", collection);
+    return after === null ? here : here.gt("key", after);
+  }).take(n);
+  return rows.map((d) => ({ key: d.key, data: d.data as Record<string, unknown>, createdAt: d.sourceCreatedAt ?? d._creationTime }));
+}
+
 // ── Upgrades: a newer version's backfill (docs/modules.md, "Upgrades") ──
 
 /** Whether a module has any doc in `collection` in the workspace: an upgrade that drops it needs a person's yes. */
