@@ -21,11 +21,13 @@ export type ModuleImport = ImportIdentity & ({
 import { audiencesImport, AUDIENCES_IMPORT } from "./audienceImport.ts";
 
 import { reportsImport } from "./reportsImport.ts";
+import { campaignsImport, CAMPAIGNS_IMPORT } from "./campaignsImport.ts";
 
 export const MODULE_IMPORTS: Record<string, ModuleImport> = {
   [AUDIENCES_IMPORT]: audiencesImport,
   "reports.legacy": reportsImport,
   "agents.eventDefinitions": eventDefinitionsImport,
+  [CAMPAIGNS_IMPORT]: campaignsImport,
 };
 
 export function importsOf(m: ModuleManifest): Array<{ name: string; label: string }> {

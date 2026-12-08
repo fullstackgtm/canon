@@ -336,6 +336,8 @@ import type * as lib_modules_activityCapture from "../lib/modules/activityCaptur
 import type * as lib_modules_activityPublication from "../lib/modules/activityPublication.js";
 import type * as lib_modules_ai from "../lib/modules/ai.js";
 import type * as lib_modules_audienceImport from "../lib/modules/audienceImport.js";
+import type * as lib_modules_campaignsImport from "../lib/modules/campaignsImport.js";
+import type * as lib_modules_campaignsImportBatch from "../lib/modules/campaignsImportBatch.js";
 import type * as lib_modules_canonOperations from "../lib/modules/canonOperations.js";
 import type * as lib_modules_canonReads from "../lib/modules/canonReads.js";
 import type * as lib_modules_cutovers from "../lib/modules/cutovers.js";
@@ -1061,6 +1063,8 @@ declare const fullApi: ApiFromModules<{
   "lib/modules/activityPublication": typeof lib_modules_activityPublication;
   "lib/modules/ai": typeof lib_modules_ai;
   "lib/modules/audienceImport": typeof lib_modules_audienceImport;
+  "lib/modules/campaignsImport": typeof lib_modules_campaignsImport;
+  "lib/modules/campaignsImportBatch": typeof lib_modules_campaignsImportBatch;
   "lib/modules/canonOperations": typeof lib_modules_canonOperations;
   "lib/modules/canonReads": typeof lib_modules_canonReads;
   "lib/modules/cutovers": typeof lib_modules_cutovers;
