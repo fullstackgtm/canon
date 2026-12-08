@@ -62,7 +62,32 @@ export async function proxy(request: NextRequest) {
     await auth.protect();
   });
 
-  return handler(request, {} as any);
+  try {
+    return await handler(request, {} as any);
+  } catch (error) {
+    // A stale or oversized Clerk cookie from an old session made the auth
+    // check throw, which nginx and Cloudflare show as a 500/502 until the user
+    // clears cookies by hand. Expire the auth cookies and start sign-in again.
+    console.error("clerk middleware failed; clearing auth cookies", error);
+    return clearAuthCookies(request);
+  }
+}
+
+const CLERK_COOKIE = /^(__session|__client_uat|__clerk_db_jwt|__clerk_handshake|__refresh)(_.*)?$/;
+
+function clearAuthCookies(request: NextRequest) {
+  const isApi = request.nextUrl.pathname.startsWith("/api/");
+  const response = isApi
+    ? NextResponse.json({ error: "Not authenticated" }, { status: 401 })
+    : NextResponse.redirect(new URL("/sign-in", request.url));
+  const host = request.nextUrl.hostname;
+  const parent = host.split(".").slice(-2).join(".");
+  for (const { name } of request.cookies.getAll()) {
+    if (!CLERK_COOKIE.test(name)) continue;
+    response.headers.append("Set-Cookie", `${name}=; Path=/; Max-Age=0; Secure; SameSite=Lax`);
+    if (parent !== host) response.headers.append("Set-Cookie", `${name}=; Path=/; Domain=${parent}; Max-Age=0; Secure; SameSite=Lax`);
+  }
+  return response;
 }
 
 export const config = {
