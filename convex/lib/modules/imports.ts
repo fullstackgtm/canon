@@ -7,7 +7,11 @@ import type { ModuleScope } from "./scope.ts";
 export { importSetKey } from "./importKeys.ts";
 import { eventDefinitionsImport } from "../agents/importDefinitions";
 
-export type ImportDoc = { collection: string; key: string; parentKey?: string; createdAt?: number; data: Record<string, unknown> };
+/**
+ * A doc an import writes. `held`: it copies a doc of the same workspace that already held its company and person refs,
+ * so they pass as an update's held refs do (scope.ts checkData), with no action in front to admit them again.
+ */
+export type ImportDoc = { collection: string; key: string; parentKey?: string; createdAt?: number; held?: true; data: Record<string, unknown> };
 type ImportIdentity = {
   module: string;
   label: string;
