@@ -8,7 +8,7 @@ import { modelSettings } from "./lib/recipes";
 import { specGate } from "./lib/icps";
 import { normalizeDomain, accountIdFor } from "./lib/recordClient";
 import { explainGates } from "./lib/fitExplain";
-import { companyRow, missingFields, previewScore, researchArgs, runBelongsToOrg, prospectStatus } from "./lib/prospectResearch";
+import { audienceIcpIds, companyRow, missingFields, previewScore, researchArgs, runBelongsToOrg, prospectStatus } from "./lib/prospectResearch";
 import { createOnboardingRun } from "./programmaticOnboarding";
 import { normalizeDomain as researchDomain } from "./lib/researchPipeline";
 import { appUrl } from "./lib/runtimeConfig";
@@ -32,6 +32,20 @@ export const context = internalQuery({
     const fit = await modelSettings(ctx, user.orgId, "scoring.fit");
     const fields = await ctx.db.query("researchAgents").withIndex("by_orgId_and_slug", (q) => q.eq("orgId", user.orgId)).collect();
     return { canResearch: await allowed(ctx, user.orgId), gates: active.map((i) => specGate(i.key, i.spec, fit)), names: Object.fromEntries(active.map((i) => [i.key, i.name])), labels: Object.fromEntries(fields.map((f) => [`custom.${f.slug}`, f.label])) };
+  },
+});
+export const highlightSettings = query({
+  args: {},
+  handler: async (ctx) => {
+    const user = await getCurrentUser(ctx);
+    if (!user) throw new ConvexError("Not authenticated");
+    const active = (await readIcps(ctx, user.orgId)).filter(i => i.active);
+    const audiences = await ctx.db.query("audiences").withIndex("by_orgId_and_createdBy", q => q.eq("orgId", user.orgId).eq("createdBy", user._id)).collect();
+    const named = audiences.map(a => ({name: a.name, ids: audienceIcpIds(a)}));
+    return {hasAudiences: audiences.length > 0, icps: active.map(i => {
+      const names = named.filter(a => a.ids.includes(i.key)).map(a => a.name);
+      return {id: i.key, name: i.name, inMyAudiences: names.length > 0, audiences: names};
+    })};
   },
 });
 export const fitPreview = action({

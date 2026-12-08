@@ -68,7 +68,8 @@ const VIEW_SPEC = "{ filter: [{ field, op, value? }] (canon_list_records' gramma
 const TAM_FILTER = "filter?: { segmentId?, status?, ownerId?, minFit?, q?, icpId?, industry?: string[], country?: string[], employeeMin?, employeeMax?, sizeBand?: string[], region?: string[], traits?: { <segmentKey>: string[] } }";
 
 export const canonJobTools: CanonTool[] = [
-  groupTool("canon_prospect", "Preview workspace ICP fit without providers, start company-only prospect research, and read its progress.", {
+  groupTool("canon_prospect", "Read audience highlight settings, preview workspace ICP fit without providers, start company-only prospect research, and read its progress.", {
+    highlight_settings: q(api.prospectResearch.highlightSettings, "{} -> { icps: [{ id, name, inMyAudiences, audiences: string[] }], hasAudiences }; active workspace ICPs and audiences created by you; available to every member"),
     fit_preview: readAction(api.prospectResearch.fitPreview, "{ companies: [{ domain, name?, employees?, industry?, country?, authorTitle? }] } (max 25) -> { canResearch, results: [{ domain, status: fits|no|unknown, inCrm, accountId?, fit?, icps: [{ id, name }], reasons, missing }] }"),
     start_research: a(api.prospectResearch.startResearch, '{ domain, name?, employees?, industry?, country?, source: "x", handle?, postUrl?, evidence? } -> { runId, status, shareUrl, accountId, deduplicated }'),
     research_status: q(api.prospectResearch.researchStatus, "{ runId } -> { runId, domain, status: running|ready|failed, events: [{ at, text }], shareUrl, accountId, error?, summary? }; workspace-scoped"),

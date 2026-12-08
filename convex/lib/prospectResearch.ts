@@ -43,3 +43,11 @@ export function runBelongsToOrg(run: { orgId?: string } | null, orgId: string): 
 export function prospectStatus(status: string): "running" | "ready" | "failed" {
   return status === "completed" ? "ready" : status === "failed" ? "failed" : "running";
 }
+
+/** Only positive ICP membership predicates name an audience's target ICPs. */
+export function audienceIcpIds(audience: {filter: readonly {field: string; op: string; value?: unknown}[]; related?: readonly {filter: readonly {field: string; op: string; value?: unknown}[]}[]}): string[] {
+  return [...new Set([...audience.filter, ...(audience.related ?? []).flatMap(r => r.filter)].flatMap(c => {
+    if (c.field !== "accountIcpIds" || !["hasAny", "eq", "equals"].includes(c.op)) return [];
+    return (Array.isArray(c.value) ? c.value : [c.value]).filter((v): v is string => typeof v === "string");
+  }))];
+}
