@@ -364,3 +364,12 @@ test("canon_list_records answers records as the list has them, without the dashb
   const client = { action: async () => ({ rows: [{ id: "acc_1", version: 4, registerVersion: 2, values: {} }], total: 1, nextCursor: null }) } as never;
   assert.deepEqual(await tool.run(client, { object: "account" }), { rows: [{ id: "acc_1", version: 4, values: {} }], total: 1, nextCursor: null });
 });
+
+test("prospect highlight settings are an ungated workspace read with no arguments", async () => {
+  const tool = canonTools.find(t => t.name === "canon_prospect")!;
+  const f = fakeConvex();
+  const args = {action: "highlight_settings", args: {}};
+  assert.equal(tool.riskFor!(args), "read");
+  await tool.run(f.client, args);
+  assert.deepEqual(f.calls, [{kind: "query", name: "prospectResearch:highlightSettings", args: {}}]);
+});

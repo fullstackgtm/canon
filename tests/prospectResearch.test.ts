@@ -13,3 +13,9 @@ test("research status refuses unowned legacy runs and another workspace's run", 
   assert.equal(runBelongsToOrg({ orgId: "org-a" }, "org-a"), true);
   for (const run of [null, {}, { orgId: "org-b" }]) assert.equal(runBelongsToOrg(run, "org-a"), false);
 });
+
+import { audienceIcpIds } from "../convex/lib/prospectResearch.ts";
+test("audience ICP extraction includes related positive membership and ignores exclusions", () => {
+  assert.deepEqual(audienceIcpIds({filter: [{field: "accountIcpIds", op: "hasAny", value: ["a", "b", "a"]}, {field: "accountIcpIds", op: "neq", value: "c"}], related: [{filter: [{field: "accountIcpIds", op: "eq", value: "d"}, {field: "other", op: "hasAny", value: ["e"]}]}]}), ["a", "b", "d"]);
+  assert.deepEqual(audienceIcpIds({filter: [{field: "accountIcpIds", op: "hasAny", value: [null, 2]}]}), []);
+});

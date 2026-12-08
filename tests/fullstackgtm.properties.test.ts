@@ -704,3 +704,13 @@ test("prospect preview agrees with ICP gates and missing required fields never p
     }
   }, settings);
 });
+
+test("audience ICP extraction is duplicate-insensitive and exclusions never add targets", async () => {
+  const {audienceIcpIds} = await import("../convex/lib/prospectResearch.ts");
+  hegel.test(tc => {
+    const id = tc.draw(label), excluded = tc.draw(label);
+    const c = {field: "accountIcpIds", op: "hasAny", value: [id, id]};
+    assert.deepEqual(audienceIcpIds({filter: [c, c, {field: "accountIcpIds", op: "neq", value: excluded}]}), [id]);
+    assert.deepEqual(audienceIcpIds({filter: [], related: [{filter: [c]}]}), [id]);
+  }, settings);
+});
