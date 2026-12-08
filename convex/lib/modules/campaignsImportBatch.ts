@@ -11,18 +11,33 @@ export const ATTRIBUTION_COLLECTIONS = [
   "channels", "statuses", "rules", "settings", "campaigns", "members", "spend", "webEvents", "touches", "dealPeople", "credits",
 ] as const;
 const PAGE = 100;
+/** At most this many source docs read in one batch, so a run of docs left behind can't outgrow a mutation's reads. */
+const SCAN = 1000;
 
 /** One page of Attribution's docs in a collection, by key after `after` (scope.ts's moduleDocsPage). */
 export type AttributionPage = (collection: string, after: string | null, n: number) => Promise<Array<{ key: string; data: Record<string, unknown>; createdAt: number }>>;
 
-/** The import's next batch: up to 100 docs, collection by collection, and the cursor after them (null when done). */
-export async function attributionBatch(page: AttributionPage, cursor: string | null): Promise<{ docs: ImportDoc[]; cursor: string | null }> {
+/** Whether a deal a doc names is still live in the workspace (not deleted or archived). */
+export type LiveDeal = (id: string) => Promise<boolean>;
+/** The collections whose docs name a deal: a doc of a deal since deleted or archived stays behind, as Recount would drop it. */
+const OF_DEAL = new Set<string>(["dealPeople", "credits"]);
+
+/**
+ * The import's next batch: up to 100 docs, collection by collection, and the cursor after them (null when done). Each
+ * copies a doc Attribution already holds, so its company and person refs pass as held.
+ */
+export async function attributionBatch(page: AttributionPage, cursor: string | null, liveDeal: LiveDeal = async () => true): Promise<{ docs: ImportDoc[]; cursor: string | null }> {
   let { at, after }: { at: number; after: string | null } = cursor ? JSON.parse(cursor) : { at: 0, after: null };
   const docs: ImportDoc[] = [];
-  while (at < ATTRIBUTION_COLLECTIONS.length && docs.length < PAGE) {
+  let read = 0;
+  while (at < ATTRIBUTION_COLLECTIONS.length && docs.length < PAGE && read < SCAN) {
     const collection = ATTRIBUTION_COLLECTIONS[at], want = PAGE - docs.length;
     const rows = await page(collection, after, want);
-    for (const d of rows) docs.push({ collection, key: d.key, createdAt: d.createdAt, data: d.data });
+    read += rows.length;
+    for (const d of rows) {
+      if (OF_DEAL.has(collection) && !(await liveDeal(String(d.data.deal)))) continue;
+      docs.push({ collection, key: d.key, createdAt: d.createdAt, held: true, data: d.data });
+    }
     if (rows.length < want) [at, after] = [at + 1, null];
     else after = rows[rows.length - 1].key;
   }

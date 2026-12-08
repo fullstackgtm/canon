@@ -3436,7 +3436,8 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
         if (c.setOf && existing.parentKey !== d.parentKey) refuse(`${d.collection}'s import key belongs to another parent.`);
         continue;
       }
-      await insertDoc((ctx as MutationCtx).db, d.collection, d.data, d.parentKey, gen, { verb: `import ${name}` }, false, d.key, false, qualifiedSetImport, d.createdAt);
+      if (d.held) await checkData(d.collection, d.data, d.data);
+      await insertDoc((ctx as MutationCtx).db, d.collection, d.data, d.parentKey, gen, { verb: `import ${name}` }, !!d.held, d.key, false, qualifiedSetImport, d.createdAt);
     }
   }
 

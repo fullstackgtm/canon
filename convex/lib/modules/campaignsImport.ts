@@ -8,5 +8,9 @@ export { CAMPAIGNS_IMPORT } from "./campaignsImportBatch.ts";
 export const campaignsImport: ModuleImport = {
   module: CAMPAIGNS_MODULE,
   label: "Your Attribution data: channels, rules, campaigns, members, spend and credit",
-  batch: (ctx, orgId, cursor) => attributionBatch((collection, after, n) => moduleDocsPage(ctx, orgId, ATTRIBUTION_MODULE, collection, after, n), cursor),
+  batch: (ctx, orgId, cursor) => attributionBatch((collection, after, n) => moduleDocsPage(ctx, orgId, ATTRIBUTION_MODULE, collection, after, n), cursor, async (id) => {
+    const deal = ctx.db.normalizeId("deals", id);
+    const row = deal ? await ctx.db.get(deal) : null;
+    return !!row && row.orgId === orgId && row.archivedAt === undefined;
+  }),
 };
