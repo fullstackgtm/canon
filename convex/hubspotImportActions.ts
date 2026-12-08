@@ -47,6 +47,8 @@ type StepCtx = {
   ctx: ActionCtx; run: Run; client: HubspotImportClient; mappings: FieldMappings | undefined; rc: RecordClient;
   write: <T>(fn: () => Promise<T>) => Promise<T>;
   pipelines: () => Promise<HsPipeline[]>;
+  /** Stage ids this step already read one by one (labelUnlistedStages). */
+  lookedUpStages: Set<string>;
 };
 
 const PARTY_BATCH = 100;
@@ -251,6 +253,32 @@ const contactsRunner = (sc: StepCtx): PhaseRunner<HsRecord[]> => ({
   },
 });
 
+/**
+ * Deals can sit in stages the pipelines list leaves out (an archived or hidden pipeline's). Each such stage is read
+ * once by its id, and a found one becomes a labelled, inactive stage option, so the deal shows HubSpot's name.
+ */
+async function labelUnlistedStages(sc: StepCtx, listed: readonly HsPipeline[], records: readonly HsRecord[]) {
+  const known = new Set(listed.flatMap((p) => p.stages.map((s) => String(s.id))));
+  const missing = new Map<string, string>();
+  for (const r of records) {
+    const stage = r.properties.dealstage?.trim();
+    const pipeline = r.properties.pipeline?.trim();
+    if (stage && pipeline && !known.has(stage) && !sc.lookedUpStages.has(stage)) missing.set(stage, pipeline);
+  }
+  if (!missing.size) return;
+  const found: HsPipeline[] = [];
+  for (const [stage, pipeline] of missing) {
+    sc.lookedUpStages.add(stage);
+    const hit = await sc.client.dealStage(pipeline, stage);
+    if (hit?.label) found.push({ id: pipeline, label: pipeline, archived: true, stages: [{ ...hit, id: String(hit.id ?? stage) }] });
+  }
+  if (!found.length) return;
+  await sc.write(() => sc.ctx.runMutation(internal.hubspotImport.writePipelines, {
+    orgId: sc.run.orgId,
+    pipelines: found.map((p) => ({ id: p.id, label: p.label, archived: true, stages: p.stages.map((s) => ({ id: String(s.id), label: s.label, archived: s.archived })) })),
+  }));
+}
+
 const dealsRunner = (sc: StepCtx): PhaseRunner<HsRecord[]> => ({
   read: async (after) => {
     const page = await sc.client.page("deals", { after, associations: ["companies"], ...pageExtras(sc.run, "deal", [...hubspotProperties("deals", sc.mappings).split(","), "pipeline"]) });
@@ -258,7 +286,9 @@ const dealsRunner = (sc: StepCtx): PhaseRunner<HsRecord[]> => ({
   },
   async write(records) {
     const { ctx, run } = sc;
-    const stageClose = hubspotStageClose(await sc.pipelines());
+    const listed = await sc.pipelines();
+    const stageClose = hubspotStageClose(listed);
+    await labelUnlistedStages(sc, listed, records);
     const deals = records.map((r) => hubspotDeal(r, sc.mappings, stageClose));
     const accountMap = await accountMapOf(sc, deals.map((d) => d.accountId));
     const today = new Date().toISOString().split("T")[0];
@@ -564,6 +594,7 @@ export const step = internalAction({
       const sc: StepCtx = {
         ctx, run, client, mappings, rc: clientFor(ctx), write: concurrencyLimit(WRITE_CONCURRENCY),
         pipelines: () => (pipelines ??= client.dealPipelines()),
+        lookedUpStages: new Set(),
       };
       const absorb = (lane: LaneOut) => {
         done.push(...lane.progress);

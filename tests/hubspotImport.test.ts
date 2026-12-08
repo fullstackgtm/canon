@@ -63,6 +63,11 @@ test("HubSpot pipelines become Canon pipelines by stage id, and a re-run replace
   const stored = first.writes.map((w, i) => ({ id: `p${i}`, name: w.name, stages: w.stages, createdAt: i }));
   const again = planHubspotPipelines(first.options, stored, portal.pipelines);
   assert.deepEqual(again.writes.map((w) => [w.kind, w.kind === "replace" ? w.id : null, w.name]), [["replace", "p1", "Sales Pipeline"], ["replace", "p2", "Renewals"]]);
+  // An archived pipeline makes no Canon pipeline, but its deals' stage ids still read as HubSpot's labels.
+  const old = { id: "9", label: "2021 pipeline", archived: true, stages: [{ id: "55d3e52e-9fbe-416d-917a-b193f4a9d76b", label: "Contract Review", archived: false }] };
+  const withOld = planHubspotPipelines(stock, [], [...portal.pipelines, old]);
+  assert.deepEqual(withOld.options.find((o) => o.value === old.stages[0].id), { value: old.stages[0].id, label: "Contract Review", active: false });
+  assert.equal(withOld.writes.length, first.writes.length);
 });
 
 test("owners match members by email; a placeholder or a deactivated owner is not a member", () => {

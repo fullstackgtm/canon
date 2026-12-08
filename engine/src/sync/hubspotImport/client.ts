@@ -49,6 +49,8 @@ export class HubspotScopeError extends Error {
 export interface HubspotImportClient {
   owners(): Promise<HsOwner[]>;
   dealPipelines(): Promise<HsPipeline[]>;
+  /** One deal stage by its pipeline and id, archived ones included; null when HubSpot has no such stage. */
+  dealStage(pipelineId: string, stageId: string): Promise<HsStage | null>;
   /** One page of an object's records with these properties, and the history of `history` (HubSpot then pages by 50). */
   page(object: HsObject, opts: { after: string | null; properties: readonly string[]; history?: readonly string[]; associations?: readonly HsRecordObject[] }): Promise<HsPage>;
   /** An object's property definitions. */
@@ -121,6 +123,19 @@ export function createHubspotImportClient(o: HubspotClientOptions): HubspotImpor
     },
     async dealPipelines() {
       return (await call<{ results?: HsPipeline[] }>("pipelines", "/crm/v3/pipelines/deals")).results ?? [];
+    },
+    async dealStage(pipelineId, stageId) {
+      // HubSpot reads a live stage by default; an archived one only with archived=true.
+      const path = `/crm/v3/pipelines/deals/${encodeURIComponent(pipelineId)}/stages/${encodeURIComponent(stageId)}`;
+      for (const archived of [false, true]) {
+        try {
+          const stage = await call<HsStage>("pipelines", `${path}?archived=${archived}`);
+          return archived ? { ...stage, archived: true } : stage;
+        } catch (error) {
+          if (!(error instanceof Error && / 404 /.test(error.message))) throw error;
+        }
+      }
+      return null;
     },
     async page(object, opts) {
       const q = new URLSearchParams({ limit: String(opts.history?.length ? HISTORY_PAGE : PAGE), archived: "false" });

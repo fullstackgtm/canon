@@ -156,16 +156,19 @@ export function stageConfig(stage: HsPipeline["stages"][number]): StageConfig {
  * The deal stage options and pipeline rows that make Canon's pipelines HubSpot's: one Canon pipeline per HubSpot
  * pipeline, in HubSpot's order, each holding its stages by their HubSpot ids with HubSpot's labels. A Canon
  * pipeline that already holds one of a HubSpot pipeline's stages is that pipeline (a re-run replaces it); it keeps
- * any stage HubSpot no longer lists, since removing a stage would move its deals. As a first pipeline save does, an
+ * any stage HubSpot no longer lists, since removing a stage would move its deals. Archived pipelines' stages keep
+ * their labels as inactive options. As a first pipeline save does, an
  * org with none stored first stores its default, so Canon's default stays the default.
  */
 export function planHubspotPipelines(options: readonly PicklistOption[], stored: readonly StoredPipeline[], pipelines: readonly HsPipeline[]): { options: PicklistOption[]; writes: PipelineWrite[] } {
   const live = [...pipelines].filter((p) => !p.archived).sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0));
   const hsValues = new Set(live.flatMap((p) => p.stages.map((s) => String(s.id))));
   const next = [...options];
-  for (const p of live) {
+  // Every stage gets HubSpot's label, archived pipelines' too: their deals still hold those stage ids. Only live
+  // pipelines become Canon pipelines, so an archived pipeline's stages are labelled but inactive.
+  for (const p of pipelines) {
     for (const s of p.stages) {
-      const option = { value: String(s.id), label: s.label.trim().slice(0, 80) || String(s.id), active: !s.archived };
+      const option = { value: String(s.id), label: s.label.trim().slice(0, 80) || String(s.id), active: !s.archived && !p.archived };
       const i = next.findIndex((o) => o.value === option.value);
       if (i >= 0) next[i] = { ...next[i], label: option.label, active: option.active };
       else next.push(option);
