@@ -119,10 +119,13 @@ async function syncSingleRun(ctx: MutationCtx, run: Doc<"onboardingRuns">): Prom
   }
 }
 
-async function createOnboardingRun(
+export async function createOnboardingRun(
   ctx: MutationCtx,
   opts: {
     domain: string;
+    accountId?: string;
+    orgId?: Id<"organizations">;
+    requestedByUserId?: Id<"users">;
     leadCount?: number;
     maxLeadCount?: number;
     forceRefresh?: boolean;
@@ -261,6 +264,9 @@ async function createOnboardingRun(
     waitForBrief,
     status: "running",
     source: opts.source,
+    ...(opts.accountId ? { accountId: opts.accountId } : {}),
+    ...(opts.orgId ? { orgId: opts.orgId } : {}),
+    ...(opts.requestedByUserId ? { requestedByUserId: opts.requestedByUserId } : {}),
     sessionId,
     ...(briefSourceSessionId ? { briefSourceSessionId } : {}),
     sharePath,

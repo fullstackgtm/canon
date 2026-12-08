@@ -68,6 +68,11 @@ const VIEW_SPEC = "{ filter: [{ field, op, value? }] (canon_list_records' gramma
 const TAM_FILTER = "filter?: { segmentId?, status?, ownerId?, minFit?, q?, icpId?, industry?: string[], country?: string[], employeeMin?, employeeMax?, sizeBand?: string[], region?: string[], traits?: { <segmentKey>: string[] } }";
 
 export const canonJobTools: CanonTool[] = [
+  groupTool("canon_prospect", "Preview workspace ICP fit without providers, start company-only prospect research, and read its progress.", {
+    fit_preview: readAction(api.prospectResearch.fitPreview, "{ companies: [{ domain, name?, employees?, industry?, country?, authorTitle? }] } (max 25) -> { canResearch, results: [{ domain, status: fits|no|unknown, inCrm, accountId?, fit?, icps: [{ id, name }], reasons, missing }] }"),
+    start_research: a(api.prospectResearch.startResearch, '{ domain, name?, employees?, industry?, country?, source: "x", handle?, postUrl?, evidence? } -> { runId, status, shareUrl, accountId, deduplicated }'),
+    research_status: q(api.prospectResearch.researchStatus, "{ runId } -> { runId, domain, status: running|ready|failed, events: [{ at, text }], shareUrl, accountId, error?, summary? }; workspace-scoped"),
+  }),
   groupTool("canon_admin", "Read-only workspace administration. Requires permissions.manage (admins). Sensitive audit payloads are omitted.", { feedback: q(api.agentFeedback.list, "{} -> latest 50 feedback reports in this workspace"), audit_log: q(api.adminAudit.list, "{ paginationOpts: { numItems: 1..50, cursor: string | null }, actorId?, operation?: exact operation, start?, end?: epoch milliseconds } -> { page, isDone, continueCursor }; pass continueCursor for the next page, even when filters leave page empty") }),
   groupTool(
     "canon_records",

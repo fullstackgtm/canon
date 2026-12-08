@@ -687,3 +687,20 @@ test("an email lookup verifies at most three addresses, never one twice, and gue
     }, settings);
   } finally { if (old === undefined) delete process.env.TREG_PAID_CALLS; else process.env.TREG_PAID_CALLS = old; }
 });
+
+test("prospect preview agrees with ICP gates and missing required fields never pass", async () => {
+  const { previewScore } = await import("../convex/lib/prospectResearch.ts");
+  const { gatedFit } = await import("../convex/lib/icpGates.ts");
+  hegel.test((tc) => {
+    const present = () => tc.draw(gs.integers({ minValue: 0, maxValue: 1 })) === 1;
+    const row = { ...(present() ? { employees: tc.draw(gs.integers({ minValue: 0, maxValue: 1000 })) } : {}), ...(present() ? { country: "united states" } : {}), ...(present() ? { industry: "software development" } : {}), titles: [] };
+    const gates = Array.from({ length: tc.draw(gs.integers({ minValue: 1, maxValue: 4 })) }, (_, i): import("../convex/lib/recordContract.ts").IcpGate => ({ id: String(i), base: 10, max: 40, industries: present() ? { "software development": 10 } : {}, countries: present() ? { "united states": 10 } : {}, employees: present() ? [{ min: 50, max: 500, weight: 10 }] : [], excludeCountries: [], excludeIndustries: [], custom: present() ? [{ key: "custom.uses_product", values: ["true"] }] : [] }));
+    const score = gatedFit(row, gates, false);
+    const preview = previewScore(row, gates);
+    assert.equal(preview.status, "unknown" in score ? "unknown" : score.icpIds.length ? "fits" : "no");
+    for (const gate of gates) {
+      const missing = (Object.keys(gate.industries).length > 0 && !row.industry) || (Object.keys(gate.countries).length > 0 && !row.country) || (gate.employees.length > 0 && row.employees === undefined);
+      if (missing) assert.notEqual(previewScore(row, [gate]).status, "fits");
+    }
+  }, settings);
+});

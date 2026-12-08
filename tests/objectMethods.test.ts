@@ -558,9 +558,10 @@ function namers(pattern: RegExp): string[] {
 const WAYS_IN = { call: "mutation", callScoped: "action" } as const;
 /**
  * The surfaces that run a method through a way in: the MCP tool, the record API's method routes and a record page's
- * method button (pinned, or a row of its Actions & rules rail) all call objects.callScoped.
+ * method button (pinned, or a row of its Actions & rules rail) all call objects.callScoped. Prospect research logs
+ * its note on the account through callScoped too, as the member who clicked.
  */
-const SURFACES = ["src/app/api/v1/_methods.ts#callMethod", "src/app/mcp/_canonCallTool.ts#canonCallTool", "src/components/records/method-action.tsx#MethodAction"];
+const SURFACES = ["convex/prospectResearch.ts#startResearch", "src/app/api/v1/_methods.ts#callMethod", "src/app/mcp/_canonCallTool.ts#canonCallTool", "src/components/records/method-action.tsx#MethodAction"];
 const body = (name: string) => readFileSync("convex/objects.ts", "utf8").match(new RegExp(`(?:async function|export const) ${name}\\b[\\s\\S]*?\\n}\\)?;?\\n`))![0];
 
 test("every way to run a method passes admitMethod and admitRecord", async () => {
