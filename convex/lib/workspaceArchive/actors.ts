@@ -362,6 +362,14 @@ export const CENSUS: readonly Mechanism[] = [
     runs: ["internal.researchAgents.startDueRefreshes"],
   },
   {
+    key: "api-sources", does: "refresh every company or person an API source fills, on a schedule, as the admin who set it",
+    gate: "convex/apiSources.ts startDueRefreshes (refresh due, source enabled), refreshContext (the admin is still a member and may run it)",
+    arrives: "API sources carry a credential sealed with this deployment's key and never move",
+    imported: [],
+    here: [{ table: "apiSources", index: "by_orgId_and_object", open: (r) => r.refresh !== undefined }],
+    runs: ["internal.apiSources.startDueRefreshes"],
+  },
+  {
     key: "signals", does: "check job boards for account signals on a schedule",
     gate: "convex/signals.ts:129 (signalWatch due)",
     arrives: "the watch is this deployment's and never moves; found signals move as history",

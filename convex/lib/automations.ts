@@ -46,6 +46,18 @@ export function automationMarkOf(ref: string): AutomationMark | null {
   return m ? { ruleId: m[1], depth: Number(m[2]) } : null;
 }
 
+/**
+ * The rule behind a decision: a write-gate rule that accepts a rule's proposals (an API source's values, say) decides
+ * them in an entry of its own, whose facts still carry the rule's mark. When every fact it accepts carries one, the
+ * decision is that rule's write, at the deepest of their depths.
+ */
+function decidedMark(body: EntryBody | undefined): AutomationMark | null {
+  if (body?.kind !== "decide") return null;
+  const marks = body.decisions.filter((d) => d.status === "accepted").map((d) => automationMarkOf(d.fact.sourceRef));
+  if (!marks.length || marks.some((m) => m === null)) return null;
+  return (marks as AutomationMark[]).reduce((a, b) => (b.depth > a.depth ? b : a));
+}
+
 /** A dated past value an import carries (a CRM's history point, `…:history:…` or `hubspot-history:…`). */
 const isHistoryRef = (ref: string) => /(^|:)history:|^hubspot-history:/.test(ref);
 const INTEGRATION_SOURCES: ReadonlySet<string> = new Set(["salesforce", "hubspot", "import"]);
@@ -55,10 +67,10 @@ const INTEGRATION_SOURCES: ReadonlySet<string> = new Set(["salesforce", "hubspot
  * imports never do (their history least of all); an automated write does at
  * its rule's depth, never at MAX_DEPTH or beyond.
  */
-export function entryOrigin(source: EntrySource, actor: EntryActor): { ok: true; mark: AutomationMark | null; depth: number } | { ok: false; reason: string } {
+export function entryOrigin(source: EntrySource, actor: EntryActor, body?: EntryBody): { ok: true; mark: AutomationMark | null; depth: number } | { ok: false; reason: string } {
   if (INTEGRATION_SOURCES.has(source.kind) || actor.kind === "integration") return { ok: false, reason: "integration" };
   if (isHistoryRef(source.ref)) return { ok: false, reason: "history" };
-  const mark = automationMarkOf(source.ref);
+  const mark = automationMarkOf(source.ref) ?? decidedMark(body);
   if (mark && mark.depth >= MAX_DEPTH) return { ok: false, reason: "depth" };
   return { ok: true, mark, depth: mark ? mark.depth : 0 };
 }

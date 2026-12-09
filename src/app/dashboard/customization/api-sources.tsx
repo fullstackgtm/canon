@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useAction, useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
-import { Pencil, Plus, Trash2, X } from "lucide-react";
+import { Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
 import { apiMethodName } from "../../../../convex/lib/objects/methods";
@@ -86,14 +86,15 @@ export function ApiSources({ object, plural }: { object: "account" | "contact"; 
   const [draft, setDraft] = useState<Draft | null>(null);
   if (!data) return null;
   return (
-    <section className="mt-8">
+    <section id="api-sources" className="mt-8 scroll-mt-4">
       {confirmDialog}
       <div className="mb-3 flex items-start justify-between gap-3">
         <div>
           <h3 className="font-display text-lg font-semibold">Fields from an API</h3>
           <p className="max-w-prose text-sm text-muted-foreground">
             Canon calls an API for one record at a time and writes what it answers into fields of {plural.toLowerCase()}, with the request as each value&apos;s
-            evidence. Each source is a method of {plural.toLowerCase()}: add “Refresh from …” to a record page&apos;s action bar, or let an agent or the record API call it.
+            evidence. Each source is a method of {plural.toLowerCase()}: add “Refresh from …” to a record page&apos;s action bar, run it on rows you select in the
+            list, from an automation rule, or let an agent or the record API call it. Refresh every record now or on a schedule below.
           </p>
         </div>
         {!draft && <button type="button" className={btn} onClick={() => setDraft(blank())}><Plus className="h-3 w-3" /> New API source</button>}
@@ -110,6 +111,7 @@ export function ApiSources({ object, plural }: { object: "account" | "contact"; 
                 <td className="px-3 py-2">
                   <span className="font-medium">{s.name}</span>
                   <span className="ml-2 text-xs text-muted-foreground">{s.method} {hostOf(s.url)}{s.enabled ? "" : " · off"}</span>
+                  {s.enabled && <Refresh source={s} plural={plural} />}
                 </td>
                 <td className="px-3 py-2 text-xs">{s.fields.map((f) => f.label).join(", ")}</td>
                 <td className="px-3 py-2 font-mono text-xs">{apiMethodName(s.id)}</td>
@@ -142,6 +144,47 @@ export function ApiSources({ object, plural }: { object: "account" | "contact"; 
         </table>
       )}
     </section>
+  );
+}
+
+const SCHEDULES = [
+  { value: "off", label: "Not on a schedule" },
+  { value: "1", label: "Every day" },
+  { value: "7", label: "Every week" },
+  { value: "30", label: "Every 30 days" },
+];
+
+/** Refreshing every record a source covers: now, or on a schedule, and how the latest refresh went. */
+function Refresh({ source: s, plural }: { source: Source; plural: string }) {
+  const refreshAll = useMutation(api.apiSources.refreshAll);
+  const setSchedule = useMutation(api.apiSources.setSchedule);
+  const run = s.run;
+  const counts = run ? [
+    `${run.records} checked`, run.applied ? `${run.applied} updated` : null, run.skipped ? `${run.skipped} skipped (missing what the request needs)` : null,
+    run.failed ? `${run.failed} failed` : null,
+  ].filter(Boolean).join(", ") : "";
+  return (
+    <div className="mt-2 flex flex-col gap-1 text-xs">
+      <div className="flex flex-wrap items-center gap-1">
+        <button
+          type="button" className={btn} disabled={run?.running}
+          onClick={() => void refreshAll({ id: s.id }).then(() => toast.success(`Refreshing the ${plural.toLowerCase()} you see. Progress shows here.`)).catch((e) => toast.error(getErrorMessage(e)))}
+        >
+          <RefreshCw className={cn("h-3 w-3", run?.running && "animate-spin")} /> {run?.running ? "Refreshing…" : "Refresh all"}
+        </button>
+        <SelectField
+          aria-label={`Schedule for ${s.name}`} value={s.refreshEveryDays === null ? "off" : String(s.refreshEveryDays)} options={SCHEDULES} className="w-44"
+          onValueChange={(value) => void setSchedule({ id: s.id, everyDays: value === "off" ? null : Number(value) }).catch((e) => toast.error(getErrorMessage(e)))}
+        />
+      </div>
+      {run && (
+        <p role="status" className="text-muted-foreground">
+          {run.running ? "Running" : run.scheduled ? "Last scheduled refresh" : "Last refresh"} {new Date(run.startedAt).toLocaleString()}: {counts || "starting"}.
+          {run.error ? <span className="block text-destructive">{run.error}</span> : null}
+        </p>
+      )}
+      {s.nextRefreshAt !== null && <p className="text-muted-foreground">Next {new Date(s.nextRefreshAt).toLocaleString()}, as the admin who set the schedule. At most 5,000 records a run.</p>}
+    </div>
   );
 }
 

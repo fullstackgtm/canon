@@ -86,6 +86,8 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.apiSources.save": "an API source sends record fields to an outside host with a stored credential; an admin's call",
   "api.apiSources.setEnabled": "turning an API source on lets every caller send record fields to its host; an admin's call",
   "api.apiSources.remove": "an API source is an admin's definition of where record fields go; an admin removes it",
+  "api.apiSources.refreshAll": "refreshing every record sends each one's fields to the source's host as the admin who asks; an admin's call",
+  "api.apiSources.setSchedule": "a scheduled refresh sends every record's fields to the source's host as the admin who set it; an admin's call",
   "api.apiSourceActions.test": "trying an unsaved API source calls the host an admin is defining; it is part of defining the source",
   "api.connectors.createWebhook": "a signed webhook lets an outside system write the workspace's feeds and hands back its signing secret; a person's call",
   "api.connectors.rotateWebhook": "rotating a signed webhook's secret cuts off its sender and hands back a new secret; a person's call",

@@ -137,6 +137,9 @@ crons.interval("purge expired idempotency keys", { hours: 1 }, internal.apiIdemp
 // Self-hosted sign-in sessions past their expiry (convex/memberCredentials.ts).
 crons.interval("purge expired local sessions", { hours: 6 }, internal.memberCredentials.purgeExpiredLocalSessions, {});
 
+// API sources an admin set to refresh every record on a schedule (convex/apiSources.ts).
+crons.interval("start due API source refreshes", { hours: 1 }, internal.apiSources.startDueRefreshes, {});
+
 crons.interval("refresh mapped LinkedIn networks", { hours: 24 }, internal.linkedinNetworkMap.refresh, {});
 
 // Programmatic onboarding via @canoncrm X mentions: polls Owned Reads when X_BOT_USER_ID and X_BOT_BEARER_TOKEN are set.

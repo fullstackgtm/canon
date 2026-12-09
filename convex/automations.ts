@@ -45,7 +45,8 @@ import { isRegisterObject, listViewDef, type ListFilter, type ListRow } from "./
 import { may, withoutHidden } from "./lib/access";
 import { shardHeads } from "./ledgerFeed";
 import { asEntry, convexObjectStore, loadDef, recordVisibleTo, registerStreamOf, requireWritable, saveAsCaller, saveDealAsCaller, automationMethodArgs, automationMethodCost, automationMethodProblem, callAutomationMethod, checkAutomationMethod, requireAutomationJobRecord, runAutomationJob, type AutomationJob } from "./objects";
-import { admitManualRuleMethod, admitMethod, methodOf, methodsOf } from "./lib/objects/methods";
+import { admitManualRuleMethod, admitMethod, apiMethodName, apiSourceMethod, methodOf, methodsOf, parseApiMethodName } from "./lib/objects/methods";
+import { checkApiStep, enabledSources } from "./apiSources";
 import { mergedAwayEntity, mergedAwayMessage } from "./lib/mergedAway";
 import { DEAL_READ_ONLY, LEAD_READ_ONLY } from "./lib/objects/describe";
 import { attachTargets } from "./activityTargets";
@@ -333,7 +334,9 @@ async function checkSteps(ctx: QueryCtx, p: Principal, def: ResolvedObjectDef, s
       if (!coerced.ok) throw new ConvexError(coerced.errors.map((e) => e.message).join("; "));
     }
     if (a.kind === "create_record") shapeCreateValues(await createDefinition(ctx, p, a), def, a);
-    if (a.kind === "call_method") {
+    if (a.kind === "call_method" && parseApiMethodName(a.method) !== null) {
+      await checkApiStep(ctx, orgId, { access: p.access, member: p.user, agent: "automation" }, def.apiName, a.method, a.args ?? {}, a.maxCredits);
+    } else if (a.kind === "call_method") {
       const method = checkAutomationMethod(def.apiName, a.method, a.args ?? {}, { access: p.access, member: p.user, agent: "automation" }, a.maxCredits);
       const note = automationMethodCost(method, a.maxCredits);
       if (note && !notes?.includes(note)) notes?.push(note);
@@ -613,7 +616,10 @@ async function namesFor(ctx: QueryCtx, orgId: Id<"organizations">, object: strin
   const routing = await ctx.db.query("routingRules").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).take(50);
   return {
     ...(def ? { object: { label: def.label, fields: namedFields(def) }, related } : {}),
-    objects, methods: methodsOf(object).map(({ name, decl }) => ({ name, label: decl.label })),
+    objects, methods: [
+      ...methodsOf(object).map(({ name, decl }) => ({ name, label: decl.label })),
+      ...(await enabledSources(ctx, orgId, object)).map((s) => ({ name: apiMethodName(s.id), label: apiSourceMethod(s).label })),
+    ],
     members: (await workspaceMembers(ctx, orgId)).map((m) => ({ id: m.id, name: m.name })),
     teams: teams.map((t) => ({ id: t._id, name: t.name })),
     routingRules: routing.map((r) => ({ id: r._id, name: r.name })),
@@ -803,6 +809,12 @@ export const workspace = query({
           ...(m.decl.automationCredits ? { requiresCreditCap: true } : {}),
           ...(m.decl.args ? { args: jsonSchema(automationMethodArgs(m)) } : {}),
         }));
+      // An API source's method runs in the background, like a job: its call leaves Convex.
+      for (const source of await enabledSources(ctx, orgId, name)) {
+        const decl = apiSourceMethod(source);
+        if (admitMethod({ access: admin.access, member: admin.user, agent: "automation" }, { object: name, decl })) continue;
+        methods.push({ name: apiMethodName(source.id), label: decl.label, description: decl.description, latency: "job" as const, ...(decl.cost ? { cost: decl.cost } : {}) });
+      }
       objects.push({
         canCreate, methods,
         createFields: canCreate ? namedFields({ ...def, fields: createFields(admin, def) }).map((field) => ({
@@ -997,9 +1009,9 @@ export const fanout = internalMutation({
 
     async function consider(row: Doc<"ledgerEntries">) {
       if (row.redactedAt !== undefined) return;
-      const origin = entryOrigin(row.source, row.actor);
-      if (!origin.ok) return;
       const body = fromStored<EntryBody>(row.body);
+      const origin = entryOrigin(row.source, row.actor, body);
+      if (!origin.ok) return;
       for (const rule of rules) {
         if (rule.trigger.kind === "schedule") continue;
         if (rule.object !== row.object || row.observedAt < rule.activeSince || row.seq <= (rule.startSeqs[String(row.shard)] ?? 0)) continue;
@@ -1374,8 +1386,13 @@ export const step = internalMutation({
       await pause(ctx, rule, CREATOR_GONE);
       throw new ConvexError("The rule's creator is no longer a member of this workspace");
     }
-    if (action.kind === "call_method" && methodOf(run.object, action.method)?.decl.latency === "job") {
-      const method = checkAutomationMethod(run.object, action.method, action.args ?? {}, { access: p.access, member: p.user, agent: "automation" }, action.maxCredits);
+    // A job, or an API source's method (its call leaves Convex): the executor runs it in its action (objects.ts runAutomationJob).
+    const api = action.kind === "call_method" && parseApiMethodName(action.method) !== null;
+    if (action.kind === "call_method" && (api || methodOf(run.object, action.method)?.decl.latency === "job")) {
+      const caller = { access: p.access, member: p.user, agent: "automation" };
+      const method = api
+        ? { object: run.object, of: run.object as "account" | "contact", decl: apiSourceMethod(await checkApiStep(ctx, rule.orgId, caller, run.object, action.method, action.args ?? {}, action.maxCredits)) }
+        : checkAutomationMethod(run.object, action.method, action.args ?? {}, caller, action.maxCredits);
       const id = await requireAutomationJobRecord(ctx, p.user, p.access, method, run.streamId);
       const steps = run.steps.map((s, i) => i === index ? { ...s, attempts: s.attempts + 1, actionClaimedAt: now } : s);
       await ctx.db.patch(run._id, { steps, status: "running", leaseUntil: now + ACTION_LEASE_MS });
@@ -1687,7 +1704,7 @@ export const replayPage = internalQuery({
       out.through = row.observedAt;
       if (row.redactedAt !== undefined) continue;
       const body = fromStored<EntryBody>(row.body);
-      const origin = entryOrigin(row.source, row.actor);
+      const origin = entryOrigin(row.source, row.actor, body);
       if (!origin.ok) {
         // Only an entry that is the trigger's kind of change is worth saying was skipped.
         if (mayTrigger(args.trigger, def, row.version, body, row.source)) out.skipped.push({ reason: origin.reason === "depth" ? "depth" : "integration", at: row.observedAt });

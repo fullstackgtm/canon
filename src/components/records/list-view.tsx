@@ -6,7 +6,7 @@ import { PEOPLE_FILTER_PARAM, MODULE_RETURN_PARAM, jsonQueryValue, moduleFilterH
 import type { ViewFilter } from "../../../modules/kernel/reportValidators";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAction, useMutation, useQuery } from "convex/react";
-import { Archive, ArrowDown, ArrowUp, CalendarDays, Columns3, GitMerge, KanbanSquare, Rows3, Undo2, UserCheck } from "lucide-react";
+import { Archive, ArrowDown, ArrowUp, CalendarDays, Columns3, GitMerge, KanbanSquare, RefreshCw, Rows3, Undo2, UserCheck } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { indexObjectDef, type ObjectDef } from "../../../convex/lib/objects/registry";
@@ -481,6 +481,41 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
     }
   }, [selected, rows, bulk, bulkRegister, object, desc, reload]);
 
+  // An API source's method (convex/apiSources.ts) on each selected company or person, through objects.callScoped like a
+  // record page's button: the same admission, call and write gate, a few records at a time.
+  const callScoped = useAction(api.objects.callScoped);
+  const apiMethods = desc.register ? desc.methods.filter((m) => m.source === "api" && m.allowed) : [];
+  const refreshSelection = useCallback(async (method: { name: string; label: string }) => {
+    const onScreen = new Set((rows ?? []).map((r) => r.id));
+    const queue = [...selected].filter((id) => onScreen.has(id));
+    const total = queue.length;
+    if (!total) return;
+    setBusy(true);
+    const failed = new Map<string, string>();
+    let updated = 0;
+    try {
+      const worker = async () => {
+        for (let id = queue.shift(); id; id = queue.shift()) {
+          try {
+            const out = await callScoped({ object, id, method: method.name });
+            if (out.status === "invalid" || out.status === "conflict") failed.set(id, out.errors.map((e) => e.message).join("; "));
+            else if (out.status === "applied") updated++;
+          } catch (cause) {
+            failed.set(id, getErrorMessage(cause));
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: 4 }, worker));
+      const noun = total === 1 ? desc.label.toLowerCase() : desc.pluralLabel.toLowerCase();
+      if (failed.size) void toast.error(`${method.label}: ${total - failed.size} of ${total} ${noun} done, ${updated} updated. ${[...new Set(failed.values())].slice(0, 2).join(" ")}`);
+      else void toast.success(`${method.label}: ${total} ${noun} done, ${updated} updated`);
+      setSelected(new Set(failed.keys()));
+      await reload();
+    } finally {
+      setBusy(false);
+    }
+  }, [selected, rows, callScoped, object, desc, reload]);
+
   // A card moves through the record page's own edit (board-move.ts): the same validation, permissions and history.
   async function moveCard(field: string, row: ListRow, key: Scalar | null) {
     const out = await moveRecord({ write: (args) => write(args as never) }, { object: desc.apiName, register: desc.register, field }, row, key, crypto.randomUUID());
@@ -810,6 +845,11 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
               ) : (
                 <>
                   <BulkEdit fields={editable} team={team} busy={busy} onApply={(apiName, value) => void runOnSelection("update", { [apiName]: value })} />
+                  {apiMethods.map((m) => (
+                    <button key={m.name} type="button" disabled={busy} title={m.description} onClick={() => void refreshSelection(m)} className={btn}>
+                      <RefreshCw className="h-3 w-3" /> {m.label}
+                    </button>
+                  ))}
                   {desc.canDelete && <button
                     type="button"
                     disabled={busy}

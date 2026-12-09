@@ -379,6 +379,11 @@ function FieldLine({ object, field, canEdit, fields, sources }: { object: Modele
             {field.isName ? "Name" : field.kind === "standard" ? "Standard" : field.kind === "ai" ? "AI field" : "Custom"}
             {field.hidden ? " · hidden" : ""}
           </span>
+          {"apiSource" in field && field.apiSource && (
+            <a href="#api-sources" className="ml-2 border border-border px-1.5 py-0.5 text-xs hover:bg-muted" title={`${field.apiSource.name} writes this field when it runs${field.apiSource.enabled ? "" : " (turned off)"}`}>
+              From API: {field.apiSource.name}{field.apiSource.enabled ? "" : " (off)"}
+            </a>
+          )}
           {(field.required || field.rules?.length || field.unique || claiming || field.multiline) && !checks ? (
             <div className="mt-1 flex flex-wrap gap-1 text-xs">
               {field.required && <span className="border border-border px-1.5 py-0.5">Required</span>}

@@ -1138,3 +1138,19 @@ test("a contact job uses the approver’s scoped register and the person’s pri
   assert.deepEqual(runs(w).map((r) => r.status).sort(), ["done", "failed"]);
   assert.equal(runs(w).find((r) => r.status === "done")!.steps[0].detail, "Already has work email");
 });
+
+test("a write-gate rule's decision on a rule's proposals is that rule's write", () => {
+  // An API source run by a rule proposes through the write gate; the gate's auto-accept rule decides in an entry of its
+  // own (source "user", actor "rule"). Its facts still carry the rule's mark, so the rule never starts itself again.
+  const fact = (sourceRef: string) => ({ factId: `f:${sourceRef}`, fieldId: "custom.employees" as never, value: 12, sourceKind: "enrichment" as never, sourceRef, observedAt: 1, confidence: 1 });
+  const source = { kind: "user", ref: "rule:auto_accept+jev" } as never;
+  const actor = { kind: "rule", id: "auto_accept+jev" } as never;
+  const decide = (...refs: string[]) => ({ kind: "decide", decisions: refs.map((r) => ({ fact: fact(r), status: "accepted" as const })) }) as never;
+  const marked = entryOrigin(source, actor, decide("automation:rule1:1:enrichment:api:src1:acct1", "automation:rule1:2:enrichment:api:src1:acct1"));
+  assert.deepEqual(marked, { ok: true, mark: { ruleId: "rule1", depth: 2 }, depth: 2 });
+  // A person's own proposal accepted beside it is not the rule's: the decision starts rules as any edit does.
+  assert.deepEqual(entryOrigin(source, actor, decide("automation:rule1:1:enrichment:api:src1:acct1", "enrichment:api:src1:acct1")), { ok: true, mark: null, depth: 0 });
+  assert.deepEqual(entryOrigin(source, actor, decide("enrichment:api:src1:acct1")), { ok: true, mark: null, depth: 0 });
+  // At the chain's limit the decision starts nothing.
+  assert.equal(entryOrigin(source, actor, decide(`automation:rule1:${MAX_DEPTH}:enrichment:api:src1:acct1`)).ok, false);
+});
