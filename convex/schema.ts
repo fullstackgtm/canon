@@ -4788,10 +4788,19 @@ export default defineSchema({
     // Each mapped value: where it is in the reply, and the custom field it fills. A field's slug and type never change.
     fields: v.array(v.object({ slug: v.string(), label: v.string(), path: v.string(), type: v.union(v.literal("text"), v.literal("number"), v.literal("boolean")) })),
     enabled: v.boolean(),
+    // Refreshing every record: `refresh` repeats it every `everyDays` as the admin who set it (`by`), next at
+    // `nextRefreshAt`. `run` is the latest refresh of every record, running until `finishedAt`.
+    refresh: v.optional(v.object({ everyDays: v.number(), by: v.id("users") })),
+    nextRefreshAt: v.optional(v.number()),
+    run: v.optional(v.object({
+      startedAt: v.number(), by: v.id("users"), scheduled: v.boolean(), finishedAt: v.optional(v.number()),
+      records: v.number(), applied: v.number(), unchanged: v.number(), skipped: v.number(), failed: v.number(), error: v.optional(v.string()),
+    })),
     createdBy: v.id("users"),
     createdAt: v.number(),
     updatedAt: v.number(),
-  }).index("by_orgId_and_object", ["orgId", "object"]),
+  }).index("by_orgId_and_object", ["orgId", "object"])
+    .index("by_nextRefreshAt", ["nextRefreshAt"]),
 
   // Bounded, demo-only comparison journal. The chosen runtime stores Pi state in DO SQLite.
   piPrototypeLeases: defineTable({

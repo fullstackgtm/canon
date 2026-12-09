@@ -55,7 +55,7 @@ import { lineProblem, lineTotal, MAX_DEAL_LINES, orderedProducts } from "./lib/o
 import { createOnce, createdOrProposed } from "./lib/idempotency";
 import { admitRegisterIds, referenceErrors } from "./lib/recordReferences";
 import { admitManualRuleMethod, admitMethod, admitRecord, apiSourceMethod, callableMethodOf, describeApiMethod, describeRuleMethod, JOB_KINDS, methodOf, methodsOf, parseApiMethodName, parseRuleMethodName, type JobMethodKey, type Method, type MethodCaller, type MethodKey, type MethodObject, type MethodRecord, type MethodResult } from "./lib/objects/methods";
-import { enabledSources, runApiMethod, sourceOfMethod } from "./apiSources";
+import { enabledSources, runApiAutomationJob, runApiMethod, sourceOfMethod } from "./apiSources";
 import { isRecordRef, refsIn, valueProblems, type ObjectValidator } from "../modules/kernel/schema";
 import { targetObjectOf, type ActivityObject } from "./lib/activities";
 import { ACTIVITY_TARGETS_MAX } from "./lib/objects/associations";
@@ -1279,7 +1279,7 @@ export function checkAutomationMethod(object: string, name: string, args: Record
   return method;
 }
 
-export async function requireAutomationJobRecord(ctx: QueryCtx, user: Caller, access: Access, method: Method, streamId: Id<"canonEntities">): Promise<string> {
+export async function requireAutomationJobRecord(ctx: QueryCtx, user: Caller, access: Access, method: Pick<Method, "object" | "of" | "decl"> & Partial<Method>, streamId: Id<"canonEntities">): Promise<string> {
   if (!(await recordVisibleTo(ctx, access, user.orgId, streamId))) throw new ConvexError("Record not found");
   const caller = { access, member: user, agent: "automation" };
   const { object } = method;
@@ -1420,6 +1420,8 @@ export const admitAutomationJob = internalQuery({
 });
 
 export async function runAutomationJob(ctx: ActionCtx, job: AutomationJob): Promise<string> {
+  // An API source's method: its own admission and call (apiSources.ts), marked as the rule's write.
+  if (parseApiMethodName(job.method) !== null) return runApiAutomationJob(ctx, job);
   const { orgId, userId, maxCredits, mark, ...request } = job;
   const caller: ActionCaller | null = await ctx.runQuery(internal.dealPlays.principalCaller, { orgId, userId });
   if (!caller) throw new ConvexError("The rule's approver is no longer a workspace member");

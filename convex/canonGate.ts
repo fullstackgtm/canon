@@ -39,6 +39,7 @@ import { ID, accountExternalIds, contactExternalIds, normalizeDomain, normalizeE
 import { AGENT_SOURCES, CANON_PROPOSAL_OP, autoAcceptDecision, moduleOfSourceRef, needsVerification, ownershipGrid, type AutoAcceptRule, type OwnershipOverride } from "./lib/canon/gate";
 import { jevAsk, JEV_MODEL } from "./lib/segments/jev";
 import { declaredLabel, proposalSourceRefBase, provenanceOf, type Attribution } from "./lib/agents/attribution";
+import { automationRefPrefix, type AutomationMark } from "./lib/automations";
 import { describeActor, type ActorCache } from "./agents";
 import { accessFor, dealVisible, entitySight, principalAccess, querySees, sightAdmits, sightJudge, type PendingSight } from "./permissions";
 import { callerClient, principalClient, requireCaller } from "./records";
@@ -332,6 +333,11 @@ export async function submitProposalBatch(ctx: MutationCtx, args: {
    * not a new field. Other callers' first answer to a slug registers its field.
    */
   knownCustomOnly?: true;
+  /**
+   * Trusted callers only: the automation rule step that made this batch (an API source run by a rule). Its facts carry
+   * the rule's mark in their source ref, so the rule's own writes never start it again (lib/automations.ts entryOrigin).
+   */
+  automation?: AutomationMark;
 }) {
   {
     if (!args.facts.length) throw new ConvexError("A batch needs at least one fact");
@@ -389,7 +395,7 @@ export async function submitProposalBatch(ctx: MutationCtx, args: {
         .withIndex("by_entityId_attribute", (q) => q.eq("entityId", entityId as Id<"canonEntities">).eq("attribute", f.attribute)).first();
       const evidence = f.evidence?.slice(0, 4000);
       const result = await ingestObservations(store, {
-        orgId, entityId, entityType, sourceKind: args.sourceKind, sourceRefBase: proposalSourceRefBase(args.sourceKind, p, target.objectKey),
+        orgId, entityId, entityType, sourceKind: args.sourceKind, sourceRefBase: `${args.automation ? automationRefPrefix(args.automation) : ""}${proposalSourceRefBase(args.sourceKind, p, target.objectKey)}`,
         actor: p.actor, observedAt: now, patchPlanId, ownership,
         observations: [{ attribute: f.attribute, value, evidence, validFrom: f.validFrom, confidence: Math.min(1, Math.max(0, f.confidence ?? 0.5)) }],
       });

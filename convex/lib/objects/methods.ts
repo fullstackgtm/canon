@@ -378,7 +378,7 @@ export function admitMethod(caller: MethodCaller, { object, decl }: Pick<Method,
 }
 
 /** Whether the caller may run the method on this record, or why not. A record they do not see reads as missing. */
-export function admitRecord(caller: MethodCaller, { decl }: Method, record: MethodRecord | null): string | null {
+export function admitRecord(caller: MethodCaller, { decl }: Pick<Method, "decl"> & Partial<Method>, record: MethodRecord | null): string | null {
   if (!record?.seen) return "Record not found";
   if (decl.access.row === "owner" && record.ownerId !== caller.access.userId && !(decl.capability && holds(caller, decl.capability))) {
     return decl.capability ? `${refusal(decl.capability)}, and you don't own this record` : "Only the record's owner can do this";

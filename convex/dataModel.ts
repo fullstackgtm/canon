@@ -181,6 +181,14 @@ export const fields = query({
     const def = (MODELED_OBJECTS as readonly string[]).includes(args.object) || ext?.object ? resolveOrgObject(args.object, ext) : null;
     if (!def) return null;
     const customIds = new Set((ext?.customFields ?? []).map((f) => f.fieldId as string));
+    // The API source that fills each custom field (convex/apiSources.ts), by the field's api name.
+    const filledBy = new Map<string, { id: string; name: string; enabled: boolean }>();
+    if (args.object === "account" || args.object === "contact") {
+      const object = args.object;
+      for (const s of await ctx.db.query("apiSources").withIndex("by_orgId_and_object", (q) => q.eq("orgId", user.orgId).eq("object", object)).take(25)) {
+        for (const f of s.fields) filledBy.set(`custom.${f.slug}`, { id: s._id, name: s.name, enabled: s.enabled });
+      }
+    }
     const jobs = can(user, "dataModel.edit")
       ? (await ctx.db.query("backgroundJobs").withIndex("by_orgId_and_startedAt", (q) => q.eq("orgId", user.orgId)).order("desc").take(UNIQUE_JOBS_READ)).filter((j) => j.kind === "unique_field")
       : [];
@@ -191,6 +199,7 @@ export const fields = query({
         ...toStored(f), kind: !custom ? "standard" as const : builderOwns(f, ai) ? "custom" as const : "ai" as const, isName: f.fieldId === def.titleFieldId,
         /** The latest turn-on or turn-off of uniqueness: its progress, or why it was refused. */
         ...(check ? { uniqueCheck: { status: check.status, detail: check.detail ?? null, error: check.error ?? null } } : {}),
+        ...(filledBy.has(f.apiName) ? { apiSource: filledBy.get(f.apiName)! } : {}),
       };
     });
     return {

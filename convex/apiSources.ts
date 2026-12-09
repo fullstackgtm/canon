@@ -9,22 +9,25 @@
  *   and the reply's value as its evidence, as the caller who ran it. The source's auto-accept rule accepts it.
  */
 import { ConvexError, v } from "convex/values";
-import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { getCurrentUser, requireCap, requireUser } from "./lib";
+import { getCurrentUser, memberInOrg, requireCap, requireUser } from "./lib";
+import { principalAccess } from "./permissions";
 import { can, refusal } from "./lib/capabilities";
 import { sealedV } from "./lib/sealed";
 import { encryptForStorage } from "./lib/tokenHelpers";
 import { readPartyDef, registerTypedCustomFields } from "./canon";
 import { resolveObjectDef, STANDARD_OBJECTS } from "./lib/objects/registry";
-import { registerListDef } from "./lib/objects/listSpec";
+import { registerListDef, type RegisterListRow } from "./lib/objects/listSpec";
+import type { AutomationMark } from "./lib/automations";
 import { agentSlug } from "./lib/research/agentLoop";
 import { admitProposalTargets, proposedFactValidator, submitProposalBatch } from "./canonGate";
 import { apiSourceLabel } from "./lib/agents/attribution";
-import { parseApiMethodName, type MethodResult } from "./lib/objects/methods";
-import { callerClient, type ActionCaller } from "./records";
-import { API_FIELD_TYPES, API_SOURCE_LIMITS, isValuePath, recordVariables, requestProblem, type ApiRequestSpec } from "./lib/apiSources/request";
+import { admitMethod, apiSourceMethod, parseApiMethodName, type MethodCaller, type MethodResult } from "./lib/objects/methods";
+import { visibleIds } from "./lib/scopedRecordClient";
+import { callerClient, principalClient, type ActionCaller } from "./records";
+import { API_FIELD_TYPES, API_SOURCE_LIMITS, isValuePath, recordVariables, requestProblem, requestVariables, type ApiRequestSpec } from "./lib/apiSources/request";
 
 const MAX_SOURCES = 25;
 /** An API source's values are read by code from the reply, so the write gate's rule for them takes them as they are. */
@@ -56,6 +59,9 @@ const sourceView = (s: Doc<"apiSources">) => ({
   id: s._id, name: s.name, object: s.object, method: s.method, url: s.url, body: s.body ?? null, headers: s.headers,
   auth: s.auth ? { in: s.auth.in, name: s.auth.name, hint: s.auth.hint } : null,
   fields: s.fields.map((f) => ({ ...f, attribute: attributeOf(f.slug) })), enabled: s.enabled, updatedAt: s.updatedAt,
+  refreshEveryDays: s.refresh?.everyDays ?? null, nextRefreshAt: s.nextRefreshAt ?? null,
+  // A refresh that stopped without reporting (a crash, a deploy) reads as over, as refreshAll treats it: it can start again.
+  run: s.run ? { ...s.run, running: running(s, Date.now()) } : null,
 });
 
 /** A workspace's enabled sources for an object: what objects.describe lists as its methods. */
@@ -166,7 +172,11 @@ export const store = internalMutation({
     const now = Date.now();
     const doc = {
       orgId: user.orgId, name, object: args.object, method: args.method, url: spec.url, ...(body ? { body } : {}), headers, ...(auth ? { auth, authSecret } : {}),
-      fields, enabled: existing?.enabled ?? true, createdBy: existing?.createdBy ?? user._id, createdAt: existing?.createdAt ?? now, updatedAt: now,
+      fields, enabled: existing?.enabled ?? true,
+      // An edit keeps the source's schedule and its latest refresh: a refresh still running carries on with the new request.
+      ...(existing?.refresh ? { refresh: existing.refresh } : {}), ...(existing?.nextRefreshAt !== undefined ? { nextRefreshAt: existing.nextRefreshAt } : {}),
+      ...(existing?.run ? { run: existing.run } : {}),
+      createdBy: existing?.createdBy ?? user._id, createdAt: existing?.createdAt ?? now, updatedAt: now,
     };
     let id: Id<"apiSources">;
     if (existing) {
@@ -283,28 +293,35 @@ export const testContext = internalQuery({
 
 /** A method call's source, the record's variables and the stored credential, after objects.admitRole admitted the role. */
 export const callContext = internalQuery({
-  args: { object: objectV, method: v.string() },
-  handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
-    const source = await sourceOfMethod(ctx, user.orgId, args.object, args.method);
+  args: { orgId: v.id("organizations"), object: objectV, method: v.string() },
+  handler: async (ctx, args): Promise<CallContext> => {
+    const source = await sourceOfMethod(ctx, args.orgId, args.object, args.method);
     if (!source) throw new ConvexError(`${args.object} has no method ${args.method}; objects.describe lists its methods`);
-    return {
-      source: { id: source._id, name: source.name, spec: specOf(source), fields: source.fields },
-      sealed: source.authSecret ?? null,
-      variables: await variablesOf(ctx, user.orgId, args.object),
-    };
+    return contextOf(source, await variablesOf(ctx, args.orgId, args.object));
   },
 });
 
+type CallContext = {
+  source: { id: Id<"apiSources">; name: string; spec: ApiRequestSpec; fields: Doc<"apiSources">["fields"] };
+  sealed: string | null;
+  variables: Array<{ apiName: string; fieldId: string }>;
+};
+const contextOf = (source: Doc<"apiSources">, variables: CallContext["variables"]): CallContext => ({
+  source: { id: source._id, name: source.name, spec: specOf(source), fields: source.fields },
+  sealed: source.authSecret ?? null,
+  variables: variables.map(({ apiName, fieldId }) => ({ apiName, fieldId })),
+});
+
+const markV = v.object({ ruleId: v.string(), depth: v.number() });
+
 /** Propose a call's values through the write gate, as the caller, under the source's label. */
 export const submit = internalMutation({
-  args: { sourceId: v.id("apiSources"), facts: v.array(proposedFactValidator), admitted: v.array(v.string()) },
+  args: { orgId: v.id("organizations"), userId: v.id("users"), sourceId: v.id("apiSources"), facts: v.array(proposedFactValidator), admitted: v.array(v.string()), automation: v.optional(markV) },
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
     const source = await ctx.db.get(args.sourceId);
-    if (!source || source.orgId !== user.orgId || !source.enabled) throw new ConvexError("API source not found");
+    if (!source || source.orgId !== args.orgId || !source.enabled) throw new ConvexError("API source not found");
     const out = await submitProposalBatch(ctx, {
-      attribution: { kind: "user", orgId: user.orgId, userId: user._id, label: apiSourceLabel(source._id) },
+      attribution: { kind: "user", orgId: args.orgId, userId: args.userId, label: apiSourceLabel(source._id) },
       sourceKind: "enrichment",
       title: `${source.name}: ${args.facts.length} value${args.facts.length === 1 ? "" : "s"}`,
       reason: `API source "${source.name}"`,
@@ -313,6 +330,7 @@ export const submit = internalMutation({
       // Read by code from the reply (lib/apiSources/request.ts readPath), not by a model: exact.
       reads: args.facts.map(() => 1),
       knownCustomOnly: true,
+      ...(args.automation ? { automation: args.automation } : {}),
     });
     return { proposed: out.proposed, unchanged: out.unchanged, rejected: out.rejected.map((r) => ({ attribute: r.attribute, reason: r.reason })) };
   },
@@ -324,31 +342,258 @@ export type SourceCall = {
 } | { ok: false; display: string | null; error: string };
 
 /**
- * Run an `api_<id>` method on one company or person (objects.callScoped, after admitRole): read the record as the
- * caller sees it, call the source, and propose what it answered. `admitted` holds the record when the caller sees it.
+ * Run an `api_<id>` method on one company or person (objects.callScoped after admitRole, or an automation step after
+ * its approver was admitted): read the record as the caller sees it, call the source, and propose what it answered.
+ * `admitted` holds the record when the caller sees it. `automation`: the rule step running it, whose mark its facts carry.
  */
-export async function runApiMethod(ctx: ActionCtx, call: { object: Party; id: string; method: string }, caller: ActionCaller, admitted: readonly string[]): Promise<MethodResult> {
+export async function runApiMethod(ctx: ActionCtx, call: { object: Party; id: string; method: string }, caller: ActionCaller, admitted: readonly string[], automation?: AutomationMark): Promise<MethodResult> {
   if (!admitted.includes(call.id)) return { status: "invalid", id: call.id, errors: [{ message: "Record not found" }] };
-  const context: { source: { id: Id<"apiSources">; name: string; spec: ApiRequestSpec; fields: Doc<"apiSources">["fields"] }; sealed: string | null; variables: Array<{ apiName: string; fieldId: string }> } =
-    await ctx.runQuery(internal.apiSources.callContext, { object: call.object, method: call.method });
+  const context: CallContext = await ctx.runQuery(internal.apiSources.callContext, { orgId: caller.orgId as Id<"organizations">, object: call.object, method: call.method });
   const page = await callerClient(ctx, caller).listRegister(caller.orgId, call.object, { filter: [{ field: "id", op: "eq", value: call.id }], limit: 1 });
   const row = page.rows[0];
   if (!row) return { status: "invalid", id: call.id, errors: [{ message: "Record not found" }] };
+  return runOnRow(ctx, context, call.object, row, caller, automation);
+}
+
+/** Call the source for one register row the caller sees, and propose what it answered as the caller. */
+async function runOnRow(ctx: ActionCtx, context: CallContext, object: Party, row: RegisterListRow, caller: ActionCaller, automation?: AutomationMark): Promise<MethodResult> {
   const result: SourceCall = await ctx.runAction(internal.apiSourceActions.callSource, {
     name: context.source.name, spec: { ...context.source.spec, headers: [...context.source.spec.headers] }, fields: context.source.fields,
     vars: recordVariables(row, context.variables), ...(context.sealed ? { sealed: context.sealed } : {}),
   });
-  if (!result.ok) return { status: "invalid", id: call.id, errors: [{ message: result.error }] };
+  if (!result.ok) return { status: "invalid", id: row.id, errors: [{ message: result.error }] };
   const facts = result.values.filter((x) => x.value !== null && x.evidence !== null).map((x) => ({
-    entityType: call.object, recordId: call.id, attribute: attributeOf(x.slug), value: x.value as string | number | boolean, evidence: x.evidence!, confidence: 1,
+    entityType: object, recordId: row.id, attribute: attributeOf(x.slug), value: x.value as string | number | boolean, evidence: x.evidence!, confidence: 1,
   }));
   const shown = result.values.map(({ label, path, value, reason }) => ({ label, path, value, reason }));
-  if (!facts.length) return { status: "unchanged", id: call.id, value: { request: `${result.method} ${result.display}`, status: result.status, values: shown, proposed: 0 } };
-  const targets = await admitProposalTargets(ctx, caller.orgId as Id<"organizations">, caller.userId as Id<"users">, facts);
+  if (!facts.length) return { status: "unchanged", id: row.id, value: { request: `${result.method} ${result.display}`, status: result.status, values: shown, proposed: 0 } };
+  const orgId = caller.orgId as Id<"organizations">, userId = caller.userId as Id<"users">;
+  const targets = await admitProposalTargets(ctx, orgId, userId, facts);
   const out: { proposed: number; unchanged: number; rejected: Array<{ attribute: string; reason: string }> } =
-    await ctx.runMutation(internal.apiSources.submit, { sourceId: context.source.id, facts, admitted: targets });
+    await ctx.runMutation(internal.apiSources.submit, { orgId, userId, sourceId: context.source.id, facts, admitted: targets, ...(automation ? { automation } : {}) });
   return {
-    status: out.proposed ? "applied" : "unchanged", id: call.id,
+    status: out.proposed ? "applied" : "unchanged", id: row.id,
     value: { request: `${result.method} ${result.display}`, status: result.status, values: shown, ...out },
   };
+}
+
+/** An automation step's summary of a run (automations.execute records it as the step's detail). */
+export function apiStepDetail(name: string, result: MethodResult): string {
+  if (result.status === "invalid") throw new ConvexError(result.errors.map((e) => e.message).join("; "));
+  const value = (result as { value?: { proposed?: number; rejected?: unknown[] } }).value;
+  const rejected = value?.rejected?.length ?? 0;
+  if (result.status === "applied") return `Refreshed from ${name}: ${value?.proposed ?? 0} value${value?.proposed === 1 ? "" : "s"} recorded${rejected ? `, ${rejected} refused` : ""}`;
+  return `Refreshed from ${name}: nothing changed${rejected ? `, ${rejected} refused` : ""}`;
+}
+
+// ───────────────────────────── Refreshing every record ─────────────────────────────
+//
+// An admin refreshes every company or person a source covers, now or on a schedule. A refresh runs the source's method
+// on each record the admin who started it sees, as that admin, a page at a time; it is the same call a record page makes.
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+export const REFRESH_EVERY_DAYS = [1, 7, 30] as const;
+/** Records a refresh reaches, so a large workspace's run ends; the rest wait for the next. */
+export const REFRESH_MAX_RECORDS = 5000;
+const REFRESH_PAGE = 50;
+const REFRESH_PARALLEL = 4;
+/** A run that has not reported for this long stopped (a crash, a deploy): another may start. */
+const RUN_STALE_MS = 2 * 60 * 60 * 1000;
+
+const running = (s: Doc<"apiSources">, now: number) => s.run !== undefined && s.run.finishedAt === undefined && s.run.startedAt > now - RUN_STALE_MS;
+
+async function startRun(ctx: MutationCtx, source: Doc<"apiSources">, by: Id<"users">, scheduled: boolean, now: number) {
+  await ctx.db.patch(source._id, { run: { startedAt: now, by, scheduled, records: 0, applied: 0, unchanged: 0, skipped: 0, failed: 0 } });
+  await ctx.scheduler.runAfter(0, internal.apiSources.refreshPage, { sourceId: source._id, startedAt: now });
+}
+
+/** Refresh every record now, as the admin who asks. */
+export const refreshAll = mutation({
+  args: { id: v.id("apiSources") },
+  handler: async (ctx, args) => {
+    const user = await requireCap(ctx, "dataModel.edit");
+    const source = await ownSource(ctx, user, args.id);
+    if (!source.enabled) throw new ConvexError("Turn the source on first");
+    const now = Date.now();
+    if (running(source, now)) throw new ConvexError("A refresh of every record is already running");
+    await startRun(ctx, source, user._id, false, now);
+    await ctx.db.insert("operationAuditLog", { orgId: user.orgId, userId: user._id, verb: "do", operation: "api_source.refresh", status: "applied", details: { id: source._id, name: source.name }, createdAt: now });
+    return null;
+  },
+});
+
+/** Refresh every record every `everyDays` days as the admin who sets it, or never (null). */
+export const setSchedule = mutation({
+  args: { id: v.id("apiSources"), everyDays: v.union(v.null(), v.number()) },
+  handler: async (ctx, args) => {
+    const user = await requireCap(ctx, "dataModel.edit");
+    const source = await ownSource(ctx, user, args.id);
+    if (args.everyDays !== null && !(REFRESH_EVERY_DAYS as readonly number[]).includes(args.everyDays)) throw new ConvexError(`Refresh every ${REFRESH_EVERY_DAYS.join(", ")} days, or never`);
+    const now = Date.now();
+    if (args.everyDays === null) await ctx.db.patch(source._id, { refresh: undefined, nextRefreshAt: undefined, updatedAt: now });
+    else await ctx.db.patch(source._id, { refresh: { everyDays: args.everyDays, by: user._id }, nextRefreshAt: now + args.everyDays * DAY_MS, updatedAt: now });
+    await ctx.db.insert("operationAuditLog", { orgId: user.orgId, userId: user._id, verb: "do", operation: "api_source.schedule", status: "applied", details: { id: source._id, everyDays: args.everyDays }, createdAt: now });
+    return null;
+  },
+});
+
+/** The cron's hourly turn: start each scheduled refresh that is due, as the admin who scheduled it. */
+export const startDueRefreshes = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const now = Date.now();
+    const due = await ctx.db.query("apiSources").withIndex("by_nextRefreshAt", (q) => q.gt("nextRefreshAt", 0).lte("nextRefreshAt", now)).take(50);
+    for (const source of due) {
+      if (!source.refresh) {
+        await ctx.db.patch(source._id, { nextRefreshAt: undefined });
+        continue;
+      }
+      await ctx.db.patch(source._id, { nextRefreshAt: now + source.refresh.everyDays * DAY_MS });
+      if (source.enabled && !running(source, now)) await startRun(ctx, source, source.refresh.by, true, now);
+    }
+    return null;
+  },
+});
+
+/**
+ * What a refresh page needs: the source, and the admin it runs as, admitted again now (still a member, still allowed to
+ * write the source's fields). Null when the run was replaced or the source deleted.
+ */
+export const refreshContext = internalQuery({
+  args: { sourceId: v.id("apiSources"), startedAt: v.number() },
+  handler: async (ctx, args): Promise<null | { context: CallContext; object: Party; caller: ActionCaller } | { refused: string }> => {
+    const source = await ctx.db.get(args.sourceId);
+    if (!source || source.run?.startedAt !== args.startedAt || source.run.finishedAt !== undefined) return null;
+    if (!source.enabled) return { refused: "The source was turned off" };
+    const user = await memberInOrg(ctx, source.run.by, source.orgId);
+    const access = user ? (await principalAccess(ctx, source.orgId, [user._id]))?.[0] : undefined;
+    if (!user || !access) return { refused: "The admin who started it is no longer a member of this workspace" };
+    if (!can(user, "dataModel.edit")) return { refused: `${user.name ?? "The admin who started it"} can no longer change the data model` };
+    const refused = admitMethod({ access, member: user, agent: null }, { object: source.object, decl: apiSourceMethod(source) });
+    if (refused) return { refused };
+    return {
+      context: contextOf(source, await variablesOf(ctx, source.orgId, source.object)), object: source.object,
+      caller: { orgId: source.orgId, userId: user._id, name: user.name, role: user.role, ...(user.capabilities ? { capabilities: user.capabilities } : {}), access },
+    };
+  },
+});
+
+export const recordRefresh = internalMutation({
+  args: {
+    sourceId: v.id("apiSources"), startedAt: v.number(), done: v.boolean(), error: v.optional(v.string()),
+    records: v.number(), applied: v.number(), unchanged: v.number(), skipped: v.number(), failed: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const source = await ctx.db.get(args.sourceId);
+    if (!source?.run || source.run.startedAt !== args.startedAt || source.run.finishedAt !== undefined) return false;
+    const run = source.run;
+    await ctx.db.patch(source._id, { run: {
+      ...run, records: run.records + args.records, applied: run.applied + args.applied, unchanged: run.unchanged + args.unchanged,
+      skipped: run.skipped + args.skipped, failed: run.failed + args.failed,
+      ...(args.error && !run.error ? { error: args.error.slice(0, 300) } : {}), ...(args.done ? { finishedAt: Date.now() } : {}),
+    } });
+    return true;
+  },
+});
+
+/** One page of a refresh: the next records the admin sees, each run through the source, then the page after. */
+export const refreshPage = internalAction({
+  args: { sourceId: v.id("apiSources"), startedAt: v.number(), cursor: v.optional(v.string()), seen: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const base = { sourceId: args.sourceId, startedAt: args.startedAt };
+    const tally = { records: 0, applied: 0, unchanged: 0, skipped: 0, failed: 0 };
+    const got: Awaited<ReturnType<typeof refreshContextOf>> = await refreshContextOf(ctx, args.sourceId, args.startedAt);
+    if (got === null) return null;
+    if ("refused" in got) {
+      await ctx.runMutation(internal.apiSources.recordRefresh, { ...base, ...tally, done: true, error: got.refused });
+      return null;
+    }
+    const seen = args.seen ?? 0;
+    let error: string | undefined;
+    let next: string | null = null;
+    try {
+      const page = await principalClient(ctx, got.caller.orgId, [got.caller.access]).listRegister(got.caller.orgId, got.object, {
+        limit: Math.min(REFRESH_PAGE, REFRESH_MAX_RECORDS - seen), ...(args.cursor ? { cursor: args.cursor } : {}),
+      });
+      next = page.nextCursor;
+      const rows = [...page.rows];
+      const needs = requestVariables(got.context.source.spec);
+      const worker = async () => {
+        for (let row = rows.shift(); row; row = rows.shift()) {
+          tally.records++;
+          // A record without what the request names (a company with no domain) has nothing to ask the API.
+          const vars = recordVariables(row, got.context.variables);
+          if (!needs.every((n) => vars[n]?.trim())) {
+            tally.skipped++;
+            continue;
+          }
+          try {
+            const out = await runOnRow(ctx, got.context, got.object, row, got.caller);
+            if (out.status === "applied") tally.applied++;
+            else if (out.status === "invalid") {
+              tally.failed++;
+              error ??= `${row.title || row.id}: ${out.errors.map((e) => e.message).join("; ")}`;
+            } else tally.unchanged++;
+          } catch (cause) {
+            tally.failed++;
+            error ??= `${row.title || row.id}: ${cause instanceof ConvexError && typeof cause.data === "string" ? cause.data : cause instanceof Error ? cause.message : "failed"}`;
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: REFRESH_PARALLEL }, worker));
+    } catch (cause) {
+      error ??= cause instanceof Error ? cause.message : "The records could not be read";
+      next = null;
+    }
+    const total = seen + tally.records;
+    const done = next === null || total >= REFRESH_MAX_RECORDS;
+    const kept: boolean = await ctx.runMutation(internal.apiSources.recordRefresh, {
+      ...base, ...tally, done, ...(error ? { error } : {}),
+    });
+    if (kept && !done) await ctx.scheduler.runAfter(0, internal.apiSources.refreshPage, { ...base, cursor: next!, seen: total });
+    return null;
+  },
+});
+
+const refreshContextOf = (ctx: ActionCtx, sourceId: Id<"apiSources">, startedAt: number): Promise<null | { context: CallContext; object: Party; caller: ActionCaller } | { refused: string }> =>
+  ctx.runQuery(internal.apiSources.refreshContext, { sourceId, startedAt });
+
+// ───────────────────────────── In automation rules ─────────────────────────────
+
+/**
+ * An automation step that runs an API source's method (automations.ts checkSteps when a rule is saved, step when it
+ * runs): the source is one of the object's enabled sources, the step names no arguments or credit cap, and the rule's
+ * approver may run it as an automation (admitMethod on the source's own declaration).
+ */
+export async function checkApiStep(ctx: QueryCtx, orgId: Id<"organizations">, caller: MethodCaller, object: string, method: string, args: Record<string, unknown>, maxCredits?: number): Promise<Doc<"apiSources">> {
+  const source = await sourceOfMethod(ctx, orgId, object, method);
+  if (!source) throw new ConvexError(`${object} has no method ${method}: the API source was deleted or turned off`);
+  if (Object.keys(args).length) throw new ConvexError(`${apiSourceMethod(source).label} takes no arguments`);
+  if (maxCredits !== undefined) throw new ConvexError("This method does not use a workspace credit cap");
+  const refused = admitMethod(caller, { object, decl: apiSourceMethod(source) });
+  if (refused) throw new ConvexError(refused);
+  return source;
+}
+
+/** The step admitted again as the rule's approver, right before its call: the source's name for the step's detail. */
+export const admitAutomationStep = internalQuery({
+  args: { orgId: v.id("organizations"), userId: v.id("users"), object: v.string(), method: v.string(), args: v.record(v.string(), v.any()), maxCredits: v.optional(v.number()) },
+  handler: async (ctx, a): Promise<string> => {
+    const user = await memberInOrg(ctx, a.userId, a.orgId);
+    const access = user ? (await principalAccess(ctx, a.orgId, [a.userId]))?.[0] : undefined;
+    if (!user || !access) throw new ConvexError("The rule's approver is no longer a workspace member");
+    return (await checkApiStep(ctx, a.orgId, { access, member: user, agent: "automation" }, a.object, a.method, a.args, a.maxCredits)).name;
+  },
+});
+
+/** Run an automation step's API method on its record, as the rule's approver, marked as the rule's write. */
+export async function runApiAutomationJob(ctx: ActionCtx, job: { orgId: Id<"organizations">; userId: Id<"users">; object: string; method: string; id: string; args: Record<string, unknown>; maxCredits?: number; mark: AutomationMark }): Promise<string> {
+  if (job.object !== "account" && job.object !== "contact") throw new ConvexError(`${job.object} has no method ${job.method}`);
+  const caller: ActionCaller | null = await ctx.runQuery(internal.dealPlays.principalCaller, { orgId: job.orgId, userId: job.userId });
+  if (!caller) throw new ConvexError("The rule's approver is no longer a workspace member");
+  const name: string = await ctx.runQuery(internal.apiSources.admitAutomationStep, {
+    orgId: job.orgId, userId: job.userId, object: job.object, method: job.method, args: job.args, ...(job.maxCredits !== undefined ? { maxCredits: job.maxCredits } : {}),
+  });
+  const admitted = await visibleIds(principalClient(ctx, job.orgId, [caller.access]), job.orgId, job.object, [job.id]);
+  return apiStepDetail(name, await runApiMethod(ctx, { object: job.object, id: job.id, method: job.method }, caller, [...admitted], job.mark));
 }
