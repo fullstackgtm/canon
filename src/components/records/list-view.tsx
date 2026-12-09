@@ -12,6 +12,7 @@ import type { Id } from "../../../convex/_generated/dataModel";
 import { indexObjectDef, type ObjectDef } from "../../../convex/lib/objects/registry";
 import { FILTERS_MAX, listColumns, type ListRow, type ListSort, type Scalar } from "../../../convex/lib/objects/listSpec";
 import { BOARD_FIELD_TYPES, BULK_MAX, collapseDayFilters, dayColumnsOf, expandDayFilters, omitUnavailableFilters, runBulk, viewGroupOf, type ViewGroup } from "../../../convex/lib/objects/views";
+import { REFRESH_SELECTION_MAX } from "../../../convex/lib/apiSources/pool";
 import { PEOPLE_FILTER_RELATIONS, relatedPeopleField, type PeopleFilterDefs } from "../../../convex/lib/objects/peopleFilters";
 import { groupKeyKind } from "../../../convex/lib/objects/reportSpec";
 import { REPORT_BUCKETS } from "../../../modules/kernel/reportLanguage";
@@ -481,36 +482,34 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
     }
   }, [selected, rows, bulk, bulkRegister, object, desc, reload]);
 
-  // An API source's method (convex/apiSources.ts) on each selected company or person, through objects.callScoped like a
-  // record page's button: the same admission, call and write gate, a few records at a time.
+  // An API source's method (convex/apiSources.ts) on the selected companies or people: objects.callScoped with their
+  // ids, the method a record page's button runs, as the member, a few records at a time on the server.
   const callScoped = useAction(api.objects.callScoped);
-  const apiMethods = desc.register ? desc.methods.filter((m) => m.source === "api" && m.allowed) : [];
+  const apiMethods = desc.register && (object === "account" || object === "contact") ? desc.methods.filter((m) => m.source === "api" && m.allowed) : [];
   const refreshSelection = useCallback(async (method: { name: string; label: string }) => {
+    if (object !== "account" && object !== "contact") return;
     const onScreen = new Set((rows ?? []).map((r) => r.id));
-    const queue = [...selected].filter((id) => onScreen.has(id));
-    const total = queue.length;
-    if (!total) return;
+    const ids = [...selected].filter((id) => onScreen.has(id));
+    if (!ids.length) return;
     setBusy(true);
-    const failed = new Map<string, string>();
-    let updated = 0;
     try {
-      const worker = async () => {
-        for (let id = queue.shift(); id; id = queue.shift()) {
-          try {
-            const out = await callScoped({ object, id, method: method.name });
-            if (out.status === "invalid" || out.status === "conflict") failed.set(id, out.errors.map((e) => e.message).join("; "));
-            else if (out.status === "applied") updated++;
-          } catch (cause) {
-            failed.set(id, getErrorMessage(cause));
-          }
-        }
-      };
-      await Promise.all(Array.from({ length: 4 }, worker));
-      const noun = total === 1 ? desc.label.toLowerCase() : desc.pluralLabel.toLowerCase();
-      if (failed.size) void toast.error(`${method.label}: ${total - failed.size} of ${total} ${noun} done, ${updated} updated. ${[...new Set(failed.values())].slice(0, 2).join(" ")}`);
-      else void toast.success(`${method.label}: ${total} ${noun} done, ${updated} updated`);
-      setSelected(new Set(failed.keys()));
+      const out = { records: 0, applied: 0, skipped: 0, failed: 0, error: undefined as string | undefined, failedIds: [] as string[] };
+      for (let i = 0; i < ids.length; i += REFRESH_SELECTION_MAX) {
+        const result = await callScoped({ object, method: method.name, ids: ids.slice(i, i + REFRESH_SELECTION_MAX) });
+        if (result.status !== "done") throw new Error(result.status === "invalid" || result.status === "conflict" ? result.errors.map((e) => e.message).join("; ") : `Refresh answered ${result.status}`);
+        const part = result.value as typeof out;
+        out.records += part.records; out.applied += part.applied; out.skipped += part.skipped; out.failed += part.failed;
+        out.error ??= part.error;
+        out.failedIds.push(...part.failedIds);
+      }
+      const noun = out.records === 1 ? desc.label.toLowerCase() : desc.pluralLabel.toLowerCase();
+      const skipped = out.skipped ? `, ${out.skipped} skipped (missing what the request needs)` : "";
+      if (out.failed) void toast.error(`${method.label}: ${out.records - out.failed} of ${out.records} ${noun} done, ${out.applied} updated${skipped}. ${out.error ?? ""}`);
+      else void toast.success(`${method.label}: ${out.records} ${noun} done, ${out.applied} updated${skipped}`);
+      setSelected(new Set(out.failedIds));
       await reload();
+    } catch (cause) {
+      void toast.error(`${method.label}: ${getErrorMessage(cause)}`);
     } finally {
       setBusy(false);
     }

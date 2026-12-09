@@ -184,6 +184,7 @@ import type * as lib_agents_slack from "../lib/agents/slack.js";
 import type * as lib_agents_standing from "../lib/agents/standing.js";
 import type * as lib_agents_webhook from "../lib/agents/webhook.js";
 import type * as lib_agents_webhookRoute from "../lib/agents/webhookRoute.js";
+import type * as lib_apiSources_pool from "../lib/apiSources/pool.js";
 import type * as lib_apiSources_request from "../lib/apiSources/request.js";
 import type * as lib_applyThroughPackage from "../lib/applyThroughPackage.js";
 import type * as lib_artifactVersioning from "../lib/artifactVersioning.js";
@@ -914,6 +915,7 @@ declare const fullApi: ApiFromModules<{
   "lib/agents/standing": typeof lib_agents_standing;
   "lib/agents/webhook": typeof lib_agents_webhook;
   "lib/agents/webhookRoute": typeof lib_agents_webhookRoute;
+  "lib/apiSources/pool": typeof lib_apiSources_pool;
   "lib/apiSources/request": typeof lib_apiSources_request;
   "lib/applyThroughPackage": typeof lib_applyThroughPackage;
   "lib/artifactVersioning": typeof lib_artifactVersioning;

@@ -363,7 +363,7 @@ export const CENSUS: readonly Mechanism[] = [
   },
   {
     key: "api-sources", does: "refresh every company or person an API source fills, on a schedule, as the admin who set it",
-    gate: "convex/apiSources.ts startDueRefreshes (refresh due, source enabled), refreshContext (the admin is still a member and may run it)",
+    gate: "convex/apiSources.ts startDueRefreshes (refresh due, source enabled), admitRun (the admin is still a member and may run it)",
     arrives: "API sources carry a credential sealed with this deployment's key and never move",
     imported: [],
     here: [{ table: "apiSources", index: "by_orgId_and_object", open: (r) => r.refresh !== undefined }],
