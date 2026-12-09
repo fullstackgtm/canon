@@ -17,6 +17,7 @@ import {
   API_FIELD_TYPES, coerceValue, evidenceOf, readPath, recordVariables, redactSecret, renderRequest, requestProblem, requestVariables,
   type ApiFieldMap, type ApiRequestSpec,
 } from "./lib/apiSources/request";
+import { retryAfterMs } from "./lib/apiSources/pool";
 
 const TIMEOUT_MS = 10_000;
 const MAX_REPLY_BYTES = 2_000_000;
@@ -31,7 +32,8 @@ const specV = v.object({
 });
 const fieldV = v.object({ slug: v.optional(v.string()), label: v.string(), path: v.string(), type: v.union(...API_FIELD_TYPES.map((t) => v.literal(t))) });
 
-type Reply = { ok: true; status: number; method: "GET" | "POST"; display: string; json: unknown } | { ok: false; display: string | null; error: string };
+/** `retryAfterMs`: the API said it is busy (429) and how long to wait before trying again (lib/apiSources/pool.ts). */
+type Reply = { ok: true; status: number; method: "GET" | "POST"; display: string; json: unknown } | { ok: false; display: string | null; error: string; retryAfterMs?: number };
 
 async function send(spec: ApiRequestSpec, vars: Record<string, string>, secret: string | undefined): Promise<Reply> {
   const request = renderRequest(spec, vars, secret);
@@ -47,6 +49,7 @@ async function send(spec: ApiRequestSpec, vars: Record<string, string>, secret: 
     return { ok: false, display, error: `The API could not be reached: ${redactSecret(message, secret)}` };
   }
   if (res.status >= 300 && res.status < 400) return { ok: false, display, error: `The API answered ${res.status}, a redirect. Use the URL it redirects to.` };
+  if (res.status === 429) return { ok: false, display, error: "The API answered 429: too many requests", retryAfterMs: retryAfterMs(res.headers.get("retry-after"), Date.now()) };
   const text = redactSecret(new TextDecoder().decode(res.body), secret);
   if (res.status < 200 || res.status >= 300) return { ok: false, display, error: `The API answered ${res.status}${text.trim() ? `: ${text.trim().slice(0, 200)}` : ""}` };
   try {

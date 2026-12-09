@@ -55,7 +55,7 @@ import { lineProblem, lineTotal, MAX_DEAL_LINES, orderedProducts } from "./lib/o
 import { createOnce, createdOrProposed } from "./lib/idempotency";
 import { admitRegisterIds, referenceErrors } from "./lib/recordReferences";
 import { admitManualRuleMethod, admitMethod, admitRecord, apiSourceMethod, callableMethodOf, describeApiMethod, describeRuleMethod, JOB_KINDS, methodOf, methodsOf, parseApiMethodName, parseRuleMethodName, type JobMethodKey, type Method, type MethodCaller, type MethodKey, type MethodObject, type MethodRecord, type MethodResult } from "./lib/objects/methods";
-import { enabledSources, runApiAutomationJob, runApiMethod, sourceOfMethod } from "./apiSources";
+import { admitApiRun, enabledSources, runApiAutomationJob, runApiMethod, runApiMethodOnMany, sourceOfMethod } from "./apiSources";
 import { isRecordRef, refsIn, valueProblems, type ObjectValidator } from "../modules/kernel/schema";
 import { targetObjectOf, type ActivityObject } from "./lib/activities";
 import { ACTIVITY_TARGETS_MAX } from "./lib/objects/associations";
@@ -1476,8 +1476,10 @@ export const callScoped = action({
       ...(args.id !== undefined ? { id: await resolveParty(args.id.trim()) } : {}),
       ...(args.ids ? { ids: await Promise.all(args.ids.map((id) => resolveParty(id.trim()))) } : {}),
     };
-    requireTarget(method, call);
-    const listed = listProblems(method, call);
+    // An API source's method also takes `ids` for a list's selection: the same call on each record (runApiMethodOnMany).
+    const many = "apiSourceId" in method && call.id === undefined && call.ids !== undefined;
+    if (!many) requireTarget(method, call);
+    const listed = many ? null : listProblems(method, call);
     if (listed) return listed;
     const role: string | null = await ctx.runQuery(internal.objects.admitRole, { object: call.object, method: call.method });
     if (role) throw new ConvexError(role);
@@ -1487,7 +1489,9 @@ export const callScoped = action({
     const admitted = [...await visibleIds(client, caller.orgId, "account", of("account")), ...await visibleIds(client, caller.orgId, "contact", of("contact"))];
     if ("apiSourceId" in method) {
       if (call.idempotencyKey !== undefined) throw new ConvexError(`${method.key} takes no idempotencyKey`);
-      return runApiMethod(ctx, { object: method.object as "account" | "contact", id: call.id!, method: call.method }, caller, admitted);
+      const run = await admitApiRun(ctx, { as: "caller", orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users">, object: method.object, method: call.method });
+      if (many) return runApiMethodOnMany(ctx, call.ids!, { ...run, caller });
+      return runApiMethod(ctx, call.id!, { ...run, caller }, admitted);
     }
     if ("ruleId" in method || !inAction(method)) return ctx.runMutation(internal.objects.callAdmitted, { ...call, admitted });
     const invalid: Invalid | null = await ctx.runQuery(internal.objects.admitAction, { ...call, admitted });
