@@ -295,9 +295,43 @@ const MANUAL_RULE_METHOD = {
   args: { type: "object", value: {} },
 } as const;
 
-export function callableMethodOf(object: string, name: string) {
+/**
+ * An API source's method (docs/api-sources.md): `api_<sourceId>` on the company or person object it fills. It calls the
+ * source for one record and proposes the mapped values of the reply through the write gate, as the caller.
+ */
+export const API_METHOD_PREFIX = "api_";
+export const apiMethodName = (sourceId: string) => `${API_METHOD_PREFIX}${sourceId}`;
+export const parseApiMethodName = (name: string): string | null => {
+  const suffix = name.slice(API_METHOD_PREFIX.length);
+  return name.startsWith(API_METHOD_PREFIX) && /^[a-z0-9]{1,64}$/.test(suffix) ? suffix : null;
+};
+export const isApiSourceObject = (object: string): object is "account" | "contact" => object === "account" || object === "contact";
+
+const API_METHOD = {
+  target: "record", kind: "write", latency: "sync", risk: "write", agent: "allowed", stability: "preview", since: "2026-12-08",
+  args: { type: "object", value: {} },
+} as const;
+
+/** An API source's method as its source declares it: named for the source, and needing its fields writable. */
+export function apiSourceMethod(source: { name: string; fields: ReadonlyArray<{ slug: string; label: string }> }): MethodDecl {
+  return {
+    ...API_METHOD,
+    label: `Refresh from ${source.name}`,
+    description: `Call ${source.name} for this record and write what it answers into ${source.fields.map((f) => f.label).join(", ") || "its fields"}. A value waits in Fact Review unless the field's write gate accepts it.`,
+    access: { may: "edit", row: "visible", unlocked: source.fields.map((f) => `custom.${f.slug}`) },
+    cost: `Calls ${source.name} once, under the workspace's own key with it; spends no Canon credits.`,
+  };
+}
+
+export type RuleMethod = { object: string; name: string; key: string; ruleId: string; decl: typeof MANUAL_RULE_METHOD };
+export type ApiMethod = { object: "account" | "contact"; name: string; key: string; apiSourceId: string; decl: typeof API_METHOD };
+
+export function callableMethodOf(object: string, name: string): RuleMethod | ApiMethod | Method | null {
   const ruleId = parseRuleMethodName(name);
-  return ruleId === null ? methodOf(object, name) : { object, name, key: `${object}.${name}`, ruleId, decl: MANUAL_RULE_METHOD };
+  if (ruleId !== null) return { object, name, key: `${object}.${name}`, ruleId, decl: MANUAL_RULE_METHOD };
+  const apiSourceId = parseApiMethodName(name);
+  if (apiSourceId !== null) return isApiSourceObject(object) ? { object, name, key: `${object}.${name}`, apiSourceId, decl: API_METHOD } : null;
+  return methodOf(object, name);
 }
 
 export const methodOfAction = (action: string): Method | null => allMethods().find((m) => methodAction(m) === action) ?? null;
@@ -321,7 +355,7 @@ export type MethodRecord = { seen: boolean; ownerId: string | null };
 const holds = (caller: MethodCaller, cap: Capability) => can(caller.member, cap);
 
 /** Whether the caller's role may run the method on its object at all, or why not. */
-export function admitMethod(caller: MethodCaller, { object, decl }: Method): string | null {
+export function admitMethod(caller: MethodCaller, { object, decl }: Pick<Method, "object" | "decl"> & Partial<Method>): string | null {
   const { access } = caller;
   if (decl.kind === "write" && access.preview) return `You are viewing as ${access.preview.asName}: changes are off until you exit the preview`;
   if (!may(access, object, decl.access.may)) return `Your role cannot ${decl.access.may} ${object} records`;
@@ -371,8 +405,9 @@ export type MethodResult =
 
 export type DescribedMethod = Pick<MethodDecl, "label" | "description" | "target" | "kind" | "latency" | "risk" | "heldAs" | "agent" | "reason" | "cost" | "stability" | "since"> & {
   name: string;
-  source?: "core" | "module" | "rule";
+  source?: "core" | "module" | "rule" | "api";
   ruleId?: string;
+  apiSourceId?: string;
   allowed: boolean;
   args: Record<string, unknown>;
 };
@@ -388,6 +423,16 @@ export function describeMethods(caller: MethodCaller | null, object: string): De
       args: jsonSchema(args ?? { type: "object", value: {} }),
     };
   });
+}
+
+/** An API source's method as `objects.describe` lists it, `allowed` by admitMethod on the source's own declaration. */
+export function describeApiMethod(caller: MethodCaller | null, object: string, source: { id: string; name: string; fields: ReadonlyArray<{ slug: string; label: string }> }): DescribedMethod {
+  const { args, access: _access, ...decl } = apiSourceMethod(source);
+  return {
+    ...decl, name: apiMethodName(source.id), source: "api", apiSourceId: source.id,
+    allowed: caller !== null && admitMethod(caller, { object, decl: apiSourceMethod(source) }) === null,
+    args: jsonSchema(args ?? { type: "object", value: {} }),
+  };
 }
 
 export function describeRuleMethod(caller: MethodCaller | null, object: string, rule: { id: string; name: string; sentence: string }): DescribedMethod {

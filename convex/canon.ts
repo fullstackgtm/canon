@@ -592,13 +592,13 @@ export async function customAttributesOf(ctx: QueryCtx, orgId: Id<"organizations
  * The org's account or contact definition, with each `custom.<slug>` field
  * in `values` registered first, so an agent's answer has a field to land in.
  */
-async function partyDef(ctx: MutationCtx, orgId: Id<"organizations">, object: PartyObject, values: Record<string, unknown> = {}): Promise<ResolvedObjectDef> {
+async function partyDef(ctx: MutationCtx, orgId: Id<"organizations">, object: PartyObject, values: Record<string, unknown> = {}, labels: Record<string, string> = {}): Promise<ResolvedObjectDef> {
   const { row, ext } = await readPartyDef(ctx, orgId, object);
   let next = ext;
   for (const [attribute, value] of Object.entries(values)) {
     if (!CUSTOM_ATTRIBUTE.test(attribute) || resolveObjectDef(STANDARD_OBJECTS[object], next).byApiName.has(attribute)) continue;
     const type = await customType(ctx, orgId, attribute, value);
-    if (type) next = withCustomField(STANDARD_OBJECTS[object], next, attribute, type) ?? next;
+    if (type) next = withCustomField(STANDARD_OBJECTS[object], next, attribute, type, labels[attribute]) ?? next;
   }
   if (next && next !== ext) {
     const doc = { registryVersion: next.registryVersion, customFields: storedShape(next.customFields), updatedAt: Date.now() };
@@ -611,6 +611,11 @@ async function partyDef(ctx: MutationCtx, orgId: Id<"organizations">, object: Pa
 /** Register one `custom.<slug>` field on the org's account or contact definition now, typed by its AI field. */
 export async function registerCustomField(ctx: MutationCtx, orgId: Id<"organizations">, object: PartyObject, attribute: string): Promise<void> {
   await partyDef(ctx, orgId, object, { [attribute]: null });
+}
+
+/** Register `custom.<slug>` fields now, each typed by a sample value (a string is text, a number a number, a boolean a checkbox) and named by `labels` when it is new. */
+export async function registerTypedCustomFields(ctx: MutationCtx, orgId: Id<"organizations">, object: PartyObject, samples: Record<string, string | number | boolean>, labels: Record<string, string> = {}): Promise<ResolvedObjectDef> {
+  return partyDef(ctx, orgId, object, samples, labels);
 }
 
 /** Register enrichment's `custom.<slug>` columns on the org's account or contact definition, typed by their values. */

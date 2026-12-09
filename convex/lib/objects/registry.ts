@@ -643,14 +643,14 @@ export function customFieldType(value: unknown): "text" | "number" | "checkbox" 
  * `registryVersion`.
  */
 export function withCustomField(
-  standard: StandardObjectSpec, extension: OrgObjectExtension | undefined, apiName: string, type: "text" | "number" | "checkbox",
+  standard: StandardObjectSpec, extension: OrgObjectExtension | undefined, apiName: string, type: "text" | "number" | "checkbox", label?: string,
 ): OrgObjectExtension | null {
   if (!CUSTOM_FIELD_API_NAME.test(apiName)) throw new RegistryError(`custom field apiName must look like custom.<slug>: ${apiName}`);
   if (resolveObjectDef(standard, extension).byApiName.has(apiName)) return null;
-  const label = apiName.slice("custom.".length).replace(/_/g, " ");
+  const name = label?.trim() || apiName.slice("custom.".length).replace(/_/g, " ");
   return {
     registryVersion: (extension?.registryVersion ?? 0) + 1,
-    customFields: [...(extension?.customFields ?? []), { fieldId: apiName as FieldId, apiName, label, type }],
+    customFields: [...(extension?.customFields ?? []), { fieldId: apiName as FieldId, apiName, label: name, type }],
     ...(extension?.picklistOptions ? { picklistOptions: extension.picklistOptions } : {}),
   };
 }

@@ -714,3 +714,46 @@ test("audience ICP extraction is duplicate-insensitive and exclusions never add 
     assert.deepEqual(audienceIcpIds({filter: [], related: [{filter: [c]}]}), [id]);
   }, settings);
 });
+
+test("an API source's request goes only to its template's origin, keeps its body JSON, and shows no credential", async () => {
+  const { fixedOrigin, readPath, redactSecret, renderRequest, requestProblem } = await import("../convex/lib/apiSources/request.ts");
+  const templates = [
+    "https://api.example.com/v1/companies/{{domain}}?q={{title}}",
+    "https://api.example.com/find?domain={{domain}}&name={{title}}",
+    "https://api.example.com/{{domain}}{{title}}",
+    "https://api.example.com/x",
+  ];
+  const value = gs.text({ minSize: 1, maxSize: 40 });
+  hegel.test((tc) => {
+    const url = tc.draw(gs.sampledFrom(templates));
+    const method = tc.draw(gs.sampledFrom(["GET", "POST"] as const));
+    const auth = tc.draw(gs.sampledFrom([undefined, { in: "header" as const, name: "X-Key" }, { in: "query" as const, name: "token_param" }]));
+    const spec = { method, url, headers: [], ...(method === "POST" ? { body: '{"d": "{{domain}}", "n": {"t": "{{title}}"}}' } : {}), ...(auth ? { auth } : {}) };
+    // A credential-looking parameter name is refused in the URL; the auth's own parameter is added at send time.
+    assert.equal(requestProblem({ ...spec, auth: undefined }, new Set(["domain", "title"])), null);
+    const vars = { domain: tc.draw(value), title: tc.draw(value) };
+    const secret = `sk_${tc.draw(gs.text({ alphabet: "abcdefghijklmnopqrstuvwxyz0123456789", minSize: 12, maxSize: 20 }))}`;
+    const out = renderRequest(spec, vars, secret);
+    if ("missing" in out) {
+      assert.ok(out.missing.every((m) => !vars[m as keyof typeof vars].trim()));
+      return;
+    }
+    assert.equal(new URL(out.url).origin, fixedOrigin(url));
+    assert.equal(new URL(out.display).origin, fixedOrigin(url));
+    assert.ok(!out.display.includes(secret));
+    if (auth?.in === "query") assert.equal(new URL(out.url).searchParams.get(auth.name), secret);
+    if (auth?.in === "header") assert.equal(out.headers[auth.name], secret);
+    // An API that echoes the request (its URL, the header) shows no credential once its reply is read, and stays JSON.
+    const echoed = redactSecret(JSON.stringify({ url: out.url, headers: out.headers, args: { [auth?.name ?? "k"]: secret } }), secret);
+    assert.ok(!echoed.includes(secret));
+    JSON.parse(echoed);
+    if (method === "POST") {
+      const body = JSON.parse(out.body!);
+      assert.equal(body.d, vars.domain.trim());
+      assert.equal(readPath(body, "n.t"), vars.title.trim());
+    }
+  }, settings);
+  for (const bad of ["https://{{domain}}/x", "https://api.example.com.{{domain}}/x", "https://api.example.com{{domain}}", "http://api.example.com/x", "https://u:p@api.example.com/x", "https://api.example.com/x?api_key=1"]) {
+    assert.notEqual(requestProblem({ method: "GET", url: bad, headers: [] }, new Set(["domain"])), null, bad);
+  }
+});

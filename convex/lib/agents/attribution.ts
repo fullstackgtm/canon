@@ -19,9 +19,10 @@ export type DeclaredLabel = string & { readonly [declared]: true };
 
 /**
  * Agent ledger keys use these, so a declared label with one could write into an agent's sourceRef namespace. A
- * module's facts use `module:<id>` (moduleLabel), so no caller declares a module's namespace, nor `module` alone.
+ * module's facts use `module:<id>` (moduleLabel), so no caller declares a module's namespace, nor `module` alone. An API
+ * source's use `api:<id>` (apiSourceLabel).
  */
-export const RESERVED_LABEL_PREFIXES = ["research:", "agent:", "module:"] as const;
+export const RESERVED_LABEL_PREFIXES = ["research:", "agent:", "module:", "api:"] as const;
 const MAX_LABEL = 200;
 
 /** Parse the wire field `agentId` (MCP, CLI, engine) into a label. */
@@ -34,6 +35,9 @@ export function declaredLabel(raw: string): DeclaredLabel {
 
 /** A module's label on the facts it proposes (docs/modules.md, "Proposing facts"): Canon derives it from the module's id. */
 export const moduleLabel = (moduleId: string) => `module:${moduleId}` as DeclaredLabel;
+
+/** An API source's label on the facts it proposes (docs/api-sources.md): Canon derives it from the source's id. */
+export const apiSourceLabel = (sourceId: string) => `api:${sourceId}` as DeclaredLabel;
 
 export type Attribution =
   /** `triggeredBy`: the human whose action caused this work (a manual run's starter). */

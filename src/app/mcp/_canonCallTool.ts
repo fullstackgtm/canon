@@ -7,7 +7,7 @@
 import { getFunctionName, type FunctionReference } from "convex/server";
 import { z } from "zod/v4";
 import { api } from "../../../convex/_generated/api.js";
-import { CALL_TOOL, MANUAL_RULE_ACTION } from "../../../convex/lib/mcpApproval.ts";
+import { API_SOURCE_ACTION, CALL_TOOL, MANUAL_RULE_ACTION } from "../../../convex/lib/mcpApproval.ts";
 import { ACTIVITY_TARGET_OBJECTS } from "../../../convex/lib/activities.ts";
 import { allMethods, CORE_METHODS, CUSTOM, JOB_KINDS, callableMethodOf, methodAction, type MethodKey } from "../../../convex/lib/objects/methods.ts";
 import { AUTOMATION_OBJECTS } from "../../../modules/kernel/automation.ts";
@@ -99,7 +99,7 @@ export const canonCallTool: CanonTool = {
     object: z.string().min(1).describe(`One of ${OBJECTS.join(", ")}, or a custom object's name (custom_…)`),
     id: z.string().min(1).optional().describe("The record a record method runs on"),
     ids: z.array(z.string().min(1)).min(1).max(100).optional().describe("The records a method on several records runs on"),
-    method: z.string().min(1).describe("A core method or a workspace manual rule listed by canon_describe_object"),
+    method: z.string().min(1).describe("A core method, a workspace manual rule or an API source (api_…) listed by canon_describe_object"),
     args: z.record(z.string(), z.unknown()).optional().describe("The method's arguments, as canon_describe_object lists them"),
     idempotencyKey: z.string().min(1).max(200).optional(),
   },
@@ -111,6 +111,7 @@ export const canonCallTool: CanonTool = {
   actionFor: (args) => {
     const method = methodIn(args);
     if (method && "ruleId" in method) return MANUAL_RULE_ACTION;
+    if (method && "apiSourceId" in method) return API_SOURCE_ACTION;
     return methodAction(method ?? { of: String(args.object), name: String(args.method) });
   },
   requiresApproval: (args) => {

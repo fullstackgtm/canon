@@ -58,6 +58,8 @@ export function promotePreview(
     const method = methodOf(object, name);
     const action = { id, label: offered?.label ?? method?.decl.label ?? name };
     const reason = offered?.source === "rule" ? admitManualRuleMethod(caller, object)
+      // An API source's method was judged by its own declaration when it was described (objects.describe).
+      : offered?.source === "api" ? (offered.allowed ? null : `Your role cannot run ${offered.label}`)
       : method ? admitMethod(caller, method)
       : "This action is unavailable on this page";
     if (reason) result.hiddenActions.push({ ...action, reason });

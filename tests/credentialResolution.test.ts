@@ -183,6 +183,7 @@ const STORED_CREDENTIALS: Record<string, "sealed" | string> = {
   "automationWebhookSecrets.secret": "sealed",
   "recordWebhookEndpoints.secret": "sealed",
   "outboundTargets.url": "sealed",
+  "apiSources.authSecret": "sealed",
   "outboundTargets.secret": "sealed",
   "connectorLinks.secret": "sealed",
   "operatorGithubApps.encryptedClientSecret": "sealed",

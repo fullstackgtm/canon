@@ -17,6 +17,7 @@ import { toast } from "@/lib/toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { SelectField } from "@/components/ui/select";
 import { useConfirm } from "@/components/ui/confirm-dialog";
+import { ApiSources } from "./api-sources";
 
 /** A standard object's apiName, or an org's own object's (`custom_<slug>`). */
 type Modeled = string;
@@ -302,6 +303,7 @@ function ObjectFields({ object }: { object: Modeled }) {
           </table>
         </>
       )}
+      {(object === "account" || object === "contact") && !data.archived && <ApiSources object={object} plural={data.pluralLabel} />}
     </section>
   );
 }
