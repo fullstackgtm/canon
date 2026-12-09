@@ -8,6 +8,8 @@ export function approvalMode(workspace: ApprovalMode, requested?: string | null)
 }
 export const CALL_TOOL = "canon_call";
 export const MANUAL_RULE_ACTION = "manual_rule";
+/** canon_call's action for every API source's method (api_<id>, convex/apiSources.ts): one key, whatever the source. */
+export const API_SOURCE_ACTION = "api_source";
 
 type ApprovalPolicy = { mode: ApprovalMode; overrides: Record<string, ApprovalMode> } | null;
 

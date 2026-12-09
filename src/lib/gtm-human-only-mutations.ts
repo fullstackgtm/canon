@@ -81,6 +81,12 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.recordWebhooks.create": "outbound webhook endpoints send record data out and hold a signing secret; an admin's call",
   "api.recordWebhooks.update": "outbound webhook endpoints send record data out and hold a signing secret; an admin's call",
   "api.recordWebhooks.remove": "outbound webhook endpoints send record data out and hold a signing secret; an admin's call",
+  // docs/api-sources.md: a source sends record fields to a host the admin names and holds its credential. Agents run a
+  // source through its object method (api_<id>) but never define, aim, test or switch one.
+  "api.apiSources.save": "an API source sends record fields to an outside host with a stored credential; an admin's call",
+  "api.apiSources.setEnabled": "turning an API source on lets every caller send record fields to its host; an admin's call",
+  "api.apiSources.remove": "an API source is an admin's definition of where record fields go; an admin removes it",
+  "api.apiSourceActions.test": "trying an unsaved API source calls the host an admin is defining; it is part of defining the source",
   "api.connectors.createWebhook": "a signed webhook lets an outside system write the workspace's feeds and hands back its signing secret; a person's call",
   "api.connectors.rotateWebhook": "rotating a signed webhook's secret cuts off its sender and hands back a new secret; a person's call",
   "api.connectors.removeLink": "removing a connector link stops a feed modules read; a person's call",

@@ -4769,6 +4769,30 @@ export default defineSchema({
     .index("by_orgId_and_slug", ["orgId", "slug"])
     .index("by_refreshNextAt", ["refreshNextAt"]),
 
+  // An HTTP API an admin points Canon at (docs/api-sources.md). It is a method of the company or person object it fills
+  // (`api_<id>`, lib/objects/methods.ts): run on a record, it fills the request's {{field}} placeholders from the record,
+  // calls the API and proposes each mapped value of the JSON reply as a fact on `custom.<slug>` through the write gate
+  // (source `enrichment`, label `api:<id>`). The credential is sealed; its receipts are the facts themselves.
+  apiSources: defineTable({
+    orgId: v.id("organizations"),
+    name: v.string(),
+    object: v.union(v.literal("account"), v.literal("contact")),
+    method: v.union(v.literal("GET"), v.literal("POST")),
+    url: v.string(),
+    body: v.optional(v.string()),
+    headers: v.array(v.object({ name: v.string(), value: v.string() })),
+    // Where the credential is sent: a header or a query parameter. `hint` is its last four characters, so an admin can
+    // tell which key is set. The credential itself is `authSecret`, set whenever `auth` is.
+    auth: v.optional(v.object({ in: v.union(v.literal("header"), v.literal("query")), name: v.string(), hint: v.string() })),
+    authSecret: v.optional(sealedV),
+    // Each mapped value: where it is in the reply, and the custom field it fills. A field's slug and type never change.
+    fields: v.array(v.object({ slug: v.string(), label: v.string(), path: v.string(), type: v.union(v.literal("text"), v.literal("number"), v.literal("boolean")) })),
+    enabled: v.boolean(),
+    createdBy: v.id("users"),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_orgId_and_object", ["orgId", "object"]),
+
   // Bounded, demo-only comparison journal. The chosen runtime stores Pi state in DO SQLite.
   piPrototypeLeases: defineTable({
     key: v.string(), holder: v.string(), epoch: v.number(), expiresAt: v.number(), seq: v.number(), nextId: v.number(),

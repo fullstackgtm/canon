@@ -33,7 +33,8 @@ import { accessAs, accessFor, orgRolesOf, requireRoleKey, roleIn, workspaceMembe
 import { BUILT_IN_ROLES } from "./lib/roles";
 import { can } from "./lib/capabilities";
 import { describeObject } from "./lib/objects/describe";
-import { describeRuleMethod } from "./lib/objects/methods";
+import { describeApiMethod, describeRuleMethod } from "./lib/objects/methods";
+import { enabledSources } from "./apiSources";
 import { isRegisterObject } from "./lib/objects/listSpec";
 import { metadataFields } from "./lib/metadataFields";
 import { isAutomationObject } from "../modules/kernel/automation";
@@ -800,6 +801,7 @@ export const previewPromote = query({
     const def = recordPage ? await loadOrgObject(ctx, orgId, object) : null;
     if (recordPage && (!def || def.archivedAt !== undefined)) return { roles: availableRoles, previews: [], stamp };
     const rules = def && isAutomationObject(object) ? await activeManualRules(ctx, orgId, object) : [];
+    const apiSources = def ? await enabledSources(ctx, orgId, object) : [];
     const agents = def && isRegisterObject(object)
       ? await ctx.db.query("researchAgents").withIndex("by_orgId_and_slug", (q) => q.eq("orgId", orgId)).take(50) : [];
     const aiSlugs = new Set(agents.map((agent) => agent.slug));
@@ -811,6 +813,7 @@ export const previewPromote = query({
       const described = describeObject({ object, def, access, member, agent: null, dealsWrite: can(member, "deals.write"),
         withheld: (await metadataFields(ctx, orgId, access)).get(object), icpOptions: [], aiSlugs });
       described.methods.push(...rules.map((rule) => describeRuleMethod(methodCaller, object, rule)));
+      described.methods.push(...apiSources.map((source) => describeApiMethod(methodCaller, object, source)));
       return { ...role, ...promotePreview(parsed.recipe, { object, described, caller: methodCaller, fieldLabels }) };
     }));
     return { roles: availableRoles, previews, stamp };

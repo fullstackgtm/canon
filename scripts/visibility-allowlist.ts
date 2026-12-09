@@ -50,7 +50,7 @@ export const ALLOWLIST: Record<string, string[]> = {
     "linkedinCadences.list", "marketSize.facets", "salesforceSync.getState", "usage.summary",
   ],
   "Settings and definitions (admins, or managers for routing and integrations); return no record": [
-    "canonGate.setAutoAcceptRule", "integrations.updateSettings", "leadScoring.createRoutingRule", "leadScoring.updateRoutingRule",
+    "apiSources.save", "canonGate.setAutoAcceptRule", "integrations.updateSettings", "leadScoring.createRoutingRule", "leadScoring.updateRoutingRule",
     "patchPlans.recoverStaleApplyClaim", "researchAgents.create", "users.createMember",
   ],
   "Sample data on dev and local stacks only, for admins: writes fixed sample records and returns only which sample sets are loaded, never a record": [

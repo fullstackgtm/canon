@@ -9741,10 +9741,14 @@
                                   "enum": [
                                     "core",
                                     "module",
-                                    "rule"
+                                    "rule",
+                                    "api"
                                   ]
                                 },
                                 "ruleId": {
+                                  "type": "string"
+                                },
+                                "apiSourceId": {
                                   "type": "string"
                                 },
                                 "name": {

@@ -267,6 +267,7 @@ export const ARCHIVE_TABLES = {
   agents: data("by_orgId_and_slug"),
   agentWebhooks: secret("webhook signing secrets encrypted with this deployment's key"),
   recordWebhookEndpoints: secret("webhook endpoints carry their signing secret"),
+  apiSources: secret("API sources carry an API key encrypted with this deployment's key"),
   recordWebhookDeliveries: local(),
   apiIdempotencyKeys: local("a create's answer for its retries, kept a day"),
   automationRules: data("by_orgId_and_status"),

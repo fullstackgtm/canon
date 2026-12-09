@@ -54,7 +54,8 @@ import { currentLines, parentDeal } from "./lib/objects/lineItemRecords";
 import { lineProblem, lineTotal, MAX_DEAL_LINES, orderedProducts } from "./lib/objects/lineItems";
 import { createOnce, createdOrProposed } from "./lib/idempotency";
 import { admitRegisterIds, referenceErrors } from "./lib/recordReferences";
-import { admitManualRuleMethod, admitMethod, admitRecord, callableMethodOf, describeRuleMethod, JOB_KINDS, methodOf, methodsOf, parseRuleMethodName, type JobMethodKey, type Method, type MethodCaller, type MethodKey, type MethodObject, type MethodRecord, type MethodResult } from "./lib/objects/methods";
+import { admitManualRuleMethod, admitMethod, admitRecord, apiSourceMethod, callableMethodOf, describeApiMethod, describeRuleMethod, JOB_KINDS, methodOf, methodsOf, parseApiMethodName, parseRuleMethodName, type JobMethodKey, type Method, type MethodCaller, type MethodKey, type MethodObject, type MethodRecord, type MethodResult } from "./lib/objects/methods";
+import { enabledSources, runApiMethod, sourceOfMethod } from "./apiSources";
 import { isRecordRef, refsIn, valueProblems, type ObjectValidator } from "../modules/kernel/schema";
 import { targetObjectOf, type ActivityObject } from "./lib/activities";
 import { ACTIVITY_TARGETS_MAX } from "./lib/objects/associations";
@@ -1328,6 +1329,12 @@ export const admitRole = internalQuery({
     const user = await requireUser(ctx);
     const access = await accessFor(ctx, user);
     if (parseRuleMethodName(method) !== null) return admitManualRuleMethod({ access }, object);
+    if (parseApiMethodName(method) !== null) {
+      // An API source's method is its own declaration (lib/objects/methods.ts apiSourceMethod): its fields must be writable.
+      const source = await sourceOfMethod(ctx, user.orgId, object, method);
+      if (!source) throw new ConvexError(`${object} has no method ${method}; objects.describe lists its methods`);
+      return admitMethod(await methodCaller(ctx, user, access), { object, decl: apiSourceMethod(source) });
+    }
     return admitMethod(await methodCaller(ctx, user, access), requireMethod(object, method));
   },
 });
@@ -1368,7 +1375,7 @@ async function callAs(ctx: MutationCtx, call: CallRequest, admitted: ReadonlySet
       ? { status: "invalid", id: publicId, errors: [{ message: started.refused }] }
       : { status: "started", id: publicId, job: { id: started.runId, kind: "automationRun" } };
   }
-  if (inAction(method)) throw new ConvexError(`${method.key} runs in an action: call it with objects.callScoped`);
+  if ("apiSourceId" in method || inAction(method)) throw new ConvexError(`${method.key} runs in an action: call it with objects.callScoped`);
   const run = await admitCall(ctx, call, admitted, as);
   if ("status" in run) return run;
   return METHOD_HANDLERS[run.method.key as Exclude<MethodKey, InAction>](ctx, run.user, { ...call, args: run.args }, run.seen, as?.scope);
@@ -1476,6 +1483,10 @@ export const callScoped = action({
     const client = callerClient(ctx, caller);
     const of = (object: "account" | "contact") => ids.filter((id) => targetObjectOf(id) === object);
     const admitted = [...await visibleIds(client, caller.orgId, "account", of("account")), ...await visibleIds(client, caller.orgId, "contact", of("contact"))];
+    if ("apiSourceId" in method) {
+      if (call.idempotencyKey !== undefined) throw new ConvexError(`${method.key} takes no idempotencyKey`);
+      return runApiMethod(ctx, { object: method.object as "account" | "contact", id: call.id!, method: call.method }, caller, admitted);
+    }
     if ("ruleId" in method || !inAction(method)) return ctx.runMutation(internal.objects.callAdmitted, { ...call, admitted });
     const invalid: Invalid | null = await ctx.runQuery(internal.objects.admitAction, { ...call, admitted });
     if (invalid) return invalid;
@@ -1828,6 +1839,10 @@ export const describe = query({
       for (const rule of await activeManualRules(ctx, user.orgId, object)) {
         described.methods.push(describeRuleMethod(caller, object, rule));
       }
+    }
+    // An API source's method on the company or person object it fills (convex/apiSources.ts).
+    for (const source of await enabledSources(ctx, user.orgId, object)) {
+      described.methods.push(describeApiMethod(access && { access, member, agent }, object, source));
     }
     return toStored(described);
   },
