@@ -1,3 +1,5 @@
+import { apply as configApply, empty as configEmpty, liveDocument as configLive, transition as configTransition } from "../convex/lib/configLedger/core.ts";
+import { verifiedPricing, websiteRefreshPatch } from "../convex/lib/offerings.ts";
 import { groundedThesisGrade } from "../convex/lib/conversations/facts.ts";
 import { EMAIL_LOOKUP_MAX_COST_USD, EMAIL_LOOKUP_MAX_VERIFIED_ADDRESSES, EMAIL_PATTERNS, emailGuesses, findVerifiedWorkEmail } from "../convex/lib/emailFinder.ts";
 import { canReserveNetwork, needsNetworkHistory, NETWORK_STALE_MS } from "../convex/lib/linkedin/networkMap.ts";
@@ -22,10 +24,27 @@ import { listRowsInMemory, listViewDef, registerListDef, registerListRow, type L
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
 import { aggregateRowsInMemory, compileAggregateRequest, GROUPS_MAX } from "../convex/lib/objects/reportSpec.ts";
 
+import { matchingIcps, type Condition } from "../modules/kernel/automation.ts";
+
 const settings = { profile: "ci", testCases: Number(process.env.CANONCRM_HEGEL_CASES ?? 150), seed: 42 };
 const label = gs.text({ alphabet: "abcdefghijklmnopqrstuvwxyz", minSize: 1, maxSize: 12 });
 const amount = gs.integers({ minValue: 0, maxValue: 100_000 });
 const policy = defaultPolicy("2026-05-03");
+
+test("adding an ICP selector can only narrow the active subjects of an automation", () => {
+  hegel.test((tc) => {
+    const count = tc.draw(gs.integers({ minValue: 1, maxValue: 10 }));
+    const icps = Array.from({ length: count }, (_, i) => ({ key: `icp-${i}`, active: tc.draw(gs.booleans()) }));
+    const chosen = icps.filter(() => tc.draw(gs.booleans())).map((i) => i.key);
+    const key = tc.draw(gs.sampledFrom(icps.map((i) => i.key)));
+    const conditions: Condition[] = chosen.length ? [{ field: "id", op: "in", value: chosen }] : [];
+    const matched = matchingIcps(icps, conditions);
+    const narrowed = matchingIcps(icps, [...conditions, { field: "id", op: "eq", value: key }]);
+    assert.deepEqual(narrowed, matched.filter((i) => i.key === key));
+    const eligibleKeys = new Set(chosen.length ? chosen : icps.map((i) => i.key));
+    assert.deepEqual(matched.map((i) => i.key), icps.flatMap((i) => i.active && eligibleKeys.has(i.key) ? [i.key] : []));
+  }, settings);
+});
 
 test("count-ordered aggregates retain the largest groups and count every matching row in the total", () => {
   const def = listViewDef("contact", resolveObjectDef(STANDARD_OBJECTS.contact));
@@ -756,4 +775,73 @@ test("an API source's request goes only to its template's origin, keeps its body
   for (const bad of ["https://{{domain}}/x", "https://api.example.com.{{domain}}/x", "https://api.example.com{{domain}}", "http://api.example.com/x", "https://u:p@api.example.com/x", "https://api.example.com/x?api_key=1"]) {
     assert.notEqual(requestProblem({ method: "GET", url: bad, headers: [] }, new Set(["domain"])), null, bad);
   }
+});
+
+test("configuration streams preserve history, CAS, live isolation, revert and agent attribution", () => {
+  hegel.test(tc => {
+    const docs = tc.draw(gs.arrays(label, { minSize: 1, maxSize: 12 }));
+    const client = tc.draw(label);
+    const actor = { person: "person", via: { agent: client } };
+    let state = configEmpty<string>();
+    for (const doc of docs) {
+      const old = structuredClone(state);
+      state = configApply(state, { kind: "draft", doc, parent: state.head.live }, actor, 1);
+      assert.deepEqual(state.entries.slice(0, old.entries.length), old.entries);
+      assert.equal(configLive(state), configLive(old), "a draft never reaches runtime reads");
+      const draft = state.head.latest;
+      state = configApply(state, { kind: "publish", version: draft }, actor, 2);
+      const snapshot = structuredClone(state);
+      assert.throws(() => configApply(state, { kind: "draft", doc, parent: -1 }, actor, 3));
+      assert.throws(() => configApply(state, { kind: "publish", version: draft }, actor, 3));
+      assert.throws(() => configApply(state, { kind: "discard", version: draft }, actor, 3));
+      assert.deepEqual(state, snapshot);
+      assert.equal(configLive(state), doc);
+    }
+    const target = state.entries.find(e => "doc" in e.body)!;
+    state = configApply(state, { kind: "revert", version: target.version!, parent: state.head.live }, actor, 4);
+    assert.equal(configLive(state), docs[0]);
+    assert.equal(state.entries.at(-1)!.restoredFrom, target.version);
+    assert.deepEqual(state.entries.map(e => e.seq), Array.from({ length: state.entries.length }, (_, i) => i + 1));
+    const documents = state.entries.filter(e => "doc" in e.body);
+    assert.deepEqual(documents.map(e => e.version), Array.from({ length: documents.length }, (_, i) => i + 1));
+    assert.ok(state.entries.filter(e => !("doc" in e.body)).every(e => e.version === undefined));
+    const stale = configApply(state, { kind: "draft", doc: "stale", parent: state.head.live }, actor, 5);
+    const staleVersion = stale.head.latest;
+    const fresh = configApply(stale, { kind: "draft", doc: "fresh", parent: stale.head.live }, actor, 6);
+    const advanced = configApply(fresh, { kind: "publish", version: fresh.head.latest }, actor, 7);
+    const snapshot = structuredClone(advanced);
+    assert.throws(() => configApply(advanced, { kind: "publish", version: staleVersion }, actor, 8));
+    assert.throws(() => configApply(advanced, { kind: "discard", version: staleVersion }, actor, 8));
+    assert.throws(() => configTransition(advanced.head, stale.entries.at(-1)!, { kind: "publish", version: staleVersion }, actor, 8, true));
+    assert.deepEqual(advanced, snapshot);
+    const proposed = configApply(advanced, { kind: "draft", doc: "discard me", parent: advanced.head.live }, actor, 9);
+    const discardedVersion = proposed.head.latest;
+    const discarded = configApply(proposed, { kind: "discard", version: discardedVersion, reason: client }, actor, 10);
+    const discardedSnapshot = structuredClone(discarded);
+    assert.throws(() => configApply(discarded, { kind: "publish", version: discardedVersion }, actor, 11));
+    assert.throws(() => configApply(discarded, { kind: "discard", version: discardedVersion }, actor, 11));
+    assert.deepEqual(discarded, discardedSnapshot);
+    assert.ok(state.entries.every(e => e.actor.via && typeof e.actor.via === "object" && "agent" in e.actor.via && e.actor.via.agent === client));
+    assert.ok(state.head.live !== null && state.entries.some(e => e.version === state.head.live && "doc" in e.body));
+    const removed = configApply(state, { kind: "remove", parent: state.head.live }, actor, 5);
+    assert.equal(configLive(removed), null);
+  }, settings);
+});
+
+test("an offering refresh writes a price only when the cited capture contains its exact quote", () => {
+  hegel.test((tc) => {
+    const price = tc.draw(amount);
+    const text = tc.draw(label);
+    const quote = `Published entry price: ${price} cents (${text}).`;
+    const cited = tc.draw(gs.integers({ minValue: 0, maxValue: 1 }));
+    const exact = tc.draw(gs.booleans());
+    const captures = [
+      { url: "https://atlas.example/pricing", text: quote },
+      { url: "https://atlas.example/", text: quote.toLowerCase() },
+    ];
+    const response = { startingPrice: { value: price, page: cited, quote: exact ? quote : quote.toLowerCase() } };
+    const findings = verifiedPricing(response, captures);
+    const patch = websiteRefreshPatch({}, findings, tc.draw(gs.booleans()));
+    assert.deepEqual(patch.values, exact === (cited === 0) ? { startingPrice: price } : {});
+  }, settings);
 });

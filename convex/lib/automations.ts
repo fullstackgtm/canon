@@ -232,11 +232,7 @@ export function actionProblem(def: ResolvedObjectDef, a: LeafAction): string | n
   }
   const owner = a.kind === "create_task" || a.kind === "assign_owner" ? a.owner : null;
   if (owner?.kind === "company_owner" && !companyField(def)) return `${def.pluralLabel} have no company to take an owner from`;
-  if (a.kind === "notify_slack") {
-    if (!SLACK_NAME.test(a.channel.replace(/^#/, "").toLowerCase())) return "Name the Slack channel as Settings > Outbound maps it";
-    return messageProblem(a.message);
-  }
-  if (a.kind === "notify_email") return a.subject.trim() && a.subject.length <= SUBJECT_MAX ? messageProblem(a.message) : `An email needs a subject of up to ${SUBJECT_MAX} characters`;
+  if (a.kind === "notify_slack" || a.kind === "notify_email") return notificationProblem(a);
   if (a.kind === "create_record" || a.kind === "call_method") return null;
   if (a.kind === "call_webhook") return a.endpointId ? null : "Pick a webhook";
   if (a.kind === "wait") {
@@ -341,6 +337,18 @@ export const SLACK_NAME = /^[a-z0-9][a-z0-9._-]{0,59}$/;
 const MESSAGE_MAX = 2000;
 const SUBJECT_MAX = 200;
 const messageProblem = (m: string) => (m.trim() && m.length <= MESSAGE_MAX ? null : `A message has 1 to ${MESSAGE_MAX} characters`);
+
+export function notificationProblem(a: Extract<LeafAction, { kind: "notify_slack" | "notify_email" }>): string | null {
+  if (a.kind === "notify_slack") {
+    if (!SLACK_NAME.test(a.channel.replace(/^#/, "").toLowerCase())) return "Name the Slack channel as Settings > Outbound maps it";
+    return messageProblem(a.message);
+  }
+  return a.subject.trim() && a.subject.length <= SUBJECT_MAX ? messageProblem(a.message) : `An email needs a subject of up to ${SUBJECT_MAX} characters`;
+}
+
+export function renderIcpMessage(template: string, title: string, escape: (value: string) => string = (value) => value): string {
+  return template.replaceAll("{record}", () => escape(title)).slice(0, MESSAGE_MAX);
+}
 
 /** A field's value as a message reads it: an option's label, money in whole units, Yes or No, a list joined. Empty reads "". */
 function plainValue(def: ResolvedObjectDef, apiName: string, value: FieldValue | undefined): string {

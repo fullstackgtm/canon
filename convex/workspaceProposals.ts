@@ -1,3 +1,4 @@
+import { read as readAutomationVersion } from "./lib/configLedger/automations";
 /**
  * Change sets (docs/object-contract.md D5): one review of several changes a person made or asked for, as an envelope
  * over the primitives that already hold them. A personal page version (pageLayers) applies by promotion
@@ -61,7 +62,7 @@ function heldMethod(row: Pick<Doc<"pendingActions">, "tool" | "args">) {
 
 const itemInput = v.union(
   v.object({ kind: v.literal("page_layer"), layerId: v.id("pageLayers"), promoteTarget: v.optional(proposalPromoteTarget), summary: v.optional(v.string()) }),
-  v.object({ kind: v.literal("automation_version"), versionId: v.id("automationVersions"), summary: v.optional(v.string()) }),
+  v.object({ kind: v.literal("automation_version"), versionId: v.union(v.id("automationVersions"), v.id("configEntries")), summary: v.optional(v.string()) }),
   v.object({ kind: v.literal("mcp_approval"), approvalId: v.id("pendingActions"), summary: v.optional(v.string()) }),
 );
 
@@ -97,7 +98,7 @@ export const create = mutation({
         items.push({ ...base, kind: "page_layer", layerId: layer._id, target, ...(input.promoteTarget ? { promoteTarget: input.promoteTarget } : {}),
           summary: summaryOr(`${layer.userId === user._id ? "Your" : `${await nameOf(ctx, layer.userId)}'s`} version of ${target}`), risk: "write" });
       } else if (input.kind === "automation_version") {
-        const row = await ctx.db.get(input.versionId);
+        const row = await readAutomationVersion(ctx, input.versionId);
         if (!row || row.orgId !== user.orgId || (!decider && row.author.userId !== user._id)) throw new ConvexError("That automation proposal isn't yours in this workspace.");
         if (row.status !== "proposed") throw new ConvexError(`That automation proposal was already ${row.status}.`);
         if (seen.has(input.versionId)) throw new ConvexError("A change set names each change once.");
@@ -200,7 +201,7 @@ async function hydrate(ctx: QueryCtx, viewer: Doc<"users">, item: ProposalItem) 
     return { ...item, live };
   }
   if (item.kind === "automation_version") {
-    const row = await ctx.db.get(item.versionId);
+    const row = await readAutomationVersion(ctx, item.versionId);
     return { ...item, live: row && row.orgId === viewer.orgId ? { exists: true as const, ...(await versionBrief(ctx, row)) } : { exists: false as const } };
   }
   const row = await ctx.db.get(item.approvalId);

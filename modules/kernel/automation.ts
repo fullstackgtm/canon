@@ -17,9 +17,9 @@ export const STEPS_MAX = 25;
 /** A rule's write may start another rule's run, down to this depth; an entry written at it starts nothing. */
 export const MAX_DEPTH = 3;
 
-/** Objects a rule can watch. Companies and people only from their ledger history: see `reachNote`. */
+/** Registry objects a rule can watch. Companies and people only from their ledger history: see `reachNote`. */
 export const AUTOMATION_OBJECTS = ["deal", "lead", "task", "account", "contact"] as const;
-export const isAutomationObject = (o: string): boolean => (AUTOMATION_OBJECTS as readonly string[]).includes(o) || o.startsWith("custom_");
+export const isAutomationObject = (o: string): boolean => o === "icp" || (AUTOMATION_OBJECTS as readonly string[]).includes(o) || o.startsWith("custom_");
 
 export const CREATE_RECORD_MAX_FIELDS = 30;
 export const isCreatableAutomationObject = (object: string) =>
@@ -167,6 +167,7 @@ export const stepValidator = v.object({
   detail: v.optional(v.string()),
   /** The record it made or changed, for the run log's link. */
   streamId: v.optional(v.string()),
+  importJobId: v.optional(v.id("backgroundJobs")),
   at: v.optional(v.number()),
   /** Where the step sits in the rule (`stepAt`); absent on a run from before Ifs, where it is the step's position. */
   ref: v.optional(v.string()),
@@ -244,6 +245,34 @@ export const ruleDocValidator = v.object({
 });
 export type RuleDoc = Infer<typeof ruleDocValidator>;
 
+export type ImportPeopleArgs = { includeBuyer: boolean; personas: string[]; review: "hold" | "add" };
+
+export function importPeopleArgs(args: Record<string, unknown> = {}): ImportPeopleArgs | null {
+  const { includeBuyer = true, personas = [], review = "hold" } = args;
+  if (Object.keys(args).some((k) => k !== "includeBuyer" && k !== "personas" && k !== "review")) return null;
+  if (typeof includeBuyer !== "boolean" || (review !== "hold" && review !== "add")) return null;
+  if (!Array.isArray(personas) || personas.length > 75 || !personas.every((id) => typeof id === "string" && id.trim())) return null;
+  if (!includeBuyer && !personas.length) return null;
+  return { includeBuyer, personas: [...new Set<string>(personas)], review };
+}
+
+export function icpConditionsProblem(conditions: readonly Condition[]): string | null {
+  if (conditions.length > CONDITIONS_MAX) return `A rule can have at most ${CONDITIONS_MAX} conditions`;
+  const key = (x: unknown) => typeof x === "string" && x.trim().length > 0;
+  return conditions.every((c) => c.field === "id" && (
+    c.op === "eq" && key(c.value) ||
+    c.op === "in" && Array.isArray(c.value) && c.value.length > 0 && c.value.length <= 25 && c.value.every(key)
+  )) ? null : "ICP conditions must use id eq an ICP key or id in a list of ICP keys";
+}
+
+export function matchingIcps<T extends { key: string; active: boolean }>(icps: readonly T[], conditions: readonly Condition[]): T[] {
+  if (icpConditionsProblem(conditions)) return [];
+  return icps.filter((icp) => icp.active && conditions.every((c) =>
+    c.op === "eq" ? c.value === icp.key : Array.isArray(c.value) && c.value.includes(icp.key),
+  ));
+}
+
+
 /**
  * What a replay found, as a proposal keeps it: how often the rule would have run over the window (`since` to `at`)
  * and on which records (the first ones, with when), how many changes it would have skipped and why, whether it read
@@ -279,7 +308,7 @@ export const versionAuthorValidator = v.object({ userId: v.id("users"), agent: v
 export type VersionAuthor = Infer<typeof versionAuthorValidator>;
 
 /** A rule document in words, for an agent that writes one: the agent tool's (`canon_automations`) and Ask Canon's. */
-export const AUTOMATION_DOC = `name, object: deal | lead | task | account | contact | custom_<name> (a rule on companies or people starts only on an edit or a delete made in Canon: no created or schedule trigger, and no set_field or assign_owner; check's note says what it sees), trigger: { kind: created | deleted } | { kind: updated, field?, from?: [value], to?: [value] } | { kind: schedule, cadence: daily | weekly, minute (0 to 1439 past local midnight), weekday? (0 Sunday to 6, weekly) } | { kind: manual } (someone runs it on one record: run_on_record, or the record page) | { kind: webhook, match: id | <a unique field> } (a signed POST to the rule's own URL names one record by that key in its body; a person makes its secret on the Automations page), conditions: [{ field, op: eq | neq | in | contains | startsWith | gt | gte | lt | lte | hasAny | hasAll | empty | notEmpty, value? ("{today}", "{today+N}" or "{today-N}" on a date; N is 1 to 3650 whole days in the workspace timezone) }] (up to 10), actions: [{ kind: set_field, field, value } | { kind: create_task, subject ("{record}" is the record's name), dueInDays (0 to 365), owner } | { kind: create_record, object: deal | lead | task | custom_<name>, values: { <field apiName>: string | number | boolean | null } } (up to ${CREATE_RECORD_MAX_FIELDS} writable fields; a deal needs name, stage and closeDate. Text fields can use {record} and {<field>}; date and datetime fields can use {today}, {today+N}, {today-N} in the workspace timezone; {id} or {self} alone in a lookup points to the triggering record when its object matches) | { kind: call_method, method: <method name on the triggering object>, args?: { <argument name>: value }, maxCredits?: number } (use a listed record write method on the triggering record, with literal arguments. Credit-spending methods require maxCredits, a whole number from 1 to 500 per step per run. Find people uses that cap if args.maxCredits is omitted. Find work email and Find phone number use the person’s primary company unless args.accountId names another company they belong to) | { kind: assign_owner, owner } | { kind: notify_slack, channel (a Slack channel name; may be proposed unmapped, but an admin must map it in Settings > Outbound before approval), message } | { kind: notify_email, to: { kind: member, userId } | { kind: record_owner } (members only, never a contact), subject, message } (in a message, {record} is the record's name and {<field>} a field's value, as the rule's admin sees the record) | { kind: call_webhook, endpointId (a record webhook an admin registered) } | { kind: wait, days (1 to 365) } | { kind: wait, until (a date or date-time field of the record; an empty or past date doesn't wait) } | { kind: if, conditions (1 to 10, as above; a related record's field as <lookup>.<field>, e.g. companyId.industry, read as the rule's member sees it), then: [steps], else?: [steps] } (an if holds one more if, which holds only actions)] (1 to 10 in a row, at most 25 steps in all, in order); owner: { kind: member, userId } | { kind: record_owner } (tasks only) | { kind: company_owner } (the owner of the record's company: a company's own, or the one a deal's or task's Account names, as the rule's admin sees it) | { kind: round_robin, userIds } | { kind: team, teamId } | { kind: routing_rule, routingRuleId }; money in cents`;
+export const AUTOMATION_DOC = `name, object: icp | deal | lead | task | account | contact | custom_<name> (a rule on companies or people starts only on an edit or a delete made in Canon: no created or schedule trigger, and no set_field or assign_owner; check's note says what it sees), trigger: { kind: created | deleted } | { kind: updated, field?, from?: [value], to?: [value] } | { kind: schedule, cadence: daily | weekly, minute (0 to 1439 past local midnight), weekday? (0 Sunday to 6, weekly) } | { kind: manual } (someone runs it on one record: run_on_record, or the record page) | { kind: webhook, match: id | <a unique field> } (a signed POST to the rule's own URL names one record by that key in its body; a person makes its secret on the Automations page), conditions: [{ field, op: eq | neq | in | contains | startsWith | gt | gte | lt | lte | hasAny | hasAll | empty | notEmpty, value? ("{today}", "{today+N}" or "{today-N}" on a date; N is 1 to 3650 whole days in the workspace timezone) }] (up to 10), actions: [{ kind: set_field, field, value } | { kind: create_task, subject ("{record}" is the record's name), dueInDays (0 to 365), owner } | { kind: create_record, object: deal | lead | task | custom_<name>, values: { <field apiName>: string | number | boolean | null } } (up to ${CREATE_RECORD_MAX_FIELDS} writable fields; a deal needs name, stage and closeDate. Text fields can use {record} and {<field>}; date and datetime fields can use {today}, {today+N}, {today-N} in the workspace timezone; {id} or {self} alone in a lookup points to the triggering record when its object matches) | { kind: call_method, method: <method name on the triggering object>, args?: { <argument name>: value }, maxCredits?: number } (use a listed record write method on the triggering record, with literal arguments. Credit-spending methods require maxCredits, a whole number from 1 to 500 per step per run. Find people uses that cap if args.maxCredits is omitted. Find work email and Find phone number use the person’s primary company unless args.accountId names another company they belong to) | { kind: assign_owner, owner } | { kind: notify_slack, channel (a Slack channel name; may be proposed unmapped, but an admin must map it in Settings > Outbound before approval), message } | { kind: notify_email, to: { kind: member, userId } | { kind: record_owner } (members only, never a contact), subject, message } (in a message, {record} is the record's name and {<field>} a field's value, as the rule's admin sees the record) | { kind: call_webhook, endpointId (a record webhook an admin registered) } | { kind: wait, days (1 to 365) } | { kind: wait, until (a date or date-time field of the record; an empty or past date doesn't wait) } | { kind: if, conditions (1 to 10, as above; a related record's field as <lookup>.<field>, e.g. companyId.industry, read as the rule's member sees it), then: [steps], else?: [steps] } (an if holds one more if, which holds only actions)] (1 to 10 in a row, at most 25 steps in all, in order); owner: { kind: member, userId } | { kind: record_owner } (tasks only) | { kind: company_owner } (the owner of the record's company: a company's own, or the one a deal's or task's Account names, as the rule's admin sees it) | { kind: round_robin, userIds } | { kind: team, teamId } | { kind: routing_rule, routingRuleId }; money in cents. An icp rule runs on active ICPs (no record stream) with a schedule or Run now (manual). Its only conditions are id eq <ICP key> or id in [<ICP keys>] (none means all active ICPs). Its only steps are notify_slack, notify_email to a member, or call_method with method "importPeople" and optional args { includeBuyer: boolean (default true), personas: [<persona node keys>] (default []), review: "hold" | "add" (default "hold") }. Use one importPeople step per rule. It starts a free market fill and takes no credit cap. {record} in a message is the ICP name.`;
 
 // ───────────────────────────── The sentence ─────────────────────────────
 
@@ -290,6 +319,8 @@ export type DescribedField = { apiName: string; label: string; type?: string; op
 
 /** Names a sentence uses for what a rule points at. Anything missing reads as its id, or as "a former member". */
 export type RuleNames = {
+  icps?: ReadonlyArray<{ key: string; name: string }>;
+  personas?: ReadonlyArray<{ key: string; name: string }>;
   object?: { label: string; fields: readonly DescribedField[] };
   objects?: ReadonlyArray<{ apiName: string; label: string; fields: readonly DescribedField[] }>;
   methods?: ReadonlyArray<{ name: string; label: string }>;
@@ -332,7 +363,7 @@ const OPS: Record<FilterOp, { plain: string; date?: string; none?: true }> = {
 };
 /** The phrases one rule's sentence is built from, over the names it was given. */
 function phrases(rule: RuleShape, names: RuleNames) {
-  const label = names.object?.label ?? rule.object;
+  const label = names.object?.label ?? (rule.object === "icp" ? "ICP" : rule.object);
   const noun = lower(label);
   const own = (apiName: string | undefined) => names.object?.fields.find((f) => f.apiName === apiName);
   // Without the object's fields every name reads as its own.
@@ -373,6 +404,10 @@ function phrases(rule: RuleShape, names: RuleNames) {
   const isDate = (apiName: string) => ["date", "datetime"].includes(fieldOf(apiName)?.type ?? "");
 
   const condition = (c: Condition) => {
+    if (rule.object === "icp" && c.field === "id") {
+      const ids: unknown[] = Array.isArray(c.value) ? c.value : [c.value];
+      return list(ids.flatMap((id) => typeof id === "string" && id ? [names.icps?.find((i) => i.key === id)?.name ?? id] : []), "or") || "Choose an ICP";
+    }
     const op = OPS[c.op as FilterOp];
     if (!op) return `${fieldName(c.field)} ${c.op} ${value(c.field, c.value)}`;
     const words = (isDate(c.field) ? op.date : undefined) ?? op.plain;
@@ -393,6 +428,14 @@ function phrases(rule: RuleShape, names: RuleNames) {
   const conditions = (cs: readonly Condition[]) => cs.map(condition).join(" and ");
   const branch = (steps: readonly RuleStep[]) => (steps.length ? steps.map(action).join(", then ") : "do nothing");
 
+  const importPeople = (raw: Record<string, unknown> | undefined) => {
+    const args = importPeopleArgs(raw);
+    if (!args) return "import people (choose the buyer or personas)";
+    const labels = args.personas.map((key) => names.personas?.find((p) => p.key === key)?.name ?? key);
+    const who = labels.length ? ` for ${list([...(args.includeBuyer ? ["the buyer"] : []), ...labels], "and")}` : "";
+    return `import people${who}${args.review === "add" ? " and add them directly" : ""}`;
+  };
+
   /** Each step as a clause; an If's in brackets, so a nested one reads unambiguously. A new kind fails to compile until it reads. */
   const ACTIONS: { [K in RuleStep["kind"]]: (a: Extract<RuleStep, { kind: K }>) => string } = {
     set_field: (a) => (a.value === null || a.value === "" ? `clear ${fieldName(a.field)}` : `set ${fieldName(a.field)} to ${value(a.field, a.value)}`),
@@ -407,7 +450,7 @@ function phrases(rule: RuleShape, names: RuleNames) {
       });
       return `create ${article(what)} ${what}${fields.length ? ` (${fields.join(", ")})` : ""}`;
     },
-    call_method: (a) => `run "${names.methods?.find((m) => m.name === a.method)?.label ?? a.method}"${a.maxCredits !== undefined ? ` (up to ${a.maxCredits} credits per run)` : ""}${a.args && Object.keys(a.args).length ? ` with ${JSON.stringify(a.args, (_key, value) => typeof value === "bigint" ? String(value) : value)}` : ""}`,
+    call_method: (a) => rule.object === "icp" && a.method === "importPeople" ? importPeople(a.args) : `run "${names.methods?.find((m) => m.name === a.method)?.label ?? a.method}"${a.maxCredits !== undefined ? ` (up to ${a.maxCredits} credits per run)` : ""}${a.args && Object.keys(a.args).length ? ` with ${JSON.stringify(a.args, (_key, value) => typeof value === "bigint" ? String(value) : value)}` : ""}`,
     assign_owner: (a) => `assign it to ${owner(a.owner)}`,
     notify_slack: (a) => `post "${a.message}" to Slack #${a.channel.replace(/^#/, "")}`,
     notify_email: (a) => `email ${owner(a.to)} "${a.subject}"`,
@@ -430,7 +473,7 @@ function phrases(rule: RuleShape, names: RuleNames) {
       return `When ${what}${from}${to}`;
     },
     schedule: (t) => `${t.cadence === "weekly" ? `Every ${DAYS[t.weekday ?? 1] ?? "week"}` : "Every day"} at ${clock(t.minute)}${names.timezone ? ` (${names.timezone})` : ""}, for each ${noun}`,
-    manual: () => `When someone runs it on ${article(noun)} ${noun}`,
+    manual: () => rule.object === "icp" ? "On request, for each ICP" : `When someone runs it on ${article(noun)} ${noun}`,
     webhook: (t) => `When a signed webhook names ${article(noun)} ${noun} by its ${t.match === "id" ? "id" : fieldName(t.match)}`,
   };
   const trigger = (t: Trigger) => (TRIGGERS[t.kind] as (t: Trigger) => string)(t);
@@ -447,6 +490,7 @@ export function describe(rule: RuleShape, names: RuleNames = {}): string {
   const conds = rule.conditions.map(p.condition);
   const joiner = rule.trigger.kind === "schedule" ? " where " : " and ";
   const actions = rule.actions.length ? rule.actions.map(p.action).join(", then ") : "do nothing yet";
+  if (rule.object === "icp") return `${p.trigger(rule.trigger)}${conds.length ? `: ${conds.join(" and ")}` : ""}, ${actions}.`;
   return `${p.trigger(rule.trigger)}${conds.length ? `${joiner}${conds.join(" and ")}` : ""}: ${actions}.`;
 }
 

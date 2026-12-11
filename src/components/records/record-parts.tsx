@@ -160,8 +160,8 @@ function useHistory(streamId: Id<"canonEntities">, scoped: boolean, refresh: unk
 
 /** A person's edit made by approving an account hierarchy fix (convex/accountHierarchy.ts changeFields names its key so). */
 const HIERARCHY_EDIT = /^user:.+:hierarchy:[^:]+:ah:/;
-/** Why an entry was written, when it says (an approved fix's quotes): one save gives every value the same evidence. */
-const evidenceOf = (e: HistoryEntry) => (e.body.kind === "assert" ? e.body.assertions.find((a) => a.evidence)?.evidence : undefined);
+/** The distinct receipts attached to the assertions the caller can see. */
+const evidenceOf = (e: HistoryEntry) => (e.body.kind === "assert" ? [...new Set(e.body.assertions.map((a) => a.evidence).filter(Boolean))].join("\n") : "");
 
 export function History({ streamId, fields, team, onUndone, scoped = false, refresh, title = "History" }: { streamId: Id<"canonEntities">; fields: readonly FieldDescription[]; team?: readonly TeamMember[]; onUndone?: (restored: Restored) => void; scoped?: boolean; refresh?: unknown; title?: string }) {
   const { results, status, loadMore } = useHistory(streamId, scoped, refresh);
@@ -181,14 +181,17 @@ export function History({ streamId, fields, team, onUndone, scoped = false, refr
         <p className="record-value text-muted-foreground">No changes yet.</p>
       ) : (
         <ol className="space-y-2 record-value">
-          {entries.map((e) => (
-            <li key={e.version} className="border-b border-border pb-2 last:border-b-0">
-              {describeEntry(e, fields, titles, team).map((line, i) => <div key={i} className={line.startsWith("  ") ? "pl-4 record-meta" : undefined}>{line.trim()}</div>)}
-              {evidenceOf(e) && <p className="mt-1 whitespace-pre-line border-l-2 border-border pl-2 record-meta">{evidenceOf(e)}</p>}
-              {e.body.kind === "lifecycle" && e.body.op === "absorb" && e.body.mergeId && <UndoMerge mergeId={e.body.mergeId} onUndone={onUndone} />}
-              <div className="record-meta">{who(e)}{e.actor.kind === "user" && e.source.kind !== "user" ? ` via ${SOURCE_LABEL[e.source.kind] ?? e.source.kind}` : ""} · {new Date(e.observedAt).toLocaleString()}{validAsOf(e)} · v{e.version}</div>
-            </li>
-          ))}
+          {entries.map((e) => {
+            const evidence = evidenceOf(e);
+            return (
+              <li key={e.version} className="border-b border-border pb-2 last:border-b-0">
+                {describeEntry(e, fields, titles, team).map((line, i) => <div key={i} className={line.startsWith("  ") ? "pl-4 record-meta" : undefined}>{line.trim()}</div>)}
+                {evidence && <p className="mt-1 whitespace-pre-line border-l-2 border-border pl-2 record-meta">{evidence}</p>}
+                {e.body.kind === "lifecycle" && e.body.op === "absorb" && e.body.mergeId && <UndoMerge mergeId={e.body.mergeId} onUndone={onUndone} />}
+                <div className="record-meta">{who(e)}{e.actor.kind === "user" && e.source.kind !== "user" ? ` via ${SOURCE_LABEL[e.source.kind] ?? e.source.kind}` : ""} · {new Date(e.observedAt).toLocaleString()}{validAsOf(e)} · v{e.version}</div>
+              </li>
+            );
+          })}
         </ol>
       )}
       {status === "CanLoadMore" && <button type="button" onClick={() => loadMore(25)} className={cn(btn, "mt-3")}>Older changes</button>}

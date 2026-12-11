@@ -156,7 +156,7 @@ export const IMPORT_TABLES: Readonly<Record<string, ImportSpec>> = {
   suppressionEvents: { kind: "rows", dependsOn: RECORDS },
   dialerDoNotCall: { kind: "rows", dependsOn: RECORDS },
   // An audit entry names the rule, its version or the plan it is about inside its details (automations.ts audit).
-  operationAuditLog: { kind: "rows", dependsOn: [...RECORDS, "automationRules", "automationVersions", "routingRules", "sequenceLaunches"] },
+  operationAuditLog: { kind: "rows", dependsOn: [...RECORDS, "automationRules", "automationVersions", "configEntries", "routingRules", "sequenceLaunches"] },
   notifications: { kind: "rows", dependsOn: RECORDS },
   notificationEmail: { kind: "rows", module: { field: "moduleId" }, dependsOn: RECORDS },
   orgOnboardingSteps: { kind: "rows", replace: true, dependsOn: RECORDS },
@@ -203,8 +203,11 @@ export const IMPORT_TABLES: Readonly<Record<string, ImportSpec>> = {
   // A review-queue operation names its fact by id (packageOpId).
   patchOperations: { kind: "rows", dependsOn: [...RECORDS, "facts"] },
   approvalRequests: { kind: "rows", arrive: ARRIVALS.approvalRequests, dependsOn: RECORDS },
-  automationRules: { kind: "rows", arrive: ARRIVALS.automationRules, dependsOn: RECORDS },
+  automationRules: { kind: "rows", arrive: ARRIVALS.automationRules, defer: { fields: ["configStream"], after: "automationVersions" }, dependsOn: RECORDS },
   // A version names its rule; a proposal arrives a proposal (actors.ts INERT), and only an admin here can approve it.
+  configEntries: { kind: "rows", prose: ["note", "body.doc.name"], dependsOn: [...RECORDS, "automationRules", "automationVersions"] },
+  configStreamHeads: { kind: "rows", dependsOn: ["configEntries", "users"] },
+  automationConfigReplays: { kind: "rows", dependsOn: ["configEntries"] },
   automationVersions: { kind: "rows", prose: ["note", "reason", "spec.name"], dependsOn: [...RECORDS, "automationRules"] },
   routingRules: { kind: "rows", arrive: ARRIVALS.routingRules, dependsOn: RECORDS },
   sequenceLaunches: { kind: "rows", arrive: ARRIVALS.sequenceLaunches, module: { field: "moduleId" }, dependsOn: RECORDS },

@@ -346,6 +346,12 @@ type OrgRows = (db: MutationCtx["db"], orgId: Id<"organizations">, n: number) =>
 const PURGE_BY_ORG_PREFIX: Record<string, OrgRows> = {
   healthSnapshots: (db, orgId, n) => db.query("healthSnapshots").withIndex("by_orgId_at", (q) => q.eq("orgId", orgId)).take(n),
   crmOpportunities: (db, orgId, n) => db.query("crmOpportunities").withIndex("by_orgId_rule", (q) => q.eq("orgId", orgId)).take(n),
+  automationRules: (db, orgId, n) => db.query("automationRules").withIndex("by_orgId_and_status", q => q.eq("orgId", orgId)).take(n),
+  automationVersions: (db, orgId, n) => db.query("automationVersions").withIndex("by_orgId_and_status", q => q.eq("orgId", orgId)).take(n),
+  configEntries: (db, orgId, n) => db.query("configEntries").withIndex("by_orgId_stream_version", q => q.eq("orgId", orgId)).take(n),
+  configStreamHeads: (db, orgId, n) => db.query("configStreamHeads").withIndex("by_orgId_stream", q => q.eq("orgId", orgId)).take(n),
+  automationConfigReplays: (db, orgId, n) => db.query("automationConfigReplays").withIndex("by_orgId", q => q.eq("orgId", orgId)).take(n),
+  configDrafts: (db, orgId, n) => db.query("configDrafts").withIndex("by_orgId_stream_version", q => q.eq("orgId", orgId)).take(n),
   ledgerEntries: (db, orgId, n) => db.query("ledgerEntries").withIndex("by_orgId_shard_seq", (q) => q.eq("orgId", orgId)).take(n),
   ledgerShardHeads: (db, orgId, n) => db.query("ledgerShardHeads").withIndex("by_orgId_shard", (q) => q.eq("orgId", orgId)).take(n),
   recordRows: (db, orgId, n) => db.query("recordRows").withIndex("by_orgId_streamId", (q) => q.eq("orgId", orgId)).take(n),

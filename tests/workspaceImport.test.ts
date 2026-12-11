@@ -1,3 +1,4 @@
+import type { Doc } from "../convex/_generated/dataModel";
 /**
  * Workspace import (convex/workspaceImport.ts, cli/workspaceImport.ts): workspace A, built with the app's own writers,
  * is exported, imported into an empty workspace B in the same deployment, and B is exported again. The round trip
@@ -306,6 +307,9 @@ async function buildActors(w: ReturnType<typeof world>, a: { dealRow: string; pa
   // An agent's proposals: a new version of the rule and a new rule. Neither may act after an import.
   const spec = { name: "Tag new", object: "account", trigger: { kind: "created" }, conditions: [], actions: [] };
   const version = await db.insert("automationVersions", { orgId: A, ruleId: rule, version: 2, parent: 0, spec, note: "Tag them", author: { userId: ada, agent: "claude" }, status: "proposed", createdAt: 1 });
+  const entryId = await db.insert("configEntries", { orgId: A, stream: { kind: "automation_rule", key: rule }, seq: 1, version: 1, parent: null, body: { doc: spec }, actor: { person: ada, via: { agent: "claude" } }, createdAt: 2 });
+  await db.insert("configStreamHeads", { orgId: A, stream: { kind: "automation_rule", key: rule }, seq: 1, latest: 1, live: null, owner: { workspace: true } });
+  await db.insert("automationConfigReplays", { orgId: A, entryId, replay: { at: 2, by: ada, since: 1, wouldRun: 0, skipped: [], partial: false, through: null, scanned: 0, notes: [], runs: [] } });
   // The Automations page's audit entry names the rule and its version.
   await db.insert("operationAuditLog", { orgId: A, userId: ada, verb: "do", operation: "automation_rule.create", status: "applied", details: { ruleId: rule, versionId: version, name: "Tag new" }, createdAt: 1 });
   await db.insert("automationVersions", { orgId: A, version: 1, parent: null, spec: { ...spec, name: "Another" }, note: "", author: { userId: ada, agent: "claude" }, status: "proposed", createdAt: 1 });
@@ -976,6 +980,13 @@ test("a hand-built archive whose rules are active, plans approved and launches r
   assert.deepEqual(of(db, "automationRules", B).map((r) => [r.status, (r.activeSince as number) > 1, r.nextSlotAt]), [["paused", true, undefined]]);
   // A proposal arrives a proposal, its rule paused and no new rule made: only an admin here can approve it.
   assert.deepEqual(of(db, "automationVersions", B).map((r) => [r.status, r.ruleId === of(db, "automationRules", B)[0]._id]), [["proposed", true], ["proposed", false]]);
+  const ledger = of(db, "configEntries", B)[0] as unknown as Doc<"configEntries">;
+  assert.deepEqual(plain(ledger.actor.via), { agent: "claude" });
+  assert.notEqual(ledger.actor.person, ada);
+  assert.ok(of(db, "users", B).some(u => u._id === ledger.actor.person));
+  assert.equal(ledger.stream.key, of(db, "automationRules", B)[0]._id);
+  assert.deepEqual(of(db, "configStreamHeads", B).map(h => [h.latest, h.live, (h.stream as Doc<"configStreamHeads">["stream"]).key]), [[1, null, ledger.stream.key]]);
+  assert.deepEqual(of(db, "configDrafts", B).map(d => [d.entryId, d.version]), [[ledger._id, 1]]);
   assert.deepEqual(of(db, "routingRules", B).map((r) => r.isActive), [false]);
   assert.deepEqual(of(db, "patchPlans", B).map((p) => [p.status, p.approvedBy, p.applyClaim]), Array(4).fill(["cancelled", undefined, undefined]));
   assert.deepEqual(of(db, "approvalRequests", B).map((r) => r.status), ["cancelled", "cancelled"]);

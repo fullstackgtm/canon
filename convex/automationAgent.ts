@@ -22,7 +22,7 @@ import type { ActionCaller } from "./records";
 
 /** What Ask Canon answers: the proposal it stored, or why Canon couldn't take what the model wrote. */
 export type AskResult =
-  | { ok: true; versionId: Id<"automationVersions">; sentence: string; summary: string; note: string | null; attempts: number; model: string }
+  | { ok: true; versionId: Id<"automationVersions"> | Id<"configEntries">; sentence: string; summary: string; note: string | null; attempts: number; model: string }
   | { ok: false; problem: string; summary: string; attempts: number; model: string };
 
 export const ask = action({
@@ -73,7 +73,7 @@ async function askAndPropose(ctx: ActionCtx, args: { request: string; ruleId?: I
     charge: (prompt) => meter.charge(prompt),
   });
   if (!asked.ok) return { ok: false as const, problem: asked.problem, summary: asked.summary, attempts: asked.attempts, model };
-  const stored: { versionId: Id<"automationVersions">; sentence: string } = await ctx.runMutation(internal.automations.proposeAsked, {
+  const stored: { versionId: Id<"automationVersions"> | Id<"configEntries">; sentence: string } = await ctx.runMutation(internal.automations.proposeAsked, {
     ...(args.ruleId ? { ruleId: args.ruleId } : {}), doc: asked.doc as never, note: `${args.noteHead ? `${args.noteHead} ` : ""}${asked.summary ? `${asked.summary} ` : ""}(Asked: "${request.slice(0, 300)}")`, ...(args.agent ? { agent: args.agent } : {}),
   });
   return { ok: true as const, versionId: stored.versionId, sentence: stored.sentence, summary: asked.summary, note: asked.note ?? null, attempts: asked.attempts, model };

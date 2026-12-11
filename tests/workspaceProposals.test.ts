@@ -173,7 +173,8 @@ test("only a person who decides approves: selected pages promote and rules appro
   assert.match(view.items[0].live.sentence, /^When a lead is created: set .+ to rule\.$/);
   await proposals.toggleItem.handler(w.ctx, { id: rules, itemId: "2", selected: false });
   assert.equal((await proposals.approve.handler(w.actionCtx, { id: rules })).status, "approved");
-  assert.deepEqual([(await row(w, first.versionId)).status, (await row(w, second.versionId)).status], ["approved", "proposed"]);
+  const history = await automations.proposals.handler(w.ctx, {});
+  assert.deepEqual([history.decided.find((v: { id: string }) => v.id === first.versionId)?.status, history.open.find((v: { id: string }) => v.id === second.versionId)?.status], ["approved", "proposed"]);
   assert.deepEqual(await statuses(w, rules), ["applied", "skipped"]);
   assert.equal(w.db.rows("automationRules").length, 1);
 });

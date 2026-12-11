@@ -1,3 +1,4 @@
+import { restoreArchiveRow } from "./lib/configLedger/writer";
 /**
  * Import an archive into an empty workspace (docs/workspace-export.md, "Import a workspace"). An admin creates an import
  * key in Settings; `canon workspace import` presents it to /api/v1/workspace/import, which calls the functions below a
@@ -305,7 +306,8 @@ async function writeRow(ctx: MutationCtx, imp: Doc<"workspaceImports">, table: s
     if (!held || !scope || held[scope] !== imp.orgId) throw new ConvexError(`An imported ${table} row can only replace this workspace's own.`);
     await ctx.db.replace(replacing as Id<TableNames>, doc as never);
     id = replacing;
-  } else id = await ctx.db.insert(table as TableNames, doc as never) as string;
+  } else if (table === "configEntries" || table === "configStreamHeads") id = await restoreArchiveRow(ctx, table, doc);
+  else id = await ctx.db.insert(table as TableNames, doc as never) as string;
   if (self.length) {
     const patch: Record<string, string> = {};
     for (const k of self) patch[k] = (row[k] as string) === SELF ? id : await registerIdOf((row[k] as string).endsWith(":account") ? "account" : "contact", id);

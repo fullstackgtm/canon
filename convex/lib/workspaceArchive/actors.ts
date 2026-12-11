@@ -298,7 +298,7 @@ export const CENSUS: readonly Mechanism[] = [
   },
   {
     key: "automation", does: "run an automation rule's actions on record changes or on its schedule",
-    gate: "convex/automations.ts:701 (active rules), :722 (activeSince and startSeqs), :882 (still active at each step), requirePerson (only a person approves a proposal or turns a rule on)",
+    gate: "convex/automations.ts fanout (active rules, activeSince and startSeqs), step (still active at each step), requirePerson (only a person approves a proposal or turns a rule on)",
     arrives: "paused, with activeSince and startSeqs at the end of the import; turning one on starts both again from that moment",
     imported: [{ table: "automationRules", index: "by_orgId_and_status", open: (r) => r.status === "active", checklist: ruleOff }],
     here: [],

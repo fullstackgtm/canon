@@ -42,6 +42,7 @@ const primary = "flex items-center gap-2 bg-primary px-4 py-2 text-xs font-mediu
 export default function StagedRunPage() {
   const { jobId } = useParams<{ jobId: string }>();
   const run = useQuery(api.staging.run, { jobId: jobId as Id<"backgroundJobs"> });
+  const direct = useQuery(api.addRecords.directFill, run === null ? { jobId: jobId as Id<"backgroundJobs"> } : "skip");
   const [selection, setSelection] = useState<Selection>({});
   const [busy, setBusy] = useState(false);
   const [view, setView] = useState<"contact" | "account">("contact");
@@ -85,7 +86,16 @@ export default function StagedRunPage() {
   }, [keywordKey, keywordCount, querySample, view, selection]);
   const kept = useMemo(() => totalsOf(cells, selection), [cells, selection]);
 
-  if (run === undefined) return <ViewFrame title="Review"><LoadingRows /></ViewFrame>;
+  if (run === undefined || (run === null && direct === undefined)) return <ViewFrame title="Review"><LoadingRows /></ViewFrame>;
+  if (direct) return (
+    <ViewFrame title={direct.title}>
+      <div className="space-y-3 border border-border bg-card p-4 text-sm">
+        <p>{direct.detail ?? (direct.status === "completed" ? "Import complete." : direct.status === "failed" ? "Import failed." : "Import in progress.")}</p>
+        <JobPhaseBars phases={direct.phases} />
+        <Link className="underline" href="/dashboard/contacts">Open contacts</Link>
+      </div>
+    </ViewFrame>
+  );
   if (run === null) return <ViewFrame title="Review"><EmptyState icon={Inbox} title="Run not found" description="This staged run doesn't exist or belongs to another workspace." /></ViewFrame>;
 
   const toggle = (dim: FacetDim, key: string) => setSelection((s) => {

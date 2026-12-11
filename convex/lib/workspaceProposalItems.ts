@@ -23,7 +23,7 @@ const common = {
 
 export const proposalItem = v.union(
   v.object({ ...common, kind: v.literal("page_layer"), layerId: v.id("pageLayers"), target: v.string(), promoteTarget: v.optional(proposalPromoteTarget) }),
-  v.object({ ...common, kind: v.literal("automation_version"), versionId: v.id("automationVersions") }),
+  v.object({ ...common, kind: v.literal("automation_version"), versionId: v.union(v.id("automationVersions"), v.id("configEntries")) }),
   v.object({ ...common, kind: v.literal("mcp_approval"), approvalId: v.id("pendingActions"), tool: v.string(), action: v.optional(v.string()) }),
 );
 

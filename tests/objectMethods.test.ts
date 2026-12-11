@@ -580,7 +580,8 @@ test("every way to run a method passes admitMethod and admitRecord", async () =>
   assert.deepEqual(namers(/(?<!function )\bcallAutomationMethod\(/), ["convex/automations.ts#perform"]);
   assert.match(body("callAutomationMethod"), /checkAutomationMethod\([\s\S]*return callAs\(/);
   assert.deepEqual(namers(/\bobjects\.(?:callAdmitted|admitAction)\b/), ["convex/objects.ts#callScoped"]);
-  assert.deepEqual(namers(/\bapi\.objects\.call(?:Scoped)?\b/), SURFACES);
+  // METHOD_COVERS names the generic dashboard action when a method uses it directly.
+  assert.deepEqual(namers(/\bapi\.objects\.call(?:Scoped)?\b/), [...SURFACES, "src/app/mcp/_canonCallTool.ts#METHOD_COVERS"].sort());
   const w = world([
     { id: "users:viewer", role: "role_viewer", capabilities: [], rules: [...NO_DEAL_EDITS, { object: "contact", edit: false }] },
     { id: "users:rep", role: "rep", hides: ["con_1"] },
