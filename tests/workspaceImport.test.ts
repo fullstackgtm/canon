@@ -724,13 +724,17 @@ test("nothing in the imported workspace acts, an actor made here stops the impor
 
   // An admin turns the imported rule on: it acts on the next company created, and on nothing the archive brought.
   const imported = ids.get(a.rule)!;
+  await assert.rejects(Auto.setStatus.handler(asAdaB, { id: imported, status: "active" }), /Publish the imported draft/);
+  // The archive's obsolete account-created document must be edited and published before it can run here.
+  await Auto.save.handler(asAdaB, { ruleId: imported, name: "Notice company edits", object: "account", trigger: { kind: "updated" }, conditions: [], actions: [{ kind: "create_task", subject: "Review company", dueInDays: 1, owner: { kind: "member", userId: w.adaB } }], live: true });
   await Auto.setStatus.handler(asAdaB, { id: imported, status: "active" });
   await Auto.fanout.handler(ctx, { orgId: B });
   assert.equal(of(db, "automationRuns", B).length, 0, "turning it on runs nothing on the history");
   const store = objects.convexObjectStore(ctx);
   const fresh = await save(store, { orgId: B, def: await orgDefs.loadOrgObject(ctx, B, "account"), source: { kind: "user", ref: `user:${w.adaB}` }, actor: { kind: "user", id: w.adaB }, now: Date.now() }, { op: "create", values: { name: "Fresh Co" } });
+  await save(store, { orgId: B, def: await orgDefs.loadOrgObject(ctx, B, "account"), source: { kind: "user", ref: `user:${w.adaB}` }, actor: { kind: "user", id: w.adaB }, now: Date.now() }, { op: "update", streamId: (fresh as { streamId: string }).streamId, values: { name: "Edited Co" } });
   await Auto.fanout.handler(ctx, { orgId: B });
-  assert.deepEqual(of(db, "automationRuns", B).map((r) => [r.ruleId, r.streamId]), [[imported, (fresh as { streamId: string }).streamId]]);
+  assert.deepEqual(of(db, "automationRuns", B).filter(r => r.status !== "skipped").map((r) => [r.ruleId, r.streamId]), [[imported, (fresh as { streamId: string }).streamId]]);
   assert.equal(of(db, "automationRuns", A).length, 0);
 });
 
@@ -958,6 +962,8 @@ test("a hand-built archive whose rules are active, plans approved and launches r
   const { db, B, ada } = w;
   let files = (await exportOf(db, "clerk_ada")).files;
   files = tamper(files, "automationRules", (r) => Object.assign(r, { status: "active", activeSince: 0, startSeqs: {}, nextSlotAt: 1, pausedReason: undefined }));
+  files = tamper(files, "configEntries", (r) => { (r.body as Record<string, unknown>).live = true; });
+  files = tamper(files, "configStreamHeads", (r) => { r.live = 1; });
   files = tamper(files, "routingRules", (r) => Object.assign(r, { isActive: true }));
   files = tamper(files, "patchPlans", (r) => Object.assign(r, { status: "approved", approvedBy: { $ref: "users", id: ada }, approvedAt: 1, applyClaim: { id: "cli:x", replica: "cli", claimedAt: 1, expiresAt: 9e15 } }));
   files = tamper(files, "approvalRequests", (r) => Object.assign(r, { status: "approved" }));
@@ -985,8 +991,8 @@ test("a hand-built archive whose rules are active, plans approved and launches r
   assert.notEqual(ledger.actor.person, ada);
   assert.ok(of(db, "users", B).some(u => u._id === ledger.actor.person));
   assert.equal(ledger.stream.key, of(db, "automationRules", B)[0]._id);
-  assert.deepEqual(of(db, "configStreamHeads", B).map(h => [h.latest, h.live, (h.stream as Doc<"configStreamHeads">["stream"]).key]), [[1, null, ledger.stream.key]]);
-  assert.deepEqual(of(db, "configDrafts", B).map(d => [d.entryId, d.version]), [[ledger._id, 1]]);
+  assert.deepEqual(of(db, "configStreamHeads", B).map(h => [h.latest, h.live, (h.stream as Doc<"configStreamHeads">["stream"]).key]), [[2, null, ledger.stream.key]]);
+  assert.deepEqual(of(db, "configDrafts", B).map(d => [d.entryId, d.version]), [[of(db, "configEntries", B).at(-1)!._id, 2]]);
   assert.deepEqual(of(db, "routingRules", B).map((r) => r.isActive), [false]);
   assert.deepEqual(of(db, "patchPlans", B).map((p) => [p.status, p.approvedBy, p.applyClaim]), Array(4).fill(["cancelled", undefined, undefined]));
   assert.deepEqual(of(db, "approvalRequests", B).map((r) => r.status), ["cancelled", "cancelled"]);
@@ -1002,12 +1008,11 @@ test("a hand-built archive whose rules are active, plans approved and launches r
   const arrivals = async () => plain(await I.arrivals.handler(ctxOf(db, "clerk_ada_b"), {})) as { items: Array<{ table: string; id: string; turnOn: { kind: string; call?: string; args?: Record<string, unknown> } }> };
   const listed = (await arrivals()).items;
   assert.deepEqual(listed.map((i) => `${i.table}:${i.turnOn.kind === "call" ? i.turnOn.call : "page"}`).sort(), [
-    "agents:agents.setPaused", "automationRules:automations.setStatus", "dealPlays:page", "dialerSettings:page", "recordingPolicy:page", "researchAgents:page", "routingRules:leadScoring.updateRoutingRule", "sequenceLaunches:page",
+    "agents:agents.setPaused", "automationRules:page", "dealPlays:page", "dialerSettings:page", "recordingPolicy:page", "researchAgents:page", "routingRules:leadScoring.updateRoutingRule", "sequenceLaunches:page",
   ]);
   assert.equal(await I.arrivals.handler(ctxOf(db, "clerk_carl"), {}), null);
   const rule = listed.find((i) => i.table === "automationRules")!;
-  await Auto.setStatus.handler(ctxOf(db, "clerk_ada_b"), rule.turnOn.args);
-  assert.ok(!(await arrivals()).items.some((i) => i.id === rule.id));
+  assert.deepEqual(rule.turnOn, { kind: "page", href: "/dashboard/automations", label: "Publish the imported draft" });
   const dry = report.sections.filter((x) => x.arrives).map((x) => [x.section, x.arrives!.rows]).sort();
   assert.deepEqual(dry, [["agentTurns", 2], ["agents", 1], ["approvalRequests", 2], ["automationRules", 1], ["conversations", 2], ["dealPlaySteps", 1], ["dealPlays", 1], ["dialerSettings", 1], ["fieldConsolidationRuns", 1], ["hierarchyResearch", 1], ["hierarchyScans", 1], ["patchPlans", 4], ["recordingPolicy", 1], ["researchAgents", 1], ["researchRuns", 1], ["routingRules", 1], ["sequenceEnrollments", 1], ["sequenceLaunches", 1]]);
 });

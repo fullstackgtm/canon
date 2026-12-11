@@ -163,7 +163,7 @@ export function AutomationRules({ selected, creating, onSelect }: { selected: st
   return (
     <div className="max-w-5xl space-y-4">
       <AskCanon standIn={ws.askStandIn} />
-      <Proposals ws={ws} />
+      <Drafts ws={ws} />
       {!creating && <Signals rules={rules} onSelect={onSelect} />}
       {creating && <Builder ws={ws} onDone={() => onSelect(null)} />}
       {rules.length === 0 && !creating && (
@@ -196,10 +196,11 @@ type Asked = FunctionReturnType<typeof api.automationAgent.ask>;
 
 /**
  * Ask Canon to write a rule: the request goes to a model on the person's own ChatGPT plan (a stand-in on a local
- * stack), Canon checks what it writes, and a rule that passes waits under "Waiting for approval" like any agent's.
+ * stack), Canon checks what it writes, and a rule that passes waits under "Drafts" like any agent's.
  */
 function AskCanon({ standIn }: { standIn: boolean }) {
   const ask = useAction(api.automationAgent.ask);
+  const publish = useMutation(api.automations.publish);
   const chatgpt = useQuery(api.chatgptAuth.status);
   const [request, setRequest] = useState("");
   const [busy, setBusy] = useState(false);
@@ -244,7 +245,10 @@ function AskCanon({ standIn }: { standIn: boolean }) {
       )}
       {error && <p className="text-xs text-destructive">{error}</p>}
       {answer?.ok && (
-        <p className="text-sm" data-testid="automation-ask-result">Proposed: {answer.sentence} <span className="text-xs text-muted-foreground">{answer.summary} It waits below for an admin to approve it.</span></p>
+        <p className="text-sm" data-testid="automation-ask-result">Draft saved: {answer.sentence} <span className="text-xs text-muted-foreground">{answer.summary}</span> <button type="button" className={btn} disabled={busy} onClick={() => {
+          setBusy(true);
+          void publish({ versionId: answer.versionId }).then(() => { setAnswer(null); void toast.success("Published. The rule acts as you."); }).catch(cause => setError(getErrorMessage(cause))).finally(() => setBusy(false));
+        }}>Publish</button></p>
       )}
       {answer && !answer.ok && <p className="text-xs text-destructive">Canon couldn&apos;t take what the model wrote after {answer.attempts} tries: {answer.problem}</p>}
     </section>
@@ -331,11 +335,11 @@ function Changes({ row, ws }: { row: ProposalRow; ws: Workspace }) {
   );
 }
 
-/** Proposals waiting for an admin: each in a sentence, what it changes, who wrote it and why. Approving makes the approver the member the rule acts as. */
-function Proposals({ ws }: { ws: Workspace }) {
+/** Open drafts: each in a sentence, what it changes, who wrote it and why. Publishing makes the publisher the member the rule acts as. */
+function Drafts({ ws }: { ws: Workspace }) {
   const data = useQuery(api.automations.proposals);
-  const approve = useMutation(api.automations.approve);
-  const reject = useMutation(api.automations.reject);
+  const approve = useMutation(api.automations.publish);
+  const reject = useMutation(api.automations.discard);
   const [rejecting, setRejecting] = useState<Id<"automationVersions"> | Id<"configEntries"> | null>(null);
   const [busy, setBusy] = useState(false);
   if (!data?.open.length) return null;
@@ -351,21 +355,21 @@ function Proposals({ ws }: { ws: Workspace }) {
     }
   }
   return (
-    <section className="space-y-3" aria-label="Proposals" data-testid="automation-proposals">
-      <h2 className="text-xs font-medium text-muted-foreground">Waiting for approval</h2>
+    <section className="space-y-3" aria-label="Drafts" data-testid="automation-proposals">
+      <h2 className="text-xs font-medium text-muted-foreground">Drafts</h2>
       {rejecting && (
-        <ReasonDialog title="Reject this proposal?" label="Why reject it? The author sees this." confirmLabel="Reject" destructive
-          onSubmit={async (reason) => { await reject({ versionId: rejecting, ...(reason ? { reason } : {}) }); void toast.success("Rejected."); }} onClose={() => setRejecting(null)} />
+        <ReasonDialog title="Discard this draft?" label="Why discard it? The author sees this." confirmLabel="Discard" destructive
+          onSubmit={async (reason) => { await reject({ versionId: rejecting, ...(reason ? { reason } : {}) }); void toast.success("Discarded."); }} onClose={() => setRejecting(null)} />
       )}
       {data.open.map((row) => (
         <article key={row.id} className="space-y-2 border border-warning/40 bg-card p-4" data-testid="automation-proposal">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-medium">{row.spec.name} <span className="text-xs font-normal text-muted-foreground">{!row.current ? "new rule" : row.current.name === row.spec.name ? `version ${row.version}` : `version ${row.version} of ${row.current.name}`}</span></h3>
-            <StatusBadge status="pending" label="Proposed" />
+            <StatusBadge status="pending" label="Draft" />
           </div>
           <div><p className="text-sm">{sentence(row.spec, ws)}</p><Reach object={row.spec.object} ws={ws} /></div>
           <p className="text-xs text-muted-foreground">
-            {row.author.agent ? `Written by ${row.author.agent} for ${row.author.name}` : `Written by ${row.author.name}`}, {when(row.createdAt)}
+            {row.author.agent ? `Written by ${row.author.name} · agent · ${row.author.agent}` : `Written by ${row.author.name}`}, {when(row.createdAt)}
             {row.note ? <>: “{row.note}”</> : null}
           </p>
           <div className="flex flex-wrap gap-2 empty:hidden">
@@ -378,12 +382,12 @@ function Proposals({ ws }: { ws: Workspace }) {
           {row.spec.trigger.kind === "schedule" || isOnDemand(row.spec.trigger)
             ? <DryRun label="Dry run: which records it would act on at its next run" args={{ object: row.spec.object, trigger: row.spec.trigger, conditions: row.spec.conditions }} />
             : <Replay args={{ versionId: row.id }} rule={row.spec} ws={ws} stored={row.replay} label="Replay the last two weeks" />}
-          {row.stale && <p className="text-xs text-warning">The rule changed since this was written (version {row.current?.version} is in force). Ask for a fresh proposal.</p>}
-          <p className="text-xs text-muted-foreground">Approving it makes you the member this rule acts as, with your access.{row.current ? " A running rule keeps running on the new version from now on, never on what happened before." : " It starts at once."}</p>
+          {row.stale && <p className="text-xs text-warning">The rule changed since this was written (version {row.current?.version} is in force). Ask for a fresh draft.</p>}
+          <p className="text-xs text-muted-foreground">Publishing it makes you the member this rule acts as, with your access.{row.current ? " A running rule keeps running on the new version from now on, never on what happened before." : " It starts at once."}</p>
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={busy || row.stale || row.ruleGone} className="bg-primary px-3 py-1 text-xs text-primary-foreground disabled:opacity-40"
-              onClick={() => void run(() => approve({ versionId: row.id }), "Approved. The rule acts as you.")}>Approve</button>
-            <button type="button" disabled={busy} className={btn} onClick={() => setRejecting(row.id)}>Reject</button>
+              onClick={() => void run(() => approve({ versionId: row.id }), "Published. The rule acts as you.")}>Publish</button>
+            <button type="button" disabled={busy} className={btn} onClick={() => setRejecting(row.id)}>Discard</button>
           </div>
         </article>
       ))}
@@ -917,7 +921,7 @@ function IfEditor({ step, onChange, ws, o, depth }: { step: IfStep; onChange: (s
 
 /** The new rule form, or with `initial` the form for changing that rule. A value list the form cannot show (a trigger's several values, a condition's list) is kept until it is replaced. */
 function Builder({ ws, initial, onDone }: { ws: Workspace; initial?: Rule; onDone: () => void }) {
-  const propose = useMutation(api.automations.propose);
+  const propose = useMutation(api.automations.save);
   const t0 = initial?.trigger;
   /** A field of the rule being changed, for reading its stored values into the form. */
   const fieldIn = (apiName: string) => ws.objects.find((x) => x.apiName === initial?.object)?.fields.find((f) => f.apiName === apiName);
@@ -978,8 +982,8 @@ function Builder({ ws, initial, onDone }: { ws: Workspace; initial?: Rule; onDon
   async function save() {
     setBusy(true);
     try {
-      // A person's own change is approved as it is saved: they act as the admin who decides.
-      await propose({ ...(initial ? { ruleId: initial.id } : {}), name, ...draft, conditions: conditionList, actions: draft.actions as Action[] });
+      // The editor keeps its direct live-save behavior.
+      await propose({ live: true, ...(initial ? { ruleId: initial.id } : {}), name, ...draft, conditions: conditionList, actions: draft.actions as Action[] });
       void toast.success(initial || icp ? "Rule saved." : "Rule saved. It acts on changes from now on.");
       onDone();
     } catch (cause) {
@@ -1142,5 +1146,5 @@ function RuleHistory({ ruleId, ws }: { ruleId: Id<"automationRules">; ws: Worksp
 }
 function RuleDrafts({ ruleId, ws }: { ruleId: Id<"automationRules">; ws: Workspace }) {
   const proposals = useQuery(api.automations.proposals);
-  return <>{proposals?.open.filter(p => p.ruleId === ruleId).map(p => <div key={p.id} className="border-t border-border pt-2"><p className="text-xs">Draft version {p.version} · {p.author.name}</p><Changes row={p} ws={ws} /></div>)}</>;
+  return <>{proposals?.open.filter(p => p.ruleId === ruleId).map(p => <div key={p.id} className="border-t border-border pt-2"><p className="text-xs">Draft version {p.version} · {p.author.name}{typeof p.via === "object" ? ` · agent · ${p.via.agent}` : ""}</p><Changes row={p} ws={ws} /></div>)}</>;
 }
