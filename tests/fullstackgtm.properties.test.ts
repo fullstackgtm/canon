@@ -1,3 +1,4 @@
+import { verifiedPricing, websiteRefreshPatch } from "../convex/lib/offerings.ts";
 import { groundedThesisGrade } from "../convex/lib/conversations/facts.ts";
 import { EMAIL_LOOKUP_MAX_COST_USD, EMAIL_LOOKUP_MAX_VERIFIED_ADDRESSES, EMAIL_PATTERNS, emailGuesses, findVerifiedWorkEmail } from "../convex/lib/emailFinder.ts";
 import { canReserveNetwork, needsNetworkHistory, NETWORK_STALE_MS } from "../convex/lib/linkedin/networkMap.ts";
@@ -22,10 +23,27 @@ import { listRowsInMemory, listViewDef, registerListDef, registerListRow, type L
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
 import { aggregateRowsInMemory, compileAggregateRequest, GROUPS_MAX } from "../convex/lib/objects/reportSpec.ts";
 
+import { matchingIcps, type Condition } from "../modules/kernel/automation.ts";
+
 const settings = { profile: "ci", testCases: Number(process.env.CANONCRM_HEGEL_CASES ?? 150), seed: 42 };
 const label = gs.text({ alphabet: "abcdefghijklmnopqrstuvwxyz", minSize: 1, maxSize: 12 });
 const amount = gs.integers({ minValue: 0, maxValue: 100_000 });
 const policy = defaultPolicy("2026-05-03");
+
+test("adding an ICP selector can only narrow the active subjects of an automation", () => {
+  hegel.test((tc) => {
+    const count = tc.draw(gs.integers({ minValue: 1, maxValue: 10 }));
+    const icps = Array.from({ length: count }, (_, i) => ({ key: `icp-${i}`, active: tc.draw(gs.booleans()) }));
+    const chosen = icps.filter(() => tc.draw(gs.booleans())).map((i) => i.key);
+    const key = tc.draw(gs.sampledFrom(icps.map((i) => i.key)));
+    const conditions: Condition[] = chosen.length ? [{ field: "id", op: "in", value: chosen }] : [];
+    const matched = matchingIcps(icps, conditions);
+    const narrowed = matchingIcps(icps, [...conditions, { field: "id", op: "eq", value: key }]);
+    assert.deepEqual(narrowed, matched.filter((i) => i.key === key));
+    const eligibleKeys = new Set(chosen.length ? chosen : icps.map((i) => i.key));
+    assert.deepEqual(matched.map((i) => i.key), icps.flatMap((i) => i.active && eligibleKeys.has(i.key) ? [i.key] : []));
+  }, settings);
+});
 
 test("count-ordered aggregates retain the largest groups and count every matching row in the total", () => {
   const def = listViewDef("contact", resolveObjectDef(STANDARD_OBJECTS.contact));
@@ -756,4 +774,22 @@ test("an API source's request goes only to its template's origin, keeps its body
   for (const bad of ["https://{{domain}}/x", "https://api.example.com.{{domain}}/x", "https://api.example.com{{domain}}", "http://api.example.com/x", "https://u:p@api.example.com/x", "https://api.example.com/x?api_key=1"]) {
     assert.notEqual(requestProblem({ method: "GET", url: bad, headers: [] }, new Set(["domain"])), null, bad);
   }
+});
+
+test("an offering refresh writes a price only when the cited capture contains its exact quote", () => {
+  hegel.test((tc) => {
+    const price = tc.draw(amount);
+    const text = tc.draw(label);
+    const quote = `Published entry price: ${price} cents (${text}).`;
+    const cited = tc.draw(gs.integers({ minValue: 0, maxValue: 1 }));
+    const exact = tc.draw(gs.booleans());
+    const captures = [
+      { url: "https://atlas.example/pricing", text: quote },
+      { url: "https://atlas.example/", text: quote.toLowerCase() },
+    ];
+    const response = { startingPrice: { value: price, page: cited, quote: exact ? quote : quote.toLowerCase() } };
+    const findings = verifiedPricing(response, captures);
+    const patch = websiteRefreshPatch({}, findings, tc.draw(gs.booleans()));
+    assert.deepEqual(patch.values, exact === (cited === 0) ? { startingPrice: price } : {});
+  }, settings);
 });

@@ -14,6 +14,7 @@ import { entryOrigin } from "../convex/lib/automations.ts";
 import { newObject } from "../convex/lib/objects/customObjects.ts";
 import { accessOf } from "../convex/lib/access.ts";
 import { localTime } from "../convex/lib/linkedin/limits.ts";
+import { emptySpec } from "../convex/lib/icps.ts";
 import { editFixture } from "./partyEditFixture.ts";
 
 const ORG = "organizations:org";
@@ -29,10 +30,11 @@ const companies = new Map<string, Record<string, unknown>>();
 const contacts = new Map<string, { id: string; accountId: string }>();
 const lookups: Array<{ userId: string; accountId: string; contactId: string; maxCredits: number }> = [];
 const companyReads: Array<{ id: unknown; userIds: string[] }> = [];
-const M = loadConvex(["automations.ts", "objects.ts", "deals.ts", "dealPlays.ts", "recordWebhooks.ts", "outboundDispatch.ts", "canon.ts", "lib/modules/intake.ts"], {
+const M = loadConvex(["automations.ts", "objects.ts", "deals.ts", "dealPlays.ts", "recordWebhooks.ts", "outboundDispatch.ts", "canon.ts", "lib/modules/intake.ts", "icpAutoImport.ts", "backgroundJobs.ts", "staging.ts", "populateActions.ts"], {
   "lib.ts": (real) => ({
     ...real, getCurrentUser: async () => signedIn, requireUser: async () => { if (!signedIn) throw new Error("Not authenticated"); return signedIn; }, agentClientOf: async () => agentClient,
   }),
+  "lib/providers/treg.ts": (real) => ({ ...real, tregKey: () => "test-transport" }),
   "records.ts": (real) => ({
     ...real,
     findEmailAs: async (_ctx: unknown, { userId }: { userId: string }, args: { accountId: string; contactId: string }, { maxCredits }: { maxCredits: number }) => {
@@ -249,6 +251,158 @@ test("a slot makes one run per (rule, slot, record) however often a page lands, 
   assert.equal(slotRuns(), 2);
 });
 
+const ICP_IMPORT = {
+  name: "Import people", object: "icp", trigger: { kind: "schedule", cadence: "daily", minute: 360 },
+  conditions: [], actions: [{ kind: "call_method", method: "importPeople" }],
+};
+const insertIcp = (w: W, name: string, { active = true, narrow = true, orgId = ORG } = {}) => {
+  const spec = emptySpec();
+  if (narrow) spec.market.countries = ["us"];
+  return w.db.insert("icps", { orgId, active, name, spec, isDefault: false, source: "manual" });
+};
+
+test("ICP rules reject record triggers, record conditions and unsafe actions", async () => {
+  const w = workspace();
+  await as(w, RILEY);
+  const check = (patch: Record<string, unknown>) => automations.check.handler(w.ctx, { ...ICP_IMPORT, ...patch });
+  assert.equal((await check({})).ok, true);
+  assert.equal((await check({ trigger: { kind: "manual" } })).ok, true);
+  for (const patch of [
+    { trigger: { kind: "updated" } },
+    { trigger: { kind: "webhook", match: "id" } },
+    { conditions: [{ field: "name", op: "eq", value: "Software" }] },
+    { conditions: [{ field: "id", op: "neq", value: "icps:software" }] },
+    { conditions: [{ field: "id", op: "in", value: "icps:software" }] },
+    { actions: [{ kind: "wait", days: 1 }] },
+    { actions: [{ kind: "notify_email", to: { kind: "record_owner" }, subject: "Hello", message: "Hi" }] },
+    { actions: [{ kind: "call_method", method: "findPeople" }] },
+    { actions: [{ kind: "call_method", method: "importPeople", maxCredits: 1 }] },
+    { actions: [{ kind: "call_method", method: "importPeople", args: { includeBuyer: false } }] },
+  ]) assert.equal((await check(patch)).ok, false, JSON.stringify(patch));
+});
+
+test("an ICP slot and dry run select only matching active workspace ICPs, and a slot never duplicates one", async () => {
+  const w = workspace();
+  const a = await insertIcp(w, "A");
+  const b = await insertIcp(w, "B");
+  const inactive = await insertIcp(w, "Inactive", { active: false });
+  const foreign = await insertIcp(w, "Other workspace", { orgId: "organizations:other" });
+  await insertIcp(w, "Outside the filter");
+  const conditions = [{ field: "id", op: "in", value: [a, b, inactive, foreign] }];
+  const { ruleId } = await rule(w, { ...ICP_IMPORT, conditions });
+  const preview = await automations.previewJob.handler(w.ctx, { ...ICP_IMPORT, conditions });
+  assert.deepEqual(plain(preview.rows.map((row: { icpKey: string }) => row.icpKey)), [a, b]);
+
+  const slot = Date.now() - 1_000;
+  await w.db.patch(ruleId, { nextSlotAt: slot });
+  await automations.sweep.handler(w.ctx, {});
+  const work = w.scheduled.find((s) => s.ref === "internal.automations.icpSlot");
+  assert.ok(work);
+  await automations.icpSlot.handler(w.ctx, work.args);
+  await automations.icpSlot.handler(w.ctx, work.args);
+  assert.deepEqual(runs(w).map((r) => r.icpKey), [a, b]);
+  assert.ok(runs(w).every((r) => r.streamId === undefined && r.slot === slot));
+  assert.equal(w.scheduled.filter((s) => s.ref === "internal.automations.execute").length, 2);
+
+  // The per-ICP key still deduplicates if a slot is re-opened.
+  const saved = await w.db.get(ruleId);
+  await w.db.patch(ruleId, { slotRun: { ...saved!.slotRun as object, done: false } });
+  await automations.icpSlot.handler(w.ctx, work.args);
+  assert.equal(runs(w).length, 2);
+});
+
+test("only an in-person admin toggles an ICP default, and resuming keeps its approved rule", async () => {
+  const w = workspace();
+  const icpKey = await insertIcp(w, "Software");
+  const set = (enabled: boolean) => M["icpAutoImport.ts"].set.handler(w.ctx, { icpKey, enabled });
+  await inPerson(w, AVERY);
+  assert.equal((await M["icpAutoImport.ts"].states.handler(w.ctx, {})).canToggle, false);
+  await assert.rejects(() => set(true));
+  await inPerson(w, RILEY);
+  agentClient = "agent";
+  try {
+    await assert.rejects(() => set(true));
+  } finally {
+    agentClient = null;
+  }
+  const ruleId = await set(true);
+  assert.equal(await set(true), ruleId);
+  const saved = await w.db.get(ruleId);
+  assert.deepEqual(plain(saved?.trigger), { kind: "schedule", cadence: "daily", minute: 360 });
+  assert.deepEqual(versions(w).map((v) => [v.version, v.status, v.decidedBy]), [[1, "approved", RILEY]]);
+  await set(false);
+  assert.equal((await w.db.get(ruleId))?.status, "paused");
+  assert.equal(await set(true), ruleId);
+  assert.equal((await w.db.get(ruleId))?.status, "active");
+  assert.equal(rules(w).length, 1);
+
+  // Only a rule that imports is the ICP's own: a notice-only rule on the same ICP isn't, and a broader import rule
+  // that already covers an ICP stops the switch from adding a second one beside it.
+  const other = await insertIcp(w, "Fintech");
+  await rule(w, { ...ICP_IMPORT, name: "Email only", conditions: [{ field: "id", op: "eq", value: other }], actions: [{ kind: "notify_email", to: { kind: "member", userId: RILEY }, subject: "New ICP", message: "Hi" }] });
+  await rule(w, { ...ICP_IMPORT, name: "Every ICP", conditions: [] });
+  const states = await M["icpAutoImport.ts"].states.handler(w.ctx, {});
+  assert.equal(states.rules.some((r: { key: string }) => r.key === other), false);
+  assert.equal(states.broader.find((r: { key: string }) => r.key === other)?.name, "Every ICP");
+  await assert.rejects(() => M["icpAutoImport.ts"].set.handler(w.ctx, { icpKey: other, enabled: true }), /already imports this ICP/);
+  // A paused own rule isn't resumed beside it either, and a run-on-request rule doesn't count as importing.
+  await set(false);
+  await assert.rejects(() => set(true), /already imports this ICP/);
+  await w.db.patch(rules(w).find((r) => r.name === "Every ICP")!._id, { trigger: { kind: "manual" } });
+  assert.equal(await set(true), ruleId);
+});
+
+test("Import people gates on the current market, approver role, and shared fill capacity before starting a staged job once", async () => {
+  const w = workspace();
+  const icpKey = await insertIcp(w, "Software", { narrow: false });
+  const persona = await w.db.insert("icpNodes", { orgId: ORG, kind: "persona", icpId: icpKey, name: "Sales", query: "dept:sales -title:intern" });
+  const { ruleId } = await rule(w, {
+    ...ICP_IMPORT, conditions: [{ field: "id", op: "eq", value: icpKey }],
+    actions: [{ kind: "call_method", method: "importPeople", args: { personas: [persona] } }],
+  });
+  assert.equal((await automations.runIcpNow.handler(w.ctx, { ruleId })).count, 1);
+  const [run] = runs(w);
+  const runId = run._id;
+  const { icpJob: claim } = await automations.step.handler(w.ctx, { runId });
+  const ctx = {
+    ...w.ctx,
+    runMutation: async (ref: unknown, args: unknown) => {
+      const [, module, fn] = String(ref).split(".");
+      return M[`${module}.ts`][fn].handler(ctx, args);
+    },
+  };
+  let current = claim;
+  const execute = () => automations.runIcpImportJob.handler(ctx, { runId, claim: current });
+  await w.db.patch(RILEY, { role: "rep" });
+  await assert.rejects(execute, /may no longer import records/);
+  await w.db.patch(RILEY, { role: "manager" });
+  await assert.rejects(execute, /industry, company size or country/);
+  const spec = emptySpec();
+  spec.market.countries = ["us"];
+  await w.db.patch(icpKey, { spec });
+  const filled = [];
+  for (let i = 0; i < 3; i++) filled.push(await w.db.insert("backgroundJobs", { orgId: ORG, kind: "contact_sweep", status: "processing", startedAt: Date.now() }));
+  // A full workspace makes the run wait for a free fill, not fail: several ICPs share one slot.
+  assert.equal(await execute(), true);
+  const waiting = runs(w)[0];
+  assert.equal(waiting.status, "waiting");
+  assert.ok(waiting.resumeAt! > Date.now());
+  assert.equal(waiting.steps[0].actionClaimedAt, undefined);
+  assert.equal(w.db.rows("stagedRuns").length, 0);
+  await w.db.patch(filled[0], { status: "completed" });
+  await w.db.patch(runId, { status: "pending" });
+  current = (await automations.step.handler(w.ctx, { runId })).icpJob;
+  await execute();
+  await execute();
+  const [staged] = w.db.rows("stagedRuns");
+  assert.equal(w.db.rows("stagedRuns").length, 1);
+  assert.equal(w.db.rows("backgroundJobs").length, 4);
+  assert.equal(runs(w)[0].steps[0].importJobId, staged.jobId);
+  assert.equal(runs(w)[0].status, "done");
+  const tasks = w.scheduled.filter((s) => s.ref === "internal.populateActions.runTask").map(({ args }) => args.task as { source: string });
+  assert.deepEqual(tasks.map((task) => task.source), ["quickenrich", "quickenrich"]);
+});
+
 test("round robin over a weighted routing rule gives each member their weight in turns", async () => {
   const w = workspace();
   const routingRuleId = await w.db.insert("routingRules", {
@@ -293,10 +447,10 @@ test("an agent's proposal waits and does nothing; every decision refuses an agen
   // (runs an approved rule on a record its member can edit, as the rule's approver) is a decision.
   const source = readFileSync(new URL("../convex/automations.ts", import.meta.url), "utf8");
   const writes = [...source.matchAll(/^export const (\w+) = (?:mutation|action)\(/gm)].map((m) => m[1]).filter((n) => !["propose", "preview", "replay", "runOnRecord"].includes(n));
-  assert.deepEqual(writes.sort(), ["approve", "reject", "remove", "retryRun", "rotateWebhookSecret", "setStatus"]);
+  assert.deepEqual(writes.sort(), ["approve", "reject", "remove", "retryRun", "rotateWebhookSecret", "runIcpNow", "setStatus"]);
   await asAgent(w, RILEY);
   const again = await automations.propose.handler(w.ctx, { ...TAG, ruleId, name: "Tag again" });
-  const args: Record<string, Record<string, unknown>> = { approve: { versionId: again.versionId }, reject: { versionId: again.versionId }, remove: { id: ruleId }, retryRun: { runId: "automationRuns:1" }, setStatus: { id: ruleId, status: "paused" }, rotateWebhookSecret: { ruleId } };
+  const args: Record<string, Record<string, unknown>> = { approve: { versionId: again.versionId }, reject: { versionId: again.versionId }, remove: { id: ruleId }, retryRun: { runId: "automationRuns:1" }, setStatus: { id: ruleId, status: "paused" }, rotateWebhookSecret: { ruleId }, runIcpNow: { ruleId } };
   const key = process.env.TOKEN_ENCRYPTION_KEY;
   process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
   for (const name of writes) await assert.rejects(automations[name].handler(name === "rotateWebhookSecret" ? actionCtx(w) : w.ctx, args[name]), /only a person/, `${name} refuses an agent`);

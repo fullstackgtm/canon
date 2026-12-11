@@ -83,6 +83,8 @@ export type SaveContext = {
   now: number;
   /** Applied to every assertion of the save (agent proposals carry their evidence). */
   evidence?: string;
+  /** Field-specific receipts, keyed by API name, so history can hide a field and its evidence together. */
+  evidenceByField?: Readonly<Record<string, string>>;
   confidence?: number;
   /**
    * Field ownership (lib/canon/gate.ts). Absent means every source owns every
@@ -633,7 +635,7 @@ async function create(store: ObjectStore, ctx: SaveContext, cmd: Extract<SaveCom
 }
 
 function coerceAndGate(
-  ctx: Pick<SaveContext, "def" | "source" | "mayWrite" | "confidence" | "evidence"> & { now?: number }, values: Record<string, unknown>, mode: "create" | "update",
+  ctx: Pick<SaveContext, "def" | "source" | "mayWrite" | "confidence" | "evidence" | "evidenceByField"> & { now?: number }, values: Record<string, unknown>, mode: "create" | "update",
   validFrom: number | undefined, validFromOf?: Readonly<Record<string, number>>,
 ): Assertion[] | SaveResult {
   const coerced = coerce(ctx.def, values, { mode, rules: ruleModeFor(ctx.source.kind), ...(ctx.now !== undefined ? { now: ctx.now } : {}) });
@@ -643,12 +645,13 @@ function coerceAndGate(
   return coerced.values.map((c) => {
     const apiName = ctx.def.byFieldId.get(c.fieldId)?.apiName ?? c.fieldId;
     const at = validFromOf && Object.hasOwn(validFromOf, apiName) ? validFromOf[apiName] : validFrom;
+    const evidence = ctx.evidenceByField?.[apiName] ?? ctx.evidence;
     return {
       fieldId: c.fieldId,
       value: c.value,
       ...(at !== undefined ? { validFrom: at } : {}),
       ...(ctx.confidence !== undefined ? { confidence: ctx.confidence } : {}),
-      ...(ctx.evidence !== undefined ? { evidence: ctx.evidence } : {}),
+      ...(evidence !== undefined ? { evidence } : {}),
     };
   });
 }

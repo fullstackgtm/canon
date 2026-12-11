@@ -8,6 +8,7 @@
  */
 import { can, refusal } from "../capabilities.ts";
 import { hiddenFields, isRestricted, lockedFields, may, narrowsReads, type Access, type RecordOp } from "../access.ts";
+import { REFRESH_FIELDS } from "../offerings.ts";
 import { ACTIVITY_OBJECTS } from "../activities.ts";
 import { DEAL_ROLES } from "./registry.ts";
 import { GROUP_IDS_MAX } from "./duplicates.ts";
@@ -246,6 +247,15 @@ const fillFromResearch: MethodDecl = {
   args: { type: "object", value: {} },
 };
 
+const refreshFromWebsite = {
+  ...job, since: "2026-12-10",
+  access: { may: "edit", row: "visible", unlocked: REFRESH_FIELDS, reads: { object: "offering", visible: ["website", "name", "category"] } },
+  label: "Read website",
+  description: "Read the offering's public website and fill empty pricing and competitor fields. Pricing quotes are saved in History. Pass overwrite to replace existing values. Answers done with connected false when the caller has no ChatGPT plan connected.",
+  cost: "Runs on the caller's connected ChatGPT plan; spends no workspace credits.",
+  args: { type: "object", value: { overwrite: field({ type: "boolean" }, "Replace existing pricing and competitors (default: false)", true) } },
+} satisfies MethodDecl;
+
 /** The core registry: each object's methods by name. */
 export const CORE_METHODS = {
   account: { logActivity, findPeople, findPeopleStatus, related, dealRoles, duplicates, previewMerge, dismissDuplicates, setParent, merge: mergeInto("account", companies), undoMerge, activities },
@@ -255,7 +265,7 @@ export const CORE_METHODS = {
     findPhone: contactFind("phone", "phone number", ["phone"], "Billed only on a hit, within the workspace's daily and monthly phone lookup limits. A person who already has a phone answers it without a lookup."),
   },
   deal: { setRole, removeRole, logActivity, regenerateState, roles, replaceLineItems, applyLineItemsAmount, activities },
-  offering: { fillFromResearch },
+  offering: { fillFromResearch, refreshFromWebsite },
   // An activity about a lead names it by its edge alone; activityTargets.logAs checks that the caller sees the lead.
   lead: { logActivity: logActivityOn("read"), activities },
   // Every custom object (an org's own, `custom_…`), under this one key; logAs needs edit on the record it is about.

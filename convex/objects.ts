@@ -332,7 +332,7 @@ type Caller = Doc<"users">;
 
 /** `automation`: a rule saves as its creator (convex/automations.ts), under its own source record. */
 type SaveOpts = {
-  sourceKind?: "user" | (typeof AGENT_SOURCES)[number]; evidence?: string; confidence?: number; automation?: AutomationMark; intake?: { formKey: string }; moduleProposal?: { module: string; plan: Id<"patchPlans"> };
+  sourceKind?: "user" | (typeof AGENT_SOURCES)[number]; evidence?: string; evidenceByField?: Readonly<Record<string, string>>; confidence?: number; automation?: AutomationMark; intake?: { formKey: string }; moduleProposal?: { module: string; plan: Id<"patchPlans"> };
   /** The caller names the write's users and lookups (lib/recordReferences.ts): checked, with these companies and people an action admitted. */
   references?: ReadonlySet<string>;
   access?: Access;
@@ -351,6 +351,7 @@ async function userSaveContext(ctx: MutationCtx, user: Caller, object: string, o
     actor: { kind: "user", id: user._id },
     now: Date.now(),
     ...(opts.evidence !== undefined ? { evidence: opts.evidence.slice(0, 4000) } : {}),
+    ...(opts.evidenceByField ? { evidenceByField: opts.evidenceByField } : {}),
     ...(opts.confidence !== undefined ? { confidence: Math.min(1, Math.max(0, opts.confidence)) } : {}),
   };
 }
@@ -1188,6 +1189,13 @@ const ACTION_RUNNERS: Record<InAction, Runner> = {
     }
     return out.connected ? { status: "started", id, job: { id, kind: "dealState" } } : { status: "done", id, value: out };
   },
+  "offering.refreshFromWebsite": (ctx, call, caller, automation) => ctx.runAction(internal.marketActions.refreshOffering, {
+    id: recordOf(call),
+    orgId: caller.orgId as Id<"organizations">,
+    userId: caller.userId as Id<"users">,
+    overwrite: call.args.overwrite === true,
+    ...(automation ? { automation: automation.mark } : {}),
+  }),
   "contact.findEmail": async (ctx, call, caller, automation) => {
     const args = { accountId: String(call.args.accountId), contactId: recordOf(call) };
     if (automation && !validMethodCredits(automation.maxCredits)) throw new ConvexError("The lookup needs an approved credit cap");
@@ -1454,6 +1462,11 @@ export async function runAutomationJob(ctx: ActionCtx, job: AutomationJob): Prom
   if (result.status === "started") return `Started ${method.decl.label} (job ${result.job.id})`;
   if (result.status !== "done") throw new ConvexError(result.status === "invalid" ? result.errors.map((e) => e.message).join("; ") : `${method.decl.label} answered ${result.status}`);
   if (method.key === "deal.regenerateState") return (result.value as { started: boolean }).started ? "Started deal state regeneration" : "Deal state regeneration already running";
+  if (method.key === "offering.refreshFromWebsite") {
+    const refresh = result.value as { connected: boolean; status?: string };
+    if (!refresh.connected) throw new ConvexError("The rule's approver needs to connect ChatGPT to read the website");
+    return refresh.status === "found" ? "Updated the offering from its website" : "The website refresh left the offering unchanged";
+  }
   const outcome = result.value as { status: string; message?: string };
   if (outcome.status === "limit_reached") throw new ConvexError(outcome.message ?? "Lookup limit reached");
   const noun = method.key === "contact.findEmail" ? "work email" : "phone number";

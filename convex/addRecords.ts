@@ -15,10 +15,10 @@ import { integrationEnabled } from "./lib/integrationsAvailable.ts";
 
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
-import { action, internalQuery, query, type ActionCtx } from "./_generated/server";
+import { action, internalQuery, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { getCurrentUser } from "./lib";
+import { getCurrentUser, memberInOrg } from "./lib";
 import { startPopulation, type PopulateTask } from "./populateActions";
 import type { Icp } from "../engine/src/icp";
 import { peoplePage, tregKey } from "./lib/providers/treg";
@@ -26,12 +26,14 @@ import { icpGeosToCountries } from "./lib/researchPipeline";
 import { normDomain } from "./lib/peopleSources";
 import { TregRefusal } from "./lib/treg";
 import {
-  accountQueries, MAX_TARGET_ACCOUNTS, marketIsNarrow, marketQueries, parseAccountList,
+  accountQueries, MAX_TARGET_ACCOUNTS, marketIsNarrow, marketQueries, parseAccountList, type Persona,
 } from "./lib/addRecords";
-import { icpExcludeValidator, type IcpSpec } from "../modules/kernel/icpSpec";
+import { icpExcludeValidator, type IcpSpec, type IcpExclude } from "../modules/kernel/icpSpec";
 import { emptySpec, specFromIcp } from "./lib/icps";
-import { readIcps } from "./lib/icpsInterface";
+import { readIcps, readIcpNodes } from "./lib/icpsInterface";
 import { isFillJob } from "./lib/runs";
+import type { ImportPeopleArgs } from "../modules/kernel/automation";
+import { listOf, parseQuery } from "../modules/kernel/icpQuery";
 
 /** Fills one workspace may have running at once. */
 const MAX_RUNNING = 3;
@@ -65,25 +67,73 @@ export const context = query({
   },
 });
 
+async function runningFills(ctx: QueryCtx, orgId: Id<"organizations">): Promise<number> {
+  const since = Date.now() - 24 * 60 * 60 * 1000;
+  const jobs = await ctx.db.query("backgroundJobs")
+    .withIndex("by_orgId_and_kind_and_status_and_startedAt", (q) =>
+      q.eq("orgId", orgId).eq("kind", "contact_sweep").eq("status", "processing").gte("startedAt", since))
+    .take(MAX_RUNNING);
+  return jobs.length;
+}
+
+/** Whether the workspace already runs as many fills as it may: an auto-import waits for a free one instead of failing. */
+export async function fillsFull(ctx: QueryCtx, orgId: Id<"organizations">): Promise<boolean> {
+  return (await runningFills(ctx, orgId)) >= MAX_RUNNING;
+}
+
+function checkFillAvailability(running: number) {
+  if (!tregKey("people.search")) throw new ConvexError("Data sources are not configured on this deployment (TREG_TOKEN is missing).");
+  if (running >= MAX_RUNNING) throw new ConvexError(`${running} fills are already running. Wait for one to finish, then try again.`);
+}
+
+function marketRoot(market: IcpSpec["market"], persona: Persona, exclude?: IcpExclude): PopulateTask {
+  return { kind: "people", source: "quickenrich", query: marketQueries(market, persona, exclude).quickenrich };
+}
+
+/** Resolve the approved member and current ICP in the transaction that starts the fill. */
+export async function importIcpPeople(
+  ctx: MutationCtx, orgId: Id<"organizations">, actsAs: Id<"users">, icpKey: string, args: ImportPeopleArgs,
+): Promise<Id<"backgroundJobs">> {
+  const member = await memberInOrg(ctx, actsAs, orgId);
+  if (!member || !isManager(member)) throw new ConvexError("The member this rule acts as may no longer import records.");
+  const icp = (await readIcps(ctx, orgId)).find((row) => row.key === icpKey && row.active);
+  if (!icp) throw new ConvexError("The ICP is no longer active.");
+  const { market, persona, exclude } = icp.spec;
+  if (!marketIsNarrow(market)) throw new ConvexError("Pick at least one industry, company size or country on the ICP.");
+  checkFillAvailability(await runningFills(ctx, orgId));
+
+  const roots = args.includeBuyer ? [marketRoot(market, persona, exclude)] : [];
+  const nodes = args.personas.length ? await readIcpNodes(ctx, orgId) : [];
+  for (const key of args.personas) {
+    const node = nodes.find((row) => row.key === key && row.kind === "persona");
+    // A persona deleted since the rule was saved, or one under another ICP, is skipped; the rest still import.
+    if (!node || node.icp !== icp.key) continue;
+    const { query, errors } = parseQuery(node.query, "persona");
+    if (errors.length) throw new ConvexError(`Fix the query for persona "${node.name}" before importing people.`);
+    const clauses = query.clauses;
+    roots.push(marketRoot(market, {
+      levels: listOf(clauses, "level"), departments: listOf(clauses, "dept"), titles: listOf(clauses, "title"), countries: listOf(clauses, "location"),
+    }, { ...exclude, titles: [...exclude.titles, ...listOf(clauses, "title", true)] }));
+  }
+  if (!roots.length) throw new ConvexError("None of this step's personas is under this ICP any more. Choose the buyer or a persona in the rule.");
+  return startPopulation(ctx, undefined, orgId, roots, {
+    title: `Auto-import: ${icp.name}`, detail: `Searching the market for ${icp.name}…`,
+  }, { stage: args.review === "hold" });
+}
+
 export const scope = internalQuery({
   args: {},
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
     if (!user) throw new ConvexError("Not authenticated");
     if (!isManager(user)) throw new ConvexError("Only admins and managers can add records from data sources.");
-    const since = Date.now() - 24 * 60 * 60 * 1000;
-    const recent = await ctx.db
-      .query("backgroundJobs")
-      .withIndex("by_orgId_and_startedAt", (q) => q.eq("orgId", user.orgId).gte("startedAt", since))
-      .take(50);
-    return { orgId: user.orgId, running: recent.filter((j) => isFillJob(j) && j.status === "processing").length };
+    return { orgId: user.orgId, running: await runningFills(ctx, user.orgId) };
   },
 });
 
 async function requireFill(ctx: ActionCtx): Promise<{ orgId: Id<"organizations"> }> {
   const { orgId, running } = await ctx.runQuery(internal.addRecords.scope, {});
-  if (!tregKey("people.search")) throw new ConvexError("Data sources are not configured on this deployment (TREG_TOKEN is missing).");
-  if (running >= MAX_RUNNING) throw new ConvexError(`${running} fills are already running. Wait for one to finish, then try again.`);
+  checkFillAvailability(running);
   return { orgId };
 }
 
@@ -114,10 +164,9 @@ export const startMarket = action({
   handler: async (ctx, args): Promise<{ jobId: Id<"backgroundJobs"> }> => {
     const { orgId } = await requireFill(ctx);
     if (!marketIsNarrow(args.market)) throw new ConvexError("Pick at least one industry, company size or country.");
-    const q = marketQueries(args.market, args.persona, args.exclude);
     const what = [args.market.industries.slice(0, 2).join(", "), args.market.countries.map((c) => c.toUpperCase()).join(", ")].filter(Boolean).join(" · ");
     const jobId = await startPopulation(ctx, undefined, orgId, [
-      { kind: "people", source: "quickenrich", query: q.quickenrich },
+      marketRoot(args.market, args.persona, args.exclude),
     ], { title: "Add a market", detail: `Searching ${what || "your market"}…` }, { stage: true });
     return { jobId };
   },
@@ -141,6 +190,18 @@ export const startAccounts = action({
       detail: "Finding your accounts' buyers…",
     }, { stage: true });
     return { jobId, accounts: accounts.length, invalid: invalid.slice(0, 20) };
+  },
+});
+
+/** Progress for a direct fill linked from an automation run. */
+export const directFill = query({
+  args: { jobId: v.id("backgroundJobs") },
+  handler: async (ctx, { jobId }) => {
+    const user = await getCurrentUser(ctx);
+    if (!user) return null;
+    const job = await ctx.db.get(jobId);
+    if (!job || job.orgId !== user.orgId || !isFillJob(job) || job.href !== "/dashboard/contacts") return null;
+    return { title: job.title, status: job.status, phases: job.phases, detail: job.detail ?? null };
   },
 });
 
