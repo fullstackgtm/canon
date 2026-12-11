@@ -1661,3 +1661,5 @@ uses `columns` and `limit:1`, optionally `record:"companyId"`
 instead of filters. Both offer `kernel.editField`. Removing that action or
 setting its `shows`/`enabled` conditions makes the block read-only. The Visual
 editor adds these actions with a new section and lists them as normal buttons.
+
+Automation rules use drafts and published versions. An admin or their agent may save, publish, pause, resume, remove or revert a rule through `canon_automations`; the publishing person is who the live rule acts as. This does not change recipe settings approval.

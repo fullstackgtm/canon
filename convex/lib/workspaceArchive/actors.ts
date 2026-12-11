@@ -215,7 +215,7 @@ const page = (href: string, label: string) => (): TurnOn => ({ kind: "page", hre
 const ruleOff: Checklist = {
   lists: (r) => r.status === "paused" && r.pausedReason === IMPORTED_RULE,
   name: (r) => text(r.name, "Automation rule"),
-  turnOn: (r) => ({ kind: "call", call: "automations.setStatus", args: { id: r._id, status: "active" } }),
+  turnOn: page("/dashboard/automations", "Publish the imported draft"),
 };
 /** Whether a rule row has a step of one of `kinds`, at any depth of its Ifs. */
 const hasStep = (row: Row, ...kinds: string[]): boolean => {
@@ -298,7 +298,7 @@ export const CENSUS: readonly Mechanism[] = [
   },
   {
     key: "automation", does: "run an automation rule's actions on record changes or on its schedule",
-    gate: "convex/automations.ts fanout (active rules, activeSince and startSeqs), step (still active at each step), requirePerson (only a person approves a proposal or turns a rule on)",
+    gate: "convex/automations.ts fanout (active rules, activeSince and startSeqs), step (still active at each step), requireAdmin (admins and their agents publish drafts or turn a rule on)",
     arrives: "paused, with activeSince and startSeqs at the end of the import; turning one on starts both again from that moment",
     imported: [{ table: "automationRules", index: "by_orgId_and_status", open: (r) => r.status === "active", checklist: ruleOff }],
     here: [],
@@ -306,7 +306,7 @@ export const CENSUS: readonly Mechanism[] = [
   },
   {
     key: "automation-notify", does: "post to a Slack channel or email a member from an automation rule's notify step",
-    gate: "convex/automations.ts step (an active rule whose approver is still a member), convex/lib/outbound/gate.ts (a Slack channel mapped here, an active member's address)",
+    gate: "convex/automations.ts step (an active rule whose publisher is still a member), convex/lib/outbound/gate.ts (a Slack channel mapped here, an active member's address)",
     arrives: "its rule arrives paused; Slack channel mappings never move, so a Slack step is refused until an admin here maps the channel",
     imported: [{ table: "automationRules", index: "by_orgId_and_status", open: (r) => r.status === "active" && hasStep(r, "notify_slack", "notify_email"), checklist: ruleOff }],
     here: [],
@@ -314,7 +314,7 @@ export const CENSUS: readonly Mechanism[] = [
   },
   {
     key: "automation-webhook", does: "send a record to a record webhook from an automation rule's webhook step",
-    gate: "convex/automations.ts step (an active rule whose approver is still a member), convex/recordWebhooks.ts claim (an enabled endpoint, the rule's admin still a member)",
+    gate: "convex/automations.ts step (an active rule whose publisher is still a member), convex/recordWebhooks.ts claim (an enabled endpoint, the rule's admin still a member)",
     arrives: "its rule arrives paused, and the step with no endpoint: endpoints carry their secret and never move, so an admin here picks one again",
     imported: [{ table: "automationRules", index: "by_orgId_and_status", open: (r) => r.status === "active" && hasStep(r, "call_webhook"), checklist: ruleOff }],
     here: [{ table: "recordWebhookEndpoints", index: "by_orgId", open: (r) => r.enabled === true }],
@@ -322,7 +322,7 @@ export const CENSUS: readonly Mechanism[] = [
   },
   {
     key: "automation-on-demand", does: "run an automation rule on the record a member or a signed webhook names",
-    gate: "convex/automations.ts runOnRecord (a member who can edit the record), webhookSecret (an active rule with a secret made here), startOnDemand (the approver still a member who sees the record)",
+    gate: "convex/automations.ts runOnRecord (a member who can edit the record), webhookSecret (an active rule with a secret made here), startOnDemand (the publisher still a member who sees the record)",
     arrives: "its rule arrives paused, and webhook secrets never move, so a webhook rule takes no request until a person here makes a new secret",
     imported: [{ table: "automationRules", index: "by_orgId_and_status", open: (r) => r.status === "active" && ["manual", "webhook"].includes((r.trigger as Row | undefined)?.kind as string), checklist: ruleOff }],
     here: [any("automationWebhookSecrets", "by_orgId")],
@@ -461,7 +461,7 @@ export const INERT: Readonly<Record<string, string>> = {
   recipeRevisions: "a recipe's draft or published settings over Canon's own pages and scoring",
   suppressions: "who must never be contacted: it only holds sends back",
   operationAuditLog: "what happened, as history",
-  automationVersions: "a rule's proposed or past document: a proposal does nothing until an admin here approves it, and that admin becomes who the rule acts as; the rule row is the switch",
+  automationVersions: "a rule's proposed or past document: a draft does nothing until an admin or their agent publishes it here, and that person becomes who the rule acts as; the rule row is the switch",
   battlecards: "a battlecard in use",
   facts: "a fact's review state; accepting one writes Canon's own field",
   patchOperations: "a plan's operations act only through their plan",

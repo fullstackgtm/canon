@@ -7,8 +7,8 @@
 import { ConvexError, v } from "convex/values";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
-import { adminReader, approveVersion, proposeVersion, requirePerson, setRuleStatus, timezoneOf } from "./automations";
-import { agentClientOf, getCurrentUser } from "./lib";
+import { adminReader, publishVersion, saveVersion, requireAdmin, setRuleStatus, timezoneOf } from "./automations";
+import { getCurrentUser } from "./lib";
 import { can, refusal } from "./lib/capabilities";
 import { readIcps } from "./lib/icpsInterface";
 import { RULES_MAX, importPeopleArgs, matchingIcps } from "../modules/kernel/automation";
@@ -46,7 +46,7 @@ export const states = query({
     const user = await getCurrentUser(ctx);
     if (!user) return null;
     const admin = await adminReader(ctx);
-    const canToggle = !!admin && !(await agentClientOf(ctx));
+    const canToggle = !!admin;
     const keys = (await readIcps(ctx, user.orgId)).map((i) => i.key);
     const { own, broader } = await importRules(ctx, user.orgId, keys);
     return {
@@ -64,7 +64,7 @@ export const states = query({
 export const set = mutation({
   args: { icpKey: v.string(), enabled: v.boolean() },
   handler: async (ctx, { icpKey, enabled }): Promise<Id<"automationRules"> | null> => {
-    const user = await requirePerson(ctx);
+    const user = await requireAdmin(ctx);
     const icp = (await readIcps(ctx, user.orgId)).find((row) => row.key === icpKey);
     if (!icp) throw new ConvexError("ICP not found");
     const { own, broader } = await importRules(ctx, user.orgId, [icpKey]);
@@ -80,12 +80,12 @@ export const set = mutation({
       return rule._id;
     }
     if (!enabled) return null;
-    const proposal = await proposeVersion(ctx, user, {
+    const proposal = await saveVersion(ctx, user, {
       name: `Auto-import: ${icp.name}`, object: "icp",
       trigger: { kind: "schedule", cadence: "daily", minute: 360 },
       conditions: [{ field: "id", op: "eq", value: icpKey }],
       actions: [{ kind: "call_method", method: "importPeople" }],
-    }, { agent: null });
-    return approveVersion(ctx, user, proposal);
+    }, { agent: null, live: true });
+    return publishVersion(ctx, user, proposal, true);
   },
 });

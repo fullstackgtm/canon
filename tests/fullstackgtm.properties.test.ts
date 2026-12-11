@@ -788,6 +788,13 @@ test("configuration streams preserve history, CAS, live isolation, revert and ag
       state = configApply(state, { kind: "draft", doc, parent: state.head.live }, actor, 1);
       assert.deepEqual(state.entries.slice(0, old.entries.length), old.entries);
       assert.equal(configLive(state), configLive(old), "a draft never reaches runtime reads");
+      const live = configApply(old, { kind: "live", doc, parent: old.head.live }, actor, 1);
+      assert.deepEqual(configLive(live), doc);
+      assert.equal(live.entries.length, old.entries.length + 1);
+      const paused = configApply(live, { kind: "status", status: "paused" }, actor, 2);
+      assert.deepEqual(configLive(paused), doc);
+      assert.equal(paused.head.latest, live.head.latest);
+
       const draft = state.head.latest;
       state = configApply(state, { kind: "publish", version: draft }, actor, 2);
       const snapshot = structuredClone(state);

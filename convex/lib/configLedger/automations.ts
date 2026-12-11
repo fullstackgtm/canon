@@ -44,7 +44,7 @@ export async function read(ctx: QueryCtx, id: VersionId): Promise<Version | null
   const via = typeof entry.actor.via === "object" && "agent" in entry.actor.via ? entry.actor.via : "app";
   return { _id: entry._id, _creationTime: entry._creationTime, orgId: entry.orgId, ...(ruleId ? { ruleId } : {}), version: entry.version,
     parent: entry.parent, spec: entry.body.doc as RuleDoc, note: entry.note ?? "", author: { userId: entry.actor.person, ...(via !== "app" ? { agent: via.agent } : {}) }, via, stream: entry.stream,
-    ...versionState(head, entry, decision ?? (entry.restoredFrom !== undefined ? entry : null), !!draft), decidedBy: decision?.actor.person ?? (entry.restoredFrom !== undefined ? entry.actor.person : undefined), ...(replay ? { replay: replay.replay } : {}), createdAt: entry.createdAt };
+    ...versionState(head, entry, decision ?? (entry.restoredFrom !== undefined || ("doc" in entry.body && entry.body.live) ? entry : null), !!draft), decidedBy: decision?.actor.person ?? (entry.restoredFrom !== undefined || ("doc" in entry.body && entry.body.live) ? entry.actor.person : undefined), ...(replay ? { replay: replay.replay } : {}), createdAt: entry.createdAt };
 }
 export async function initialize(ctx: MutationCtx, orgId: Id<"organizations">, stream: Stream, rule: Doc<"automationRules"> | null, deletedRuleId?: Id<"automationRules">) {
   if (rule && rule.orgId !== orgId) throw new Error("Stream belongs to another workspace");
@@ -114,7 +114,7 @@ export async function rows(ctx: QueryCtx, orgId: Id<"organizations">, opts: { ru
     }
   } else {
     for await (const entry of ctx.db.query("configEntries").withIndex("by_orgId_kind_createdAt", q => q.eq("orgId", orgId).eq("stream.kind", "automation_rule")).order("desc")) {
-      const version = opts.status === "rejected" && "discard" in entry.body ? entry.body.discard : opts.status === "approved" && "publish" in entry.body ? entry.body.publish : entry.restoredFrom !== undefined && opts.status === "approved" ? entry.version : undefined;
+      const version = opts.status === "rejected" && "discard" in entry.body ? entry.body.discard : opts.status === "approved" && "publish" in entry.body ? entry.body.publish : (entry.restoredFrom !== undefined || ("doc" in entry.body && entry.body.live)) && opts.status === "approved" ? entry.version : undefined;
       if (version !== undefined) { const doc = await entryOf(ctx, orgId, entry.stream, version); const row = doc ? await read(ctx, doc._id) : null; if (row) result.set(row._id, row); }
       if (result.size >= opts.limit) break;
     }

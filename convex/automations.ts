@@ -1,3 +1,4 @@
+import { IMPORTED_RULE } from "./lib/workspaceArchive/actors";
 import * as configVersions from "./lib/configLedger/automations";
 import { actorOf as configActor, headOf as configHead, write as writeConfig } from "./lib/configLedger/writer";
 import { paginationOptsValidator } from "convex/server";
@@ -22,7 +23,7 @@ import { paginationOptsValidator } from "convex/server";
  * happens once per (rule, ledger seq, action). A step that throws is rolled
  * back and recorded `failed`; later steps wait, and Retry resumes there.
  *
- * Principal: a rule acts as the admin who approved its version in force
+ * Principal: a rule acts as the admin who published its version in force
  * (`actsAs`; a rule from before versions, as its creator), with their access as
  * it is now (permissions.principalAccess): a record they cannot see does not
  * run it, and every write goes through the checks their own edit takes
@@ -31,8 +32,7 @@ import { paginationOptsValidator } from "convex/server";
  * are its own source record (`automation:<ruleId>:<depth>:user:<id>`), shown
  * in history as the rule's, and never start the same rule again.
  *
- * Versions: an agent proposes a rule's document; only a person approves,
- * rejects, pauses, resumes, retries or deletes (requirePerson, "Versions").
+ * Versions: admins and their agents save drafts and publish versions.
  */
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v, type Infer } from "convex/values";
@@ -135,28 +135,6 @@ export async function adminReader(ctx: QueryCtx): Promise<{ user: Doc<"users">; 
     return null;
   }
   return access.preview ? null : { user, access };
-}
-
-/** Why an agent is refused a decision: it may propose a rule, never decide one. */
-export const AGENT_REFUSED = "An agent can propose an automation rule, but only a person approves, rejects, turns on, pauses, retries or deletes one, on the Automations page.";
-
-declare const inPersonBrand: unique symbol;
-/** An admin acting in person, never an agent: only `inPerson` makes one, so a decision that takes a Person cannot run for an agent. */
-export type Person = Doc<"users"> & { readonly [inPersonBrand]: true };
-
-/**
- * The admin as a person, or null when an agent made the call. Canon can't tell the person typing from their agent on
- * a call that carries its service token (/mcp, the canon CLI: agentClientOf), so every such call counts as an agent's.
- */
-async function inPerson(ctx: MutationCtx, admin: Doc<"users">): Promise<Person | null> {
-  return (await agentClientOf(ctx)) ? null : (admin as Person);
-}
-
-/** The signed-in admin, in person. Every decision on a rule (approve, reject, pause, resume, retry, delete) starts here. */
-export async function requirePerson(ctx: MutationCtx): Promise<Person> {
-  const p = await inPerson(ctx, await requireAdmin(ctx));
-  if (!p) throw new ConvexError(AGENT_REFUSED);
-  return p;
 }
 
 async function ownRule(ctx: QueryCtx, orgId: Id<"organizations">, id: Id<"automationRules">) {
@@ -284,7 +262,7 @@ async function relationOf(ctx: QueryCtx, orgId: Id<"organizations">, def: Resolv
 async function slackProblem(ctx: QueryCtx, orgId: Id<"organizations">, channel: string): Promise<string | null> {
   const name = channel.replace(/^#/, "").toLowerCase();
   const mapped = await ctx.db.query("outboundTargets").withIndex("by_orgId_and_channel_and_name", (q) => q.eq("orgId", orgId).eq("channel", "slack").eq("name", name)).first();
-  return mapped ? null : `No Slack channel is mapped to ${name}. An admin maps it in Settings > Outbound before approving.`;
+  return mapped ? null : `No Slack channel is mapped to ${name}. An admin maps it in Settings > Outbound before publishing.`;
 }
 
 const CREATE_READ_ONLY = {
@@ -413,10 +391,7 @@ const audit = (ctx: MutationCtx, user: Doc<"users">, operation: string, details:
 
 // ───────────────────────────── Versions ─────────────────────────────
 //
-// A rule is a document a person or an agent proposes and an admin approves (configEntries). A proposal is
-// checked as a save would be and stored; nothing runs. Approving it replaces the rule's document and makes the
-// approver the member the rule acts as. A person's own change in the app is approved as it is saved: they are the
-// admin who decides. An agent's call is never a decision (requirePerson).
+// Drafts do not run. Publishing replaces the document and records the publishing person as actsAs.
 
 const ruleArgs = { name: v.string(), object: v.string(), trigger: triggerValidator, conditions: v.array(conditionValidator), actions: v.array(actionInputValidator) };
 const NOTE_MAX = 1000;
@@ -459,35 +434,35 @@ async function restartAt(ctx: MutationCtx, rule: Doc<"automationRules">, trigger
 }
 
 /** Store a proposed version, checked as a save is: a proposal naming a field, member or team that doesn't exist never waits. */
-export async function proposeVersion(
-  ctx: MutationCtx, user: Doc<"users">, doc: RuleInput, opts: { ruleId?: Id<"automationRules">; note?: string; agent: string | null; notes?: string[] },
+export async function saveVersion(
+  ctx: MutationCtx, user: Doc<"users">, doc: RuleInput, opts: { ruleId?: Id<"automationRules">; note?: string; agent: string | null; notes?: string[]; live?: boolean },
 ): Promise<configVersions.Version> {
   const spec = await checkRule(ctx, user, doc, opts.notes);
   const rule = opts.ruleId ? await ownRule(ctx, user.orgId, opts.ruleId) : null;
   const open = await configVersions.rows(ctx, user.orgId, { status: "proposed", limit: OPEN_MAX });
-  if (open.length >= OPEN_MAX) throw new ConvexError(`${OPEN_MAX} proposals are waiting for an admin; approve or reject some first`);
+  if (open.length >= OPEN_MAX) throw new ConvexError(`${OPEN_MAX} drafts are open; publish or discard some first`);
   const stream = configVersions.streamFor(rule?.configStream ?? rule?._id ?? crypto.randomUUID());
   await configVersions.initialize(ctx, user.orgId, stream, rule);
   const head = (await configHead(ctx, user.orgId, stream))!;
-  const entry = await writeConfig(ctx, user.orgId, stream, { kind: "draft", doc: spec, parent: head.live },
+  const entry = await writeConfig(ctx, user.orgId, stream, { kind: opts.live ? "live" : "draft", doc: spec, parent: head.live },
     await configActor(ctx, user._id, opts.agent), (opts.note ?? "").trim().slice(0, NOTE_MAX));
   await audit(ctx, user, "automation_rule.propose", { versionId: entry._id, ruleId: rule?._id ?? null, name: spec.name, ...(opts.agent ? { agent: opts.agent } : {}) });
   return (await configVersions.read(ctx, entry._id))!;
 }
 
 /**
- * Approve a proposed version as `p`, in person. The rule's document becomes the version's and `p` the member it acts
- * as: a rule never acts with an agent's identity, nor with more access than the admin who approved it. A version for a
+ * Publish a draft as the admin `p`. The rule's document becomes the version's and `p` the member it acts
+ * as: a rule never acts with an agent's identity, nor with more access than the admin who published it. A version for a
  * rule that has moved on since it was proposed is refused. A running rule keeps running on the new version from now
  * on: its start moves to the ledger's heads, as on resume, so the new version never acts on what happened before.
  */
-export async function approveVersion(ctx: MutationCtx, p: Person, row: configVersions.Version): Promise<Id<"automationRules">> {
+export async function publishVersion(ctx: MutationCtx, p: Doc<"users">, row: configVersions.Version, alreadyLive = false): Promise<Id<"automationRules">> {
   if (row.orgId !== p.orgId) throw new ConvexError("Proposal not found");
   if (row.ruleId) {
     const current = await ctx.db.get(row.ruleId);
     if (current && (current.version || null) !== row.parent) throw new ConvexError("The rule changed since this was proposed; ask for a fresh proposal");
   }
-  if (row.status !== "proposed") throw new ConvexError(`This proposal was already ${row.status}`);
+  if (!alreadyLive && row.status !== "proposed") throw new ConvexError(`This proposal was already ${row.status}`);
   const spec = await checkRule(ctx, p, row.spec);
   const now = Date.now();
   let ruleId: Id<"automationRules">;
@@ -504,64 +479,67 @@ export async function approveVersion(ctx: MutationCtx, p: Person, row: configVer
   } else {
     ruleId = await insertRule(ctx, p, spec, { version: row.version, actsAs: p._id, createdBy: row.author.userId });
   }
-  await configVersions.decide(ctx, row, await configActor(ctx, p._id), "publish");
+  if (!alreadyLive) await configVersions.decide(ctx, row, await configActor(ctx, p._id), "publish");
   await ctx.db.patch(ruleId, { configStream: row.stream.key });
   await audit(ctx, p, "automation_rule.approve", { versionId: row._id, ruleId, version: row.version, name: spec.name });
   return ruleId;
 }
 
-/**
- * Propose a rule, or a new version of one (`ruleId`), with a note saying why. An agent's proposal waits for an admin
- * and does nothing until one approves it. A person's is their own decision and is approved as it is saved.
- * An agent can't map a Slack channel, so its proposal may name one that isn't mapped yet: `notes` says so, and the
- * approval refuses until an admin maps it. A person's save refuses at once, as they can map it themselves.
- */
+/** Save a workspace-shared draft by default. Callers may explicitly publish it immediately. */
+export const save = mutation({
+  args: { ruleId: v.optional(v.id("automationRules")), ...ruleArgs, note: v.optional(v.string()), live: v.optional(v.boolean()) },
+  handler: async (ctx, { ruleId, note, live, ...doc }) => {
+    const admin = await requireAdmin(ctx);
+    const notes: string[] = [];
+    const row = await saveVersion(ctx, admin, doc, { ruleId, note, agent: await agentClientOf(ctx), notes, live });
+    const sentence = describe(row.spec, await namesFor(ctx, admin.orgId, row.spec.object, row.spec.actions));
+    if (live) return { versionId: row._id, version: row.version, ruleId: await publishVersion(ctx, admin, row, true), status: "approved" as const, sentence, notes };
+    if (row.spec.trigger.kind !== "schedule" && !isOnDemand(row.spec.trigger)) await ctx.scheduler.runAfter(0, internal.automations.replayVersion, { versionId: row._id });
+    return { versionId: row._id, version: row.version, ruleId: row.ruleId ?? null, status: "proposed" as const, sentence, notes };
+  },
+});
+
+/** Old name for save-as-draft. */
 export const propose = mutation({
   args: { ruleId: v.optional(v.id("automationRules")), ...ruleArgs, note: v.optional(v.string()) },
   handler: async (ctx, { ruleId, note, ...doc }) => {
     const admin = await requireAdmin(ctx);
-    const p = await inPerson(ctx, admin);
     const notes: string[] = [];
-    const row = await proposeVersion(ctx, admin, doc, { ruleId, note, agent: p ? null : await agentClientOf(ctx), ...(p ? {} : { notes }) });
-    const sentence = describe(row.spec, await namesFor(ctx, admin.orgId, row.spec.object, row.spec.actions));
-    if (!p) {
-      // The approver sees what it would have done over the last two weeks without asking for it.
-      if (row.spec.trigger.kind !== "schedule" && !isOnDemand(row.spec.trigger)) await ctx.scheduler.runAfter(0, internal.automations.replayVersion, { versionId: row._id });
-      return { versionId: row._id, version: row.version, ruleId: row.ruleId ?? null, status: "proposed" as const, sentence, notes };
-    }
-    return { versionId: row._id, version: row.version, ruleId: await approveVersion(ctx, p, row), status: "approved" as const, sentence, notes: jobCostNotes(row.spec.object, row.spec.actions) };
+    const row = await saveVersion(ctx, admin, doc, { ruleId, note, agent: await agentClientOf(ctx), notes });
+    if (row.spec.trigger.kind !== "schedule" && !isOnDemand(row.spec.trigger)) await ctx.scheduler.runAfter(0, internal.automations.replayVersion, { versionId: row._id });
+    return { versionId: row._id, version: row.version, ruleId: row.ruleId ?? null, status: "proposed" as const, sentence: describe(row.spec, await namesFor(ctx, admin.orgId, row.spec.object, row.spec.actions)), notes };
   },
 });
 
 /**
  * Store a rule Ask Canon wrote for the signed-in admin (convex/automationAgent.ts) as a proposal from the agent
- * "ask-canon", with its replay: it waits for an admin to approve it like any agent's, even the one who asked.
+ * "ask-canon", with its replay: it stays a draft until an admin or their agent publishes it.
  */
 export const proposeAsked = internalMutation({
   args: { ruleId: v.optional(v.id("automationRules")), doc: v.object(ruleArgs), note: v.string(), agent: v.optional(v.literal(ROUTINE_IMPORT_AGENT)) },
   handler: async (ctx, args) => {
     const admin = await requireAdmin(ctx);
     const notes: string[] = [];
-    const row = await proposeVersion(ctx, admin, args.doc, { ruleId: args.ruleId, note: args.note, agent: args.agent ?? ASK_AGENT, notes });
+    const row = await saveVersion(ctx, admin, args.doc, { ruleId: args.ruleId, note: args.note, agent: args.agent ?? ASK_AGENT, notes });
     if (row.spec.trigger.kind !== "schedule" && !isOnDemand(row.spec.trigger)) await ctx.scheduler.runAfter(0, internal.automations.replayVersion, { versionId: row._id });
     return { versionId: row._id, sentence: describe(row.spec, await namesFor(ctx, admin.orgId, row.spec.object, row.spec.actions)), notes };
   },
 });
 
-export const approve = mutation({
+export const publish = mutation({
   args: { versionId: configVersions.versionId },
   handler: async (ctx, args) => {
-    const p = await requirePerson(ctx);
+    const p = await requireAdmin(ctx);
     const row = await configVersions.read(ctx, args.versionId);
     if (!row || row.orgId !== p.orgId) throw new ConvexError("Proposal not found");
-    return { ruleId: await approveVersion(ctx, p, row) };
+    return { ruleId: await publishVersion(ctx, p, row) };
   },
 });
 
-export const reject = mutation({
+export const discard = mutation({
   args: { versionId: configVersions.versionId, reason: v.optional(v.string()) },
   handler: async (ctx, args) => {
-    const p = await requirePerson(ctx);
+    const p = await requireAdmin(ctx);
     const row = await configVersions.read(ctx, args.versionId);
     if (!row || row.orgId !== p.orgId) throw new ConvexError("Proposal not found");
     if (row.status !== "proposed") throw new ConvexError(`This proposal was already ${row.status}`);
@@ -576,19 +554,20 @@ export const reject = mutation({
 export const setStatus = mutation({
   args: { id: v.id("automationRules"), status: v.union(v.literal("active"), v.literal("paused")) },
   handler: async (ctx, { id, status }) => {
-    const user = await requirePerson(ctx);
+    const user = await requireAdmin(ctx);
     return setRuleStatus(ctx, user, await ownRule(ctx, user.orgId, id), status);
   },
 });
 
-export async function setRuleStatus(ctx: MutationCtx, user: Person, rule: Doc<"automationRules">, status: Doc<"automationRules">["status"]) {
+export async function setRuleStatus(ctx: MutationCtx, user: Doc<"users">, rule: Doc<"automationRules">, status: Doc<"automationRules">["status"]) {
+  if (status === "active" && rule.pausedReason === IMPORTED_RULE && (await configHead(ctx, user.orgId, configVersions.streamFor(rule.configStream ?? rule._id)))?.live === null) throw new ConvexError("Publish the imported draft before resuming this rule");
   if (rule.status === status) return null;
   const now = Date.now();
   if (status === "paused") {
     await ctx.db.patch(rule._id, { status: "paused", pausedReason: `Paused by ${user.name}`, updatedAt: now });
   } else {
     // A rule whose Slack channel lost its mapping stays paused until an admin maps it again. Nothing else is
-    // checked again here: an imported rule is turned on as it arrived.
+    // checked again here: the rule already has a published document.
     for (const { step } of walkSteps(rule.actions)) {
       const unmapped = step.kind === "notify_slack" ? await slackProblem(ctx, user.orgId, step.channel) : null;
       if (unmapped) throw new ConvexError(unmapped);
@@ -596,6 +575,9 @@ export async function setRuleStatus(ctx: MutationCtx, user: Person, rule: Doc<"a
     // A resumed schedule waits for its next slot: the slots it missed while paused never run.
     await ctx.db.patch(rule._id, { status: "active", pausedReason: undefined, ...(await restartAt(ctx, rule, rule.trigger, now)), updatedAt: now });
   }
+  const stream = configVersions.streamFor(rule.configStream ?? rule._id);
+  await configVersions.initialize(ctx, user.orgId, stream, rule);
+  await writeConfig(ctx, user.orgId, stream, { kind: "status", status }, await configActor(ctx, user._id), status === "paused" ? "Paused" : "Resumed");
   await audit(ctx, user, `automation_rule.${status === "paused" ? "pause" : "resume"}`, { ruleId: rule._id, name: rule.name });
   return null;
 }
@@ -603,7 +585,7 @@ export async function setRuleStatus(ctx: MutationCtx, user: Person, rule: Doc<"a
 export const remove = mutation({
   args: { id: v.id("automationRules") },
   handler: async (ctx, args) => {
-    const user = await requirePerson(ctx);
+    const user = await requireAdmin(ctx);
     const rule = await ownRule(ctx, user.orgId, args.id);
     const stream = configVersions.streamFor(rule.configStream ?? rule._id);
     await configVersions.initialize(ctx, user.orgId, stream, rule);
@@ -618,7 +600,7 @@ export const remove = mutation({
 export const retryRun = mutation({
   args: { runId: v.id("automationRuns") },
   handler: async (ctx, args) => {
-    const user = await requirePerson(ctx);
+    const user = await requireAdmin(ctx);
     const run = await ctx.db.get(args.runId);
     if (!run || run.orgId !== user.orgId) throw new ConvexError("Run not found");
     if (run.status !== "failed") throw new ConvexError("Only a failed run can be retried");
@@ -947,11 +929,16 @@ async function principalOf(ctx: QueryCtx, rule: Doc<"automationRules">, as: Id<"
   return user && accesses ? { user, access: accesses[0] } : null;
 }
 
-/** Who the rule acts as now: the admin who approved its version in force, else its creator. */
+/** Who the rule acts as now: the admin who published its version in force, else its creator. */
 const actsAsOf = (rule: Doc<"automationRules">) => rule.actsAs ?? rule.createdBy;
 
 async function pause(ctx: MutationCtx, rule: Doc<"automationRules">, reason: string) {
   await ctx.db.patch(rule._id, { status: "paused", pausedReason: reason, updatedAt: Date.now() });
+  if (rule.status !== "paused") {
+    const stream = configVersions.streamFor(rule.configStream ?? rule._id);
+    await configVersions.initialize(ctx, rule.orgId, stream, rule);
+    await writeConfig(ctx, rule.orgId, stream, { kind: "status", status: "paused" }, { person: null, via: "system" }, reason);
+  }
 }
 
 const CREATOR_GONE = "Paused: the member this rule acts as is no longer in this workspace";
@@ -1455,11 +1442,11 @@ export const step = internalMutation({
     const action = stepAt(run.actions ?? rule?.actions ?? [], ref);
     if (!rule || !action || action.kind !== run.steps[index].kind) throw new ConvexError(rule ? "The rule's actions changed since this run started" : "The rule was deleted");
     if (rule.status !== "active") throw new ConvexError(rule.pausedReason ?? "The rule is paused");
-    // A run does its version's actions as the admin who approved that version, never as whoever approved a later one.
+    // A run does its version's actions as the admin who published that version, never as whoever approved a later one.
     const as = run.actsAs ?? actsAsOf(rule);
     const p = await principalOf(ctx, rule, as);
     if (!p) {
-      if (as !== actsAsOf(rule)) throw new ConvexError("The admin who approved the version this run started under is no longer a member of this workspace");
+      if (as !== actsAsOf(rule)) throw new ConvexError("The admin who published the version this run started under is no longer a member of this workspace");
       await pause(ctx, rule, CREATOR_GONE);
       throw new ConvexError("The rule's creator is no longer a member of this workspace");
     }
@@ -1672,7 +1659,7 @@ export const icpSlot = internalMutation({
 export const runIcpNow = mutation({
   args: { ruleId: v.id("automationRules") },
   handler: async (ctx, { ruleId }): Promise<{ count: number }> => {
-    const user = await requirePerson(ctx);
+    const user = await requireAdmin(ctx);
     const rule = await ownRule(ctx, user.orgId, ruleId);
     if (rule.object !== "icp") throw new ConvexError("Choose an ICP rule");
     if (rule.status !== "active") throw new ConvexError(rule.pausedReason ?? "The rule is paused");
@@ -2198,7 +2185,7 @@ async function startOnDemand(
 
 /**
  * Run a "manual" rule on one record (`id`: its stream id, or a company's or person's record-service id). Any member who
- * can edit the record may, in person or through their agent; the rule still acts as the admin who approved it.
+ * can edit the record may, in person or through their agent; the rule still acts as the admin who published it.
  */
 export async function runManualRuleOnRecord(
   ctx: MutationCtx, rawRuleId: string, id: string, target?: { object: string; admitted: ReadonlySet<string> | null },
@@ -2297,7 +2284,8 @@ export const rotateWebhookSecret = action({
 export const saveWebhookSecret = internalMutation({
   args: { ruleId: v.id("automationRules"), secret: sealedV },
   handler: async (ctx, args) => {
-    const p = await requirePerson(ctx);
+    const p = await requireAdmin(ctx);
+    if (await agentClientOf(ctx)) throw new ConvexError("Only a person rotates a webhook secret");
     const rule = await ownRule(ctx, p.orgId, args.ruleId);
     if (rule.trigger.kind !== "webhook") throw new ConvexError("Only a rule a webhook starts has a signing secret");
     const old = await secretOf(ctx, rule._id);
@@ -2472,7 +2460,7 @@ export const backfillConfigLedger = internalMutation({
 export const revert = mutation({
   args: { id: v.id("automationRules"), version: v.number(), parent: v.number() },
   handler: async (ctx, args) => {
-    const p = await requirePerson(ctx);
+    const p = await requireAdmin(ctx);
     const rule = await ownRule(ctx, p.orgId, args.id);
     if ((rule.version ?? 0) !== args.parent) throw new ConvexError("The rule changed; refresh before reverting");
     const target = await configVersions.atVersion(ctx, rule, args.version);
@@ -2504,5 +2492,21 @@ export const historyPage = query({
     const result = await ctx.db.query("configEntries").withIndex("by_orgId_stream_version", q => q.eq("orgId", rule.orgId).eq("stream.kind", "automation_rule").eq("stream.key", rule.configStream ?? rule._id).gt("version", 0)).order("desc").paginate(args.paginationOpts);
     const rows = await Promise.all(result.page.map(r => configVersions.read(ctx, r._id)));
     return { ...result, page: await Promise.all(rows.filter((r): r is configVersions.Version => !!r).map(r => versionView(ctx, admin.access, r, rule))) };
+  },
+});
+
+/** Old names retained for stored clients. */
+export const approve = publish;
+export const reject = discard;
+
+export const version = query({
+  args: { versionId: configVersions.versionId },
+  handler: async (ctx, args) => {
+    const admin = await adminReader(ctx);
+    if (!admin) throw new ConvexError("Only admins read rule history");
+    const row = await configVersions.read(ctx, args.versionId);
+    if (!row || row.orgId !== admin.user.orgId) throw new ConvexError("Version not found");
+    const rule = row.ruleId ? await ctx.db.get(row.ruleId) : null;
+    return versionView(ctx, admin.access, row, rule);
   },
 });

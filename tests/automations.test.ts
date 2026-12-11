@@ -58,6 +58,7 @@ const M = loadConvex(["automations.ts", "objects.ts", "deals.ts", "dealPlays.ts"
   }),
 });
 const automations = M["automations.ts"]!;
+const saveRule = (ctx: W["ctx"], args: Record<string, unknown>) => automations.save.handler(ctx, { live: !agentClient, ...args });
 const recordWebhooks = M["recordWebhooks.ts"]!;
 const objects = M["objects.ts"]!;
 const dispatch = M["outboundDispatch.ts"]!;
@@ -75,7 +76,7 @@ function workspace(riley: Record<string, unknown> = {}, realisticRuleIds = false
 
 type W = ReturnType<typeof workspace>;
 const as = async (w: W, id: string) => (signedIn = await w.db.get(id));
-const rule = (w: W, args: Record<string, unknown>) => as(w, RILEY).then(() => automations.propose.handler(w.ctx, { conditions: [], ...args }));
+const rule = (w: W, args: Record<string, unknown>) => as(w, RILEY).then(() => saveRule(w.ctx, { conditions: [], ...args }));
 const write = (w: W, values: Record<string, unknown>, streamId?: string) => objects.write.handler(w.ctx, { object: "lead", values, ...(streamId ? { streamId } : {}) });
 const fanout = (w: W) => automations.fanout.handler(w.ctx, { orgId: ORG });
 const runs = (w: W) => w.db.rows("automationRuns") as Array<Record<string, any>>;
@@ -313,7 +314,7 @@ test("an ICP slot and dry run select only matching active workspace ICPs, and a 
   assert.equal(runs(w).length, 2);
 });
 
-test("only an in-person admin toggles an ICP default, and resuming keeps its approved rule", async () => {
+test("an admin or their agent toggles an ICP default, and resuming keeps its approved rule", async () => {
   const w = workspace();
   const icpKey = await insertIcp(w, "Software");
   const set = (enabled: boolean) => M["icpAutoImport.ts"].set.handler(w.ctx, { icpKey, enabled });
@@ -323,7 +324,8 @@ test("only an in-person admin toggles an ICP default, and resuming keeps its app
   await inPerson(w, RILEY);
   agentClient = "agent";
   try {
-    await assert.rejects(() => set(true));
+    assert.ok(await set(true));
+    assert.equal((await M["icpAutoImport.ts"].states.handler(w.ctx, {})).canToggle, true);
   } finally {
     agentClient = null;
   }
@@ -420,7 +422,7 @@ test("round robin over a weighted routing rule gives each member their weight in
   assert.deepEqual([owners.filter((o) => o === AVERY).length, owners.filter((o) => o === MORGAN).length], [4, 2]);
 });
 
-// ───────────────────────────── Versions: an agent proposes, a person approves ─────────────────────────────
+// ───────────────────────────── Versions: admins and their agents save drafts and publish ─────────────────────────────
 
 const TAG = { name: "Tag", object: "lead", trigger: { kind: "created" }, conditions: [], actions: [{ kind: "set_field", field: "leadSource", value: "rule" }] };
 const asAgent = async (w: W, id: string) => {
@@ -444,40 +446,64 @@ const rules = (w: W) => w.db.rows("automationRules") as Array<Record<string, any
 /** A second admin, Quinn, who approves what Riley's agent writes. */
 const withQuinn = async (w: W) => w.db.insert("users", { orgId: ORG, role: "admin", isActive: true, name: "Quinn", email: "quinn@acme.test" });
 
-test("an agent's proposal waits and does nothing; every decision refuses an agent, even on an admin's token", async () => {
+test("admin agents publish drafts as their person, with one attributed ledger entry per change", async () => {
   const w = workspace();
   await asAgent(w, RILEY);
-  const proposed = await automations.propose.handler(w.ctx, { ...TAG, note: "Mark leads the rule saw" });
-  assert.equal(proposed.status, "proposed");
-  assert.match(proposed.sentence, /^When a lead is created: set .+ to rule\.$/);
-  assert.deepEqual([rules(w).length, versions(w).map((v) => [v.status, v.author.agent, v.ruleId ?? null])], [0, [["proposed", "claude", null]]]);
-  await inPerson(w, RILEY);
-  const ruleId = (await automations.approve.handler(w.ctx, { versionId: proposed.versionId })).ruleId;
-  // Every public write in convex/automations.ts but propose (stores a proposal), preview and replay (read) and runOnRecord
-  // (runs an approved rule on a record its member can edit, as the rule's approver) is a decision.
-  const source = readFileSync(new URL("../convex/automations.ts", import.meta.url), "utf8");
-  const writes = [...source.matchAll(/^export const (\w+) = (?:mutation|action)\(/gm)].map((m) => m[1]).filter((n) => !["propose", "preview", "replay", "runOnRecord"].includes(n));
-  assert.deepEqual(writes.sort(), ["approve", "reject", "remove", "retryRun", "revert", "rotateWebhookSecret", "runIcpNow", "setStatus"]);
-  await asAgent(w, RILEY);
-  const again = await automations.propose.handler(w.ctx, { ...TAG, ruleId, name: "Tag again" });
-  const args: Record<string, Record<string, unknown>> = { revert: { id: ruleId, version: 1, parent: 1 }, approve: { versionId: again.versionId }, reject: { versionId: again.versionId }, remove: { id: ruleId }, retryRun: { runId: "automationRuns:1" }, setStatus: { id: ruleId, status: "paused" }, rotateWebhookSecret: { ruleId }, runIcpNow: { ruleId } };
-  const key = process.env.TOKEN_ENCRYPTION_KEY;
-  process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
-  for (const name of writes) await assert.rejects(automations[name].handler(name === "rotateWebhookSecret" ? actionCtx(w) : w.ctx, args[name]), /only a person/, `${name} refuses an agent`);
-  if (key === undefined) delete process.env.TOKEN_ENCRYPTION_KEY;
-  else process.env.TOKEN_ENCRYPTION_KEY = key;
-  assert.deepEqual([rules(w)[0].status, rules(w)[0].name, versions(w).map((v) => v.status)], ["active", "Tag", ["approved", "proposed"]]);
+  const draft = await automations.propose.handler(w.ctx, TAG);
+  assert.equal(rules(w).length, 0);
+  assert.equal(w.db.rows("configEntries").length, 1);
+  const { ruleId } = await automations.publish.handler(w.ctx, { versionId: draft.versionId });
+  assert.equal(rules(w)[0].actsAs, RILEY);
+  assert.equal(w.db.rows("configEntries").length, 2);
+  for (const entry of w.db.rows("configEntries")) assert.deepEqual(plain(entry.actor), { person: RILEY, via: { agent: "claude" } });
+  await automations.setStatus.handler(w.ctx, { id: ruleId, status: "paused" });
+  assert.equal(w.db.rows("configEntries").length, 3);
+  await automations.setStatus.handler(w.ctx, { id: ruleId, status: "active" });
+  assert.equal(w.db.rows("configEntries").length, 4);
+  const stale = await automations.propose.handler(w.ctx, { ...TAG, ruleId });
+  await automations.save.handler(w.ctx, { ...TAG, ruleId, live: true, name: "Live" });
+  assert.equal(w.db.rows("configEntries").length, 6);
+  await assert.rejects(automations.publish.handler(w.ctx, { versionId: stale.versionId }), /changed since/);
+  for (const agent of [null, "claude"]) {
+    await inPerson(w, AVERY);
+    agentClient = agent;
+    for (const [name, args] of Object.entries({ save: TAG, propose: TAG, publish: { versionId: stale.versionId }, discard: { versionId: stale.versionId }, setStatus: { id: ruleId, status: "paused" }, remove: { id: ruleId }, revert: { id: ruleId, version: 1, parent: 4 }, retryRun: { runId: "automationRuns:1" }, runIcpNow: { ruleId } })) {
+      await assert.rejects(automations[name].handler(w.ctx, args), `${name} refuses a non-admin`);
+    }
+    await assert.rejects(M["icpAutoImport.ts"]!.set.handler(w.ctx, { icpKey: "none", enabled: true }));
+  }
   agentClient = null;
+});
+
+test("a pre-version rule can still be paused and resumed repeatedly", async () => {
+  const w = workspace();
+  await inPerson(w, RILEY);
+  const id = await w.db.insert("automationRules", { ...TAG, orgId: ORG, createdBy: RILEY, status: "paused", activeSince: 1, startSeqs: {}, createdAt: 1, updatedAt: 1 });
+  for (const status of ["active", "paused", "active"]) await automations.setStatus.handler(w.ctx, { id, status });
+  assert.equal((await w.db.get(id))?.status, "active");
+});
+
+test("automation exports never gate on agent identity except webhook secrets", () => {
+  for (const file of ["automations.ts", "icpAutoImport.ts"]) {
+    const source = readFileSync(new URL(`../convex/${file}`, import.meta.url), "utf8");
+    const declarations = [...source.matchAll(/^export (?:const|async function|function) (\w+)/gm)];
+    for (let i = 0; i < declarations.length; i++) {
+      const name = declarations[i][1];
+      if (["rotateWebhookSecret", "saveWebhookSecret"].includes(name)) continue;
+      const body = source.slice(declarations[i].index, declarations[i + 1]?.index).replace(/\/\*[^]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+      assert.doesNotMatch(body, /(?:if\s*\(\s*!?\s*(?:await\s+)?agentClientOf|if\s*\(\s*!?agent\s*\))|requirePerson|inPerson|AGENT_REFUSED/, `${file}#${name}`);
+    }
+  }
 });
 
 test("approving a proposal written against a version no longer in force is refused", async () => {
   const w = workspace();
   await inPerson(w, RILEY);
-  const { ruleId } = await automations.propose.handler(w.ctx, TAG);
+  const { ruleId } = await saveRule(w.ctx, TAG);
   await asAgent(w, RILEY);
-  const stale = await automations.propose.handler(w.ctx, { ...TAG, ruleId, name: "Agent's tag" });
+  const stale = await saveRule(w.ctx, { ...TAG, ruleId, name: "Agent's tag" });
   await inPerson(w, RILEY);
-  await automations.propose.handler(w.ctx, { ...TAG, ruleId, name: "Riley's tag" });
+  await saveRule(w.ctx, { ...TAG, ruleId, name: "Riley's tag" });
   await assert.rejects(automations.approve.handler(w.ctx, { versionId: stale.versionId }), /changed since this was proposed/);
   assert.deepEqual([rules(w)[0].name, rules(w)[0].version, versions(w).map((v) => [v.version, v.parent, v.status])], ["Riley's tag", 3, [[1, null, "superseded"], [2, 1, "superseded"], [3, 1, "approved"]]]);
 });
@@ -486,7 +512,7 @@ test("the admin who approves an agent's rule is who it acts as, with that admin'
   const w = workspace();
   const quinn = await withQuinn(w);
   await asAgent(w, RILEY);
-  const proposed = await automations.propose.handler(w.ctx, { ...TAG, note: "Tag every new lead" });
+  const proposed = await saveRule(w.ctx, { ...TAG, note: "Tag every new lead" });
   await inPerson(w, AVERY);
   await assert.rejects(automations.approve.handler(w.ctx, { versionId: proposed.versionId }));
   await inPerson(w, quinn);
@@ -523,7 +549,7 @@ const QUALIFIED = { object: "lead", trigger: { kind: "updated", field: "status",
 test("a replay of past changes finds the runs the fan-out then makes from the same entries, and skips the same ones", async () => {
   const w = workspace();
   await inPerson(w, RILEY);
-  const { ruleId } = await automations.propose.handler(w.ctx, { ...QUALIFIED, name: "Qualified Orbit", actions: [{ kind: "set_field", field: "leadSource", value: "rule" }] });
+  const { ruleId } = await saveRule(w.ctx, { ...QUALIFIED, name: "Qualified Orbit", actions: [{ kind: "set_field", field: "leadSource", value: "rule" }] });
   const a = await write(w, { lastName: "Okafor", company: "Orbit Labs", status: "new" });
   const b = await write(w, { lastName: "Lindqvist", company: "Fjord AI", status: "new" });
   const c = await write(w, { lastName: "Moreau", company: "Orbit Labs", status: "new" });
@@ -535,7 +561,7 @@ test("a replay of past changes finds the runs the fan-out then makes from the sa
   assert.deepEqual(plain({ wouldRun: replay.runs.map((r: { streamId: string }) => r.streamId), skipped: replay.skipped, partial: replay.partial }), { wouldRun: [a.streamId], skipped: [{ reason: "Conditions not met", count: 1 }], partial: false });
   const made = plain(runs(w).map((r) => [r.streamId, r.status, r.reason ?? null])).sort((x: string[], y: string[]) => x[1].localeCompare(y[1]));
   assert.deepEqual(made, [[a.streamId, "pending", null], [b.streamId, "skipped", "Conditions not met"]]);
-  assert.equal(w.db.rows("configEntries").length, 2, "a replay writes nothing beyond the draft and its publish");
+  assert.equal(w.db.rows("configEntries").length, 1, "a replay writes nothing beyond the live save");
   assert.equal(w.db.rows("automationVersions").length, 0, "new versions never enter the legacy table");
 });
 
@@ -550,7 +576,7 @@ test("a replay that stops at its read limit says it is partial", async () => {
 test("an agent's proposal is replayed as the member whose token it used, and never names a record they can't see", async () => {
   const w = workspace();
   await asAgent(w, RILEY);
-  const proposed = await automations.propose.handler(w.ctx, { ...QUALIFIED, name: "Qualified Orbit", actions: [{ kind: "set_field", field: "leadSource", value: "rule" }] });
+  const proposed = await saveRule(w.ctx, { ...QUALIFIED, name: "Qualified Orbit", actions: [{ kind: "set_field", field: "leadSource", value: "rule" }] });
   agentClient = null;
   assert.ok(w.scheduled.some((s) => s.ref.endsWith("replayVersion")), "the proposal's replay is queued");
   const mine = await write(w, { lastName: "Mine", company: "Orbit Labs", status: "new", ownerId: RILEY });
@@ -572,11 +598,11 @@ test("a run started under one version does its actions as the admin who approved
   const w = workspace();
   const quinn = await withQuinn(w);
   await inPerson(w, RILEY);
-  const { ruleId } = await automations.propose.handler(w.ctx, TAG);
+  const { ruleId } = await saveRule(w.ctx, TAG);
   const a = await write(w, { lastName: "Okafor" });
   await fanout(w);
   await asAgent(w, RILEY);
-  const next = await automations.propose.handler(w.ctx, { ...TAG, ruleId, actions: [{ kind: "set_field", field: "leadSource", value: "quinn" }] });
+  const next = await saveRule(w.ctx, { ...TAG, ruleId, actions: [{ kind: "set_field", field: "leadSource", value: "quinn" }] });
   await inPerson(w, quinn);
   await automations.approve.handler(w.ctx, { versionId: next.versionId });
   await drain(w);
@@ -592,7 +618,7 @@ const pathOf = (run: Record<string, any>) => plain(run.steps.map((s: Record<stri
 test("an If takes Then or Otherwise on the record as the run reaches it, one If inside another, and the run's steps are its path", async () => {
   const w = workspace();
   await inPerson(w, RILEY);
-  await automations.propose.handler(w.ctx, {
+  await saveRule(w.ctx, {
     name: "Sort new leads", object: "lead", trigger: { kind: "created" }, conditions: [],
     actions: [
       { kind: "set_field", field: "title", value: "Buyer" },
@@ -626,7 +652,7 @@ test("an If on a related record's field reads it as the approver sees it now; on
     actions: [{ kind: "if", conditions: [{ field: "accountId.industry", op: "eq", value: "SaaS" }], then: [{ kind: "set_field", field: "priority", value: "high" }], else: [{ kind: "set_field", field: "priority", value: "low" }] }],
   };
   await asAgent(w, RILEY);
-  const proposed = await automations.propose.handler(w.ctx, { ...doc, note: "SaaS tasks first" });
+  const proposed = await saveRule(w.ctx, { ...doc, note: "SaaS tasks first" });
   await inPerson(w, quinn);
   await automations.approve.handler(w.ctx, { versionId: proposed.versionId });
   await as(w, RILEY);
@@ -653,7 +679,7 @@ const runOf = (w: W, id: string) => runs(w).find((r) => r.streamId === id)!;
 test("a Wait holds the run until its time and the sweep sends it on; a paused rule's waiting run holds until it resumes", async () => {
   const w = workspace();
   await inPerson(w, RILEY);
-  const { ruleId } = await automations.propose.handler(w.ctx, {
+  const { ruleId } = await saveRule(w.ctx, {
     name: "Nudge later", object: "lead", trigger: { kind: "created" }, conditions: [],
     actions: [{ kind: "set_field", field: "status", value: "working" }, { kind: "wait", days: 2 }, { kind: "set_field", field: "leadSource", value: "nudged" }],
   });
@@ -683,7 +709,7 @@ test("a Wait holds the run until its time and the sweep sends it on; a paused ru
 test("a Wait until a date field waits for that day, goes straight on when it is empty, and ends when the record is archived", async () => {
   const w = workspace();
   await inPerson(w, RILEY);
-  await automations.propose.handler(w.ctx, {
+  await saveRule(w.ctx, {
     name: "On the due date", object: "task", trigger: { kind: "created" }, conditions: [],
     actions: [{ kind: "wait", until: "dueDate" }, { kind: "set_field", field: "priority", value: "high" }],
   });
@@ -707,7 +733,7 @@ test("a Slack notice shows a record's values as literal text and keeps the rule'
   const w = workspace();
   await w.db.insert("outboundTargets", { orgId: ORG, channel: "slack", name: "sales", url: "sealed", hint: "hooks.slack.com/…", createdBy: RILEY, createdAt: 0 });
   await inPerson(w, RILEY);
-  await automations.propose.handler(w.ctx, {
+  await saveRule(w.ctx, {
     name: "Tell sales", object: "lead", trigger: { kind: "created" }, conditions: [],
     actions: [
       { kind: "notify_slack", channel: "sales", message: "<https://crm.example/leads|Open> {record} from {company}" },
@@ -730,7 +756,7 @@ test("notify steps post to a mapped Slack channel and email the record's owner t
   const w = workspace();
   await w.db.insert("outboundTargets", { orgId: ORG, channel: "slack", name: "sales", url: "sealed", hint: "hooks.slack.com/…", createdBy: RILEY, createdAt: 0 });
   await inPerson(w, RILEY);
-  const notify = (channel: string) => automations.propose.handler(w.ctx, {
+  const notify = (channel: string) => saveRule(w.ctx, {
     name: "Tell sales", object: "lead", trigger: { kind: "created" }, conditions: [],
     actions: [
       { kind: "notify_slack", channel, message: "{record} at {company}, phone {phone}" },
@@ -757,7 +783,7 @@ test("a queued Slack post and email never go once the admin the rule acts as lea
   const w = workspace();
   await w.db.insert("outboundTargets", { orgId: ORG, channel: "slack", name: "sales", url: "sealed", hint: "hooks.slack.com/…", createdBy: RILEY, createdAt: 0 });
   await inPerson(w, RILEY);
-  await automations.propose.handler(w.ctx, {
+  await saveRule(w.ctx, {
     name: "Tell sales", object: "lead", trigger: { kind: "created" }, conditions: [],
     actions: [{ kind: "notify_slack", channel: "sales", message: "{record}" }, { kind: "notify_email", to: { kind: "record_owner" }, subject: "{record}", message: "{record}" }],
   });
@@ -775,7 +801,7 @@ test("a webhook step queues a signed record-webhook delivery of the record, and 
   const w = workspace();
   const endpointId = await w.db.insert("recordWebhookEndpoints", { orgId: ORG, url: "http://127.0.0.1:9/hook", objects: ["lead"], events: [], secret: "sealed", enabled: true, cursors: {}, createdBy: RILEY, createdAt: 0, updatedAt: 0 });
   await inPerson(w, RILEY);
-  await automations.propose.handler(w.ctx, { name: "Send leads", object: "lead", trigger: { kind: "created" }, conditions: [], actions: [{ kind: "call_webhook", endpointId }] });
+  await saveRule(w.ctx, { name: "Send leads", object: "lead", trigger: { kind: "created" }, conditions: [], actions: [{ kind: "call_webhook", endpointId }] });
   const a = await write(w, { lastName: "Okafor", company: "Orbit Labs" });
   await fanout(w);
   await drain(w);
@@ -806,9 +832,9 @@ test("a rule on companies runs on a person's edit in Canon, makes the company's 
   const doc = { name: "Working companies", object: "account", trigger: { kind: "updated", field: "status", to: ["working"] }, conditions: [] };
   const task = { kind: "create_task", subject: "Call {record}", dueInDays: 1, owner: { kind: "company_owner" } };
   for (const bad of [{ trigger: { kind: "created" } }, { trigger: { kind: "schedule", cadence: "daily", minute: 60 } }, { actions: [{ kind: "set_field", field: "industry", value: "SaaS" }] }]) {
-    await assert.rejects(automations.propose.handler(w.ctx, { ...doc, actions: [task], ...bad }));
+    await assert.rejects(saveRule(w.ctx, { ...doc, actions: [task], ...bad }));
   }
-  const { ruleId } = await automations.propose.handler(w.ctx, { ...doc, actions: [task] });
+  const { ruleId } = await saveRule(w.ctx, { ...doc, actions: [task] });
   await editCompany(w, "acc_orbit", { status: "working", ownerId: AVERY }, "k1");
   await editCompany(w, "acc_orbit", { industry: "SaaS" }, "k2");
   await fanout(w);
@@ -827,7 +853,7 @@ test("the company owner of a task's Account is read as the approver sees the com
   companyReads.length = 0;
   companies.set("acc_saas", { id: "acc_saas", object: "account", version: 1, status: "active", title: "Orbit", createdAt: 0, updatedAt: 0, deletedAt: null, values: { ownerId: MORGAN }, stream: null });
   await inPerson(w, RILEY);
-  await automations.propose.handler(w.ctx, { name: "Company owner", object: "task", trigger: { kind: "created" }, conditions: [], actions: [{ kind: "assign_owner", owner: { kind: "company_owner" } }] });
+  await saveRule(w.ctx, { name: "Company owner", object: "task", trigger: { kind: "created" }, conditions: [], actions: [{ kind: "assign_owner", owner: { kind: "company_owner" } }] });
   const made = await objects.writeAdmitted.handler(w.ctx, { object: "task", values: { subject: "Call Orbit", accountId: "acc_saas", ownerId: AVERY }, admitted: ["acc_saas"] });
   await fanout(w);
   for (const run of runs(w)) await automations.execute.handler(actionCtx(w), { runId: run._id });
@@ -890,7 +916,7 @@ test("a webhook rule starts once per signed request on the record it names; unsi
     const now = String(Math.floor(Date.now() / 1000));
     assert.equal((await hook(body, { timestamp: now, signature: "v1=00" })).status, 401, "no secret yet takes nothing");
     await asAgent(w, RILEY);
-    await assert.rejects(automations.rotateWebhookSecret.handler(actionCtx(w), { ruleId }), /only a person/);
+    await assert.rejects(automations.rotateWebhookSecret.handler(actionCtx(w), { ruleId }), /only a person/i);
     await inPerson(w, RILEY);
     const { secret } = await automations.rotateWebhookSecret.handler(actionCtx(w), { ruleId });
     assert.ok(!JSON.stringify(w.db.rows("automationWebhookSecrets")).includes(secret), "kept encrypted");
@@ -976,7 +1002,7 @@ test("unmapped Slack can wait for approval, but cannot activate or resume until 
     const checked = await automations.check.handler(w.ctx, doc);
     assert.equal(checked.ok, true);
     assert.match(checked.note, /cs-alerts.*admin.*Settings > Outbound/);
-    const proposed = await automations.propose.handler(w.ctx, doc);
+    const proposed = await saveRule(w.ctx, doc);
     assert.match(proposed.notes.join(" "), /cs-alerts/);
     assert.equal(rules(w).length, 0);
     const pending = await automations.proposals.handler(w.ctx, {});
@@ -1008,7 +1034,7 @@ test("bad automation references name their path and the member lookup instead of
     assert.equal(out.ok, false);
     assert.ok(out.problem.includes(path));
     if (member) assert.match(out.problem, /canon_members/);
-    await assert.rejects(automations.propose.handler(w.ctx, doc), (error: Error) => error.message.includes(path));
+    await assert.rejects(saveRule(w.ctx, doc), (error: Error) => error.message.includes(path));
   }
 });
 
@@ -1148,7 +1174,7 @@ test("job methods disclose cost and require step-level credit consent before app
   assert.equal((await check("contact", "findEmail", { maxCredits: 30, args: { accountId: "con_123" } })).ok, false);
 
   await asAgent(w, RILEY);
-  const proposal = await automations.propose.handler(w.ctx, doc("account", "findPeople", { maxCredits: 30 }));
+  const proposal = await saveRule(w.ctx, doc("account", "findPeople", { maxCredits: 30 }));
   assert.match(proposal.notes.join(" "), /up to 30 credits per run.*Reserves/);
   const pending = await automations.proposals.handler(w.ctx, {});
   assert.match(pending.open[0].approvalNotes.join(" "), /up to 30 credits per run.*Reserves/);
@@ -1231,7 +1257,7 @@ test("execute claims job methods once, runs as the approver, and records refusal
   const third = await seedDeal(w, "Missing plan");
   const quinn = await withQuinn(w);
   await asAgent(w, RILEY);
-  const proposal = await automations.propose.handler(w.ctx, {
+  const proposal = await saveRule(w.ctx, {
     ...dealRule({ kind: "call_method", method: "regenerateState" }),
     actions: [{ kind: "call_method", method: "regenerateState" }, logNote],
   });
@@ -1279,7 +1305,7 @@ test("a contact job uses the approver’s scoped register and the person’s pri
   const w = workspace({}, true);
   const quinn = await withQuinn(w);
   await inPerson(w, quinn);
-  await automations.propose.handler(w.ctx, {
+  await saveRule(w.ctx, {
     name: "Find work emails", object: "contact", trigger: { kind: "updated" }, conditions: [],
     actions: [{ kind: "call_method", method: "findEmail", maxCredits: 30 }],
   });
@@ -1338,7 +1364,7 @@ test("whole-stream migration preserves history and is idempotent when new saves 
   assert.equal(head.live, 2);
   assert.equal(w.db.rows("configEntries").filter(e => e.version !== undefined).length, 3, "one backfill page copies the entire stream");
   assert.ok(w.db.rows("configEntries").some(e => e.version === head.live), "the live document is copied before the head becomes readable");
-  const saved = await automations.propose.handler(w.ctx, { ...TAG, ruleId, name: "New live" });
+  const saved = await saveRule(w.ctx, { ...TAG, ruleId, name: "New live" });
   assert.equal(saved.version, 4, "the whole legacy history moved before the first save");
   await automations.backfillConfigLedger.handler(w.ctx, { paginationOpts: { numItems: 10, cursor: page.continueCursor } });
   const after = await automations.get.handler(w.ctx, { id: ruleId });

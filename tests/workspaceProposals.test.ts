@@ -161,7 +161,7 @@ test("only a person who decides approves: selected pages promote and rules appro
   assert.deepEqual([(await row(w, pages)).decidedBy, (await row(w, pages)).status], [RILEY, "approved"]);
   await assert.rejects(proposals.approve.handler(w.actionCtx, { id: pages }), /already approved/);
 
-  // Riley's agent proposed two rules; Riley wraps both, leaves one out, and approves in person.
+  // Rule drafts may be published by an admin agent; the enclosing mixed page/change-set policy stays person-only.
   await as(w, RILEY, "claude");
   const first = await automations.propose.handler(w.ctx, { ...TAG, note: "one" });
   const second = await automations.propose.handler(w.ctx, { ...TAG, name: "Tag again", note: "two" });
@@ -177,6 +177,10 @@ test("only a person who decides approves: selected pages promote and rules appro
   assert.deepEqual([history.decided.find((v: { id: string }) => v.id === first.versionId)?.status, history.open.find((v: { id: string }) => v.id === second.versionId)?.status], ["approved", "proposed"]);
   assert.deepEqual(await statuses(w, rules), ["applied", "skipped"]);
   assert.equal(w.db.rows("automationRules").length, 1);
+  await as(w, RILEY, "claude");
+  await automations.publish.handler(w.ctx, { versionId: second.versionId });
+  assert.equal(w.db.rows("automationRules").length, 2);
+  agentClient = null;
 });
 
 test("an item that fails keeps its reason and the rest still apply; rejecting keeps every personal page", async () => {

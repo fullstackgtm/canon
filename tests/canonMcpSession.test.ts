@@ -193,3 +193,14 @@ test("self-host MCP omits get_leaderboard from tools/list and get_docs while hos
     await hosted.close();
   }
 });
+
+test("automation live changes require the dangerous-call gate while drafts remain writes", async () => {
+  const { canonTools, toolRequiresApproval } = await import("../src/app/mcp/_canonTools.ts");
+  const tool = canonTools.find(t => t.name === "canon_automations")!;
+  for (const [action, args, dangerous] of [
+    ["save", {}, false], ["save", { live: true }, true], ["propose", {}, false],
+    ["publish", {}, true], ["resume", {}, true],
+    ["revert", {}, true], ["remove", {}, true], ["discard", {}, false],
+    ["pause", {}, false], ["retry_run", {}, false],
+  ] as const) assert.equal(toolRequiresApproval(tool, { action, args }), dangerous, action);
+});

@@ -1,4 +1,5 @@
-import { restoreArchiveRow } from "./lib/configLedger/writer";
+import * as automationConfig from "./lib/configLedger/automations";
+import { draftOf as configDraft, headOf as configHead, restoreArchiveRow, write as writeConfig } from "./lib/configLedger/writer";
 /**
  * Import an archive into an empty workspace (docs/workspace-export.md, "Import a workspace"). An admin creates an import
  * key in Settings; `canon workspace import` presents it to /api/v1/workspace/import, which calls the functions below a
@@ -891,6 +892,20 @@ export const finish = mutation({
     const gates = await gatesIn(ctx, imp.orgId);
     const open = gates.filter((g) => g.open);
     if (open.length) throw new ConvexError(`The import can't finish: ${open.map((g) => `${g.key} (${g.imported.filter((s) => s.open).map((s) => `${s.open} ${s.table}`).join(", ")})`).join("; ")} arrived able to act.`);
+    const importedRules = await ctx.db.query("automationRules").withIndex("by_orgId_and_status", q => q.eq("orgId", imp.orgId)).take(200);
+    for (const rule of importedRules) {
+      const stream = automationConfig.streamFor(rule.configStream ?? rule._id);
+      await automationConfig.initialize(ctx, imp.orgId, stream, rule);
+      const head = (await configHead(ctx, imp.orgId, stream))!;
+      const actor = { person: imp.userId, via: "app" as const };
+      if (head.live !== null) {
+        await writeConfig(ctx, imp.orgId, stream, { kind: "remove", parent: head.live }, actor, "Imported as draft");
+      }
+      if (head.live !== null || !await configDraft(ctx, imp.orgId, stream, head.latest)) {
+        await writeConfig(ctx, imp.orgId, stream, { kind: "draft", doc: { name: rule.name, object: rule.object, trigger: rule.trigger, conditions: rule.conditions, actions: rule.actions }, parent: null }, actor, "Imported rule");
+      }
+      await ctx.db.patch(rule._id, { version: undefined });
+    }
     await ctx.db.patch(imp._id, { status: "done", finishedAt: Date.now() });
     // Fit is computed here, from the ICPs and scoring settings the archive brought: rescore every company against them.
     await invalidateFit(ctx, imp.orgId);
