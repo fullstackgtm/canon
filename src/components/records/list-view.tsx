@@ -51,7 +51,7 @@ const MERGE_MAX = 9;
 
 const DEFAULT_COLUMN_COUNT = 6;
 
-type WritableObject = "lead" | "task" | "note" | "call" | "meeting" | "product" | "deal";
+type WritableObject = "lead" | "task" | "note" | "call" | "meeting" | "offering" | "product" | "deal";
 type Spec = { filter: ViewFilter[]; sort?: ListSort; columns: string[]; layout: "table" | "board" | "calendar"; groupBy?: string; group?: ViewGroup; calendar?: { field: string } };
 const UNGROUPED_TEXT = ["domain", "email", "phone", "linkedinUrl", "website", "description", "nextStep", "subject"];
 const BUCKET_LABELS: Record<(typeof REPORT_BUCKETS)[number], string> = { day: "By day", week: "By week", month: "By month", quarter: "By quarter", year: "By year" };
@@ -216,7 +216,7 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
   const write = useAction(api.objects.writeScoped);
   // Accounts and contacts (the register) are keyed by record id: their bulk changes and edits go through these actions.
   const bulkRegister = useAction(api.records.bulkRegister);
-  const [url, setUrl] = useUrlState({ view: "", bin: "", layout: "", pipeline: "", audience: "", filter: "", returnTo: "", month: "" });
+  const [url, setUrl] = useUrlState({ view: "", bin: "", layout: "", pipeline: "", audience: "", filter: "", returnTo: "", month: "", new: "" });
   const org = useQuery(api.organizations.current);
   const zone = calendarZone(org?.timezone);
   const search = useSearchParams();
@@ -280,7 +280,12 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [merging, setMerging] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [creating, setCreating] = useState(false);
+  // `?new=1` opens the create form, for a link that means "add one" (the ICPs page's Add offering).
+  const [creating, setCreatingState] = useState(() => url.new === "1");
+  const setCreating = (open: boolean) => {
+    setCreatingState(open);
+    if (!open && url.new) setUrl({ new: "" });
+  };
   const [convertingId, setConvertingId] = useState<string | null>(null);
   const [naming, setNaming] = useState<{ name: string; shared: boolean } | null>(null);
   // A destructive button asks once more before it acts.

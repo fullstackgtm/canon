@@ -89,9 +89,9 @@ const DEAL_FIELDS = ["name", "amount", "currency", "closeDate", "stage", "foreca
 
 const ENTITY_TYPES = ["opportunity", "account", "contact"] as const;
 /** Objects with list views (convex/objects.ts `list`). Accounts and contacts list from the register. */
-const LISTED_OBJECTS = ["account", "contact", "deal", "lead", "task", "note", "call", "meeting", "product", "lineItem"] as const;
+const LISTED_OBJECTS = ["account", "contact", "deal", "lead", "task", "note", "call", "meeting", "offering", "product", "lineItem"] as const;
 /** Objects created, deleted and restored by stream id (convex/lib/objects/write.ts LEDGER_OBJECTS). */
-const LEDGER_OBJECTS = ["lead", "task", "note", "call", "meeting", "product", "lineItem"] as const;
+const LEDGER_OBJECTS = ["lead", "task", "note", "call", "meeting", "offering", "product", "lineItem"] as const;
 /** An org's own object (CP7d): `custom_<slug>`, defined in Recipes, Data model; the workspace's registry says whether it exists. */
 const CUSTOM_OBJECT = z.string().regex(/^custom_[a-z][a-z0-9_]{0,39}$/).describe("A custom object's id, custom_<slug> (canon_describe_object lists its fields)");
 const listedObject = z.union([z.enum(LISTED_OBJECTS), CUSTOM_OBJECT]);
@@ -354,7 +354,7 @@ export const canonRecordTools: CanonTool[] = [
   },
   {
     name: "canon_create_record", title: "Create record",
-    description: "Money is in cents; dates are YYYY-MM-DD; picklist values are option values from canon_describe_object, not labels. Create a lead, task, note, call, meeting, product, deal line item or a record of a custom object. Line items require dealId and productId stream ids, positive integer quantity and an explicit totalPrice in integer hundredths; name is derived from the product. Link an activity with accountId/contactId (company/person register record ids from canon_find_entity.recordId) or dealId (a deal stream id). Returns its stream id and version. Pass an idempotencyKey to retry a create safely: the same key and values return the first answer.",
+    description: "Money is in cents; dates are YYYY-MM-DD; picklist values are option values from canon_describe_object, not labels. Create a lead, task, note, call, meeting, offering (what the workspace sells), product, deal line item or a record of a custom object. Line items require dealId and productId stream ids, positive integer quantity and an explicit totalPrice in integer hundredths; name is derived from the product. Link an activity with accountId/contactId (company/person register record ids from canon_find_entity.recordId) or dealId (a deal stream id). Returns its stream id and version. Pass an idempotencyKey to retry a create safely: the same key and values return the first answer.",
     inputSchema: { object: ledgerObject, values: fieldValues, idempotencyKey: z.string().min(1).max(200).optional() },
     risk: "write",
     run: (convex, args) => convex.action(api.objects.writeScoped, { object: args.object as never, values: args.values as never, ...(args.idempotencyKey ? { idempotencyKey: String(args.idempotencyKey) } : {}) }),
@@ -401,7 +401,7 @@ export const canonRecordTools: CanonTool[] = [
   },
   {
     name: "canon_delete_record", title: "Delete record",
-    description: "Archive a company, person, deal, lead, task, note, call, meeting, product or custom object record (restore: true brings it back). An archived record leaves lists, search, reports and agents; nothing is erased. Only admins and managers archive companies, people and deals. expectedVersion fails a stale archive (status conflict); 0 for a company or person not yet edited.",
+    description: "Archive a company, person, deal, lead, task, note, call, meeting, offering, product or custom object record (restore: true brings it back). An archived record leaves lists, search, reports and agents; nothing is erased. Only admins and managers archive companies, people and deals. expectedVersion fails a stale archive (status conflict); 0 for a company or person not yet edited.",
     inputSchema: {
       object: z.union([ledgerObject, z.enum(["deal", "account", "contact"])]),
       streamId: z.string().describe("The record's id: a company's or person's register id (acc_…, con_…), else its stream id"),

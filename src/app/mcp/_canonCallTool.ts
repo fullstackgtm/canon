@@ -56,6 +56,7 @@ export const METHOD_COVERS: Record<MethodKey, FunctionReference<"action" | "muta
   "deal.activities": api.activityTargets.forRecord,
   "lead.activities": api.activityTargets.forRecord,
   "custom.activities": api.activityTargets.forRecord,
+  "offering.fillFromResearch": api.offerings.fromResearch,
 };
 
 /**

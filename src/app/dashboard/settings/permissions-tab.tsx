@@ -18,7 +18,7 @@ const ROLE_LABELS: Record<string, string> = { manager: "Managers", rep: "Reps", 
 const BASE_LABELS: Record<string, string> = { manager: "a manager", rep: "a rep", other: "another member" };
 const VISIBILITY_LABELS: Record<Visibility, string> = { all: "All records", team: "Their teams' records", own: "Only their own" };
 /** The objects with list and record pages, in nav order; custom objects follow. */
-const STANDARD = ["account", "contact", "deal", "lead", "task", "note", "call", "meeting"] as const;
+const STANDARD = ["account", "contact", "deal", "lead", "task", "note", "call", "meeting", "offering"] as const;
 const OPS = ["read", "create", "edit", "delete"] as const;
 
 type Row = Required<Omit<ObjectRule, "fields">> & { fields?: ObjectRule["fields"] };

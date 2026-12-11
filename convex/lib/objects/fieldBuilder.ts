@@ -24,10 +24,10 @@ export const BUILDER_TYPES = ["text", "number", "currency", "date", "datetime", 
 export type BuilderType = (typeof BUILDER_TYPES)[number];
 
 /** Objects a lookup field can point at: the ones with list and record pages. */
-export const LOOKUP_TARGETS: readonly StandardObjectName[] = ["account", "contact", "deal", "lead", "task", "note", "call", "meeting", "product"];
+export const LOOKUP_TARGETS: readonly StandardObjectName[] = ["account", "contact", "deal", "lead", "task", "note", "call", "meeting", "offering", "product"];
 
 /** Objects whose fields the builder edits (Recipes, Data model). Line items, emails and edges have no pages of their own. */
-export const MODELED_OBJECTS: readonly StandardObjectName[] = ["account", "contact", "deal", "lead", "task", "note", "call", "meeting", "product"];
+export const MODELED_OBJECTS: readonly StandardObjectName[] = ["account", "contact", "deal", "lead", "task", "note", "call", "meeting", "offering", "product"];
 
 export const LABEL_MAX = 80;
 export const OPTIONS_MAX = 200;

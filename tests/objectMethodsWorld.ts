@@ -131,6 +131,8 @@ export function world(members: readonly Member[]) {
     rolePermissions: members.filter((m) => m.rules).map((m) => ({ _id: `rolePermissions:${m.id}`, orgId: ORG, role: m.role, rules: m.rules })),
     canonEntities: [{ _id: DEAL, orgId: ORG, entityType: "opportunity", projectionTable: "deals", projectionId: "deals:d" }],
     deals: [{ _id: "deals:d", orgId: ORG, name: "Atlas renewal", primaryRepId: OWNER }],
+    // The research the workspace's creator claimed at signup: offering.fillFromResearch starts from it.
+    researchSessions: [{ _id: "researchSessions:r", token: "t", domain: "atlas.example", status: "ready", invitedEmail: "a@x", createdAt: 1, claimedByOrgId: ORG, companyFinding: { name: "Atlas", summary: "Renewals software", evidence: [] } }],
   });
   worldDb = db;
   const run = (ref: unknown, args: unknown): Promise<any> => {

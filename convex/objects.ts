@@ -1,6 +1,6 @@
 /**
  * The object layer's Convex API (docs/cp0-object-layer.md) for the objects
- * the ledger serves so far: lead, task, note, call, meeting and product. Every save goes
+ * the ledger serves so far: lead, task, note, call, meeting, offering and product. Every save goes
  * through `save` in lib/objects/write.ts inside one mutation.
  */
 import { can, refusal } from "./lib/capabilities";
@@ -61,6 +61,7 @@ import { targetObjectOf, type ActivityObject } from "./lib/activities";
 import { ACTIVITY_TARGETS_MAX } from "./lib/objects/associations";
 import { changeDealPeople, dealOfStream } from "./dealCommittee";
 import { activitiesForRecord, logAsCaller } from "./activityTargets";
+import { fillFromResearch } from "./offerings";
 import { changeAs, type EdgeChange } from "./associations";
 import { mergeAs, undoAs } from "./recordMerges";
 import { MERGE_RECORDS_MAX } from "./lib/canon/partyMerge";
@@ -1019,6 +1020,7 @@ const RECORD_OF: Record<MethodObject, (ctx: QueryCtx, user: Caller, access: Acce
   account: async (ctx, user, _access, id, admitted, _object, needOwner) => (targetObjectOf(id) === "account" && admitted.has(id) ? { seen: true, ownerId: needOwner ? await partyOwnerOf(ctx, user.orgId, "account", id) : null } : null),
   contact: async (ctx, user, _access, id, admitted, _object, needOwner) => (targetObjectOf(id) === "contact" && admitted.has(id) ? { seen: true, ownerId: needOwner ? await partyOwnerOf(ctx, user.orgId, "contact", id) : null } : null),
   lead: (ctx, user, access, id, admitted) => ledgerRecordOf(ctx, user, access, "lead", id, admitted),
+  offering: (ctx, user, access, id, admitted) => ledgerRecordOf(ctx, user, access, "offering", id, admitted),
   custom: async (ctx, user, access, id, admitted, object) => {
     const def = await loadOrgObject(ctx, user.orgId, object);
     return def && def.archivedAt === undefined ? ledgerRecordOf(ctx, user, access, object, id, admitted) : null;
@@ -1109,7 +1111,7 @@ const party = (call: Run) => call.object as Party;
  * The methods that run in an action after admitAction admits them: each job, and each read or write whose function is
  * an action. Every other method runs in one mutation, in callAs.
  */
-type InAction = JobMethodKey | "deal.roles" | "account.dealRoles" | "account.findPeopleStatus" | `${MethodObject}.activities`
+type InAction = JobMethodKey | "deal.roles" | "account.dealRoles" | "account.findPeopleStatus" | `${Exclude<MethodObject, "offering">}.activities`
   | `${Party}.${"related" | "duplicates" | "previewMerge" | "dismissDuplicates" | "merge" | "undoMerge"}`
   | "contact.linkAccount" | "contact.unlinkAccount" | "contact.makePrimaryAccount" | "account.setParent";
 const related: Runner = async (ctx, call) => ({ status: "done", id: recordOf(call), value: await ctx.runAction(api.associations.related, { object: party(call), id: recordOf(call) }) });
@@ -1158,6 +1160,10 @@ const METHOD_HANDLERS: Record<Exclude<MethodKey, InAction>, Handler> = {
   "deal.logActivity": logActivity,
   "lead.logActivity": logActivity,
   "custom.logActivity": logActivity,
+  "offering.fillFromResearch": async (ctx, user, call) => {
+    if (call.idempotencyKey !== undefined) throw new ConvexError(NO_KEY);
+    return fillFromResearch(ctx, user);
+  },
 };
 
 const ACTION_RUNNERS: Record<InAction, Runner> = {

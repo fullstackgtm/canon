@@ -41,6 +41,9 @@
       "name": "Meetings"
     },
     {
+      "name": "Offerings"
+    },
+    {
       "name": "Products"
     },
     {
@@ -1133,6 +1136,145 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MeetingWriteResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "405": {
+            "$ref": "#/components/responses/405"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "500": {
+            "$ref": "#/components/responses/500"
+          },
+          "503": {
+            "$ref": "#/components/responses/503"
+          }
+        },
+        "x-stability": "stable",
+        "x-since": "2026-10-10"
+      }
+    },
+    "/records/offering": {
+      "get": {
+        "operationId": "listOffering",
+        "summary": "List records: Offerings",
+        "tags": [
+          "Offerings"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/filter"
+          },
+          {
+            "$ref": "#/components/parameters/sort"
+          },
+          {
+            "$ref": "#/components/parameters/limit"
+          },
+          {
+            "$ref": "#/components/parameters/cursor"
+          },
+          {
+            "$ref": "#/components/parameters/deleted"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OfferingPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "500": {
+            "$ref": "#/components/responses/500"
+          },
+          "503": {
+            "$ref": "#/components/responses/503"
+          }
+        },
+        "x-stability": "stable",
+        "x-since": "2026-10-10"
+      },
+      "post": {
+        "operationId": "createOffering",
+        "summary": "Create a record: Offerings",
+        "tags": [
+          "Offerings"
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Up to 200 characters, unique per create: a UUID. A retry with the same key and body answers as the first request did and creates nothing; the same key with another body is refused with `idempotency_key_reused`. Kept for 24 hours, for your user in this workspace.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OfferingCreateBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OfferingWriteResult"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OfferingWriteResult"
                 }
               }
             }
@@ -3015,6 +3157,202 @@
         "x-since": "2026-10-10"
       }
     },
+    "/records/offering/{id}": {
+      "get": {
+        "operationId": "getOffering",
+        "summary": "Get a record: Offerings",
+        "tags": [
+          "Offerings"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OfferingGet"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "500": {
+            "$ref": "#/components/responses/500"
+          },
+          "503": {
+            "$ref": "#/components/responses/503"
+          }
+        },
+        "x-stability": "stable",
+        "x-since": "2026-10-10"
+      },
+      "patch": {
+        "operationId": "updateOffering",
+        "summary": "Update a record: Offerings",
+        "tags": [
+          "Offerings"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OfferingUpdateBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OfferingWriteResult"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OfferingWriteResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "405": {
+            "$ref": "#/components/responses/405"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "500": {
+            "$ref": "#/components/responses/500"
+          },
+          "503": {
+            "$ref": "#/components/responses/503"
+          }
+        },
+        "x-stability": "stable",
+        "x-since": "2026-10-10"
+      },
+      "delete": {
+        "operationId": "deleteOffering",
+        "summary": "Archive a record: Offerings",
+        "tags": [
+          "Offerings"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/expectedVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OfferingWriteResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "405": {
+            "$ref": "#/components/responses/405"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "500": {
+            "$ref": "#/components/responses/500"
+          },
+          "503": {
+            "$ref": "#/components/responses/503"
+          }
+        },
+        "x-stability": "stable",
+        "x-since": "2026-10-10"
+      }
+    },
     "/records/product/{id}": {
       "get": {
         "operationId": "getProduct",
@@ -3903,6 +4241,72 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MeetingWriteResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "405": {
+            "$ref": "#/components/responses/405"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "500": {
+            "$ref": "#/components/responses/500"
+          },
+          "503": {
+            "$ref": "#/components/responses/503"
+          }
+        },
+        "x-stability": "stable",
+        "x-since": "2026-10-10"
+      }
+    },
+    "/records/offering/{id}/restore": {
+      "post": {
+        "operationId": "restoreOffering",
+        "summary": "Restore an archived record: Offerings",
+        "tags": [
+          "Offerings"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/expectedVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OfferingWriteResult"
                 }
               }
             }
@@ -5032,6 +5436,141 @@
         "summary": "Count records by one field's values: Meetings",
         "tags": [
           "Meetings"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/field"
+          },
+          {
+            "$ref": "#/components/parameters/bucket"
+          },
+          {
+            "$ref": "#/components/parameters/filter"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "key": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "null holds the records with no value"
+                          },
+                          "count": {
+                            "type": "integer"
+                          },
+                          "sum": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "key",
+                          "count",
+                          "sum"
+                        ]
+                      }
+                    },
+                    "rows": {
+                      "type": "integer"
+                    },
+                    "sum": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "A deal's amount in cents, when the caller may read it"
+                    },
+                    "summed": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "truncated": {
+                      "type": "boolean",
+                      "description": "More than 100 groups matched"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "rows",
+                    "sum",
+                    "summed",
+                    "truncated"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "500": {
+            "$ref": "#/components/responses/500"
+          },
+          "503": {
+            "$ref": "#/components/responses/503"
+          }
+        },
+        "x-stability": "stable",
+        "x-since": "2026-11-09"
+      }
+    },
+    "/records/offering/groups": {
+      "get": {
+        "operationId": "groupOffering",
+        "summary": "Count records by one field's values: Offerings",
+        "tags": [
+          "Offerings"
         ],
         "parameters": [
           {
@@ -9017,6 +9556,437 @@
                 "duplicates",
                 "previewMerge",
                 "dismissDuplicates"
+              ]
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "For a method that creates a record: a retry with the same key answers as the first call did. Or send idempotencyKey in the body.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ids": {
+                    "description": "The records a method on several records runs on; send none to a method on the object",
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "args": {
+                    "description": "The method's arguments: GET /api/v1/objects gives each method's `args` schema",
+                    "type": "object",
+                    "additionalProperties": {}
+                  },
+                  "idempotencyKey": {
+                    "description": "Or the Idempotency-Key header; when both are sent they must match",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "applied",
+                            "unchanged"
+                          ]
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "version": {
+                          "description": "The record's version after a method that writes the record itself",
+                          "type": "integer"
+                        },
+                        "created": {
+                          "description": "The record the method made (201)",
+                          "type": "object",
+                          "properties": {
+                            "object": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "object",
+                            "id"
+                          ]
+                        },
+                        "value": {
+                          "description": "What a write answers beyond the record, such as a merge's mergeId"
+                        }
+                      },
+                      "required": [
+                        "status"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "started"
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "job": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "companyPeople",
+                                "dealState",
+                                "automationRun"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "kind"
+                          ],
+                          "description": "Read it at GET /jobs/<kind>/<id>"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "job"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "done"
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "value": {
+                          "description": "The method's result, or what a read method read"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "value"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "applied",
+                            "unchanged"
+                          ]
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "version": {
+                          "description": "The record's version after a method that writes the record itself",
+                          "type": "integer"
+                        },
+                        "created": {
+                          "description": "The record the method made (201)",
+                          "type": "object",
+                          "properties": {
+                            "object": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "object",
+                            "id"
+                          ]
+                        },
+                        "value": {
+                          "description": "What a write answers beyond the record, such as a merge's mergeId"
+                        }
+                      },
+                      "required": [
+                        "status"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "started"
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "job": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "companyPeople",
+                                "dealState",
+                                "automationRun"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "kind"
+                          ],
+                          "description": "Read it at GET /jobs/<kind>/<id>"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "job"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "done"
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "value": {
+                          "description": "The method's result, or what a read method read"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "value"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Started: a job method's run, to read at GET /jobs/<kind>/<id>",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "applied",
+                            "unchanged"
+                          ]
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "version": {
+                          "description": "The record's version after a method that writes the record itself",
+                          "type": "integer"
+                        },
+                        "created": {
+                          "description": "The record the method made (201)",
+                          "type": "object",
+                          "properties": {
+                            "object": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "object",
+                            "id"
+                          ]
+                        },
+                        "value": {
+                          "description": "What a write answers beyond the record, such as a merge's mergeId"
+                        }
+                      },
+                      "required": [
+                        "status"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "started"
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "job": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "companyPeople",
+                                "dealState",
+                                "automationRun"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "kind"
+                          ],
+                          "description": "Read it at GET /jobs/<kind>/<id>"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "job"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "done"
+                        },
+                        "id": {
+                          "description": "The record the method ran on; absent for a method on several records or on the object",
+                          "type": "string"
+                        },
+                        "value": {
+                          "description": "The method's result, or what a read method read"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "value"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "405": {
+            "$ref": "#/components/responses/405"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "500": {
+            "$ref": "#/components/responses/500"
+          },
+          "503": {
+            "$ref": "#/components/responses/503"
+          }
+        },
+        "x-stability": "preview",
+        "x-since": "2026-12-05",
+        "x-canon-undescribed": "Each method's `args`, and a `done` answer's `value`: GET /api/v1/objects gives each method's argument schema."
+      }
+    },
+    "/records/offering/methods/{method}": {
+      "post": {
+        "operationId": "callObjectMethodOffering",
+        "summary": "Run a method on several records or the object: Offerings",
+        "tags": [
+          "Offerings"
+        ],
+        "parameters": [
+          {
+            "name": "method",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "fillFromResearch"
               ]
             }
           },
@@ -13796,6 +14766,540 @@
         "properties": {
           "data": {
             "$ref": "#/components/schemas/MeetingRecord"
+          }
+        },
+        "required": [
+          "data"
+        ]
+      },
+      "OfferingValues": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "Offering name"
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "What it is"
+          },
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "Category"
+          },
+          "website": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "Website"
+          },
+          "pricingModel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "per_seat",
+              "usage",
+              "flat",
+              "tiered",
+              "quote",
+              "free",
+              null
+            ],
+            "title": "Pricing model"
+          },
+          "startingPrice": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Minor units (cents): 2400050 is 24,000.50",
+            "x-canon-type": "currency",
+            "x-canon-unit": "minor",
+            "title": "Starting price"
+          },
+          "billingPeriod": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "month",
+              "year",
+              "one_time",
+              null
+            ],
+            "title": "Billed"
+          },
+          "pricingNotes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "Pricing notes"
+          },
+          "competitors": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "Competitors"
+          },
+          "alternatives": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "Alternatives"
+          },
+          "customers": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "Named customers"
+          },
+          "active": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "title": "Active"
+          },
+          "createdAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Epoch milliseconds",
+            "title": "Created",
+            "readOnly": true
+          },
+          "updatedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Epoch milliseconds",
+            "title": "Last modified",
+            "readOnly": true
+          }
+        }
+      },
+      "OfferingRecord": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "A company's or person's register id (acc_…, con_…), else the record's stream id"
+          },
+          "object": {
+            "type": "string",
+            "const": "offering"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "deleted",
+              "merged"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "values": {
+            "$ref": "#/components/schemas/OfferingValues"
+          },
+          "createdAt": {
+            "type": "integer",
+            "description": "Epoch milliseconds"
+          },
+          "updatedAt": {
+            "type": "integer",
+            "description": "Epoch milliseconds"
+          },
+          "deletedAt": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it was archived, epoch milliseconds"
+          }
+        },
+        "required": [
+          "id",
+          "object",
+          "version",
+          "status",
+          "title",
+          "values",
+          "createdAt",
+          "updatedAt",
+          "deletedAt"
+        ],
+        "title": "Offering"
+      },
+      "OfferingCreate": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "Offering name"
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "What it is"
+          },
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "Category"
+          },
+          "website": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "Website"
+          },
+          "pricingModel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "per_seat",
+              "usage",
+              "flat",
+              "tiered",
+              "quote",
+              "free",
+              null
+            ],
+            "title": "Pricing model"
+          },
+          "startingPrice": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Minor units (cents): 2400050 is 24,000.50",
+            "x-canon-type": "currency",
+            "x-canon-unit": "minor",
+            "title": "Starting price"
+          },
+          "billingPeriod": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "month",
+              "year",
+              "one_time",
+              null
+            ],
+            "title": "Billed"
+          },
+          "pricingNotes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "Pricing notes"
+          },
+          "competitors": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "Competitors"
+          },
+          "alternatives": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "Alternatives"
+          },
+          "customers": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "Named customers"
+          },
+          "active": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "title": "Active"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "OfferingUpdate": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "Offering name"
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "What it is"
+          },
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "Category"
+          },
+          "website": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "Website"
+          },
+          "pricingModel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "per_seat",
+              "usage",
+              "flat",
+              "tiered",
+              "quote",
+              "free",
+              null
+            ],
+            "title": "Pricing model"
+          },
+          "startingPrice": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Minor units (cents): 2400050 is 24,000.50",
+            "x-canon-type": "currency",
+            "x-canon-unit": "minor",
+            "title": "Starting price"
+          },
+          "billingPeriod": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "month",
+              "year",
+              "one_time",
+              null
+            ],
+            "title": "Billed"
+          },
+          "pricingNotes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "Pricing notes"
+          },
+          "competitors": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "Competitors"
+          },
+          "alternatives": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "Alternatives"
+          },
+          "customers": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "Named customers"
+          },
+          "active": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "title": "Active"
+          }
+        },
+        "additionalProperties": false
+      },
+      "OfferingCreateBody": {
+        "type": "object",
+        "properties": {
+          "values": {
+            "$ref": "#/components/schemas/OfferingCreate"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "user",
+              "agent_run",
+              "enrichment",
+              "call",
+              "email",
+              "linkedin",
+              "pipeline"
+            ]
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "required": [
+          "values"
+        ]
+      },
+      "OfferingUpdateBody": {
+        "type": "object",
+        "properties": {
+          "values": {
+            "$ref": "#/components/schemas/OfferingUpdate"
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "user",
+              "agent_run",
+              "enrichment",
+              "call",
+              "email",
+              "linkedin",
+              "pipeline"
+            ]
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "required": [
+          "values"
+        ]
+      },
+      "OfferingWriteResult": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "proposed",
+              "unchanged"
+            ],
+            "description": "`proposed`: held for a reviewer (202); nothing changed yet"
+          },
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "data": {
+            "$ref": "#/components/schemas/OfferingRecord"
+          }
+        },
+        "required": [
+          "status",
+          "id"
+        ]
+      },
+      "OfferingPage": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OfferingRecord"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "data",
+          "nextCursor",
+          "total"
+        ]
+      },
+      "OfferingGet": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/OfferingRecord"
           }
         },
         "required": [

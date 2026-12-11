@@ -11,8 +11,10 @@ export const seed = internalMutation({
       v.literal("failed"),
       v.literal("rich"),
     ),
+    // The rich session as the local workspace's claimed signup research (the ICPs page's offering from research).
+    claimForLocalOrg: v.optional(v.boolean()),
   },
-  handler: async (ctx, { scenario }) => {
+  handler: async (ctx, { scenario, claimForLocalOrg }) => {
     if (!isDevAuthBypassEnabled())
       throw new ConvexError("Local fixtures are disabled.");
     const token = `0000000000000000000000000000000${{ ready: "1", pending: "2", failed: "3", rich: "4" }[scenario]}`;
@@ -22,7 +24,8 @@ export const seed = internalMutation({
       .first();
     if (scenario === "rich") {
       // Re-seeding replaces the row, so fixture edits reach a running stack.
-      const doc = { token, ...richFixture(Date.now()) };
+      const org = claimForLocalOrg ? await ctx.db.query("organizations").first() : null;
+      const doc = { token, ...richFixture(Date.now()), ...(org ? { claimedByOrgId: org._id, claimedAt: Date.now() } : {}) };
       if (existing) await ctx.db.replace(existing._id, doc);
       else await ctx.db.insert("researchSessions", doc);
       return { token };

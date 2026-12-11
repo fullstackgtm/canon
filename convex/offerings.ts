@@ -1,0 +1,106 @@
+/**
+ * Offerings (docs/offerings.md): what the workspace sells, the core object its ICPs are for. Records are ordinary
+ * ledger records (lib/objects/registry.ts `offering`), listed, read and edited through the object layer like products.
+ * This file adds the two things the generic layer does not: the ICPs page's view of them, and the first offering
+ * made from what signup research found about the workspace's own company.
+ */
+import { ConvexError } from "convex/values";
+import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import type { Doc, Id } from "./_generated/dataModel";
+import { getCurrentUser, requireUser } from "./lib";
+import { accessFor, recordVisible, requireWriteAccess } from "./permissions";
+import { may, withoutHidden, type Access } from "./lib/access";
+import { fromStored } from "./lib/objects/validators";
+import { requireWritable, saveAsCaller } from "./objects";
+import { offeringFromResearch } from "./lib/offerings";
+import type { MethodResult } from "./lib/objects/methods";
+
+/** Offerings the ICPs page shows. A workspace sells a handful; the generic list pages the rest. */
+const LISTED_MAX = 25;
+
+async function activeOfferings(ctx: QueryCtx, orgId: Id<"organizations">, limit: number): Promise<Doc<"recordRows">[]> {
+  // Offerings keep a hot row for every record (residency "all"), so the active ones are one index range.
+  return ctx.db.query("recordRows")
+    .withIndex("by_orgId_object_parentStreamId_lifecycleStatus", (q) =>
+      q.eq("orgId", orgId).eq("object", "offering").eq("parentStreamId", undefined).eq("lifecycle.status", "active"))
+    .take(limit);
+}
+
+/** The research the workspace's creator claimed at signup, when it found the company. */
+async function claimedResearch(ctx: QueryCtx, orgId: Id<"organizations">): Promise<Doc<"researchSessions"> | null> {
+  const session = await ctx.db.query("researchSessions").withIndex("by_claimedByOrgId", (q) => q.eq("claimedByOrgId", orgId)).order("desc").first();
+  return session?.companyFinding ? session : null;
+}
+
+/** The ICPs page's top level: the workspace's offerings as the caller may see them, and whether it can start one from research. */
+export const list = query({
+  args: {},
+  handler: async (ctx) => {
+    const user = await getCurrentUser(ctx);
+    if (!user) return null;
+    const access = await accessFor(ctx, user);
+    if (!may(access, "offering", "read")) return { offerings: [], canCreate: false, canEdit: false, research: null };
+    const rows: Doc<"recordRows">[] = [];
+    // Each offering as the caller's role sees it: a rule on the object hides records as it does on its list page.
+    for (const row of await activeOfferings(ctx, user.orgId, LISTED_MAX + 1)) {
+      if (await recordVisible(ctx, access, { streamId: row.streamId, object: "offering", values: fromStored<Record<string, unknown>>(row.values) })) rows.push(row);
+    }
+    const canCreate = may(access, "offering", "create");
+    const research = rows.length === 0 && canCreate ? await claimedResearch(ctx, user.orgId) : null;
+    return {
+      offerings: rows.slice(0, LISTED_MAX).map((row) => ({
+        streamId: row.streamId, title: row.title, version: row.version,
+        values: withoutHidden(access, "offering", fromStored<Record<string, unknown>>(row.values)),
+      })),
+      more: rows.length > LISTED_MAX,
+      canCreate,
+      canEdit: may(access, "offering", "edit"),
+      research: research && { domain: research.domain, name: research.companyFinding?.name ?? research.domain },
+    };
+  },
+});
+
+/**
+ * Save research's offering as the workspace's first, as `user`, who read it on the signup page, unless the workspace
+ * has one. Its values carry the research's quotes as evidence. Null when there is
+ * nothing to save or the caller's role may not create offerings; `refused` says why the save itself was refused.
+ */
+export async function createFromResearch(
+  ctx: MutationCtx, user: Doc<"users">, access: Access, session: Doc<"researchSessions">,
+): Promise<{ streamId: Id<"canonEntities"> } | { refused: string } | null> {
+  if (!may(access, "offering", "create")) return null;
+  if ((await activeOfferings(ctx, user.orgId, 1)).length > 0) return null;
+  const draft = offeringFromResearch(session);
+  if (!draft) return null;
+  await requireWritable(ctx, user, access, "offering", "create", undefined, draft.values);
+  // A person's save: agent-class sources only propose on records that exist. The research's quotes ride along as its evidence.
+  const result = await saveAsCaller(ctx, user, "offering", { op: "create", values: draft.values }, draft.evidence ? { evidence: draft.evidence } : {});
+  if (result.status === "applied" || result.status === "proposed") return { streamId: result.streamId as Id<"canonEntities"> };
+  // A workspace's rule on an offering field, most likely.
+  return { refused: result.status === "invalid" ? result.errors.map((e) => `${e.field}: ${e.message}`).join("; ") : `the save answered ${result.status}` };
+}
+
+/**
+ * offering.fillFromResearch (lib/objects/methods.ts), run by objects.call after admitMethod: the ICPs page's button
+ * when the workspace has no offering yet, and the same call over MCP, the record API and the CLI.
+ */
+export async function fillFromResearch(ctx: MutationCtx, user: Doc<"users">): Promise<MethodResult> {
+  const access = await requireWriteAccess(ctx, user);
+  const session = await claimedResearch(ctx, user.orgId);
+  if (!session) return { status: "invalid", errors: [{ message: "This workspace has no signup research to start from. Create an offering instead." }] };
+  const created = await createFromResearch(ctx, user, access, session);
+  if (created === null) return { status: "invalid", errors: [{ message: "This workspace has an offering already." }] };
+  if ("refused" in created) return { status: "invalid", errors: [{ message: `The offering could not be saved (${created.refused}). Create it instead.` }] };
+  return { status: "applied", id: created.streamId, created: { object: "offering", id: created.streamId } };
+}
+
+/** The ICPs page's "Fill from research" button: offering.fillFromResearch, answering the new record's stream id. */
+export const fromResearch = mutation({
+  args: {},
+  handler: async (ctx) => {
+    const result = await fillFromResearch(ctx, await requireUser(ctx));
+    if (result.status === "invalid") throw new ConvexError(result.errors.map((e) => e.message).join(" "));
+    if (result.status !== "applied" || !result.id) throw new ConvexError("The offering could not be started.");
+    return result.id;
+  },
+});

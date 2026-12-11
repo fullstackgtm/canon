@@ -237,6 +237,15 @@ const regenerateState = {
   cost: "Runs on the caller's connected ChatGPT plan; spends no workspace credits.",
 } satisfies MethodDecl;
 
+/** The workspace's first offering, from what signup research found about its own company (docs/offerings.md). */
+const fillFromResearch: MethodDecl = {
+  ...writeOne, target: "object", risk: "write", since: "2026-12-10",
+  access: { may: "create", row: "visible" },
+  label: "Start from signup research",
+  description: "Create the workspace's first offering from what signup research found about its own company: name, summary, website, named customers and alternatives, with the research's quotes as evidence. Answers applied with the new record, or invalid when the workspace already has an offering or has no research to start from.",
+  args: { type: "object", value: {} },
+};
+
 /** The core registry: each object's methods by name. */
 export const CORE_METHODS = {
   account: { logActivity, findPeople, findPeopleStatus, related, dealRoles, duplicates, previewMerge, dismissDuplicates, setParent, merge: mergeInto("account", companies), undoMerge, activities },
@@ -246,6 +255,7 @@ export const CORE_METHODS = {
     findPhone: contactFind("phone", "phone number", ["phone"], "Billed only on a hit, within the workspace's daily and monthly phone lookup limits. A person who already has a phone answers it without a lookup."),
   },
   deal: { setRole, removeRole, logActivity, regenerateState, roles, replaceLineItems, applyLineItemsAmount, activities },
+  offering: { fillFromResearch },
   // An activity about a lead names it by its edge alone; activityTargets.logAs checks that the caller sees the lead.
   lead: { logActivity: logActivityOn("read"), activities },
   // Every custom object (an org's own, `custom_…`), under this one key; logAs needs edit on the record it is about.

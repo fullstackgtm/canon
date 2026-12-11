@@ -30,7 +30,7 @@ const taken = (existing: readonly ExistingObject[], label: string, except?: stri
   existing.some((o) => o.apiName !== except && o.archivedAt === undefined && [o.label, o.pluralLabel].some((l) => l.toLowerCase() === label.toLowerCase()));
 
 /** Standard objects' labels are taken too: two lists named Deals would be confusing in the nav and in search. */
-const STANDARD_LABELS = ["account", "accounts", "company", "companies", "contact", "contacts", "person", "people", "opportunity", "opportunities", "deal", "deals", "lead", "leads", "task", "tasks", "note", "notes", "call", "calls", "meeting", "meetings", "email", "emails", "product", "products", "line item", "line items"];
+const STANDARD_LABELS = ["account", "accounts", "company", "companies", "contact", "contacts", "person", "people", "opportunity", "opportunities", "deal", "deals", "lead", "leads", "task", "tasks", "note", "notes", "call", "calls", "meeting", "meetings", "email", "emails", "offering", "offerings", "product", "products", "line item", "line items"];
 
 function cleanNames(spec: Pick<NewObject, "label" | "pluralLabel" | "icon">, existing: readonly ExistingObject[], except?: string) {
   const label = cleanLabel(spec.label, "An object name");
