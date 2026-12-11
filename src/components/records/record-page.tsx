@@ -52,7 +52,7 @@ const framed = (page: PageSpec, old: boolean): PageSpec => !old || page.some((s)
   ...page, { component: "products" }, { component: "splits" }, { component: "apps" },
 ];
 
-type WritableObject = "lead" | "task" | "note" | "call" | "meeting" | "product";
+type WritableObject = "lead" | "task" | "note" | "call" | "meeting" | "offering" | "product";
 type EditableObject = WritableObject | "deal";
 
 /** A page laid out by a recipe draft instead of the workspace's recipe in force: the recipe editor's preview. */

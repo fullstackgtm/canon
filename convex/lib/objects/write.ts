@@ -25,7 +25,7 @@ import { claimsUnique, coerce, PRIMARY_LISTS, ruleModeFor, type CoerceError, typ
  * and contacts are on the ledger too, but only through their own writers
  * (convex/canon.ts saveDeal and saveParty), which keep the `facts` mirror.
  */
-export const LEDGER_OBJECTS = ["lead", "task", "note", "call", "meeting", "product", "lineItem"] as const;
+export const LEDGER_OBJECTS = ["lead", "task", "note", "call", "meeting", "offering", "product", "lineItem"] as const;
 export type LedgerObject = (typeof LEDGER_OBJECTS)[number];
 
 export const SHARDS = 16;

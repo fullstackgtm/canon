@@ -1,6 +1,7 @@
 "use client";
 
 import { SuggestedIcp } from "@/components/icps/suggested-icp";
+import { OfferingsPanel } from "@/components/offerings/offerings-panel";
 import { useObjectLabels } from "@/components/records/object-labels";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
@@ -146,10 +147,11 @@ export default function IcpsPage() {
   walk(null, 0);
 
   return (
-    <ViewFrame title="ICPs" description="Each ICP is the companies you sell to and who buys there. Segments narrow its accounts; personas are the people to reach inside them."
+    <ViewFrame title="ICPs" description="What you sell comes first. Each ICP is the companies it is for and who buys there; segments narrow its accounts, and personas are the people to reach inside them."
       actions={[{ id: "icps-signal-backtest", label: "Signals and priorities", href: "/dashboard/icps/signals" }]}
       secondaryActions={tree?.canEdit ? <NewIcp onCreated={(id) => setUrl({ sel: id, icp: "" })} /> : undefined}>
       {tree?.moduleOwned && <p className="mb-4 text-sm text-muted-foreground">ICPs are managed in the <Link href="/dashboard/m/icps" className="underline underline-offset-2 hover:text-foreground">ICPs module</Link>. This page is read-only.</p>}
+      <OfferingsPanel />
       {tree === undefined ? (
         <LoadingRows />
       ) : tree === null ? null : rows.length === 0 && tree.canEdit ? (

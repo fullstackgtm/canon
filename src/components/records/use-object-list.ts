@@ -12,7 +12,7 @@ import { overlaid, streamOf } from "./hot-overlay";
 import { useHeldRemovals } from "./use-related-changes";
 import { getErrorMessage } from "@/lib/utils";
 
-export type ListedObject = "account" | "contact" | "deal" | "lead" | "task" | "note" | "call" | "meeting" | "product" | "lineItem";
+export type ListedObject = "account" | "contact" | "deal" | "lead" | "task" | "note" | "call" | "meeting" | "offering" | "product" | "lineItem";
 export type Save = { shard: number; seq: number };
 
 /** Rows the live overlay covers; `objects.hotRows` reads at most 100 ids. */

@@ -37,6 +37,7 @@ function render(canEdit: boolean) {
     "@/components/crm/icp-fields": { label: "" },
     "@/components/icps/icp-map": { IcpMap: empty },
     "@/components/icps/suggested-icp": { SuggestedIcp: empty },
+    "@/components/offerings/offerings-panel": { OfferingsPanel: empty },
     "@/components/icps/icp-sentence": { IcpSentence: empty },
     "@/components/icps/icp-viewer": { IcpViewer: empty },
     "@/components/icps/icp-preview": { IcpPreview: empty },

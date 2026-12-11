@@ -383,6 +383,28 @@ export const STANDARD_OBJECTS = {
       ...TIMESTAMPS,
     ],
   },
+  /**
+   * What the workspace sells (docs/offerings.md): the thing its ICPs are for. Every workspace starts with one, filled
+   * from its own domain's research when there is some. Competitors, alternatives and customers are one per line.
+   */
+  offering: {
+    apiName: "offering", label: "Offering", pluralLabel: "Offerings", residency: "all", storage: "ledger", titleField: "name",
+    fields: [
+      { apiName: "name", label: "Offering name", type: "text", required: true },
+      { apiName: "summary", label: "What it is", type: "text", multiline: true },
+      { apiName: "category", label: "Category", type: "text" },
+      { apiName: "website", label: "Website", type: "text" },
+      { apiName: "pricingModel", label: "Pricing model", type: "picklist", options: options(["per_seat", "Per seat"], ["usage", "Usage-based"], ["flat", "Flat fee"], ["tiered", "Tiered plans"], ["quote", "Custom quote"], ["free", "Free"]) },
+      { apiName: "startingPrice", label: "Starting price", type: "currency" },
+      { apiName: "billingPeriod", label: "Billed", type: "picklist", options: options(["month", "Monthly"], ["year", "Yearly"], ["one_time", "One-time"]) },
+      { apiName: "pricingNotes", label: "Pricing notes", type: "text", multiline: true },
+      { apiName: "competitors", label: "Competitors", type: "text", multiline: true },
+      { apiName: "alternatives", label: "Alternatives", type: "text", multiline: true },
+      { apiName: "customers", label: "Named customers", type: "text", multiline: true },
+      { apiName: "active", label: "Active", type: "checkbox" },
+      ...TIMESTAMPS,
+    ],
+  },
   product: {
     apiName: "product", label: "Product", pluralLabel: "Products", residency: "all", storage: "ledger", titleField: "name",
     fields: [

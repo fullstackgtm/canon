@@ -361,6 +361,11 @@ test("every described operation answers as the document says, through the real r
   for (const object of ["account", "contact"]) assert.equal((await call(both, "post", `/records/${object}/methods/duplicates`, { body: {} })).status, 200);
   assert.equal((await call(both, "post", "/records/account/methods/previewMerge", { body: {}, invalid: true })).status, 400);
   assert.equal((await call([], "post", "/records/deal/methods/setRole", { body: { args: { contactId: personId, role: "champion" } } })).status, 405);
+  // The workspace's first offering, from the research its creator claimed at signup; a second call finds it there.
+  await db.insert("researchSessions", { token: "conformance", domain: "atlas.example", status: "ready", invitedEmail: "a@x", createdAt: 1, claimedByOrgId: ORG, companyFinding: { name: "Atlas", summary: "Renewals software", evidence: [] } });
+  const filled = await call(both, "post", "/records/offering/methods/fillFromResearch", { body: {} });
+  assert.equal(filled.status, 201);
+  assert.equal((await call(both, "post", "/records/offering/methods/fillFromResearch", { body: {}, invalid: true })).status, 422);
 
   await call(both, "get", "/records/deal", { query: [["filter", "amount:gte:1000"]] });
   await call(both, "patch", `/records/deal/${dealId}`, { body: { values: { nextStep: "Send the order form" } } });
@@ -376,6 +381,7 @@ test("every described operation answers as the document says, through the real r
   const created: Record<string, Record<string, unknown>> = {
     task: { subject: "Call back", dueDate: "2026-11-20", status: "not_started" }, note: { body: "Met at the fair" }, call: { subject: "Intro", callAt: "2026-11-09T15:00:00Z", durationSeconds: 300 },
     meeting: { title: "Kickoff", startAt: Date.UTC(2026, 10, 12, 16) }, lineItem: { dealId, productId: product.id, quantity: 2, unitPrice: 1200, totalPrice: 2400 },
+    offering: { name: "Team plan", pricingModel: "per_seat", startingPrice: 4900, competitors: "Rival A\nRival B" },
   };
   for (const [object, values] of Object.entries({ product: null, ...created })) {
     const id = values ? ((await call(both, "post", `/records/${object}`, { body: { values } })).body as { id: string }).id : product.id;

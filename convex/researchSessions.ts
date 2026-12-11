@@ -25,6 +25,9 @@ import { defaultModel } from "../recipes/index.ts";
 import { buildStartingPlan, companyFindingValidator, teamShapeValidator, crmValue, sellersValue, evidenceValidator, type OnboardingAnswers } from "./lib/startingPlan";
 
 import { briefValidator } from "./lib/onboardingBrief";
+import { createFromResearch } from "./offerings";
+import { accessFor } from "./permissions";
+import { may } from "./lib/access";
 import { researchAvailable, waitlistInput } from "./lib/researchAccess";
 
 const EXAMPLE_DOMAINS = ["linear.app", "notion.so", "hubspot.com"];
@@ -336,6 +339,14 @@ export async function claimForUser(ctx: MutationCtx, user: Doc<"users">, token: 
     ...(session.createdAt + SESSION_CACHE_MS <= now ? { preparationStatus: undefined, preparationKey: `${session._id}-claim`, preparationExpiresAt: now + SESSION_CACHE_MS } : {}),
     updatedAt: now,
   });
+  // What research found about the company becomes the workspace's first offering (docs/offerings.md), for a new workspace.
+  if (org && org.createdAt >= session.createdAt) {
+    const access = await accessFor(ctx, user);
+    // A role that may not create offerings, or a locked field, skips it: the ICPs page offers the same research later.
+    if (may(access, "offering", "create")) await createFromResearch(ctx, user, access, session).catch((error: unknown) => {
+      if (!(error instanceof ConvexError)) throw error;
+    });
+  }
   await ctx.scheduler.runAfter(0, internal.recordActions.importSession, { sessionId: session._id });
   return { orgId: user.orgId, redirect, alreadyClaimed: false };
 }

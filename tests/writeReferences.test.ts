@@ -42,6 +42,7 @@ const NOT_A_CALLER: Record<string, string> = {
   "convex/callSuggestions.ts#finish": "a deal Canon suggested from a call, with the company it matched",
   "convex/dealLineItems.ts#amountFromLines": "writes the deal's amount only",
   "convex/stageSuggestions.ts#accept": "writes the deal's stage only, a pipeline value the suggestion stored, never a caller's record reference",
+  "convex/offerings.ts#createFromResearch": "the workspace's first offering, from its own signup research: text fields only, no record references",
   "convex/dialer.ts#setOutcome": "the dialer's call record",
   "convex/dialer.ts#logActivity": "the dialer's call record",
   "convex/leadConversion.ts#finish": "conversion writes the records it created or matched itself",
