@@ -4597,7 +4597,8 @@ export default defineSchema({
     ruleId: v.id("automationRules"),
     shard: v.number(),
     seq: v.number(),
-    streamId: v.id("canonEntities"),
+    streamId: v.optional(v.id("canonEntities")),
+    icpKey: v.optional(v.string()),
     object: v.string(),
     title: v.string(),
     event: v.string(),
@@ -4629,6 +4630,7 @@ export default defineSchema({
   })
     .index("by_ruleId_and_createdAt", ["ruleId", "createdAt"])
     .index("by_ruleId_and_slot_and_streamId", ["ruleId", "slot", "streamId"])
+    .index("by_ruleId_and_slot_and_icpKey", ["ruleId", "slot", "icpKey"])
     .index("by_ruleId_and_eventKey", ["ruleId", "eventKey"])
     .index("by_status_and_leaseUntil", ["status", "leaseUntil"])
     .index("by_status_and_resumeAt", ["status", "resumeAt"]),
@@ -6201,7 +6203,8 @@ export default defineSchema({
     error: v.optional(v.string()),
     // Running totals for jobs whose parts finish in parallel (e.g. sweep batches).
     counters: v.optional(v.record(v.string(), v.number())),
-  }).index("by_orgId_and_startedAt", ["orgId", "startedAt"]),
+  }).index("by_orgId_and_startedAt", ["orgId", "startedAt"])
+    .index("by_orgId_and_kind_and_status_and_startedAt", ["orgId", "kind", "status", "startedAt"]),
 
   // Which workspace uploaded a CSV for import (csvImports.ts): a file is read only by its own org.
   csvUploads: defineTable({

@@ -145,6 +145,7 @@ import type * as hygiene from "../hygiene.js";
 import type * as hygieneActions from "../hygieneActions.js";
 import type * as icp from "../icp.js";
 import type * as icpActions from "../icpActions.js";
+import type * as icpAutoImport from "../icpAutoImport.js";
 import type * as icpChallenge from "../icpChallenge.js";
 import type * as icpChallengeActions from "../icpChallengeActions.js";
 import type * as icpFills from "../icpFills.js";
@@ -878,6 +879,7 @@ declare const fullApi: ApiFromModules<{
   hygieneActions: typeof hygieneActions;
   icp: typeof icp;
   icpActions: typeof icpActions;
+  icpAutoImport: typeof icpAutoImport;
   icpChallenge: typeof icpChallenge;
   icpChallengeActions: typeof icpChallengeActions;
   icpFills: typeof icpFills;

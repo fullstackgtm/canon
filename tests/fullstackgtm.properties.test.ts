@@ -22,10 +22,27 @@ import { listRowsInMemory, listViewDef, registerListDef, registerListRow, type L
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
 import { aggregateRowsInMemory, compileAggregateRequest, GROUPS_MAX } from "../convex/lib/objects/reportSpec.ts";
 
+import { matchingIcps, type Condition } from "../modules/kernel/automation.ts";
+
 const settings = { profile: "ci", testCases: Number(process.env.CANONCRM_HEGEL_CASES ?? 150), seed: 42 };
 const label = gs.text({ alphabet: "abcdefghijklmnopqrstuvwxyz", minSize: 1, maxSize: 12 });
 const amount = gs.integers({ minValue: 0, maxValue: 100_000 });
 const policy = defaultPolicy("2026-05-03");
+
+test("adding an ICP selector can only narrow the active subjects of an automation", () => {
+  hegel.test((tc) => {
+    const count = tc.draw(gs.integers({ minValue: 1, maxValue: 10 }));
+    const icps = Array.from({ length: count }, (_, i) => ({ key: `icp-${i}`, active: tc.draw(gs.booleans()) }));
+    const chosen = icps.filter(() => tc.draw(gs.booleans())).map((i) => i.key);
+    const key = tc.draw(gs.sampledFrom(icps.map((i) => i.key)));
+    const conditions: Condition[] = chosen.length ? [{ field: "id", op: "in", value: chosen }] : [];
+    const matched = matchingIcps(icps, conditions);
+    const narrowed = matchingIcps(icps, [...conditions, { field: "id", op: "eq", value: key }]);
+    assert.deepEqual(narrowed, matched.filter((i) => i.key === key));
+    const eligibleKeys = new Set(chosen.length ? chosen : icps.map((i) => i.key));
+    assert.deepEqual(matched.map((i) => i.key), icps.flatMap((i) => i.active && eligibleKeys.has(i.key) ? [i.key] : []));
+  }, settings);
+});
 
 test("count-ordered aggregates retain the largest groups and count every matching row in the total", () => {
   const def = listViewDef("contact", resolveObjectDef(STANDARD_OBJECTS.contact));

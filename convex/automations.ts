@@ -50,6 +50,8 @@ import { checkApiStep, enabledSources } from "./apiSources";
 import { mergedAwayEntity, mergedAwayMessage } from "./lib/mergedAway";
 import { DEAL_READ_ONLY, LEAD_READ_ONLY } from "./lib/objects/describe";
 import { attachTargets } from "./activityTargets";
+import { readIcps, readIcpNodes, type IcpRow } from "./lib/icpsInterface";
+import { fillsFull, importIcpPeople } from "./addRecords";
 import { hostOf, sendStep } from "./lib/automationOutbound";
 import { boundedPage } from "./lib/objects/tail";
 import { foldAll, project, titleOf, type EntryBody, type FoldState } from "./lib/objects/fold";
@@ -68,12 +70,12 @@ import { encryptForStorage, decryptFromStorage } from "./lib/tokenHelpers";
 import { sealedV } from "./lib/sealed";
 import { eventKeyOf, verifyWebhook } from "./lib/agents/webhook";
 import {
-  SLOT_CAP, actionProblem, branchSteps, companyField, conditionsMet, conditionsProblem, dueDate, entryOrigin, ifHolds, initialSteps, mayTrigger, nextInTurn, nextSlot, pathThrough,
+  SLOT_CAP, actionProblem, branchSteps, companyField, conditionsMet, conditionsProblem, dueDate, entryOrigin, ifHolds, initialSteps, mayTrigger, nextInTurn, nextSlot, notificationProblem, pathThrough,
   relatedOf, relatedVias, relativeToToday, renderTemplate, selfLookup, resolveConditions, resumeAt, rowOf, scheduleProblem, triggerFires, weightedCycle, type AutomationMark, type Related,
 } from "./lib/automations";
 import {
   ACTIONS_MAX, AUTOMATION_OBJECTS, CONDITIONS_MAX, MAX_DEPTH, RULES_MAX, STEPS_MAX, actionValidator, actionInputValidator, replaySummaryValidator, conditionValidator, describe, describeConditions,
-  CREATE_RECORD_MAX_FIELDS, isAutomationObject, isCreatableAutomationObject, isOnDemand, todayOffset, isRegisterAutomationObject, reachNote, stepAt, triggerValidator, walkSteps,
+  CREATE_RECORD_MAX_FIELDS, isAutomationObject, isCreatableAutomationObject, isOnDemand, todayOffset, isRegisterAutomationObject, icpConditionsProblem, importPeopleArgs, matchingIcps, reachNote, stepAt, triggerValidator, walkSteps,
   type AutomationAction, type Branch, type Condition, type IfStep, type LeafAction, type OwnerChoice, type RuleNames, type RuleStep, type Step, type Trigger,
 } from "../modules/kernel/automation";
 import { jsonSchema } from "../modules/kernel/schema";
@@ -98,7 +100,7 @@ const SLOT_PAGE = 50;
 const PREVIEW_ROWS = 25;
 
 /** The workspace's time zone, which schedules and `{today}` read; UTC when it has none that parses. */
-async function timezoneOf(ctx: QueryCtx, orgId: Id<"organizations">): Promise<string> {
+export async function timezoneOf(ctx: QueryCtx, orgId: Id<"organizations">): Promise<string> {
   const tz = (await ctx.db.get(orgId))?.timezone;
   return tz && validTimezone(tz) ? tz : "UTC";
 }
@@ -120,7 +122,7 @@ export async function requireAdmin(ctx: MutationCtx): Promise<Doc<"users">> {
 }
 
 /** The signed-in admin for a read, or null. A run log names records, so a role that sees only some of them reads none. */
-async function adminReader(ctx: QueryCtx): Promise<{ user: Doc<"users">; access: Access } | null> {
+export async function adminReader(ctx: QueryCtx): Promise<{ user: Doc<"users">; access: Access } | null> {
   const user = await getCurrentUser(ctx);
   if (!user || !can(user, "automations.manage")) return null;
   const access = await accessFor(ctx, user);
@@ -185,6 +187,36 @@ async function checkOwner(ctx: QueryCtx, orgId: Id<"organizations">, owner: Owne
   }
 }
 
+function checkIcpTarget(trigger: Trigger, conditions: readonly Condition[]) {
+  if (trigger.kind !== "schedule" && trigger.kind !== "manual") throw new ConvexError("An ICP rule needs a schedule or Run now");
+  const problem = icpConditionsProblem(conditions) ?? (trigger.kind === "schedule" ? scheduleProblem(trigger) : null);
+  if (problem) throw new ConvexError(problem);
+}
+
+async function checkIcpRule(ctx: QueryCtx, orgId: Id<"organizations">, input: RuleInput, notes?: string[]) {
+  checkIcpTarget(input.trigger, input.conditions);
+  if (!input.actions.length || input.actions.length > ACTIONS_MAX) throw new ConvexError(`An ICP rule needs 1 to ${ACTIONS_MAX} steps`);
+  if (input.actions.filter((a) => a.kind === "call_method").length > 1) throw new ConvexError("An ICP rule can have one Import people step");
+  for (const a of input.actions) {
+    if (a.kind === "call_method" && a.method === "importPeople" && a.maxCredits === undefined) {
+      const args = importPeopleArgs(a.args);
+      if (!args) throw new ConvexError("Import people needs the buyer or persona keys, and a review mode of hold or add");
+      if (args.personas.length) {
+        const personas = new Set((await readIcpNodes(ctx, orgId)).filter((n) => n.kind === "persona").map((n) => n.key));
+        const missing = args.personas.find((key) => !personas.has(key));
+        if (missing) throw new ConvexError(`Persona ${missing} is not in this workspace`);
+      }
+      continue;
+    }
+    if (a.kind !== "notify_slack" && !(a.kind === "notify_email" && a.to.kind === "member")) {
+      throw new ConvexError("An ICP rule can only import people for free, post to Slack, or email a member");
+    }
+    const problem = notificationProblem(a);
+    if (problem) throw new ConvexError(problem);
+    await checkNotification(ctx, orgId, a, notes);
+  }
+}
+
 /** The rule as saved, or a refusal saying what is wrong with it. */
 async function checkRule(ctx: QueryCtx, user: Doc<"users">, input: RuleInput, notes?: string[]): Promise<RuleInput> {
   const { orgId } = user;
@@ -206,6 +238,10 @@ async function checkRule(ctx: QueryCtx, user: Doc<"users">, input: RuleInput, no
   const name = input.name.trim().slice(0, NAME_MAX);
   if (!name) throw new ConvexError("Name the rule");
   if (!isAutomationObject(input.object)) throw new ConvexError(`Rules do not run on ${input.object} records yet`);
+  if (input.object === "icp") {
+    await checkIcpRule(ctx, orgId, input, notes);
+    return { ...input, name };
+  }
   if (isCustomObjectName(input.object) && (await archivedObjectNames(ctx, orgId)).has(input.object)) throw new ConvexError("That object is archived");
   const def = await loadDef(ctx, orgId, input.object);
   const t = input.trigger;
@@ -342,18 +378,20 @@ async function checkSteps(ctx: QueryCtx, p: Principal, def: ResolvedObjectDef, s
       if (note && !notes?.includes(note)) notes?.push(note);
     }
     if ("owner" in a) await checkOwner(ctx, orgId, a.owner);
-    if (a.kind === "notify_email") await checkOwner(ctx, orgId, a.to);
-    if (a.kind === "notify_slack") {
-      const instruction = await slackProblem(ctx, orgId, a.channel);
-      if (instruction) {
-        if (!notes) throw new ConvexError(instruction);
-        if (!notes.includes(instruction)) notes.push(instruction);
-      }
-    }
+    if (a.kind === "notify_email" || a.kind === "notify_slack") await checkNotification(ctx, orgId, a, notes);
     if (a.kind === "call_webhook") {
       const endpoint = a.endpointId ? await ctx.db.get(a.endpointId) : null;
       if (!endpoint || endpoint.orgId !== orgId) throw new ConvexError("That webhook isn't one of this workspace's record webhooks");
     }
+  }
+}
+
+async function checkNotification(ctx: QueryCtx, orgId: Id<"organizations">, a: Extract<LeafAction, { kind: "notify_email" | "notify_slack" }>, notes?: string[]) {
+  if (a.kind === "notify_email") return checkOwner(ctx, orgId, a.to);
+  const instruction = await slackProblem(ctx, orgId, a.channel);
+  if (instruction) {
+    if (!notes) throw new ConvexError(instruction);
+    if (!notes.includes(instruction)) notes.push(instruction);
   }
 }
 
@@ -363,7 +401,7 @@ async function ensureCursor(ctx: MutationCtx, orgId: Id<"organizations">, except
   const row = await ctx.db.query("automationCursors").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).unique();
   if (!row) return void (await ctx.db.insert("automationCursors", { orgId, cursors: heads }));
   const others = await ctx.db.query("automationRules").withIndex("by_orgId_and_status", (q) => q.eq("orgId", orgId).eq("status", "active")).take(RULES_MAX);
-  if (!others.some((r) => r._id !== except)) await ctx.db.patch(row._id, { cursors: heads });
+  if (!others.some((r) => r._id !== except && r.object !== "icp")) await ctx.db.patch(row._id, { cursors: heads });
   return heads;
 }
 
@@ -396,10 +434,10 @@ export async function insertRule(
   const existing = await ctx.db.query("automationRules").withIndex("by_orgId_and_status", (q) => q.eq("orgId", user.orgId)).take(RULES_MAX);
   if (existing.length >= RULES_MAX) throw new ConvexError(`A workspace can have ${RULES_MAX} rules`);
   const now = Date.now();
-  if (!opts.paused) await ensureCursor(ctx, user.orgId, null);
+  if (!opts.paused && rule.object !== "icp") await ensureCursor(ctx, user.orgId, null);
   const nextSlotAt = opts.paused ? undefined : await slotAfter(ctx, user.orgId, rule.trigger, now);
   const id = await ctx.db.insert("automationRules", {
-    orgId: user.orgId, ...rule, createdBy: opts.createdBy ?? user._id, activeSince: now, startSeqs: await shardHeads(ctx, user.orgId),
+    orgId: user.orgId, ...rule, createdBy: opts.createdBy ?? user._id, activeSince: now, startSeqs: rule.object === "icp" ? {} : await shardHeads(ctx, user.orgId),
     ...(opts.paused ? { status: "paused" as const, pausedReason: opts.paused } : { status: "active" as const }),
     ...(nextSlotAt !== undefined ? { nextSlotAt } : {}), ...(opts.recipe ? { recipe: opts.recipe } : {}),
     ...(opts.version !== undefined ? { version: opts.version } : {}), ...(opts.actsAs ? { actsAs: opts.actsAs } : {}), createdAt: now, updatedAt: now,
@@ -409,9 +447,12 @@ export async function insertRule(
 }
 
 /** Where an active rule starts reading again: the ledger's heads now, so nothing before this moment ever starts it. */
-async function restartAt(ctx: MutationCtx, rule: Doc<"automationRules">, trigger: Trigger, now: number) {
-  await ensureCursor(ctx, rule.orgId, rule._id);
-  return { activeSince: now, startSeqs: await shardHeads(ctx, rule.orgId), nextSlotAt: await slotAfter(ctx, rule.orgId, trigger, now) };
+async function restartAt(ctx: MutationCtx, rule: Doc<"automationRules">, trigger: Trigger, now: number, object = rule.object) {
+  if (object !== "icp") await ensureCursor(ctx, rule.orgId, rule._id);
+  return {
+    activeSince: now, startSeqs: object === "icp" ? {} : await shardHeads(ctx, rule.orgId), nextSlotAt: await slotAfter(ctx, rule.orgId, trigger, now),
+    ...(object === "icp" || rule.object === "icp" ? { slotRun: undefined } : {}),
+  };
 }
 
 /** The number after every version the rule has had. */
@@ -421,7 +462,7 @@ async function nextVersion(ctx: QueryCtx, rule: Doc<"automationRules">): Promise
 }
 
 /** Store a proposed version, checked as a save is: a proposal naming a field, member or team that doesn't exist never waits. */
-async function proposeVersion(
+export async function proposeVersion(
   ctx: MutationCtx, user: Doc<"users">, doc: RuleInput, opts: { ruleId?: Id<"automationRules">; note?: string; agent: string | null; notes?: string[] },
 ): Promise<Doc<"automationVersions">> {
   const spec = await checkRule(ctx, user, doc, opts.notes);
@@ -443,7 +484,7 @@ async function proposeVersion(
  * rule that has moved on since it was proposed is refused. A running rule keeps running on the new version from now
  * on: its start moves to the ledger's heads, as on resume, so the new version never acts on what happened before.
  */
-async function approveVersion(ctx: MutationCtx, p: Person, row: Doc<"automationVersions">): Promise<Id<"automationRules">> {
+export async function approveVersion(ctx: MutationCtx, p: Person, row: Doc<"automationVersions">): Promise<Id<"automationRules">> {
   if (row.orgId !== p.orgId) throw new ConvexError("Proposal not found");
   if (row.status !== "proposed") throw new ConvexError(`This proposal was already ${row.status}`);
   const spec = await checkRule(ctx, p, row.spec);
@@ -456,7 +497,7 @@ async function approveVersion(ctx: MutationCtx, p: Person, row: Doc<"automationV
       throw new ConvexError(`The rule changed since this was proposed: version ${rule.version ?? 0} is in force, and this proposal changes version ${row.parent}. Ask for a fresh proposal.`);
     }
     const actionsChanged = JSON.stringify(spec.actions) !== JSON.stringify(rule.actions);
-    const restart = rule.status === "active" ? await restartAt(ctx, rule, spec.trigger, now) : {};
+    const restart = rule.status === "active" ? await restartAt(ctx, rule, spec.trigger, now, spec.object) : {};
     await ctx.db.patch(rule._id, { ...spec, version: row.version, actsAs: p._id, ...(actionsChanged ? { rotation: {} } : {}), ...restart, updatedAt: now });
     const before = await ctx.db.query("automationVersions").withIndex("by_ruleId_and_version", (q) => q.eq("ruleId", rule._id).eq("version", row.parent ?? 0)).first();
     if (before?.status === "approved") await ctx.db.patch(before._id, { status: "superseded" });
@@ -534,27 +575,30 @@ export const reject = mutation({
 /** Pause or resume. A resumed rule acts on changes from now on, never on what happened while it was paused. */
 export const setStatus = mutation({
   args: { id: v.id("automationRules"), status: v.union(v.literal("active"), v.literal("paused")) },
-  handler: async (ctx, args) => {
+  handler: async (ctx, { id, status }) => {
     const user = await requirePerson(ctx);
-    const rule = await ownRule(ctx, user.orgId, args.id);
-    if (rule.status === args.status) return null;
-    const now = Date.now();
-    if (args.status === "paused") {
-      await ctx.db.patch(rule._id, { status: "paused", pausedReason: `Paused by ${user.name}`, updatedAt: now });
-    } else {
-      // A rule whose Slack channel lost its mapping stays paused until an admin maps it again. Nothing else is
-      // checked again here: an imported rule is turned on as it arrived.
-      for (const { step } of walkSteps(rule.actions)) {
-        const unmapped = step.kind === "notify_slack" ? await slackProblem(ctx, user.orgId, step.channel) : null;
-        if (unmapped) throw new ConvexError(unmapped);
-      }
-      // A resumed schedule waits for its next slot: the slots it missed while paused never run.
-      await ctx.db.patch(rule._id, { status: "active", pausedReason: undefined, ...(await restartAt(ctx, rule, rule.trigger, now)), updatedAt: now });
-    }
-    await audit(ctx, user, `automation_rule.${args.status === "paused" ? "pause" : "resume"}`, { ruleId: rule._id, name: rule.name });
-    return null;
+    return setRuleStatus(ctx, user, await ownRule(ctx, user.orgId, id), status);
   },
 });
+
+export async function setRuleStatus(ctx: MutationCtx, user: Person, rule: Doc<"automationRules">, status: Doc<"automationRules">["status"]) {
+  if (rule.status === status) return null;
+  const now = Date.now();
+  if (status === "paused") {
+    await ctx.db.patch(rule._id, { status: "paused", pausedReason: `Paused by ${user.name}`, updatedAt: now });
+  } else {
+    // A rule whose Slack channel lost its mapping stays paused until an admin maps it again. Nothing else is
+    // checked again here: an imported rule is turned on as it arrived.
+    for (const { step } of walkSteps(rule.actions)) {
+      const unmapped = step.kind === "notify_slack" ? await slackProblem(ctx, user.orgId, step.channel) : null;
+      if (unmapped) throw new ConvexError(unmapped);
+    }
+    // A resumed schedule waits for its next slot: the slots it missed while paused never run.
+    await ctx.db.patch(rule._id, { status: "active", pausedReason: undefined, ...(await restartAt(ctx, rule, rule.trigger, now)), updatedAt: now });
+  }
+  await audit(ctx, user, `automation_rule.${status === "paused" ? "pause" : "resume"}`, { ruleId: rule._id, name: rule.name });
+  return null;
+}
 
 export const remove = mutation({
   args: { id: v.id("automationRules") },
@@ -575,10 +619,11 @@ export const retryRun = mutation({
     const run = await ctx.db.get(args.runId);
     if (!run || run.orgId !== user.orgId) throw new ConvexError("Run not found");
     if (run.status !== "failed") throw new ConvexError("Only a failed run can be retried");
-    if (run.steps.some((s) => s.status === "failed" && s.actionClaimedAt !== undefined)) {
+    if (run.object !== "icp" && run.steps.some((s) => s.status === "failed" && s.actionClaimedAt !== undefined)) {
       throw new ConvexError("This job step was already dispatched and may have spent credits. Check the record or job history before starting a new run.");
     }
-    const steps = run.steps.map((s): Step => (s.status === "failed" ? { ...s, status: "pending" } : s));
+    const steps = run.steps.map(({ actionClaimedAt, ...s }): Step =>
+      s.status === "failed" ? { ...s, status: "pending" } : { ...s, ...(actionClaimedAt !== undefined ? { actionClaimedAt } : {}) });
     await ctx.db.patch(run._id, { status: "pending", steps, leaseUntil: Date.now() + LEASE_MS, finishedAt: undefined });
     await ctx.scheduler.runAfter(0, internal.automations.execute, { runId: run._id });
     return null;
@@ -603,7 +648,7 @@ const ruleView = async (ctx: QueryCtx, r: Doc<"automationRules">) => {
 
 /** The words a rule's sentence uses in this workspace: the object's fields and options, members, teams, routing rules, time zone and currency. */
 async function namesFor(ctx: QueryCtx, orgId: Id<"organizations">, object: string, steps?: readonly RuleStep[]): Promise<RuleNames> {
-  const def = isAutomationObject(object) ? await loadDef(ctx, orgId, object).catch(() => null) : null;
+  const def = object !== "icp" && isAutomationObject(object) ? await loadDef(ctx, orgId, object).catch(() => null) : null;
   const targets = new Set(steps ? walkSteps(steps).flatMap(({ step }) => step.kind === "create_record" ? [step.object] : []) : []);
   const objects = [];
   for (const target of targets) {
@@ -616,6 +661,10 @@ async function namesFor(ctx: QueryCtx, orgId: Id<"organizations">, object: strin
   const routing = await ctx.db.query("routingRules").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).take(50);
   return {
     ...(def ? { object: { label: def.label, fields: namedFields(def) }, related } : {}),
+    ...(object === "icp" ? {
+      icps: (await readIcps(ctx, orgId).catch(() => [])).map(({ key, name }) => ({ key, name })),
+      personas: (await readIcpNodes(ctx, orgId).catch(() => [])).filter((n) => n.kind === "persona").map(({ key, name }) => ({ key, name })),
+    } : {}),
     objects, methods: [
       ...methodsOf(object).map(({ name, decl }) => ({ name, label: decl.label })),
       ...(await enabledSources(ctx, orgId, object)).map((s) => ({ name: apiMethodName(s.id), label: apiSourceMethod(s).label })),
@@ -765,7 +814,7 @@ export const check = query({
       if (ruleId) await ownRule(ctx, admin.user.orgId, ruleId);
       const notes: string[] = [];
       const spec = await checkRule(ctx, admin.user, doc, notes);
-      const reach = reachNote(spec.object, (await loadDef(ctx, admin.user.orgId, spec.object)).pluralLabel);
+      const reach = spec.object === "icp" ? null : reachNote(spec.object, (await loadDef(ctx, admin.user.orgId, spec.object)).pluralLabel);
       if (reach) notes.unshift(reach);
       const note = notes.join(" ");
       return { ok: true, sentence: describe(spec, await namesFor(ctx, admin.user.orgId, spec.object, spec.actions)), ...(note ? { note } : {}) };
@@ -835,8 +884,10 @@ export const workspace = query({
     }
     const teams = await ctx.db.query("teamGroups").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).take(100);
     const routing = await ctx.db.query("routingRules").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).take(50);
+    const icps = (await readIcps(ctx, orgId).catch(() => [])).map(({ key, name, active }) => ({ key, name, active }));
+    const personas = (await readIcpNodes(ctx, orgId).catch(() => [])).filter((n) => n.kind === "persona").map(({ key, icp, name }) => ({ key, icp, name }));
     return {
-      objects,
+      objects, icps, personas,
       timezone: await timezoneOf(ctx, orgId),
       currency: (await ctx.db.get(orgId))?.defaultCurrency ?? "USD",
       members: (await workspaceMembers(ctx, orgId)).map((m) => ({ id: m.id, name: m.name })),
@@ -860,9 +911,9 @@ export const runs = query({
     if (!admin || !rule || rule.orgId !== admin.user.orgId) return [];
     const rows = await ctx.db.query("automationRuns").withIndex("by_ruleId_and_createdAt", (q) => q.eq("ruleId", rule._id)).order("desc").take(RUNS_SHOWN);
     const linked = new Map<string, string | null>();
-    for (const r of rows) if (isRegisterAutomationObject(r.object) && !linked.has(r.streamId)) linked.set(r.streamId, await registerIdOf(ctx, r.streamId));
+    for (const r of rows) if (r.streamId && isRegisterAutomationObject(r.object) && !linked.has(r.streamId)) linked.set(r.streamId, await registerIdOf(ctx, r.streamId));
     return rows.map((r) => ({
-      id: r._id, streamId: r.streamId, recordId: linked.get(r.streamId) ?? null, object: r.object, title: r.title, event: r.event, change: r.change ?? null, matched: r.matched,
+      id: r._id, streamId: r.streamId ?? null, icpKey: r.icpKey ?? null, recordId: r.streamId ? linked.get(r.streamId) ?? null : null, object: r.object, title: r.title, event: r.event, change: r.change ?? null, matched: r.matched,
       status: r.status, reason: r.reason ?? null, depth: r.depth, steps: r.steps, resumeAt: r.resumeAt ?? null, version: r.version ?? null, createdAt: r.createdAt, finishedAt: r.finishedAt ?? null, triggeredAt: r.triggeredAt ?? null,
     }));
   },
@@ -994,7 +1045,7 @@ export const fanout = internalMutation({
   args: { orgId: v.id("organizations") },
   handler: async (ctx, { orgId }) => {
     let rules = await ctx.db.query("automationRules").withIndex("by_orgId_and_status", (q) => q.eq("orgId", orgId).eq("status", "active")).take(RULES_MAX);
-    if (!rules.length) return null;
+    if (rules.every((rule) => rule.object === "icp")) return null;
     const cursorRow = await ctx.db.query("automationCursors").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).unique();
     if (!cursorRow) {
       await ctx.db.insert("automationCursors", { orgId, cursors: await shardHeads(ctx, orgId) });
@@ -1013,7 +1064,7 @@ export const fanout = internalMutation({
       const origin = entryOrigin(row.source, row.actor, body);
       if (!origin.ok) return;
       for (const rule of rules) {
-        if (rule.trigger.kind === "schedule") continue;
+        if (rule.object === "icp" || rule.trigger.kind === "schedule") continue;
         if (rule.object !== row.object || row.observedAt < rule.activeSince || row.seq <= (rule.startSeqs[String(row.shard)] ?? 0)) continue;
         // A rule's own writes never start it again: an action that sets its own trigger field runs once.
         if (origin.mark?.ruleId === rule._id) continue;
@@ -1071,9 +1122,15 @@ export const fanout = internalMutation({
 // ───────────────────────────── Actions ─────────────────────────────
 
 /** The current owner of a run's record: a deal's row owner, else its hot row's `ownerId`. */
+function recordStream(run: Doc<"automationRuns">): Id<"canonEntities"> {
+  if (run.object === "icp" || !run.streamId) throw new ConvexError("Record not found");
+  return run.streamId;
+}
+
 async function recordOwner(ctx: QueryCtx, run: Doc<"automationRuns">): Promise<string | null> {
-  if (run.object === "deal") return dealOwner(ctx, run.streamId);
-  const row = await ctx.db.query("recordRows").withIndex("by_orgId_streamId", (q) => q.eq("orgId", run.orgId).eq("streamId", run.streamId)).unique();
+  const streamId = recordStream(run);
+  if (run.object === "deal") return dealOwner(ctx, streamId);
+  const row = await ctx.db.query("recordRows").withIndex("by_orgId_streamId", (q) => q.eq("orgId", run.orgId).eq("streamId", streamId)).unique();
   const owner = row ? fromStored<Record<string, unknown>>(row.values).ownerId : null;
   return typeof owner === "string" ? owner : null;
 }
@@ -1125,11 +1182,12 @@ const saveError = (r: { status: string; errors?: Array<{ message: string }> }) =
 
 /** Change the run's record as the rule's creator would, through the same checks as their own edit. */
 async function writeRecord(ctx: MutationCtx, p: Principal, run: Doc<"automationRuns">, values: Record<string, FieldValue>, mark: AutomationMark): Promise<string> {
+  const streamId = recordStream(run);
   if (run.object === "lead" && Object.keys(values).some((k) => (LEAD_READ_ONLY as readonly string[]).includes(k))) throw new ConvexError("Convert a lead to set this field");
-  await requireWritable(ctx, p.user, p.access, run.object, "edit", run.streamId, values);
+  await requireWritable(ctx, p.user, p.access, run.object, "edit", streamId, values);
   const result = run.object === "deal"
-    ? await saveDealAsCaller(ctx, p.user, run.streamId, values, undefined, mark)
-    : await saveAsCaller(ctx, p.user, run.object, { op: "update", streamId: run.streamId, values }, { automation: mark });
+    ? await saveDealAsCaller(ctx, p.user, streamId, values, undefined, mark)
+    : await saveAsCaller(ctx, p.user, run.object, { op: "update", streamId: streamId, values }, { automation: mark });
   if (result.status === "invalid" || result.status === "conflict") throw saveError(result as { status: string; errors?: Array<{ message: string }> });
   return result.status === "unchanged" ? "Already set" : "Saved";
 }
@@ -1139,18 +1197,24 @@ const TARGETS: ReadonlySet<string> = new Set(["deal", "lead"]);
 async function perform(
   ctx: MutationCtx, p: Principal, rule: Doc<"automationRules">, run: Doc<"automationRuns">, a: Exclude<LeafAction, { kind: "wait" }>, ref: string, companyOwner: string | null,
 ): Promise<{ detail: string; streamId?: string }> {
+  if (run.object === "icp") {
+    if (a.kind !== "notify_email" && a.kind !== "notify_slack") throw new ConvexError("Unsupported ICP rule step");
+    const to = a.kind === "notify_email" && a.to.kind === "member" ? a.to.userId : null;
+    return sendStep(ctx, { rule, run, ref, actsAs: p.user._id, icpName: run.title }, a, to);
+  }
+  const streamId = recordStream(run);
   const mark: AutomationMark = { ruleId: rule._id, depth: run.depth + 1 };
   // The record must still be one the creator sees now, whatever the action (a retry can come long after the trigger).
-  if (!(await recordVisibleTo(ctx, p.access, rule.orgId, run.streamId))) throw new ConvexError("Record not found");
+  if (!(await recordVisibleTo(ctx, p.access, rule.orgId, streamId))) throw new ConvexError("Record not found");
   if (a.kind === "notify_slack" || a.kind === "notify_email" || a.kind === "call_webhook") {
     const def = await loadDef(ctx, rule.orgId, run.object);
-    let row = await recordNow(ctx, def, p.access, run.streamId, run.object);
+    let row = await recordNow(ctx, def, p.access, streamId, run.object);
     let to: Id<"users"> | null = null;
     if (a.kind === "notify_email") {
       to = await resolveOwner(ctx, rule, run, a.to, ref);
       // The email says what the record holds: only to a member who sees it, and only the fields both they and the admin see.
       const [theirs] = (await principalAccess(ctx, rule.orgId, [to])) ?? [];
-      if (!theirs || !(await recordVisibleTo(ctx, theirs, rule.orgId, run.streamId))) throw new ConvexError(`${(await ctx.db.get(to))?.name ?? "That member"} can't see this record`);
+      if (!theirs || !(await recordVisibleTo(ctx, theirs, rule.orgId, streamId))) throw new ConvexError(`${(await ctx.db.get(to))?.name ?? "That member"} can't see this record`);
       row = { ...row, values: withoutHidden(theirs, run.object, row.values) };
     }
     return sendStep(ctx, { rule, run, ref, actsAs: p.user._id, def, row }, a, to);
@@ -1158,11 +1222,11 @@ async function perform(
   if (a.kind === "create_record") {
     const def = await createDefinition(ctx, p, a);
     const source = await loadDef(ctx, rule.orgId, run.object);
-    const row = await recordNow(ctx, source, p.access, run.streamId, run.object);
-    const party = isRegisterAutomationObject(run.object) ? await registerIdOf(ctx, run.streamId) : null;
+    const row = await recordNow(ctx, source, p.access, streamId, run.object);
+    const party = isRegisterAutomationObject(run.object) ? await registerIdOf(ctx, streamId) : null;
     const values = shapeCreateValues(def, source, a, {
       row: { ...row, title: titleOf(source, row) },
-      id: isRegisterAutomationObject(run.object) ? party : run.streamId,
+      id: isRegisterAutomationObject(run.object) ? party : streamId,
       now: Date.now(), tz: await timezoneOf(ctx, rule.orgId),
     });
     const references = new Set(party ? [party] : []);
@@ -1174,7 +1238,7 @@ async function perform(
   }
   if (a.kind === "call_method") {
     const result = await callAutomationMethod(ctx, p.user, { access: p.access, automation: mark }, {
-      object: run.object, id: run.streamId, method: a.method, ...(a.args ? { args: a.args } : {}),
+      object: run.object, id: streamId, method: a.method, ...(a.args ? { args: a.args } : {}),
     });
     if (result.status !== "applied" && result.status !== "unchanged") throw saveError(result);
     return { detail: `Ran ${methodOf(run.object, a.method)?.decl.label ?? a.method}${result.status === "unchanged" ? " (no change)" : ""}`, ...(result.created ? { streamId: result.created.id } : {}) };
@@ -1187,15 +1251,15 @@ async function perform(
   }
   const owner = await resolveOwner(ctx, rule, run, a.owner, ref, companyOwner);
   // A company's or person's task names it by its record-service id, as its page lists tasks by.
-  const party = isRegisterAutomationObject(run.object) ? await registerIdOf(ctx, run.streamId) : null;
+  const party = isRegisterAutomationObject(run.object) ? await registerIdOf(ctx, streamId) : null;
   const values: Record<string, FieldValue> = {
     subject: a.subject.replaceAll("{record}", run.title || "the record").slice(0, 500), dueDate: dueDate(Date.now(), a.dueInDays), ownerId: owner, status: "not_started",
-    ...(run.object === "deal" ? { dealId: run.streamId } : {}), ...(party ? { [run.object === "account" ? "accountId" : "contactId"]: party } : {}),
+    ...(run.object === "deal" ? { dealId: streamId } : {}), ...(party ? { [run.object === "account" ? "accountId" : "contactId"]: party } : {}),
   };
   await requireWritable(ctx, p.user, p.access, "task", "create", undefined, values);
   const made = await saveAsCaller(ctx, p.user, "task", { op: "create", values }, { automation: mark });
   if (made.status !== "applied" && made.status !== "proposed") throw saveError(made as { status: string; errors?: Array<{ message: string }> });
-  if (TARGETS.has(run.object)) await attachTargets(ctx, p.user, made.streamId, [run.streamId]);
+  if (TARGETS.has(run.object)) await attachTargets(ctx, p.user, made.streamId, [streamId]);
   return { detail: `Task for ${(await ctx.db.get(owner))?.name ?? owner}, due ${values.dueDate}`, streamId: made.streamId };
 }
 
@@ -1244,9 +1308,10 @@ async function relatedFrom(ctx: QueryCtx, orgId: Id<"organizations">, def: Resol
 async function decide(
   ctx: QueryCtx, p: Principal, rule: Doc<"automationRules">, run: Doc<"automationRuns">, step: IfStep, ref: string, related: RelatedRows | undefined,
 ): Promise<{ took: Branch; detail: string } | { lookups: Lookups }> {
-  if (!(await recordVisibleTo(ctx, p.access, rule.orgId, run.streamId))) throw new ConvexError("Record not found");
+  const streamId = recordStream(run);
+  if (!(await recordVisibleTo(ctx, p.access, rule.orgId, streamId))) throw new ConvexError("Record not found");
   const def = await loadDef(ctx, rule.orgId, run.object);
-  const row = await recordNow(ctx, def, p.access, run.streamId, run.object);
+  const row = await recordNow(ctx, def, p.access, streamId, run.object);
   const rows = related?.ref === ref ? related.rows : null;
   if (relatedVias(def, step.conditions).length && !rows) {
     return { lookups: { ref, orgId: rule.orgId, access: p.access, items: await lookupsOf(ctx, rule.orgId, def, row, step.conditions) } };
@@ -1279,6 +1344,7 @@ async function companyOwnerFor(
 ): Promise<{ owner: string | null } | { lookups: Lookups } | null> {
   const choice = a.kind === "create_task" || a.kind === "assign_owner" ? a.owner : null;
   if (choice?.kind !== "company_owner") return null;
+  const streamId = recordStream(run);
   const def = await loadDef(ctx, rule.orgId, run.object);
   const via = companyField(def);
   if (via === "self") return { owner: await recordOwner(ctx, run) };
@@ -1288,8 +1354,8 @@ async function companyOwnerFor(
     const owner = row ? (JSON.parse(row) as ListRow).values[(await loadDef(ctx, rule.orgId, "account")).byApiName.get("ownerId")?.fieldId ?? "ownerId"] : null;
     return { owner: typeof owner === "string" ? owner : null };
   }
-  if (!(await recordVisibleTo(ctx, p.access, rule.orgId, run.streamId))) throw new ConvexError("Record not found");
-  const id = (await recordNow(ctx, def, p.access, run.streamId, run.object)).values[def.byApiName.get(via)!.fieldId];
+  if (!(await recordVisibleTo(ctx, p.access, rule.orgId, streamId))) throw new ConvexError("Record not found");
+  const id = (await recordNow(ctx, def, p.access, streamId, run.object)).values[def.byApiName.get(via)!.fieldId];
   if (typeof id !== "string" || !id) return { owner: null };
   return { lookups: { ref, orgId: rule.orgId, access: p.access, items: [{ via, object: "account", id }] } };
 }
@@ -1303,16 +1369,18 @@ const HELD_MS = 15 * 60_000;
 async function waitUntil(ctx: QueryCtx, p: Principal, rule: Doc<"automationRules">, run: Doc<"automationRuns">, step: { days?: number; until?: string }, now: number) {
   const tz = await timezoneOf(ctx, rule.orgId);
   if (step.days !== undefined) return { at: resumeAt(step, undefined, now, tz), tz };
+  const streamId = recordStream(run);
   // The date is read as the member sees the record now: a field hidden from them reads empty, so the run doesn't wait.
-  if (!(await recordVisibleTo(ctx, p.access, rule.orgId, run.streamId))) throw new ConvexError("Record not found");
+  if (!(await recordVisibleTo(ctx, p.access, rule.orgId, streamId))) throw new ConvexError("Record not found");
   const def = await loadDef(ctx, rule.orgId, run.object);
-  const row = await recordNow(ctx, def, p.access, run.streamId, run.object);
+  const row = await recordNow(ctx, def, p.access, streamId, run.object);
   const f = def.byApiName.get(step.until!);
   return { at: resumeAt(step, f ? row.values[f.fieldId] : undefined, now, tz), tz };
 }
 
 /** Why a waiting run can't go on with its record, or null: the record was archived or deleted while it waited. */
 async function recordGone(ctx: QueryCtx, run: Doc<"automationRuns">): Promise<string | null> {
+  if (run.object === "icp" || !run.streamId) return null;
   const st = (await statesAround(ctx, run.streamId, Number.MAX_SAFE_INTEGER, Number.NaN)).states;
   if (st === "too_long") return null;
   return !st || st.after.lifecycle.status !== "active" ? "The record was archived while this run waited" : null;
@@ -1342,7 +1410,12 @@ const refOf = (s: Step, index: number) => s.ref ?? String(index);
 
 const jobClaim = v.object({ ref: v.string(), at: v.number() });
 type JobClaim = Infer<typeof jobClaim>;
-type StepResult = { done: boolean; lookups?: Lookups; job?: AutomationJob & { claim: JobClaim } };
+type StepResult = { done: boolean; lookups?: Lookups; job?: AutomationJob & { claim: JobClaim }; icpJob?: JobClaim };
+
+async function claimStep(ctx: MutationCtx, run: Doc<"automationRuns">, index: number, at: number) {
+  const steps = run.steps.map((s, i) => i === index ? { ...s, attempts: s.attempts + 1, actionClaimedAt: at } : s);
+  await ctx.db.patch(run._id, { steps, status: "running", leaseUntil: at + (run.object === "icp" ? LEASE_MS : ACTION_LEASE_MS) });
+}
 
 async function recordFailure(ctx: MutationCtx, run: Doc<"automationRuns">, index: number, error: string, now: number) {
   const steps = run.steps.map((s, i): Step => i === index
@@ -1369,6 +1442,7 @@ export const step = internalMutation({
     }
     const claimed = run.steps[index].actionClaimedAt;
     if (claimed !== undefined) {
+      if (run.object === "icp") return { done: false, icpJob: { ref: refOf(run.steps[index], index), at: claimed } };
       if (claimed + ACTION_LEASE_MS <= now) await recordFailure(ctx, run, index, "The job step did not report its outcome. Check the record or job history before starting a new run.", now);
       return { done: true };
     }
@@ -1386,6 +1460,10 @@ export const step = internalMutation({
       await pause(ctx, rule, CREATOR_GONE);
       throw new ConvexError("The rule's creator is no longer a member of this workspace");
     }
+    if (run.object === "icp" && action.kind === "call_method" && action.method === "importPeople") {
+      await claimStep(ctx, run, index, now);
+      return { done: false, icpJob: { ref, at: now } };
+    }
     // A job, or an API source's method (its call leaves Convex): the executor runs it in its action (objects.ts runAutomationJob).
     const api = action.kind === "call_method" && parseApiMethodName(action.method) !== null;
     if (action.kind === "call_method" && (api || methodOf(run.object, action.method)?.decl.latency === "job")) {
@@ -1393,9 +1471,8 @@ export const step = internalMutation({
       const method = api
         ? { object: run.object, of: run.object as "account" | "contact", decl: apiSourceMethod(await checkApiStep(ctx, rule.orgId, caller, run.object, action.method, action.args ?? {}, action.maxCredits)) }
         : checkAutomationMethod(run.object, action.method, action.args ?? {}, caller, action.maxCredits);
-      const id = await requireAutomationJobRecord(ctx, p.user, p.access, method, run.streamId);
-      const steps = run.steps.map((s, i) => i === index ? { ...s, attempts: s.attempts + 1, actionClaimedAt: now } : s);
-      await ctx.db.patch(run._id, { steps, status: "running", leaseUntil: now + ACTION_LEASE_MS });
+      const id = await requireAutomationJobRecord(ctx, p.user, p.access, method, recordStream(run));
+      await claimStep(ctx, run, index, now);
       return { done: false, job: {
         orgId: rule.orgId, userId: as, object: run.object, method: action.method, id, args: action.args ?? {},
         mark: { ruleId: rule._id, depth: run.depth + 1 },
@@ -1434,18 +1511,53 @@ function ownsStep(run: Doc<"automationRuns">, index: number, claim?: JobClaim): 
   return !!step && (claim ? step.actionClaimedAt === claim.at && refOf(step, index) === claim.ref : step.actionClaimedAt === undefined);
 }
 
+async function finishClaimedJob(ctx: MutationCtx, run: Doc<"automationRuns">, index: number, output: { detail: string; importJobId?: Id<"backgroundJobs"> }) {
+  const now = Date.now();
+  const steps = run.steps.map((s, i): Step => i === index ? { ...s, status: "done", ...output, detail: output.detail.slice(0, ERROR_MAX), at: now } : s);
+  const last = !steps.some((s) => s.status === "pending");
+  await ctx.db.patch(run._id, { steps, status: last ? "done" : "running", leaseUntil: last ? now : now + LEASE_MS, ...(last ? { finishedAt: now } : {}) });
+  return last;
+}
+
 export const finishJobStep = internalMutation({
   args: { runId: v.id("automationRuns"), claim: jobClaim, detail: v.string() },
   handler: async (ctx, args): Promise<boolean> => {
     const run = await ctx.db.get(args.runId);
     if (!run || run.status !== "running") return true;
     const index = run.steps.findIndex((s) => s.status === "pending");
-    if (!ownsStep(run, index, args.claim)) return true;
-    const now = Date.now();
-    const steps = run.steps.map((s, i): Step => i === index ? { ...s, status: "done", detail: args.detail.slice(0, ERROR_MAX), at: now } : s);
-    const last = !steps.some((s) => s.status === "pending");
-    await ctx.db.patch(run._id, { steps, status: last ? "done" : "running", leaseUntil: last ? now : now + LEASE_MS, ...(last ? { finishedAt: now } : {}) });
-    return last;
+    return !ownsStep(run, index, args.claim) || await finishClaimedJob(ctx, run, index, { detail: args.detail });
+  },
+});
+
+/** How long an ICP import waits for a free fill before trying again, and how many times (six hours in all). */
+const ICP_IMPORT_WAIT_MS = 10 * 60_000;
+const ICP_IMPORT_WAITS = 36;
+
+export const runIcpImportJob = internalMutation({
+  args: { runId: v.id("automationRuns"), claim: jobClaim },
+  handler: async (ctx, { runId, claim }): Promise<boolean> => {
+    const run = await ctx.db.get(runId);
+    if (!run || run.status !== "running" || run.object !== "icp" || !run.icpKey) return true;
+    const index = run.steps.findIndex((s) => s.status === "pending");
+    if (!ownsStep(run, index, claim)) return true;
+    const rule = await ctx.db.get(run.ruleId);
+    if (!rule || rule.orgId !== run.orgId) throw new ConvexError("The rule was deleted");
+    if (rule.status !== "active") throw new ConvexError(rule.pausedReason ?? "The rule is paused");
+    const step = stepAt(run.actions ?? rule.actions, claim.ref);
+    const args = step?.kind === "call_method" && step.method === "importPeople" && step.maxCredits === undefined ? importPeopleArgs(step.args) : null;
+    if (!args) throw new ConvexError("Invalid Import people step");
+    // Fills are capped per workspace (addRecords MAX_RUNNING). Several ICPs share a slot, so a run waits for a free
+    // fill instead of failing; past ICP_IMPORT_WAITS it fails and says why.
+    if (await fillsFull(ctx, run.orgId)) {
+      const attempts = run.steps[index].attempts;
+      if (attempts >= ICP_IMPORT_WAITS) throw new ConvexError("Other imports kept this workspace busy for hours. It runs again at the next slot.");
+      const at = Date.now() + ICP_IMPORT_WAIT_MS;
+      const steps = run.steps.map((s, i): Step => i === index ? { ...s, actionClaimedAt: undefined, detail: "Waiting for another import to finish" } : s);
+      await ctx.db.patch(run._id, { steps, status: "waiting", resumeAt: at, leaseUntil: at });
+      return true;
+    }
+    const importJobId = await importIcpPeople(ctx, run.orgId, run.actsAs ?? actsAsOf(rule), run.icpKey, args);
+    return finishClaimedJob(ctx, run, index, { detail: args.review === "hold" ? "Started an import for review" : "Started an import", importJobId });
   },
 });
 
@@ -1478,7 +1590,10 @@ export const execute = internalAction({
       try {
         const r: StepResult = await ctx.runMutation(internal.automations.step, { ...args, ...(related ? { related } : {}) });
         if (r.done) return;
-        if (r.job) {
+        if (r.icpJob) {
+          claim = r.icpJob;
+          if (await ctx.runMutation(internal.automations.runIcpImportJob, { ...args, claim })) return;
+        } else if (r.job) {
           const { claim: token, ...job } = r.job;
           claim = token;
           const detail = await runAutomationJob(ctx, job);
@@ -1507,6 +1622,71 @@ export const execute = internalAction({
 // to SLOT_CAP runs per slot; a page that never lands is sent again when the
 // slot's lease runs out. The runs then execute like any other.
 
+async function enqueueIcpRuns(ctx: MutationCtx, rule: Doc<"automationRules">, icps: IcpRow[], now: number, schedule: { slot: number } | { startedBy: Id<"users"> }) {
+  let count = 0;
+  for (const icp of icps) {
+    if ("slot" in schedule) {
+      const seen = await ctx.db.query("automationRuns").withIndex("by_ruleId_and_slot_and_icpKey", (q) =>
+        q.eq("ruleId", rule._id).eq("slot", schedule.slot).eq("icpKey", icp.key)).first();
+      if (seen) continue;
+    }
+    const runId = await ctx.db.insert("automationRuns", {
+      orgId: rule.orgId, ruleId: rule._id, icpKey: icp.key, object: "icp", title: icp.name.slice(0, 200),
+      ...("slot" in schedule ? { shard: -1, slot: schedule.slot, seq: schedule.slot, event: "schedule", triggeredAt: schedule.slot }
+        : { shard: -2, seq: now, event: "manual", startedBy: schedule.startedBy, triggeredAt: now }),
+      matched: true, status: "pending", depth: 0, steps: initialSteps(rule.actions), actions: rule.actions, leaseUntil: now + LEASE_MS, createdAt: now,
+      ...(rule.version !== undefined ? { version: rule.version } : {}), actsAs: actsAsOf(rule),
+    });
+    await ctx.scheduler.runAfter(0, internal.automations.execute, { runId });
+    count++;
+  }
+  return count;
+}
+
+export const icpSlot = internalMutation({
+  args: { ruleId: v.id("automationRules"), slot: v.number() },
+  handler: async (ctx, { ruleId, slot }) => {
+    const rule = await ctx.db.get(ruleId);
+    const state = rule?.slotRun;
+    if (!rule || rule.object !== "icp" || rule.trigger.kind !== "schedule" || rule.status !== "active" || !state || state.done || state.slot !== slot) return;
+    const now = Date.now();
+    if (!(await memberInOrg(ctx, actsAsOf(rule), rule.orgId))) {
+      await ctx.db.patch(rule._id, { status: "paused", pausedReason: CREATOR_GONE, slotRun: { ...state, done: true, leaseUntil: now, note: CREATOR_GONE }, updatedAt: now });
+      return;
+    }
+    let icps: IcpRow[];
+    try {
+      icps = matchingIcps(await readIcps(ctx, rule.orgId), rule.conditions);
+    } catch (cause) {
+      await ctx.db.patch(rule._id, { slotRun: { ...state, done: true, leaseUntil: now, note: messageOf(cause).slice(0, ERROR_MAX) } });
+      return;
+    }
+    const count = await enqueueIcpRuns(ctx, rule, icps, now, { slot });
+    await ctx.db.patch(rule._id, { slotRun: { ...state, count: state.count + count, done: true, leaseUntil: now } });
+  },
+});
+
+export const runIcpNow = mutation({
+  args: { ruleId: v.id("automationRules") },
+  handler: async (ctx, { ruleId }): Promise<{ count: number }> => {
+    const user = await requirePerson(ctx);
+    const rule = await ownRule(ctx, user.orgId, ruleId);
+    if (rule.object !== "icp") throw new ConvexError("Choose an ICP rule");
+    if (rule.status !== "active") throw new ConvexError(rule.pausedReason ?? "The rule is paused");
+    // An ICP whose import is still pending, running or waiting isn't started twice (a double click, two admins).
+    const open = new Set((await ctx.db.query("automationRuns").withIndex("by_ruleId_and_createdAt", (q) => q.eq("ruleId", rule._id)).order("desc").take(50))
+      .filter((r) => r.icpKey && (r.status === "pending" || r.status === "running" || r.status === "waiting")).map((r) => r.icpKey));
+    const icps = matchingIcps(await readIcps(ctx, rule.orgId), rule.conditions).filter((icp) => !open.has(icp.key));
+    const count = await enqueueIcpRuns(ctx, rule, icps, Date.now(), { startedBy: user._id });
+    await audit(ctx, user, "automation_rule.run", { ruleId, count });
+    return { count };
+  },
+});
+
+function sendSlot(ctx: MutationCtx, rule: Doc<"automationRules">, slot: number) {
+  return ctx.scheduler.runAfter(0, rule.object === "icp" ? internal.automations.icpSlot : internal.automations.runSlot, { ruleId: rule._id, slot });
+}
+
 /** Start a rule's due slot. Slots missed while nothing ran (a pause, an outage) are not made up: the next is after now. */
 async function startSlot(ctx: MutationCtx, rule: Doc<"automationRules">, now: number) {
   if (rule.trigger.kind !== "schedule" || rule.nextSlotAt === undefined) return;
@@ -1515,7 +1695,7 @@ async function startSlot(ctx: MutationCtx, rule: Doc<"automationRules">, now: nu
     nextSlotAt: nextSlot(rule.trigger, now, await timezoneOf(ctx, rule.orgId)),
     slotRun: { slot, cursor: null, count: 0, done: false, leaseUntil: now + LEASE_MS },
   });
-  await ctx.scheduler.runAfter(0, internal.automations.runSlot, { ruleId: rule._id, slot });
+  await sendSlot(ctx, rule, slot);
 }
 
 /** What the next page of a slot reads: the creator's access, the conditions with `{today}` as of the slot, and where the list continues. */
@@ -1524,7 +1704,7 @@ export const slotJob = internalQuery({
   handler: async (ctx, args) => {
     const rule = await ctx.db.get(args.ruleId);
     const run = rule?.slotRun;
-    if (!rule || rule.status !== "active" || !run || run.slot !== args.slot || run.done) return null;
+    if (!rule || rule.object === "icp" || rule.status !== "active" || !run || run.slot !== args.slot || run.done) return null;
     const p = await principalOf(ctx, rule);
     if (!p) return { gone: true as const };
     const def = await loadDef(ctx, rule.orgId, rule.object);
@@ -1569,7 +1749,7 @@ export const slotPage = internalMutation({
   handler: async (ctx, args) => {
     const rule = await ctx.db.get(args.ruleId);
     const state = rule?.slotRun;
-    if (!rule || rule.status !== "active" || !state || state.slot !== args.slot || state.done || state.cursor !== args.from) return null;
+    if (!rule || rule.object === "icp" || rule.status !== "active" || !state || state.slot !== args.slot || state.done || state.cursor !== args.from) return null;
     const now = Date.now();
     const p = args.error === CREATOR_GONE ? null : await principalOf(ctx, rule);
     if (!p) {
@@ -1618,12 +1798,18 @@ export const previewJob = internalQuery({
     if (!admin) return null;
     const orgId = admin.user.orgId;
     if (!isAutomationObject(args.object)) throw new ConvexError(`Rules do not run on ${args.object} records yet`);
+    if (args.object === "icp") {
+      checkIcpTarget(args.trigger, args.conditions);
+      const matches = matchingIcps(await readIcps(ctx, orgId), args.conditions);
+      const nextSlotAt = await slotAfter(ctx, orgId, args.trigger, Date.now()) ?? null;
+      return { icp: true as const, total: matches.length, rows: matches.slice(0, PREVIEW_ROWS).map(({ key, name }) => ({ icpKey: key, title: name })), nextSlotAt, capped: false };
+    }
     const def = await loadDef(ctx, orgId, args.object);
     const problem = conditionsProblem(def, args.conditions) ?? (args.trigger.kind === "schedule" ? scheduleProblem(args.trigger) : null);
     if (problem) throw new ConvexError(problem);
     const now = Date.now();
     const at = (await slotAfter(ctx, orgId, args.trigger, now)) ?? now;
-    return { orgId: orgId as string, nextSlotAt: args.trigger.kind === "schedule" ? at : null, filter: resolveConditions(def, args.conditions, at, await timezoneOf(ctx, orgId)) };
+    return { icp: false as const, orgId: orgId as string, nextSlotAt: args.trigger.kind === "schedule" ? at : null, filter: resolveConditions(def, args.conditions, at, await timezoneOf(ctx, orgId)) };
   },
 });
 
@@ -1634,10 +1820,11 @@ export const previewJob = internalQuery({
  */
 export const preview = action({
   args: { object: v.string(), trigger: triggerValidator, conditions: v.array(conditionValidator) },
-  handler: async (ctx, args): Promise<{ total: number; rows: Array<{ streamId: string; title: string }>; nextSlotAt: number | null; capped: boolean }> => {
+  handler: async (ctx, args): Promise<{ total: number; rows: Array<{ title: string } & ({ streamId: string } | { icpKey: string })>; nextSlotAt: number | null; capped: boolean }> => {
     const caller = await requireCaller(ctx, { read: true });
     const job = await ctx.runQuery(internal.automations.previewJob, args);
     if (!job) throw new ConvexError("Only admins manage automation rules");
+    if (job.icp) return { total: job.total, rows: job.rows, nextSlotAt: job.nextSlotAt, capped: job.capped };
     const client = callerClient(ctx, caller);
     const req = { filter: job.filter as ListFilter[], sort: { field: "createdAt", dir: "asc" as const }, limit: PREVIEW_ROWS };
     // A company or person is listed from the register, by its record-service id, which its page takes.
@@ -1858,8 +2045,11 @@ export const replayJob = internalQuery({
     }
     if (!args.object || !args.trigger) throw new ConvexError("Name a proposal (versionId), a rule (ruleId), or a rule's object, trigger and conditions");
     if (!isAutomationObject(args.object)) throw new ConvexError(`Rules do not run on ${args.object} records yet`);
-    const problem = conditionsProblem(await loadDef(ctx, orgId, args.object), args.conditions ?? []);
-    if (problem) throw new ConvexError(problem);
+    if (args.object === "icp") checkIcpTarget(args.trigger, args.conditions ?? []);
+    else {
+      const problem = conditionsProblem(await loadDef(ctx, orgId, args.object), args.conditions ?? []);
+      if (problem) throw new ConvexError(problem);
+    }
     return { ...asked, object: args.object, trigger: args.trigger, conditions: args.conditions ?? [], ...(args.actions ? { actions: args.actions } : {}) };
   },
 });
@@ -2015,7 +2205,7 @@ export async function runManualRuleOnRecord(
   if (!ruleId) throw new ConvexError("Rule not found");
   const rule = await ownRule(ctx, user.orgId, ruleId);
   const object = rule.object;
-  if ((target && target.object !== object) || !isAutomationObject(object)) throw new ConvexError("Rule not found");
+  if (object === "icp" || (target && target.object !== object) || !isAutomationObject(object)) throw new ConvexError("Rule not found");
   if (rule.trigger.kind !== "manual") throw new ConvexError("This rule runs on its own trigger, not on request");
   if (rule.status !== "active") throw new ConvexError(rule.pausedReason ?? "The rule is paused");
   const access = await accessFor(ctx, user);
@@ -2075,7 +2265,7 @@ export const manualRunFor = internalQuery({
     const user = await getCurrentUser(ctx);
     const runId = ctx.db.normalizeId("automationRuns", id);
     const run = runId && await ctx.db.get(runId);
-    if (!user || !run || run.orgId !== user.orgId || run.event !== "manual") return null;
+    if (!user || !run?.streamId || run.object === "icp" || run.orgId !== user.orgId || run.event !== "manual") return null;
     const access = await accessFor(ctx, user);
     if (!may(access, run.object, "read") || !(await recordVisibleTo(ctx, access, user.orgId, run.streamId))) return null;
     const registerId = isRegisterAutomationObject(run.object) ? await registerIdOf(ctx, run.streamId) : null;
@@ -2255,12 +2445,12 @@ export const sweep = internalMutation({
       }
     }
     const page = await ctx.db.query("automationRules").withIndex("by_status", (q) => q.eq("status", "active")).paginate({ numItems: SWEEP_PAGE, cursor: cursor ?? null });
-    for (const orgId of new Set(page.page.map((r) => r.orgId))) await ctx.scheduler.runAfter(0, internal.automations.fanout, { orgId });
+    for (const orgId of new Set(page.page.filter((r) => r.object !== "icp").map((r) => r.orgId))) await ctx.scheduler.runAfter(0, internal.automations.fanout, { orgId });
     for (const rule of page.page) {
       const s = rule.slotRun;
       if (!s || s.done || s.leaseUntil >= now || started.has(rule._id)) continue;
       await ctx.db.patch(rule._id, { slotRun: { ...s, leaseUntil: now + LEASE_MS } });
-      await ctx.scheduler.runAfter(0, internal.automations.runSlot, { ruleId: rule._id, slot: s.slot });
+      await sendSlot(ctx, rule, s.slot);
     }
     if (!page.isDone) await ctx.scheduler.runAfter(0, internal.automations.sweep, { cursor: page.continueCursor });
     return null;

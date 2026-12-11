@@ -225,9 +225,9 @@ export default function IcpsPage() {
             <aside className="grid min-w-0 content-start gap-4 border-border lg:col-span-2 xl:col-span-1 xl:sticky xl:top-4 xl:max-h-[calc(100vh-2rem)] xl:overflow-auto xl:border-l xl:pl-6" aria-label="Preview">
               <IcpPreview
                 key={selected.id}
-                target={{ id: selected.id, kind: selected.kind, name: selected.name, icpId: selected.icp._id, icpActive: selected.on, icpQuery: selected.icp.query, lines: linesTo(selected, rows) }}
+                target={{ id: selected.id, kind: selected.kind, name: selected.name, icpId: selected.icp._id, icpName: selected.icp.name, icpActive: selected.on, icpQuery: selected.icp.query, lines: linesTo(selected, rows) }}
                 accounts={byId.get(selected.id)?.accounts} people={byId.get(selected.id)?.people}
-                market={markets[selected.icp._id] ?? null} canEdit={tree.canEdit}
+                market={markets[selected.icp._id] ?? null}
               />
             </aside>
           )}

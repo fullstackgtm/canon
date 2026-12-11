@@ -109,6 +109,8 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.automations.reject": "deciding a proposed rule is an admin's call; agents propose, never decide",
   "api.automations.setStatus": "pausing or resuming a rule decides whether it writes as the admin it acts as; a person's call",
   "api.automations.remove": "an automation rule writes as the admin who approved it; a person removes it",
+  "api.automations.runIcpNow": "starts an ICP import as the rule's approver when an admin runs it from Automations",
+  "api.icpAutoImport.set": "enables, pauses or approves a rule that imports as its approving admin",
   "api.automations.retryRun": "a retry repeats a rule's write as the admin it acts as; a person's call",
   // docs/recipes.md R4: an agent proposes recipe settings (canon_customization propose); an admin or manager decides in person.
   "api.recipes.approveProposal": "approving a package settings proposal is the human gate on agent-written methodology; agents propose, never approve",
