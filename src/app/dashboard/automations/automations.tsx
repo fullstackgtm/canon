@@ -1,8 +1,10 @@
 "use client";
 
+import { DiffView } from "../customization/recipe-agent-pane";
+import { unifiedDiff } from "../../../../convex/lib/recipeAgentDiff";
 import { useState } from "react";
 import Link from "next/link";
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useAction, useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
@@ -13,7 +15,7 @@ import { getErrorMessage } from "@/lib/utils";
 import { SelectField } from "@/components/ui/select";
 import { FlowCanvas, chain, type FlowNode } from "@/components/flow/flow-canvas";
 import {
-  todayOffset, relativeDateText, describe, describeConditions, describeParts, isOnDemand, isRegisterAutomationObject, relatedField, ruleChanges, stepAt, walkSteps,
+  todayOffset, relativeDateText, describe, describeConditions, describeParts, importPeopleArgs, matchingIcps, isOnDemand, isRegisterAutomationObject, relatedField, ruleChanges, stepAt, walkSteps,
   type AutomationAction, type Condition, type IfStep, type OwnerChoice, type RuleNames, type RuleShape, type RuleStep, type Trigger,
 } from "../../../../modules/kernel/automation";
 
@@ -24,6 +26,7 @@ import { ReasonDialog, useConfirm } from "@/components/ui/confirm-dialog";
 const btn = "border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-40";
 const input = "border border-border bg-background px-2 py-1 text-sm";
 const when = (t: number) => new Date(t).toLocaleString();
+const icpHref = (key: string) => `/dashboard/icps?sel=${encodeURIComponent(key)}`;
 
 export type Workspace = NonNullable<FunctionReturnType<typeof api.automations.workspace>>;
 type ObjectInfo = Workspace["objects"][number];
@@ -65,7 +68,7 @@ export function namesFor(ws: Workspace, object: string): RuleNames {
   const related = Object.fromEntries((o?.relations ?? []).map((r) => [r.via, { label: r.label, fields: r.fields }]));
   return {
     object: o ? { label: o.label, fields: o.fields } : undefined, related, members: ws.members, teams: ws.teams, routingRules: ws.routingRules,
-    objects: ws.objects, methods: o?.methods, webhooks: ws.webhooks, timezone: ws.timezone, currency: ws.currency,
+    icps: ws.icps, personas: ws.personas, objects: ws.objects, methods: o?.methods, webhooks: ws.webhooks, timezone: ws.timezone, currency: ws.currency,
   };
 }
 
@@ -99,7 +102,7 @@ function ruleNodes(rule: RuleShape, ws: Workspace): FlowNode[] {
     { id: "trigger", title: rule.trigger.kind === "schedule" ? "On a schedule" : rule.trigger.kind === "manual" ? "When run" : rule.trigger.kind === "webhook" ? "On a webhook" : "When", tone: "active", card: text(parts.trigger), detail: <p>{parts.trigger}</p> },
     ...(parts.conditions.length ? [{ id: "conditions", title: "Only if", action: "check", metric: String(parts.conditions.length), tone: "neutral" as const,
       card: text(parts.conditions.join(" and ")), detail: <ul className="list-disc space-y-1 pl-4">{parts.conditions.map((c) => <li key={c}>{c}</li>)}</ul> }] : []),
-    ...rule.actions.map((a, i) => ({ id: `action-${i}`, title: ACTION_TITLES[a.kind], action: i === 0 ? "then" : "and then", tone: "planned" as const, card: text(parts.actions[i]), detail: <p>{parts.actions[i]}</p> })),
+    ...rule.actions.map((a, i) => ({ id: `action-${i}`, title: rule.object === "icp" && a.kind === "call_method" ? "Import people" : ACTION_TITLES[a.kind], action: i === 0 ? "then" : "and then", tone: "planned" as const, card: text(parts.actions[i]), detail: <p>{parts.actions[i]}</p> })),
   ]);
 }
 
@@ -128,11 +131,15 @@ function DryRun({ args, label }: { args: PreviewArgs; label: string }) {
         <div className="border border-border/60 p-2">
           <p className="text-muted-foreground">
             {result.nextSlotAt ? `Next run ${when(result.nextSlotAt)}: ` : "Matching now: "}
-            {result.total} record{result.total === 1 ? "" : "s"}{result.total > result.rows.length ? `, first ${result.rows.length} shown` : ""}.
+            {result.total} {args.object === "icp" ? "ICP" : "record"}{result.total === 1 ? "" : "s"}{result.total > result.rows.length ? `, first ${result.rows.length} shown` : ""}.
             {result.capped ? " A run acts on 500 at most; the rest wait for the next one." : ""} Nothing was changed.
           </p>
           <ul className="mt-1 space-y-0.5">
-            {result.rows.map((r) => <li key={r.streamId}><Link className="underline" href={recordHref(args.object, r.streamId)}>{r.title || "Untitled"}</Link></li>)}
+            {result.rows.map((r) => (
+              <li key={"icpKey" in r ? r.icpKey : r.streamId}>
+                <Link className="underline" href={"icpKey" in r ? icpHref(r.icpKey) : recordHref(args.object, r.streamId)}>{r.title || "Untitled"}</Link>
+              </li>
+            ))}
           </ul>
         </div>
       )}
@@ -277,7 +284,7 @@ function ReplaySummary({ replay, rule, ws }: { replay: ReplayShown; rule: RuleSh
 }
 
 /** Replay a proposal or a rule over the last two weeks, on request: a proposal keeps the result for its approver. */
-function Replay({ args, rule, ws, stored, label }: { args: { versionId: Id<"automationVersions"> } | { ruleId: Id<"automationRules"> }; rule: RuleShape; ws: Workspace; stored?: ReplayShown | null; label: string }) {
+function Replay({ args, rule, ws, stored, label }: { args: { versionId: Id<"automationVersions"> | Id<"configEntries"> } | { ruleId: Id<"automationRules"> }; rule: RuleShape; ws: Workspace; stored?: ReplayShown | null; label: string }) {
   const replay = useAction(api.automations.replay);
   const [result, setResult] = useState<ReplayShown | null>(null);
   const [busy, setBusy] = useState(false);
@@ -329,7 +336,7 @@ function Proposals({ ws }: { ws: Workspace }) {
   const data = useQuery(api.automations.proposals);
   const approve = useMutation(api.automations.approve);
   const reject = useMutation(api.automations.reject);
-  const [rejecting, setRejecting] = useState<Id<"automationVersions"> | null>(null);
+  const [rejecting, setRejecting] = useState<Id<"automationVersions"> | Id<"configEntries"> | null>(null);
   const [busy, setBusy] = useState(false);
   if (!data?.open.length) return null;
   async function run(fn: () => Promise<unknown>, done: string) {
@@ -386,6 +393,7 @@ function Proposals({ ws }: { ws: Workspace }) {
 
 function RuleDetail({ rule, ws, onClose }: { rule: Rule; ws: Workspace; onClose: () => void }) {
   const setStatus = useMutation(api.automations.setStatus);
+  const runNow = useMutation(api.automations.runIcpNow);
   const remove = useMutation(api.automations.remove);
   const [confirmDialog, ask] = useConfirm();
   const [editing, setEditing] = useState(false);
@@ -408,6 +416,10 @@ function RuleDetail({ rule, ws, onClose }: { rule: Rule; ws: Workspace; onClose:
         <div className="flex flex-wrap items-start justify-between gap-3">
           <h2 className="min-w-0 font-medium">{rule.name}</h2>
           <div className="flex shrink-0 flex-wrap gap-2">
+            {rule.object === "icp" && <button type="button" className={btn} disabled={busy || rule.status !== "active"} onClick={() => void run(async () => {
+              const { count } = await runNow({ ruleId: rule.id });
+              void toast.success(count ? `Started ${count} ICP ${count === 1 ? "run" : "runs"}.` : "No active ICPs match this rule.");
+            })}>Run now</button>}
             <button type="button" className={btn} onClick={() => setEditing(!editing)}>{editing ? "Close editor" : "Edit"}</button>
             <button type="button" disabled={busy} className={btn} onClick={() => void run(() => setStatus({ id: rule.id, status: rule.status === "active" ? "paused" : "active" }))}>
               {rule.status === "active" ? "Pause" : "Resume"}
@@ -422,7 +434,7 @@ function RuleDetail({ rule, ws, onClose }: { rule: Rule; ws: Workspace; onClose:
           <dt className="text-muted-foreground">Version</dt><dd>{rule.version || "Before versions"}{rule.createdBy !== rule.actsAs ? ` · written by ${rule.createdBy}` : ""}</dd>
           <dt className="text-muted-foreground">Last run</dt><dd>{lastRunText(rule)}</dd>
           {rule.nextSlotAt ? <><dt className="text-muted-foreground">Next run</dt><dd>{when(rule.nextSlotAt)}</dd></> : null}
-          {rule.lastSlot ? <><dt className="text-muted-foreground">Last slot</dt><dd>{when(rule.lastSlot.at)}: {rule.lastSlot.runs} record{rule.lastSlot.runs === 1 ? "" : "s"}{rule.lastSlot.done ? "" : ", in progress"}{rule.lastSlot.note ? ` (${rule.lastSlot.note})` : ""}</dd></> : null}
+          {rule.lastSlot ? <><dt className="text-muted-foreground">Last slot</dt><dd>{when(rule.lastSlot.at)}: {rule.lastSlot.runs} {rule.object === "icp" ? "ICP" : "record"}{rule.lastSlot.runs === 1 ? "" : "s"}{rule.lastSlot.done ? "" : ", in progress"}{rule.lastSlot.note ? ` (${rule.lastSlot.note})` : ""}</dd></> : null}
           {rule.recipe ? <><dt className="text-muted-foreground">From</dt><dd>Customization {rule.recipe.id} v{rule.recipe.version}</dd></> : null}
         </dl>
         <FlowCanvas scenario={{ id: `automation-${rule.id}`, title: rule.name, nodes: ruleNodes(rule, ws) }} height={220} />
@@ -432,6 +444,7 @@ function RuleDetail({ rule, ws, onClose }: { rule: Rule; ws: Workspace; onClose:
           : <Replay args={{ ruleId: rule.id }} rule={rule} ws={ws} label="Replay the last two weeks" />}
       </section>
       {editing && <Builder ws={ws} initial={rule} onDone={() => setEditing(false)} />}
+      <RuleHistory ruleId={rule.id} ws={ws} />
       <section className="border border-border bg-card p-4">
         <h2 className="text-xs font-medium text-muted-foreground">Runs</h2>
         <Runs ruleId={rule.id} ws={ws} object={rule.object} />
@@ -485,25 +498,30 @@ function Runs({ ruleId, ws, object }: { ruleId: Id<"automationRules">; ws: Works
     return relativeDateText(value) ?? (typeof value === "boolean" ? (value ? "Yes" : "No") : f?.options?.find((x) => x.value === value)?.label ?? String(value ?? "empty"));
   };
   if (rows === undefined) return <LoadingRows count={1} height="h-8" />;
-  if (!rows.length) return <p className="mt-2 text-xs text-muted-foreground">No runs yet. A run appears when a record changes the way the trigger says.</p>;
+  if (!rows.length) return <p className="mt-2 text-xs text-muted-foreground">No runs yet.{object !== "icp" && " A run appears when a record changes the way the trigger says."}</p>;
   return (
     <div className="mt-2 overflow-x-auto">
       <table className="w-full min-w-[640px] text-xs" data-testid="automation-runs">
         <thead className="text-left text-muted-foreground">
-          <tr><th className="py-1 pr-3">When</th><th className="pr-3">Record</th><th className="pr-3">Trigger</th><th className="pr-3">Conditions</th><th className="pr-3">Actions</th><th>Status</th></tr>
+          <tr><th className="py-1 pr-3">When</th><th className="pr-3">{object === "icp" ? "ICP" : "Record"}</th><th className="pr-3">Trigger</th><th className="pr-3">Conditions</th><th className="pr-3">Actions</th><th>Status</th></tr>
         </thead>
         <tbody>
           {rows.map((r) => (
             <tr key={r.id} className="border-t border-border/60 align-top">
               <td className="py-1 pr-3 whitespace-nowrap">{when(r.createdAt)}</td>
-              <td className="pr-3">{r.title ? <Link className="underline" href={recordHref(r.object, r.recordId ?? r.streamId)}>{r.title}</Link> : "Hidden record"}</td>
+              <td className="pr-3">
+                {r.icpKey ? <Link className="underline" href={icpHref(r.icpKey)}>{r.title}</Link>
+                  : r.title && r.streamId ? <Link className="underline" href={recordHref(r.object, r.recordId ?? r.streamId)}>{r.title}</Link>
+                  : "Hidden record"}
+              </td>
               <td className="pr-3">{r.change ? `${o?.fields.find((x) => x.apiName === r.change?.field)?.label ?? r.change.field}: ${label(r.change.field, r.change.from)} → ${label(r.change.field, r.change.to)}` : r.event === "schedule" && r.triggeredAt ? `Schedule, ${when(r.triggeredAt)}` : EVENTS[r.event] ?? r.event}{r.depth ? ` (from a rule, depth ${r.depth})` : ""}</td>
               <td className="pr-3">{r.matched ? "Met" : r.reason ?? "Not met"}</td>
               <td className="pr-3">
                 {r.steps.map((s, i) => (
                   // A step in an If's branch sits under it: its ref has a branch for each If it is in.
                   <div key={i} style={{ paddingLeft: `${((s.ref ?? "").split(".").length - 1) * 6}px` }} data-testid={s.kind === "if" ? "automation-run-if" : undefined}>
-                    {ACTION_TITLES[s.kind as Action["kind"]] ?? s.kind}{s.branch ? `, ${s.branch === "then" ? "then" : "otherwise"}` : ""}: {s.status}{s.detail ? ` (${s.detail})` : ""}
+                    {r.icpKey && s.kind === "call_method" ? "Import people" : ACTION_TITLES[s.kind as Action["kind"]] ?? s.kind}{s.branch ? `, ${s.branch === "then" ? "then" : "otherwise"}` : ""}: {s.status}{s.detail ? ` (${s.detail})` : ""}
+                    {s.importJobId && <> · <Link className="underline" href={`/dashboard/imports/${s.importJobId}`}>Open import</Link></>}
                     {s.streamId ? <> · <Link className="underline" href={recordHref("task", s.streamId)}>open</Link></> : null}
                   </div>
                 ))}
@@ -512,7 +530,7 @@ function Runs({ ruleId, ws, object }: { ruleId: Id<"automationRules">; ws: Works
                 {r.status}
                 {r.status === "waiting" && r.resumeAt ? <span className="text-muted-foreground"> until {when(r.resumeAt)}</span> : null}
                 {r.status === "done" && r.triggeredAt && r.finishedAt ? <span className="text-muted-foreground" data-delay-ms={r.finishedAt - r.triggeredAt}> in {((r.finishedAt - r.triggeredAt) / 1000).toFixed(1)} s</span> : null}
-                {r.status === "failed" && !r.steps.some((s) => s.status === "failed" && s.actionClaimedAt !== undefined) && (
+                {r.status === "failed" && (r.object === "icp" || !r.steps.some((s) => s.status === "failed" && s.actionClaimedAt !== undefined)) && (
                   <button type="button" className={`${btn} ml-2`} onClick={() => void retry({ runId: r.id }).catch((e: unknown) => toast.error(getErrorMessage(e)))}>Retry</button>
                 )}
               </td>
@@ -733,8 +751,43 @@ function ObjectMethodStep({ step, methods, onChange }: { step: MethodStep; metho
   );
 }
 
+function ImportPeopleStep({ step, ws, icpKeys, onChange }: { step: MethodStep; ws: Workspace; icpKeys: readonly string[]; onChange: (step: MethodStep) => void }) {
+  const raw = step.args ?? {};
+  const includeBuyer = raw.includeBuyer !== false;
+  const review = raw.review === "add" ? "add" : "hold";
+  const personas = Array.isArray(raw.personas) ? raw.personas.filter((id): id is string => typeof id === "string") : [];
+  const options = ws.personas.filter((p) => icpKeys.includes(p.icp) || personas.includes(p.key));
+  const missing = personas.filter((id) => !options.some((p) => p.key === id));
+  const change = (patch: { includeBuyer?: boolean; review?: "hold" | "add"; personas?: string[] }) =>
+    onChange({ ...step, args: { includeBuyer, review, personas, ...patch } });
+  return (
+    <fieldset className="min-w-0 space-y-2">
+      <legend className="font-medium">Import people</legend>
+      <label className="flex items-center gap-2">
+        <input type="checkbox" checked={includeBuyer} onChange={(e) => change({ includeBuyer: e.target.checked })} /> Include the ICP’s buyer
+      </label>
+      {(options.length > 0 || missing.length > 0) && (
+        <fieldset className="space-y-1">
+          <legend className="text-xs text-muted-foreground">Personas</legend>
+          {[...options.map((p) => ({ key: p.key, label: `${ws.icps.find((i) => i.key === p.icp)?.name ?? p.icp} · ${p.name}` })),
+            ...missing.map((key) => ({ key, label: `Deleted persona (${key})` }))].map(({ key, label }) => (
+            <label key={key} className="flex items-center gap-2">
+              <input type="checkbox" checked={personas.includes(key)} onChange={(e) => change({ personas: e.target.checked ? [...personas, key] : personas.filter((id) => id !== key) })} />
+              {label}
+            </label>
+          ))}
+        </fieldset>
+      )}
+      {!includeBuyer && personas.length === 0 && <p className="text-xs text-muted-foreground">Include the buyer or choose at least one persona.</p>}
+      <SelectField aria-label="Review mode" value={review} onValueChange={(value) => change({ review: value === "add" ? "add" : "hold" })}
+        options={[{ value: "hold", label: "Hold for review" }, { value: "add", label: "Add directly" }]} />
+    </fieldset>
+  );
+}
+
 /** A rule's steps in order, each editable; an If holds two more lists, Then and Otherwise, down to IF_DEPTH Ifs. */
-function StepList({ steps, onChange, ws, o, depth }: { steps: readonly RuleStep[]; onChange: (s: RuleStep[]) => void; ws: Workspace; o: ObjectInfo | undefined; depth: number }) {
+function StepList({ steps, onChange, ws, o, depth, icpKeys }: { steps: readonly RuleStep[]; onChange: (s: RuleStep[]) => void; ws: Workspace; o: ObjectInfo | undefined; depth: number; icpKeys?: readonly string[] }) {
+  const icp = icpKeys !== undefined;
   const fieldOf = (apiName: string) => o?.fields.find((f) => f.apiName === apiName);
   const editable = (o?.fields ?? []).filter((f) => f.apiName !== "ownerId" && f.type !== "formula");
   const createTarget = ws.objects.find((x) => x.canCreate)?.apiName;
@@ -742,7 +795,7 @@ function StepList({ steps, onChange, ws, o, depth }: { steps: readonly RuleStep[
   const dates = (o?.fields ?? []).filter((f) => f.type === "date" || f.type === "datetime");
   const set = (i: number, a: RuleStep) => onChange(steps.map((x, j) => (j === i ? a : x)));
   // A rule doesn't change a company or a person (lib/automations.ts actionProblem).
-  const writes = !isRegisterAutomationObject(o?.apiName ?? "");
+  const writes = !icp && !isRegisterAutomationObject(o?.apiName ?? "");
   return (
     <div className="space-y-2">
       {steps.map((a, i) => (
@@ -758,7 +811,9 @@ function StepList({ steps, onChange, ws, o, depth }: { steps: readonly RuleStep[
             </>
           )}
           {a.kind === "create_record" && <CreateRecordEditor step={a} ws={ws} onChange={(next) => set(i, next)} />}
-          {a.kind === "call_method" && <ObjectMethodStep step={a} methods={methods} onChange={(next) => set(i, next)} />}
+          {a.kind === "call_method" && (icp
+            ? <ImportPeopleStep step={a} ws={ws} icpKeys={icpKeys} onChange={(next) => set(i, next)} />
+            : <ObjectMethodStep step={a} methods={methods} onChange={(next) => set(i, next)} />)}
           {a.kind === "create_task" && (
             <>
               <span>Create a task</span>
@@ -791,14 +846,14 @@ function StepList({ steps, onChange, ws, o, depth }: { steps: readonly RuleStep[
               <span>Post to Slack</span>
               <SelectField aria-label="Slack channel" value={a.channel} onValueChange={(v) => set(i, { ...a, channel: v })}
                 options={[{ value: "", label: "Channel…" }, ...ws.slackChannels.map((c) => ({ value: c, label: `#${c}` }))]} />
-              <input aria-label="Slack message" className={`${input} min-w-0 flex-1`} value={a.message} onChange={(e) => set(i, { ...a, message: e.target.value })} placeholder="{record} moved to {stage}" />
+              <input aria-label="Slack message" className={`${input} min-w-0 flex-1`} value={a.message} onChange={(e) => set(i, { ...a, message: e.target.value })} placeholder={icp ? "{record} import started" : "{record} moved to {stage}"} />
             </>
           )}
           {a.kind === "notify_email" && (
             <>
               <span>Email</span>
               <SelectField aria-label="Email to" value={a.to.kind === "member" ? a.to.userId : ""} onValueChange={(v) => set(i, { ...a, to: v ? { kind: "member", userId: v as Id<"users"> } : { kind: "record_owner" } })}
-                options={[{ value: "", label: "The record’s owner" }, ...ws.members.map((m) => ({ value: m.id, label: m.name }))]} />
+                options={[{ value: "", label: icp ? "Choose a member" : "The record’s owner" }, ...ws.members.map((m) => ({ value: m.id, label: m.name }))]} />
               <input aria-label="Email subject" className={`${input} min-w-0`} value={a.subject} onChange={(e) => set(i, { ...a, subject: e.target.value })} placeholder="Subject" />
               <input aria-label="Email message" className={`${input} min-w-0 flex-1`} value={a.message} onChange={(e) => set(i, { ...a, message: e.target.value })} placeholder="{record} needs you" />
             </>
@@ -816,21 +871,26 @@ function StepList({ steps, onChange, ws, o, depth }: { steps: readonly RuleStep[
       ))}
       <div className="flex flex-wrap gap-2">
         {writes && <button type="button" className={btn} onClick={() => onChange([...steps, { kind: "set_field", field: "", value: null }])}>Set a field</button>}
-        <button type="button" className={btn} onClick={() => onChange([...steps, { kind: "create_task", subject: "Follow up on {record}", dueInDays: 2, owner: { kind: "record_owner" } }])}>Create a task</button>
-        {createTarget && <button type="button" className={btn} onClick={() => onChange([...steps, { kind: "create_record", object: o?.canCreate ? o.apiName : createTarget, values: {} }])}>Create a record</button>}
-        {methods.length > 0 && <button type="button" className={btn} onClick={() => onChange([...steps, { kind: "call_method", method: methods[0].name, args: {} }])}>Run an object method</button>}
+        {!icp && <button type="button" className={btn} onClick={() => onChange([...steps, { kind: "create_task", subject: "Follow up on {record}", dueInDays: 2, owner: { kind: "record_owner" } }])}>Create a task</button>}
+        {!icp && createTarget && <button type="button" className={btn} onClick={() => onChange([...steps, { kind: "create_record", object: o?.canCreate ? o.apiName : createTarget, values: {} }])}>Create a record</button>}
+        {icp && !steps.some((a) => a.kind === "call_method") && (
+          <button type="button" className={btn} onClick={() => onChange([...steps, { kind: "call_method", method: "importPeople" }])}>Import people</button>
+        )}
+        {!icp && methods.length > 0 && <button type="button" className={btn} onClick={() => onChange([...steps, { kind: "call_method", method: methods[0].name, args: {} }])}>Run an object method</button>}
         {writes && o?.fields.some((f) => f.apiName === "ownerId") && ws.members.length > 0 && (
           <button type="button" className={btn} onClick={() => onChange([...steps, { kind: "assign_owner", owner: { kind: "round_robin", userIds: [] } }])}>Assign an owner</button>
         )}
-        <button type="button" className={btn} onClick={() => onChange([...steps, { kind: "wait", days: 2 }])}>Wait</button>
+        {!icp && <button type="button" className={btn} onClick={() => onChange([...steps, { kind: "wait", days: 2 }])}>Wait</button>}
         {ws.slackChannels.length > 0 && (
           <button type="button" className={btn} onClick={() => onChange([...steps, { kind: "notify_slack", channel: ws.slackChannels[0], message: "{record}" }])}>Post to Slack</button>
         )}
-        <button type="button" className={btn} onClick={() => onChange([...steps, { kind: "notify_email", to: { kind: "record_owner" }, subject: "{record}", message: "" }])}>Email a member</button>
-        {ws.webhooks.length > 0 && (
+        {(!icp || ws.members.length > 0) && <button type="button" className={btn} onClick={() => onChange([...steps, {
+          kind: "notify_email", to: icp ? { kind: "member", userId: ws.members[0].id } : { kind: "record_owner" }, subject: "{record}", message: "",
+        }])}>Email a member</button>}
+        {!icp && ws.webhooks.length > 0 && (
           <button type="button" className={btn} onClick={() => onChange([...steps, { kind: "call_webhook", endpointId: ws.webhooks[0].id }])}>Call a webhook</button>
         )}
-        {depth < IF_DEPTH && (
+        {!icp && depth < IF_DEPTH && (
           <button type="button" className={btn} onClick={() => onChange([...steps, { kind: "if", conditions: [{ field: "", op: "eq", value: null }], then: [] }])}>If…</button>
         )}
       </div>
@@ -882,15 +942,19 @@ function Builder({ ws, initial, onDone }: { ws: Workspace; initial?: Rule; onDon
   const fieldOf = (apiName: string) => o?.fields.find((f) => f.apiName === apiName);
 
   const register = isRegisterAutomationObject(object);
+  const icp = object === "icp";
   const reset = (next: string) => {
     setObject(next);
     setMatch("id");
-    if (isRegisterAutomationObject(next) && (kind === "created" || kind === "schedule")) setKind("updated");
+    if (next === "icp") {
+      setKind("schedule");
+      setTime("06:00");
+    } else if (isRegisterAutomationObject(next) && (kind === "created" || kind === "schedule")) setKind("updated");
     setField("");
     setFrom("");
     setTo("");
     setConditions([]);
-    setActions([]);
+    setActions(next === "icp" ? [{ kind: "call_method", method: "importPeople" }] : []);
   };
 
   const minute = (() => {
@@ -907,6 +971,8 @@ function Builder({ ws, initial, onDone }: { ws: Workspace; initial?: Rule; onDon
   const conditionList: Condition[] = conditions.filter((c) => c.field).map((c) => ({
     field: c.field, op: c.op, ...(c.op === "empty" || c.op === "notEmpty" ? {} : { value: Array.isArray(c.value) ? c.value : parseValue(fieldOf(c.field), c.value) }),
   }));
+  const icpKeys = icp ? matchingIcps(ws.icps.map((i) => ({ ...i, active: true })), conditionList).map((i) => i.key) : undefined;
+  const validImport = !icp || !actions.some((a) => a.kind === "call_method" && !importPeopleArgs(a.args));
   const draft: RuleShape = { object, trigger, conditions: conditionList, actions: withoutBlankConditions(actions) as Action[] };
 
   async function save() {
@@ -914,7 +980,7 @@ function Builder({ ws, initial, onDone }: { ws: Workspace; initial?: Rule; onDon
     try {
       // A person's own change is approved as it is saved: they act as the admin who decides.
       await propose({ ...(initial ? { ruleId: initial.id } : {}), name, ...draft, conditions: conditionList, actions: draft.actions as Action[] });
-      void toast.success(initial ? "Rule saved." : "Rule saved. It acts on changes from now on.");
+      void toast.success(initial || icp ? "Rule saved." : "Rule saved. It acts on changes from now on.");
       onDone();
     } catch (cause) {
       void toast.error(getErrorMessage(cause));
@@ -927,23 +993,22 @@ function Builder({ ws, initial, onDone }: { ws: Workspace; initial?: Rule; onDon
     : <ValueInput label={label} field={fieldOf(field)} value={x} onChange={set} />;
 
   return (
-    <form className="space-y-3 border border-border bg-card p-4" data-testid="automation-builder" onSubmit={(e) => { e.preventDefault(); if (!busy && name.trim() && actions.length) void save(); }}>
+    <form className="space-y-3 border border-border bg-card p-4" data-testid="automation-builder" onSubmit={(e) => { e.preventDefault(); if (!busy && name.trim() && actions.length && validImport) void save(); }}>
       <h2 className="font-medium">{initial ? `Change ${initial.name}` : "New rule"}</h2>
       <input aria-label="Rule name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Name, e.g. Proposal follow-up" className={`${input} w-full`} />
 
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <span className="text-muted-foreground">When a</span>
         <SelectField aria-label="Object" value={object} onValueChange={reset}
-          options={ws.objects.map((x) => ({ value: x.apiName, label: x.label }))} />
+          options={[...ws.objects.map((x) => ({ value: x.apiName, label: x.label })), { value: "icp", label: "ICP" }]} />
         <SelectField aria-label="Trigger" value={kind} onValueChange={(v) => setKind(v as Trigger["kind"])}
           options={[
             // Canon doesn't record a company or a person being added, nor lists them for a schedule (convex/automations.ts checkRule).
-            ...(register ? [] : [{ value: "created", label: "is created" }]),
-            { value: "updated", label: "has a field change" },
-            { value: "deleted", label: "is deleted" },
+            ...(register || icp ? [] : [{ value: "created", label: "is created" }]),
+            ...(icp ? [] : [{ value: "updated", label: "has a field change" }, { value: "deleted", label: "is deleted" }]),
             ...(register ? [] : [{ value: "schedule", label: "matches, on a schedule" }]),
-            { value: "manual", label: "is run by someone, from its page" },
-            { value: "webhook", label: "is named by a signed webhook" },
+            { value: "manual", label: icp ? "runs on request" : "is run by someone, from its page" },
+            ...(icp ? [] : [{ value: "webhook", label: "is named by a signed webhook" }]),
           ]} />
         {kind === "webhook" && (
           <>
@@ -982,7 +1047,34 @@ function Builder({ ws, initial, onDone }: { ws: Workspace; initial?: Rule; onDon
         )}
       </div>
 
-      <div className="space-y-2 text-sm">
+      {icp ? (
+        <div className="space-y-2 text-sm">
+          <p className="text-xs text-muted-foreground">Runs on each matching active ICP. With no conditions it runs on every active ICP.</p>
+          {conditions.map((c, i) => {
+            const ids = Array.isArray(c.value) ? c.value.map(String) : c.value ? [c.value] : [];
+            const options = [...ws.icps.map(({ key, name }) => ({ value: key, label: name })),
+              ...ids.filter((id) => !ws.icps.some((icp) => icp.key === id)).map((id) => ({ value: id, label: `Deleted ICP (${id})` }))];
+            const set = (op: string, value: string | string[]) => setConditions(conditions.map((x, j) => i === j ? { field: "id", op, value } : x));
+            return (
+              <div key={i} className="flex flex-wrap items-start gap-2">
+                <SelectField aria-label="ICP condition operator" value={c.op}
+                  options={[{ value: "eq", label: "ICP is" }, { value: "in", label: "ICP is one of" }]}
+                  onValueChange={(op) => set(op, op === "eq" ? ids[0] ?? "" : ids)} />
+                {c.op === "eq"
+                  ? <SelectField aria-label="ICP" value={ids[0] ?? ""} onValueChange={(key) => set("eq", key)} options={[{ value: "", label: "Choose an ICP" }, ...options]} />
+                  : <fieldset className="space-y-1">
+                    <legend className="sr-only">Matching ICPs</legend>
+                    {options.map(({ value, label }) => <label key={value} className="flex items-center gap-2">
+                      <input type="checkbox" checked={ids.includes(value)} onChange={(e) => set("in", e.target.checked ? [...ids, value] : ids.filter((id) => id !== value))} />{label}
+                    </label>)}
+                  </fieldset>}
+                <button type="button" className={btn} onClick={() => setConditions(conditions.filter((_, j) => j !== i))}>Remove</button>
+              </div>
+            );
+          })}
+          {ws.icps.length > 0 && <button type="button" className={btn} onClick={() => setConditions([...conditions, { field: "id", op: "eq", value: "" }])}>Add ICP condition</button>}
+        </div>
+      ) : <div className="space-y-2 text-sm">
         <div className="text-xs text-muted-foreground">{kind === "schedule" ? "Each time, for every record that matches (at most 500 a run)" : kind === "manual" || kind === "webhook" ? "Only if the record matches" : "Only if the record (after the change) matches"}</div>
         {conditions.map((c, i) => (
           <div key={i} className="flex flex-wrap items-center gap-2">
@@ -997,20 +1089,58 @@ function Builder({ ws, initial, onDone }: { ws: Workspace; initial?: Rule; onDon
           </div>
         ))}
         <button type="button" className={btn} onClick={() => setConditions([...conditions, { field: "", op: "eq", value: "" }])}>Add condition</button>
-      </div>
+      </div>}
 
       <div className="space-y-2 text-sm">
         <div className="text-xs text-muted-foreground">Then, in order</div>
-        <StepList steps={actions} onChange={(next) => setActions(next as Action[])} ws={ws} o={o} depth={0} />
+        <StepList steps={actions} onChange={(next) => setActions(next as Action[])} ws={ws} o={o} depth={0} icpKeys={icpKeys} />
       </div>
 
       <div className="border-l-2 border-primary pl-2"><p className="text-sm" data-testid="automation-sentence">{sentence(draft, ws)}</p><Reach object={object} ws={ws} /></div>
       <FlowCanvas scenario={{ id: initial ? `automation-edit-${initial.id}` : "automation-draft", title: name || "New rule", nodes: ruleNodes(draft, ws) }} height={220} />
-      <DryRun label="Dry run: which records match now" args={{ object, trigger, conditions: conditionList }} />
+      <DryRun label={icp ? "Dry run: which ICPs match now" : "Dry run: which records match now"} args={{ object, trigger, conditions: conditionList }} />
       <div className="flex flex-wrap gap-2">
-        <button type="submit" disabled={busy || !name.trim() || !actions.length} className="bg-primary px-3 py-1 text-xs text-primary-foreground disabled:opacity-40">Save rule</button>
+        <button type="submit" disabled={busy || !name.trim() || !actions.length || !validImport} className="bg-primary px-3 py-1 text-xs text-primary-foreground disabled:opacity-40">Save rule</button>
         <button type="button" className={btn} onClick={onDone}>Cancel</button>
       </div>
     </form>
   );
+}
+
+function RuleHistory({ ruleId, ws }: { ruleId: Id<"automationRules">; ws: Workspace }) {
+  const detail = useQuery(api.automations.get, { id: ruleId });
+  const history = usePaginatedQuery(api.automations.historyPage, { id: ruleId }, { initialNumItems: 20 });
+  const revert = useMutation(api.automations.revert);
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (!detail) return null;
+  const versions = history.results;
+  const before = versions.find(v => String(v.version) === from) ?? versions[1] ?? versions[0];
+  const after = versions.find(v => String(v.version) === to) ?? versions[0];
+  return <section className="space-y-3 border border-border bg-card p-4" aria-label="History">
+    <h2 className="font-medium">History</h2>
+    {versions.map(v => <div key={v.id} className="flex flex-wrap items-center gap-2 text-xs">
+      <span>Version {v.version} · {v.author.name}{typeof v.via === "object" ? ` · agent · ${v.via.agent}` : ""} · {when(v.createdAt)} · {v.status === "approved" ? "live" : v.status === "proposed" ? "draft" : v.status === "rejected" ? "discarded" : "superseded"}</span>
+      <span>{v.note}</span>
+      {v.status !== "proposed" && v.version !== detail.version && <button className={btn} disabled={busy} onClick={async () => {
+        setBusy(true);
+        try { await revert({ id: ruleId, version: v.version, parent: detail.version }); void toast.success("Earlier version restored as a new version."); }
+        catch (cause) { void toast.error(getErrorMessage(cause)); } finally { setBusy(false); }
+      }}>Revert to version {v.version}</button>}
+    </div>)}
+    {history.status === "CanLoadMore" && <button className={btn} onClick={() => history.loadMore(20)}>Load older versions</button>}
+    {before && after && <>
+      <div className="flex gap-2">
+        <SelectField aria-label="Compare from version" value={String(before.version)} onValueChange={setFrom} options={versions.map(v => ({ value: String(v.version), label: `Version ${v.version}` }))} />
+        <SelectField aria-label="Compare to version" value={String(after.version)} onValueChange={setTo} options={versions.map(v => ({ value: String(v.version), label: `Version ${v.version}` }))} />
+      </div>
+      <DiffView text={unifiedDiff(JSON.stringify(before.spec, null, 2), JSON.stringify(after.spec, null, 2), { file: "rule.json" })} />
+    </>}
+    <RuleDrafts ruleId={ruleId} ws={ws} />
+  </section>;
+}
+function RuleDrafts({ ruleId, ws }: { ruleId: Id<"automationRules">; ws: Workspace }) {
+  const proposals = useQuery(api.automations.proposals);
+  return <>{proposals?.open.filter(p => p.ruleId === ruleId).map(p => <div key={p.id} className="border-t border-border pt-2"><p className="text-xs">Draft version {p.version} · {p.author.name}</p><Changes row={p} ws={ws} /></div>)}</>;
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { offeringFromResearch } from "../convex/lib/offerings.ts";
+import { competitorFinding, offeringFromResearch, verifiedPricing, websiteRefreshPatch } from "../convex/lib/offerings.ts";
 import { resolveObjectDef, STANDARD_OBJECTS, coerce } from "../convex/lib/objects/registry.ts";
 
 const evidence = [{ url: "https://acme.example/", quote: "Acme schedules field crews." }];
@@ -37,4 +37,25 @@ test("signup research becomes an offering the registry accepts, with its quotes 
 test("research that found no company makes no offering", () => {
   assert.equal(offeringFromResearch({ domain: "acme.example" }), null);
   assert.equal(offeringFromResearch({ domain: "acme.example", companyFinding: { ...company, name: "  " } }), null);
+});
+
+test("a website refresh fills blanks, preserves zero, and includes receipts only for changed fields", () => {
+  const url = "https://atlas.example/plans";
+  const quote = "Plans start at USD 49 per month";
+  const findings = verifiedPricing({
+    startingPrice: { value: 4900, page: 0, quote },
+    billingPeriod: { value: "month", page: 0, quote },
+    pricingModel: { value: "seat", page: 0, quote },
+    pricingNotes: { value: "Discount available", page: 0, quote: "Discount available" },
+  }, [{ url, text: quote }]);
+  findings.competitors = competitorFinding([{ name: "Rival\n A", url: "https://www.rival.example/" }]);
+  const existing = { name: "Atlas", summary: "Original summary", startingPrice: 0, billingPeriod: " ", competitors: "Manual rival", customers: "Existing customer" };
+  const fill = websiteRefreshPatch(existing, findings, false);
+  assert.deepEqual(fill.values, { billingPeriod: "month" });
+  assert.deepEqual(fill.evidenceByField, { billingPeriod: `"${quote}" (${url})` });
+
+  const overwrite = websiteRefreshPatch(existing, findings, true);
+  assert.deepEqual(overwrite.values, { startingPrice: 4900, billingPeriod: "month", competitors: "Rival A (rival.example)" });
+  assert.match(overwrite.evidenceByField.competitors!, /Market competitor discovery:\nRival A \(rival\.example\)/);
+  assert.deepEqual(websiteRefreshPatch({ ...existing, ...overwrite.values }, findings, true), { values: {}, evidenceByField: {} });
 });

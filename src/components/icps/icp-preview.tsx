@@ -3,15 +3,15 @@
 /**
  * The ICP workspace's right pane: what the selected ICP, segment or persona
  * holds right now (companies in the CRM, the market behind it, its people)
- * and the one action that grows it, without leaving the page.
+ * and its auto-import, without leaving the page.
  */
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useAction } from "convex/react";
-import { Loader2, Plus } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { AccountRow } from "../../../convex/lib/recordContract";
-import { AddRecordsDialog } from "@/components/crm/add-records-dialog";
+import { AutoImport } from "@/components/icps/auto-import";
 import { useObjectLabels } from "@/components/records/object-labels";
 import { getErrorMessage } from "@/lib/utils";
 
@@ -20,6 +20,7 @@ export type PreviewTarget = {
   kind: "icp" | "segment" | "persona";
   name: string;
   icpId: string;
+  icpName: string;
   icpActive: boolean;
   /** The ICP's own query: used when the ICP is off and has no scored accounts to filter by. */
   icpQuery: string;
@@ -29,18 +30,16 @@ export type PreviewTarget = {
 
 const label = "text-xs text-muted-foreground";
 
-export function IcpPreview({ target, accounts, people, market, canEdit }: {
+export function IcpPreview({ target, accounts, people, market }: {
   target: PreviewTarget;
   accounts: number | undefined;
   people: number | undefined;
   market: number | null;
-  canEdit: boolean;
 }) {
   const names = useObjectLabels();
   const list = useAction(api.records.list);
   const [rows, setRows] = useState<AccountRow[] | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
-  const [fill, setFill] = useState(false);
   // An active ICP scores its accounts (icpIds), so filter by it; an inactive one is read from its query.
   const byIcp = target.icpActive;
   const lines = (byIcp ? target.lines : [target.icpQuery, ...target.lines]).filter((l) => l.trim());
@@ -68,7 +67,6 @@ export function IcpPreview({ target, accounts, people, market, canEdit }: {
 
   const accountsLabel = names("account")!.pluralLabel;
   const inCrm = accounts ?? null;
-  const missing = target.kind === "icp" && market !== null && inCrm !== null ? Math.max(0, market - inCrm) : null;
   const href = `/dashboard/accounts?${new URLSearchParams({ ...(byIcp ? { icp: target.icpId } : {}), ...(lines.length ? { line: lines.join(";") } : {}) })}`;
 
   return (
@@ -78,21 +76,7 @@ export function IcpPreview({ target, accounts, people, market, canEdit }: {
         {target.kind === "persona" ? <Stat title="People" value={people ?? null} /> : <Stat title="In the market" value={market} approx />}
       </div>
 
-      {canEdit && (
-        <div className="grid gap-1.5 border border-primary/40 bg-primary/5 p-3">
-          <p className="text-sm">
-            {target.kind === "persona"
-              ? `Find buyers at this ICP's ${accountsLabel.toLowerCase()}, using the ICP's buyer definition.`
-              : missing
-                ? <>About <b className="tabular-nums">{missing.toLocaleString()}</b> {accountsLabel.toLowerCase()} match and aren&apos;t in your CRM yet.</>
-                : `Find more ${accountsLabel.toLowerCase()} that match, and their buyers.`}
-          </p>
-          <button type="button" onClick={() => setFill(true)} className="inline-flex items-center justify-center gap-1.5 bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/85">
-            <Plus className="size-3" />{target.kind === "persona" ? "Find people" : `Add ${accountsLabel.toLowerCase()} and people`}
-          </button>
-          <p className="text-[11px] text-muted-foreground">Uses this ICP&apos;s definition. Nothing is added until you review it.</p>
-        </div>
-      )}
+      <AutoImport icpKey={target.icpId} icpName={target.icpName} icpActive={target.icpActive} />
 
       <div className="grid gap-1">
         <div className="flex items-baseline justify-between">
@@ -118,7 +102,6 @@ export function IcpPreview({ target, accounts, people, market, canEdit }: {
           </ul>
         )}
       </div>
-      {fill && <AddRecordsDialog open={fill} onOpenChange={setFill} icpId={target.icpId} object={target.kind === "persona" ? "contact" : "account"} />}
     </div>
   );
 }

@@ -4,16 +4,17 @@
  * This file adds the two things the generic layer does not: the ICPs page's view of them, and the first offering
  * made from what signup research found about the workspace's own company.
  */
-import { ConvexError } from "convex/values";
-import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { ConvexError, v } from "convex/values";
+import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
-import { getCurrentUser, requireUser } from "./lib";
-import { accessFor, recordVisible, requireWriteAccess } from "./permissions";
+import { agentClientOf, currentMemberInOrg, getCurrentUser, memberInOrg, requireUser } from "./lib";
+import { accessFor, principalAccess, recordVisible, requireWriteAccess } from "./permissions";
 import { may, withoutHidden, type Access } from "./lib/access";
 import { fromStored } from "./lib/objects/validators";
-import { requireWritable, saveAsCaller } from "./objects";
-import { offeringFromResearch } from "./lib/offerings";
-import type { MethodResult } from "./lib/objects/methods";
+import { GET_FOLD_CAP, requireWritable, saveAsCaller, view } from "./objects";
+import { offeringFromResearch, websiteRefreshArgs, websiteRefreshPatch } from "./lib/offerings";
+import { admitMethod, CORE_METHODS, type MethodResult } from "./lib/objects/methods";
+import type { AutomationMark } from "./lib/automations";
 
 /** Offerings the ICPs page shows. A workspace sells a handful; the generic list pages the rest. */
 const LISTED_MAX = 25;
@@ -102,5 +103,57 @@ export const fromResearch = mutation({
     if (result.status === "invalid") throw new ConvexError(result.errors.map((e) => e.message).join(" "));
     if (result.status !== "applied" || !result.id) throw new ConvexError("The offering could not be started.");
     return result.id;
+  },
+});
+
+async function websiteRefreshTarget(ctx: QueryCtx, args: {
+  id: string; orgId: Id<"organizations">; userId: Id<"users">; automation?: AutomationMark;
+}) {
+  const { orgId, userId, automation } = args;
+  const user = automation ? await memberInOrg(ctx, userId, orgId) : await currentMemberInOrg(ctx, orgId);
+  if (user?._id !== userId) return null;
+  const access = automation ? (await principalAccess(ctx, orgId, [userId]))?.[0] : await accessFor(ctx, user);
+  if (!access) return null;
+  const agent = automation ? "automation" : await agentClientOf(ctx);
+  const problem = admitMethod({ access, member: user, agent }, { object: "offering", decl: CORE_METHODS.offering.refreshFromWebsite });
+  if (problem) throw new ConvexError(problem);
+  const id = ctx.db.normalizeId("canonEntities", args.id);
+  const record = id && await view(ctx, orgId, id, GET_FOLD_CAP, new Map());
+  if (!record || record.object !== "offering" || !record.complete || record.lifecycle.status !== "active" || !await recordVisible(ctx, access, record)) return null;
+  return { user, access, record };
+}
+
+export const websiteRefreshInput = internalQuery({
+  args: websiteRefreshArgs,
+  handler: async (ctx, args) => {
+    const target = await websiteRefreshTarget(ctx, args);
+    if (!target) return null;
+    const { record } = target;
+    const text = (key: string) => typeof record.values[key] === "string" ? record.values[key].trim() : "";
+    const organization = await ctx.db.get(args.orgId);
+    return { website: text("website"), name: text("name"), category: text("category"), version: record.version, currency: organization?.defaultCurrency || "USD" };
+  },
+});
+
+export const saveWebsiteRefresh = internalMutation({
+  args: {
+    ...websiteRefreshArgs,
+    expectedVersion: v.number(),
+    findings: v.record(v.string(), v.object({ value: v.union(v.string(), v.number()), evidence: v.string() })),
+  },
+  handler: async (ctx, args): Promise<MethodResult> => {
+    const { id, expectedVersion } = args;
+    const target = await websiteRefreshTarget(ctx, args);
+    if (!target) return { status: "invalid", id, errors: [{ message: "Record not found" }] };
+    const { user, access, record } = target;
+    if (record.version !== expectedVersion) return { status: "conflict", id, version: record.version, errors: [{ message: "The offering changed while its website was being read. Try again." }] };
+    const { values, evidenceByField } = websiteRefreshPatch(record.values, args.findings, args.overwrite);
+    if (!Object.keys(values).length) return { status: "done", id, value: { connected: true, status: "unchanged", version: record.version } };
+    await requireWritable(ctx, user, access, "offering", "edit", undefined, values);
+    const result = await saveAsCaller(ctx, user, "offering", { op: "update", streamId: id, expectedVersion, values }, { evidenceByField, automation: args.automation });
+    if (result.status === "invalid") return { status: "invalid", id, errors: result.errors.map(({ field, message }) => ({ field, message })) };
+    if (result.status === "conflict") return { status: "conflict", id, version: result.version, errors: [{ message: "The offering changed while its website was being read. Try again." }] };
+    if (result.status === "proposed") throw new ConvexError("The offering refresh could not be saved directly");
+    return { status: "done", id, value: { connected: true, status: result.status === "applied" ? "found" : "unchanged", version: result.version } };
   },
 });

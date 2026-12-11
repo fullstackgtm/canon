@@ -76,8 +76,8 @@ export const providerCalls: string[] = [];
 export const serviceReads: string[] = [];
 const read = <T>(name: string, answer: T): T => (serviceReads.push(name), answer);
 
-const M = loadConvex(["objects.ts", "automations.ts", "records.ts", "dealCommittee.ts", "activityTargets.ts", "companyPeople.ts", "dealState.ts", "dealStateActions.ts", "dealPlays.ts", "canon.ts", "dealLineItems.ts", "associations.ts", "duplicates.ts", "recordMerges.ts", "moduleActivities.ts"], {
-  "lib.ts": (real) => ({ ...real, getCurrentUser: async () => signedIn.user, requireUser: async () => signedIn.user, agentClientOf: async () => signedIn.agent }),
+const M = loadConvex(["objects.ts", "automations.ts", "records.ts", "dealCommittee.ts", "activityTargets.ts", "companyPeople.ts", "dealState.ts", "dealStateActions.ts", "marketActions.ts", "offerings.ts", "dealPlays.ts", "canon.ts", "dealLineItems.ts", "associations.ts", "duplicates.ts", "recordMerges.ts", "moduleActivities.ts"], {
+  "lib.ts": (real) => ({ ...real, getCurrentUser: async () => signedIn.user, requireUser: async () => signedIn.user, currentMemberInOrg: async (_ctx: unknown, orgId: string) => signedIn.user?.orgId === orgId ? signedIn.user : null, agentClientOf: async () => signedIn.agent }),
   "records.ts": (real) => ({
     ...real,
     callerClient: (_ctx: unknown, caller: { access: Access }) => ({

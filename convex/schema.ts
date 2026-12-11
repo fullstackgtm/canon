@@ -1,3 +1,4 @@
+import * as configLedger from "./lib/configLedger/validators";
 import { networkProfile } from "./lib/linkedin/networkValidators";
 import { authTables } from "@convex-dev/auth/server";
 import { defineSchema, defineTable } from "convex/server";
@@ -4534,13 +4535,15 @@ export default defineSchema({
     nextSlotAt: v.optional(v.number()),
     slotRun: v.optional(v.object({ slot: v.number(), cursor: v.union(v.string(), v.null()), count: v.number(), done: v.boolean(), leaseUntil: v.number(), note: v.optional(v.string()) })),
     recipe: v.optional(provenanceValidator),
-    // The approved version in force (automationVersions); absent on a rule from before versions, which counts as 0.
+    // The published document version in force (configEntries; legacy automationVersions); absent on a rule from before versions, which counts as 0.
+    configStream: v.optional(v.string()),
     version: v.optional(v.number()),
     // The member the rule acts as: whoever approved its version in force. Absent: its creator, as before versions.
     actsAs: v.optional(v.id("users")),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
+    .index("by_orgId_and_configStream", ["orgId", "configStream"])
     .index("by_orgId_and_status", ["orgId", "status"])
     .index("by_status", ["status"])
     .index("by_status_and_nextSlotAt", ["status", "nextSlotAt"]),
@@ -4597,7 +4600,8 @@ export default defineSchema({
     ruleId: v.id("automationRules"),
     shard: v.number(),
     seq: v.number(),
-    streamId: v.id("canonEntities"),
+    streamId: v.optional(v.id("canonEntities")),
+    icpKey: v.optional(v.string()),
     object: v.string(),
     title: v.string(),
     event: v.string(),
@@ -4629,6 +4633,7 @@ export default defineSchema({
   })
     .index("by_ruleId_and_createdAt", ["ruleId", "createdAt"])
     .index("by_ruleId_and_slot_and_streamId", ["ruleId", "slot", "streamId"])
+    .index("by_ruleId_and_slot_and_icpKey", ["ruleId", "slot", "icpKey"])
     .index("by_ruleId_and_eventKey", ["ruleId", "eventKey"])
     .index("by_status_and_leaseUntil", ["status", "leaseUntil"])
     .index("by_status_and_resumeAt", ["status", "resumeAt"]),
@@ -5250,6 +5255,25 @@ export default defineSchema({
     labels: v.optional(objectValidators.objectLabels),
     updatedAt: v.number(),
   }).index("by_orgId_apiName", ["orgId", "apiName"]),
+
+  configEntries: defineTable({
+    orgId: v.id("organizations"), stream: configLedger.stream, seq: v.number(), version: v.optional(v.number()), decisionFor: v.optional(v.number()), parent: v.union(v.number(), v.null()),
+    body: configLedger.body, actor: configLedger.actor, changeSet: v.optional(v.string()), note: v.optional(v.string()),
+    restoredFrom: v.optional(v.number()), createdAt: v.number(),
+  }).index("by_orgId_stream_version", ["orgId", "stream.kind", "stream.key", "version"])
+    .index("by_orgId_stream_seq", ["orgId", "stream.kind", "stream.key", "seq"])
+    .index("by_orgId_stream_decisionFor", ["orgId", "stream.kind", "stream.key", "decisionFor"])
+    .index("by_orgId_kind_createdAt", ["orgId", "stream.kind", "createdAt"]),
+  configStreamHeads: defineTable({
+    orgId: v.id("organizations"), stream: configLedger.stream, seq: v.number(), latest: v.number(), live: v.union(v.number(), v.null()),
+    owner: v.union(v.object({ workspace: v.literal(true) }), v.object({ person: v.id("users") }), v.object({ role: v.string() })),
+  }).index("by_orgId_stream", ["orgId", "stream.kind", "stream.key"]),
+  configDrafts: defineTable({
+    orgId: v.id("organizations"), stream: configLedger.stream, version: v.number(), entryId: v.id("configEntries"), createdAt: v.number(),
+  }).index("by_orgId_stream_version", ["orgId", "stream.kind", "stream.key", "version"])
+    .index("by_orgId_kind_createdAt", ["orgId", "stream.kind", "createdAt"]),
+  automationConfigReplays: defineTable({ orgId: v.id("organizations"), entryId: v.id("configEntries"), replay: automation.replaySummaryValidator })
+    .index("by_entryId", ["entryId"]).index("by_orgId", ["orgId"]),
 
   // The ledger: one entry per changeset, the only state that cannot be
   // recomputed. `seq` is gap-free per (org, shard) and is the projector's
@@ -6201,7 +6225,8 @@ export default defineSchema({
     error: v.optional(v.string()),
     // Running totals for jobs whose parts finish in parallel (e.g. sweep batches).
     counters: v.optional(v.record(v.string(), v.number())),
-  }).index("by_orgId_and_startedAt", ["orgId", "startedAt"]),
+  }).index("by_orgId_and_startedAt", ["orgId", "startedAt"])
+    .index("by_orgId_and_kind_and_status_and_startedAt", ["orgId", "kind", "status", "startedAt"]),
 
   // Which workspace uploaded a CSV for import (csvImports.ts): a file is read only by its own org.
   csvUploads: defineTable({

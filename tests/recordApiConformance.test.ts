@@ -34,8 +34,27 @@ const PROJECT: OrgObjectExtension & { apiName: string } = {
 };
 
 let user = ADMIN;
-const FILES = ["ledgerFeed.ts", "objects.ts", "automations.ts", "records.ts", "deals.ts", "customObjects.ts", "permissions.ts", "canon.ts", "activityTargets.ts", "apiIdempotency.ts", "leadConversion.ts", "companyPeople.ts", "associations.ts", "recordMerges.ts", "moduleActivities.ts", "dealLineItems.ts"];
-const M = loadConvex(FILES, { "lib.ts": (real) => ({ ...real, getCurrentUser: async () => user, requireUser: async () => user, currentMemberInOrg: async (_ctx: unknown, orgId: string) => (user.orgId === orgId ? user : null) }) });
+const FILES = ["ledgerFeed.ts", "objects.ts", "automations.ts", "records.ts", "deals.ts", "customObjects.ts", "permissions.ts", "canon.ts", "activityTargets.ts", "apiIdempotency.ts", "leadConversion.ts", "companyPeople.ts", "associations.ts", "recordMerges.ts", "moduleActivities.ts", "dealLineItems.ts", "marketActions.ts", "offerings.ts"];
+const websitePriceQuote = "USD 49 per month";
+let websitePlanConnected = false;
+const M = loadConvex(FILES, {
+  "lib.ts": (real) => ({ ...real, getCurrentUser: async () => user, requireUser: async () => user, currentMemberInOrg: async (_ctx: unknown, orgId: string) => (user.orgId === orgId ? user : null) }),
+  "lib/llmResolver.ts": (real) => ({ ...real, resolveLlm: async () => websitePlanConnected ? { provider: "chatgpt", model: "fixture" } : null }),
+  "../engine/src/publicHttp.ts": (real) => ({
+    ...real,
+    publicHttpGet: async (url: string) => {
+      const html = { "https://atlas.example/": '<a href="/plans">Plans</a>', "https://atlas.example/plans": `<p>${websitePriceQuote}</p>` }[url];
+      assert.ok(html, `Unexpected capture: ${url}`);
+      return { finalUrl: url, status: 200, body: new TextEncoder().encode(html) };
+    },
+  }),
+  "../engine/src/llm.ts": (real) => ({
+    ...real,
+    forcedToolCall: async (_prompt: string, tool: string) => tool === "discover_competitors"
+      ? { competitors: [{ name: "Atlas plans", url: "https://plans.atlas.example" }, { name: "Rival A", url: "https://rival.example/" }] }
+      : { startingPrice: { value: 4900, page: 1, quote: websitePriceQuote }, pricingNotes: { value: "Discounts", page: 1, quote: "Discounts offered" } },
+  }),
+});
 
 // ---- the workspace ----
 
@@ -365,6 +384,24 @@ test("every described operation answers as the document says, through the real r
   await db.insert("researchSessions", { token: "conformance", domain: "atlas.example", status: "ready", invitedEmail: "a@x", createdAt: 1, claimedByOrgId: ORG, companyFinding: { name: "Atlas", summary: "Renewals software", evidence: [] } });
   const filled = await call(both, "post", "/records/offering/methods/fillFromResearch", { body: {} });
   assert.equal(filled.status, 201);
+  const offeringId = (filled.body as { id: string }).id;
+  const refresh = await call(both, "post", `/records/offering/${offeringId}/methods/refreshFromWebsite`, { body: { args: { overwrite: true } } });
+  assert.deepEqual([refresh.status, refresh.body], [200, { status: "done", id: offeringId, value: { connected: false } }]);
+  websitePlanConnected = true;
+  try {
+    const updated = await call(both, "post", `/records/offering/${offeringId}/methods/refreshFromWebsite`, { body: {} });
+    assert.deepEqual([updated.status, updated.body], [200, { status: "done", id: offeringId, value: { connected: true, status: "found", version: 2 } }]);
+    const history = db.rows("ledgerEntries").filter((entry) => entry.streamId === offeringId);
+    assert.equal(history.length, 2);
+    assert.deepEqual({ ...history[1]!.actor as object }, { kind: "user", id: ADMIN._id });
+    const entry = history[1]!.body as { assertions: Array<{ fieldId: string; value: unknown; evidence: string }> };
+    assert.deepEqual(Object.fromEntries(entry.assertions.map((fact) => [fact.fieldId, [fact.value, fact.evidence]])), {
+      startingPrice: [4900, `"${websitePriceQuote}" (https://atlas.example/plans)`],
+      competitors: ["Rival A (rival.example)", "Market competitor discovery:\nRival A (rival.example)"],
+    });
+  } finally {
+    websitePlanConnected = false;
+  }
   assert.equal((await call(both, "post", "/records/offering/methods/fillFromResearch", { body: {}, invalid: true })).status, 422);
 
   await call(both, "get", "/records/deal", { query: [["filter", "amount:gte:1000"]] });

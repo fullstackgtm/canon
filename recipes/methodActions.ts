@@ -83,6 +83,7 @@ function doneOutcome(label: string, value: unknown): { ok: boolean; message: str
   if (v.connected === false) return { ok: false, message: `${label} needs a connected ChatGPT plan: connect it in Integrations`, saved: false };
   if (typeof v.status !== "string") return null;
   if (v.status === "limit_reached") return { ok: false, message: typeof v.message === "string" ? v.message : `${label}: the lookup limit is reached`, saved: false };
+  if (v.status === "unchanged") return { ok: true, message: `${label}: nothing to change`, saved: false };
   if (v.status === "not_found") return { ok: true, message: `${label}: nothing found`, saved: false };
   if (v.status.startsWith("already_has_")) return { ok: true, message: `${label}: already filled in`, saved: false };
   if (v.status === "found") return { ok: true, message: `${label}: found`, saved: true };

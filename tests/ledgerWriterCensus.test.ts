@@ -99,3 +99,12 @@ test("a person's hold against a CRM is decided in lib/objects/write.ts, and the 
   assert.deepEqual(callers(/\b(heldFields|holdReads|reclaims)\(/g), sorted(RUNS_HOLDS), "run the hold through lib/objects/write.ts's writer, not beside it");
   assert.deepEqual(callers(/\bsettleFieldClaims\(/g), sorted(RECORDS_CLAIMS), "a CRM's disagreement is recorded by the writer that applied the hold");
 });
+
+test("configuration entries and heads have one writer", () => {
+  // This lexical census covers table-named writes. Id-only patch/delete and dynamic table names need review.
+  for (const file of sources("convex", "modules", "src")) {
+    if (file === "convex/lib/configLedger/writer.ts") continue;
+    const source = readFileSync(join(ROOT, file), "utf8");
+    assert.doesNotMatch(source, /\.(?:insert|patch|replace|delete)\(\s*["']config(?:Entries|StreamHeads|Drafts)["']/, file);
+  }
+});

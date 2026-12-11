@@ -54,6 +54,11 @@ test("a call on a record that passes admitRecord runs exactly when describe allo
       const w = world([{ id: ME, role, ...(capabilities ? { capabilities } : {}), rules }, { id: SETUP, role: "admin" }]);
       if (ownsDeal) await w.db.patch("deals:d", { primaryRepId: ME });
       const lead = object === "lead" ? await w.leadOf(OWNER) : null;
+      let offering: string | undefined;
+      if (key === "offering.refreshFromWebsite") {
+        w.as(SETUP);
+        offering = (await w.fn("objects.write", { object, values: { name: "Atlas", website: "https://atlas.example" } })).streamId;
+      }
       // undoMerge undoes a merge into the record: one an admin made first (a data precondition, not access).
       let mergeId: string | undefined;
       if (name === "undoMerge") {
@@ -72,7 +77,7 @@ test("a call on a record that passes admitRecord runs exactly when describe allo
       const named = ({ setRole: "contact", removeRole: "contact", findEmail: "account", findPhone: "account", linkAccount: "account", unlinkAccount: "account", makePrimaryAccount: "account" } as Record<string, string>)[name];
       if (named && !canSeeRecord(caller.access, named, true, null)) return;
       const allowed = (await w.describe(object)).methods.find((m: { name: string }) => m.name === name).allowed;
-      const id = object === "deal" ? DEAL : object === "account" ? "acc_1" : object === "lead" ? lead! : "con_1";
+      const id = offering ?? (object === "deal" ? DEAL : object === "account" ? "acc_1" : object === "lead" ? lead! : "con_1");
       const target = decl.target === "record" ? { id } : decl.target === "records" ? { ids: object === "account" ? ["acc_1", "acc_2"] : ["con_1", "con_2"] } : {};
       const args = ({
         logActivity: { kind: "note", values: { body: "Called" } }, setRole: { contactId: "con_1", role: "champion" }, removeRole: { contactId: "con_1" },
