@@ -3595,18 +3595,23 @@ async function activate(ctx: MutationCtx, pkg: Doc<"modulePackages">) {
  * the record service again, whole, and its `upgrade` job, if it declares one, is dirtied once (docs/modules.md,
  * "Upgrades"), the backfill a new version needs run once rather than on a schedule; and its jobs' failed keys run again.
  */
-export async function servesNewVersion(ctx: MutationCtx, orgId: Id<"organizations">, moduleId: string, m: ModuleManifest, previousManifest: ModuleManifest | null) {
+export async function servesNewVersion(ctx: MutationCtx, orgId: Id<"organizations">, moduleId: string, m: ModuleManifest, previousManifest: ModuleManifest | null, reinstalled = false) {
   await ensureActivityBaselines(ctx, orgId, moduleId, m, previousManifest);
   await invalidateActivatedJobLeases(ctx, orgId, moduleId, previousManifest);
   await rebuildProjection(ctx, orgId, moduleId, m);
   if (m.upgrade) await markDirty(ctx, orgId, moduleId, m, m.upgrade.job, upgradeKey(m));
   // Keys that failed under the old version run again under this one.
   await retryFailed(ctx, orgId, moduleId, m);
-  await startImports(ctx, orgId, moduleId, m);
+  await startImports(ctx, orgId, moduleId, m, reinstalled);
 }
 
-/** Start imports only once the manifest that names them serves. Progress survives later versions. */
-export async function startImports(ctx: MutationCtx, orgId: Id<"organizations">, moduleId: string, m: ModuleManifest) {
+/**
+ * Start imports only once the manifest that names them serves. Progress survives later versions. An import that stopped
+ * on an error stays stopped through upgrades and resumes. `retryStopped`: a person uninstalled the module and installed
+ * it again, their retry, so it runs again from where it stopped, keeping the docs it already copied (importDocs skips a
+ * key it holds).
+ */
+export async function startImports(ctx: MutationCtx, orgId: Id<"organizations">, moduleId: string, m: ModuleManifest, retryStopped = false) {
   // Rows a workspace import held for this module, until it was installed here (convex/workspaceImport.ts).
   if (await ctx.db.query("moduleHeldRows").withIndex("by_orgId_and_moduleId", (q) => q.eq("orgId", orgId).eq("moduleId", moduleId)).first()) {
     await ctx.scheduler.runAfter(0, internal.workspaceImport.restoreHeld, { orgId, moduleId, cursor: null });
@@ -3619,8 +3624,8 @@ export async function startImports(ctx: MutationCtx, orgId: Id<"organizations">,
   const progress = { ...pkg.imports };
   for (const { name } of names) {
     const state = progress[name];
-    if (state?.done || state?.error) continue;
-    progress[name] = state ?? { cursor: null, done: false };
+    if (state?.done || (state?.error && !retryStopped)) continue;
+    progress[name] = { cursor: state?.cursor ?? null, done: false };
     await ctx.scheduler.runAfter(0, internal.modules.importStep, { orgId, moduleId, name, cursor: progress[name].cursor });
   }
   await ctx.db.patch(pkg._id, { imports: progress });
