@@ -4060,6 +4060,11 @@ local stack. A system call runs in the isolate `<orgId>:system`, with `ctx.calle
 
 ## Agents
 
+Without a saved workspace policy, Canon requires browser approval before
+running dangerous MCP actions, including module operations, transitions,
+server calls and exports. After approval, the requesting client confirms the
+stored call. Module permissions and proposal requirements still apply.
+
 `canon_module` (`src/app/mcp/_canonModuleTools.ts`) has `list`, `describe`,
 `view`, `op`, `transition`, `call`, `export`, `verify`, `bulk_status`,
 `retry_bulk`, `pacing_context`, `pacing`, `report`, `retry_reports`, `saved_reports`, `dashboards`, `save_dashboard`, `remove_dashboard`, `pin_report`, `notifications`, `mark_read`, `export_file`, `pdf`, `file`, `readiness` and `preview_install`. They call the same

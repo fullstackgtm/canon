@@ -12,7 +12,7 @@ import {
 } from "../src/app/start/research-reveal-state.ts";
 
 const require = createRequire(import.meta.url);
-const built = buildSync({
+const buildPage = (stub: boolean) => buildSync({
   entryPoints: ["src/app/start/[token]/page.tsx"],
   bundle: true,
   write: false,
@@ -21,7 +21,7 @@ const built = buildSync({
   platform: "neutral",
   jsx: "automatic",
   external: [
-    "../research-reveal",
+    ...(stub ? ["../research-reveal"] : []),
     "motion/react",
     "react",
     "react/*",
@@ -32,13 +32,15 @@ const built = buildSync({
     "@/components/ui/dialog",
   ],
 });
+const built = buildPage(true);
+const live = buildPage(false);
 const evidence = [
   {
     url: "https://acme.example/product",
     quote: "Scheduling for software revenue teams",
   },
 ];
-function render(screen: ScreenId, invited = false) {
+function render(screen: ScreenId, invited = false, snapshot?: object) {
   const session = {
     token: "test",
     domain: "acme.example",
@@ -152,7 +154,7 @@ function render(screen: ScreenId, invited = false) {
       CARD_LABELS,
       useResearchReveal: () => ({
         screen,
-        frontier: 10,
+        available: [...CARD_IDS, "waitlist"],
         revealed: CARD_IDS,
         reduced: true,
         events: [],
@@ -174,7 +176,7 @@ function render(screen: ScreenId, invited = false) {
       createElement("a", { href }, children),
     "next/image": () => null,
     "next/navigation": { useParams: () => ({ token: "test" }) },
-    "convex/react": { useQuery: () => session, useMutation: () => () => {} },
+    "convex/react": { useQuery: () => snapshot ?? session, useMutation: () => () => {} },
     "@/components/ui/dialog": {
       Dialog: ({ open, children }: { open: boolean; children?: ReactNode }) =>
         open ? children : null,
@@ -185,7 +187,7 @@ function render(screen: ScreenId, invited = false) {
     "../../../../convex/_generated/api": { api: { researchSessions: {} } },
   };
   const compiled = { exports: {} as { default: ComponentType } };
-  runInNewContext(built.outputFiles[0].text, {
+  runInNewContext((snapshot ? live : built).outputFiles[0].text, {
     module: compiled,
     exports: compiled.exports,
     URL,
@@ -257,4 +259,21 @@ test("the final screen offers one draft and one waitlist action, exposing worksp
   const positioning = render("plan");
   assert.ok(positioning.includes("Lead with revenue team scheduling"));
   assert.ok(positioning.includes("no comparison is asserted"));
+});
+
+test("the first render exposes cached results and preserves partial findings on failure", () => {
+  const pending = { status: "deriving", domain: "acme.example", events: [], feedback: [] };
+  const loading = render("offer", false, pending);
+  assert.ok(loading.includes("research-placeholder"));
+  assert.doesNotMatch(loading, /Save research|Guided tour/);
+  const partial = { ...pending, companyFinding: { name: "Acme", summary: "Scheduling software", evidence } };
+  const ready = render("offer", false, { ...partial, status: "ready", cached: true, tamTotal: 0 });
+  assert.match(ready, /Scheduling software/);
+  assert.match(ready, /Save research/);
+  assert.match(ready, /Guided tour/);
+  assert.doesNotMatch(ready, /research-placeholder|disabled="" aria-label="2. Your market"/);
+  const failed = render("offer", false, { ...partial, status: "failed" });
+  assert.match(failed, /Scheduling software/);
+  assert.match(failed, /Save research/);
+  assert.doesNotMatch(failed, /Guided tour|research-placeholder/);
 });

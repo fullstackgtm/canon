@@ -4,6 +4,10 @@ export type ContactTableField = { slug: string; options?: { key: string; label: 
 export type ContactTableAnswers = Record<string, Record<string, { value: Value }>>;
 export type ContactTableControls = { sort: string; descending: boolean; field: string; query: string; missing: boolean };
 
+export function storedContactColumn(field: string): "fullName" | "title" | "email" | undefined {
+  return field === "fullName" || field === "title" || field === "email" ? field : undefined;
+}
+
 export function contactTableValue(row: ContactTableRow, field: string, names: Record<string, string>, fields: readonly ContactTableField[], answers: ContactTableAnswers | undefined): Value {
   if (field.startsWith("ai:")) {
     const slug = field.slice(3);

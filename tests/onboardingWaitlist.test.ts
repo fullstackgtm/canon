@@ -105,7 +105,7 @@ test("waitlist validates, rate limits, retains research privately, and only a ve
         _id: "s",
         token: "t",
         domain: "vendor.example",
-        status: "ready",
+        status: "deriving",
         createdAt: Date.now(),
         updatedAt: Date.now(),
       },
@@ -121,6 +121,13 @@ test("waitlist validates, rate limits, retains research privately, and only a ve
       },
     },
   };
+  await fn.patchFromPipeline.handler(ctx, {
+    sessionId: "s", event: { kind: "fetch", text: "Reading" },
+  });
+  assert.equal((await db.get("s"))?.firstResultAt, undefined);
+  await fn.patchFromPipeline.handler(ctx, { sessionId: "s", tamTotal: 0 });
+  const firstResult = (await db.get("s"))?.firstResultAt;
+  assert.equal(typeof firstResult, "number");
   for (const email of [
     "bad",
     "person@gmail.com",
@@ -148,9 +155,12 @@ test("waitlist validates, rate limits, retains research privately, and only a ve
   });
   assert.equal(db.rows("researchWaitlist").length, 1);
   assert.equal(db.rows("researchWaitlist")[0].email, "founder@vendor.example");
-  await db.patch("s", { createdAt: 0 });
+  await fn.patchFromPipeline.handler(ctx, { sessionId: "s", tamTotal: 3 });
+  assert.equal((await db.get("s"))?.firstResultAt, firstResult);
+  await db.patch("s", { createdAt: 0, status: "ready" });
   const publicSession = await fn.get.handler(ctx, { token: "t" });
   assert.equal(publicSession.waitlisted, true);
+  assert.equal(publicSession.firstResultAt, undefined);
   assert.ok(!JSON.stringify(publicSession).includes("founder@vendor.example"));
   assert.deepEqual(
     scheduled.map((call) => ({ ...(call[2] as object) })),

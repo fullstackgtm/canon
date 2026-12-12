@@ -1,13 +1,20 @@
-"use client";
-
+import { canonTools } from "../../../mcp/_canonTools";
 import { AgentApprovals } from "../agent-approvals";
 import { SettingsPage } from "../settings-ui";
 
-/** Which risky agent calls wait for a person, and the ones waiting on the viewer. The MCP server links here. */
+const actions = canonTools.flatMap(tool => {
+  const keys = Object.entries(tool.actionRisks ?? {})
+    .filter(([, risk]) => risk === "dangerous")
+    .map(([action]) => `${tool.name}.${action}`);
+  if (tool.name === "canon_call") keys.push("canon_call.manual_rule");
+  if (tool.name === "canon_automations") keys.push("canon_automations.save");
+  return tool.risk === "dangerous" || keys.length ? [tool.name, ...keys] : [];
+});
+
 export default function ApprovalsSettingsPage() {
   return (
     <SettingsPage area="approvals">
-      <AgentApprovals />
+      <AgentApprovals actions={actions} />
     </SettingsPage>
   );
 }

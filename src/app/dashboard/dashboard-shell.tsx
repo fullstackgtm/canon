@@ -6,7 +6,7 @@ import { usePathname } from "next/navigation";
 import { CreateOrganization, UserButton, useOrganization } from "@clerk/nextjs";
 import { ChevronRight, Menu, PanelLeftClose, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { BackgroundActivityDock } from "@/components/background-activity-tray";
+import { BackgroundActivityDock, MobileActivityLink } from "@/components/background-activity-tray";
 import { CustomizeProvider } from "@/components/customize/customize-mode";
 import { Logo, LogoMark } from "@/components/logo";
 import { Button } from "@/components/ui/button";
@@ -124,7 +124,7 @@ function SidebarNav({ collapsed }: { collapsed: boolean }) {
         const sectionActive = section.label === active;
         return (
           <div key={section.label}>
-            {!collapsed && (
+            {!collapsed && section.label !== "Workspace" && (
               <button
                 type="button"
                 onClick={() => toggle(section.label)}
@@ -141,7 +141,7 @@ function SidebarNav({ collapsed }: { collapsed: boolean }) {
                 <ChevronRight className={cn("size-3 transition-transform", isOpen && "rotate-90")} />
               </button>
             )}
-            {collapsed && <div className="mx-2 mb-1 h-px bg-sidebar-border first:hidden" />}
+            {collapsed && section.label !== "Workspace" && <div className="mx-2 mb-1 h-px bg-sidebar-border first:hidden" />}
             {isOpen && (
               <div className="mt-0.5 space-y-0.5">
                 {section.items.map((item) => {
@@ -272,9 +272,10 @@ function Shell({ children }: { children: React.ReactNode }) {
             <ShellOrgSwitcher />
             <button type="button" aria-label="Search records and commands" onClick={() => { setMobileOpen(false); window.dispatchEvent(new Event(OPEN_PALETTE_EVENT)); }}
               className="mx-2 mt-3 flex h-8 items-center gap-2 border border-sidebar-border px-2 text-xs text-sidebar-foreground/70 hover:bg-sidebar-accent">
-              <Search className="size-4 shrink-0" /><span className="flex-1 text-left">Search, ask Canon</span>
+              <Search className="size-4 shrink-0" /><span className="flex-1 text-left">Search records</span>
             </button>
             <NotificationsBell />
+            <MobileActivityLink onNavigate={() => setMobileOpen(false)} />
             {/* One scroll column on a phone: the checklist follows the nav instead of pinning over it. */}
             <div className="min-h-0 flex-1 overflow-y-auto">
               <SidebarNav collapsed={false} />
@@ -321,7 +322,7 @@ function Shell({ children }: { children: React.ReactNode }) {
           <ShellOrgSwitcher collapsed={collapsed} />
           <button type="button" aria-label="Search records and commands" onClick={() => window.dispatchEvent(new Event(OPEN_PALETTE_EVENT))}
             className="mx-2 mt-3 flex h-8 items-center gap-2 border border-sidebar-border px-2 text-xs text-sidebar-foreground/70 hover:bg-sidebar-accent">
-            <Search className="size-4 shrink-0" />{!collapsed && <><span className="flex-1 text-left">Search, ask Canon</span><kbd className="font-mono text-[10px]">⌘K</kbd></>}
+            <Search className="size-4 shrink-0" />{!collapsed && <><span className="flex-1 text-left">Search records</span><kbd className="font-mono text-[10px]">⌘K</kbd></>}
           </button>
           <NotificationsBell collapsed={collapsed} />
           <SidebarNav collapsed={collapsed} />

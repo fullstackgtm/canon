@@ -1,5 +1,6 @@
 "use client";
 
+import { AgentPermissions } from "@/components/agent-permissions";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useMutation } from "convex/react";
@@ -13,9 +14,7 @@ import { copyText } from "@/lib/clipboard";
 export type OnboardingStep = {
   id: string;
   label: string;
-  /** A page to open, or */
   href?: string;
-  /** a prompt to copy and paste into the user's agent. */
   prompt?: string;
   /** Optional steps get a Skip button. */
   skippable?: boolean;
@@ -71,6 +70,7 @@ export function OnboardingChecklist({
   if (total === 0) return null;
   if (completed === total) return <CreditsMeter collapsed={collapsed} />;
 
+  const next = steps.find((step) => !step.done && !step.skippable);
   const pct = (completed / total) * 100;
 
   if (collapsed) {
@@ -85,9 +85,10 @@ export function OnboardingChecklist({
   }
 
   return (
-    <div className="border-t border-sidebar-border px-2 py-2">
+    <div className="max-h-[38dvh] overflow-y-auto border-t border-sidebar-border px-2 py-2">
       <button
         type="button"
+        aria-expanded={expanded}
         onClick={() =>
           setExpanded((e) => {
             writeFlag(EXPANDED_KEY, !e);
@@ -97,7 +98,7 @@ export function OnboardingChecklist({
         className="flex w-full items-center gap-2 px-2 py-1 text-xs font-medium text-sidebar-foreground/70 hover:text-sidebar-foreground"
       >
         {expanded ? <ChevronDown className="size-3" /> : <ChevronUp className="size-3" />}
-        <span>Setup</span>
+        <span>{next ? "Getting started" : "Optional setup"}</span>
         <span className="ml-auto text-sidebar-foreground/70">
           {completed}/{total}
         </span>
@@ -108,8 +109,9 @@ export function OnboardingChecklist({
 
       {expanded && (
         <div className="mt-2 flex flex-col gap-0.5">
+          {steps.some(step => step.id === "connect_agent" && !step.done) && <div className="px-2 pb-2"><AgentPermissions /></div>}
           {steps.map((step) => (
-            <div key={step.id} className="flex items-center gap-2 px-2 py-1">
+            <div key={step.id} className={cn("flex items-center gap-2 px-2 py-1", step === next && "bg-sidebar-accent font-medium")} aria-current={step === next ? "step" : undefined}>
               {/* One status mark per step: done, open, or open with a click that marks it done. */}
               {step.done ? (
                 <CheckCircle2 className="size-3.5 shrink-0 text-sidebar-primary" />
@@ -131,37 +133,20 @@ export function OnboardingChecklist({
               ) : (
                 <Circle className="size-3.5 shrink-0 text-sidebar-primary" />
               )}
-              {step.prompt && !step.done ? (
-                <button
-                  type="button"
-                  title="Copy the prompt for your agent"
-                  onClick={() => void copyText(step.prompt ?? "", { success: "Prompt copied. Paste it into your agent." })}
-                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-xs text-sidebar-foreground hover:text-sidebar-primary"
-                >
-                  <span className="truncate">{step.label}</span>
-                  <Copy className="size-3 shrink-0 text-sidebar-foreground/70" />
-                </button>
-              ) : !step.href ? (
-                <span
-                  className={cn(
-                    "text-xs",
-                    step.done ? "text-sidebar-foreground/65 line-through" : "text-sidebar-foreground",
-                  )}
-                >
-                  {step.label}
-                </span>
-              ) : (
-                <Link
-                  href={step.href}
-                  className={cn(
-                    "text-xs",
-                    step.done
-                      ? "text-sidebar-foreground/65 line-through"
-                      : "text-sidebar-foreground hover:text-sidebar-primary",
-                  )}
-                >
+              {step.href ? (
+                <Link href={step.href} className={cn("min-w-0 flex-1 text-xs hover:underline", step.done && "text-sidebar-foreground/65 line-through")}>
                   {step.label}
                 </Link>
+              ) : (
+                <span className={cn("min-w-0 flex-1 text-xs", step.done && "text-sidebar-foreground/65 line-through")}>{step.label}</span>
+              )}
+              {step.prompt && !step.done && (
+                <button type="button" title="Copy agent prompt" aria-label={`Copy agent prompt for ${step.label}`}
+                  onClick={() => void copyText(step.prompt ?? "", { success: "Prompt copied. Paste it into your agent." })}
+                  className="flex min-h-7 min-w-7 shrink-0 items-center justify-center gap-1 text-xs hover:bg-sidebar-accent">
+                  <Copy className="size-3.5" />
+                  {!step.href && "Copy"}
+                </button>
               )}
               {step.skippable && !step.done && (
                 <button

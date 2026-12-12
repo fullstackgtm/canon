@@ -41,3 +41,23 @@ test("a workspace switch drops every thread and the reply still in flight", asyn
   await asked;
   assert.deepEqual(askThreads.get().threads, []);
 });
+
+test("Approve all keeps separate outcomes and never resubmits an approved call on the next batch", async () => {
+  askThreads.scope("batch");
+  const id = askThreads.create();
+  const held = ["ran", "failed", "retry", "pending"].map(id => ({ id, tool: "canon_delete_record", args: { streamId: id } }));
+  await askThreads.ask(id, "Archive", async () => ({ status: "ok", answer: "", sources: [], held }));
+  const turn = () => askThreads.get().threads[0].turns[1];
+  const calls: string[] = [];
+  await askThreads.approveAll(id, turn(), async ({ approve }) => {
+    calls.push(approve!);
+    if (approve === "retry") return { status: "error", message: "Offline" };
+    return { status: "ok", answer: "", sources: [], approval: approve === "failed" ? "failed" : "ran" };
+  }, async action => { if (action === "pending") throw new Error("Decision failed"); });
+  assert.deepEqual(turn().decisions, { ran: "approved", failed: "failed", retry: "authorized" });
+  await askThreads.approveAll(id, turn(), async ({ approve }) => {
+    calls.push(approve!);
+    return { status: "ok", answer: "", sources: [] };
+  }, async () => {});
+  assert.deepEqual(calls, ["ran", "failed", "retry", "pending"]);
+});

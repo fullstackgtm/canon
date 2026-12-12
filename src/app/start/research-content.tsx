@@ -827,7 +827,9 @@ export function FinalStage({
         </article>
       ) : (
         <Unknown>
-          {session.briefStatus === "pending" || !session.briefStatus
+          {session.status === "failed"
+            ? "Research stopped before a draft was ready."
+            : session.briefStatus === "pending" || !session.briefStatus
             ? "Drafting a first email from your research. It appears here once its quotes are checked."
             : session.briefStatus === "unavailable"
               ? "No draft could be verified against your sources, so none is shown."

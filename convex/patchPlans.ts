@@ -1,7 +1,8 @@
+import { paginationOptsValidator } from "convex/server";
 import { CANON_PROPOSAL_OP } from "./lib/canon/gate";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
-import { internalMutation, internalQuery, mutation, query, type MutationCtx } from "./_generated/server";
+import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { agentClientOf, getCurrentUser, requireUser } from "./lib";
 import { requireUnrestricted, roleIn, unrestrictedUser } from "./permissions";
 import { dispatchSetOperation } from "./gtm";
@@ -48,38 +49,53 @@ const planStatus = v.union(
   v.literal("failed"),
 );
 
+function planHistory(ctx: QueryCtx, orgId: Id<"organizations">, status?: Doc<"patchPlans">["status"]) {
+  const plans = ctx.db.query("patchPlans");
+  return (status
+    ? plans.withIndex("by_orgId_status", (q) => q.eq("orgId", orgId).eq("status", status))
+    : plans.withIndex("by_orgId", (q) => q.eq("orgId", orgId))).order("desc");
+}
+
 export const list = query({
   args: { status: v.optional(planStatus), limit: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const user = await unrestrictedUser(ctx);
     if (!user) return [];
     const limit = Math.min(Math.max(args.limit ?? 50, 1), 100);
-    const plans = args.status
-      ? await ctx.db
-          .query("patchPlans")
-          .withIndex("by_orgId_status", (q) => q.eq("orgId", user.orgId).eq("status", args.status!))
-          .order("desc")
-          .take(limit)
-      : await ctx.db
-          .query("patchPlans")
-          .withIndex("by_orgId", (q) => q.eq("orgId", user.orgId))
-          .order("desc")
-          .take(limit);
-    return plans.map(publicPlan);
+    return (await planHistory(ctx, user.orgId, args.status).take(limit)).map(publicPlan);
+  },
+});
+
+export const canReadHistory = query({
+  args: {},
+  handler: async (ctx) => Boolean(await unrestrictedUser(ctx)),
+});
+
+export const history = query({
+  args: { status: v.optional(planStatus), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { status, paginationOpts }) => {
+    const user = await unrestrictedUser(ctx);
+    if (!user) return { page: [], isDone: true, continueCursor: "" };
+    const result = await planHistory(ctx, user.orgId, status).paginate({
+      ...paginationOpts, numItems: Math.min(100, paginationOpts.numItems),
+    });
+    return { ...result, page: result.page.map(publicPlan) };
   },
 });
 
 export const get = query({
-  args: { patchPlanId: v.id("patchPlans") },
+  args: { patchPlanId: v.string() },
   handler: async (ctx, args) => {
     const user = await unrestrictedUser(ctx);
     if (!user) return null;
-    const plan = await ctx.db.get(args.patchPlanId);
+    const patchPlanId = ctx.db.normalizeId("patchPlans", args.patchPlanId);
+    if (!patchPlanId) return null;
+    const plan = await ctx.db.get(patchPlanId);
     if (!plan || plan.orgId !== user.orgId) return null;
     const [operations, approvals, audit] = await Promise.all([
-      patchOperationsForPlan(ctx, args.patchPlanId),
-      ctx.db.query("approvalRequests").withIndex("by_patchPlanId", (q) => q.eq("patchPlanId", args.patchPlanId)).take(20),
-      ctx.db.query("operationAuditLog").withIndex("by_patchPlanId", (q) => q.eq("patchPlanId", args.patchPlanId)).take(100),
+      patchOperationsForPlan(ctx, patchPlanId),
+      ctx.db.query("approvalRequests").withIndex("by_patchPlanId", (q) => q.eq("patchPlanId", patchPlanId)).take(20),
+      ctx.db.query("operationAuditLog").withIndex("by_patchPlanId", (q) => q.eq("patchPlanId", patchPlanId)).take(100),
     ]);
     const crmRows = await ctx.db
       .query("integrations")

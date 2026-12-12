@@ -1,7 +1,4 @@
-/**
- * Opens the Ask Canon panel from anywhere (src/components/shell/ask-canon.tsx listens). `question` is sent at once in
- * a new thread, as ⌘K does; `draft` only fills a new thread's prompt, for a start the person finishes.
- */
+/** Both event fields open editable drafts. Only the person submits the prompt. */
 export const OPEN_ASK_EVENT = "fsgtm:open-ask-canon";
 
 export type OpenAskDetail = { question?: string; draft?: string };

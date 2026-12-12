@@ -128,6 +128,7 @@ export const start = internalMutation({
         events: [{ at: now, kind: "cached", text: `Loaded recent research for ${domain}.` }, ...(cached.events ?? []).filter((event) => event.kind !== "cached")].slice(0, 48),
         ipHash: args.ipHash,
         cachedFromToken: cached.token,
+        firstResultAt: now,
         createdAt: now,
         updatedAt: now,
       });
@@ -548,6 +549,9 @@ export const patchFromPipeline = internalMutation({
     for (const id of complete) if (!completedCards.includes(id)) completedCards.push(id);
     const startingPlan = next.icp ? buildStartingPlan({ team: next.teamShape, answers: next.onboardingAnswers, company: next.companyFinding, segmentId: next.segments?.[0]?.id }) : undefined;
     await ctx.db.patch(sessionId, {
+      ...(session.firstResultAt === undefined && (next.companyFinding || next.icp || next.tamTotal !== undefined || next.teamShape || event?.kind === "team")
+        ? { firstResultAt: now }
+        : {}),
       ...patch, completedCards, ...(startingPlan ? { startingPlan } : {}),
       ...(event && events.length < 48 ? { events: [...events, { at: now, kind: event.kind.slice(0, 40), text: event.text.slice(0, 500), ...(event.evidence ? { evidence: event.evidence.slice(0, 6) } : {}) }] } : {}),
       updatedAt: now,

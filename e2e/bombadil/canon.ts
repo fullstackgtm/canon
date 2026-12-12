@@ -21,6 +21,11 @@ export {
 
 const url = extract((s) => s.navigationHistory.current.url);
 
+const askIsSearchResult = extract((s) =>
+  Boolean(s.document.querySelector('[cmdk-list] [cmdk-item][data-value="ask-canon"]')),
+);
+export const searchDoesNotSelectAsk = always(() => !askIsSearchResult.current);
+
 const pageError = extract((s) => {
   const doc = s.document;
   const text = doc.body?.innerText ?? "";

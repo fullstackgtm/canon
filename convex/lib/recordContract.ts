@@ -185,7 +185,10 @@ export type AnnotateResponse = { updated: number; missing: string[] };
 
 export type AccountsListResponse = { rows: AccountRow[]; nextCursor: string | null; total: number };
 
+const ContactColumn = z.enum(["fullName", "title", "email"]);
 export const ContactsListRequest = z.object({
+  column: z.object({ field: ContactColumn, contains: z.string().max(500), missing: z.boolean() }).optional(),
+  sort: z.object({ field: ContactColumn, descending: z.boolean() }).optional(),
   filter: z.object({
     accountId: z.string().optional(), accountIds: z.array(z.string()).max(200).optional(), q: z.string().optional(),
     /** Service 1.29.0+ (CP14): only contacts the caller may see. */

@@ -1,0 +1,84 @@
+"use client";
+
+import Link from "next/link";
+import { ArrowRight, ChartColumn, CheckSquare, Combine, Plug, Search, TrendingUp, Users, Zap } from "lucide-react";
+import { useQuery } from "convex/react";
+import { api } from "../../../../convex/_generated/api";
+import { ActivityRow } from "@/components/background-activity-tray";
+import { LoadingRows, ViewFrame } from "@/components/dashboard";
+import { useNav } from "@/components/shell/use-nav-sections";
+import { useOnboardingSteps } from "@/hooks/use-onboarding-steps";
+import { partitionBackgroundActivity } from "@/lib/background-activity";
+
+const goals = [
+  { id: "accounts", label: "Find customers", icon: Search },
+  { id: "people", label: "Find a contact", icon: Users },
+  { id: "integrations", label: "Bring in CRM data", icon: Plug },
+  { id: "deals", label: "Manage pipeline", icon: TrendingUp },
+  { id: "my-work", label: "Work through tasks", icon: CheckSquare },
+  { id: "reports", label: "Explore insights", icon: ChartColumn },
+  { id: "automations", label: "Automate a workflow", icon: Zap },
+];
+
+export default function HomePage() {
+  const { sections, tools, home } = useNav();
+  const steps = useOnboardingSteps();
+  const activity = useQuery(api.activity.background, {});
+  const items = [...sections.flatMap((section) => section.items), ...(tools?.items ?? [])];
+  const next = steps.find((step) => !step.done && !step.skippable && step.href &&
+    items.some((item) => item.href === step.href?.split(/[?#]/)[0]));
+  const runs = items.find((item) => item.id === "runs");
+  const { active, recent } = partitionBackgroundActivity(activity ?? []);
+  const failed = recent.filter((entry) => entry.status === "failed");
+  const destinations = goals.flatMap((goal) => {
+    const item = items.find((entry) => entry.id === goal.id);
+    return item ? [{ ...goal, item }] : [];
+  });
+  const groups = [
+    { title: "Needs attention", entries: failed },
+    { title: "In progress", entries: active },
+    { title: "Recently completed", entries: recent.filter((entry) => entry.status === "completed") },
+  ];
+  return (
+    <ViewFrame title="Home" secondaryActions={runs && <Link className="view-action" href={runs.href}>View all runs</Link>}>
+      <div className="grid gap-8 lg:grid-cols-[minmax(0,3fr)_minmax(16rem,2fr)]">
+        <section aria-label="Activity" id="activity" className="min-w-0 space-y-6">
+          {activity === undefined ? <LoadingRows count={3} /> : activity.length === 0 ? (
+            <div className="border border-border p-5">
+              <h2 className="font-medium">No recent activity</h2>
+              <p className="mt-1 text-sm text-muted-foreground">Track research, imports and syncs here as they run.</p>
+            </div>
+          ) : groups.map(({ title, entries }) => entries.length > 0 && (
+            <section key={title}>
+              <h2 className="mb-2 text-sm font-medium">{title} · {entries.length}</h2>
+              <div className="divide-y divide-border border border-border">
+                {entries.map((entry) => <ActivityRow key={entry.id} entry={entry} />)}
+              </div>
+            </section>
+          ))}
+        </section>
+        {(!home || destinations.length > 0 || next) && <section aria-label="Next steps" className="space-y-5">
+          {home && next?.href && (
+            <div className="border border-border bg-muted/30 p-4">
+              <h2 className="text-xs font-medium text-muted-foreground">Suggested next step</h2>
+              <Link href={next.href} className="mt-2 flex items-center justify-between gap-3 font-medium hover:underline">
+                {next.label}<ArrowRight className="size-4 shrink-0" />
+              </Link>
+            </div>
+          )}
+          {destinations.length > 0 && <h2 className="text-sm font-medium">What would you like to do?</h2>}
+          {!home ? <LoadingRows count={3} /> : <div className="divide-y divide-border">
+            {destinations.map(({ id, label, icon: Icon, item }) => (
+              <Link key={id} href={item.href} className="flex items-center gap-3 py-3 text-sm hover:underline">
+                <Icon className="size-4" />{label}<span className="ml-auto text-xs text-muted-foreground">{item.label}</span>
+              </Link>
+            ))}
+            {items.some((item) => item.id === "accounts") && <Link href="/dashboard/duplicates" className="flex items-center gap-3 py-3 text-sm hover:underline">
+              <Combine className="size-4" />Review duplicates
+            </Link>}
+          </div>}
+        </section>}
+      </div>
+    </ViewFrame>
+  );
+}

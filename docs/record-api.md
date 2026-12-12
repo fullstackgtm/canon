@@ -334,6 +334,13 @@ A lead's and a custom object's records take `logActivity` too, with the same
 arguments as a company's. Every one of them, and every company, person and deal,
 reads its activities with `activities`.
 
+Without a saved workspace policy, both new and existing paired tokens get
+`403` with `approval: "browser"` for record archives and dangerous methods.
+The same rule applies to matching HubSpot and Salesforce routes. REST cannot
+collect approvals. Submit the change through `/mcp` for human review. For
+trusted unattended workflows, an admin can allow specific actions across the
+workspace under Settings → Agents and API → Approvals.
+
 A `dangerous` method is held as `canon_call` holds it: when the workspace holds
 `canon_call.deal_remove_role` for approval, a paired token's call answers `403`
 with `approval`, and the agent makes the change through `/mcp`.

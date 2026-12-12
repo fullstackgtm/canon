@@ -94,7 +94,7 @@ export type BackgroundActivityEntry = {
 
 /**
  * Everything the background activity tray shows: background jobs (contact
- * sweeps, ...), live CRM syncs and CLI runs, and research: AI field runs and
+ * sweeps, ...), live and latest CRM syncs, live CLI runs, and research: AI field runs and
  * deals' account and people research. Read budget: 12 + 50 + 20 + 3 × 6 (+ their fields and deals).
  */
 export const background = query({
@@ -117,8 +117,23 @@ export const background = query({
       entries.push({ id: job._id, kind: job.kind, title: job.title, startedAt: job.startedAt, completedAt: job.completedAt, href: job.href, ...jobEntry(job, now) });
     }
     const fresh = (startedAt: number, progress?: { heartbeatAt: number }) => now - (progress?.heartbeatAt ?? startedAt) < LIVE_RUN_MAX_AGE_MS;
+    const latestSync = new Set<string>();
     for (const sync of syncRows) {
-      if (sync.status !== "in_progress" || !fresh(sync.startedAt, sync.progress)) continue;
+      const latest = !latestSync.has(sync.provider);
+      latestSync.add(sync.provider);
+      if (sync.status !== "in_progress") {
+        if (latest && fresh(sync.finishedAt ?? sync.startedAt)) {
+          entries.push({
+            id: sync._id, kind: "crm_sync", title: `${sync.provider} sync`,
+            startedAt: sync.startedAt, completedAt: sync.finishedAt, href: crmSyncHref(sync.provider),
+            status: sync.status === "success" ? "completed" : "failed",
+            detail: sync.status === "partial" ? "Some records did not sync. Review the connection."
+              : sync.status === "error" ? "Sync stopped. Check the connection before retrying." : undefined,
+          });
+        }
+        continue;
+      }
+      if (!fresh(sync.startedAt, sync.progress)) continue;
       const p = sync.progress;
       entries.push({
         id: sync._id, kind: "crm_sync", title: `${sync.provider} sync`, status: "processing", startedAt: sync.startedAt,

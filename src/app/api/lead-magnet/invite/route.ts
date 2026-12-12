@@ -8,9 +8,15 @@ export async function GET(request: Request) {
   const token = new URL(request.url).searchParams.get("token");
   if (!token || !/^[a-f0-9]{32}$/.test(token))
     return Response.json({ error: "Invalid invitation." }, { status: 400 });
-  const session = await plainConvexClient().query(api.researchSessions.get, {
-    token,
-  });
+  let session;
+  try {
+    session = await plainConvexClient().query(api.researchSessions.get, { token });
+  } catch {
+    return new Response(
+      '<main><h1>We couldn’t check your invitation.</h1><a href="">Try again</a></main>',
+      { status: 503, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } },
+    );
+  }
   if (!session?.invited)
     return Response.json(
       { error: "An invitation is required." },

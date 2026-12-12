@@ -538,12 +538,18 @@ export function createFakeRecordClient(opts: {
     },
     async listContacts(ws, req) {
       const q = req.filter?.q?.toLowerCase();
+      const { column, sort } = req;
       const rows = (await liveContacts(ws))
         .filter((c) => !req.filter?.accountId || c.accountId === req.filter.accountId)
         .filter((c) => !req.filter?.accountIds || req.filter.accountIds.includes(c.accountId))
         .filter((c) => !req.filter?.scope || ownerAdmitted(req.filter.scope, c.ownerId))
         .filter((c) => !q || lower(c.fullName).includes(q) || lower(c.title).includes(q) || lower(c.email).includes(q))
-        .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+        .filter((c) => !column || (column.missing ? !c[column.field] : lower(c[column.field]).includes(lower(column.contains))))
+        .sort((a, b) => {
+          if (!sort) return b.updatedAt - a.updatedAt || a.id.localeCompare(b.id);
+          const x = lower(a[sort.field]), y = lower(b[sort.field]);
+          return Number(!x) - Number(!y) || (sort.descending ? -1 : 1) * (x < y ? -1 : x > y ? 1 : 0) || a.id.localeCompare(b.id);
+        });
       return pageOf(rows, req.cursor, req.limit);
     },
     async get(ws, id) {
@@ -887,7 +893,10 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
       const r = (await call<AccountsListResponse>(`${w(ws)}/accounts/list`, ws, { ...req, filter: withFilterFit(req.filter) }))!;
       return { ...r, rows: r.rows.map(toUnit) };
     },
-    listContacts: async (ws, req) => (await call<ContactsListResponse>(`${w(ws)}/contacts/list`, ws, req))!,
+    listContacts: async (ws, req) => {
+      if ((req.column || req.sort) && !atLeastVersion(await contractVersion(), "1.59.0")) throw new Error("Contact column filters and sorting need record service 1.59.0 or newer.");
+      return (await call<ContactsListResponse>(`${w(ws)}/contacts/list`, ws, req))!;
+    },
     get: async (ws, id) => {
       const r = await call<GetResponse>(`${w(ws)}/accounts/get`, ws, { id }, true);
       return r && { ...r, account: toUnit(r.account) };

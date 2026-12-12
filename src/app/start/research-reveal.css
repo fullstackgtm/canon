@@ -160,6 +160,10 @@
   font: 500 var(--t-title) / 38px var(--serif);
   outline: none;
 }
+.research-stage-heading h1:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
+}
 .research-stage-heading p {
   margin-top: 6px;
   max-width: 68ch;
@@ -1048,5 +1052,27 @@
   }
   .research-sections {
     gap: 10px;
+  }
+}
+
+.research-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+  font-size: var(--t-meta);
+}
+.research-actions button {
+  cursor: pointer;
+  min-height: 36px;
+}
+.research-actions button:last-child {
+  color: var(--primary);
+  font-weight: 600;
+}
+@media (max-width: 540px) {
+  .research-topbar:has(.research-actions) .research-context {
+    display: none;
   }
 }

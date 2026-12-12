@@ -5,7 +5,7 @@ import { getCurrentUser } from "./lib";
 import { hasAgentConnection } from "./agentConnections";
 import { readIcps } from "./lib/icpsInterface";
 
-export const STEP_IDS = ["connect_agent", "review_icp", "research_accounts", "triage_tam", "connect_crm", "invite_team"] as const;
+export const STEP_IDS = ["connect_agent", "review_icp", "research_accounts", "triage_tam", "watch_signals", "connect_crm", "invite_team"] as const;
 /** Optional steps: workspaces can run without an agent, Canon is the CRM, and a solo workspace has no one to invite. */
 export const SKIPPABLE_STEP_IDS: readonly string[] = ["connect_agent", "connect_crm", "invite_team"];
 

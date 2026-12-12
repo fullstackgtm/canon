@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useAction, useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import {
   CheckCircle2,
   Clock,
@@ -205,30 +205,31 @@ function CreateRecordDetails({
 export default function PatchPlansPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const focusedPlanId = searchParams.get("plan") as Id<"patchPlans"> | null;
+  const focusedPlanId = searchParams.get("plan");
   const detailRef = useRef<HTMLElement | null>(null);
   const handledFocusedPlanRef = useRef<string | null>(null);
   const [status, setStatus] = useState<PlanStatus | "all">("all");
-  const [selectedPlanId, setSelectedPlanId] = useState<Id<"patchPlans"> | null>(null);
+  const [storedPlanId, setStoredPlanId] = useState<string | null>(null);
+  const selectedPlanId = focusedPlanId ?? storedPlanId;
   const [busyPlanId, setBusyPlanId] = useState<string | null>(null);
   const [valueOverrides, setValueOverrides] = useState<Record<string, string>>({});
   const [selectedOperationIds, setSelectedOperationIds] = useState<Set<string>>(new Set());
   const selectionPlanRef = useRef<string | null>(null);
   const [selectionReadyPlanId, setSelectionReadyPlanId] = useState<string | null>(null);
 
-  const plans = useQuery(
-    api.patchPlans.list,
-    status === "all" ? { limit: 100 } : { limit: 100, status },
-  );
+  const history = usePaginatedQuery(api.patchPlans.history, status === "all" ? {} : { status }, { initialNumItems: 50 });
+  const plans = history.status === "LoadingFirstPage" ? undefined : history.results;
+  const canReadHistory = useQuery(api.patchPlans.canReadHistory, plans?.length === 0 ? {} : "skip");
   const selected = useQuery(
     api.patchPlans.get,
-    selectedPlanId ? { patchPlanId: selectedPlanId } : "skip",
+    selectedPlanId !== null ? { patchPlanId: selectedPlanId } : "skip",
   );
   const approve = useMutation(api.patchPlans.approve);
   const revoke = useMutation(api.patchPlans.revokeApproval);
   const apply = useAction(api.patchPlanActions.apply);
 
   useEffect(() => {
+    selectionPlanRef.current = null;
     setValueOverrides({});
     setSelectionReadyPlanId(null);
   }, [selectedPlanId]);
@@ -245,27 +246,20 @@ export default function PatchPlansPage() {
   }, [selected]);
 
   useEffect(() => {
-    if (plans === undefined) return;
-    const storedPlanId = storedGet(SELECTED_PLAN_STORAGE_KEY);
-    const candidate = focusedPlanId ?? storedPlanId;
-    if (!candidate) return;
-    const matchingPlan = plans.find((plan) => plan._id === candidate);
-    if (!matchingPlan) {
-      if (focusedPlanId) setStatus("all");
-      else storedRemove(SELECTED_PLAN_STORAGE_KEY);
-      return;
-    }
-    setSelectedPlanId(matchingPlan._id);
-    storedSet(SELECTED_PLAN_STORAGE_KEY, matchingPlan._id);
-    if (focusedPlanId && handledFocusedPlanRef.current !== focusedPlanId) {
+    if (focusedPlanId === null) setStoredPlanId(storedGet(SELECTED_PLAN_STORAGE_KEY));
+  }, [focusedPlanId]);
+
+  useEffect(() => {
+    if (selected === undefined) return;
+    if (selected) storedSet(SELECTED_PLAN_STORAGE_KEY, selected.plan._id);
+    else if (focusedPlanId === null) storedRemove(SELECTED_PLAN_STORAGE_KEY);
+    if (focusedPlanId !== null && handledFocusedPlanRef.current !== focusedPlanId) {
       handledFocusedPlanRef.current = focusedPlanId;
       window.requestAnimationFrame(() => detailRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
     }
-  }, [focusedPlanId, plans]);
+  }, [focusedPlanId, selected]);
 
   function selectPlan(planId: Id<"patchPlans">) {
-    setSelectedPlanId(planId);
-    storedSet(SELECTED_PLAN_STORAGE_KEY, planId);
     handledFocusedPlanRef.current = planId;
     const params = new URLSearchParams(searchParams.toString());
     params.set("plan", planId);
@@ -370,13 +364,18 @@ export default function PatchPlansPage() {
     <ViewFrame title="Patch Plans">
       {plans === undefined ? (
         <LoadingCards count={4} />
-      ) : (
-        <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <SummaryCard label="Plans" value={counts.total} icon={FileCheck2} />
-          <SummaryCard label="Pending Approval" value={counts.pending} icon={Clock} />
-          <SummaryCard label="Approved" value={counts.approved} icon={ShieldCheck} />
-          <SummaryCard label="Applied" value={counts.applied} icon={CheckCircle2} />
-        </div>
+      ) : plans.length > 0 && (
+        <>
+          <p className="mb-2 text-xs text-muted-foreground" role="status">
+            {history.status === "Exhausted" ? "Counts for all plans in this view" : "Counts for loaded plans only"}
+          </p>
+          <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <SummaryCard label="Plans" value={counts.total} icon={FileCheck2} />
+            <SummaryCard label="Pending Approval" value={counts.pending} icon={Clock} />
+            <SummaryCard label="Approved" value={counts.approved} icon={ShieldCheck} />
+            <SummaryCard label="Applied" value={counts.applied} icon={CheckCircle2} />
+          </div>
+        </>
       )}
 
       <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[320px_minmax(0,1fr)]">
@@ -402,12 +401,13 @@ export default function PatchPlansPage() {
                 { value: "applied", label: "Applied" },
                 { value: "rejected", label: "Rejected" },
                 { value: "failed", label: "Failed" },
+                { value: "cancelled", label: "Cancelled" },
               ]}
             />
           </div>
 
           <div className="mt-4">
-            {plans === undefined ? (
+            {plans === undefined || (!plans.length && canReadHistory === undefined) ? (
               <LoadingRows count={6} />
             ) : plans.length > 0 ? (
               <div className={`${selectedPlanId ? "max-h-72 xl:max-h-[calc(100vh-18rem)]" : "max-h-[calc(100vh-18rem)]"} space-y-1 overflow-y-auto pr-1`}>
@@ -439,12 +439,19 @@ export default function PatchPlansPage() {
                     </div>
                   </button>
                 ))}
+                {history.status !== "Exhausted" && (
+                  <button type="button" className="view-action w-full" disabled={history.status !== "CanLoadMore"} onClick={() => history.loadMore(50)}>
+                    {history.status === "LoadingMore" ? "Loading…" : "Load more plans"}
+                  </button>
+                )}
               </div>
+            ) : !canReadHistory ? (
+              <EmptyState icon={ShieldAlert} title="History unavailable" description="Patch plans require full workspace visibility." />
             ) : (
               <EmptyState
                 icon={ShieldCheck}
-                title="No patch plans yet"
-                description="Run a dry-run GTM set operation to create a durable patch plan for review."
+                title={status === "all" ? "No patch plans yet" : "No plans with this status"}
+                description={status === "all" ? "Run a dry-run GTM set operation to create a durable patch plan for review." : "Try a different status."}
               />
             )}
           </div>
@@ -453,7 +460,7 @@ export default function PatchPlansPage() {
         <section ref={detailRef} className={`min-w-0 rounded-xl border bg-card p-6 transition ${focusedPlanId && selectedPlanId === focusedPlanId ? "border-primary shadow-sm shadow-primary/20" : "border-border"}`}>
           <h2 className="text-lg font-semibold">Selected Plan</h2>
           <div className="mt-5">
-            {!selectedPlanId ? (
+            {selectedPlanId === null ? (
               <EmptyState
                 icon={ShieldAlert}
                 title="Select a plan"
@@ -462,7 +469,7 @@ export default function PatchPlansPage() {
             ) : selected === undefined ? (
               <LoadingRows count={5} />
             ) : selected === null ? (
-              <EmptyState icon={XCircle} title="Plan not found" description="This patch plan is unavailable." />
+              <EmptyState icon={XCircle} title="Plan unavailable" description="Check the link and your workspace access." />
             ) : (
               <div className="space-y-5">
                 <div className={selected.plan._id === focusedPlanId ? "rounded-lg border border-primary/50 bg-primary/5 p-4" : "rounded-lg bg-muted/30 p-4"}>

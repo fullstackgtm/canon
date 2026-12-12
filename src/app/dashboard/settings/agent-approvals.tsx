@@ -3,60 +3,114 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "../../../../convex/_generated/api";
+import type { ApprovalMode } from "../../../../convex/lib/mcpApproval";
+import { actionLabel, ApprovalReview } from "@/components/approval-review";
 import { SelectField } from "@/components/ui/select";
 import { toast } from "@/lib/toast";
-import type { ApprovalMode } from "../../../../convex/lib/mcpApproval";
 
-const options = ["automatic", "agent", "elicitation", "browser"].map(value => ({ value, label: value === "automatic" ? "Automatic — run immediately" : value === "agent" ? "Agent — confirm stored call" : value === "elicitation" ? "Elicitation — person confirms in client" : "Browser — person approves" }));
-export function AgentApprovals() {
-  const policy = useQuery(api.mcpApprovals.policy);
-  const pending = useQuery(api.mcpApprovals.list, { browserOnly: true });
-  const me = useQuery(api.users.me);
+const options = [
+  { value: "browser", label: "Approve in Canon" },
+  { value: "elicitation", label: "Confirm in the client" },
+  { value: "agent", label: "Agent can confirm" },
+  { value: "automatic", label: "Run immediately" },
+];
+const button = "border border-border px-3 py-1 text-sm hover:bg-muted disabled:opacity-50";
+type Rules = Record<string, ApprovalMode>;
+
+function PolicyEditor({ actions, policy, admin }: { actions: string[]; policy: { mode: ApprovalMode; overrides: Rules }; admin: boolean }) {
   const save = useMutation(api.mcpApprovals.savePolicy);
-  const decide = useMutation(api.mcpApprovals.decide);
   const [mode, setMode] = useState<ApprovalMode | null>(null);
-  const [overrides, setOverrides] = useState<string | null>(null);
+  const [edits, setEdits] = useState<Record<string, ApprovalMode | null>>({});
+  const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false);
+  const overrides = { ...policy.overrides };
+  for (const [key, value] of Object.entries(edits)) {
+    if (value) overrides[key] = value;
+    else delete overrides[key];
+  }
+  const matches = [...new Set([...Object.keys(overrides), ...actions])].filter(key =>
+    `${actionLabel(key)} ${key}`.toLowerCase().includes(search.trim().toLowerCase()));
   async function persist() {
-    if (!policy) return;
     setBusy(true);
     try {
-      const parsed: Record<string, ApprovalMode> = {};
-      for (const line of (overrides ?? Object.entries(policy.overrides).map(([key, value]) => `${key}=${value}`).join("\n")).split("\n").filter(l => l.trim())) {
-        const [key, value, extra] = line.trim().split("=");
-        if (extra || !["automatic", "agent", "elicitation", "browser"].includes(value)) throw new Error("Use tool=mode or tool.action=mode, one per line.");
-        parsed[key.trim()] = value as ApprovalMode;
-      }
-      await save({ mode: mode ?? policy.mode, overrides: parsed });
-      setMode(null); setOverrides(null); toast.success("Approval policy saved");
+      await save({ mode: mode ?? policy.mode, overrides });
+      setMode(null);
+      setEdits({});
+      toast.success("Approval policy saved");
     } catch (error) { toast.error(error instanceof Error ? error.message : "Could not save approval policy"); }
     finally { setBusy(false); }
   }
-  const waiting = pending?.filter(row => row.mode === "browser") ?? [];
-  const admin = me?.role === "admin" && !!policy;
+  return <section className="space-y-3 border border-border bg-card p-4 text-sm" aria-label="Approval policy">
+    <h2 className="font-medium">Workspace approval rules</h2>
+    <p>These rules apply to risky actions across all agents. Routine edits use your existing permissions. Connections can require stricter review.</p>
+    <label className="block">Default for risky actions
+      <SelectField disabled={!admin || busy} value={mode ?? policy.mode} onValueChange={v => setMode(v as ApprovalMode)} options={options} />
+    </label>
+    <p className="text-xs text-muted-foreground">Only approval in Canon requires a signed-in person. Client confirmation trusts the client and falls back to Canon without form support. Agent confirmation and immediate execution allow unattended changes.</p>
+    <h3 className="font-medium">Action rules · {Object.keys(overrides).length} overrides</h3>
+    <p className="text-xs text-muted-foreground">Action rules replace the tool default. Linked actions like account and contact merges share the stricter rule. Use immediate execution only for actions you trust across the workspace.</p>
+    <input type="search" className="w-full border border-border bg-background p-2" aria-label="Search actions" placeholder="Search actions, e.g. archive or merge" value={search} onChange={e => setSearch(e.target.value)} />
+    <div className="max-h-80 divide-y divide-border overflow-auto">
+      {!matches.length && <p>No matching actions.</p>}
+      {matches.map(key => <label key={key} className="flex flex-wrap items-center justify-between gap-2 py-2">
+        <span>{actionLabel(key)}<span className="block text-xs text-muted-foreground">{key}</span></span>
+        <SelectField disabled={!admin || busy} aria-label={actionLabel(key)} value={overrides[key] ?? ""}
+          options={[{ value: "", label: "Inherit rule" }, ...options]}
+          onValueChange={value => setEdits(prev => ({ ...prev, [key]: value ? value as ApprovalMode : null }))} />
+      </label>)}
+    </div>
+    {admin && <button className={button} disabled={busy || (!mode && !Object.keys(edits).length)} onClick={persist}>Save approval rules</button>}
+  </section>;
+}
+
+export function AgentApprovals({ actions }: { actions: string[] }) {
+  const policy = useQuery(api.mcpApprovals.policy);
+  const pending = useQuery(api.mcpApprovals.list, { browserOnly: true });
+  const me = useQuery(api.users.me);
+  const decide = useMutation(api.mcpApprovals.decide);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState("");
+  const waiting = pending?.filter(row => row.status === "pending") ?? [];
+  const approved = pending?.filter(row => row.status === "approved") ?? [];
+  async function review(rows: typeof waiting, approve: boolean) {
+    setBusy(true);
+    setResult("");
+    const failures: string[] = [];
+    for (const row of rows) {
+      try { await decide({ id: row._id, approve }); }
+      catch (error) { failures.push(`${row.tool} (${row._id}) — ${error instanceof Error ? error.message : "Check status"}`); }
+    }
+    setResult(`${rows.length - failures.length} of ${rows.length} ${approve ? "approved for the agent to run" : "denied or revoked"}.` +
+      (failures.length ? ` Could not confirm ${failures.join(" · ")}. Check each request before trying again.` : ""));
+    setBusy(false);
+  }
+  function card(row: typeof waiting[number]) {
+    const needsDecision = row.status === "pending";
+    return <article key={row._id} className="space-y-2 border border-border p-4">
+      <ApprovalReview call={row} />
+      <p className="break-all text-xs text-muted-foreground">{row.clientId} · Expires {new Date(row.expiresAt).toLocaleString()} · {row._id}</p>
+      <div className="flex gap-3">
+        {needsDecision && <button disabled={busy} className={button} onClick={() => review([row], true)}>Approve</button>}
+        <button disabled={busy} className={button} onClick={() => review([row], false)}>{needsDecision ? "Deny" : "Revoke approval"}</button>
+      </div>
+    </article>;
+  }
   return <div id="agent-approvals" className="max-w-3xl space-y-6">
     <section className="space-y-3" aria-label="Waiting on you">
-      <h2 className="font-medium">Waiting on you</h2>
-      {pending === undefined ? <p className="text-sm text-muted-foreground">Loading approvals…</p> : !waiting.length && <p className="text-sm text-muted-foreground">No agent call is waiting for your decision.</p>}
-    {waiting.map(row => <article key={row._id} className="space-y-2 border border-border p-4">
-      <h3 className="font-medium">{row.tool}{row.action ? ` · ${row.action}` : ""}</h3>
-      <p className="text-xs text-muted-foreground">Client: {row.clientId} · {new Date(row.createdAt).toLocaleString()} · {row.status}</p>
-      <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all text-xs">{JSON.stringify(row.args, null, 2)}</pre>
-      {row.status === "pending" && <div className="flex gap-3">{[true, false].map(approve => <button key={String(approve)} disabled={busy} className="border border-border px-3 py-1 text-sm disabled:opacity-50" onClick={async () => {
-        setBusy(true);
-        try { await decide({ id: row._id, approve }); toast.success(approve ? "Approved. The agent can now confirm." : "Denied"); }
-        catch (error) { toast.error(error instanceof Error ? error.message : "Decision failed"); }
-        finally { setBusy(false); }
-      }}>{approve ? "Approve" : "Deny"}</button>)}</div>}
-    </article>)}
+      <h2 className="font-medium">Waiting on you · {waiting.length}</h2>
+      {pending === undefined ? <p>Loading approvals…</p> : !waiting.length && <p>No actions need your decision.</p>}
+      {waiting.map(card)}
+      {waiting.length > 1 && <>
+        <p className="text-xs">Each approval lets the requesting agent run one action. If one approval fails, the others still go through.</p>
+        <button disabled={busy} className={button} onClick={() => review(waiting, true)}>Approve all {waiting.length} shown</button>
+      </>}
+      <p role="status" className="break-words text-sm">{busy ? "Saving decisions…" : result}</p>
     </section>
-    {admin && <section className="space-y-3 border border-border bg-card p-4" aria-label="Approval policy">
-      <h2 className="font-medium">Approval policy</h2>
-      <p className="text-sm text-muted-foreground">Dangerous MCP calls follow the workspace policy. A connection URL can require stricter approval. Automatic is the default.</p>
-      <label className="block text-sm">Workspace approval mode<SelectField value={mode ?? policy.mode} onValueChange={v => setMode(v as ApprovalMode)} options={options} /></label>
-      <label className="block text-sm">Per-tool overrides<textarea className="mt-1 block min-h-24 w-full border border-border bg-background p-2 font-mono text-sm" aria-label="Per-tool overrides" placeholder="canon_delete_record=browser" value={overrides ?? Object.entries(policy.overrides).map(([key, value]) => `${key}=${value}`).join("\n")} onChange={e => setOverrides(e.target.value)} /></label>
-      <p className="text-xs text-muted-foreground">One tool=mode or tool.action=mode per line. Modes: automatic, agent, elicitation, browser. An override replaces the global default for that tool or action.</p>
-      <button className="bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50" disabled={busy} onClick={persist}>Save approval policy</button>
-    </section>}
+    <section className="space-y-3" aria-label="Approved">
+      <h2 className="font-medium">Approved · {approved.length}</h2>
+      <p className="text-sm text-muted-foreground">The requesting agent still needs to run these actions. You can revoke approval until execution starts.</p>
+      {approved.map(card)}
+    </section>
+    {me && policy && <PolicyEditor key={me.orgId} actions={actions} policy={policy} admin={me.role === "admin"} />}
   </div>;
 }

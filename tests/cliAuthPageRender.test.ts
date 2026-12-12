@@ -21,6 +21,7 @@ test("CLI pairing puts its heading in the view frame and keeps the pairing form 
       }] : null,
     },
     "../../../../convex/_generated/api": { api: { cliAuth: { list: "list", revoke: "revoke", describe: "describe", approve: "approve" } } },
+    "@/components/agent-permissions": { AgentPermissions: () => null },
     "../settings/settings-ui": { SettingsTabs: () => null },
     "@/components/dashboard": { ViewFrame: ({ title, children }: { title: string; children?: ReactNode }) => createElement("section", null, createElement("h1", null, title), children) },
   };
