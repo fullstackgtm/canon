@@ -9,8 +9,11 @@ import ts from "typescript";
 
 const require = createRequire(import.meta.url);
 
-test("mounting the Ask Canon connection prompt waits for a click to start device sign-in", () => {
+test("Ask Canon waits for a click to connect and opens palette questions as editable drafts", () => {
   let starts = 0;
+  let connected = false;
+  let submitted = 0;
+  const listeners = new Map<string, (event: unknown) => void>();
   let connect: (() => void) | undefined;
   const effects: Array<() => void> = [];
   const runtime = require("react/jsx-runtime");
@@ -27,9 +30,9 @@ test("mounting the Ask Canon connection prompt waits for a click to start device
     "convex/react": {
       useAction: (ref: string) => ref === "start" ? async () => { starts++; return { userCode: "TEST" }; } : noop,
       useMutation: () => noop,
-      useQuery: (ref: string) => ref === "status" ? { status: "signed-out" } : null,
+      useQuery: (ref: string) => ref === "status" ? { status: connected ? "connected" : "signed-out" } : null,
     },
-    "@/lib/utils": {},
+    "@/lib/utils": { cn: require("clsx").clsx },
     "@/lib/use-click-plan": { useClickPlan: () => ({ chatgpt: { status: "signed-out" }, loading: false, useClaude: false }) },
     "@/lib/toast": {},
     "@/lib/clipboard": { copyText: noop },
@@ -47,12 +50,14 @@ test("mounting the Ask Canon connection prompt waits for a click to start device
     });
     runInNewContext(outputText, {
       exports,
-      window: { addEventListener: noop, removeEventListener: noop },
+      window: { addEventListener: listeners.set.bind(listeners), removeEventListener: noop, setTimeout: noop },
+      fetch: () => { submitted++; },
       require: (id: string) => id.endsWith("/_generated/api") ? { api } : stubs[id] ?? require(id),
     });
     return exports;
   }
 
+  stubs["@/components/approval-review"] = load("../src/components/approval-review.tsx");
   stubs["@/lib/background-activity"] = { formatRelativeTime: () => "" };
   stubs["@/lib/ask-canon-threads"] = load("../src/lib/ask-canon-threads.ts");
   stubs["@/lib/open-ask-canon"] = load("../src/lib/open-ask-canon.ts");
@@ -64,4 +69,19 @@ test("mounting the Ask Canon connection prompt waits for a click to start device
   assert.ok(connect);
   connect();
   assert.equal(starts, 1);
+
+  connected = true;
+  effects.length = 0;
+  renderToStaticMarkup(createElement(AskCanon));
+  effects.forEach(effect => effect());
+  listeners.get("fsgtm:open-ask-canon")!({ detail: { question: "Archive this deal" } });
+  const { askThreads } = stubs["@/lib/ask-canon-threads"] as typeof import("../src/lib/ask-canon-threads.ts");
+  const state = askThreads.get();
+  assert.equal(state.open, true);
+  const active = state.threads.find(thread => thread.id === state.activeId)!;
+  assert.equal(active.draft, "Archive this deal");
+  assert.equal(active.turns.length, 0);
+  assert.equal(submitted, 0);
+  askThreads.setDraft(active.id, "Keep this deal");
+  assert.equal(askThreads.get().threads[0].draft, "Keep this deal");
 });

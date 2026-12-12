@@ -81,8 +81,8 @@ test("contacts header keeps table controls without legacy discovery and explanat
   assert.match(html, /<h1>People<\/h1>/);
   assert.match(html, /<button>Add records<\/button>/, "register creation stays available when ledger creation is disabled");
   assert.match(html, /aria-label="Search contacts"/);
-  assert.match(html, /aria-label="Sort loaded contacts"/);
-  assert.match(html, /aria-label="Filter loaded contacts by"/);
+  assert.match(html, /aria-label="Sort contacts"/);
+  assert.match(html, /aria-label="Filter contacts by"/);
   assert.match(html, /data-loading="true"/);
   assert.ok(!html.includes(legacyNote), "discovery notes must not appear above contacts");
 

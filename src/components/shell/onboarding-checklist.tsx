@@ -1,5 +1,6 @@
 "use client";
 
+import { AgentPermissions } from "@/components/agent-permissions";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useMutation } from "convex/react";
@@ -108,6 +109,7 @@ export function OnboardingChecklist({
 
       {expanded && (
         <div className="mt-2 flex flex-col gap-0.5">
+          {steps.some(step => step.id === "connect_agent" && !step.done) && <div className="px-2 pb-2"><AgentPermissions /></div>}
           {steps.map((step) => (
             <div key={step.id} className="flex items-center gap-2 px-2 py-1">
               {/* One status mark per step: done, open, or open with a click that marks it done. */}

@@ -300,7 +300,7 @@ async function reportsTo(ctx: MutationCtx, orgId: Id<"organizations">, memberId:
 
 /** A member Canon adds with no login (clerkUserId `member:<org>:<email>`): they own deals and sit on teams, and never sign in. */
 export const NO_LOGIN_PREFIX = "member:";
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const MEMBER_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
  * Add a member who doesn't sign in (Settings > Team, New member; a CSV import's unknown owner): a rep who left, a
@@ -318,39 +318,46 @@ export const createMember = mutation({
   },
   handler: async (ctx, args) => {
     const actor = await requireUser(ctx);
-    if (!can(actor, "members.manage")) throw new ConvexError(refusal("members.manage"));
-    const name = args.name.trim();
-    const email = args.email.trim().toLowerCase();
-    if (!name) throw new ConvexError("Name is required");
-    if (!EMAIL.test(email)) throw new ConvexError("Email must be an email address");
-    const taken = await ctx.db.query("users").withIndex("by_orgId_email", (q) => q.eq("orgId", actor.orgId).eq("email", email)).first();
-    if (taken) throw new ConvexError(`${taken.name} already has the email ${email}`);
-    const role = args.role ?? "rep";
-    await requireRoleKey(ctx, actor.orgId, role);
-    if (args.startDate !== undefined && !isDay(args.startDate)) throw new ConvexError("Start date must be a date (YYYY-MM-DD)");
-    if (args.managerId) {
-      const manager = await ctx.db.get(args.managerId);
-      const bases = await roleBasesOf(ctx, actor.orgId);
-      const managerRole = manager && await roleIn(ctx, manager, actor.orgId);
-      if (!managerRole || !["admin", "manager"].includes(baseRole(managerRole, bases))) {
-        throw new ConvexError("Manager must be an active manager or admin");
-      }
-    }
-    const title = args.title?.trim();
-    return ctx.db.insert("users", {
-      clerkUserId: `${NO_LOGIN_PREFIX}${actor.orgId}:${email}`,
-      orgId: actor.orgId,
-      email,
-      name,
-      role,
-      isActive: true,
-      createdAt: Date.now(),
-      ...(title ? { title } : {}),
-      ...(args.managerId ? { managerId: args.managerId } : {}),
-      ...(args.startDate ? { startDate: args.startDate } : {}),
-    });
+    return addNoLoginMember(ctx, actor, args);
   },
 });
+
+export async function addNoLoginMember(
+  ctx: MutationCtx, actor: Doc<"users"> & { capabilities?: readonly string[] },
+  args: { name: string; email: string; role?: string; title?: string; managerId?: Id<"users">; startDate?: string },
+) {
+  if (!can(actor, "members.manage")) throw new ConvexError(refusal("members.manage"));
+  const name = args.name.trim();
+  const email = args.email.trim().toLowerCase();
+  if (!name) throw new ConvexError("Name is required");
+  if (!MEMBER_EMAIL.test(email)) throw new ConvexError("Email must be an email address");
+  const taken = await ctx.db.query("users").withIndex("by_orgId_email", (q) => q.eq("orgId", actor.orgId).eq("email", email)).first();
+  if (taken) throw new ConvexError(`${taken.name} already has the email ${email}`);
+  const role = args.role ?? "rep";
+  await requireRoleKey(ctx, actor.orgId, role);
+  if (args.startDate !== undefined && !isDay(args.startDate)) throw new ConvexError("Start date must be a date (YYYY-MM-DD)");
+  if (args.managerId) {
+    const manager = await ctx.db.get(args.managerId);
+    const bases = await roleBasesOf(ctx, actor.orgId);
+    const managerRole = manager && await roleIn(ctx, manager, actor.orgId);
+    if (!managerRole || !["admin", "manager"].includes(baseRole(managerRole, bases))) {
+      throw new ConvexError("Manager must be an active manager or admin");
+    }
+  }
+  const title = args.title?.trim();
+  return ctx.db.insert("users", {
+    clerkUserId: `${NO_LOGIN_PREFIX}${actor.orgId}:${email}`,
+    orgId: actor.orgId,
+    email,
+    name,
+    role,
+    isActive: true,
+    createdAt: Date.now(),
+    ...(title ? { title } : {}),
+    ...(args.managerId ? { managerId: args.managerId } : {}),
+    ...(args.startDate ? { startDate: args.startDate } : {}),
+  });
+}
 
 /** Who Settings > Team may invite, and from which Clerk org: refuses unless the caller manages members of that workspace. */
 export const inviteTarget = internalQuery({

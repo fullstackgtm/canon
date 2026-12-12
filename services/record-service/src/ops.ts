@@ -143,9 +143,16 @@ export async function listContacts(ws: Workspace, body: ListContactsBody): Promi
     parts.push(`(contains(lower(fullName), $q) OR contains(lower(coalesce(title, '')), $q) OR contains(lower(coalesce(email, '')), $q))`);
     params.q = body.filter.q.toLowerCase();
   }
-  const where = parts.length ? `WHERE ${parts.join(" AND ")}` : "";
+  const { column, sort } = body;
+  if (column?.missing) parts.push(`nullif(${column.field}, '') IS NULL`);
+  else if (column?.contains) {
+    parts.push(`contains(lower(${column.field}), $needle)`);
+    params.needle = column.contains.toLowerCase();
+  }
+  const order = sort ? `lower(nullif(${sort.field}, '')) ${sort.descending ? "DESC" : "ASC"} NULLS LAST` : "updatedAt DESC";
+  const where = `WHERE ${parts.join(" AND ")}`;
   return ws.snapshot(async (c) => {
-    const rows = await all(c, `SELECT ${CONTACT_COLS} FROM contacts ${where} ORDER BY updatedAt DESC, id ASC LIMIT ${limit} OFFSET ${offset}`, params);
+    const rows = await all(c, `SELECT ${CONTACT_COLS} FROM contacts ${where} ORDER BY ${order}, id ASC LIMIT ${limit} OFFSET ${offset}`, params);
     const total = Number((await one(c, `SELECT count(*) AS n FROM contacts ${where}`, params))!.n);
     const next = offset + rows.length;
     return {

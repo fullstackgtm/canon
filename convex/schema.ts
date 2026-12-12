@@ -6230,6 +6230,8 @@ export default defineSchema({
 
   // Which workspace uploaded a CSV for import (csvImports.ts): a file is read only by its own org.
   csvUploads: defineTable({
+    jobId: v.optional(v.id("backgroundJobs")),
+    scheduledId: v.optional(v.id("_scheduled_functions")),
     orgId: v.id("organizations"),
     storageId: v.id("_storage"),
   }).index("by_storageId", ["storageId"]),

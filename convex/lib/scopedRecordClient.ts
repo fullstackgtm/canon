@@ -210,7 +210,7 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
     },
     async listContacts(ws, req) {
       await loadHidden();
-      if (req.filter?.q) refuse("contact", ["title", "email"]);
+      refuse("contact", [req.column?.field, req.sort?.field, ...(req.filter?.q ? ["fullName", "title", "email"] : [])]);
       if ((req.filter?.accountId || req.filter?.accountIds?.length) && hidden("contact").has("accountId")) return { rows: [], nextCursor: null, total: 0 };
       const scope = await legacyScope(base, accesses, "contact");
       const page = await base.listContacts(ws, scope ? { ...req, filter: { ...req.filter, scope } } : req);

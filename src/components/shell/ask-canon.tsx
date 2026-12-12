@@ -1,8 +1,9 @@
 "use client";
 
+import { ApprovalReview } from "@/components/approval-review";
 import { IntegrationGate } from "@/components/integration-gate";
 
-import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useRef, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useMutation, useQuery } from "convex/react";
@@ -34,15 +35,13 @@ const callButton = "inline-flex items-center gap-1 border border-border px-2 py-
 
 /** The call as the person reads it before approving: the tool, its action and its arguments. */
 function PendingCard({ call, decided, busy, onApprove, onSkip, index }: { call: PendingCall; decided?: Decided; busy: boolean; onApprove(): void; onSkip(): void; index?: number }) {
-  // Every argument, however long: a person approves only what they can read (mcpApprovals.hold caps a call at 100 KB).
-  const args = JSON.stringify(call.args, null, 2);
   const button = callButton;
   return (
     <div className={cn("space-y-2 border border-border p-2", index === undefined && "mt-2")} data-held-call={call.id}>
       <p className="flex items-center gap-1.5 text-xs font-medium">
-        <ShieldAlert className="size-3.5" /> {index === undefined ? "Needs your approval: " : `${index + 1}. `}{call.tool}{call.action ? ` ${call.action}` : ""}
+        <ShieldAlert className="size-3.5" /> {index === undefined ? "Requested change" : `Change ${index + 1}`}
       </p>
-      <pre className="max-h-60 overflow-auto bg-muted p-2 font-mono text-[11px] whitespace-pre-wrap break-all">{args}</pre>
+      <ApprovalReview call={call} />
       {decided === "approving" ? (
         <p className="flex items-center gap-1.5 text-xs text-muted-foreground"><Loader2 className="size-3.5 animate-spin" /> Running…</p>
       ) : decided === "authorized" ? (
@@ -53,10 +52,10 @@ function PendingCard({ call, decided, busy, onApprove, onSkip, index }: { call: 
       ) : decided ? (
         <p className="text-xs text-muted-foreground">
           {decided === "approved" ? "Approved and run."
-            : decided === "failed" ? "Approved, but it did not apply. Nothing changed."
+            : decided === "failed" ? "This action did not apply. Other changes may have succeeded."
             : decided === "unknown" ? "Approved. It may or may not have applied: check the record before asking again."
-            : decided === "expired" ? "This approval expired before it ran. Nothing changed; ask again to redo it."
-            : "Skipped. Nothing was changed."}
+            : decided === "expired" ? "This approval expired before it ran. Ask again to request this change."
+            : "Skipped this action."}
         </p>
       ) : (
         <div className="flex gap-2">
@@ -87,23 +86,22 @@ function HeldCalls({ turn, busy, onApprove, onSkip, onApproveAll }: {
     return <PendingCard call={call} decided={decisionOf(turn, call.id)} busy={busy} onApprove={() => onApprove(call)} onSkip={() => onSkip(call)} />;
   }
   const open = undecided(turn).length;
+  const count = (...states: Decided[]) => held.filter(call => states.some(state => decisionOf(turn, call.id) === state)).length;
   return (
     <div className="mt-2 space-y-2 border border-border p-2" aria-label="Change set">
-      <div className="flex flex-wrap items-center gap-2">
-        <p className="flex flex-1 items-center gap-1.5 text-xs font-medium">
-          <ShieldAlert className="size-3.5" /> Change set: {held.length} calls need your approval
-        </p>
-        {open > 0 && (
-          <button type="button" disabled={busy} onClick={onApproveAll} className={callButton}>
-            <CheckCheck className="size-3.5" /> Approve all{open < held.length ? ` ${open}` : ""}
-          </button>
-        )}
-      </div>
-      <p className="text-[11px] text-muted-foreground">Each runs on its own, in this order, once you approve it.</p>
+      <p className="text-xs font-medium" role="status">
+        {open} waiting · {count("authorized")} approved but pending · {count("approved")} ran · {count("failed", "expired", "skipped")} did not apply · {count("unknown")} uncertain
+      </p>
       {held.map((call, i) => (
         <PendingCard key={call.id} index={i} call={call} decided={decisionOf(turn, call.id)} busy={busy}
           onApprove={() => onApprove(call)} onSkip={() => onSkip(call)} />
       ))}
+      {open > 0 && <>
+        <p className="text-[11px] text-muted-foreground">Waiting actions run in order. If one fails, the others still run. Earlier changes stay in place.</p>
+        <button type="button" disabled={busy} onClick={onApproveAll} className={callButton}>
+          <CheckCheck className="size-3.5" /> Approve all {open} waiting
+        </button>
+      </>}
     </div>
   );
 }
@@ -214,7 +212,7 @@ export function threadDetail(thread: AskThread): string {
   const questions = thread.turns.filter((t) => t.role === "user").length;
   const when = formatRelativeTime(thread.updatedAt);
   if (thread.unseen) return `New answer · ${when}`;
-  return questions ? `${questions} ${questions === 1 ? "question" : "questions"} · ${when}` : "Empty";
+  return questions ? `${questions} ${questions === 1 ? "question" : "questions"} · ${when}` : thread.draft ? "Draft" : "Empty";
 }
 
 function AskCanonEnabled() {
@@ -225,14 +223,10 @@ function AskCanonEnabled() {
   const running = threads.filter((t) => t.busy).length;
   const draft = thread?.draft ?? "";
   const setDraft = (text: string) => askThreads.setDraft(activeId ?? askThreads.create(), text);
-  // A question typed in ⌘K, sent once the connection status is known; the tick re-runs that check.
-  const pending = useRef<{ question: string; orgId: string | undefined } | null>(null);
-  const [pendingTick, setPendingTick] = useState(0);
   const approval = useMutation(api.mcpApprovals.decide);
   const status = useQuery(api.chatgptAuth.status);
   // The active workspace: threads belong to one, so switching drops them and any reply still in flight.
   const orgId = useQuery(api.users.me)?.orgId;
-  const orgRef = useRef(orgId);
   // The store names the workspace each run started in; a switch drops the threads and any late reply (lib/ask-canon-threads.ts).
   const send = useCallback<AskSend>(
     (body) => post(body).catch((cause: unknown) => ({ status: "error" as const, message: getErrorMessage(cause) })),
@@ -261,17 +255,14 @@ function AskCanonEnabled() {
         askThreads.setOpen(!askThreads.get().open);
       }
     };
-    // The ⌘K palette opens Ask and sends what was typed there, in a new thread. A draft (the pencil, a record's
-    // Actions & rules) starts a new thread with it typed in, for the person to finish and send.
     const onOpen = (e: Event) => {
       const detail = (e as CustomEvent<OpenAskDetail | undefined>).detail;
-      const question = detail?.question?.trim();
-      const draft = detail?.draft;
-      if (question) {
-        pending.current = { question, orgId: orgRef.current };
-        setPendingTick((n) => n + 1);
-      } else if (draft?.trim()) askThreads.setDraft(askThreads.create(), draft);
-      askThreads.setOpen(true);
+      const draft = detail?.question?.trim() || detail?.draft;
+      if (draft?.trim()) {
+        const id = askThreads.create();
+        askThreads.setDraft(id, draft);
+        askThreads.select(id);
+      } else askThreads.setOpen(true);
       window.setTimeout(() => promptRef.current?.focus(), 0);
     };
     window.addEventListener("keydown", onKey);
@@ -287,7 +278,6 @@ function AskCanonEnabled() {
   }, [thread?.turns, busy]);
 
   useEffect(() => {
-    orgRef.current = orgId;
     if (orgId) askThreads.scope(orgId);
   }, [orgId]);
 
@@ -299,19 +289,6 @@ function AskCanonEnabled() {
   useEffect(() => {
     if (status?.status === "connected") askThreads.setLostPlan(false);
   }, [status?.status]);
-
-  useEffect(() => {
-    const queued = pending.current;
-    if (queued === null || status === undefined) return;
-    pending.current = null;
-    // Asked in another workspace before the switch: never send it here.
-    if (queued.orgId !== orgId) return;
-    const { question } = queued;
-    const id = askThreads.create();
-    // Without a connection, keep the question as the draft for after they connect.
-    if (connected) void askThreads.ask(id, question, send);
-    else askThreads.setDraft(id, question);
-  }, [pendingTick, status, connected, send, orgId]);
 
   function submit(text: string) {
     const id = activeId ?? askThreads.create();
@@ -336,7 +313,7 @@ function AskCanonEnabled() {
             <MessageSquare className="size-4" /> Ask Canon
           </SheetTitle>
           <SheetDescription id="ask-canon-desc" className="text-xs">
-            Ask about or change your accounts, people, deals, meetings and conversations, as you could through Canon&apos;s MCP. It acts as you; deletes and other risky changes wait for your approval. Closing this panel keeps it working.
+            Ask about or change your accounts, people, deals, meetings and conversations, as you could through Canon&apos;s MCP. It acts as you. Routine edits can run immediately. Risky changes wait for your approval. Closing this panel keeps it working.
           </SheetDescription>
           {connected && (
             <div className="flex items-center gap-2 pt-1 text-xs">

@@ -86,6 +86,7 @@ test("connect_agent is skippable in onboarding and checklist does not lock later
   const checklistMod = loadTsx<{ OnboardingChecklist: (props: { steps: unknown[] }) => ReactNode }>(
     "src/components/shell/onboarding-checklist.tsx",
     {
+      "@/components/agent-permissions": { AgentPermissions: () => null },
       "next/link": linkStub,
       "convex/react": { useMutation: () => async () => {} },
       sonner: { toast: { success: () => {}, error: () => {} } },

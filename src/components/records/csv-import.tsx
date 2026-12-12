@@ -50,23 +50,24 @@ const ADD_STAGE = "__add_stage__";
  * cell), or any other object such as a lead or product.
  */
 export function CsvImport({ object, label, kind, className = btn }: { object: string; label: string; kind?: string; className?: string }) {
+  const permissions = useQuery(api.csvImports.permissions);
   const upload = useMutation(api.csvImports.generateUploadUrl);
-  const createMember = useMutation(api.users.createMember);
   const claim = useMutation(api.csvImports.claimUpload);
   const preview = useAction(api.csvImports.preview);
   const start = useAction(api.csvImports.start);
   // Once started, the dialog follows the import to its end and says what it did.
   const [jobId, setJobId] = useState<Id<"backgroundJobs"> | null>(null);
-  const job = useQuery(api.csvImports.job, jobId ? { jobId } : "skip");
   const [open, setOpen] = useState(false);
   const [file, setFile] = useState<{ name: string; storageId: Id<"_storage"> } | null>(null);
+  const job = useQuery(api.csvImports.job, jobId && file ? { jobId, storageId: file.storageId } : "skip");
   const [result, setResult] = useState<Preview | null>(null);
   // The first values of each column, read from the file here, so a mapping can be checked against what it holds.
   const [samples, setSamples] = useState<string[][]>([]);
   const [mapping, setMapping] = useState<(string | null)[]>([]);
   const [createCompanies, setCreateCompanies] = useState(false);
   const [allowUntargeted, setAllowUntargeted] = useState(false);
-  const [unknownOwners, setUnknownOwners] = useState<UnknownOwners>("mine");
+  const [ownerChoice, setUnknownOwners] = useState<UnknownOwners>("mine");
+  const unknownOwners = ownerChoice === "add" && !permissions?.canAddMembers ? "mine" : ownerChoice;
   const [previewed, setPreviewed] = useState({ create: false, untargeted: false, skip: false });
   const skipUnknownOwners = unknownOwners === "skip";
   const [busy, setBusy] = useState(false);
@@ -132,6 +133,7 @@ export function CsvImport({ object, label, kind, className = btn }: { object: st
     setResult(null);
     setSamples([]);
     setMapping([]);
+    setUnknownOwners("mine");
     setStep("map");
     setStageMap({});
     setStageChoice({});
@@ -170,14 +172,16 @@ export function CsvImport({ object, label, kind, className = btn }: { object: st
     await refresh(next);
   });
   const rows = result ? result.counts.create + result.counts.update + result.counts.skip + result.counts.error : 0;
-  // With "add as team members", the preview's "no member has … you will own the deal" warnings no longer hold: those
-  // owners become members before the rows are written, as the Owner line says.
-  // Only an owner named by email can be added as a member; one named by a name no member has stays a warning.
-  const ownerWarning = (m: string) => /^No active member is \S+@\S+;/.test(m);
+  const additions = new Set(unknownOwners === "add" && permissions?.canAddMembers ? result?.newOwners : []);
+  const ownerWarning = (message: string) => {
+    const email = /^No active member is (.+); /.exec(message)?.[1];
+    return !!email && additions.has(email.toLowerCase());
+  };
   const problems = result ? result.problems.filter((p) => !(unknownOwners === "add" && p.kind === "warn" && ownerWarning(p.message)) && !(p.kind === "error" && p.message.startsWith("No stage named "))) : [];
   const done = job?.status === "completed";
   const pct = job?.total ? Math.min(100, Math.round(((job.done ?? 0) / job.total) * 100)) : null;
 
+  if (!permissions && !jobId) return null;
   return (
     <>
       <button type="button" className={className} onClick={() => setOpen(true)}><Upload className="h-3 w-3" /> Import CSV</button>
@@ -257,7 +261,7 @@ export function CsvImport({ object, label, kind, className = btn }: { object: st
               {object === "deal" && mapping.includes("owner") && (result.owners.unknown.length > 0 || unknownOwners !== "mine") && (
                 <fieldset className="grid gap-1 text-xs">
                   <legend className="mb-1 font-medium">Owners no member has{result.owners.unknown.length ? `: ${result.owners.unknown.slice(0, 3).join(", ")}${result.owners.unknown.length > 3 ? ` and ${n(result.owners.unknown.length - 3)} more` : ""}` : ""}</legend>
-                  {([["mine", "Import their deals, owned by you"], ["add", "Add as team members (no login), then import"], ["skip", "Skip their deals"]] as const).map(([v, text]) => (
+                  {([["mine", "Import their deals, owned by you"], ["add", "Add as team members (no login), then import"], ["skip", "Skip their deals"]] as const).filter(([v]) => v !== "add" || (permissions?.canAddMembers && result.newOwners.length > 0)).map(([v, text]) => (
                     <label key={v} className="flex items-center gap-2">
                       <input type="radio" name="unknown-owners" checked={unknownOwners === v} onChange={() => setUnknownOwners(v)} />{text}
                     </label>
@@ -287,7 +291,7 @@ export function CsvImport({ object, label, kind, className = btn }: { object: st
                         aria-label={`Stage for ${u.value}`}
                         value={stageChoice[u.value] ?? ""}
                         onValueChange={(v) => setStageChoice((c) => ({ ...c, [u.value]: v }))}
-                        options={[{ value: "", label: "Choose…" }, { value: ADD_STAGE, label: `Add "${u.value}" as a new stage` }, ...stageOptions.map((o) => ({ value: o.value, label: `Map to ${o.label}` }))]}
+                        options={[{ value: "", label: "Choose…" }, ...(permissions?.canEditPipeline ? [{ value: ADD_STAGE, label: `Add "${u.value}" as a new stage` }] : []), ...stageOptions.map((o) => ({ value: o.value, label: `Map to ${o.label}` }))]}
                       />
                     </div>
                   ))}
@@ -308,9 +312,19 @@ export function CsvImport({ object, label, kind, className = btn }: { object: st
                 </p>
               )}
               {mapping.includes("owner") && (
-                <p className={cn("font-mono text-xs text-muted-foreground", result.owners.unknown.length > 0 && unknownOwners !== "add" && "text-destructive")}>
-                  Owner: {n(result.owners.matched)} matched{result.owners.unknown.length > 0 ? ` · no member has ${result.owners.unknown.slice(0, 5).join(", ")}${result.owners.unknown.length > 5 ? ` and ${n(result.owners.unknown.length - 5)} more` : ""}${unknownOwners === "add" ? " (added as team members when you import)" : ""}` : ""}
-                </p>
+                <div className="space-y-1 text-xs">
+                  <p>Owner matches on {n(result.owners.matched)} rows.</p>
+                  {additions.size > 0 && (
+                    <details>
+                      <summary className="cursor-pointer">Add {n(additions.size)} team {additions.size === 1 ? "member" : "members"} before importing deals. No login or invitation. Members stay if the import stops.</summary>
+                      <p className="max-h-32 overflow-auto break-words">{[...additions].join(", ")}</p>
+                    </details>
+                  )}
+                  {result.owners.unknown.some(owner => !additions.has(owner.toLowerCase())) && (
+                    <p>Unmatched owners include {result.owners.unknown.filter(owner => !additions.has(owner.toLowerCase())).slice(0, 5).join(", ")}.
+                      {object === "deal" && (skipUnknownOwners ? " These rows will be skipped." : " Existing deals keep their owners. You own new deals.")}</p>
+                  )}
+                </div>
               )}
               {isActivity && (
                 <p className="font-mono text-xs text-muted-foreground">
@@ -334,12 +348,17 @@ export function CsvImport({ object, label, kind, className = btn }: { object: st
               {job === undefined || job === null || job.status === "pending" || job.status === "processing" ? (
                 <>
                   <p>Importing{job?.total ? ` ${n(job.done ?? 0)} of ${n(job.total)} rows` : ""}… You can close this; progress stays in the activity tray.</p>
+                  {job?.detail && <p>{job.detail}</p>}
                   <div className="h-1.5 bg-muted" role="progressbar" aria-label="Import progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct ?? undefined}>
                     <div className={cn("h-full bg-primary transition-[width]", pct === null && "w-1/3 animate-pulse")} style={pct === null ? undefined : { width: `${pct}%` }} />
                   </div>
                 </>
               ) : job.status === "failed" ? (
-                <p className="text-destructive">The import stopped: {job.error ?? job.detail}</p>
+                <>
+                  <p className="text-destructive">Import stopped. {job.error}</p>
+                  <p>{job.detail}</p>
+                  {object === "deal" && <p>Completed changes remain. Review the file again to match existing members and deals before retrying.</p>}
+                </>
               ) : (
                 <>
                   <p className="flex items-center gap-2 font-medium"><Check className="size-4 text-primary" aria-hidden /> Import done</p>
@@ -352,6 +371,13 @@ export function CsvImport({ object, label, kind, className = btn }: { object: st
           <DialogFooter>
             {at === 4 ? (
               <>
+                {object === "deal" && job?.status === "failed" && (
+                  <button type="button" disabled={busy} className={btn} onClick={() => void run(async () => {
+                    await refresh();
+                    setJobId(null);
+                    setStep("review");
+                  })}>Review and retry</button>
+                )}
                 <button type="button" onClick={close} className={btn}>{done ? "Done" : "Close"}</button>
               </>
             ) : (
@@ -376,16 +402,10 @@ export function CsvImport({ object, label, kind, className = btn }: { object: st
                     disabled={busy || result.counts.create + result.counts.update === 0}
                     className={cn(btn, "bg-primary text-primary-foreground hover:bg-primary/85")}
                     onClick={() => void run(async () => {
-                      // Each unknown owner becomes a member with no login, named from their email, so their deals import as theirs.
-                      if (unknownOwners === "add") {
-                        const all = result.owners.unknown.filter((owner) => owner.includes("@"));
-                        for (const email of all) {
-                          const name = email.split("@")[0].split(/[._-]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(" ");
-                          await createMember({ name: name || email, email });
-                        }
-                        if (all.length) void toast.success(`Added ${n(all.length)} team ${all.length === 1 ? "member" : "members"} with no login`);
-                      }
-                      const started = await start({ object, storageId: file!.storageId, mapping, createCompanies, allowUntargeted, skipUnknownOwners, stageMap, ...(kind ? { kind } : {}) });
+                      const started = await start({
+                        object, storageId: file!.storageId, mapping, createCompanies, allowUntargeted, skipUnknownOwners, stageMap,
+                        ...(additions.size ? { addOwners: [...additions] } : {}), ...(kind ? { kind } : {}),
+                      });
                       setJobId(started.jobId);
                     })}
                   >

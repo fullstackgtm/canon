@@ -1,5 +1,6 @@
 "use client";
 
+import { AgentPermissions } from "@/components/agent-permissions";
 import { useEffect, useState } from "react";
 import { useQuery } from "convex/react";
 import { Check, Copy, TerminalSquare } from "lucide-react";
@@ -13,7 +14,7 @@ import { copyText } from "@/lib/clipboard";
 const AGENT_GATE_ENABLED = process.env.NEXT_PUBLIC_AGENT_GATE === "true";
 
 // Pages that stay usable while locked: approving a headless agent's pairing code.
-const UNGATED_PREFIXES = ["/dashboard/cli-auth"];
+const UNGATED_PREFIXES = ["/dashboard/cli-auth", "/dashboard/settings/approvals"];
 
 /**
  * Whether the dashboard is locked behind agent onboarding. False unless
@@ -99,6 +100,7 @@ export function AgentOnboardingOverlay({ domain }: { domain: string | null }) {
         </div>
 
         <section className="mt-6">
+          <div className="mb-3"><AgentPermissions /></div>
           <h3 className="text-xs font-medium text-muted-foreground">
             1 · Paste this into your agent
           </h3>

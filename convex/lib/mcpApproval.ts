@@ -55,7 +55,7 @@ const strictest = (modes: readonly ApprovalMode[]) => modes.reduce((a, m) => app
  * yet moved by retireOverrides holds exactly what it held.
  */
 export function workspaceMode(policy: ApprovalPolicy, tool: string, action?: string): ApprovalMode {
-  const fallback = policy?.mode ?? "automatic";
+  const fallback = policy?.mode ?? "browser";
   const keys = actionKeys(tool, action);
   if (!keys) return override(policy, tool, action) ?? fallback;
   const all: Array<[string, string?]> = [keys.old, ...keys.methods.map((m): [string, string] => [CALL_TOOL, m])];

@@ -11,7 +11,7 @@ import { loadConvex, memoryDb, type Handler } from "./convexHandlers.ts";
 import { scopedRecordClient } from "../convex/lib/scopedRecordClient.ts";
 import { accountIdFor, createFakeRecordClient, createMemoryRecordStore } from "../convex/lib/recordClient.ts";
 import type { AccountRow, ContactRow } from "../convex/lib/recordContract.ts";
-import type { Access, ObjectRule } from "../convex/lib/access.ts";
+import { accessOf, type Access, type ObjectRule } from "../convex/lib/access.ts";
 import { ID } from "../convex/lib/canon/identity.ts";
 
 const ORG = "organizations:org";
@@ -117,18 +117,45 @@ test("a company's history: a rep reads only their own company's, through the act
   assert.equal((await fn("objects.history").handler(open.ctx, { streamId: "canonEntities:northstar", paginationOpts: page })).page.length, 2);
 });
 
+test("contact column filters and sorting respect ownership and cannot probe a hidden title", async () => {
+  const rep = accessOf({ userId: AVERY, role: "rep", rules: [{ ...ownOnly[1], fields: [{ apiName: "title", level: "hidden" }] }] });
+  const client = scopedRecordClient(await workspace(), [rep], async () => null);
+  const page = await client.listContacts(ORG, { sort: { field: "fullName", descending: false }, limit: 1 });
+  assert.equal(page.total, 1);
+  assert.equal(page.rows[0].id, "sam");
+  await assert.rejects(client.listContacts(ORG, { sort: { field: "title", descending: true } }), /hidden/);
+  await assert.rejects(client.listContacts(ORG, { column: { field: "title", contains: "", missing: true } }), /hidden/);
+});
+
 test("patch plans hold the CRM's before-values: a narrowed role neither reads them nor makes one", async () => {
   records = await workspace();
   const plans = {
     patchPlans: [{ _id: "patchPlans:p", orgId: ORG, createdBy: "users:riley", verb: "set", operation: "deal.next_step", args: {}, status: "pending_approval", createdAt: 1, updatedAt: 1 }],
     patchOperations: [{ _id: "patchOperations:o", orgId: ORG, patchPlanId: "patchPlans:p", objectType: "deal", objectId: "deals:d", fieldOrAction: "nextStep", beforeValue: "Northstar renewal call" }],
   };
+  const original = plans.patchPlans[0];
+  plans.patchPlans.push(...Array.from({ length: 100 }, (_, i) => ({ ...original, _id: `patchPlans:${i}`, status: "approved" })));
+  plans.patchPlans.push({ ...original, _id: "patchPlans:foreign", orgId: "organizations:other" });
+  const paginationOpts = { numItems: 100, cursor: null };
+  const history = fn("patchPlans.history");
   const morgan = await as(seed(plans), MORGAN);
+  assert.deepEqual((await history.handler(morgan.ctx, { paginationOpts })).page, []);
   assert.deepEqual(await fn("patchPlans.list").handler(morgan.ctx, {}), []);
   assert.equal(await fn("patchPlans.get").handler(morgan.ctx, { patchPlanId: "patchPlans:p" }), null);
   assert.match((await refusal(fn("gtm.set").handler(morgan.ctx, { operation: "deal.next_step", args: { dealId: "deals:d", nextStep: "x" } })))!, /sees only some records/);
   const open = await as(seed(plans, false), MORGAN);
-  assert.equal((await fn("patchPlans.list").handler(open.ctx, {})).length, 1);
+  const first = await history.handler(open.ctx, { paginationOpts });
+  assert.equal(first.page.length, 100);
+  assert.equal(first.isDone, false);
+  const last = await history.handler(open.ctx, { paginationOpts: { ...paginationOpts, cursor: first.continueCursor } });
+  assert.equal(last.page.length, 1);
+  assert.equal(last.page[0]._id, original._id);
+  assert.equal(last.isDone, true);
+  const pending = await history.handler(open.ctx, { paginationOpts, status: "pending_approval" });
+  assert.deepEqual(pending.page, last.page);
+  assert.equal(await fn("patchPlans.get").handler(open.ctx, { patchPlanId: "patchPlans:foreign" }), null);
+  assert.equal(await fn("patchPlans.get").handler(open.ctx, { patchPlanId: "invalid" }), null);
+  assert.equal((await fn("patchPlans.list").handler(open.ctx, {})).length, 50);
   assert.equal((await fn("patchPlans.get").handler(open.ctx, { patchPlanId: "patchPlans:p" })).operations[0].beforeValue, "Northstar renewal call");
 });
 
