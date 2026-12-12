@@ -4,7 +4,7 @@ import { internal } from "./_generated/api";
 import { callerClient, requireCaller } from "./records";
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
-import { getCurrentUser, requireUser, userBelongsToOrg } from "./lib";
+import { getCurrentUser, requireUser, userRowBelongsToOrg, userBelongsToOrg } from "./lib";
 import { accessFor, dealForCaller, dealVisible, requireWriteAccess, unrestrictedUser, visibleDeals } from "./permissions";
 import { admitRegisterIds, referenceErrors } from "./lib/recordReferences";
 import { CRM_COMPANIES_PER_CALL, CRM_IDS_PER_CALL, CRM_ROWS_PER_COMPANY, type CrmContinuation } from "./lib/outbound/related";
@@ -16,7 +16,7 @@ export function requireDealEdit(access: Access, deal: Doc<"deals">, fields: stri
   if (!dealVisible(access, deal)) throw new ConvexError("Deal not found");
   refuseLockedWrite(access, "deal", fields);
 }
-import { indexById } from "./lib/collections";
+import { paginationOptsValidator } from "convex/server";
 import { modelSettings } from "./lib/recipes";
 import { readDealDef, saveDeal, saveDealValues, type DealSource } from "./canon";
 import { coerce, resolveObjectDef, STANDARD_OBJECTS } from "./lib/objects/registry";
@@ -322,99 +322,121 @@ export const context = query({
     if (!user) return { readiness: emptyDealReadiness(), deals: [], forecast: null };
     // The Revenue page: the deals the caller's role sees, without the fields hidden from it, in the list and its totals (CP14).
     const access = await accessFor(ctx, user);
-    const [deals, callInsights, users, accounts, commissionLineItems] = await Promise.all([
+    const [deals, callInsights] = await Promise.all([
       visibleDeals(ctx, user.orgId, access, 200).then((rows) => rows.map((d) => dealForCaller(access, d))),
       ctx.db.query("callInsights").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000),
-      ctx.db.query("users").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(500),
-      ctx.db.query("crmAccounts").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(500),
-      ctx.db.query("commissionLineItems").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000),
     ]);
-    const usersById = indexById(users);
-    const accountsById = indexById(accounts);
-    const commissionByDeal = new Map<string, { amount: number; count: number }>();
-    for (const lineItem of commissionLineItems) {
-      const existing = commissionByDeal.get(lineItem.dealId) ?? { amount: 0, count: 0 };
-      existing.amount += lineItem.commissionAmount;
-      existing.count += 1;
-      commissionByDeal.set(lineItem.dealId, existing);
-    }
     return {
       readiness: dealReadinessFromRows(deals, callInsights),
-      // What the Revenue page weighs each forecast category by.
       forecast: await modelSettings(ctx, user.orgId, "forecast.model"),
       quarter: await currentPeriod(ctx, user.orgId, "quarter"),
-      deals: deals.map((deal) => {
-        const rep = deal.primaryRepId ? usersById.get(deal.primaryRepId) : null;
-        const account = readableCrmAccount(access, deal.accountId ? accountsById.get(deal.accountId) : null);
-        const commission = commissionByDeal.get(deal._id);
-        return dealForCaller(access, {
-          ...deal,
-          primaryRepName: rep?.name ?? (deal.primaryRepId ? "Unknown rep" : "Unassigned"),
-          primaryRepEmail: rep?.email ?? null,
-          accountName: account?.name ?? null,
-          accountDomain: account?.domain ?? null,
-          totalCommission: commission?.amount ?? 0,
-          commissionLineItems: commission?.count ?? 0,
-        });
-      }),
+      deals: await withCommissions(ctx, access, deals),
     };
   },
 });
+
+async function relatedLabels(ctx: QueryCtx, access: Access, deals: Doc<"deals">[]) {
+  const reps = new Map<Id<"users">, Doc<"users">>();
+  const accounts = new Map<Id<"crmAccounts">, Doc<"crmAccounts">>();
+  await Promise.all([
+    ...Array.from(new Set(deals.map((d) => d.primaryRepId)), async (id) => {
+      if (!id) return;
+      const rep = await ctx.db.get(id);
+      if (rep && await userRowBelongsToOrg(ctx, rep, deals[0].orgId)) reps.set(id, rep);
+    }),
+    ...Array.from(new Set(deals.map((d) => d.accountId)), async (id) => {
+      if (!id) return;
+      const account = await ctx.db.get(id);
+      if (account?.orgId === deals[0].orgId) accounts.set(id, account);
+    }),
+  ]);
+  return deals.map((deal) => {
+    const rep = deal.primaryRepId ? reps.get(deal.primaryRepId) : null;
+    const account = readableCrmAccount(access, deal.accountId ? accounts.get(deal.accountId) : null);
+    return dealForCaller(access, {
+      ...deal,
+      primaryRepName: rep?.name ?? (deal.primaryRepId ? "Unknown rep" : "Unassigned"),
+      primaryRepEmail: rep?.email ?? null,
+      accountName: account?.name ?? null,
+      accountDomain: account?.domain ?? null,
+    });
+  });
+}
+
+// Legacy summaries hold at most 200 deals. Read the common case in parallel
+// (at most 200 × 21 lines), then share another 4,000 reads among large deals.
+// Never present a partial commission as the amount earned.
+async function withCommissions(ctx: QueryCtx, access: Access, deals: Doc<"deals">[]) {
+  const read = (deal: Doc<"deals">, limit: number) => ctx.db.query("commissionLineItems")
+    .withIndex("by_dealId", (q) => q.eq("dealId", deal._id)).take(limit);
+  const [rows, samples] = await Promise.all([
+    relatedLabels(ctx, access, deals),
+    Promise.all(deals.map((deal) => read(deal, 21))),
+  ]);
+  let remaining = 4000;
+  const result = [];
+  for (const [i, deal] of rows.entries()) {
+    let lines = samples[i];
+    if (lines.length === 21) {
+      const limit = remaining;
+      lines = limit ? await read(deal, limit) : [];
+      remaining -= lines.length;
+      if (lines.length === limit) {
+        result.push({ ...deal, totalCommission: null, commissionLineItems: null, commissionIncomplete: true });
+        continue;
+      }
+    }
+    const own = lines.filter((line) => line.orgId === deal.orgId);
+    result.push({ ...deal, totalCommission: own.reduce((sum, line) => sum + line.commissionAmount, 0), commissionLineItems: own.length });
+  }
+  return result;
+}
+
+async function dealStream(ctx: QueryCtx, deal: Doc<"deals">) {
+  return (await ctx.db.query("canonEntities").withIndex("by_orgId_projectionId", (q) =>
+    q.eq("orgId", deal.orgId).eq("projectionId", deal._id)).first())?._id ?? null;
+}
 
 export const list = query({
   args: {},
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
     if (!user) return [];
-    // The deals the caller's role sees (CP14), without the fields hidden from it.
     const access = await accessFor(ctx, user);
-    const deals = await visibleDeals(ctx, user.orgId, access, 200);
+    const rows = await withCommissions(ctx, access, await visibleDeals(ctx, user.orgId, access, 200));
+    return Promise.all(rows.map(async (deal) => ({
+      ...deal, company: companyLinkOf(deal), streamId: await dealStream(ctx, deal),
+    })));
+  },
+});
 
-    const [users, accounts, commissionLineItems] = await Promise.all([
-      ctx.db
-        .query("users")
-        .withIndex("by_orgId", (q) => q.eq("orgId", user.orgId))
-        .take(500),
-      ctx.db
-        .query("crmAccounts")
-        .withIndex("by_orgId", (q) => q.eq("orgId", user.orgId))
-        .take(500),
-      ctx.db
-        .query("commissionLineItems")
-        .withIndex("by_orgId", (q) => q.eq("orgId", user.orgId))
-        .take(1000),
-    ]);
-
-    const usersById = indexById(users);
-    const accountsById = indexById(accounts);
-    const commissionByDeal = new Map<string, { amount: number; count: number }>();
-    for (const lineItem of commissionLineItems) {
-      const existing = commissionByDeal.get(lineItem.dealId) ?? { amount: 0, count: 0 };
-      existing.amount += lineItem.commissionAmount;
-      existing.count += 1;
-      commissionByDeal.set(lineItem.dealId, existing);
-    }
-
-    // The ledger stream each deal's record page and dialog are keyed by.
-    const streams = await Promise.all(deals.map((deal) =>
-      ctx.db.query("canonEntities").withIndex("by_orgId_projectionId", (q) => q.eq("orgId", user.orgId).eq("projectionId", deal._id)).first()));
-    return deals.map((deal, i) => {
-      const rep = deal.primaryRepId ? usersById.get(deal.primaryRepId) : null;
-      const account = readableCrmAccount(access, deal.accountId ? accountsById.get(deal.accountId) : null);
-      const commission = commissionByDeal.get(deal._id);
-      return dealForCaller(access, {
-        ...deal,
-        primaryRepName: rep?.name ?? (deal.primaryRepId ? "Unknown rep" : "Unassigned"),
-        primaryRepEmail: rep?.email ?? null,
-        accountName: account?.name ?? null,
-        accountDomain: account?.domain ?? null,
-        /** The register company a person linked, else the CRM mirror account (named by accountName). */
-        company: companyLinkOf(deal),
-        streamId: streams[i]?._id ?? null,
-        totalCommission: commission?.amount ?? 0,
-        commissionLineItems: commission?.count ?? 0,
-      });
-    });
+// Advance the index cursor even through a page containing only other owners.
+// Only admitted rows incur joins, and the dashboard needs no commission or custom data.
+export const page = query({
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { paginationOpts }) => {
+    const user = await getCurrentUser(ctx);
+    const empty = { page: [], isDone: true, continueCursor: "" };
+    if (!user) return empty;
+    const access = await accessFor(ctx, user);
+    const scope = ownerScope(access, "deal", true);
+    if (scope && !scope.owners.length && !scope.unowned) return empty;
+    const owner = scope && !scope.unowned && scope.owners.length === 1
+      ? ctx.db.normalizeId("users", scope.owners[0]) : null;
+    const source = owner
+      ? ctx.db.query("deals").withIndex("by_orgId_and_primaryRepId", (q) => q.eq("orgId", user.orgId).eq("primaryRepId", owner))
+      : ctx.db.query("deals").withIndex("by_orgId_archivedAt", (q) => q.eq("orgId", user.orgId).eq("archivedAt", undefined));
+    const result = await source.order("desc")
+      .paginate({ ...paginationOpts, numItems: Math.min(150, paginationOpts.numItems), maximumRowsRead: 300, maximumBytesRead: 2_000_000 });
+    const rows = await relatedLabels(ctx, access, result.page.filter((deal) => deal.archivedAt === undefined && dealVisible(access, deal)));
+    const page = await Promise.all(rows.map(async (d) => ({
+      _id: d._id, name: d.name ?? "", amount: d.amount, currency: d.currency, stage: d.stage,
+      closeDate: d.closeDate ?? "", isClosed: d.isClosed, isWon: d.isWon, dealType: d.dealType ?? "",
+      primaryRepId: d.primaryRepId, primaryRepName: d.primaryRepName ?? "",
+      company: companyLinkOf(d), accountName: d.accountName, accountDomain: d.accountDomain,
+      crmUrl: d.crmUrl, streamId: await dealStream(ctx, d),
+    })));
+    return { ...result, page };
   },
 });
 

@@ -153,3 +153,57 @@ test("Granola recent and outside owners use call visibility including a readable
     assert.deepEqual(plain(result.outsideOwners.sort()), (restricted ? ["linked", "own"] : ["blocked", "linked", "own", "private"]).map((id) => `${id}@outside.example`));
   }
 });
+
+test("Deals pages continue through hidden rows and join references beyond organization samples", async (t) => {
+  const previous = access;
+  t.after(() => { access = previous; });
+  access = accessOf({ userId: "u", role: "rep", rules: [{ object: "deal", visibility: "own", unowned: true }] });
+  const rows = Array.from({ length: 201 }, (_, i) => ({ ...deal, _id: "d" + i, _creationTime: 201 - i, accountId: "late", name: i === 200 ? "Needle" : "Other" }));
+  const db = memoryDb({
+    users: [user],
+    deals: [...rows, { ...deal, _id: "hidden", _creationTime: 300, primaryRepId: "peer", name: "Needle" }],
+    crmAccounts: [...Array.from({ length: 500 }, (_, i) => ({ _id: "a" + i, orgId: "ws" })), { _id: "late", orgId: "ws", name: "Late account" }],
+    commissionLineItems: [...Array.from({ length: 1000 }, (_, i) => ({ _id: "l" + i, orgId: "ws", dealId: "unrelated", commissionAmount: 1 })),
+      { _id: "earned", orgId: "ws", dealId: "d0", commissionAmount: 123 }, { _id: "foreign", orgId: "elsewhere", dealId: "d0", commissionAmount: 456 }],
+  });
+  const read = (cursor: string | null) => files["deals.ts"].page.handler({ db }, { paginationOpts: { cursor, numItems: 101 } });
+  const first = await read(null);
+  assert.equal(first.isDone, false);
+  assert.equal(first.page.length, 100);
+  const last = await read(first.continueCursor);
+  assert.equal(last.isDone, true);
+  const all = [...first.page, ...last.page];
+  assert.equal(new Set(all.map((d) => d._id)).size, 201);
+  assert.deepEqual(all.filter((d) => d.name === "Needle").map((d) => [d._id, d.accountName]), [["d200", "Late account"]]);
+  access = accessOf({ userId: "u", role: "rep", rules: [{ object: "deal", visibility: "own", unowned: false }] });
+  assert.equal((await read(null)).page.length, 101);
+  const [recent] = await files["deals.ts"].list.handler({ db }, {});
+  assert.equal(recent.totalCommission, 123);
+  assert.equal(recent.commissionLineItems, 1);
+  await db.patch("late", { orgId: "elsewhere" });
+  assert.equal((await read(null)).page[0].accountName, null);
+  access = accessOf({ userId: "u", role: "rep", rules: [{ object: "deal", fields: [{ apiName: "ownerId", level: "hidden" }, { apiName: "companyId", level: "hidden" }] }] });
+  const masked = (await read(null)).page[0];
+  assert.equal(masked.primaryRepName, "");
+  assert.equal(masked.company.kind, "none");
+});
+
+test("an oversized commission history leaves other deals and their exact amounts available", async (t) => {
+  const previous = access;
+  t.after(() => { access = previous; });
+  access = accessOf({ userId: "u", role: "rep" });
+  const db = memoryDb({
+    organizations: [{ _id: "ws" }], users: [user], deals: [deal, { ...deal, _id: "busy" }],
+    commissionLineItems: [
+      ...Array.from({ length: 4001 }, (_, i) => ({ _id: "busy" + i, orgId: "ws", dealId: "busy", commissionAmount: 5 })),
+      { _id: "earned", orgId: "ws", dealId: "deal", commissionAmount: 123 },
+    ],
+  });
+  for (const name of ["list", "context"]) {
+    const result = await files["deals.ts"][name].handler({ db }, {});
+    const [busy, normal] = name === "list" ? result : result.deals;
+    assert.equal(busy.commissionIncomplete, true);
+    assert.equal(busy.totalCommission, null);
+    assert.equal(normal.totalCommission, 123);
+  }
+});
