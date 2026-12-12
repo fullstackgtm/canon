@@ -3,7 +3,7 @@
 import { useObjectLabels } from "@/components/records/object-labels";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useAction, useQuery } from "convex/react";
+import { useAction, usePaginatedQuery, useQuery } from "convex/react";
 import { Archive, ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, Download, ExternalLink, KanbanSquare, List, TrendingUp } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import { EmptyState, LoadingRows, ViewFrame } from "@/components/dashboard";
@@ -14,7 +14,6 @@ import { DealGapScan } from "@/components/crm/deal-gaps";
 import { DealCreateDialog } from "@/components/records/deal-create";
 import { RecordLink, RecordQuickView } from "@/components/records/record-context";
 import { UniverseChart, type UniverseRing } from "@/components/records/universe-chart";
-import { useLookupTitles } from "@/components/records/lookup-field";
 import { DEAL_FILTER_DEFAULTS, DEAL_STATUSES, isDefaultDealFilter, matchesDealStatus } from "@/lib/deal-filter";
 import { toast } from "@/lib/toast";
 import { useListFilters } from "@/lib/list-filters";
@@ -24,7 +23,7 @@ import { ReportChart, stackedSeries, type SeriesStyle } from "@/components/repor
 import { bucketLabel, type Presented } from "@/components/reports/present";
 import { stageOf } from "../../../../convex/lib/pipelines";
 import { DateRangeInput } from "@/components/modules/date-range-input";
-import { base64, xlsx } from "../../../../modules/kernel/xlsx";
+import { xlsx } from "../../../../modules/kernel/xlsx";
 import { SafeExternalLink } from "@/components/ui/safe-external-link";
 import { serializeCsvRows } from "@/lib/csv-export";
 
@@ -84,8 +83,46 @@ function saveFile(bytes: Uint8Array | string, type: string, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/** The most deals the list loads (convex/deals.ts caps the query); past it the page says the list is cut short. */
-const DEALS_CAP = 200;
+function useDealRows() {
+  const { results, status, loadMore } = usePaginatedQuery(api.deals.page, {}, { initialNumItems: 150 });
+  useEffect(() => {
+    if (status === "CanLoadMore") loadMore(150);
+  }, [status, loadMore]);
+
+  const list = useAction(api.objects.list);
+  const me = useQuery(api.users.me);
+  const permission = useQuery(api.permissions.mine);
+  const complete = status === "Exhausted";
+  const ids = useMemo(() => complete && permission?.objects.account?.read
+    ? [...new Set(results.flatMap((d) => d.company.kind === "stored" ? [d.company.companyId] : []))].sort()
+    : [], [complete, permission, results]);
+  const key = ids.length && me && permission ? JSON.stringify({ ids, org: me.orgId, user: me._id, permission }) : "";
+  const [lookup, setLookup] = useState<{ key: string; names: Map<string, string> | null }>();
+  useEffect(() => {
+    if (!key) return;
+    let live = true;
+    async function resolve() {
+      const names = new Map<string, string>();
+      const requested: string[] = JSON.parse(key).ids;
+      for (let i = 0; i < requested.length; i += 150) {
+        const value = requested.slice(i, i + 150);
+        let cursor: string | undefined;
+        do {
+          const page = await list({ object: "account", filter: [{ field: "id", op: "in", value }], limit: value.length, cursor });
+          if (!live) return;
+          for (const row of page.rows) names.set(row.id, row.title);
+          cursor = page.nextCursor ?? undefined;
+        } while (cursor);
+      }
+      setLookup({ key, names });
+    }
+    void resolve().catch(() => { if (live) setLookup({ key, names: null }); });
+    return () => { live = false; };
+  }, [key, list]);
+  const names = key && lookup?.key === key ? lookup.names : undefined;
+  if (names === null) throw new Error("Could not load deal accounts. Try again to load the complete list.");
+  return { deals: complete && permission !== undefined && (!ids.length || names) ? results : undefined, companyNames: names, count: results.length, complete };
+}
 
 /** A deal amount in whole units ("$60,000"): cents on a deal are noise in a list. Exports keep the exact amount. */
 function formatWhole(cents: number, currency = "USD"): string {
@@ -151,13 +188,12 @@ function DealsView() {
   // Grouped: the rows each group shows, by grouping, so another grouping starts each group at its first page again.
   const [groupShown, setGroupShown] = useState<{ by: string; n: Record<string, number> }>({ by: "", n: {} });
   const pipelines = useQuery(api.pipelines.list);
-  const deals = useQuery(api.deals.list);
+  const { deals: loaded, companyNames, count, complete } = useDealRows();
   // Badges the workspace's modules put on deals (Override, Held), read as the viewer reads each module's docs.
   const contributed = useQuery(api.modules.contributions, { page: "deals" });
   const badgesOf = (id: string) => (contributed ?? []).flatMap((m) => (m.badges?.[id] ?? []).map((b) => ({ ...b, module: m.title })));
   const desc = useQuery(api.objects.describe, { object: "deal" });
-  const companyField = desc?.fields.filter((f) => f.apiName === "companyId") ?? [];
-  const companyNames = useLookupTitles(companyField, deals?.map((d) => ({ values: { companyId: d.companyId } })));
+  const deals = pipelines !== undefined && desc !== undefined ? loaded : undefined;
   const [creating, setCreating] = useState(false);
   const canCreate = Boolean(desc?.canCreate);
   const canArchive = Boolean(desc?.canDelete);
@@ -166,7 +202,7 @@ function DealsView() {
   const typeField = desc?.fields.find((f) => f.apiName === "dealType");
   const typeOptions = typeField && "options" in typeField ? typeField.options : [];
   const typeLabel = (value: string) => typeOptions.find((o) => o.value === value)?.label ?? value;
-  const companyOf = (d: NonNullable<typeof deals>[number]) => (d.company.kind === "stored" ? companyNames[d.company.companyId] : d.accountName) ?? "";
+  const companyOf = (d: NonNullable<typeof deals>[number]) => (d.company.kind === "stored" ? companyNames?.get(d.company.companyId) : d.accountName) ?? "";
   const stageText = (d: NonNullable<typeof deals>[number]) => (d.isClosed ? (d.isWon ? "Closed won" : "Closed lost") : d.stage ? stageLabel(d.stage) : "");
   // Each stage's swatch, by the text the chart's split and the Stage column show.
   const stageStyles = useMemo(() => {
@@ -249,7 +285,7 @@ function DealsView() {
         return descending ? -c : c;
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [deals, companyNames, pipelines, state.status, state.q, state.owner, state.type, state.pipeline, state.stage, state.from, state.to, sortKey, descending]);
+  }, [deals, companyNames, pipelines, desc, state.status, state.q, state.owner, state.type, state.pipeline, state.stage, state.from, state.to, sortKey, descending]);
   // Time on the deal chart: days since the last touch once a quarter of the listed deals have one; before that (a new
   // workspace's plays have touched nothing) days until the close date, which every deal carries from the start.
   const dealTime = useMemo(() => {
@@ -289,22 +325,37 @@ function DealsView() {
     const span = GRAIN_MONTHS[state.grain] ?? 1;
     const grainName = state.grain === "year" ? "Close year" : state.grain === "quarter" ? "Close quarter" : "Close month";
     const byPeriod = new Map<string, number>();
-    for (const d of rows) if (d.amount !== undefined && d.currency === currency) { const k = periodStart(d.closeDate, span); byPeriod.set(k, (byPeriod.get(k) ?? 0) + d.amount); }
     // Split by: each period's bar stacked by the deals' owner, stage, type or account.
     const splitOf: ((d: NonNullable<typeof rows>[number]) => string) | null = split === "owner" ? (d) => d.primaryRepName || "Unassigned"
       : split === "stage" ? (d) => stageText(d) || "No stage" : split === "type" ? (d) => typeLabel(d.dealType) || "No type"
       : split === "account" ? (d) => companyOf(d) || "No account" : null;
-    const bySplit = new Map<string, number>();
-    if (splitOf) for (const d of rows) if (d.amount !== undefined && d.currency === currency) { const k = `${periodStart(d.closeDate, span)}\u0000${splitOf(d)}`; bySplit.set(k, (bySplit.get(k) ?? 0) + d.amount); }
+    const bySplit = new Map<string, Map<string, number>>();
+    for (const d of rows) {
+      if (!d.closeDate || d.amount === undefined || d.currency !== currency) continue;
+      const period = periodStart(d.closeDate, span);
+      byPeriod.set(period, (byPeriod.get(period) ?? 0) + d.amount);
+      if (splitOf) {
+        const parts = bySplit.get(period) ?? new Map<string, number>();
+        const part = splitOf(d);
+        parts.set(part, (parts.get(part) ?? 0) + d.amount);
+        bySplit.set(period, parts);
+      }
+    }
     // Every period from the first to the last (36 at most), so a period with nothing shows as nothing.
     const keys = [...byPeriod.keys()].sort();
     const periods: Array<[string, number]> = [];
     for (let at = keys[0]; at && at <= keys[keys.length - 1] && periods.length < 36; at = nextPeriod(at, span)) periods.push([at, byPeriod.get(at) ?? 0]);
+    // For longer ranges keep every populated period without generating years of empty bars.
+    if (keys.length && periods.at(-1)?.[0] !== keys.at(-1)) {
+      periods.length = 0;
+      for (const key of keys) periods.push([key, byPeriod.get(key)!]);
+    }
     const money = (_: number, v: number | null) => (v === null ? "" : formatCurrency(v, currency));
     const formatCompact = (_: number, v: number) => new Intl.NumberFormat("en-US", { style: "currency", currency, notation: "compact", maximumFractionDigits: 1 }).format(v / 100);
     if (splitOf) {
-      const parts = [...new Set([...bySplit.keys()].map((k) => k.split("\u0000")[1]))].sort();
-      const groups = periods.flatMap(([p]) => parts.flatMap((part) => { const v = bySplit.get(`${p}\u0000${part}`); return v === undefined ? [] : [{ keys: [p, part], labels: [periodLabel(p, state.grain), part], values: [v] }]; }));
+      const groups = periods.flatMap(([p]) => [...(bySplit.get(p) ?? [])]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([part, v]) => ({ keys: [p, part], labels: [periodLabel(p, state.grain), part], values: [v] })));
       return {
         keyLabels: [grainName, SPLITS.find((x) => x.value === split)!.label.replace("Split by ", "").replace(/^./, (c) => c.toUpperCase())], measureLabels: [`Amount (${currency})`],
         groups, subtotals: periods.map(([p, v]) => ({ keys: [p], labels: [periodLabel(p, state.grain)], values: [v] })),
@@ -330,13 +381,18 @@ function DealsView() {
   }, [split, chart, stageStyles]);
   /** The listed deals, as filtered and sorted, as a file: CSV or an Excel workbook. */
   const exportRows = (format: "csv" | "xlsx") => {
-    const header = ["Deal", "Account", "Amount", "Currency", "Stage", "Close date", "Owner", "Deal type"];
-    const body = (ordered ?? []).map((d) => [d.name, companyOf(d), d.amount === undefined ? "" : (d.amount / 100).toFixed(2), d.currency, stageText(d), d.closeDate, d.primaryRepName, typeLabel(d.dealType)]);
-    const name = `${plural.toLowerCase()}-${new Date().toISOString().slice(0, 10)}`;
-    // serializeCsvRows neutralizes a cell that would run as a spreadsheet formula (`=`, `+`, `-`, `@`, tab, CR).
-    if (format === "csv") saveFile(serializeCsvRows([header, ...body]), "text/csv", `${name}.csv`);
-    else saveFile(Uint8Array.from(atob(base64(xlsx(plural, header, body, ["text", "text", "money", "text", "text", "date", "text", "text"]))), (c) => c.charCodeAt(0)), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", `${name}.xlsx`);
-    toast.success(`Exported ${body.length} ${body.length === 1 ? "deal" : plural.toLowerCase()}`);
+    if (!ordered?.length) return;
+    try {
+      const header = ["Deal", "Account", "Amount", "Currency", "Stage", "Close date", "Owner", "Deal type"];
+      const body = ordered.map((d) => [d.name, companyOf(d), d.amount === undefined ? "" : (d.amount / 100).toFixed(2), d.currency, stageText(d), d.closeDate, d.primaryRepName, typeLabel(d.dealType)]);
+      const name = `${plural.toLowerCase()}-${new Date().toISOString().slice(0, 10)}`;
+      // serializeCsvRows neutralizes a cell that would run as a spreadsheet formula (`=`, `+`, `-`, `@`, tab, CR).
+      if (format === "csv") saveFile(serializeCsvRows([header, ...body]), "text/csv", `${name}.csv`);
+      else saveFile(xlsx(plural, header, body, ["text", "text", "money", "text", "text", "date", "text", "text"]), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", `${name}.xlsx`);
+      toast.success(`Exported ${body.length} ${body.length === 1 ? "deal" : plural.toLowerCase()}`);
+    } catch {
+      toast.error("Could not create the complete export. Try again or narrow the filters.");
+    }
   };
   // Grouped, each group pages on its own: its first rows, then more on a click on its own "Show more".
   const groupLimit = (g: string) => (groupShown.by === state.group ? groupShown.n[g] : undefined) ?? GROUP_PAGE;
@@ -391,7 +447,7 @@ function DealsView() {
     ]} secondaryActions={<>
       <span className="relative inline-flex" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setExportOpen(false); }}>
         <button type="button" className="view-action" aria-haspopup="menu" aria-expanded={exportOpen} disabled={!rows?.length} onClick={() => setExportOpen((o) => !o)}><Download className="h-3.5 w-3.5" />Export<ChevronDown className="h-3 w-3" /></button>
-        {exportOpen && (
+        {exportOpen && !!rows?.length && (
           <span role="menu" className="absolute top-full right-0 z-20 mt-1 flex min-w-40 flex-col border border-border bg-popover py-1 text-xs shadow-sm">
             <button type="button" role="menuitem" className="px-3 py-1.5 text-left hover:bg-muted" onClick={() => { setExportOpen(false); exportRows("csv"); }}>CSV (.csv)</button>
             <button type="button" role="menuitem" className="px-3 py-1.5 text-left hover:bg-muted" onClick={() => { setExportOpen(false); exportRows("xlsx"); }}>Excel (.xlsx)</button>
@@ -494,7 +550,12 @@ function DealsView() {
         ) } : undefined}
       /> : null)}
       {rows === null ? (
-        <LoadingRows />
+        <>
+          <p role="status" className="py-2 text-sm text-muted-foreground">
+            {complete ? "Loading deal details…" : `Loading all deals… ${count} loaded`}
+          </p>
+          <LoadingRows />
+        </>
       ) : rows.length === 0 ? (
         <EmptyState
           icon={TrendingUp}
@@ -554,7 +615,7 @@ function DealsView() {
                     <td className={cn("w-[16%] max-w-0 truncate py-2", CELL_X)} title={companyOf(d) || undefined}>
                       {d.company.kind === "stored" ? (
                         <RecordLink className="hover:underline" object="account" id={d.company.companyId}>
-                          {companyNames[d.company.companyId] ?? "…"}
+                          {companyNames?.get(d.company.companyId) ?? "—"}
                         </RecordLink>
                       ) : d.accountDomain ? (
                         <Link className="hover:underline" href={`/dashboard/accounts?q=${encodeURIComponent(d.accountDomain)}`}>
@@ -617,11 +678,6 @@ function DealsView() {
             )}
             <span className="ml-auto"><DealGapScan /></span>
           </div>
-          {deals && deals.length >= DEALS_CAP && (
-            <p role="alert" className="mt-2 border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
-              Showing the {DEALS_CAP} most recent deals only. Older deals are not listed, counted in the total or exported. Narrow the filters to see them.
-            </p>
-          )}
         </>
       )}
       {desc && canCreate && (
