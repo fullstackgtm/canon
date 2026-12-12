@@ -18,7 +18,7 @@ import { emailLookupLabel, lookedUp, type RevealOutcome } from "@/lib/bulkReveal
 import { AiCell, useContactAiFields, useContactAnswers } from "@/components/research/ai-cell";
 import { ContactResearchMenu } from "@/components/research/research-menu";
 import { AiFieldDialog } from "@/components/research/ai-field-dialog";
-import { contactTableRows, contactQuickTestIds, type ContactTableControls } from "@/lib/contact-table";
+import { storedContactColumn, contactTableRows, contactQuickTestIds, type ContactTableControls } from "@/lib/contact-table";
 import { BulkRevealDialog } from "./bulk-reveal-dialog";
 import { ArchiveSelected, ArchivedLink } from "@/components/records/archive-records";
 import { AddRecordsDialog, useFillTick } from "@/components/crm/add-records-dialog";
@@ -73,6 +73,21 @@ function ContactsView() {
   const [bulkOpen, setBulkOpen] = useState(false);
   const [fieldOpen, setFieldOpen] = useState(false);
   const controls: ContactTableControls = { ...state, descending: state.descending === "true", missing: state.missing === "true" };
+
+  const field = storedContactColumn(controls.field);
+  const sort = storedContactColumn(controls.sort);
+  const descending = !!sort && controls.descending;
+  const missing = !!field && controls.missing;
+  const needle = field && !missing ? controls.query.trim() : "";
+  const settledNeedle = useDebouncedFilter(needle);
+  const contains = field && !missing ? settledNeedle : "";
+  const changing = q !== state.q || contains !== needle;
+  const request = useMemo(() => ({
+    q: q || undefined,
+    column: field && (missing || contains) ? { field, contains, missing } : undefined,
+    sort: sort ? { field: sort, descending } : undefined,
+  }), [q, field, contains, missing, sort, descending]);
+  const searchKey = JSON.stringify(request);
 
   // One lookup, shared by the row button and the bulk run: shows its answer on the row at once and returns what happened.
   async function lookUp(c: { id: string; accountId: string; ledgerVersion?: number }): Promise<RevealOutcome> {
@@ -130,12 +145,18 @@ function ContactsView() {
   const [adding, setAdding] = useState(false);
   const aiFields = useContactAiFields();
   const answers = useContactAnswers(rows?.map((row) => row.id), aiFields);
-  const visibleRows = contactTableRows(shownRows ?? [], names, aiFields, answers, controls);
+  const visibleRows = contactTableRows(shownRows ?? [], names, aiFields, answers, {
+    ...controls, sort: sort ? "" : controls.sort, field: field ? "" : controls.field,
+  });
   const selectedRows = visibleRows.filter((row) => selected.has(row.id));
+  useEffect(() => {
+    setSelected(new Set());
+  }, [controls.field, controls.query, controls.missing]);
+
   const columns = [
     { key: "fullName", label: "Name" }, { key: "title", label: "Title" },
-    { key: "account", label: "Account" }, { key: "email", label: "Email" },
-    ...aiFields.map((field) => ({ key: `ai:${field.slug}`, label: field.label })),
+    { key: "account", label: "Account (loaded only)" }, { key: "email", label: "Email" },
+    ...aiFields.map((field) => ({ key: `ai:${field.slug}`, label: `${field.label} (loaded only)` })),
   ];
   const toggle = (id: string) => setSelected((cur) => {
     const next = new Set(cur);
@@ -153,12 +174,12 @@ function ContactsView() {
   /** Read the list; `quiet` (a pending edit's re-read) shows no loading line. Answers the rows it set, null when it set none. */
   const load = useCallback(async (refresh: boolean, quiet = false): Promise<ContactRow[] | null> => {
     const id = ++requestId.current;
-    const inPlace = refresh && loadedFor.current === q;
+    const inPlace = refresh && loadedFor.current === searchKey;
     if (!quiet) setRead({ kind: "loading" });
     try {
-      const page = await listContacts({ q: q || undefined, limit: inPlace ? refreshLimit(loaded.current?.length ?? 0) : 50 });
+      const page = await listContacts({ ...request, limit: inPlace ? refreshLimit(loaded.current?.length ?? 0) : 50 });
       if (id !== requestId.current) return null;
-      loadedFor.current = q;
+      loadedFor.current = searchKey;
       const next = inPlace
         ? refreshRows(loaded.current, page.rows, { current: cursorRef.current, fresh: page.nextCursor })
         : { rows: page.rows, cursor: page.nextCursor };
@@ -172,9 +193,13 @@ function ContactsView() {
       if (id === requestId.current && !quiet) setRead({ kind: "failed", message: getErrorMessage(cause) });
       return null;
     }
-  }, [listContacts, q]);
+  }, [listContacts, request, searchKey]);
 
   useEffect(() => {
+    loadedFor.current = null;
+    setRows(null);
+    setCursor(null);
+    setSelected(new Set());
     void load(false);
     return cancelRequests;
   }, [load, cancelRequests]);
@@ -194,7 +219,7 @@ function ContactsView() {
     const at = performance.now();
     setPending((p) => takeSaved(p, mine, "contact", at));
     setAdopted((a) => adoptStreams(a, mine, "contact"));
-    if (needsReread(mine, { searching: Boolean(q) })) {
+    if (needsReread(mine, { searching: Boolean(q || request.column || request.sort) })) {
       setRereads((r) => addRereads(r, mine, at));
       // A save this read already shows needs no second one.
       void load(true, true).then((rows) => {
@@ -220,7 +245,7 @@ function ContactsView() {
     },
     (now) => setPending((p) => afterRead(p, () => undefined, now)));
   // A searched list reads again until the register has each save: the row as read, not as the live row shows it.
-  useDueReads(nextExpiry(rereads), q, () => load(true, true),
+  useDueReads(nextExpiry(rereads), searchKey, () => load(true, true),
     (read, now) => setRereads((r) => afterReread(r, read && ((id) => { const row = read.find((x) => x.id === id); return row && { version: row.ledgerVersion ?? 0 }; }), now)),
     (now) => setRereads((r) => afterReread(r, null, now)));
 
@@ -239,13 +264,14 @@ function ContactsView() {
   }, [progress, load]);
 
   async function loadMore() {
-    if (!cursor || loadingMore) return;
+    if (!cursor || loadingMore || loadedFor.current !== searchKey) return;
     const id = requestId.current;
     setLoadingMore(true);
     try {
-      const page = await listContacts({ q: q || undefined, limit: 50, cursor });
+      const page = await listContacts({ ...request, limit: 50, cursor });
       if (id !== requestId.current) return;
-      setRows((current) => [...(current ?? []), ...page.rows]);
+      setRows((current) => [...new Map([...(current ?? []), ...page.rows].map((row) => [row.id, row])).values()]);
+      setTotal(page.total);
       setNames((current) => ({ ...current, ...page.accountNames }));
       setCursor(page.nextCursor);
     } catch (cause) {
@@ -264,15 +290,15 @@ function ContactsView() {
         actions: <ArchivedLink object="contact" />,
         clearFilters,
         filters: [
-          { key: "sort", label: "Sort", ariaLabel: "Sort loaded contacts", value: controls.sort, onChange: (sort) => setState({ sort }),
+          { key: "sort", label: "Sort", ariaLabel: "Sort contacts", value: controls.sort, onChange: (sort) => setState({ sort }),
             options: [{ value: "", label: "Default order" }, ...columns.map((column) => ({ value: column.key, label: column.label }))] },
-          { key: "field", label: "Column", ariaLabel: "Filter loaded contacts by", value: controls.field, onChange: (field) => setState({ field, query: "", missing: "" }),
+          { key: "field", label: "Column", ariaLabel: "Filter contacts by", value: controls.field, onChange: (field) => setState({ field, query: "", missing: "" }),
             options: [{ value: "", label: "No column filter" }, ...columns.map((column) => ({ value: column.key, label: column.label }))] },
         ],
         extras: <>
           {listBlocks.showsFilter("sort") && <button type="button" disabled={!controls.sort} onClick={() => setState({ descending: controls.descending ? "" : "true" })} className="view-action bg-background">{controls.descending ? "Descending" : "Ascending"}</button>}
           {listBlocks.showsFilter("field") && controls.field && <>
-            <input aria-label="Column contains" placeholder="Contains…" value={controls.query} disabled={controls.missing} onChange={(e) => setState({ query: e.target.value })} className="max-w-full border border-border bg-background px-2.5 disabled:opacity-50" />
+            <input aria-label="Column contains" placeholder="Contains…" maxLength={500} value={controls.query} disabled={controls.missing} onChange={(e) => setState({ query: e.target.value })} className="max-w-full border border-border bg-background px-2.5 disabled:opacity-50" />
             <label className="flex items-center gap-1"><input type="checkbox" checked={controls.missing} onChange={(e) => setState({ missing: e.target.checked ? "true" : "" })} />No value</label>
           </>}
         </>,
@@ -284,7 +310,10 @@ function ContactsView() {
       {fieldOpen && <AiFieldDialog open={fieldOpen} onOpenChange={setFieldOpen} defaultEntityType="contact" />}
       {read.kind === "loading" && <p role="status" className="mb-2 text-xs text-muted-foreground">{rows ? "Updating people…" : "Loading people…"}</p>}
       {read.kind === "failed" && <ReadFailure message={read.message} retry={() => void load(true)} retained={rows !== null} />}
-      {listBlocks.chart(rows?.length && (aiFields.length === 0 || answers !== undefined) ? <UniverseChart
+      {((controls.field && !field) || (controls.sort && !sort)) && (
+        <p className="mb-2 text-xs text-muted-foreground">Account and AI columns filter and sort loaded contacts only. Load more to include more people.</p>
+      )}
+      {listBlocks.chart(!changing && rows?.length && (aiFields.length === 0 || answers !== undefined) ? <UniverseChart
         object="contact"
         view="orbit"
         title="People by seniority"
@@ -293,13 +322,13 @@ function ContactsView() {
           id: c.id, name: c.fullName, ring: Math.max(0, SENIORITY_RINGS.findIndex((r) => r.rank === seniorityRank(c.title))), detail: c.title,
         }))}
       /> : null)}
-      {rows === null || (aiFields.length > 0 && answers === undefined) ? (
+      {changing || rows === null || (aiFields.length > 0 && answers === undefined) ? (
         read.kind === "failed" ? null : <LoadingRows />
       ) : rows.length === 0 ? (
-        <EmptyState icon={Users} title={state.q ? "No people match" : "No people yet"} description={state.q ? "Change your search or clear it to see everyone." : "Add people or find buyers at your accounts."} />
+        <EmptyState icon={Users} title={state.q || request.column ? "No people match" : "No people yet"} description={state.q || request.column ? "Change your search or clear the filters to see everyone." : "Add people or find buyers at your accounts."} />
       ) : (
         <>
-          <SelectionBar count={selectedRows.length} summary={`${visibleRows.length} shown · ${rows.length} loaded of ${total} people`} onClear={() => setSelected(new Set())}>
+          <SelectionBar count={selectedRows.length} summary={`${visibleRows.length} shown · ${rows.length} loaded of ${total} people in search`} onClear={() => setSelected(new Set())}>
             {selectedRows.length > 0 && (
               <CapabilityGate capability="email.find"><button onClick={() => setBulkOpen(true)} className="border border-border px-2 py-0.5 text-foreground hover:bg-muted">
                 Find emails ({selectedRows.length})
@@ -330,7 +359,7 @@ function ContactsView() {
                 </tr>
               </thead>
               <tbody>
-                {visibleRows.length === 0 && <tr><td colSpan={6 + aiFields.length} className="px-3 py-6 text-muted-foreground">No loaded contacts match this filter. Clear the column filter or load more contacts.</td></tr>}
+                {visibleRows.length === 0 && <tr><td colSpan={6 + aiFields.length} className="px-3 py-6 text-muted-foreground">{cursor ? "No loaded contacts match. Clear the column filter or load more contacts." : "No contacts match. Clear the column filter."}</td></tr>}
                 {visibleRows.map((c) => (
                   <tr key={c.id} className="border-t border-border">
                     <td className="px-3 py-2">

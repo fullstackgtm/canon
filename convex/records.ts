@@ -559,8 +559,11 @@ function lineCriteria(line: string) {
   return criteria;
 }
 
+const contactColumn = v.union(v.literal("fullName"), v.literal("title"), v.literal("email"));
 export const listContacts = action({
   args: {
+    column: v.optional(v.object({ field: contactColumn, contains: v.string(), missing: v.boolean() })),
+    sort: v.optional(v.object({ field: contactColumn, descending: v.boolean() })),
     accountId: v.optional(v.string()),
     q: v.optional(v.string()),
     cursor: v.optional(v.string()),
@@ -571,6 +574,7 @@ export const listContacts = action({
     const client = callerClient(ctx, caller);
     const page = await client.listContacts(caller.orgId, {
       filter: { accountId: args.accountId, q: args.q },
+      column: args.column, sort: args.sort,
       cursor: args.cursor,
       limit: Math.min(args.limit ?? 50, 200),
     });

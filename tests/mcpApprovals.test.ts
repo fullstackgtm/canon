@@ -20,9 +20,29 @@ test("pending calls bind user, workspace and stored args; human decisions, expir
   try {
     const db = memoryDb({ users: [{ _id: "ada", clerkUserId: "user_ada", orgId: "acme", role: "admin", isActive: true }, { _id: "bob", clerkUserId: "user_bob", orgId: "acme", role: "admin", isActive: true }],
       organizations: [{ _id: "acme", clerkOrgId: "org_acme" }], orgMemberships: ["ada", "bob"].map(id => ({ _id: `member_${id}`, userId: id, orgId: "acme", role: "admin", isActive: true })) });
-    let subject = "user_ada", issuer = "https://service.test";
-    const ctx = { db, auth: { getUserIdentity: async () => ({ subject, issuer, tokenIdentifier: `${issuer}|${subject}`, azp: "test-client", org_id: "org_acme" }) } };
+    let subject = "user_ada", issuer = "https://service.test", azp = "test-client";
+    const ctx = { db, auth: { getUserIdentity: async () => ({ subject, issuer, tokenIdentifier: `${issuer}|${subject}`, azp, org_id: "org_acme" }) } };
     const input = { tool: "canon_delete_record", args: { id: "original" }, argsHash: "hash" };
+    const held = await M.hold.handler(ctx, { ...input, requested: "automatic" });
+    assert.equal((await M.policy.handler(ctx, {})).archive, "browser");
+    const { deleteRecord } = await import("../src/app/api/v1/_records.ts");
+    const { errorResponse, V1Error } = await import("../src/app/api/v1/_lib.ts");
+    const client = { query: (_ref: unknown, args: Record<string, unknown>) => M.restMode.handler(ctx, args) };
+    await assert.rejects(deleteRecord(client as never, "account", "acc_1", new URLSearchParams()),
+      error => error instanceof V1Error && errorResponse(error).status === 403 && error.details?.approval === "browser");
+    await assert.rejects(() => M.claim.handler(ctx, { id: held }));
+    issuer = "https://clerk.test";
+    await M.decide.handler(ctx, { id: held, approve: true });
+    issuer = "https://service.test";
+    azp = "another-client";
+    await assert.rejects(() => M.claim.handler(ctx, { id: held }), /original MCP client/);
+    azp = "test-client";
+    issuer = "https://clerk.test";
+    await assert.rejects(() => M.decide.handler(ctx, { id: held, approve: true }));
+    await M.decide.handler(ctx, { id: held, approve: false });
+    await M.savePolicy.handler(ctx, { mode: "automatic", overrides: {} });
+    issuer = "https://service.test";
+    await assert.rejects(() => M.claim.handler(ctx, { id: held }));
     assert.equal(await M.hold.handler(ctx, input), null);
     const id = await M.hold.handler(ctx, { ...input, requested: "agent" });
     subject = "user_bob";
@@ -41,6 +61,9 @@ test("pending calls bind user, workspace and stored args; human decisions, expir
     await M.decide.handler(ctx, { id: browser, approve: true });
     issuer = "https://service.test";
     await M.claim.handler(ctx, { id: browser });
+    azp = "another-client";
+    await assert.rejects(() => M.finish.handler(ctx, { id: browser, result: "done" }));
+    azp = "test-client";
     await M.finish.handler(ctx, { id: browser, result: "done" });
     assert.equal((await M.get.handler(ctx, { id: browser })).result, "done");
     await assert.rejects(() => M.savePolicy.handler(ctx, { mode: "automatic", overrides: {} }));

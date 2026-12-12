@@ -1,5 +1,6 @@
 "use client";
 
+import { AgentPermissions } from "@/components/agent-permissions";
 import { FormEvent, Suspense, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useMutation, useQuery } from "convex/react";
@@ -124,6 +125,7 @@ function CliAuthForm() {
         </div>
       ) : (
         <form onSubmit={handleSubmit} className="space-y-4">
+          <div className="mb-3"><AgentPermissions /></div>
           <label className="block text-sm">
             <span className="mb-1 block text-muted-foreground">Pairing code</span>
             <input

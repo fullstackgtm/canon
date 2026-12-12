@@ -45,7 +45,7 @@ function StatusIcon({ status }: { status: BackgroundActivityStatus }) {
   return <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" aria-hidden />;
 }
 
-function ActivityRow({ entry }: { entry: BackgroundActivityEntry }) {
+export function ActivityRow({ entry }: { entry: BackgroundActivityEntry }) {
   const active = isActiveBackgroundActivity(entry);
   return (
     <Link href={entry.href} className="flex gap-3 px-2 py-2.5 transition-colors hover:bg-muted/60">
@@ -77,6 +77,23 @@ function ActivityRow({ entry }: { entry: BackgroundActivityEntry }) {
           {active ? "Started" : "Updated"} {formatRelativeTime(entry.completedAt ?? entry.startedAt)}
         </span>
       </span>
+    </Link>
+  );
+}
+
+export function MobileActivityLink({ onNavigate }: { onNavigate: () => void }) {
+  return <TrayErrorBoundary><ActivityLink onNavigate={onNavigate} /></TrayErrorBoundary>;
+}
+
+function ActivityLink({ onNavigate }: { onNavigate: () => void }) {
+  const activity = useQuery(api.activity.background, {});
+  const { active, recent } = partitionBackgroundActivity(activity ?? []);
+  const failed = recent.filter((entry) => entry.status === "failed").length;
+  return (
+    <Link onClick={onNavigate} href="/dashboard/home#activity" className="mx-2 flex min-h-10 items-center gap-2 px-2 text-sm hover:bg-sidebar-accent">
+      <History className="size-4" /> Activity
+      <span className="ml-auto text-xs">{active.length > 0 && `${active.length} active`}</span>
+      {failed > 0 && <span className="text-xs text-destructive">{failed} failed</span>}
     </Link>
   );
 }

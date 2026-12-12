@@ -67,7 +67,7 @@ const answerOf = (reply: Extract<AskReply, { status: "ok" }>): AskTurn => {
 /** What became of one held call in a turn. */
 export const decisionOf = (turn: AskTurn, callId: string): Decided | undefined => turn.decisions?.[callId];
 /** Held calls in a turn nobody has decided yet: what Approve all runs. */
-export const undecided = (turn: AskTurn): PendingCall[] => (turn.held ?? []).filter((c) => !turn.decisions?.[c.id] || turn.decisions[c.id] === "authorized");
+export const undecided = (turn: AskTurn): PendingCall[] => (turn.held ?? []).filter((c) => !turn.decisions?.[c.id]);
 
 /** `listing`: the sheet shows the thread list instead of the active thread. */
 type State = { threads: AskThread[]; activeId: string | null; open: boolean; listing: boolean; lostPlan: boolean };
@@ -155,7 +155,7 @@ export const askThreads = {
 
   /** Starts an empty thread, reusing one that has nothing in it yet. */
   create(): string {
-    const empty = state.threads.find((t) => !t.busy && t.turns.length === 0);
+    const empty = state.threads.find((t) => !t.busy && t.turns.length === 0 && !t.draft);
     if (empty) {
       set({ activeId: empty.id, listing: false });
       return empty.id;

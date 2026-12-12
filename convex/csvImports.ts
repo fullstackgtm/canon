@@ -14,8 +14,10 @@ import { ConvexError, v } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { getCurrentUser, requireUser, userBelongsToOrg } from "./lib";
-import { requireUnrestricted } from "./permissions";
+import { getCurrentUser, memberInOrg, requireUser, userBelongsToOrg } from "./lib";
+import { addNoLoginMember, MEMBER_EMAIL } from "./users";
+import { narrowsReads, refuseNarrowed } from "./lib/access";
+import { accessFor, requireUnrestricted } from "./permissions";
 import { clientFor } from "./records";
 import { partyStores, partySyncHasBudget } from "./canon";
 import { insertDeal, saveDealEdit } from "./deals";
@@ -80,6 +82,17 @@ const partyArg = v.union(v.literal("account"), v.literal("contact"));
 const mappingArg = v.array(v.union(v.string(), v.null()));
 /** Whether a member (with the capabilities of a workspace role, lib.ts withRole) holds imports.run. */
 const isManager = (who: { role: string; capabilities?: readonly string[] }) => can(who, "imports.run");
+
+export const permissions = query({
+  args: {},
+  handler: async (ctx) => {
+    const user = await getCurrentUser(ctx);
+    if (!user || !isManager(user)) return null;
+    const access = await accessFor(ctx, user);
+    if (access.preview || narrowsReads(access)) return null;
+    return { canAddMembers: can(user, "members.manage"), canEditPipeline: can(user, "pipelines.edit") };
+  },
+});
 
 export const importer = internalQuery({
   args: {},
@@ -147,15 +160,30 @@ const MEMBERS_SCAN = 1000;
 /** The members Owner cells name, by email or exact name, active only (csvImport.ts memberNamed): each matched cell and its member. */
 export const membersByRef = internalQuery({
   args: { orgId: v.id("organizations"), refs: v.array(v.string()) },
-  handler: async (ctx, args): Promise<Array<{ ref: string; userId: string }>> => {
-    const byEmail = await Promise.all(args.refs.filter((r) => r.includes("@")).map((r) =>
-      ctx.db.query("users").withIndex("by_orgId_email", (q) => q.eq("orgId", args.orgId).eq("email", r.trim().toLowerCase())).first()));
-    const all = args.refs.some((r) => !r.includes("@")) ? await ctx.db.query("users").withIndex("by_orgId", (q) => q.eq("orgId", args.orgId)).take(MEMBERS_SCAN) : [];
-    const members = [...byEmail.flatMap((u) => (u ? [u] : [])), ...all].map((u) => ({ id: u._id as string, name: u.name, email: u.email, active: u.isActive }));
-    return args.refs.flatMap((ref) => {
-      const found = memberNamed(ref, members);
-      return found.ok ? [{ ref, userId: found.id }] : [];
-    });
+  handler: async (ctx, args) => {
+    const emails = [...new Set(args.refs.filter(r => r.includes("@")).map(normalizeEmail))];
+    const byEmail = await Promise.all(emails.map(email =>
+      ctx.db.query("users").withIndex("by_orgId_email", q => q.eq("orgId", args.orgId).eq("email", email)).take(2)));
+    const unavailable = new Set<string>();
+    const matches: Array<{ ref: string; userId: string }> = [];
+    const active = new Map<string, string>();
+    for (const [i, found] of byEmail.entries()) {
+      if (!found.length) continue;
+      if (found.length === 1 && await userBelongsToOrg(ctx, found[0], args.orgId)) active.set(emails[i], found[0]._id);
+      else unavailable.add(emails[i]);
+    }
+    const all = args.refs.some(r => !r.includes("@")) ? await ctx.db.query("users").withIndex("by_orgId", q => q.eq("orgId", args.orgId)).take(MEMBERS_SCAN) : [];
+    const members = all.map(u => ({ id: u._id as string, name: u.name, email: u.email, active: u.isActive }));
+    for (const ref of args.refs) {
+      if (ref.includes("@")) {
+        const userId = active.get(normalizeEmail(ref));
+        if (userId) matches.push({ ref, userId });
+      } else {
+        const found = memberNamed(ref, members);
+        if (found.ok) matches.push({ ref, userId: found.id });
+      }
+    }
+    return { matches, unavailable: [...unavailable] };
   },
 });
 
@@ -171,11 +199,20 @@ export const rowsSeen = internalQuery({
 
 /** An import's progress and, once it ends, what it did: the job `start` returned, in the caller's workspace. */
 export const job = query({
-  args: { jobId: v.id("backgroundJobs") },
+  args: { jobId: v.id("backgroundJobs"), storageId: v.optional(v.id("_storage")) },
   handler: async (ctx, args) => {
     const user = await getCurrentUser(ctx);
     const job = user ? await ctx.db.get(args.jobId) : null;
     if (!job || job.orgId !== user!.orgId) return null;
+    if (args.storageId && job.status === "processing") {
+      const claim = await ctx.db.query("csvUploads").withIndex("by_storageId", q => q.eq("storageId", args.storageId!)).unique();
+      if (claim?.jobId === job._id && claim.scheduledId) {
+        const scheduled = await ctx.db.system.get(claim.scheduledId);
+        if (!scheduled || scheduled.state.kind === "failed" || scheduled.state.kind === "canceled") {
+          return { status: "failed" as const, detail: job.detail, error: "The background import was interrupted.", done: null, total: null, href: job.href };
+        }
+      }
+    }
     const rows = job.phases.find((p) => p.key === "rows");
     return { status: job.status, detail: job.detail ?? null, error: job.error ?? null, done: rows?.done ?? null, total: rows?.total ?? null, href: job.href };
   },
@@ -288,7 +325,7 @@ async function lookupSeen(ctx: ActionCtx, orgId: Id<"organizations">, provider: 
 type PlanBase = { columns: Column[]; header: string[]; mapping: ImportMapping; importId: string };
 type Plan = PlanBase & (
   | { object: PartyObject; def: ResolvedObjectDef; outcomes: RowOutcome[] }
-  | { object: "deal"; def: ResolvedObjectDef; outcomes: DealOutcome[] }
+  | { object: "deal"; def: ResolvedObjectDef; outcomes: DealOutcome[]; unavailable: string[] }
   | { object: "records"; name: string; outcomes: RecordOutcome[] }
 );
 type PlanArgs = {
@@ -339,7 +376,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs): Promise<Plan> {
     const read = readRecordRows(target.object, defs, mapping, records, { kind: a.kind });
     const keys = recordKeys(read);
     const [members, companyRows, people, dealRefs] = await Promise.all([
-      keys.owners.length ? ctx.runQuery(internal.csvImports.membersByRef, { orgId: a.orgId, refs: keys.owners }) : [],
+      keys.owners.length ? ctx.runQuery(internal.csvImports.membersByRef, { orgId: a.orgId, refs: keys.owners }) : { matches: [] },
       keys.companies.length ? lookupCompanies(client, a.orgId, keys.companies) : [],
       lookupPeople(client, a.orgId, keys.people),
       keys.deals.length ? ctx.runQuery(internal.csvImports.dealsByRef, { orgId: a.orgId, cells: keys.deals }) : [],
@@ -352,7 +389,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs): Promise<Plan> {
       for (const row of await lookupSeen(ctx, a.orgId, `csv:${importId}:${kind}`, rows)) again.add(row);
     }
     const outcomes = classifyRecords(read, defs, {
-      members: new Map(members.map((m) => [m.ref, m.userId])), companies: matchCompanies(keys.companies, companyRows, false), people, deals, again,
+      members: new Map(members.matches.map((m) => [m.ref, m.userId])), companies: matchCompanies(keys.companies, companyRows, false), people, deals, again,
     }, { allowUntargeted: a.allowUntargeted ?? false });
     return { columns, header, mapping, importId, object: "records", name: target.object, outcomes };
   }
@@ -370,9 +407,9 @@ async function planFile(ctx: ActionCtx, a: PlanArgs): Promise<Plan> {
     const refs = ownerCells(read);
     const [deals, people, owners] = await Promise.all([
       lookupDeals(ctx, a.orgId, importKeys(read)), lookupPeople(client, a.orgId, personEmails(read)),
-      refs.length ? ctx.runQuery(internal.csvImports.membersByRef, { orgId: a.orgId, refs }) : [],
+      refs.length ? ctx.runQuery(internal.csvImports.membersByRef, { orgId: a.orgId, refs }) : { matches: [], unavailable: [] },
     ]);
-    return { ...base, object: "deal", outcomes: classifyDeals(read, deals, companies, pipelines, mapping.includes("company"), def, people, new Map(owners.map((o) => [o.ref, o.userId])), a.skipUnknownOwners ?? false) };
+    return { ...base, object: "deal", unavailable: owners.unavailable, outcomes: classifyDeals(read, deals, companies, pipelines, mapping.includes("company"), def, people, new Map(owners.matches.map((o) => [o.ref, o.userId])), a.skipUnknownOwners ?? false) };
   }
   const matches = await lookupMatches(client, a.orgId, target.object, importKeys(read));
   // A row with no key is found again by its file row: an earlier run of this file already wrote it.
@@ -381,36 +418,107 @@ async function planFile(ctx: ActionCtx, a: PlanArgs): Promise<Plan> {
   return { ...base, object: target.object, outcomes: classify(target.object, def, read, matches, companies, again) };
 }
 
+function newOwnerEmails(plan: Plan): string[] {
+  if (plan.object !== "deal") return [];
+  const unavailable = new Set(plan.unavailable);
+  return [...new Set(plan.outcomes.flatMap((o) =>
+    (o.kind === "create" || o.kind === "update") && o.ownerMiss && MEMBER_EMAIL.test(o.ownerMiss) && !unavailable.has(normalizeEmail(o.ownerMiss))
+      ? [normalizeEmail(o.ownerMiss)] : []))];
+}
+
 /** The file's columns, their mapping (auto-matched when none is given), and what the import would do. Nothing is written. */
 export const preview = action({
   args: {
     object: objectArg, storageId: v.id("_storage"), mapping: v.optional(mappingArg), createCompanies: v.optional(v.boolean()),
     kind: v.optional(v.string()), allowUntargeted: v.optional(v.boolean()), skipUnknownOwners: v.optional(v.boolean()), stageMap: v.optional(v.record(v.string(), v.string())),
   },
-  handler: async (ctx, args): Promise<ImportPreview & { header: string[]; mapping: ImportMapping; fields: Column[] }> => {
+  handler: async (ctx, args): Promise<ImportPreview & { newOwners: string[]; header: string[]; mapping: ImportMapping; fields: Column[] }> => {
     const who = await ctx.runQuery(internal.csvImports.importer, {});
     const plan = await planFile(ctx, { ...args, orgId: who.orgId });
-    return { ...summarize(plan.outcomes), header: plan.header, mapping: plan.mapping, fields: plan.columns };
+    return { ...summarize(plan.outcomes), newOwners: newOwnerEmails(plan), header: plan.header, mapping: plan.mapping, fields: plan.columns };
   },
 });
 
-/** Start the import as a background job; its progress shows in the activity tray. */
+const startArgs = {
+  object: objectArg, storageId: v.id("_storage"), mapping: mappingArg, createCompanies: v.optional(v.boolean()),
+  kind: v.optional(v.string()), allowUntargeted: v.optional(v.boolean()), skipUnknownOwners: v.optional(v.boolean()),
+  stageMap: v.optional(v.record(v.string(), v.string())), addOwners: v.optional(v.array(v.string())),
+};
+
 export const start = action({
-  args: {
-    object: objectArg, storageId: v.id("_storage"), mapping: mappingArg, createCompanies: v.optional(v.boolean()),
-    kind: v.optional(v.string()), allowUntargeted: v.optional(v.boolean()), skipUnknownOwners: v.optional(v.boolean()), stageMap: v.optional(v.record(v.string(), v.string())),
-  },
+  args: startArgs,
+  handler: async (ctx, args): Promise<{ jobId: Id<"backgroundJobs"> }> => ctx.runMutation(internal.csvImports.enqueue, args),
+});
+
+/** Claim and schedule together so a lost response or double submit follows the same job. */
+export const enqueue = internalMutation({
+  args: startArgs,
   handler: async (ctx, args): Promise<{ jobId: Id<"backgroundJobs"> }> => {
-    const who = await ctx.runQuery(internal.csvImports.importer, {});
+    const who = await requireUser(ctx);
+    if (!isManager(who)) throw new ConvexError(refusal("imports.run"));
+    await requireUnrestricted(ctx, "a CSV import");
     const target = targetOf(args.object);
+    if (args.addOwners) {
+      if (!can(who, "members.manage")) throw new ConvexError(refusal("members.manage"));
+      if (target.kind !== "deal" || args.skipUnknownOwners) throw new ConvexError("Invalid owner choice");
+    }
+    const claim = await ctx.db.query("csvUploads").withIndex("by_storageId", q => q.eq("storageId", args.storageId)).unique();
+    if (!claim || claim.orgId !== who.orgId) throw new ConvexError("Upload not found");
+    if (claim.jobId) {
+      const job = await ctx.db.get(claim.jobId);
+      const scheduled = claim.scheduledId && await ctx.db.system.get(claim.scheduledId);
+      if (job && (job.status === "completed" || (job.status !== "failed" && scheduled && scheduled.state.kind !== "failed" && scheduled.state.kind !== "canceled"))) {
+        return { jobId: job._id };
+      }
+      if (job?.status === "processing") {
+        await ctx.db.patch(job._id, {
+          status: "failed", error: "The background import was interrupted.", updatedAt: Date.now(), completedAt: Date.now(),
+          phases: job.phases.map(phase => ({ ...phase, status: "failed" as const })),
+        });
+      }
+    }
     const label = args.object === ACTIVITY ? "activities" : STANDARD_OBJECTS[args.object as StandardObjectName].pluralLabel.toLowerCase();
-    const jobId: Id<"backgroundJobs"> = await ctx.runMutation(internal.backgroundJobs.create, {
+    const now = Date.now();
+    const jobId = await ctx.db.insert("backgroundJobs", {
       orgId: who.orgId, kind: "contact_sweep", title: `Import ${label}`, detail: "Reading the file…",
       href: target.kind === "deal" ? "/dashboard/deals" : `/dashboard/records/${args.object === ACTIVITY ? args.kind ?? "task" : args.object}`,
-      phases: [{ key: "rows", label: "Rows", status: "processing" }],
+      phases: [{ key: "rows", label: "Rows", status: "processing" }], status: "processing", startedAt: now, updatedAt: now,
     });
-    await ctx.scheduler.runAfter(0, internal.csvImports.run, { ...args, jobId, orgId: who.orgId, userId: who.userId });
+    const scheduledId = await ctx.scheduler.runAfter(0, internal.csvImports.run, { ...args, jobId, orgId: who.orgId, userId: who._id });
+    await ctx.db.patch(claim._id, { jobId, scheduledId });
     return { jobId };
+  },
+});
+
+export const resolveOwners = internalMutation({
+  args: { orgId: v.id("organizations"), userId: v.id("users"), emails: v.array(v.string()),
+    jobId: v.id("backgroundJobs"), offset: v.number(), total: v.number(), previouslyAdded: v.number(),
+  },
+  handler: async (ctx, a) => {
+    const actor = await memberInOrg(ctx, a.userId, a.orgId);
+    if (!actor || !isManager(actor)) throw new ConvexError(refusal("imports.run"));
+    if (!can(actor, "members.manage")) throw new ConvexError(refusal("members.manage"));
+    refuseNarrowed(await accessFor(ctx, actor), "a CSV import");
+    const resolved = [];
+    for (const email of new Set(a.emails.map(normalizeEmail))) {
+      const existing = await ctx.db.query("users").withIndex("by_orgId_email", q => q.eq("orgId", a.orgId).eq("email", email)).take(2);
+      if (existing.length) {
+        if (existing.length !== 1 || !await userBelongsToOrg(ctx, existing[0], a.orgId)) {
+          throw new ConvexError(`Check the inactive or duplicate member ${email} in Settings before retrying.`);
+        }
+        resolved.push({ email, id: existing[0]._id, added: false });
+      } else {
+        const name = email.split("@")[0].split(/[._-]+/).filter(Boolean).map(w => w[0].toUpperCase() + w.slice(1)).join(" ");
+        const id = await addNoLoginMember(ctx, actor, { name: name || email, email });
+        resolved.push({ email, id, added: true });
+      }
+    }
+    const added = a.previouslyAdded + resolved.filter(owner => owner.added).length;
+    await ctx.db.patch(a.jobId, {
+      detail: `Resolved ${a.offset + resolved.length} of ${a.total} owners. Added ${added} ${added === 1 ? "member" : "members"} without login. Preparing deals.`,
+      updatedAt: Date.now(),
+    });
+    return resolved;
   },
 });
 
@@ -521,18 +629,37 @@ async function linkCompanies(
 
 export const run = internalAction({
   args: {
-    jobId: v.id("backgroundJobs"), orgId: v.id("organizations"), userId: v.id("users"), object: objectArg,
-    storageId: v.id("_storage"), mapping: mappingArg, createCompanies: v.optional(v.boolean()),
-    kind: v.optional(v.string()), allowUntargeted: v.optional(v.boolean()), skipUnknownOwners: v.optional(v.boolean()), stageMap: v.optional(v.record(v.string(), v.string())),
+    jobId: v.id("backgroundJobs"), orgId: v.id("organizations"), userId: v.id("users"), ...startArgs,
   },
   handler: async (ctx, a) => {
-    const update = (patch: { detail?: string; status?: "completed" | "failed"; error?: string; done?: number; total?: number }) =>
+    let added = 0;
+    const update = (patch: { detail: string; status?: "completed"; done: number; total: number }) =>
       ctx.runMutation(internal.backgroundJobs.update, {
-        jobId: a.jobId, ...(patch.detail ? { detail: patch.detail } : {}), ...(patch.status ? { status: patch.status } : {}), ...(patch.error ? { error: patch.error } : {}),
-        phases: [{ key: "rows", label: "Rows", status: patch.status ?? "processing", ...(patch.total !== undefined ? { done: patch.done ?? 0, total: patch.total } : {}) }],
+        jobId: a.jobId, detail: (added ? `Added ${added} ${added === 1 ? "member" : "members"} without login · ` : "") + patch.detail,
+        ...(patch.status ? { status: patch.status } : {}),
+        phases: [{ key: "rows", label: "Rows", status: patch.status ?? "processing", done: patch.done, total: patch.total }],
       });
     try {
       const plan = await planFile(ctx, a);
+      if (a.addOwners && plan.object === "deal") {
+        const approved = new Set(a.addOwners);
+        const emails = newOwnerEmails(plan);
+        if (plan.unavailable.some(email => approved.has(email)) || emails.some(email => !approved.has(email))) throw new ConvexError("The owner list changed. Review the file again.");
+        const ids = new Map<string, string>();
+        for (let i = 0; i < emails.length || i === 0; i += WRITE_BATCH) {
+          const batch = await ctx.runMutation(internal.csvImports.resolveOwners, {
+            orgId: a.orgId, userId: a.userId, emails: emails.slice(i, i + WRITE_BATCH),
+            jobId: a.jobId, offset: i, total: emails.length, previouslyAdded: added,
+          });
+          for (const owner of batch) {
+            ids.set(owner.email, owner.id);
+            if (owner.added) added++;
+          }
+        }
+        for (const o of plan.outcomes) {
+          if ((o.kind === "create" || o.kind === "update") && o.ownerMiss) o.ownerId = ids.get(normalizeEmail(o.ownerMiss));
+        }
+      }
       const client = clientFor(ctx);
       const total = plan.outcomes.length;
       const t = { created: 0, updated: 0, unchanged: 0, skipped: 0, failed: 0 };
@@ -630,10 +757,15 @@ export const run = internalAction({
       const seconds = (Date.now() - started) / 1000;
       console.log(`csv import ${plan.importId}: ${written} rows written in ${seconds.toFixed(1)} s (${Math.round(written / Math.max(seconds, 0.001))} rows/s)`);
       await update({ detail: `${detail()}${firstFailures.length ? `. ${firstFailures.join("; ")}` : ""}`, status: "completed", done: total, total });
-      await ctx.runMutation(internal.csvImports.releaseUpload, { storageId: a.storageId });
+      await ctx.runMutation(internal.csvImports.releaseUpload, { storageId: a.storageId }).catch(() => {
+        console.warn("Completed CSV import could not release its upload", a.jobId);
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      await update({ detail: "The import stopped", status: "failed", error: message.slice(0, 500) });
+      await ctx.runMutation(internal.backgroundJobs.update, {
+        jobId: a.jobId, status: "failed",
+        error: message.slice(0, 500), phases: [{ key: "rows", label: "Rows", status: "failed" }],
+      });
     }
   },
 });

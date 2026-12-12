@@ -9,12 +9,13 @@ import {
   CreateOrganization,
   OrganizationList,
   useAuth,
+  useClerk,
   useOrganizationList,
 } from "@clerk/nextjs";
 import { Loader2 } from "lucide-react";
 import { api } from "../../../../../convex/_generated/api";
 import { getErrorMessage } from "@/lib/utils";
-import { LOCAL_AUTH } from "@/lib/authMode";
+import { CONVEX_AUTH, LOCAL_AUTH } from "@/lib/authMode";
 
 const DEV_MODE =
   (process.env.NODE_ENV !== "production" &&
@@ -26,6 +27,20 @@ const MAX_ATTEMPTS = 16;
 
 function clearResearchCookie() {
   document.cookie = "fsgtm_rs=; Path=/; Max-Age=0; SameSite=Lax";
+}
+
+function SwitchAccount({ token }: { token: string }) {
+  const { signOut } = useClerk();
+  const back = `/start/${encodeURIComponent(token)}/claim`;
+  return (
+    <button
+      type="button"
+      className="mt-4 mr-4 underline"
+      onClick={() => void signOut({ redirectUrl: `/sign-in?redirect_url=${encodeURIComponent(back)}` })}
+    >
+      Switch account
+    </button>
+  );
 }
 
 function WorkspaceProvisioner({
@@ -216,6 +231,7 @@ export default function ClaimPage() {
             ? "Checking your invitation…"
             : "Sign in with the verified email on your invitation."}
         </h1>
+        {allowed === false && !CONVEX_AUTH && !LOCAL_AUTH && !DEV_MODE && <SwitchAccount token={token} />}
         <Link className="mt-4 inline-block underline" href={`/start/${token}`}>
           Back to your research
         </Link>

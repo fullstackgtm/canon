@@ -65,7 +65,10 @@ test("connect_agent is skippable in onboarding and checklist does not lock later
   });
   const ctx = { db };
   await onboarding.skipStep.handler(ctx, { stepId: "connect_agent" });
+  await db.patch("org1", { startingPlan: { tasks: [{ id: "watch_signals" }] } });
+  await onboarding.completePlanTask.handler(ctx, { stepId: "watch_signals" });
   const steps = await onboarding.getSteps.handler(ctx, {});
+  assert.equal(steps.find((s: { id: string }) => s.id === "watch_signals")?.done, true);
   assert.equal(steps.find((s: { id: string; done: boolean }) => s.id === "connect_agent")?.done, true);
 
   const queryResults = [steps.map((step: { id: string }) => ({ ...step, done: false })), null, null];
@@ -76,6 +79,7 @@ test("connect_agent is skippable in onboarding and checklist does not lock later
     "../../convex/_generated/api": { api: { onboarding: {}, agentConnections: {} } },
   });
   const defaults = hook.useOnboardingSteps();
+  assert.equal(defaults[0].id, "review_icp");
   assert.equal(defaults.find((step) => step.id === "connect_agent")?.skippable, true);
   for (const id of ["review_icp", "research_accounts"]) {
     const step = defaults.find((step) => step.id === id);
@@ -86,6 +90,7 @@ test("connect_agent is skippable in onboarding and checklist does not lock later
   const checklistMod = loadTsx<{ OnboardingChecklist: (props: { steps: unknown[] }) => ReactNode }>(
     "src/components/shell/onboarding-checklist.tsx",
     {
+      "@/components/agent-permissions": { AgentPermissions: () => null },
       "next/link": linkStub,
       "convex/react": { useMutation: () => async () => {} },
       sonner: { toast: { success: () => {}, error: () => {} } },
@@ -103,14 +108,15 @@ test("connect_agent is skippable in onboarding and checklist does not lock later
     createElement(checklistMod.OnboardingChecklist, {
       steps: [
         { id: "connect_agent", label: "Connect your agent", prompt: "prompt", skippable: true, done: false },
-        { id: "triage_tam", label: "Choose your first accounts", href: "/dashboard/accounts", completable: true, done: false },
+        { id: "review_icp", label: "Review your ideal customers", href: "/dashboard/accounts", prompt: "choose accounts", completable: true, done: false },
         { id: "connect_crm", label: "Connect your CRM", href: "/dashboard/integrations", skippable: true, done: false },
       ],
     }),
   );
   assert.match(openHtml, /href="\/dashboard\/accounts"/);
   assert.match(openHtml, /href="\/dashboard\/integrations"/);
-  assert.match(openHtml, /aria-label="Complete Choose your first accounts"/);
+  assert.match(openHtml, /aria-label="Copy agent prompt for Review your ideal customers"/);
+  assert.match(openHtml, /aria-label="Complete Review your ideal customers"/);
   assert.equal((openHtml.match(/>Skip</g) ?? []).length, 2);
 
   const doneHtml = renderToStaticMarkup(

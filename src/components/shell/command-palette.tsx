@@ -140,10 +140,15 @@ export function CommandPalette() {
   const router = useRouter();
   const extra = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   const [selected, setSelected] = useState("");
-  // Results arrive after cmdk has picked its first item, so select the first record when they land.
+  const manualSelection = useRef(false);
+  const changeQuery = (value: string) => {
+    manualSelection.current = false;
+    setSelected("");
+    setQuery(value);
+  };
   const selectFirst = useCallback((groups: PaletteRecordGroup[]) => {
     const first = groups[0]?.records[0];
-    if (first) setSelected(`${RECORD}${first.key}`);
+    if (first && !manualSelection.current) setSelected(`${RECORD}${first.key}`);
   }, []);
   const nav = useNav();
   const askAvailable = useIntegrationAvailable("chatgpt");
@@ -168,7 +173,7 @@ export function CommandPalette() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setOpen((o) => !o);
-        setQuery("");
+        changeQuery("");
       }
     };
     const onOpen = () => setOpen(true);
@@ -186,7 +191,7 @@ export function CommandPalette() {
     if (cmd.disabled) return;
     commandOwnsFocus.current = true;
     setOpen(false);
-    setQuery("");
+    changeQuery("");
     if (cmd.run) window.setTimeout(cmd.run, 0);
     else if (cmd.href) router.push(cmd.href);
   };
@@ -203,7 +208,7 @@ export function CommandPalette() {
     "[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:pt-3 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-muted-foreground";
 
   return (
-    <Dialog open={open} onOpenChange={(next) => (setOpen(next), setQuery(""))}>
+    <Dialog open={open} onOpenChange={(next) => (setOpen(next), changeQuery(""))}>
       <DialogContent className="top-[20%] translate-y-0 gap-0 overflow-hidden p-0 sm:max-w-lg" showCloseButton={false}
         onOpenAutoFocus={(event) => {
           commandOwnsFocus.current = false;
@@ -216,14 +221,20 @@ export function CommandPalette() {
           commandOwnsFocus.current = false;
         }}>
         <DialogTitle className="sr-only">Command palette</DialogTitle>
-        <Command label="Command palette" className="flex flex-col" filter={paletteFilter} value={currentSelection} onValueChange={setSelected}>
+        <Command label="Command palette" className="flex flex-col" filter={paletteFilter} value={currentSelection} onValueChange={setSelected}
+          onKeyDownCapture={(event) => {
+            if (["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) manualSelection.current = true;
+          }}
+          onPointerMoveCapture={(event) => {
+            if (event.target instanceof Element && event.target.closest("[cmdk-item]")) manualSelection.current = true;
+          }}>
           <div className="flex items-center gap-2 border-b border-border px-3">
             <Search className="size-4 text-muted-foreground" />
             <Command.Input
               ref={inputRef}
               autoFocus
               value={query}
-              onValueChange={setQuery}
+              onValueChange={changeQuery}
               placeholder="Search records, jump to a page or run a command…"
               className="h-11 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
             />
@@ -232,7 +243,7 @@ export function CommandPalette() {
           <Command.List className="max-h-[360px] overflow-y-auto pb-2">
             {searchState.kind === "ready" && activityState.kind === "ready" && (
               <Command.Empty className="px-3 py-6 text-center text-sm text-muted-foreground">
-                No results.
+                No matches. Try a different name, email or page title.
               </Command.Empty>
             )}
             {searchState.kind === "loading" && <div role="status" aria-live="polite" className="px-3 py-3 text-xs text-muted-foreground">Searching records…</div>}
@@ -287,19 +298,18 @@ export function CommandPalette() {
                 ))}
               </Command.Group>
             ))}
-            {/* Last, so a matching record, command or page wins Enter; it stays as the fallback when nothing matches. */}
-            {askAvailable && (
-              <Command.Group heading="Ask Canon" className={headingClass} forceMount>
-                <Command.Item forceMount value="ask-canon" className={itemClass}
-                  onSelect={() => { const question = query.trim(); execute({ id: "ask-canon", label: "Ask Canon", run: () => window.dispatchEvent(new CustomEvent(OPEN_ASK_EVENT, { detail: { question } })) }); }}>
-                  <MessageSquare className="size-4 shrink-0 text-muted-foreground" />
-                  <span className="truncate">{query.trim() ? <>Ask Canon: <span className="text-foreground">{query.trim()}</span></> : "Ask Canon a question"}</span>
-                  <kbd className="ml-auto shrink-0 pl-3 font-mono text-[10px] text-muted-foreground">⌘J</kbd>
-                </Command.Item>
-              </Command.Group>
-            )}
           </Command.List>
         </Command>
+        {askAvailable && (
+          <button type="button" className="flex min-h-11 items-center gap-2 border-t border-border px-3 text-sm hover:bg-accent focus-visible:bg-accent"
+            onClick={() => {
+              const draft = query.trim();
+              execute({ id: "ask-canon", label: "Ask Canon", run: () => window.dispatchEvent(new CustomEvent(OPEN_ASK_EVENT, { detail: { draft } })) });
+            }}>
+            <MessageSquare className="size-4 shrink-0 text-muted-foreground" />
+            {query.trim() ? "Open as a draft in Ask Canon" : "Ask Canon a question"}
+          </button>
+        )}
       </DialogContent>
     </Dialog>
   );

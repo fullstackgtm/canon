@@ -43,7 +43,7 @@ const receipt = [
 
 const proofs = [
   ["Sources on every field.", "The quote, who suggested it, and when it was learned and last checked."],
-  ["No direct writes from agents.", "They suggest changes in batches over MCP or the CLI, and a person or a rule approves them."],
+  ["You control risky actions.", "Admins can require review for specific actions or let trusted automations run them directly."],
   ["Conflicts wait for you.", "When two sources disagree, you see both values and pick one."],
   ["Duplicates caught first.", "Each company is keyed by its domain, so a second copy is matched before it's saved."],
 ];
@@ -80,9 +80,9 @@ export function CanonSections() {
 
       <section id="how-it-works" className="canon-section">
         <div className="container">
-          <h2>How a change gets into Canon</h2>
+          <h2>How a suggested change gets into Canon</h2>
           <p className="canon-lede">
-            Your CRM gets messy because every tool can overwrite it. In Canon, a change to data you already have is a suggestion until it's approved.
+            Agents can make routine edits within your permissions. For changes submitted as proposals, you can check the evidence before accepting them.
           </p>
           <ol className="canon-steps">
             {steps.map((step) => (

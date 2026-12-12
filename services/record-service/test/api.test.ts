@@ -363,6 +363,31 @@ describe("record service API", () => {
     assert.deepEqual(graceNow.map((r: any) => r.accountId), [acme]);
   });
 
+  it("filters and sorts the 51st contact before paging and counts only permitted matches", async () => {
+    const ws = ctx.client.ws("contactcolumns");
+    await ws.post("provision");
+    const account = await ws.post("accounts/upsert", { records: [{ domain: "example.com", name: "Example" }], source: "t", idempotencyKey: "a" });
+    const accountId = account.json.ids[0];
+    const add = async (records: { fullName: string; title?: string }[], idempotencyKey: string) => {
+      const result = await ws.post("contacts/upsert", { records: records.map((r) => ({ ...r, accountId })), source: "t", idempotencyKey });
+      assert.equal(result.status, 200);
+    };
+    await add([{ fullName: "Ada", title: "Director" }], "older");
+    await add(Array.from({ length: 50 }, (_, i) => ({ fullName: `Bob ${i}` })), "newer");
+    const first = (await ws.post("contacts/list", {})).json;
+    assert.equal(first.rows.length, 50);
+    assert.equal((await ws.post("contacts/list", { cursor: first.nextCursor })).json.rows[0].fullName, "Ada");
+    const column = { field: "title", contains: "RECT", missing: false };
+    const match = (await ws.post("contacts/list", { column })).json;
+    assert.equal(match.total, 1);
+    assert.equal(match.rows[0].fullName, "Ada");
+    assert.equal((await ws.post("contacts/list", { column: { ...column, missing: true } })).json.total, 50);
+    const sort = { field: "fullName", descending: false };
+    assert.equal((await ws.post("contacts/list", { sort, limit: 1 })).json.rows[0].fullName, "Ada");
+    const filter = { scope: { field: "ownerId", owners: [], unowned: false } };
+    assert.equal((await ws.post("contacts/list", { column, filter, sort })).json.total, 0);
+  });
+
   it("edit is idempotent, versions, writes history, and shows in the 360 view", async () => {
     const ws = ctx.client.ws("edit");
     await ws.post("provision");

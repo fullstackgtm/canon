@@ -25,7 +25,7 @@ const stubs: Record<string, unknown> = {
   "next/navigation": { usePathname: () => "/dashboard/integrations" },
   "@clerk/nextjs": {},
   "@/lib/utils": { cn: require("clsx").clsx },
-  "@/components/background-activity-tray": { BackgroundActivityDock: empty },
+  "@/components/background-activity-tray": { BackgroundActivityDock: empty, MobileActivityLink: () => createElement("a", { href: "/dashboard/home#activity" }, "Activity") },
   "@/components/icps/signup-market-banner": { SignupMarketBanner: empty },
   "@/components/shell/access-preview-banner": { AccessPreviewBanner: empty },
   "@/components/logo": { Logo: empty, LogoMark: empty },
@@ -72,6 +72,7 @@ for (const [surface, pattern] of [
     const html = renderToStaticMarkup(createElement(exports.DashboardShell));
     const sidebar = html.match(pattern)?.[1];
     assert.ok(sidebar, `${surface} must render`);
+    if (surface === "mobile drawer") assert.ok(sidebar.includes("/dashboard/home#activity"));
     assert.match(sidebar, /<nav\b/);
     const navigation = sidebar.match(/<nav\b[^>]*>([\s\S]*?)<\/nav>/)?.[1];
     assert.ok(navigation);

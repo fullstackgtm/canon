@@ -30,8 +30,17 @@ export default async function SignUpPage({
   const candidate = typeof params.research === "string" ? params.research : inviteCookie;
   const research = candidate && /^[a-f0-9]{32}$/.test(candidate) ? candidate : undefined;
   const session = research
-    ? await Promise.resolve().then(() => plainConvexClient().query(api.researchSessions.get, { token: research })).catch(() => null)
+    ? await Promise.resolve().then(() => plainConvexClient().query(api.researchSessions.get, { token: research })).catch(() => undefined)
     : null;
+  if (research && session === undefined && !params.__clerk_ticket)
+    return (
+      <main className="mx-auto max-w-md px-6 py-24">
+        <h1 className="font-display text-2xl">We couldn’t check your invitation.</h1>
+        <a className="mt-4 inline-block underline" href={`/sign-up?research=${research}`}>
+          Try again
+        </a>
+      </main>
+    );
   if (session?.invited && research && inviteCookie !== research)
     redirect(`/api/lead-magnet/invite?token=${encodeURIComponent(research)}`);
   if (!params.__clerk_ticket && !session?.invited)

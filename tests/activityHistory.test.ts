@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
-const { feed } = loadConvex(["activity.ts"], {
+const { feed, background } = loadConvex(["activity.ts"], {
   "lib.ts": (real) => ({ ...real, getCurrentUser: async (ctx: { user: unknown }) => ctx.user }),
 })["activity.ts"];
 
@@ -49,4 +49,28 @@ test("CLI deduplication finds retained output independently of artifact pages", 
   assert.equal((await feed.handler(ctx, args)).page.length, 0);
   await db.patch("artifact", { orgId: "other" });
   assert.equal((await feed.handler(ctx, args)).page.length, 1);
+});
+
+test("activity shows the latest failed sync for this workspace and clears it after recovery", async () => {
+  const sync = { orgId: "org", provider: "hubspot", startedAt: Date.now(), status: "error", error: "provider detail" };
+  const db = memoryDb({ integrationSyncRuns: [
+    { ...sync, _id: "old" },
+    { ...sync, _id: "partial", status: "partial" },
+    { ...sync, _id: "other", orgId: "another" },
+  ] });
+  const ctx = { db, user: { orgId: "org", role: "admin" } };
+  const rows = await background.handler(ctx, {});
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, "partial");
+  assert.equal(rows[0].status, "failed");
+  assert.equal(rows[0].href, "/dashboard/integrations/hubspot");
+  assert.ok(!JSON.stringify(rows).includes("provider detail"));
+  const retryId = await db.insert("integrationSyncRuns", { ...sync, integrationId: "hubspot1", status: "in_progress" });
+  const retry = await background.handler(ctx, {});
+  assert.equal(retry.length, 1);
+  assert.equal(retry[0].status, "processing");
+  await db.patch(retryId, { status: "success" });
+  const recovered = await background.handler(ctx, {});
+  assert.equal(recovered.length, 1);
+  assert.equal(recovered[0].status, "completed");
 });

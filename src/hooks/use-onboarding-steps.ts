@@ -6,11 +6,10 @@ import { useOrigin } from "@/components/shell/agent-onboarding";
 import { starterPrompt, stepPrompt } from "@/lib/agentOnboarding";
 import { api } from "../../convex/_generated/api";
 
-// Agent-driven steps carry a prompt to paste into the agent instead of a page.
 const STEP_META: Record<string, { label: string; href?: string; skippable?: boolean }> = {
   connect_agent: { label: "Connect your agent", skippable: true },
-  review_icp: { label: "Confirm your ICP", href: "/dashboard/icps" },
-  research_accounts: { label: "Research accounts + contacts", href: "/dashboard/accounts" },
+  review_icp: { label: "Review your ideal customers", href: "/dashboard/icps" },
+  research_accounts: { label: "Research accounts and people", href: "/dashboard/accounts" },
   connect_crm: { label: "Connect your CRM", href: "/dashboard/integrations", skippable: true },
   invite_team: { label: "Invite your team", href: "/dashboard/settings/team", skippable: true },
 };
@@ -23,8 +22,8 @@ export function useOnboardingSteps(): OnboardingStep[] {
   const domain = agent?.domain ?? null;
   const origin = useOrigin();
   // Nothing while loading, so a finished workspace never flashes the checklist.
-  if (!steps) return [];
-  // Steps without metadata (triage_tam) are not shown.
+  if (!steps || plan === undefined) return [];
+
   const defaults = steps
     .filter((step) => step.id in STEP_META)
     .map((step) => ({
@@ -33,11 +32,16 @@ export function useOnboardingSteps(): OnboardingStep[] {
       prompt: (step.id === "connect_agent" ? starterPrompt(origin, domain) : agent?.connected ? stepPrompt(step.id, domain) : null) ?? undefined,
       done: step.done,
     }));
-  if (!plan) return defaults;
-  const planned = plan.tasks.map((task) => ({ ...task, done: steps.some((s) => s.id === task.id && s.done), completable: true }));
+  const planned = (plan?.tasks ?? []).map((task) => ({
+    ...task,
+    prompt: defaults.find((step) => step.id === task.id)?.prompt,
+    done: steps.some((step) => step.id === task.id && step.done),
+    completable: true,
+  }));
+  const remaining = defaults.filter((step) => !planned.some((task) => task.id === step.id));
   return [
-    ...defaults.filter((s) => s.id === "connect_agent"),
     ...planned,
-    ...defaults.filter((s) => s.id !== "connect_agent" && !planned.some((p) => p.id === s.id)),
+    ...remaining.filter((step) => !step.skippable && !plan),
+    ...remaining.filter((step) => step.skippable),
   ];
 }

@@ -18,7 +18,13 @@ async function own(ctx: QueryCtx | MutationCtx, id: Id<"pendingActions">) {
 }
 export const policy = query({ args: {}, handler: async ctx => {
   const user = await requireUser(ctx);
-  return await policyFor(ctx, user.orgId) ?? { mode: "automatic" as const, overrides: {} };
+  const saved = await policyFor(ctx, user.orgId);
+  return {
+    mode: saved?.mode ?? "browser" as const,
+    overrides: saved?.overrides ?? {},
+    archive: workspaceMode(saved, "canon_delete_record"),
+    merge: workspaceMode(saved, "canon_call", "account_merge"),
+  };
 } });
 export const savePolicy = mutation({ args: { mode, overrides: v.record(v.string(), mode) }, handler: async (ctx, args) => {
   const user = await requireCap(ctx, "permissions.manage");
@@ -94,16 +100,16 @@ export const list = query({ args: { browserOnly: v.optional(v.boolean()) }, hand
 export const decide = mutation({ args: { ...idArgs, approve: v.boolean() }, handler: async (ctx, { id, approve }) => {
   const row = await own(ctx, id);
   if (await agentClientOf(ctx)) throw new ConvexError("Approve or deny from a human dashboard session.");
-  if (row.mode !== "browser" || row.status !== "pending" || row.expiresAt <= Date.now()) throw new ConvexError("This action is no longer awaiting approval.");
+  if (row.mode !== "browser" || (row.status !== "pending" && (approve || row.status !== "approved")) || row.expiresAt <= Date.now()) throw new ConvexError("This action is no longer awaiting approval.");
   await ctx.db.patch(id, { status: approve ? "approved" : "denied", decidedBy: row.userId, decidedAt: Date.now(), decisionSource: "browser" });
 } });
 export const claim = mutation({ args: { ...idArgs, requested: v.optional(mode), continuationHash: v.optional(v.string()), approve: v.optional(v.boolean()) }, handler: async (ctx, { id, requested, continuationHash, approve }) => {
   const row = await own(ctx, id);
-  if (!await agentClientOf(ctx)) throw new ConvexError("Confirm through the MCP connection.");
+  if (await agentClientOf(ctx) !== row.clientId) throw new ConvexError("Confirm through the original MCP client.");
   if (row.expiresAt <= Date.now()) throw new ConvexError("Approval expired; submit a new call.");
   const effective = approvalMode(approvalMode(workspaceMode(await policyFor(ctx, row.orgId), row.tool, row.action), row.mode), requested);
   if (row.mode === "elicitation") {
-    if (await agentClientOf(ctx) !== row.clientId || !continuationHash || continuationHash !== row.continuationHash || typeof approve !== "boolean" || row.status !== "pending") throw new ConvexError("Invalid approval continuation.");
+    if (!continuationHash || continuationHash !== row.continuationHash || typeof approve !== "boolean" || row.status !== "pending") throw new ConvexError("Invalid approval continuation.");
     if (effective === "browser") throw new ConvexError("Browser approval is now required; submit a new call.");
     await ctx.db.patch(id, { status: approve ? "approved" : "denied", decidedBy: row.userId, decidedAt: Date.now(), decisionSource: "elicitation" });
     if (!approve) return null;
@@ -115,6 +121,6 @@ export const claim = mutation({ args: { ...idArgs, requested: v.optional(mode), 
 } });
 export const finish = mutation({ args: { ...idArgs, result: v.string() }, handler: async (ctx, { id, result }) => {
   const row = await own(ctx, id);
-  if (!await agentClientOf(ctx) || row.status !== "executed") throw new ConvexError("Action is not executing.");
+  if (await agentClientOf(ctx) !== row.clientId || row.status !== "executed") throw new ConvexError("Action is not executing.");
   await ctx.db.patch(id, { result: result.slice(0, 16000) });
 } });

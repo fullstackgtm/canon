@@ -15,7 +15,7 @@ import {
 } from "../research-reveal";
 import { availableDraft } from "../research-scene-model";
 import { OutreachConnector, ResearchScene } from "../research-scene";
-import { SCREENS, screenAt, type ScreenId } from "../research-reveal-state";
+import { SCREENS, type ScreenId } from "../research-reveal-state";
 import { ActivityLine, StepFeedback, narration } from "../research-engagement";
 import {
   BrandImage,
@@ -81,7 +81,7 @@ function SessionProgress({ token }: { token: string }) {
   const failed = session?.status === "failed";
   const flow = useResearchReveal(
     completions,
-    Boolean(session),
+    session?.createdAt,
     failed,
     session?.events ?? [],
   );
@@ -106,8 +106,7 @@ function SessionProgress({ token }: { token: string }) {
     url.searchParams.set("draft", String(index));
     window.history.replaceState(window.history.state, "", url);
   }
-  const selected = SCREENS.indexOf(screen);
-  const frontier = SCREENS.indexOf(screenAt(flow.frontier));
+  const selected = flow.available.indexOf(screen);
   const touch = useRef<{ x: number; y: number } | null>(null);
   const [voteError, setVoteError] = useState("");
   const company = session?.companyFinding;
@@ -117,13 +116,9 @@ function SessionProgress({ token }: { token: string }) {
       ? company.brand.color
       : "var(--primary)";
   const shown = screen === "waitlist" || flow.revealed.includes(screen);
-  const timedOut =
-    screen !== "waitlist" &&
-    !shown &&
-    (flow.browsing || flow.phase?.kind === "reveal");
   const activity = failed
     ? "Research stopped. Earlier findings stay here."
-    : !shown && !timedOut
+    : !shown
       ? narration(screen, flow.elapsed)
       : (flow.events.at(-1)?.text ?? "Starting research.");
 
@@ -174,26 +169,38 @@ function SessionProgress({ token }: { token: string }) {
                 </motion.span>
               )}
           </div>
+          {flow.available.length > 0 && screen !== "waitlist" && (
+            <div className="research-actions">
+              {!failed && flow.revealed.length > 1 && (
+                <button type="button" onClick={flow.toggleTour}>
+                  {flow.touring ? "Stop tour" : "Guided tour"}
+                </button>
+              )}
+              <button type="button" onClick={() => flow.navigate("waitlist")}>
+                {session?.invited ? "View invitation" : session?.waitlisted ? "Saved" : "Save research"}
+              </button>
+            </div>
+          )}
         </header>
-        <div className="research-app">
+        <div className="research-app" onFocusCapture={flow.pauseTour}>
           <nav className="research-rail" aria-label="Research stages">
             <ol>
               {SCREENS.map((id, index) => (
                 <li
                   key={id}
                   data-state={
-                    index < frontier ? "done" : index === frontier ? "now" : "next"
+                    id === screen ? "now" : flow.available.includes(id) ? "done" : "next"
                   }
                 >
                   <button
                     type="button"
-                    disabled={index > frontier}
+                    disabled={!flow.available.includes(id)}
                     aria-label={`${index + 1}. ${LABELS[id]}`}
                     aria-current={screen === id ? "step" : undefined}
                     onClick={() => flow.navigate(id)}
                   >
                     <span className="research-step-mark" aria-hidden>
-                      {index < frontier ? <Check size={13} /> : index + 1}
+                      {id !== "waitlist" && flow.revealed.includes(id) ? <Check size={13} /> : index + 1}
                     </span>
                     <span className="research-step-label">{LABELS[id]}</span>
                   </button>
@@ -206,7 +213,13 @@ function SessionProgress({ token }: { token: string }) {
               <h1 id="stage-title" tabIndex={-1}>
                 {LABELS[screen]}
               </h1>
-              <p>{DESCRIPTIONS[screen]}</p>
+              <p>
+                {screen === "waitlist" && session?.invited
+                  ? "Your invitation is ready."
+                  : screen === "waitlist" && session?.waitlisted
+                    ? "Your research is saved."
+                    : DESCRIPTIONS[screen]}
+              </p>
             </header>
             <div
               className="research-stage-layout"
@@ -234,15 +247,7 @@ function SessionProgress({ token }: { token: string }) {
             >
               <ResearchScene
                 session={session ?? undefined}
-                screen={
-                  !shown && screen === "buyers"
-                    ? "market"
-                    : !shown && screen === "team"
-                      ? "buyers"
-                      : !shown && screen === "plan"
-                        ? "team"
-                        : screen
-                }
+                screen={screen}
                 reduced={flow.reduced}
                 draftIndex={draftIndex}
                 compact={compact}
@@ -268,8 +273,8 @@ function SessionProgress({ token }: { token: string }) {
                       ease: "easeOut",
                     }}
                   >
-                    {!shown && (
-                      <PendingStage screen={screen} waiting={timedOut} />
+                    {!shown && !failed && (
+                      <PendingStage screen={screen} waiting={flow.elapsed >= 30000} />
                     )}
                     {shown && session && (
                       <>
@@ -342,7 +347,7 @@ function SessionProgress({ token }: { token: string }) {
                     <span>Back</span>
                   </button>
                 )}
-                {selected < frontier && (
+                {selected >= 0 && selected < flow.available.length - 1 && (
                   <button
                     type="button"
                     onClick={() => flow.move("ArrowRight")}
@@ -358,8 +363,8 @@ function SessionProgress({ token }: { token: string }) {
         </div>
         <p className="sr-only" aria-live="polite" aria-atomic="true">
           {screen === "waitlist"
-            ? "Your next step. Join the waitlist to save your research."
-            : `${LABELS[screen]}. ${shown ? "Findings are ready." : timedOut ? "Findings are still pending." : "Research in progress."}`}
+            ? "Your next step."
+            : `${LABELS[screen]}. ${shown ? "Findings are ready." : failed ? "Research stopped." : "Research in progress."}`}
         </p>
       </main>
     </LayoutGroup>

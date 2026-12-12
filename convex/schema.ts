@@ -4080,6 +4080,7 @@ export default defineSchema({
     brief: v.optional(briefValidator),
     briefSourceId: v.optional(v.id("researchSessions")),
     briefStatus: v.optional(v.union(v.literal("pending"), v.literal("ready"), v.literal("unavailable"))),
+    firstResultAt: v.optional(v.number()),
     waitlistedAt: v.optional(v.number()),
     invitedEmail: v.optional(v.string()),
     teamShape: v.optional(teamShapeValidator),
@@ -6230,6 +6231,8 @@ export default defineSchema({
 
   // Which workspace uploaded a CSV for import (csvImports.ts): a file is read only by its own org.
   csvUploads: defineTable({
+    jobId: v.optional(v.id("backgroundJobs")),
+    scheduledId: v.optional(v.id("_scheduled_functions")),
     orgId: v.id("organizations"),
     storageId: v.id("_storage"),
   }).index("by_storageId", ["storageId"]),

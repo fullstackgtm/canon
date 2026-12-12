@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useAction, useQuery } from "convex/react";
 import { Archive } from "lucide-react";
@@ -11,12 +11,15 @@ import { cn, getErrorMessage } from "@/lib/utils";
 
 type RegisterObject = "account" | "contact";
 
+const subscribe = () => () => {};
 const btn = "inline-flex items-center gap-1 border border-border px-2.5 py-1 text-xs hover:bg-muted disabled:opacity-50";
 const noun = (object: RegisterObject, n: number) => (object === "account" ? (n === 1 ? "company" : "companies") : n === 1 ? "person" : "people");
 
 /** Whether the caller may archive and restore records of `object` (admins and managers, as the generic list offers). */
 export function useCanArchive(object: RegisterObject): boolean {
-  return useQuery(api.objects.describe, { object })?.canDelete === true;
+  const canDelete = useQuery(api.objects.describe, { object })?.canDelete;
+  const hydrated = useSyncExternalStore(subscribe, () => true, () => false);
+  return hydrated && canDelete === true;
 }
 
 /**

@@ -15,7 +15,7 @@ class Redirect extends Error {
     this.location = location;
   }
 }
-function load(entry: string, invited: boolean, cookie?: string) {
+function load(entry: string, invited: boolean | Error, cookie?: string) {
   const source = buildSync({
     entryPoints: [entry],
     bundle: true,
@@ -89,7 +89,12 @@ function load(entry: string, invited: boolean, cookie?: string) {
         return { api: { researchSessions: { get: "get" } } };
       if (id.endsWith("cli/_lib"))
         return {
-          plainConvexClient: () => ({ query: async () => ({ invited }) }),
+          plainConvexClient: () => ({
+            query: async () => {
+              if (invited instanceof Error) throw invited;
+              return { invited };
+            },
+          }),
           rateLimit: () => true,
         };
       return require(id);
@@ -153,4 +158,80 @@ test("the invitation entry route sets an HTTP-only scoped cookie only after vali
     new URL(response.headers.get("location")!).searchParams.get("redirect_url"),
     `/start/${token}/claim`,
   );
+});
+
+test("lookup failures preserve the invitation for retry without granting signup", async () => {
+  const failure = new Error("offline");
+  const retry = renderToStaticMarkup(
+    await load(
+      "src/app/sign-up/[[...sign-up]]/page.tsx",
+      failure,
+      token,
+    ).default({ searchParams: Promise.resolve({}) }),
+  );
+  assert.match(retry, /Try again/);
+  assert.ok(retry.includes(`/sign-up?research=${token}`));
+  assert.doesNotMatch(retry, /data-routing/);
+  const response = await load(
+    "src/app/api/lead-magnet/invite/route.ts",
+    failure,
+  ).GET(new Request(`http://localhost/api/lead-magnet/invite?token=${token}`));
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get("set-cookie"), null);
+  assert.match(await response.text(), /Try again/);
+});
+
+test("only hosted claims offer Clerk account switching for the wrong identity", () => {
+  const source = buildSync({
+    entryPoints: ["src/app/start/[token]/claim/page.tsx"],
+    bundle: true,
+    write: false,
+    format: "cjs",
+    platform: "node",
+    jsx: "automatic",
+    packages: "external",
+    external: ["*/convex/_generated/api", "@/*"],
+  }).outputFiles[0].text;
+  function wrongAccount(mode: string) {
+    const stubs: Record<string, unknown> = {
+      "next/navigation": {
+        useParams: () => ({ token }),
+        useRouter: () => ({}),
+      },
+      "next/link": ({ children }: { children: ReactNode }) => children,
+      "@/components/crm/use-auth-state": {
+        useAuthState: () => ({ isAuthenticated: true }),
+      },
+      "@/lib/authMode": {
+        CONVEX_AUTH: mode === "convex",
+        LOCAL_AUTH: mode === "local",
+      },
+      "@/lib/utils": {},
+      "@clerk/nextjs": {
+        useClerk: () => {
+          assert.equal(mode, "clerk");
+          return {};
+        },
+      },
+      "convex/react": {
+        useMutation: () => () => {},
+        useQuery: (key: string) =>
+          key === "get" ? { invited: true, status: "ready" } : false,
+      },
+    };
+    const compiled = { exports: {} as { default: () => ReactNode } };
+    runInNewContext(source, {
+      module: compiled,
+      exports: compiled.exports,
+      process: { env: { NODE_ENV: "production" } },
+      require: (id: string) =>
+        id.endsWith("_generated/api")
+          ? { api: { researchSessions: { get: "get" } } }
+          : (stubs[id] ?? require(id)),
+    });
+    return renderToStaticMarkup(createElement(compiled.exports.default));
+  }
+  assert.match(wrongAccount("clerk"), /Switch account/);
+  for (const mode of ["convex", "local"])
+    assert.doesNotMatch(wrongAccount(mode), /Switch account/);
 });

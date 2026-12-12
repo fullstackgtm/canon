@@ -12,6 +12,7 @@ export type FunnelSession = {
   tamTotal?: number;
   cached?: boolean;
   claimedAt?: number;
+  firstResultAt?: number;
   waitlistedAt?: number;
   error?: string;
   feedback?: Array<{ step: string; vote: "up" | "down" }>;
@@ -84,7 +85,10 @@ export function summarizeFunnel(
     .sort((left, right) => right.createdAt - left.createdAt)
     .map((session) => {
       const joined = waitlistBySession.get(session.id);
+      const savedAt = session.waitlistedAt ?? joined?.createdAt;
       return {
+        firstResultMs: session.firstResultAt === undefined ? null : session.firstResultAt - session.createdAt,
+        savedMs: savedAt === undefined ? null : savedAt - session.createdAt,
         id: session.id,
         domain: session.domain,
         status: session.status,

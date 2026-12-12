@@ -2,6 +2,7 @@
 
 import { useCustomizeMode } from "@/components/customize/customize-mode";
 import { parseRecipe } from "../../../recipes/md/parse";
+import { House } from "lucide-react";
 import { useMemo } from "react";
 import { useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
@@ -41,7 +42,8 @@ export function useNav(): { sections: readonly NavSection[]; home: string | null
       if (item.id === "ai-fields") return available?.chatgpt === true || available?.openrouter === true;
       return true;
     }) }], nav?.hidden ?? [])[0];
-    return { tools: visibleTools ?? null, sections: all, home: nav === undefined || modules === undefined || available === undefined ? null : homeHref(visibleTools ? [...sections, visibleTools] : sections, nav?.home ?? "accounts") };
+    const primary: NavSection = { label: "Workspace", items: [{ label: "Home", href: "/dashboard/home", icon: House }] };
+    return { tools: visibleTools ?? null, sections: [primary, ...all], home: nav === undefined || modules === undefined || available === undefined ? null : homeHref(visibleTools ? [...sections, visibleTools] : sections, nav?.home ?? "accounts") };
   }, [objects, nav, modules, names, available, pages]);
 }
 
