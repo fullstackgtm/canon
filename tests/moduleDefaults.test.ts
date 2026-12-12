@@ -348,8 +348,9 @@ test("an in-progress import waits through migration and cutover and resumes its 
   assert.deepEqual((await h.rows("moduleDocs")).map(d => [d.key, d.data.title]), [["first", "Migrated"], ["second", "second"]]);
 });
 
-test("a schema-invalid import rolls back its batch and records an error without retrying", async () => {
+test("a schema-invalid import rolls back its batch and records an error, retried only by a reinstall", async () => {
   const calls: Array<string | null> = [];
+  let fixed = false;
   const m = { ...fixture(), imports: [NAME] };
   const catalog = { fixture: example(m, "a") };
   const h = harness(catalog, { [NAME]: {
@@ -358,7 +359,7 @@ test("a schema-invalid import rolls back its batch and records an error without 
       calls.push(cursor);
       return cursor === null
         ? { docs: [{ collection: "items", key: "kept", data: { title: "Committed batch" } }], cursor: "bad" }
-        : { docs: [{ collection: "items", key: "rollback", data: { title: "Rolled back" } }, { collection: "items", key: "invalid", data: { title: 7 } }], cursor: null };
+        : { docs: [{ collection: "items", key: "rollback", data: { title: "Rolled back" } }, { collection: "items", key: "invalid", data: { title: fixed ? "Fixed" : 7 } }], cursor: null };
     },
   } });
   await h.install(); await h.drain();
@@ -372,6 +373,13 @@ test("a schema-invalid import rolls back its batch and records an error without 
   await h.install(); await h.drain();
   await h.run("importStep", { orgId: "org", moduleId: ID, name: NAME, cursor: "bad" });
   assert.deepEqual(calls, [null, "bad"], "upgrades and duplicate scheduled calls never retry an error");
+  // Uninstalling and installing again is a person's retry: it runs from where it stopped, keeping what it copied.
+  fixed = true;
+  await h.run("uninstall", { moduleId: ID });
+  await h.install(); await h.drain();
+  assert.deepEqual(calls, [null, "bad", "bad"]);
+  assert.deepEqual((await h.rows("moduleDocs")).map((d) => d.key).sort(), ["invalid", "kept", "rollback"]);
+  assert.deepEqual(plain((await h.run("installed")).modules[0].imports), [{ name: NAME, label: "Existing items", cursor: null, done: true }]);
 });
 
 test("imports accept only unique dotted names bound to this module in Canon's registry", async () => {

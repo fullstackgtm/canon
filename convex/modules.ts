@@ -3053,6 +3053,8 @@ export async function applyModule(ctx: MutationCtx, orgId: Id<"organizations">, 
     const stopped = row.pending;
     const epoch = Math.max(row.epoch ?? 1, stopped?.epoch ?? 0) + 1;
     if (stopped?.bundleStorageId && stopped.bundleStorageId !== row.bundleStorageId && stopped.bundleStorageId !== args.bundleStorageId) await ctx.storage.delete(stopped.bundleStorageId);
+    // Installing over the docs an uninstall kept is a person's retry of an import that stopped (startImports).
+    const reinstalled = row.status !== "installed";
     if (!plan.work.length) {
       if (row.bundleStorageId && row.bundleStorageId !== args.bundleStorageId) await ctx.storage.delete(row.bundleStorageId);
       await capturePackageState(ctx, source, () => ctx.db.patch(row._id, { ...fields, epoch, slots: plan.slots, pending: undefined }));
@@ -3060,7 +3062,7 @@ export async function applyModule(ctx: MutationCtx, orgId: Id<"organizations">, 
       await storePendingManifest(ctx, row, null);
       // A version that reports on other collections, or the same ones, sends their docs to the record service again,
       // and its upgrade job runs once.
-      await servesNewVersion(ctx, orgId, args.moduleId, next, from);
+      await servesNewVersion(ctx, orgId, args.moduleId, next, from, reinstalled);
       return "installed";
     }
     // The next manifest waits in a document of its own: with the serving one, it wouldn't fit in the row.
