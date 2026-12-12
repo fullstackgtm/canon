@@ -1,3 +1,4 @@
+import { dashboardScriptTrial } from "./lib/nextSecurityConfig.ts";
 import { smokeBypassAllowed } from "./lib/smokeBypass.ts";
 import { runtimeAuthMode } from "./lib/authMode";
 import { NextResponse } from "next/server";
@@ -7,6 +8,19 @@ import { isClerkContextOnlyPath, isPublicPath } from "./publicPaths.ts";
 
 const DEV_MODE = process.env.NODE_ENV !== "production" &&
   (!process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_FSGTM_UI_SMOKE_BYPASS === "true");
+
+function continueApp(request: NextRequest) {
+  const policy = dashboardScriptTrial(request);
+  if (!policy) return NextResponse.next();
+
+  const forwarded = new Headers(request.headers);
+  // Next reads the enforced request header first when choosing its script nonce.
+  forwarded.delete("Content-Security-Policy");
+  forwarded.set("Content-Security-Policy-Report-Only", policy);
+  const response = NextResponse.next({ request: { headers: forwarded } });
+  response.headers.set("Content-Security-Policy-Report-Only", policy);
+  return response;
+}
 
 export async function proxy(request: NextRequest) {
   const path = request.nextUrl.pathname;
@@ -48,7 +62,7 @@ export async function proxy(request: NextRequest) {
   }
 
   if (DEV_MODE || isSmokeBypass || isPublicPath(request.nextUrl.pathname)) {
-    return NextResponse.next();
+    return continueApp(request);
   }
 
   const { clerkMiddleware } = await import("@clerk/nextjs/server");
@@ -60,6 +74,7 @@ export async function proxy(request: NextRequest) {
     // clients with the RFC 9728 401 + resource_metadata discovery hint.
     if (isClerkContextOnlyPath(req.nextUrl.pathname)) return;
     await auth.protect();
+    return continueApp(req);
   });
 
   try {

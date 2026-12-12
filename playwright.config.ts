@@ -8,7 +8,7 @@ if (!port) throw new Error("Start npm run dev:isolated -- --background first");
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: "smoke.spec.ts",
+  testMatch: ["smoke.spec.ts", "csp.spec.ts"],
   workers: 1,
   retries: 0,
   timeout: 180_000,

@@ -8,6 +8,7 @@ import {
   STORAGE_SANDBOX_CSP,
   appContentSecurityPolicy,
   clerkFrontendOrigin,
+  dashboardScriptTrial,
   nextSecurityHeaders,
   serverActionAllowedOrigins,
 } from "../src/lib/nextSecurityConfig.ts";
@@ -87,4 +88,48 @@ test("next.config.ts security headers enforce app-wide CSP, preserve visitor CSP
   assert.equal(bySource.get("/convex/api/storage/:path*")?.["Content-Security-Policy"], STORAGE_SANDBOX_CSP);
   assert.equal(bySource.get("/convex/api/storage/:path*")?.["X-Content-Type-Options"], "nosniff");
   assert.equal(bySource.get("/convex-site/modules/file")?.["Content-Security-Policy"], STORAGE_SANDBOX_CSP);
+});
+
+test("dashboard trial rotates Next's nonce and never configures a report destination", async () => {
+  const { loadConvex } = await import("./convexHandlers.ts");
+  const { getScriptNonceFromHeader } = require("next/dist/server/app-render/get-script-nonce-from-header.js");
+  const env = { NODE_ENV: "development", NEXT_PUBLIC_CANON_SELFHOST: "false" };
+  const loaded = loadConvex(["../src/proxy.ts"], {}, { process: { env } })["../src/proxy.ts"];
+  const proxy = loaded.proxy as unknown as (request: { nextUrl: URL; method: string; headers: Headers }) => Promise<Response>;
+  const request = {
+    nextUrl: new URL("https://canon.test/dashboard/accounts/private?token=private"),
+    method: "GET",
+    headers: new Headers({
+      "sec-fetch-dest": "document", "x-canon-csp-trial": "1",
+      "content-security-policy": "script-src 'nonce-client'",
+      "content-security-policy-report-only": "script-src 'nonce-client'",
+      cookie: "session=private",
+    }),
+  };
+  const header = "content-security-policy-report-only";
+  const first = await proxy(request);
+  const trial = first.headers.get(header);
+  assert.ok(trial);
+  assert.equal(first.headers.get("x-middleware-request-" + header), trial);
+  assert.equal(first.headers.get("x-middleware-request-content-security-policy"), null);
+  assert.equal(first.headers.get("x-middleware-request-cookie"), "session=private");
+  assert.equal(first.headers.get("content-security-policy"), null);
+  assert.equal(first.headers.get("reporting-endpoints"), null);
+  assert.equal(first.headers.get("report-to"), null);
+  assert.doesNotMatch(trial, /private|client|report-uri|unsafe-inline/);
+  assert.match(getScriptNonceFromHeader(trial), /^[A-Za-z0-9+/]{22}==$/);
+  assert.notEqual((await proxy(request)).headers.get(header), trial);
+
+  env.NEXT_PUBLIC_CANON_SELFHOST = "true";
+  assert.equal((await proxy(request)).headers.get(header), null);
+  env.NEXT_PUBLIC_CANON_SELFHOST = "false";
+  request.headers.delete("x-canon-csp-trial");
+  assert.equal((await proxy(request)).headers.get(header), null);
+  const production = { NODE_ENV: "production" };
+  assert.match(dashboardScriptTrial(request, production)!, /^script-src 'nonce-[^']+' 'strict-dynamic'; worker-src 'self' blob:; report-to canon-local-only$/);
+  for (const path of ["/dashboard-extra", "/sign-in", "/api/visit/file", "/f/id", "/r/id", "/convex", "/convex-site/modules/file"]) {
+    assert.equal(dashboardScriptTrial({ ...request, nextUrl: { pathname: path } }, production), null);
+  }
+  request.headers.set("sec-fetch-dest", "empty");
+  assert.equal(dashboardScriptTrial(request, production), null);
 });
