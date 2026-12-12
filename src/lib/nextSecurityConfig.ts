@@ -149,6 +149,22 @@ export function appContentSecurityPolicy(env: Env = process.env): string {
   ].join("; ");
 }
 
+export function dashboardScriptTrial(
+  request: { nextUrl: { pathname: string }; method: string; headers: Headers },
+  env: Env = process.env,
+): string | null {
+  if (env.NEXT_PUBLIC_CANON_SELFHOST === "true" ||
+      !/^\/dashboard(?:\/|$)/.test(request.nextUrl.pathname) ||
+      request.method !== "GET" || request.headers.get("sec-fetch-dest") !== "document") return null;
+
+  const dev = env.NODE_ENV !== "production";
+  if (dev && request.headers.get("x-canon-csp-trial") !== "1") return null;
+
+  const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
+  // Leave this reporting group unregistered. Native reports can contain private URLs.
+  return `script-src 'nonce-${nonce}' 'strict-dynamic'${dev ? " 'unsafe-eval'" : ""}; worker-src 'self' blob:; report-to canon-local-only`;
+}
+
 export function nextSecurityHeaders(env: Env = process.env) {
   return [
     {
