@@ -1773,7 +1773,12 @@ function Table({ n: declared, ctx, given }: { n: TableLike; ctx: Ctx; given?: Ro
   const filterFields = (n.filters ?? []).map((f) => f.field);
   // State lives in the URL under the table's id (a link opens it as it was), else on the page.
   const [local, setLocal] = useState<TableState>(() => stateFromQuery(undefined, {}));
-  const state = n.id ? stateFromQuery(n.id, ctx.query) : local;
+  // A search typed into a table kept in the URL shows and filters as typed: the URL catches up a moment later, and a
+  // keystroke made before it does would otherwise be overwritten by the older value it still holds.
+  const [typed, setTyped] = useState<string | null>(null);
+  const inUrl = n.id ? stateFromQuery(n.id, ctx.query) : null;
+  if (inUrl && typed !== null && inUrl.q === typed) setTyped(null);
+  const state = inUrl ? (typed === null ? inUrl : { ...inUrl, q: typed }) : local;
   const setState = (next: TableState) => (n.id ? ctx.setQuery(queryFromState(n.id, next, filterFields)) : setLocal(next));
   const [closed, setClosed] = useState<Set<string> | null>(null);
   const [showing, setShowing] = useState(n.pageSize ?? 50);
@@ -1987,7 +1992,7 @@ function Table({ n: declared, ctx, given }: { n: TableLike; ctx: Ctx; given?: Ro
           {!!n.search?.length && (
             <label className="relative">
               <Search aria-hidden className="pointer-events-none absolute top-1.5 left-2 size-3.5 text-muted-foreground" />
-              <input type="search" aria-label="Search" placeholder="Search" value={state.q} onChange={(e) => setState({ ...state, q: e.target.value })}
+              <input type="search" aria-label="Search" placeholder="Search" value={state.q} onChange={(e) => { if (n.id) setTyped(e.target.value); setState({ ...state, q: e.target.value }); }}
                 className="h-7 w-52 border border-border bg-background pr-2 pl-7 text-xs" />
             </label>
           )}
