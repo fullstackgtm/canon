@@ -1045,6 +1045,10 @@ type ListInfo = { complete: boolean; limit: number; countError: string | null };
 const listOf = (ctx: Ctx, bind: string) => (ctx.view.lists as Record<string, ListInfo>)[bind];
 const rowsOf = (ctx: Ctx, bind: string) => (ctx.view.data[bind] as Doc[] | undefined) ?? [];
 
+// As many figures to a row as fit at 12rem each, so a long amount ($65,504,600.00) wraps to a new row rather than running
+// into the next figure on a narrow page; a value wider still breaks inside its own figure.
+const FIGURE_GRID = "grid grid-cols-[repeat(auto-fit,minmax(12rem,1fr))] divide-x divide-border";
+
 /** Figures from the page: a text, a list's total of a row value, or how many rows it holds; none over a short list. */
 function Kpis({ items, ctx }: { items: readonly KpiItem[]; ctx: Ctx }) {
   const figure = (x: KpiItem): string => {
@@ -1055,7 +1059,7 @@ function Kpis({ items, ctx }: { items: readonly KpiItem[]; ctx: Ctx }) {
     return formatValue(total(rowsOf(ctx, from), x.total.sum), x.total.format ?? "number", ctx.text);
   };
   return (
-    <dl className="grid grid-cols-2 divide-x divide-border border border-border bg-card sm:grid-cols-4">
+    <dl className={cn(FIGURE_GRID, "border border-border bg-card")}>
       {items.map((x, i) => <Figure key={i} label={renderText(x.label, ctx.text)} value={figure(x)} extras={x} scope={ctx.text} />)}
     </dl>
   );
@@ -1077,10 +1081,10 @@ function Figure({ label, value, extras, scope }: { label: string; value: string;
   const dir = trend ? Math.sign(asNumber(trend)) : NaN;
   const hint = extras.hint ? renderText(extras.hint, scope) : "";
   return (
-    <div className="px-4 py-3">
+    <div className="min-w-0 px-4 py-3">
       <dt className="text-xs font-medium text-muted-foreground">{label}</dt>
       <dd className="mt-1 flex flex-wrap items-baseline gap-x-2">
-        <span data-tone={tone ?? undefined} className={cn("font-display text-xl font-semibold tabular-nums", tone && TEXT_TONES[tone])}>{value || "—"}</span>
+        <span data-tone={tone ?? undefined} className={cn("min-w-0 font-display text-xl font-semibold tabular-nums [overflow-wrap:anywhere]", tone && TEXT_TONES[tone])}>{value || "—"}</span>
         {trend && (
           <span className={cn("text-xs tabular-nums", dir > 0 ? "text-primary" : dir < 0 ? "text-destructive" : "text-muted-foreground")} aria-label={`${dir > 0 ? "Up" : dir < 0 ? "Down" : "Level"} ${trend}`}>
             <span aria-hidden>{dir > 0 ? "▲" : dir < 0 ? "▼" : "▬"}</span> {trend}
@@ -3395,7 +3399,7 @@ function CallResultView({ call, value, ctx, loaded, at }: { call: string; value:
     const scope = { ...ctx.text, binds: { ...ctx.text.binds, result: asDoc(value) } };
     return (
       <div role="status" className="mt-3 border border-border bg-card">
-        <dl className="grid grid-cols-2 divide-x divide-border sm:grid-cols-4">
+        <dl className={FIGURE_GRID}>
           {r.items.map((x, i) => <Figure key={i} label={x.label} value={renderText(x.value, scope)} extras={x} scope={scope} />)}
         </dl>
         {close && <div className="flex justify-end border-t border-border px-3 py-1.5">{close}</div>}
