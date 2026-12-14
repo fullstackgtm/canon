@@ -410,6 +410,8 @@ export function InstallModuleSheet({ initial, development = false, onClose }: { 
   // A development install's files, read from the admin's own machine.
   const [files, setFiles] = useState<{ manifest?: string; bundle?: string }>({});
   const imports = preview?.imports ?? [];
+  // One of Canon's own modules (canon:<slug>, from Browse or an Update button) isn't a GitHub install to the person.
+  const canon = source.trim().startsWith("canon:");
 
   async function onPreview() {
     setBusy(true); setError(null); setPreview(null); setDrop([]);
@@ -432,9 +434,10 @@ export function InstallModuleSheet({ initial, development = false, onClose }: { 
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
       <SheetContent className="w-full gap-0 overflow-y-auto sm:max-w-xl">
         <div className="border-b border-border p-4 pr-10">
-          <SheetTitle className="text-base">{development ? "Install a module you're building" : "Install a module from GitHub"}</SheetTitle>
+          <SheetTitle className="text-base">{development ? "Install a module you're building" : preview?.upgrade ? `Update ${preview.title}` : canon ? "Install a Canon module" : "Install a module from GitHub"}</SheetTitle>
           <SheetDescription className="text-xs">{development
             ? "module.json and the bundle npx canon-module-kit build wrote. It installs as a development install, not a release; choose new files after each build to upgrade it in place."
+            : canon ? "A module Canon ships. Preview what it adds or changes, then install it."
             : "A repo, or a directory in one, holding module.json. Pinned to the commit its tag or branch names now."}</SheetDescription>
         </div>
         <div className="flex-1 space-y-6 p-4">
