@@ -15,6 +15,7 @@ export type OnboardingStep = {
   id: string;
   label: string;
   href?: string;
+  hint?: string;
   prompt?: string;
   /** Optional steps get a Skip button. */
   skippable?: boolean;
@@ -67,7 +68,6 @@ export function OnboardingChecklist({
 
   const total = steps.length;
   const completed = steps.filter((s) => s.done).length;
-  if (total === 0) return null;
   if (completed === total) return <CreditsMeter collapsed={collapsed} />;
 
   const next = steps.find((step) => !step.done && !step.skippable);
@@ -109,7 +109,11 @@ export function OnboardingChecklist({
 
       {expanded && (
         <div className="mt-2 flex flex-col gap-0.5">
-          {steps.some(step => step.id === "connect_agent" && !step.done) && <div className="px-2 pb-2"><AgentPermissions /></div>}
+          {steps.some((step) => !step.done && (step.skippable || step.completable)) && (
+            <p className="px-2 pb-1 text-[11px] text-sidebar-foreground/75">
+              Skip and Mark done apply to the whole workspace.
+            </p>
+          )}
           {steps.map((step) => (
             <div key={step.id} className={cn("flex items-center gap-2 px-2 py-1", step === next && "bg-sidebar-accent font-medium")} aria-current={step === next ? "step" : undefined}>
               {/* One status mark per step: done, open, or open with a click that marks it done. */}
@@ -118,8 +122,8 @@ export function OnboardingChecklist({
               ) : step.completable ? (
                 <button
                   type="button"
-                  aria-label={`Complete ${step.label}`}
-                  title="Mark done"
+                  aria-label={`Complete ${step.label} for the workspace`}
+                  title="Mark done for the workspace"
                   onClick={() =>
                     void completePlanTask({ stepId: step.id }).catch(() =>
                       toast.error("Could not save the task. Try again."),
@@ -136,6 +140,7 @@ export function OnboardingChecklist({
               {step.href ? (
                 <Link href={step.href} className={cn("min-w-0 flex-1 text-xs hover:underline", step.done && "text-sidebar-foreground/65 line-through")}>
                   {step.label}
+                  {step.hint && !step.done && <span className="mt-0.5 block font-normal text-sidebar-foreground/80">{step.hint}</span>}
                 </Link>
               ) : (
                 <span className={cn("min-w-0 flex-1 text-xs", step.done && "text-sidebar-foreground/65 line-through")}>{step.label}</span>
@@ -151,6 +156,8 @@ export function OnboardingChecklist({
               {step.skippable && !step.done && (
                 <button
                   type="button"
+                  aria-label={`Skip ${step.label} for the workspace`}
+                  title="Skip for the workspace"
                   onClick={() =>
                     void skipStep({ stepId: step.id }).catch(() => toast.error("Couldn't skip this step. Try again."))
                   }
@@ -161,6 +168,12 @@ export function OnboardingChecklist({
               )}
             </div>
           ))}
+          {steps.some((step) => step.id === "connect_agent" && !step.done) && (
+            <details className="px-2 py-1 text-xs">
+              <summary className="cursor-pointer">What can my agent do?</summary>
+              <AgentPermissions />
+            </details>
+          )}
         </div>
       )}
     </div>

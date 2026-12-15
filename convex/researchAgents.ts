@@ -33,6 +33,7 @@ import { admitThenRead } from "./lib/scopedRecordClient";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireCap, requireUser, memberInOrg } from "./lib";
+import { markAccountResearch } from "./onboarding";
 import { filterValidator, type ContactScope, type RunScope } from "./lib/scopeValidators";
 import { proposedFactValidator, scheduleReapply, submitProposalBatch } from "./canonGate";
 import { registerCustomField } from "./canon";
@@ -890,6 +891,7 @@ export const progressRun = internalMutation({
         : {}),
       updatedAt: Date.now(),
     });
+    if (args.set.status === "done") await markAccountResearch(ctx, args.runId);
     // A scoped refresh that ends keeps its place for the next one; one that reached the end, or failed, starts over.
     if (args.set.status && run.trigger === "refresh" && run.scope) {
       const resume = args.set.status === "done" && !args.listEnded ? args.set.cursor ?? run.cursor : undefined;
@@ -926,6 +928,7 @@ export const stopForCredits = internalMutation({
       ? { rule: "cap" as const, message: `Reached its cap of ${((run.capMicro ?? 0) / MICRO).toLocaleString("en-US")} credits after ${records}. Run again to research more.` }
       : { rule: "credits" as const, message: `The workspace ran out of credits after ${records}. An admin can buy more under Settings → Billing & usage; then run again to continue.` };
     await ctx.db.patch(args.runId, { status: args.reason === "cap" ? "done" : "cancelled", watch, updatedAt: Date.now() });
+    if (args.reason === "cap") await markAccountResearch(ctx, args.runId);
     return null;
   },
 });

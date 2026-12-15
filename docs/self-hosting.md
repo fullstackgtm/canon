@@ -182,6 +182,9 @@ cd canon
 
 ### Start Canon with Docker Compose
 
+For the optional Convex Auth mode, follow [Enable Convex Auth in Docker](#enable-convex-auth-in-docker)
+before you build. The steps below use the default local sign-in.
+
 Choose a free host port. Compose binds it to loopback, so no public firewall
 opening is needed. Create `.env` in this checkout:
 
@@ -236,6 +239,51 @@ Check the Integrations page for status. See
 [Optional integrations](selfhost-integrations.md) for the key names.
 To log members' email by BCC or forward, follow
 [Logging email by BCC or forward](email-logging.md).
+
+### Enable Convex Auth in Docker
+
+The published image uses `CANON_AUTH=local`. For Convex Auth, build from source.
+Set these values in `.env` before you build. Compose uses the same auth mode
+at build time and at startup.
+
+```dotenv
+CANON_AUTH=convex
+CANON_IMAGE=canon-convex-auth:local
+FRONTEND_PORT=4317
+SITE_URL=http://localhost:4317
+```
+
+For local use, match the port in `SITE_URL` to `FRONTEND_PORT`. Avoid the
+container's internal ports 3210, 3211, 8787, and 8790. With a public domain,
+make sure the container can reach the issuer at `<SITE_URL>/convex-site`,
+or at `CONVEX_PUBLIC_SITE_URL` if you set a separate HTTP actions origin.
+
+By default, Canon reuses the Convex Auth keys in the backend or generates a
+separate RSA pair on first use. The backend keeps the pair in the data volume,
+even if you switch auth modes. Back up that volume and keep it when you
+replace the container.
+
+To supply your own pair, put `JWT_PRIVATE_KEY` (unencrypted PKCS#8 RSA PEM,
+2048 to 8192 bits) and `JWKS` (one matching public RS256 key) in
+`.env.integrations` with mode `0600`. To generate the two entries, run
+`node scripts/setup-convex-auth.mjs .env.convex-auth.local` and copy their
+complete assignments with a private editor. Keep the single quotes and line
+breaks. Never put keys in build arguments or commit either file.
+A partial or invalid pair stops startup. Replacing a pair invalidates tokens
+signed with the old key.
+
+Run `docker compose up -d --build` and wait for `healthy` in `docker compose ps`.
+If an earlier signup failed on `JWT_PRIVATE_KEY`, try signing in with the same
+email and password first. The account may already exist.
+
+For a new install, read the setup code with
+`docker compose exec canoncrm node scripts/selfhost/setup-code.mjs`.
+Open `http://localhost:4317/sign-in`, choose **Create an account**, and enter
+the setup code with your email and password.
+
+To check persistence, run `docker compose restart canoncrm`, wait for
+`healthy`, and reopen the dashboard in the same session. The
+`scripts/selfhost/verify.mjs` sign-in check uses local auth.
 
 ### Use a remote server privately through SSH
 
@@ -294,6 +342,9 @@ for access and verification after the change. If HTTPS fails, inspect
 `sudo journalctl -u caddy --no-pager -n 100` and check DNS and ports 80 and 443.
 
 ## Verify any installation
+
+These checks use local sign-in. For Convex Auth, use the sign-in and restart
+steps in [Enable Convex Auth in Docker](#enable-convex-auth-in-docker).
 
 Use Node.js 22.6 or newer on the machine running this command. The verifier
 uses built-in Node APIs and needs no `npm ci`. The URL can be local, an SSH

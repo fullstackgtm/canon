@@ -653,9 +653,14 @@ export const upsert = action({
     // The record service replays the key; the claim refuses it sent again with other records.
     await ctx.runMutation(internal.apiIdempotency.claim, { key: args.idempotencyKey, request: { op: "records.upsert", object: args.object, records } });
     const body = { source: "api", idempotencyKey: `api:${caller.userId}:${args.idempotencyKey}`, fill: "missing" as const };
-    return args.object === "account"
-      ? client.upsertAccounts(caller.orgId, { ...body, records: args.accounts! })
-      : client.upsertContacts(caller.orgId, { ...body, records: contacts! });
+    if (args.object === "contact") return client.upsertContacts(caller.orgId, { ...body, records: contacts! });
+    const result = await client.upsertAccounts(caller.orgId, { ...body, records: args.accounts! });
+    if (result.upserted > 0) {
+      // The register has already committed. A checklist outage must not report a failed save.
+      await ctx.runMutation(internal.onboarding.markStep, { orgId: caller.orgId, stepId: "add_records" })
+        .catch(() => console.warn("Could not record onboarding progress after an account save"));
+    }
+    return result;
   },
 });
 

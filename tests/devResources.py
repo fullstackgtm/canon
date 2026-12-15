@@ -1,6 +1,7 @@
 import fcntl
 import json
 import os
+import runpy
 from pathlib import Path
 import signal
 import subprocess
@@ -15,7 +16,6 @@ SELF = Path(__file__).resolve()
 
 def denied_probe():
     import errno
-    import runpy
 
     killpg = os.killpg
 
@@ -79,6 +79,69 @@ def legacy():
     env = {**os.environ, "CANONCRM_RESOURCE_CHECK_LEASE": json.dumps({"slot": 1, "fds": fds, "owner": owner})}
     result = subprocess.run([sys.executable, str(RUNNER), "check", "--", sys.executable, str(SELF), "worker", str(events), "0.01"], env=env, pass_fds=fds)
     assert result.returncode == 0
+
+
+def boat_checks():
+    runner = runpy.run_path(str(RUNNER))
+    eligible = runner["offloadable"]
+    assert eligible("target", ["bash", "scripts/typecheck.sh"])
+    assert eligible("check", ["bash", "scripts/typecheck.sh"])
+    assert eligible("check", ["eslint", "src/app.ts"])
+    assert not eligible("check", ["eslint", "--fix"])
+    assert not eligible("check", ["eslint", "../external.ts"])
+    assert eligible("build", runner["VERIFY"] + ["image"])
+    assert eligible("build", runner["VERIFY"] + ["next"])
+    assert not eligible("build", ["next", "build"])
+    assert not eligible("build", runner["VERIFY"] + ["image", "--push"])
+    assert eligible("generate", runner["EXAMPLES"])
+    assert not eligible("generate", runner["EXAMPLES"] + ["--output", "somewhere"])
+
+    helper = RUNNER.with_name("boat-outputs.py")
+    with tempfile.TemporaryDirectory() as directory:
+        scratch = Path(directory).resolve()
+        root = scratch / "repo"
+        index = Path("modules/examples/_examples.generated.ts")
+        bundle = Path("modules/examples/demo/dist/custom.js")
+        (root / bundle).parent.mkdir(parents=True)
+        (root / index).write_text("initial")
+        scripts = root / "scripts/dev"
+        scripts.mkdir(parents=True)
+        (scripts / "boat-run.sh").write_text("exit 75")
+        (scripts / "verify-build.sh").write_text("touch local-build")
+        env = {"PATH": os.environ["PATH"], "HOME": str(scratch)}
+        subprocess.run([sys.executable, str(RUNNER), "offload", "boat"], cwd=root, env=env, check=True)
+        for mode in ("next", "image"):
+            result = subprocess.run([sys.executable, str(RUNNER), "check", "--kind", "build", "--",
+                                     *runner["VERIFY"], mode], cwd=root, env=env, capture_output=True)
+            assert result.returncode == 1 and b"require Boat" in result.stderr
+            assert not (root / "local-build").exists()
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+
+        def transfer(action):
+            return subprocess.run([sys.executable, str(helper), action, str(scratch)], cwd=root,
+                                  capture_output=True, text=True)
+
+        manifest = (root / bundle).parents[1] / "module.json"
+        manifest.write_text('{"server":"../escape.js"}')
+        assert transfer("prepare").returncode != 0
+        manifest.write_text('{"server":"dist/custom.js"}')
+        assert transfer("prepare").returncode == 0
+        (scratch / "stage" / bundle).parent.mkdir(parents=True)
+        (scratch / "stage" / index).write_text("generated")
+        assert transfer("apply").returncode != 0
+        assert (root / index).read_text() == "initial"
+        (scratch / "stage" / bundle).symlink_to(root / index)
+        assert transfer("apply").returncode != 0
+        (scratch / "stage" / bundle).unlink()
+        (scratch / "stage" / bundle).write_text("bundle")
+        (root / index).write_text("edited")
+        assert transfer("apply").returncode != 0
+        assert (root / index).read_text() == "edited"
+        (root / index).write_text("initial")
+        result = transfer("apply")
+        assert result.returncode == 0, result.stderr
+        assert (root / bundle).read_text() == "bundle"
+        assert (root / index).read_text() == "generated"
 
 
 def suite():
@@ -446,5 +509,6 @@ if __name__ == "__main__":
             raise SystemExit(143)
         signal.signal(signal.SIGTERM, cancel)
         started = time.monotonic()
+        boat_checks()
         suite()
         print(f"resource runner integration duration {time.monotonic() - started:.3f}s")
