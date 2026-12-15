@@ -35,7 +35,8 @@ import { toast } from "@/lib/toast";
 import { copyText } from "@/lib/clipboard";
 import { safeHttpUrl } from "@/lib/safeUrl";
 import { SafeExternalLink } from "@/components/ui/safe-external-link";
-import { cn, formatCurrency, getErrorMessage } from "@/lib/utils";
+import { formatDealAmount } from "@/lib/deal-money";
+import { cn, getErrorMessage } from "@/lib/utils";
 import { formatRelativeTime } from "@/lib/background-activity";
 import { draftSelected, rankingInput, selectProspects, visibleProspects } from "../../../convex/lib/plays/prospectSelection";
 import { specBuyer } from "../../../convex/lib/icps";
@@ -344,9 +345,10 @@ function Summary({ data, busy, run, section }: PlaySection<"summary">) {
   const { streamId } = data;
   const r = data.research;
   const part = (name: string) => showsPart(section, name);
+  const amount = part("amount") && formatDealAmount(data.deal);
   // The money, close date and owner read as one line, joined by dots.
   const facts = [
-    part("amount") && data.deal.amount !== null && <span key="amount" data-part="amount" className="font-medium">{formatCurrency(data.deal.amount, data.deal.currency ?? "USD")}</span>,
+    amount && <span key="amount" data-part="amount" className="font-medium">{amount}</span>,
     part("closeDate") && data.deal.closeDate && <span key="close" data-part="closeDate" className="text-muted-foreground">closes {data.deal.closeDate}</span>,
     part("owner") && data.deal.ownerName && <span key="owner" data-part="owner" className="text-muted-foreground">{data.deal.ownerName}</span>,
   ].filter(Boolean).flatMap((x, i) => (i ? [<span key={`dot${i}`} className="text-muted-foreground"> · </span>, x] : [x]));

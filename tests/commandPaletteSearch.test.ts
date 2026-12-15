@@ -28,6 +28,16 @@ test("the palette groups search hits by object, open opportunities, then compani
   ]);
 });
 
+test("deal search only prices amounts with a visible currency, including zero", () => {
+  const deal = { object: "deal", title: "Renewal", updatedAt: 1 };
+  const [group] = groupSearchHits([
+    { ...deal, id: "hidden", detail: { amount: 12500, stage: "proposal" } },
+    { ...deal, id: "zero", detail: { amount: 0, currency: "EUR" } },
+    { ...deal, id: "invalid", detail: { amount: 12500, currency: "US dollars" } },
+  ]);
+  assert.deepEqual(group.records.map((r) => r.detail), ["Proposal", "€0.00", null]);
+});
+
 test("the palette keeps declared module activity links and identities in one Activities group", () => {
   const declaration = { kind: "visit", subject: "title", targets: {}, path: "visits/:key" };
   const doc = { key: "a/b?c", version: 1, owner: null, parentKey: null, data: { title: "Atlas visit" }, createdAt: 1, updatedAt: 2 };

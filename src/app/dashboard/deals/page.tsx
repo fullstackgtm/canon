@@ -14,7 +14,8 @@ import { DealGapScan } from "@/components/crm/deal-gaps";
 import { DealCreateDialog } from "@/components/records/deal-create";
 import { RecordLink, RecordQuickView } from "@/components/records/record-context";
 import { UniverseChart, type UniverseRing } from "@/components/records/universe-chart";
-import { DEAL_FILTER_DEFAULTS, DEAL_STATUSES, isDefaultDealFilter, matchesDealStatus } from "@/lib/deal-filter";
+import { DEAL_FILTER_DEFAULTS, DEAL_STATUSES, dealStageText, isDefaultDealFilter, matchesDealStatus } from "@/lib/deal-filter";
+import { dealMoney, dealTotal, formatWholeDealAmount } from "@/lib/deal-money";
 import { toast } from "@/lib/toast";
 import { useListFilters } from "@/lib/list-filters";
 import { cn, formatCurrency } from "@/lib/utils";
@@ -124,19 +125,6 @@ function useDealRows() {
   return { deals: complete && permission !== undefined && (!ids.length || names) ? results : undefined, companyNames: names, count: results.length, complete };
 }
 
-/** A deal amount in whole units ("$60,000"): cents on a deal are noise in a list. Exports keep the exact amount. */
-function formatWhole(cents: number, currency = "USD"): string {
-  const as = (code: string) => new Intl.NumberFormat("en-US", { style: "currency", currency: code, maximumFractionDigits: 0, minimumFractionDigits: 0 }).format(cents / 100);
-  try { return as(currency); } catch { return formatCurrency(cents, currency); }
-}
-
-/** One total per currency: summing EUR into USD would be a made-up number. */
-function totalOf(deals: ReadonlyArray<{ amount?: number; currency: string }>): string {
-  const totals = new Map<string, number>();
-  for (const d of deals) if (d.amount !== undefined) totals.set(d.currency, (totals.get(d.currency) ?? 0) + d.amount);
-  return totals.size ? [...totals].map(([currency, cents]) => formatWhole(cents, currency)).join(" · ") : formatWhole(0);
-}
-
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 /**
  * A close date as it reads in the list: "Nov 15" when every date in view is this year; else with the year, "Nov 15,
@@ -193,7 +181,13 @@ function DealsView() {
   const contributed = useQuery(api.modules.contributions, { page: "deals" });
   const badgesOf = (id: string) => (contributed ?? []).flatMap((m) => (m.badges?.[id] ?? []).map((b) => ({ ...b, module: m.title })));
   const desc = useQuery(api.objects.describe, { object: "deal" });
-  const deals = pipelines !== undefined && desc !== undefined ? loaded : undefined;
+  const deals = useMemo(() => pipelines !== undefined && desc !== undefined
+    ? loaded?.map(({ amount, ...d }) => ({ ...d, money: dealMoney({ amount, currency: d.currency }) }))
+    : undefined, [loaded, pipelines, desc]);
+  const canSeeClosed = desc?.fields.some((f) => f.apiName === "isClosed");
+  const canSeeOutcome = canSeeClosed && desc?.fields.some((f) => f.apiName === "isWon");
+  const statuses = DEAL_STATUSES.filter(({ key }) => key === "all" || (key === "open" ? canSeeClosed : canSeeOutcome));
+  const status = statuses.find(({ key }) => key === (state.status || DEAL_FILTER_DEFAULTS.status))?.key ?? "all";
   const [creating, setCreating] = useState(false);
   const canCreate = Boolean(desc?.canCreate);
   const canArchive = Boolean(desc?.canDelete);
@@ -203,19 +197,23 @@ function DealsView() {
   const typeOptions = typeField && "options" in typeField ? typeField.options : [];
   const typeLabel = (value: string) => typeOptions.find((o) => o.value === value)?.label ?? value;
   const companyOf = (d: NonNullable<typeof deals>[number]) => (d.company.kind === "stored" ? companyNames?.get(d.company.companyId) : d.accountName) ?? "";
-  const stageText = (d: NonNullable<typeof deals>[number]) => (d.isClosed ? (d.isWon ? "Closed won" : "Closed lost") : d.stage ? stageLabel(d.stage) : "");
+  const stageText = (d: NonNullable<typeof deals>[number]) => dealStageText(d, stageLabel);
   // Each stage's swatch, by the text the chart's split and the Stage column show.
   const stageStyles = useMemo(() => {
     const out = new Map<string, { color: string; order: number }>();
-    const open = [...new Set((pipelines ?? []).flatMap((p) => p.stages.filter((st) => st.forecastCategory !== "closed_won" && st.forecastCategory !== "closed_lost").map((st) => stageLabel(st.value))))];
+    const labels = [...new Set((pipelines ?? []).flatMap((p) => p.stages
+      .filter((st) => !canSeeOutcome || (st.forecastCategory !== "closed_won" && st.forecastCategory !== "closed_lost"))
+      .map((st) => stageLabel(st.value))))];
     // One token per stage while they last; a longer pipeline spreads its stages over the six, still in order.
-    open.forEach((label, i) => out.set(label, { color: STAGE_OPEN[open.length <= STAGE_OPEN.length ? i : Math.floor((i * STAGE_OPEN.length) / open.length)], order: i }));
-    out.set("Closed won", { color: STAGE_WON, order: open.length });
-    out.set("Closed lost", { color: STAGE_LOST, order: open.length + 1 });
-    out.set("No stage", { color: STAGE_NONE, order: open.length + 2 });
+    labels.forEach((label, i) => out.set(label, { color: STAGE_OPEN[labels.length <= STAGE_OPEN.length ? i : Math.floor((i * STAGE_OPEN.length) / labels.length)], order: i }));
+    if (canSeeOutcome) {
+      out.set("Closed won", { color: STAGE_WON, order: labels.length });
+      out.set("Closed lost", { color: STAGE_LOST, order: labels.length + 1 });
+    } else if (canSeeClosed) out.set("Closed", { color: STAGE_NONE, order: labels.length });
+    out.set("No stage", { color: STAGE_NONE, order: labels.length + 2 });
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pipelines, desc]);
+  }, [pipelines, desc, canSeeOutcome, canSeeClosed]);
   // Orbit rings and Going cold lanes, closest first: won, then open stages by win probability, then no stage and lost.
   const dealRings = useMemo(() => {
     const odds = new Map<string, number>();
@@ -263,13 +261,13 @@ function DealsView() {
     if (!deals) return null;
     const q = (state.q ?? "").trim().toLowerCase();
     const by: Record<SortKey, (d: NonNullable<typeof deals>[number]) => string | number> = {
-      name: (d) => d.name.toLowerCase(), account: (d) => companyOf(d).toLowerCase(), amount: (d) => d.amount ?? -Infinity,
+      name: (d) => d.name.toLowerCase(), account: (d) => companyOf(d).toLowerCase(), amount: (d) => d.money?.cents ?? -Infinity,
       stage: (d) => stageText(d).toLowerCase(), closeDate: (d) => d.closeDate, owner: (d) => d.primaryRepName.toLowerCase(),
     };
     const key = by[SORTS.includes(sortKey) ? sortKey : "closeDate"];
     return deals
       .filter((d) => {
-        if (!matchesDealStatus(state.status, d)) return false;
+        if (!matchesDealStatus(status, d)) return false;
         if (state.owner && (d.primaryRepId ?? "") !== state.owner) return false;
         if (state.type && d.dealType !== state.type) return false;
         if (state.pipeline && pipelineOf(d) !== state.pipeline) return false;
@@ -285,7 +283,7 @@ function DealsView() {
         return descending ? -c : c;
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [deals, companyNames, pipelines, desc, state.status, state.q, state.owner, state.type, state.pipeline, state.stage, state.from, state.to, sortKey, descending]);
+  }, [deals, companyNames, pipelines, desc, status, state.q, state.owner, state.type, state.pipeline, state.stage, state.from, state.to, sortKey, descending]);
   // Time on the deal chart: days since the last touch once a quarter of the listed deals have one; before that (a new
   // workspace's plays have touched nothing) days until the close date, which every deal carries from the start.
   const dealTime = useMemo(() => {
@@ -315,13 +313,12 @@ function DealsView() {
     if (groupOf) for (const d of rows ?? []) { const g = groupOf(d); const list = out.get(g); if (list) list.push(d); else out.set(g, [d]); }
     return out;
   }, [rows, groupOf]);
-  const groupName = (g: string) => (state.group === "month" ? bucketLabel(`${g}-01`, "month") : g);
+  const groupName = (g: string) => !g ? "—" : state.group === "month" ? bucketLabel(`${g}-01`, "month") : g;
 
-  const totalText = totalOf(rows ?? []);
-  // Deal value over time: the listed deals' amounts by close month, quarter or year (the first currency's, when they mix).
+  const totalText = dealTotal(rows ?? []);
   const chart = useMemo((): Presented | null => {
     if (!rows?.length) return null;
-    const currency = rows.find((d) => d.amount !== undefined)?.currency ?? "USD";
+    let currency: string | undefined;
     const span = GRAIN_MONTHS[state.grain] ?? 1;
     const grainName = state.grain === "year" ? "Close year" : state.grain === "quarter" ? "Close quarter" : "Close month";
     const byPeriod = new Map<string, number>();
@@ -331,16 +328,19 @@ function DealsView() {
       : split === "account" ? (d) => companyOf(d) || "No account" : null;
     const bySplit = new Map<string, Map<string, number>>();
     for (const d of rows) {
-      if (!d.closeDate || d.amount === undefined || d.currency !== currency) continue;
+      if (!d.money || !/^\d{4}-\d{2}-\d{2}$/.test(d.closeDate)) continue;
+      if (currency && currency !== d.money.currency) return null;
+      currency = d.money.currency;
       const period = periodStart(d.closeDate, span);
-      byPeriod.set(period, (byPeriod.get(period) ?? 0) + d.amount);
+      byPeriod.set(period, (byPeriod.get(period) ?? 0) + d.money.cents);
       if (splitOf) {
         const parts = bySplit.get(period) ?? new Map<string, number>();
         const part = splitOf(d);
-        parts.set(part, (parts.get(part) ?? 0) + d.amount);
+        parts.set(part, (parts.get(part) ?? 0) + d.money.cents);
         bySplit.set(period, parts);
       }
     }
+    if (!currency) return null;
     // Every period from the first to the last (36 at most), so a period with nothing shows as nothing.
     const keys = [...byPeriod.keys()].sort();
     const periods: Array<[string, number]> = [];
@@ -384,7 +384,10 @@ function DealsView() {
     if (!ordered?.length) return;
     try {
       const header = ["Deal", "Account", "Amount", "Currency", "Stage", "Close date", "Owner", "Deal type"];
-      const body = ordered.map((d) => [d.name, companyOf(d), d.amount === undefined ? "" : (d.amount / 100).toFixed(2), d.currency, stageText(d), d.closeDate, d.primaryRepName, typeLabel(d.dealType)]);
+      const body = ordered.map((d) => [
+        d.name, companyOf(d), d.money ? (d.money.cents / 100).toFixed(2) : "", d.money?.currency ?? d.currency ?? "",
+        stageText(d), d.closeDate, d.primaryRepName, typeLabel(d.dealType),
+      ]);
       const name = `${plural.toLowerCase()}-${new Date().toISOString().slice(0, 10)}`;
       // serializeCsvRows neutralizes a cell that would run as a spreadsheet formula (`=`, `+`, `-`, `@`, tab, CR).
       if (format === "csv") saveFile(serializeCsvRows([header, ...body]), "text/csv", `${name}.csv`);
@@ -473,8 +476,8 @@ function DealsView() {
         </>,
         clearFilters,
         filters: [
-          { key: "status", label: "Status", ariaLabel: "Deal status", value: state.status || DEAL_FILTER_DEFAULTS.status, onChange: (status) => setState({ status }),
-            options: DEAL_STATUSES.map(({ key, label }) => ({ value: key, label })) },
+          ...(canSeeClosed ? [{ key: "status", label: "Status", ariaLabel: "Deal status", value: status, onChange: (status: string) => setState({ status }),
+            options: statuses.map(({ key, label }) => ({ value: key, label })) }] : []),
           { key: "owner", label: "Owner", ariaLabel: "Filter by owner", value: state.owner, onChange: (owner) => { setState({ owner }); setShown(PAGE); },
             options: [{ value: "", label: "All owners" }, ...owners.map(([id, name]) => ({ value: id, label: id ? name : "Unassigned" }))] },
           { key: "type", label: "Type", ariaLabel: "Filter by deal type", value: state.type, onChange: (type) => { setState({ type }); setShown(PAGE); },
@@ -513,7 +516,9 @@ function DealsView() {
           const day = (offset: number) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + offset); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
           const dates = days ? { from: days.from === undefined ? "" : day(days.from), to: days.to === undefined ? "" : day(days.to - 1), range: "" } : {};
           setState({
-            ...(label === "Closed won" ? { status: "won", stage: "" } : label === "Closed lost" ? { status: "lost", stage: "" } : stage ? { status: "open", stage: stage.value } : {}),
+            ...(canSeeOutcome && label === "Closed won" ? { status: "won", stage: "" }
+              : canSeeOutcome && label === "Closed lost" ? { status: "lost", stage: "" }
+              : stage ? { status: canSeeOutcome ? "open" : "all", stage: stage.value } : {}),
             ...dates,
           });
           setShown(PAGE);
@@ -521,7 +526,7 @@ function DealsView() {
         rings={dealRings.rings}
         // Deal records open by their ledger stream, as the table's links do; a deal not yet on the ledger has no record page.
         points={rows.flatMap((d) => !d.streamId ? [] : [{
-          id: d.streamId, name: d.name, ring: dealRings.ringOf(stageText(d) || "No stage"), weight: d.amount === undefined ? undefined : d.amount / 100,
+          id: d.streamId, name: d.name, ring: dealRings.ringOf(stageText(d) || "No stage"),
           at: dealTime.touched ? touches?.get(d.streamId) : dealTime.closeAt(d.closeDate),
         }])}
         extra={chart && ((chart.subtotals.length || chart.groups.length) > 1 || state.grain !== "") ? { id: "value", label: "Value over time", node: (
@@ -584,7 +589,7 @@ function DealsView() {
                       <th colSpan={2} scope="colgroup" className="px-3 py-1.5 text-left text-xs font-medium">
                         {groupName(groupOf(d))} <span className="font-normal text-muted-foreground">· {groupDeals.get(groupOf(d))?.length ?? 0} {groupDeals.get(groupOf(d))?.length === 1 ? "deal" : "deals"}</span>
                       </th>
-                      <td className="px-3 py-1.5 text-right text-xs font-medium tabular-nums">{totalOf(groupDeals.get(groupOf(d)) ?? [])}</td>
+                      <td className="px-3 py-1.5 text-right text-xs font-medium tabular-nums">{dealTotal(groupDeals.get(groupOf(d)) ?? [])}</td>
                       <td colSpan={3} />
                     </tr>,
                   ] : []),
@@ -626,7 +631,7 @@ function DealsView() {
                       )}
                     </td>
                     <td className={cn("whitespace-nowrap py-2 text-right tabular-nums", CELL_X)}>
-                      {d.amount === undefined ? <span className="text-muted-foreground">—</span> : formatWhole(d.amount, d.currency)}
+                      {d.money ? formatWholeDealAmount(d.money) : <span className="text-muted-foreground">—</span>}
                     </td>
                     <td className={cn("py-2", CELL_X)}>
                       {/* A badge, not a control: a soft fill tinted from the stage's token, no border, its swatch kept. */}
