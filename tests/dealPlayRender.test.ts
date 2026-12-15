@@ -20,6 +20,8 @@ import * as drafts from "../convex/lib/plays/drafts.ts";
 import * as runs from "../convex/lib/plays/runs.ts";
 import * as pipelines from "../convex/lib/pipelines.ts";
 import * as dealStagePath from "../src/components/records/deal-stage-path.ts";
+import * as dealMoney from "../src/lib/deal-money.ts";
+import * as utils from "../src/lib/utils.ts";
 import { SAFE_STUBS } from "./support/safeStubs.ts";
 
 const savedIcps = [
@@ -180,7 +182,8 @@ function harness(plan = steps, canEdit = true, extra: Record<string, unknown> = 
     "@/components/ui/multi-select": { MultiSelect: ({ label, options, value, onChange }: { label: string; options: { value: string; label: string }[]; value: string[]; onChange: (next: string[]) => void }) =>
       wrap(runtime.jsx)("button", { "aria-label": label, "data-value": value.join(","), onChange: (e: { target: { value: string[] } }) => onChange(e.target.value), children: options.map((o) => o.label).join("|") }, undefined) },
     "@/lib/toast": {},
-    "@/lib/utils": { cn: (...v: unknown[]) => v.filter(Boolean).join(" "), formatCurrency: (n: number) => `$${n}`, getErrorMessage: String },
+    "@/lib/deal-money": dealMoney,
+    "@/lib/utils": utils,
     "@/lib/background-activity": { formatRelativeTime: () => "recently" },
     // Deal chat has its own test (tests/dealChat.test.ts); here it draws nothing.
     "./deal-chat": { DealChat: () => null, DealChatButton: () => null },
@@ -195,7 +198,7 @@ function harness(plan = steps, canEdit = true, extra: Record<string, unknown> = 
   stubs["./record-summary"] = recordSummary;
   runInNewContext(sectionsText, { exports: pageSections, require: (id: string) => stubs[id] });
   stubs["@/components/records/page-sections"] = pageSections;
-  const exports: { DealPlay?: (props: { streamId: string; amount: number | null; currency: string; team: never[]; page: recipes.PageSpec; record: typeof record }) => ReactNode } = {};
+  const exports: { DealPlay?: (props: { streamId: string; amount: number | null; currency: string | null; team: never[]; page: recipes.PageSpec; record: typeof record }) => ReactNode } = {};
   const stored = new Map<string, string>();
   const localStorage = { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => { stored.set(k, v); } };
   runInNewContext(outputText, { exports, localStorage, require: (id: string) => {
@@ -204,7 +207,7 @@ function harness(plan = steps, canEdit = true, extra: Record<string, unknown> = 
     return require(id);
   } });
   return {
-    render: () => { index = 0; draftIndex = 0; return renderToStaticMarkup(createElement(exports.DealPlay!, { streamId: "deal", amount: 120000, currency: "USD", team: [], page, record })); },
+    render: (currency: string | null = "USD") => { index = 0; draftIndex = 0; return renderToStaticMarkup(createElement(exports.DealPlay!, { streamId: "deal", amount: 120000, currency, team: [], page, record })); },
     toggle: () => { assert.ok(toggle); toggle(); },
     control: (name: string) => { const props = controls.get(name); assert.ok(props, name); return props; },
     change: (name: string, value: string | boolean | string[]) => { const props = controls.get(name); assert.ok(props, name); (props.onChange as (e: unknown) => void)({ target: { value, checked: value } }); },
@@ -226,7 +229,8 @@ test("deal focuses the earliest pending step, with context and drafts closed but
     assert.match(html, new RegExp(`<details(?![^>]* open)[^>]*><summary[^>]*>${title}`));
   }
   assert.ok(html.indexOf("Urgent action") < html.indexOf("Missing champion"));
-  assert.match(html, /\$120000/);
+  assert.match(html, /\$1,200\.00/);
+  assert.doesNotMatch(page.render(null), /\$1,200|\$1,000/);
   assert.match(html, /2026-12-31/);
   assert.match(html, /Owner/);
   page.toggle();
