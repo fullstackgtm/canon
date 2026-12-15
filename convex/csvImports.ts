@@ -23,7 +23,7 @@ import { partyStores, partySyncHasBudget } from "./canon";
 import { insertDeal, saveDealEdit } from "./deals";
 import { setDealRoles } from "./dealCommittee";
 import { edgeStore } from "./associations";
-import { convexObjectStore, loadDef } from "./objects";
+import { loadDef } from "./objects";
 import { orgPipelines } from "./pipelines";
 import { planDealCreate } from "./lib/pipelines";
 import type { ScalarFactValue as FactValue } from "./lib/canon/policy";
@@ -209,12 +209,13 @@ export const job = query({
       if (claim?.jobId === job._id && claim.scheduledId) {
         const scheduled = await ctx.db.system.get(claim.scheduledId);
         if (!scheduled || scheduled.state.kind === "failed" || scheduled.state.kind === "canceled") {
-          return { status: "failed" as const, detail: job.detail, error: "The background import was interrupted.", done: null, total: null, href: job.href };
+          return { status: "failed" as const, detail: job.detail, error: "The background import was interrupted.", done: null, total: null, sync: null, href: job.href };
         }
       }
     }
     const rows = job.phases.find((p) => p.key === "rows");
-    return { status: job.status, detail: job.detail ?? null, error: job.error ?? null, done: rows?.done ?? null, total: rows?.total ?? null, href: job.href };
+    const sync = job.phases.find((p) => p.key === "sync");
+    return { status: job.status, detail: job.detail ?? null, error: job.error ?? null, done: rows?.done ?? null, total: rows?.total ?? null, sync: sync?.status ?? null, href: job.href };
   },
 });
 
@@ -585,9 +586,13 @@ async function createCompanies(ctx: ActionCtx, client: RecordClient, a: { orgId:
   }));
 }
 
-/** Wait until the record service has projected the org's ledger, so the register lists what was just written. */
-export async function settle(ctx: ActionCtx, client: RecordClient, orgId: Id<"organizations">) {
-  if (client.mode === "http") await client.nudgeProjector(orgId, await ctx.runQuery(internal.ledgerFeed.shardHeadsOf, { orgId }), process.env.CONVEX_SITE_URL, { wait: true });
+/** Ask the projector to catch up and check its reply against the same snapshot, even if other writes arrive. */
+export async function settle(ctx: ActionCtx, client: RecordClient, orgId: Id<"organizations">, signal?: AbortSignal): Promise<boolean> {
+  if (client.mode !== "http") return true;
+  const heads = await ctx.runQuery(internal.ledgerFeed.shardHeadsOf, { orgId });
+  const through = await client.nudgeProjector(orgId, heads, process.env.CONVEX_SITE_URL, { wait: true, signal });
+  return !!through && typeof through === "object" && !Array.isArray(through) &&
+    Object.entries(heads).every(([shard, seq]) => Number.isSafeInteger(through[shard]) && through[shard] >= seq);
 }
 
 /**
@@ -632,12 +637,17 @@ export const run = internalAction({
     jobId: v.id("backgroundJobs"), orgId: v.id("organizations"), userId: v.id("users"), ...startArgs,
   },
   handler: async (ctx, a) => {
+    // Leave 30 seconds of the action's ten minutes to record the outcome and release the upload.
+    const syncDeadline = Date.now() + 9.5 * 60_000;
     let added = 0;
-    const update = (patch: { detail: string; status?: "completed"; done: number; total: number }) =>
+    const update = ({ detail, done, total, sync }: { detail: string; done: number; total: number; sync?: "processing" | "completed" | "failed" }) =>
       ctx.runMutation(internal.backgroundJobs.update, {
-        jobId: a.jobId, detail: (added ? `Added ${added} ${added === 1 ? "member" : "members"} without login · ` : "") + patch.detail,
-        ...(patch.status ? { status: patch.status } : {}),
-        phases: [{ key: "rows", label: "Rows", status: patch.status ?? "processing", done: patch.done, total: patch.total }],
+        jobId: a.jobId, detail: (added ? `Added ${added} ${added === 1 ? "member" : "members"} without login · ` : "") + detail,
+        status: sync && sync !== "processing" ? "completed" : "processing",
+        phases: [
+          { key: "rows", label: "Rows", status: sync ? "completed" : "processing", done, total },
+          ...(sync ? [{ key: "sync", label: "Record lists", status: sync }] : []),
+        ],
       });
     try {
       const plan = await planFile(ctx, a);
@@ -756,7 +766,22 @@ export const run = internalAction({
       }
       const seconds = (Date.now() - started) / 1000;
       console.log(`csv import ${plan.importId}: ${written} rows written in ${seconds.toFixed(1)} s (${Math.round(written / Math.max(seconds, 0.001))} rows/s)`);
-      await update({ detail: `${detail()}${firstFailures.length ? `. ${firstFailures.join("; ")}` : ""}`, status: "completed", done: total, total });
+      const summary = `${detail()}${firstFailures.length ? `. ${firstFailures.join("; ")}` : ""}`;
+      // Every write, including links, has committed. A failed list check must never invite a second write pass.
+      let confirmed = true;
+      if (client.mode === "http") {
+        try {
+          await update({ detail: `Updating record lists… ${summary}`, sync: "processing", done: total, total });
+          const waitMs = Math.min(30_000, syncDeadline - Date.now());
+          confirmed = waitMs > 0 && await settle(ctx, client, a.orgId, AbortSignal.timeout(waitMs));
+        } catch {
+          confirmed = false;
+        }
+      }
+      await update({
+        detail: confirmed ? summary : `Record lists may still be updating. Refresh the list in a moment. No need to import again. ${summary}`,
+        sync: confirmed ? "completed" : "failed", done: total, total,
+      });
       await ctx.runMutation(internal.csvImports.releaseUpload, { storageId: a.storageId }).catch(() => {
         console.warn("Completed CSV import could not release its upload", a.jobId);
       });
@@ -907,8 +932,8 @@ export const writeRecords = internalMutation({
   },
   handler: async (ctx, a): Promise<Tally> => {
     const out: Tally = { created: 0, updated: 0, unchanged: 0, failed: [] };
-    const store = convexObjectStore(ctx);
-    const edges = edgeStore(ctx);
+    // Records and their links must allocate ledger positions from the same shard-head cache.
+    const store = edgeStore(ctx);
     const defs = new Map<string, ResolvedObjectDef>();
     const fail = (row: number, message: string) => out.failed.push({ row, message });
     for (const r of a.rows) {
@@ -940,7 +965,7 @@ export const writeRecords = internalMutation({
       let changed = res.status !== "unchanged";
       if (r.targets.length) {
         const edgeCtx = { orgId: a.orgId, source: { kind: "user" as const, ref: `user:${a.userId}` }, actor: { kind: "user" as const, id: a.userId }, now };
-        const edge = await applyEdgeCommand(edges, edgeCtx, { op: "target", activityId: res.streamId, toIds: r.targets });
+        const edge = await applyEdgeCommand(store, edgeCtx, { op: "target", activityId: res.streamId, toIds: r.targets });
         if (edge.status === "invalid") {
           fail(r.row, edge.message);
           continue;

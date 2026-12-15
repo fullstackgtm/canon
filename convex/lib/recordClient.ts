@@ -120,8 +120,8 @@ export type RecordClient = {
   listDuplicates(ws: string, object: RegisterObject, limit: number, scope?: { field: "ownerId"; owners: string[]; unowned: boolean }): Promise<{ groups: DuplicateGroup[]; total: number }>;
   /** Tell the projector the org's ledger moved to these shard heads. The fake has no projector. */
   /** `source` is this deployment's HTTP site, where the service pulls the ledger from. */
-  /** `wait`: return once the projector has applied the ledger up to `heads` (a write waiting for its write-back). */
-  nudgeProjector(ws: string, heads: Record<string, number>, source?: string, opts?: { wait?: boolean }): Promise<void>;
+  /** `wait`: return the cursors reached by this catch-up. A short read can leave them behind `heads`. */
+  nudgeProjector(ws: string, heads: Record<string, number>, source?: string, opts?: { wait?: boolean; signal?: AbortSignal }): Promise<ProjectedThrough | void>;
 };
 
 /**
@@ -819,9 +819,10 @@ export const SHARED_SEARCH_MAX = 200;
 export function createHttpRecordClient(opts: { baseUrl: string; token: string; fetchImpl?: typeof fetch }): RecordClient {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const base = opts.baseUrl.replace(/\/$/, "");
-  async function call<T>(path: string, ws: string | null, body: unknown, allow404 = false, provisioned = false): Promise<T | null> {
+  async function call<T>(path: string, ws: string | null, body: unknown, allow404 = false, signal?: AbortSignal, provisioned = false): Promise<T | null> {
     const response = await fetchImpl(`${base}${path}`, {
       method: "POST",
+      signal,
       headers: {
         Authorization: `Bearer ${opts.token}`,
         "Content-Type": "application/json",
@@ -837,8 +838,8 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
       // idempotent: create it, then retry once. An empty workspace answers empty.
       const provisionPath = ws ? `${w(ws)}/provision` : null;
       if (response.status === 404 && ws && !provisioned && path !== provisionPath && detail.includes("workspace not provisioned")) {
-        await call(provisionPath!, ws, {}, false, true);
-        return call<T>(path, ws, body, allow404, true);
+        await call(provisionPath!, ws, {}, false, signal, true);
+        return call<T>(path, ws, body, allow404, signal, true);
       }
       if (allow404 && response.status === 404) return null;
       throw new Error(`record service ${path} failed: HTTP ${response.status}${detail ? ` ${detail}` : ""}`);
@@ -957,7 +958,9 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
     },
     listDuplicates: async (ws, object, limit, scope) => (await call<{ groups: DuplicateGroup[]; total: number }>(`${w(ws)}/register/${object}/duplicates`, ws, { limit, ...(scope ? { scope } : {}) }))!,
     nudgeProjector: async (ws, heads, source, opts) => {
-      await call(`${w(ws)}/projector/nudge`, ws, { heads, ...(source ? { source } : {}), ...(opts?.wait ? { wait: true } : {}) });
+      const body = { heads, ...(source ? { source } : {}), ...(opts?.wait ? { wait: true } : {}) };
+      const receipt = await call<{ projectedThrough?: ProjectedThrough }>(`${w(ws)}/projector/nudge`, ws, body, false, opts?.signal);
+      return receipt?.projectedThrough;
     },
     marketFacets: async (filter, groupBy, limit) =>
       (await call<MarketFacetsResponse>(`/v1/shared/prospects/facets`, null, {

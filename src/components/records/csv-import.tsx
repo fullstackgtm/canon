@@ -3,7 +3,7 @@
 import { useRef, useState } from "react";
 import { useAction, useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
-import { Check, FileText, Upload } from "lucide-react";
+import { Check, CircleAlert, FileText, Upload } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -11,6 +11,7 @@ import { toast } from "@/lib/toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { SelectField } from "@/components/ui/select";
 import { parseCsv } from "../../../convex/lib/objects/csvImport";
+import { announceRecordsSaved } from "./record-context";
 
 const btn = "inline-flex items-center gap-1 border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
 const n = (x: number) => x.toLocaleString("en-US");
@@ -114,6 +115,7 @@ export function CsvImport({ object, label, kind, className = btn }: { object: st
   });
 
   const close = () => {
+    if (job?.status === "completed") announceRecordsSaved([]);
     setOpen(false);
     setFile(null);
     setResult(null);
@@ -345,7 +347,12 @@ export function CsvImport({ object, label, kind, className = btn }: { object: st
 
           {at === 4 && (
             <div role="status" className="space-y-3 text-sm">
-              {job === undefined || job === null || job.status === "pending" || job.status === "processing" ? (
+              {job?.sync === "processing" ? (
+                <>
+                  <p>{job.detail}</p>
+                  <p>You can close this dialog and follow progress in the activity tray.</p>
+                </>
+              ) : job === undefined || job === null || job.status === "pending" || job.status === "processing" ? (
                 <>
                   <p>Importing{job?.total ? ` ${n(job.done ?? 0)} of ${n(job.total)} rows` : ""}… You can close this; progress stays in the activity tray.</p>
                   {job?.detail && <p>{job.detail}</p>}
@@ -358,6 +365,11 @@ export function CsvImport({ object, label, kind, className = btn }: { object: st
                   <p className="text-destructive">Import stopped. {job.error}</p>
                   <p>{job.detail}</p>
                   {object === "deal" && <p>Completed changes remain. Review the file again to match existing members and deals before retrying.</p>}
+                </>
+              ) : job.sync === "failed" ? (
+                <>
+                  <p className="flex items-center gap-2 font-medium"><CircleAlert className="size-4 text-warning" aria-hidden /> Rows processed</p>
+                  <p>{job.detail}</p>
                 </>
               ) : (
                 <>

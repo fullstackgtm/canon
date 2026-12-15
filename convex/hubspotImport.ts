@@ -18,7 +18,7 @@ import { applyEdgeCommand, seedDealRoles, type EdgeCommand } from "./lib/objects
 import { DEAL_ROLES, STANDARD_OBJECTS, resolveObjectDef, type DealRole, type OrgObjectExtension } from "./lib/objects/registry";
 import { fromStored, toStored } from "./lib/objects/validators";
 import { ID } from "./lib/canon/identity";
-import { asEntry, asState, convexObjectStore, loadDef } from "./objects";
+import { asEntry, asState, loadDef } from "./objects";
 import { appendObservations } from "./observations";
 import { save, type SaveCommand } from "./lib/objects/write";
 import { foldAll, project } from "./lib/objects/fold";
@@ -335,8 +335,8 @@ const engagementProvider = (object: string) => `hubspot:${object}`;
 export const writeActivities = internalMutation({
   args: { orgId: v.id("organizations"), userId: v.id("users"), rows: v.array(activityArg) },
   handler: async (ctx, a) => {
-    const store = convexObjectStore(ctx);
-    const edges = edgeStore(ctx);
+    // Activities and their links must allocate ledger positions from the same shard-head cache.
+    const store = edgeStore(ctx);
     const out = { created: 0, updated: 0, unchanged: 0, failed: [] as Array<{ ref: string; message: string }> };
     for (const r of a.rows) {
       const def = await loadDef(ctx, a.orgId, r.object);
@@ -355,7 +355,7 @@ export const writeActivities = internalMutation({
       }
       let changed = res.status !== "unchanged";
       if (r.targets.length) {
-        const edge = await applyEdgeCommand(edges, hubspotEdges(a.orgId, `${provider}:${r.hubspotId}`, Date.now()), { op: "target", activityId: res.streamId, toIds: r.targets });
+        const edge = await applyEdgeCommand(store, hubspotEdges(a.orgId, `${provider}:${r.hubspotId}`, Date.now()), { op: "target", activityId: res.streamId, toIds: r.targets });
         if (edge.status === "invalid") {
           out.failed.push({ ref: r.hubspotId, message: edge.message });
           continue;

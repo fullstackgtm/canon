@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createHttpRecordClient } from "../convex/lib/recordClient.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
 const actor = { _id: "ada", orgId: "org", role: "admin", isActive: true, name: "Ada" };
-const { "csvImports.ts": csv, "backgroundJobs.ts": jobs } = loadConvex(["csvImports.ts", "backgroundJobs.ts"], {
+const handlers = loadConvex(["csvImports.ts", "backgroundJobs.ts", "ledgerFeed.ts", "hubspotImport.ts"], {
   "lib.ts": real => ({ ...real, requireUser: async ({ db }: { db: ReturnType<typeof memoryDb> }) => db.get("ada"),
     getCurrentUser: async ({ db }: { db: ReturnType<typeof memoryDb> }) => db.get("ada") }),
-  "records.ts": real => ({ ...real, clientFor: () => ({}) }),
+  "records.ts": real => ({ ...real, clientFor: ({ client }: { client?: unknown }) => client ?? {} }),
 });
+const { "csvImports.ts": csv, "backgroundJobs.ts": jobs } = handlers;
 const scope = { orgId: "org", userId: "ada" };
 const emails = ["lee.park@co.test", "kim@co.test"];
 
@@ -86,4 +88,60 @@ test("deal preview is read-only, double submit schedules once and losing member 
   const members = db.rows("users").slice(1);
   assert.deepEqual(members.map(m => m.email), emails);
   assert.deepEqual(db.rows("deals").map(d => d.primaryRepId), [members[0]._id, members[1]._id, members[1]._id]);
+});
+
+test("a deal import waits for its writes and stays completed if the list is still behind", async () => {
+  for (const caughtUp of [true, false]) {
+    const db = memoryDb({ users: [actor], csvUploads: [{ _id: "claim", orgId: "org", storageId: "file" }] });
+    const file = "Deal name,Amount,Close date,Stage\nA,100,2026-12-01,Proposal";
+    let scheduled: unknown;
+    let during: unknown;
+    const invoke = async (ref: unknown, args: unknown) => {
+      const [, module, name] = String(ref).split(".");
+      return handlers[`${module}.ts`][name].handler(ctx, args);
+    };
+    const client = createHttpRecordClient({ baseUrl: "https://rs.test", token: "fixture", fetchImpl: async (_url, init) => {
+      const { heads, wait } = JSON.parse(String(init?.body));
+      const job = await csv.job.handler({ db }, id);
+      if (wait) during = { status: job.status, done: job.done, heads };
+      return Response.json({ projectedThrough: caughtUp ? heads : {} });
+    } });
+    const ctx = {
+      db, client, runQuery: invoke, runMutation: invoke,
+      storage: { get: async () => new Blob([file]), delete: async () => {} },
+      scheduler: { runAfter: async (_ms: number, _ref: unknown, args: unknown) => { scheduled = args; return "scheduled"; } },
+    };
+    const id = await csv.enqueue.handler(ctx, { object: "deal", storageId: "file", mapping: ["name", "amount", "closeDate", "stage"] });
+    await csv.run.handler(ctx, scheduled);
+    const heads = Object.fromEntries(db.rows("ledgerShardHeads").map(r => [r.shard, r.seq]));
+    assert.ok(Object.keys(heads).length);
+    assert.deepEqual(during, { status: "processing", done: 1, heads });
+    const job = await csv.job.handler(ctx, id);
+    assert.deepEqual([job.status, job.sync, job.done, job.total], ["completed", caughtUp ? "completed" : "failed", 1, 1]);
+    assert.equal(db.rows("deals").length, 1);
+    assert.equal(db.rows("csvUploads").length, 0);
+  }
+});
+
+for (const source of ["CSV", "HubSpot"]) test(`${source} activities and their targets reach the ledger feed even when they share a shard`, async () => {
+  const db = memoryDb({ organizations: [{ _id: "org" }] });
+  // All four stream IDs hash to shard 0.
+  const ids = ["task17", "link9", "task48", "link18"];
+  let next = 0;
+  const insert = (table: string, doc: Record<string, unknown>) =>
+    db.insert(table, table === "canonEntities" ? { ...doc, _id: ids[next++] } : doc);
+  const ctx = { db: { ...db, insert } };
+  const rows = [2, 3].map(row => ({
+    object: "task", ...(source === "CSV" ? { row } : { hubspotId: String(row) }),
+    values: { subject: `Task ${row}`, accountId: "acc_acme" }, createdAt: null, targets: ["acc_acme"],
+  }));
+  const write = () => source === "CSV" ? csv.writeRecords.handler(ctx, { ...scope, importId: "tasks", rows })
+    : handlers["hubspotImport.ts"].writeActivities.handler(ctx, { ...scope, rows });
+  assert.equal((await write()).created, 2);
+  const page = await handlers["ledgerFeed.ts"].tail.handler(ctx, { org: "org", shard: 0, after: 0, limit: 10 });
+  assert.deepEqual(new Set([...page.entries].map(e => e.streamId)), new Set(ids));
+  assert.equal(page.head, 4);
+  assert.equal((await write()).unchanged, 2);
+  assert.equal(db.rows("ledgerEntries").length, 4);
+  assert.equal(db.rows("associations").filter(edge => edge.active).length, 2);
 });
