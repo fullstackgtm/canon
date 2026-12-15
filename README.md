@@ -1,28 +1,57 @@
 # CanonCRM
 
-CanonCRM is a self-hosted CRM built with Next.js and Convex. It includes accounts,
-contacts, deals, research agents, and a module system. It runs as one Docker
-container on a machine you already have, with no accounts to create.
+CanonCRM is a self-hosted CRM for tracking deals and following up with buyers.
+You can [track your first deal](#track-your-first-deal) without a hosted Canon
+account, an agent, or an AI subscription.
+
+The default Docker install stores your records on your laptop or server.
+When you use an [external integration](docs/what-canon-runs.md#what-it-connects-to),
+Canon can send data to that provider.
 
 ## Deploy
 
-On a server or laptop with Docker, download the installer, read it, then run it:
+Use a machine with Docker Compose v2.24 or later, Git, and `ssh-keygen`.
+Download and read the installer before you run it. For HTTPS, add
+`--domain crm.example.com` to `sh install.sh`. Use a domain that points to
+your server.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/fullstackgtm/canon/main/scripts/selfhost/install.sh -o install.sh
 sh install.sh
 ```
 
-It installs the newest signed release, checks its signature, starts Canon and
-prints the address and a setup code. Whoever has the code creates the first
-owner, so nobody else can claim a new install. Add `--domain crm.example.com`
-for HTTPS on a server your domain points at.
+The installer checks the signature of the latest release and starts Canon in
+Docker. It prints the install address and a setup code.
+**Keep the setup code private.** The first person to use it becomes the local
+workspace owner.
+
+1. Open the printed address with `/sign-in` at the end.
+2. Enter the code, your workspace name, your name, your email, and a password
+   of at least 12 characters. Select **Create owner account**.
+3. [Back up your installation](docs/updating.md#back-up-and-restore) now and
+   before each update.
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/fullstackgtm/canon)
 
-[docs/self-hosting.md](docs/self-hosting.md) compares the paths, with what each
-costs and how it updates and backs up, and covers Railway, building from
-source and your own HTTPS. Canon sends no telemetry.
+The [self-hosting guide](docs/self-hosting.md) covers Railway, building from
+source, and your own HTTPS setup. Canon sends no telemetry.
+
+## Track your first deal
+
+These steps work in a new workspace without any extra modules.
+
+1. In **Accounts**, select **Add records**, then **One record**. Enter the
+   company's domain and name. Select **Add account**.
+2. In the same dialog, select **Contact**. Enter the buyer's full name and
+   use the same domain for **Company domain**. Select **Add contact**, then
+   close the dialog.
+3. In **Opportunities**, select **New deal**. Enter the **Opportunity name**
+   and **Close date**. Under **Company**, search for and select the account.
+   Keep yourself as **Deal owner** and leave **Stage** set to **Prospecting**
+   for an open deal. Select **Create**.
+4. Open the deal by name. Under **Timeline**, select **Task**. Enter a subject
+   such as `Send the proposal`. Choose the buyer and a due date, then select
+   **Save**. The task and its due date appear on the deal's timeline.
 
 ## Install it with your agent
 

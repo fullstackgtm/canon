@@ -4,6 +4,7 @@ import { nextSecurityHeaders, serverActionAllowedOrigins } from "./src/lib/nextS
 const allowedOrigins = serverActionAllowedOrigins(process.env);
 
 const nextConfig: NextConfig = {
+  agentRules: false,
   env: { NEXT_PUBLIC_CANON_AUTH: process.env.CANON_AUTH ?? "clerk" },
   output: "standalone",
   async rewrites() {
@@ -17,6 +18,7 @@ const nextConfig: NextConfig = {
     ] : [];
   },
   experimental: {
+    agentUpgrade: false,
     serverActions: {
       // Clerk's post-sign-in cache action carries the public site's Origin
       // through the reverse proxy.
