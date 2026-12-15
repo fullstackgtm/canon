@@ -83,9 +83,9 @@ Settings. Every import runs the dry run first and doesn't start while it refuses
    canon workspace import --dry-run canon-workspace-acme-20261109T120000Z.tar --url https://crm.example.com
    ```
 
-   It checks every part's checksum, then reads every row the import would write against this install's schema. It
-   prints each section's rows and whether it is imported, how members match, the references it clears and every
-   value it refuses, and exits non-zero when it refuses anything.
+   The dry run verifies each part's checksum and checks rows against this install's schema. It reports row counts
+   and import status by section, member matches and how many references Canon would clear. It lists up to 50
+   unmapped values and counts the rest. The command exits non-zero if it refuses anything.
 3. Run it without `--dry-run`. If it stops part way, run the same command again: it continues where it stopped and
    writes nothing twice. A workspace takes one archive. To start over, import into another new workspace.
 
@@ -106,10 +106,13 @@ What arrives:
   copy this workspace already had. A module's report comes only when that module is installed here.
 - Suppressions and the do-not-call list, the audit log, notifications, onboarding steps, health history, and the
   planning tables (competitors, playbooks, campaigns, budgets, market maps and the rest).
-- Every record gets a new id here. References inside the archive, including ids written inside text, are rewritten
-  to the new ids. An id the import can't map stops it before anything is written, and so does an id inside text in
-  a form the import doesn't read. Text a person or a model wrote (an agent's answer, a message, a play's notes) is
-  the exception: an id in it that the archive carries is rewritten, and any other word stays as it was written.
+- Register ids based on a company's domain or a person's email address stay the same. Deals and activities get
+  new ids. Canon recalculates register ids that start with `acc_s_` or `con_s_` from the new ledger stream ids.
+  After import, check bookmarks and ids stored in other systems against the new workspace before you reuse them.
+- Canon updates references, including ids in text, so imported records stay linked. If the dry run finds an
+  unmapped id or an archived id in a text format it can't read, the import stops before it writes anything.
+  Free text such as an agent's answer, a message or a play's notes is an exception. Canon updates the ids it
+  can map and leaves the surrounding text as written.
 - Canon rebuilds list rows, associations, deal history and review queues from the history.
 - Automation and routing rules, patch plans with their operations and approvals, and a sequence module's launches
   and enrollments (when that module is installed here). Each arrives switched off; see below.
