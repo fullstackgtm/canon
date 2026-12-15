@@ -107,11 +107,16 @@ test("module rows and install previews render responses from before Canon import
   const preview = { id: installed.moduleId, title: installed.title, version: installed.version, source: installed.source, author: "Canon", description: "Legacy preview", pinned: { sha: "a".repeat(64) }, nav: null, links: [], collections: [], reads: [], ops: [], calls: [], server: null, installed: null, upgrade: null, canInstall: true };
   let sheet = false, state = 0;
   const children = ({ children }: { children: ReactNode }) => createElement("div", null, children);
+  const queries: Record<string, unknown> = {
+    me: { _id: "admin", orgId: "org" },
+    installed: { canEdit: true, modules: [installed] },
+    examples: { examples: [] },
+  };
   const stubs: Record<string, unknown> = {
     react: { ...require("react"), useState: (initial: unknown) => [sheet && state++ === 2 ? preview : initial, empty] },
     "next/link": { default: children },
-    "convex/react": { useQuery: (q: string) => q === "installed" ? { canEdit: true, modules: [installed] } : q === "examples" ? { examples: [] } : null, useMutation: () => empty, useAction: () => empty },
-    "../../../../convex/_generated/api": { api: { modules: { installed: "installed", examples: "examples" }, moduleGrants: {} } },
+    "convex/react": { useQuery: (q: string) => queries[q] ?? null, useMutation: () => empty, useAction: () => empty },
+    "../../../../convex/_generated/api": { api: { modules: { installed: "installed", examples: "examples" }, moduleGrants: {}, users: { me: "me" } } },
     "@/components/ui/sheet": { Sheet: children, SheetContent: children, SheetDescription: children, SheetTitle: children },
     "@/lib/toast": { toast: {} },
     "@/lib/utils": { cn: (...values: unknown[]) => values.filter(Boolean).join(" "), getErrorMessage: String },

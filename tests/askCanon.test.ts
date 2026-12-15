@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ask, MAX_ROUNDS, type ToolCaller } from "../convex/lib/ask/askLoop.ts";
+import { ask, MAX_ROUNDS, stepPrompt, type ToolCaller } from "../convex/lib/ask/askLoop.ts";
 import { askTools, recordAskData, type AskData, type ObjectInfo } from "../convex/lib/ask/tools.ts";
 import { createFakeRecordClient, createMemoryRecordStore, type RecordClient } from "../convex/lib/recordClient.ts";
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
 import { registerListDef } from "../convex/lib/objects/listSpec.ts";
+
+test("daily briefs follow the viewer’s calendar across midnight and fall back to UTC", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-01T01:30:00Z") });
+  const prompt = (timeZone?: string) => stepPrompt([], [], "Plan my day", [], true, { timeZone });
+  assert.match(prompt("America/Los_Angeles"), /Today is 2026-12-31 \(America\/Los_Angeles\)/);
+  assert.match(prompt("Asia/Tokyo"), /Today is 2027-01-01 \(Asia\/Tokyo\)/);
+  assert.equal(prompt("bad zone"), prompt());
+  assert.match(prompt(), /Today is 2027-01-01 \(UTC\)/);
+});
 
 const READ_METHODS = new Set(["get", "getContact", "listRegister", "listObjects", "searchObjects"]);
 
@@ -51,7 +60,9 @@ test("tools only ever read the caller's org, whatever ids the model names", asyn
   const run = (name: string, args: Record<string, unknown>) => tools.get(name)!.run(args, new Map()) as Promise<Record<string, unknown>>;
 
   const own = await run("get_record", { object: "account", id: org.a.account });
-  assert.equal((own.contacts as unknown[]).length, 1, "reads its own account with its contacts");
+  assert.deepEqual(own.contacts, [{
+    object: "contact", id: org.a.contact, title: "Ada Acme", jobTitle: "CRO", email: null, link: `/dashboard/records/contact/${org.a.contact}`,
+  }]);
 
   // Org B's ids, named directly: nothing comes back, and nothing of B appears in any listing or search.
   assert.deepEqual(await run("get_record", { object: "account", id: org.b.account }), { error: "No such record in this workspace." });
@@ -61,6 +72,53 @@ test("tools only ever read the caller's org, whatever ids the model names", asyn
   assert.ok(listed.includes("Acme") && !listed.includes("Globex"));
 
   assert.ok(org.called.size > 0 && [...org.called].every((m) => READ_METHODS.has(m)), `only read methods: ${[...org.called]}`);
+});
+
+test("personal lists use the viewer behind the request and refuse to guess if ownership is hidden", async () => {
+  const filterReads: unknown[] = [];
+  const data: AskData = {
+    ...noLedger, viewerId: "previewed-member",
+    describe: async () => ({ object: "task", label: "Task", fields: [
+      { fieldId: "ownerId", apiName: "ownerId", label: "Owner", type: "user" },
+    ] }),
+    list: async (_, request) => {
+      filterReads.push(request.filter);
+      return { rows: [], nextCursor: null, projectedThrough: {}, total: 0 };
+    },
+    search: async () => [], accountContacts: async () => [],
+  };
+  const mine = (source: AskData) => askTools(source).find(t => t.name === "list_records")!.run(
+    { object: "task", mine: true, viewerId: "someone-else", filters: [{ field: "status", op: "eq", value: "waiting" }] }, new Map(),
+  );
+  await mine(data);
+  assert.deepEqual(filterReads, [[{ field: "status", op: "eq", value: "waiting" }, { field: "ownerId", op: "eq", value: "previewed-member" }]]);
+  await assert.rejects(mine({ ...data, describe: async () => ({ object: "task", label: "Task", fields: [] }) }), /owner/i);
+  assert.equal(filterReads.length, 1);
+});
+
+test("a field-history answer can cite the visible record and shows the units of money", async () => {
+  const deal = { id: "d1", object: "deal", title: "Renewal", createdAt: 1, updatedAt: 1, deletedAt: null,
+    version: 1, status: "active" as const, values: { amount: 120034, currency: "EUR" } };
+  const data: AskData = {
+    ...noLedger,
+    describe: async () => ({ object: "deal", label: "Opportunity", fields: [
+      { fieldId: "amount", apiName: "amount", label: "Amount", type: "currency" },
+      { fieldId: "currency", apiName: "currency", label: "Currency", type: "text" },
+    ] }),
+    list: async () => ({ rows: [deal], nextCursor: null, projectedThrough: {}, total: 1 }),
+    search: async () => [], accountContacts: async () => [],
+    receipts: async () => ({ state: { value: 120034 }, facts: [{ value: 120034, sourceKind: "crm" }] }),
+  };
+  const tools = askTools(data);
+  const model = scripted([
+    { action: "call", tool: "get_field_receipts", args: { object: "deal", id: "d1", attribute: "amount" } },
+    { action: "answer", answer: "[Renewal](/dashboard/records/deal/d1)" },
+  ]);
+  const reply = await ask({ tools, call: model.call }, [], "What supports the amount?");
+  assert.deepEqual(reply.sources, [{ object: "deal", id: "d1", title: "Renewal", href: "/dashboard/records/deal/d1" }]);
+  assert.match(model.prompts[1], /1200\.34/);
+  const record = await tools.find(t => t.name === "get_record")!.run({ object: "deal", id: "d1" }, new Map());
+  assert.deepEqual((record as { values: unknown }).values, { amount: { cents: 120034, units: "1200.34" }, currency: "EUR" });
 });
 
 test("a turn searches, reads, and cites only records the tools showed it", async () => {

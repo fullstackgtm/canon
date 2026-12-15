@@ -503,10 +503,23 @@ test("off installation and activation register only activity baselines until the
   await h.db.delete("enabled");
   await h.db.insert("ledgerShardHeads", { orgId: "org", shard: 0, seq: 11 });
   await h.call("storeModule", { moduleId: ID, source: h.pkg.source, version: h.m.version, manifest: JSON.stringify(h.m), manifestHash: "installed-off" });
+  const other = { ...h.m, id: "@test/other" };
+  await h.db.insert("modulePackages", { ...h.pkg, moduleId: other.id, slug: "other", source: { ...h.pkg.source, id: "other" }, manifest: JSON.stringify(other) });
+  const blocked = async () => Object.fromEntries((await h.call("installed")).modules.map(
+    (m: { moduleId: string; toggleBlocked: boolean }) => [m.moduleId, m.toggleBlocked],
+  ));
+  assert.deepEqual(await blocked(), { [ID]: true, [other.id]: false }, "only the new module must wait to turn on");
+  await assert.rejects(h.call("setEnabled", { moduleId: ID, enabled: true }), /retaining this source/);
+  await h.db.patch("admin", { role: "rep" });
+  const reader = await h.call("installed");
+  assert.equal(reader.canEdit, false);
+  assert.equal(reader.modules.some((m: object) => "toggleBlocked" in m), false);
+  await h.db.patch("admin", { role: "admin" });
   const baseline = structuredClone(h.db.rows("moduleActivityCursors")[0]);
   assert.ok(baseline);
   assert.equal(h.db.rows("moduleCursors").length, 0);
   await h.drain();
+  assert.deepEqual(await blocked(), { [ID]: false, [other.id]: false });
   await h.db.patch(String(h.db.rows("ledgerShardHeads")[0]._id), { seq: 22 });
   const next = { ...h.m, version: "1.0.1" };
   await h.call("storeModule", { moduleId: ID, source: { ...h.pkg.source, sha: "c".repeat(40) }, version: next.version, manifest: JSON.stringify(next), manifestHash: "upgraded-off" });

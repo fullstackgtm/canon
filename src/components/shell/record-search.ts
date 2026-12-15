@@ -18,7 +18,7 @@ const stageLabel = (value: string) => dealFields.find((f) => f.apiName === "stag
 
 const text = (v: unknown) => (typeof v === "string" && v ? v : null);
 
-function detailOf(hit: SearchHit): string | null {
+export function searchHitDetail(hit: SearchHit): string | null {
   const d = hit.detail ?? {};
   if (hit.object === "account") return text(d.domain);
   if (hit.object === "contact") return text(d.email) ?? text(d.company);
@@ -37,7 +37,7 @@ export function groupSearchHits(hits: readonly SearchHit[], customLabels: Readon
   for (const hit of ordered) {
     let g = groups.get(hit.object);
     if (!g) groups.set(hit.object, (g = { object: hit.object, label: customLabels[hit.object] ?? labels[hit.object]?.pluralLabel ?? hit.object, records: [] }));
-    g.records.push({ key: `${hit.object}:${hit.id}`, id: hit.id, title: hit.title || "Untitled", detail: detailOf(hit), href: recordHref(hit.object, hit.id) });
+    g.records.push({ key: `${hit.object}:${hit.id}`, id: hit.id, title: hit.title || "Untitled", detail: searchHitDetail(hit), href: recordHref(hit.object, hit.id) });
   }
   return [...groups.values()].sort((a, b) => rank(a.object) - rank(b.object) || a.object.localeCompare(b.object));
 }

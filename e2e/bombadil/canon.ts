@@ -26,6 +26,9 @@ const askIsSearchResult = extract((s) =>
 );
 export const searchDoesNotSelectAsk = always(() => !askIsSearchResult.current);
 
+const readOnlyApproval = extract((s) => Boolean(s.document.querySelector('[data-ask-mode="read"] [data-held-call]')));
+export const briefsNeverOfferApproval = always(() => !readOnlyApproval.current);
+
 const pageError = extract((s) => {
   const doc = s.document;
   const text = doc.body?.innerText ?? "";

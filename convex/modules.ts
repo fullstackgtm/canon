@@ -304,6 +304,7 @@ export const installed = query({
   handler: async (ctx) => {
     const caller = await callerOf(ctx);
     if (!caller) return null;
+    const canEdit = mayDecide(caller);
     const rows = await ctx.db.query("modulePackages").withIndex("by_orgId_and_status", (q) => q.eq("orgId", caller.user.orgId).eq("status", "installed")).take(50);
     const modules = await Promise.all(rows.map(async (pkg) => {
       const m = manifestOf(pkg);
@@ -316,6 +317,7 @@ export const installed = query({
         })(),
         moduleId: m.id, slug: pkg.slug, title: m.title, description: m.description, version: pkg.version, author: m.author.org,
         source: moduleSourceText(pkg.source), development: pkg.source.kind === "development", sha: pkg.source.sha, enabled: await isEnabled(ctx, caller.user.orgId, m.id), nav: navOf(m), links: linksOf(m),
+        ...(canEdit ? { toggleBlocked: Boolean(pkg.activityPublication) } : {}),
         collections: Object.keys(m.collections), pages: m.pages.length,
         imports: Object.entries(pkg.imports ?? {}).map(([name, state]) => ({ name, label: MODULE_IMPORTS[name]?.label ?? name, ...state })),
         // Its background work: keys waiting, running and failed, and how far its deal feed is behind the ledger.
@@ -324,7 +326,7 @@ export const installed = query({
         upgrade: upgradeOf(pkg), autoUpgrade: autoUpgradeOf(pkg),
       };
     }));
-    return { canEdit: mayDecide(caller), developmentInstalls: developmentInstallsEnabled(), modules };
+    return { canEdit, developmentInstalls: developmentInstallsEnabled(), modules };
   },
 });
 

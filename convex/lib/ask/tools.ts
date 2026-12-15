@@ -34,6 +34,7 @@ export type ObjectInfo = { object: string; label: string; fields: FieldInfo[] };
 export type FactInfo = { attribute: string; value: unknown; state: string; sourceKind: string | null; updatedAt: number };
 
 export type AskData = {
+  viewerId?: string;
   describe(object: string): Promise<ObjectInfo | null>;
   list(object: string, req: ListRequest): Promise<ListResponse>;
   search(q: string, objects: readonly string[], limit: number): Promise<Array<{ object: string; id: string; title: string }>>;
@@ -145,12 +146,17 @@ function conversationMatches(c: ConversationInfo, q: string): boolean {
   return q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
 }
 
-/** A row's non-empty values keyed by field apiName. */
+function fieldValue(field: FieldInfo | undefined, value: unknown) {
+  return field?.type === "currency" && typeof value === "number"
+    ? { cents: value, units: (value / 100).toFixed(2) }
+    : value;
+}
+
 function valuesOf(info: ObjectInfo, row: ListRow, textMax = TEXT_MAX): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const f of info.fields) {
     const v = row.values[f.fieldId];
-    if (v !== null && v !== undefined && v !== "" && !(Array.isArray(v) && v.length === 0)) out[f.apiName] = typeof v === "string" ? clipText(v, textMax) : v;
+    if (v !== null && v !== undefined && v !== "" && !(Array.isArray(v) && v.length === 0)) out[f.apiName] = typeof v === "string" ? clipText(v, textMax) : fieldValue(f, v);
   }
   return out;
 }
@@ -161,11 +167,11 @@ function note(seen: SeenRecords, object: string, id: string, title: string): Rec
   return { ...ref, link: recordHref(object, id) };
 }
 
-const trimFact = (f: unknown) => {
+const trimFact = (f: unknown, field: FieldInfo | undefined) => {
   const x = f as Record<string, unknown>;
   const evidence = typeof x.evidence === "string" ? x.evidence.slice(0, 400) : null;
   return {
-    value: x.value, status: x.status, source: x.sourceKind, confidence: x.confidence,
+    value: fieldValue(field, x.value), status: x.status, source: x.sourceKind, confidence: x.confidence,
     observedAt: x.observedAt, evidence, verification: x.verification ?? null,
   };
 };
@@ -254,14 +260,22 @@ export function askTools(data: AskData): AskTool[] {
     },
     {
       name: "list_records",
-      description: "List records of one object, with optional filters and sort, and the total matching. Filter ops: " + FILTER_OPS.join(", ") + ". Filter on `recordTitle` for the name. Dates are YYYY-MM-DD.",
-      args: "object, filters? (array of {field, op, value}), sort? ({field, dir: asc|desc}), limit? (max 25)",
+      description: "List records of one object, with optional filters and sort, and the total matching. For my tasks, deals or meetings set mine to true (owned by the current viewer). Filter ops: " + FILTER_OPS.join(", ") + ". Filter on `recordTitle` for the name. Dates are YYYY-MM-DD.",
+      args: "object, mine? (boolean), filters? (array of {field, op, value}), sort? ({field, dir: asc|desc}), limit? (max 25)",
       async run(args, seen) {
         const object = objectArg(args.object);
         const o = await info(object);
         const sort = args.sort as { field?: unknown; dir?: unknown } | undefined;
+        const filter = filtersArg(args.filters);
+        if (args.mine !== undefined && typeof args.mine !== "boolean") throw new Error("mine must be true or false");
+        if (args.mine) {
+          if (!data.viewerId || !o.fields.some(f => f.apiName === "ownerId" && f.type === "user")) {
+            throw new Error("Cannot identify your own records here. The owner field is unavailable.");
+          }
+          filter.push({ field: "ownerId", op: "eq", value: data.viewerId });
+        }
         const page = await data.list(object, {
-          filter: filtersArg(args.filters),
+          filter,
           ...(sort && typeof sort.field === "string" ? { sort: { field: sort.field.slice(0, 80), dir: sort.dir === "desc" ? "desc" as const : "asc" as const } } : {}),
           limit: limitArg(args.limit, LIST_MAX, 10),
         });
@@ -282,7 +296,7 @@ export function askTools(data: AskData): AskTool[] {
         const o = await info(object);
         const page = await data.list(object, { filter: [{ field: "id", op: "eq", value: id }], limit: 1 });
         const row = page.rows[0];
-        if (!row) return { error: "No such record in this workspace." };
+        if (!row || row.id !== id || row.object !== object) return { error: "No such record in this workspace." };
         const ref = note(seen, object, row.id, row.title);
         const [facts, contacts] = await Promise.all([
           data.facts(object, row.id).catch(() => null),
@@ -291,11 +305,14 @@ export function askTools(data: AskData): AskTool[] {
         return {
           ...ref,
           values: valuesOf(o, row, DETAIL_TEXT_MAX),
-          ...(facts ? { facts: facts.slice(0, 40).map((f) => ({ attribute: f.attribute, value: f.value, state: f.state, source: f.sourceKind })) } : {}),
+          ...(facts ? { facts: facts.slice(0, 40).map((f) => ({
+            attribute: f.attribute, value: fieldValue(o.fields.find(field => field.apiName === f.attribute), f.value),
+            state: f.state, source: f.sourceKind,
+          })) } : {}),
           ...(object === "account"
             ? {
                 contacts: contacts.slice(0, CONTACTS_MAX).map((c) => ({
-                  ...note(seen, "contact", c.id, c.fullName), title: c.title ?? null, email: c.email ?? null,
+                  ...note(seen, "contact", c.id, c.fullName), jobTitle: c.title ?? null, email: c.email ?? null,
                 })),
                 contactCount: contacts.length,
               }
@@ -307,17 +324,22 @@ export function askTools(data: AskData): AskTool[] {
       name: "get_field_receipts",
       description: "Why Canon believes a value: every fact behind one field of an account, contact or deal, newest first, with source, confidence and the verbatim evidence.",
       args: "object (account, contact or deal), id, attribute (field apiName)",
-      async run(args) {
+      async run(args, seen) {
         const object = objectArg(args.object);
         const attribute = str(args.attribute, 80);
         const id = str(args.id, 300);
         if (!id || !attribute) throw new Error("id and attribute are required");
         // The record must be one the caller's list returns: its facts are no one else's to read (CP14).
-        const seen = await data.list(object, { filter: [{ field: "id", op: "eq", value: id }], limit: 1 });
-        if (!seen.rows[0]) return { error: "No such record in this workspace." };
-        const out =(await data.receipts(object, id, attribute)) as { state: unknown; facts: unknown[] } | null;
+        const [row] = (await data.list(object, { filter: [{ field: "id", op: "eq", value: id }], limit: 1 })).rows;
+        if (!row || row.id !== id || row.object !== object) return { error: "No such record in this workspace." };
+        const out = await data.receipts(object, id, attribute) as { state: { value: unknown } | null; facts: unknown[] } | null;
         if (!out) return { error: "No fact history for that record or field." };
-        return { current: out.state, facts: out.facts.slice(0, RECEIPTS_MAX).map(trimFact) };
+        const field = (await info(object)).fields.find(f => f.apiName === attribute);
+        return {
+          ...note(seen, object, id, row.title), attribute,
+          current: out.state && { ...out.state, value: fieldValue(field, out.state.value) },
+          facts: out.facts.slice(0, RECEIPTS_MAX).map(f => trimFact(f, field)),
+        };
       },
     },
     ...conversationTools(data),

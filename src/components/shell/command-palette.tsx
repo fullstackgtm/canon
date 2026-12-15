@@ -135,6 +135,11 @@ const getServerSnapshot = () => EMPTY;
 
 /** Global Cmd/Ctrl+K palette over every dashboard page plus registered commands. */
 export function CommandPalette() {
+  const viewer = useQuery(api.permissions.mine);
+  return <ViewerPalette key={viewer?.scope} orgId={viewer?.orgId} />;
+}
+
+function ViewerPalette({ orgId }: { orgId?: string }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const router = useRouter();
@@ -157,7 +162,6 @@ export function CommandPalette() {
   // An org's own objects are named in its registry, not in code: their plural labels head their search groups.
   const customObjects = useQuery(api.customObjects.list);
   const labels = useMemo(() => Object.fromEntries((customObjects ?? []).map((o) => [o.apiName, o.pluralLabel])), [customObjects]);
-  const orgId = useQuery(api.users.me)?.orgId;
   const { state: searchState, retry } = useRecordSearch(open ? query : "", orgId, selectFirst, labels);
   const { state: activityState, retry: retryActivities } = useActivitySearch(open ? query : "", orgId);
   const records = searchState.kind === "ready" ? searchState.groups : [];

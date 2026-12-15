@@ -11,13 +11,14 @@
  */
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
-import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx } from "./_generated/server";
+import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { getCurrentUser, memberInOrg, requireUser, userBelongsToOrg } from "./lib";
+import { getCurrentUser, requireUser, userBelongsToOrg } from "./lib";
 import { addNoLoginMember, MEMBER_EMAIL } from "./users";
-import { narrowsReads, refuseNarrowed } from "./lib/access";
-import { accessFor, requireUnrestricted } from "./permissions";
+import { may, narrowsReads, refuseNarrowed, type Access } from "./lib/access";
+import { autoCompanyError, importWriteError, requireImportAccess } from "./lib/csvImportAccess";
+import { accessFor } from "./permissions";
 import { markOnboardingStep } from "./onboarding";
 import { clientFor } from "./records";
 import { partyStores, partySyncHasBudget } from "./canon";
@@ -81,28 +82,40 @@ function targetOf(object: string): Target {
 const objectArg = v.string();
 const partyArg = v.union(v.literal("account"), v.literal("contact"));
 const mappingArg = v.array(v.union(v.string(), v.null()));
-/** Whether a member (with the capabilities of a workspace role, lib.ts withRole) holds imports.run. */
-const isManager = (who: { role: string; capabilities?: readonly string[] }) => can(who, "imports.run");
+const importScope = v.object({ orgId: v.id("organizations"), userId: v.id("users") });
+type ImportScope = typeof importScope.type;
+
+function canImportDeals(actor: { role: string; capabilities?: readonly string[] }, access: Access) {
+  return can(actor, "deals.write") && (may(access, "deal", "create") || may(access, "deal", "edit"));
+}
+
+async function requireImporter(ctx: QueryCtx, object: string, scope?: ImportScope) {
+  if (!scope) {
+    const user = await requireUser(ctx);
+    scope = { orgId: user.orgId, userId: user._id };
+  }
+  const { actor, access } = await requireImportAccess(ctx, scope);
+  if (object === "deal" && !canImportDeals(actor, access)) throw new ConvexError(refusal("deals.write"));
+  return { actor, access };
+}
 
 export const permissions = query({
-  args: {},
-  handler: async (ctx) => {
+  args: { object: v.optional(objectArg) },
+  handler: async (ctx, { object }) => {
     const user = await getCurrentUser(ctx);
-    if (!user || !isManager(user)) return null;
+    if (!user || !can(user, "imports.run")) return null;
     const access = await accessFor(ctx, user);
     if (access.preview || narrowsReads(access)) return null;
+    if (object === "deal" && !canImportDeals(user, access)) return null;
     return { canAddMembers: can(user, "members.manage"), canEditPipeline: can(user, "pipelines.edit") };
   },
 });
 
 export const importer = internalQuery({
-  args: {},
-  handler: async (ctx) => {
-    const user = await getCurrentUser(ctx);
-    if (!user) throw new ConvexError("Not authenticated");
-    if (!isManager(user)) throw new ConvexError("Only admins and managers can import records");
-    await requireUnrestricted(ctx, "a CSV import, which matches every record");
-    return { orgId: user.orgId, userId: user._id };
+  args: { object: objectArg, scope: v.optional(importScope) },
+  handler: async (ctx, { object, scope }): Promise<ImportScope & { access: Access }> => {
+    const { actor, access } = await requireImporter(ctx, object, scope);
+    return { orgId: actor.orgId, userId: actor._id, access };
   },
 });
 
@@ -224,7 +237,7 @@ export const generateUploadUrl = mutation({
   args: {},
   handler: async (ctx) => {
     const user = await requireUser(ctx);
-    if (!isManager(user)) throw new ConvexError("Only admins and managers can import records");
+    if (!can(user, "imports.run")) throw new ConvexError(refusal("imports.run"));
     return ctx.storage.generateUploadUrl();
   },
 });
@@ -237,7 +250,7 @@ export const claimUpload = mutation({
   args: { storageId: v.id("_storage"), sha256: v.string() },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
-    if (!isManager(user)) throw new ConvexError("Only admins and managers can import records");
+    if (!can(user, "imports.run")) throw new ConvexError(refusal("imports.run"));
     const file = await ctx.db.system.get(args.storageId);
     if (!file || file.sha256 !== args.sha256) throw new ConvexError("Upload not found");
     const claim = await ctx.db.query("csvUploads").withIndex("by_storageId", (q) => q.eq("storageId", args.storageId)).unique();
@@ -420,6 +433,21 @@ async function planFile(ctx: ActionCtx, a: PlanArgs): Promise<Plan> {
   return { ...base, object: target.object, outcomes: classify(target.object, def, read, matches, companies, again) };
 }
 
+async function planImport(ctx: ActionCtx, args: Omit<PlanArgs, "orgId">, scope?: ImportScope): Promise<Plan> {
+  const { orgId, access } = await ctx.runQuery(internal.csvImports.importer, { object: args.object, scope });
+  // Matching reads the whole register through clientFor, even for a preview.
+  refuseNarrowed(access, "a CSV import, which matches every record");
+  const plan = await planFile(ctx, { ...args, orgId });
+  if (plan.object === "deal") {
+    plan.outcomes = plan.outcomes.map(row => {
+      if (row.kind !== "create" && row.kind !== "update") return row;
+      const message = dealWriteError(access, row);
+      return message ? { kind: "error", row: row.row, errors: [{ field: "permission", message }] } : row;
+    });
+  }
+  return plan;
+}
+
 function newOwnerEmails(plan: Plan): string[] {
   if (plan.object !== "deal") return [];
   const unavailable = new Set(plan.unavailable);
@@ -435,8 +463,7 @@ export const preview = action({
     kind: v.optional(v.string()), allowUntargeted: v.optional(v.boolean()), skipUnknownOwners: v.optional(v.boolean()), stageMap: v.optional(v.record(v.string(), v.string())),
   },
   handler: async (ctx, args): Promise<ImportPreview & { newOwners: string[]; header: string[]; mapping: ImportMapping; fields: Column[] }> => {
-    const who = await ctx.runQuery(internal.csvImports.importer, {});
-    const plan = await planFile(ctx, { ...args, orgId: who.orgId });
+    const plan = await planImport(ctx, args);
     return { ...summarize(plan.outcomes), newOwners: newOwnerEmails(plan), header: plan.header, mapping: plan.mapping, fields: plan.columns };
   },
 });
@@ -456,9 +483,7 @@ export const start = action({
 export const enqueue = internalMutation({
   args: startArgs,
   handler: async (ctx, args): Promise<{ jobId: Id<"backgroundJobs"> }> => {
-    const who = await requireUser(ctx);
-    if (!isManager(who)) throw new ConvexError(refusal("imports.run"));
-    await requireUnrestricted(ctx, "a CSV import");
+    const { actor: who } = await requireImporter(ctx, args.object);
     const target = targetOf(args.object);
     if (args.addOwners) {
       if (!can(who, "members.manage")) throw new ConvexError(refusal("members.manage"));
@@ -497,10 +522,8 @@ export const resolveOwners = internalMutation({
     jobId: v.id("backgroundJobs"), offset: v.number(), total: v.number(), previouslyAdded: v.number(),
   },
   handler: async (ctx, a) => {
-    const actor = await memberInOrg(ctx, a.userId, a.orgId);
-    if (!actor || !isManager(actor)) throw new ConvexError(refusal("imports.run"));
+    const { actor } = await requireImporter(ctx, "deal", a);
     if (!can(actor, "members.manage")) throw new ConvexError(refusal("members.manage"));
-    refuseNarrowed(await accessFor(ctx, actor), "a CSV import");
     const resolved = [];
     for (const email of new Set(a.emails.map(normalizeEmail))) {
       const existing = await ctx.db.query("users").withIndex("by_orgId_email", q => q.eq("orgId", a.orgId).eq("email", email)).take(2);
@@ -538,11 +561,26 @@ const dealColumns = v.optional(v.object({
   revenueType: v.optional(v.union(v.literal("one_time"), v.literal("recurring"))), contractLengthMonths: v.optional(v.number()), products: v.optional(v.array(v.string())),
 }));
 const dealRow = v.union(
-  v.object({ kind: v.literal("create"), row: v.number(), values: dealValues, companyId: companyArg, ownerId: v.optional(v.string()), columns: dealColumns }),
+  v.object({ kind: v.literal("create"), row: v.number(), values: dealValues, companyId: companyArg, ownerId: v.optional(v.string()), columns: dealColumns, hasMembers: v.optional(v.boolean()) }),
   v.object({ kind: v.literal("update"), row: v.number(), values: dealValues, companyId: companyArg, dealId: v.string(), ownerId: v.optional(v.string()), columns: dealColumns }),
 );
 type DealRow = typeof dealRow.type;
 type Tally = { created: number; updated: number; unchanged: number; failed: Array<{ row: number; message: string }> };
+
+function dealWriteError(access: Access, row: DealRow | Extract<DealOutcome, { kind: "create" | "update" }>): string | null {
+  // Name and company identify a match. The writer verifies them against the live deal and never writes them back.
+  const fields = Object.keys(row.values).filter(key => row.kind === "create" || key !== "name");
+  fields.push(...Object.keys(row.columns ?? {}));
+  if (row.ownerId) fields.push("ownerId");
+  if (row.kind === "create") {
+    if ("company" in row ? row.company : row.companyId) fields.push("companyId");
+    const linksPeople = "company" in row ? row.members?.length : row.hasMembers;
+    if (linksPeople && !may(access, "deal", "edit")) return "Your role cannot add people to deals";
+  }
+  const error = importWriteError(access, "deal", row.kind === "create" ? "create" : "edit", fields);
+  if (error) return error;
+  return "company" in row && row.company?.kind === "created" ? autoCompanyError(access, row.company.cell) : null;
+}
 
 /** A deal row's values as the deal ledger takes them (no deal import field holds a list). */
 const factValues = (values: PartyValues): Record<string, FactValue> =>
@@ -651,7 +689,7 @@ export const run = internalAction({
         ],
       });
     try {
-      const plan = await planFile(ctx, a);
+      const plan = await planImport(ctx, a, { orgId: a.orgId, userId: a.userId });
       if (a.addOwners && plan.object === "deal") {
         const approved = new Set(a.addOwners);
         const emails = newOwnerEmails(plan);
@@ -685,7 +723,13 @@ export const run = internalAction({
         t.unchanged += out.unchanged;
         for (const f of out.failed) fail(f.row, f.message);
       };
-      for (const o of plan.outcomes) if (o.kind === "skip") t.skipped++; else if (o.kind === "error") t.failed++;
+      for (const o of plan.outcomes) {
+        if (o.kind === "skip") t.skipped++;
+        else if (o.kind === "error") {
+          if (o.errors[0]?.field === "permission") fail(o.row, o.errors[0].message);
+          else t.failed++;
+        }
+      }
       const detail = () => `${t.created.toLocaleString("en-US")} created · ${t.updated.toLocaleString("en-US")} updated · ${t.unchanged.toLocaleString("en-US")} unchanged · ${t.skipped} skipped · ${t.failed} failed`;
       const started = Date.now();
 
@@ -707,7 +751,7 @@ export const run = internalAction({
           }
           const vals = factValues(o.values);
           const owner = { ...(o.ownerId ? { ownerId: o.ownerId } : {}), ...(o.columns ? { columns: o.columns } : {}) };
-          rows.push(o.kind === "create" ? { kind: "create", row: o.row, values: vals, companyId, ...owner } : { kind: "update", row: o.row, values: vals, companyId, dealId: o.match.dealId, ...owner });
+          rows.push(o.kind === "create" ? { kind: "create", row: o.row, values: vals, companyId, ...owner, hasMembers: !!o.members?.length } : { kind: "update", row: o.row, values: vals, companyId, dealId: o.match.dealId, ...owner });
         }
         const membersOf = new Map(plan.outcomes.flatMap((o) => ((o.kind === "create" || o.kind === "update") && o.members ? [[o.row, o.members] as const] : [])));
         for (let i = 0; i < rows.length; i += WRITE_BATCH) {
@@ -835,9 +879,15 @@ export const writeBatch = internalMutation({
 export const writeDeals = internalMutation({
   args: { orgId: v.id("organizations"), userId: v.id("users"), importId: v.string(), rows: v.array(dealRow) },
   handler: async (ctx, a): Promise<Tally & { streams: Array<{ row: number; streamId: string }> }> => {
+    const { access } = await requireImporter(ctx, "deal", a);
     const out: Tally & { streams: Array<{ row: number; streamId: string }> } = { created: 0, updated: 0, unchanged: 0, failed: [], streams: [] };
     const pipelines = await orgPipelines(ctx, a.orgId);
     for (const row of a.rows) {
+      const message = dealWriteError(access, row);
+      if (message) {
+        out.failed.push({ row: row.row, message });
+        continue;
+      }
       const source = { kind: "csv", ref: `csv:${a.importId}:${row.row}`, actorId: a.userId } as const;
       // The Owner cell's member, checked again here: still in this workspace.
       const ownerId = row.ownerId ? ctx.db.normalizeId("users", row.ownerId) : null;
@@ -865,6 +915,12 @@ export const writeDeals = internalMutation({
           out.failed.push({ row: row.row, message: "Deal not found" });
           continue;
         }
+        if ((row.values.name !== undefined && row.values.name !== deal.name) || (row.companyId !== null && row.companyId !== deal.companyId)) {
+          out.failed.push({ row: row.row, message: "The deal no longer matches this row" });
+          continue;
+        }
+        delete vals.name;
+        delete vals.companyId;
         res = await saveDealEdit(ctx, deal, source, vals);
         // The row's own columns change on the row; a change to one alone still counts as an update.
         const changed = Object.fromEntries(Object.entries(row.columns ?? {}).filter(([k, x]) => JSON.stringify(deal[k as keyof typeof deal]) !== JSON.stringify(x)));
@@ -892,6 +948,8 @@ export const writeDealMembers = internalMutation({
     rows: v.array(v.object({ row: v.number(), streamId: v.string(), members: v.array(v.object({ contactId: v.string(), role: v.string() })) })),
   },
   handler: async (ctx, a) => {
+    const { access } = await requireImporter(ctx, "deal", a);
+    if (!may(access, "deal", "edit")) throw new ConvexError("Your role cannot add people to deals");
     const failed: Array<{ row: number; message: string }> = [];
     for (const r of a.rows) {
       const res = await setDealRoles(ctx, a.orgId, a.userId, r.streamId, r.members as Array<{ contactId: string; role: DealRole }>);

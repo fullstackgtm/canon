@@ -9,6 +9,7 @@ import { LoadingRows, ViewFrame } from "@/components/dashboard";
 import { useNav } from "@/components/shell/use-nav-sections";
 import { useOnboardingSteps } from "@/hooks/use-onboarding-steps";
 import { partitionBackgroundActivity } from "@/lib/background-activity";
+import { DailyBriefs, Pipeline } from "./pipeline";
 
 const goals = [
   { id: "accounts", label: "Find customers", icon: Search },
@@ -28,6 +29,7 @@ export default function HomePage() {
   const next = steps.find((step) => !step.done && !step.skippable && step.href &&
     items.some((item) => item.href === step.href?.split(/[?#]/)[0]));
   const runs = items.find((item) => item.id === "runs");
+  const deals = items.find((item) => item.id === "deals");
   const { active, recent } = partitionBackgroundActivity(activity ?? []);
   const failed = recent.filter((entry) => entry.status === "failed");
   const destinations = goals.flatMap((goal) => {
@@ -42,21 +44,25 @@ export default function HomePage() {
   return (
     <ViewFrame title="Home" secondaryActions={runs && <Link className="view-action" href={runs.href}>View all runs</Link>}>
       <div className="grid gap-8 lg:grid-cols-[minmax(0,3fr)_minmax(16rem,2fr)]">
-        <section aria-label="Activity" id="activity" className="min-w-0 space-y-6">
-          {activity === undefined ? <LoadingRows count={3} /> : activity.length === 0 ? (
-            <div className="border border-border p-5">
-              <h2 className="font-medium">No recent activity</h2>
-              <p className="mt-1 text-sm text-muted-foreground">Track research, imports and syncs here as they run.</p>
-            </div>
-          ) : groups.map(({ title, entries }) => entries.length > 0 && (
-            <section key={title}>
-              <h2 className="mb-2 text-sm font-medium">{title} · {entries.length}</h2>
-              <div className="divide-y divide-border border border-border">
-                {entries.map((entry) => <ActivityRow key={entry.id} entry={entry} />)}
+        <div className="min-w-0 space-y-6">
+          <DailyBriefs />
+          {home && deals && <Pipeline href={deals.href} />}
+          <section aria-label="Activity" id="activity" className="space-y-6">
+            {activity === undefined ? <LoadingRows count={3} /> : activity.length === 0 ? (
+              <div className="border border-border p-5">
+                <h2 className="font-medium">No recent activity</h2>
+                <p className="mt-1 text-sm text-muted-foreground">Track research, imports and syncs here as they run.</p>
               </div>
-            </section>
-          ))}
-        </section>
+            ) : groups.map(({ title, entries }) => entries.length > 0 && (
+              <section key={title}>
+                <h2 className="mb-2 text-sm font-medium">{title} · {entries.length}</h2>
+                <div className="divide-y divide-border border border-border">
+                  {entries.map((entry) => <ActivityRow key={entry.id} entry={entry} />)}
+                </div>
+              </section>
+            ))}
+          </section>
+        </div>
         {(!home || destinations.length > 0 || next) && <section aria-label="Next steps" className="space-y-5">
           {home && next?.href && (
             <div className="border border-border bg-muted/30 p-4">

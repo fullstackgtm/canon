@@ -51,7 +51,7 @@ const ADD_STAGE = "__add_stage__";
  * cell), or any other object such as a lead or product.
  */
 export function CsvImport({ object, label, kind, className = btn }: { object: string; label: string; kind?: string; className?: string }) {
-  const permissions = useQuery(api.csvImports.permissions);
+  const permissions = useQuery(api.csvImports.permissions, { object });
   const upload = useMutation(api.csvImports.generateUploadUrl);
   const claim = useMutation(api.csvImports.claimUpload);
   const preview = useAction(api.csvImports.preview);

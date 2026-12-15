@@ -255,6 +255,7 @@ import type * as lib_crmFingerprints from "../lib/crmFingerprints.js";
 import type * as lib_crmLinks from "../lib/crmLinks.js";
 import type * as lib_crmMappings from "../lib/crmMappings.js";
 import type * as lib_crustdata from "../lib/crustdata.js";
+import type * as lib_csvImportAccess from "../lib/csvImportAccess.js";
 import type * as lib_customizeSuggestions from "../lib/customizeSuggestions.js";
 import type * as lib_dashboardRules from "../lib/dashboardRules.js";
 import type * as lib_dealCompany from "../lib/dealCompany.js";
@@ -993,6 +994,7 @@ declare const fullApi: ApiFromModules<{
   "lib/crmLinks": typeof lib_crmLinks;
   "lib/crmMappings": typeof lib_crmMappings;
   "lib/crustdata": typeof lib_crustdata;
+  "lib/csvImportAccess": typeof lib_csvImportAccess;
   "lib/customizeSuggestions": typeof lib_customizeSuggestions;
   "lib/dashboardRules": typeof lib_dashboardRules;
   "lib/dealCompany": typeof lib_dealCompany;

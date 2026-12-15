@@ -188,16 +188,16 @@ export type ClaimedCall = { tool: string; action?: string; args: unknown; argsHa
  */
 export async function runHeld(
   tools: readonly CanonTool[],
-  deps: { ready: () => void; claim: () => Promise<ClaimedCall | null>; finish: (result: string) => Promise<unknown>; run: CanonRunner },
+  deps: { ready: (phase: "claim" | "run") => void | Promise<void>; claim: () => Promise<ClaimedCall | null>; finish: (result: string) => Promise<unknown>; run: CanonRunner },
 ): Promise<{ status: "denied" } | { status: "ran" | "failed" | "unknown"; tool: string; action?: string; result?: unknown; error?: string }> {
-  deps.ready();
+  await deps.ready("claim");
   const stored = await deps.claim();
   if (!stored) return { status: "denied" };
   const named = { tool: stored.tool, ...(stored.action ? { action: stored.action } : {}) };
   let tool: CanonTool;
   let args: Record<string, unknown>;
   try {
-    deps.ready();
+    await deps.ready("run");
     tool = find(tools, stored.tool);
     if (argsHash(stored.args) !== stored.argsHash) throw new Error("Stored arguments failed integrity verification.");
     args = parse(tool, stored.args);

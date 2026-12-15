@@ -13,8 +13,8 @@
 #  2. Clones the newest signed release tag of the public repository into --dir.
 #  3. Checks the tag's signature against the release key pinned here, and pins the key
 #     in .canon/release-signers, where later updates check against it (docs/updating.md).
-#  4. Writes .env: the release's published image, the port and SITE_URL. With --domain, also
-#     docker-compose.override.yml, which adds Caddy to obtain and renew the TLS certificate.
+#  4. Writes the Compose project name, image, port and SITE_URL to .env. With --domain,
+#     docker-compose.override.yml adds Caddy to obtain and renew the TLS certificate.
 #  5. Pulls the image, checks it was built from the release's commit, and starts it.
 #  6. Waits until it is healthy, then prints the address and the setup code for the first owner.
 set -eu
@@ -52,10 +52,21 @@ memory=$(docker info --format '{{.MemTotal}}')
 [ "$memory" -ge 1800000000 ] || fail "Docker has $((memory / 1048576)) MiB of memory; Canon needs 2 GiB. On Docker Desktop, raise it in Settings > Resources."
 case "$port" in *[!0-9]*|'') fail "--port must be a number" ;; esac
 [ ! -e "$dir" ] || fail "$dir already exists. To update an install, follow docs/updating.md. To start again, pass another --dir."
+[ -z "${COMPOSE_PROJECT_NAME+x}${COMPOSE_FILE+x}${COMPOSE_ENV_FILES+x}${COMPOSE_DISABLE_ENV_FILE+x}${CANON_IMAGE+x}" ] ||
+  fail "Unset COMPOSE_PROJECT_NAME, COMPOSE_FILE, COMPOSE_ENV_FILES, COMPOSE_DISABLE_ENV_FILE and CANON_IMAGE so Compose uses this install's project and verified image."
 if [ -n "$domain" ]; then
   case "$domain" in *[!a-zA-Z0-9.-]*|''|.*|*.) fail "--domain must be a host name, such as crm.example.com" ;; esac
   site="https://$domain"
 else site="http://localhost:$port"; fi
+
+# Compose otherwise shares containers and volumes across directories with the same name.
+suffix=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
+[ "${#suffix}" -eq 24 ] || fail "Could not generate a unique Docker project name."
+export COMPOSE_PROJECT_NAME="canon-$suffix"
+existing=$(docker ps -a -q --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" 2>/dev/null &&
+  docker volume ls -q --filter "name=^${COMPOSE_PROJECT_NAME}_" 2>/dev/null) ||
+  fail "Docker could not check for existing containers and volumes. Check Docker access and try again."
+[ -z "$existing" ] || fail "The Docker project name is already in use. Run the installer again to choose a new one."
 
 if [ -z "$release" ]; then
   step "Finding the newest release of $repo"
@@ -79,7 +90,7 @@ image=${image:-$registry:${release#release/}}
 
 step "Writing $dir/.env"
 umask 077
-printf 'CANON_IMAGE=%s\nFRONTEND_PORT=%s\nSITE_URL=%s\n' "$image" "$port" "$site" > .env
+printf 'COMPOSE_PROJECT_NAME=%s\nCANON_IMAGE=%s\nFRONTEND_PORT=%s\nSITE_URL=%s\n' "$COMPOSE_PROJECT_NAME" "$image" "$port" "$site" > .env
 if [ -n "$domain" ]; then
   cat > docker-compose.override.yml <<EOF
 # Written by scripts/selfhost/install.sh: Caddy serves https://$domain and renews its certificate.
@@ -97,26 +108,84 @@ volumes:
 EOF
 fi
 
-step "Pulling $image"
-docker compose pull --quiet
-built=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")
-[ "$built" = "$commit" ] || fail "$image was built from ${built:-an unknown commit}, not $release ($commit)."
+report_storage_limit() {
+  LC_ALL=C grep -Eiq 'ENOSPC|no space left on device|disk quota exceeded|SQLITE_FULL|database or disk is full' || return 1
+  cat >&2 <<'EOF'
+Docker or Canon reported a storage limit. Run docker system df to check Docker's usage.
+The Docker VM can run out of space even when the host has free disk space.
+Increase the disk limit in Docker Desktop under Settings > Resources, or free
+space on Docker's data filesystem. Keep the Canon volumes.
+EOF
+}
+
+step "Pulling the release image"
+if ! output=$(docker compose pull --quiet 2>&1); then
+  printf '%s\n' "$output" | report_storage_limit ||
+    echo "Docker could not pull the images. Check access to the image registry." >&2
+  fail "Rerun the installer with a new --dir to verify the release before starting Canon."
+fi
+built=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image" 2>/dev/null) ||
+  fail "Docker could not inspect the image. Check Docker and rerun the installer with a new --dir."
+[ "$built" = "$commit" ] || fail "The image revision does not match $release ($commit). Do not start this image."
+
+report_startup_storage_limit() {
+  {
+    printf '%s\n' "$output"
+    if [ -n "$container" ]; then docker inspect --format '{{.State.Error}}' "$container" || :; fi
+    docker compose logs --tail 100 canoncrm || :
+  } 2>&1 | report_storage_limit
+}
+
+stop_failed_install() {
+  printf 'Install failed. Use the existing install in %s. Keep its .env and data volumes.\n' "$(pwd)" >&2
+  if docker compose stop canoncrm ${domain:+caddy} >/dev/null 2>&1; then
+    echo "This install's services are stopped." >&2
+  else
+    echo "Docker could not confirm the stop. Check docker compose ps -a and run docker compose stop in that directory." >&2
+  fi
+  cat >&2 <<EOF
+For details, run docker compose logs --tail 100 canoncrm privately. Logs can contain the setup code and credentials.
+After fixing the problem, check docker compose ps -a for canoncrm${domain:+ and caddy}.
+If a container is missing, rerun the installer with a new --dir to verify the images again.
+Otherwise run docker compose start to reuse the existing containers.
+When docker compose ps shows Canon as healthy, get the code privately for $site/sign-in with
+    docker compose exec -T canoncrm node scripts/selfhost/setup-code.mjs
+EOF
+  exit 1
+}
+
+startup_failed() {
+  report_startup_storage_limit || printf '%s\n' "$*" >&2
+  stop_failed_install
+}
 
 step "Starting Canon. The first start takes a minute or two."
 started=$(date +%s)
-docker compose up -d --no-build --quiet-pull
-container=$(docker compose ps -q canoncrm)
+up_status=0
+output=$(docker compose up -d --no-build --pull never 2>&1) || up_status=$?
+container=$(docker compose ps -a -q canoncrm 2>/dev/null) || container=''
+[ "$up_status" -eq 0 ] ||
+  startup_failed "Docker could not start the services." "Check whether another service uses port $port${domain:+ or ports 80 and 443}."
+[ -n "$container" ] || startup_failed "Docker did not find the Canon container."
+previous_state=''
 while :; do
-  state=$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$container")
+  state=$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}} {{.RestartCount}}' "$container" 2>/dev/null) ||
+    startup_failed "Docker could not check Canon's health."
   case "$state" in
-    "running healthy") break ;;
-    running*) ;;
-    *) docker compose logs --tail 40 canoncrm >&2; fail "Canon stopped ($state). Its last log lines are above." ;;
+    "running healthy"|"running healthy "*) break ;;
+    "running "*|"restarting "*) ;;
+    *) startup_failed "Canon stopped before it became healthy." ;;
   esac
-  [ $(($(date +%s) - started)) -lt 600 ] || { docker compose logs --tail 40 canoncrm >&2; fail "Canon was not healthy after ten minutes."; }
+  # Docker can recover between polls. Check each new attempt for a full disk.
+  if [ "$state" != "$previous_state" ] && report_startup_storage_limit; then stop_failed_install; fi
+  previous_state=$state
+  [ $(($(date +%s) - started)) -lt 600 ] || startup_failed "Canon was not healthy after ten minutes."
   sleep 2
 done
-code=$(docker compose exec -T canoncrm node scripts/selfhost/setup-code.mjs)
+if ! code=$(docker compose exec -T canoncrm node scripts/selfhost/setup-code.mjs 2>/dev/null) || [ -z "$code" ]; then
+  printf 'Canon is healthy at %s, but the setup code was unavailable. In %s, run privately\n    docker compose exec -T canoncrm node scripts/selfhost/setup-code.mjs\n' "$site" "$(pwd)" >&2
+  exit 1
+fi
 node_ok=no
 if command -v node >/dev/null 2>&1 && node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 6) ? 0 : 1)'; then node_ok=yes; fi
 

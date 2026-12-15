@@ -1,24 +1,17 @@
 "use client";
 
-import { useEffect } from "react";
-import { useQuery } from "convex/react";
 import { MessageSquare, Plus } from "lucide-react";
-import { api } from "../../../convex/_generated/api";
 import { cn } from "@/lib/utils";
-import { askThreads, useAskThreads } from "@/lib/ask-canon-threads";
+import { askThreads } from "@/lib/ask-canon-threads";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { trayLauncherClassName, useHoverTray } from "@/components/floating-tray-dock";
-import { ThreadStatus, threadDetail } from "./ask-canon";
+import { ThreadStatus, threadDetail, useAskSession } from "./ask-canon";
 
 /** Ask Canon threads in the lower-right dock: a closed panel's threads keep running here. Hidden until there is a thread. */
 export function AskCanonTray() {
   const { open, setOpen, triggerProps, contentProps } = useHoverTray();
-  const { threads } = useAskThreads();
-  // The dock outlives the Ask sheet (which an integration gate can unmount), so it scopes the threads to the workspace too.
-  const orgId = useQuery(api.users.me)?.orgId;
-  useEffect(() => {
-    if (orgId) askThreads.scope(orgId);
-  }, [orgId]);
+  const { state: { threads }, viewerMatches } = useAskSession();
+  if (!viewerMatches) return null;
   const started = threads.filter((t) => t.turns.length > 0).sort((a, b) => b.updatedAt - a.updatedAt);
   if (started.length === 0) return null;
   const running = started.filter((t) => t.busy).length;

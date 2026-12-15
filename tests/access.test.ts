@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { accessOf, canSeeRecord, may, ownerScope, permissionOf, refuseHiddenUse, refuseLockedWrite, withoutHidden, type ObjectRule } from "../convex/lib/access.ts";
+import { accessOf, canSeeRecord, may, ownerScope, permissionOf, refuseHiddenUse, refuseLockedWrite, withoutHidden, viewerAccessHash, type ObjectRule } from "../convex/lib/access.ts";
 import { createFakeRecordClient, createMemoryRecordStore } from "../convex/lib/recordClient.ts";
 import type { AccountRow } from "../convex/lib/recordContract.ts";
 
@@ -12,6 +12,22 @@ const rules: ObjectRule[] = [
 ];
 const teams = [{ memberIds: ["avery", "jordan"], leadId: "morgan" }, { memberIds: ["sam"] }];
 const rep = accessOf({ userId: "avery", role: "rep", rules, teams });
+
+test("a viewer keeps drafts through display changes but loses them when access or identity changes", async () => {
+  const preview = { adminId: "riley", asUserId: "avery", asName: "Avery" };
+  const fields = [{ apiName: "amount", level: "hidden" }, { apiName: "stage", level: "readOnly" }] as const;
+  const view = { ...rep, preview, rules: { deal: { object: "deal", fields: [...fields] } } };
+  const scope = await viewerAccessHash("org", "riley", view);
+  assert.equal(await viewerAccessHash("org", "riley", {
+    ...view, teamOwners: [...view.teamOwners].reverse(), preview: { ...preview, asName: "New name" },
+    rules: { deal: { object: "deal", fields: [...fields].reverse() } },
+  }), scope);
+  assert.notEqual(await viewerAccessHash("other", "riley", view), scope);
+  assert.notEqual(await viewerAccessHash("org", "sam", view), scope);
+  assert.notEqual(await viewerAccessHash("org", "riley", { ...view, teamOwners: ["avery"] }), scope);
+  assert.notEqual(await viewerAccessHash("org", "riley", { ...view, rules: {} }), scope);
+  assert.notEqual(await viewerAccessHash("org", "riley", { ...view, preview: undefined }), scope);
+});
 
 test("the check: who sees which owner's record, and what each role may do", () => {
   const rows: Array<[string, string, string | null, boolean]> = [

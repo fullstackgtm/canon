@@ -14,7 +14,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireUser } from "./lib";
 import { activeRoleIn } from "./lib/membership";
 import type { OwnerScope } from "./lib/objects/listSpec";
-import { accessOf, canSeeRecord, CONFIGURABLE_ROLES, hasOwnerField, hiddenFields, intersectScopes, narrowsReads, ownerScope, permissionOf, refuseNarrowed, unhideableFields, type Access, type ObjectRule, type Role, type RoleKey } from "./lib/access";
+import { accessOf, canSeeRecord, CONFIGURABLE_ROLES, hasOwnerField, hiddenFields, intersectScopes, narrowsReads, ownerScope, permissionOf, refuseNarrowed, unhideableFields, viewerAccessHash, type Access, type ObjectRule, type RoleKey } from "./lib/access";
 import { loadOrgObject } from "./lib/objects/orgDefs";
 import { ID } from "./lib/canon/identity";
 import { STANDARD_OBJECTS } from "./lib/objects/registry";
@@ -377,6 +377,8 @@ export const mine = query({
     const access = await accessFor(ctx, user);
     const objects = Object.keys(STANDARD_OBJECTS);
     return {
+      orgId: user.orgId,
+      scope: await viewerAccessHash(user.orgId, user._id, access),
       role: access.role,
       preview: access.preview ? { asUserId: access.preview.asUserId, asName: access.preview.asName } : null,
       objects: Object.fromEntries(objects.map((o) => [o, permissionOf(access, o)])),
