@@ -11,7 +11,7 @@
  */
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
-import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type QueryCtx } from "./_generated/server";
+import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { getCurrentUser, requireUser, userBelongsToOrg } from "./lib";
@@ -30,11 +30,13 @@ import { orgPipelines } from "./pipelines";
 import { planDealCreate } from "./lib/pipelines";
 import type { ScalarFactValue as FactValue } from "./lib/canon/policy";
 import { normalizeDomain, normalizeEmail } from "./lib/canon/identity";
+import { findEntity } from "./lib/canon/ledger";
+import { mergedAwayEntity } from "./lib/mergedAway";
 import { resubmitUnprocessed, syncPartyBatch, type PartyObject, type PartyValues, type RecordAccountSnapshot, type RecordContactSnapshot } from "./lib/canon/partyLedger";
 import {
   autoMap, cellDomain, classify, classifyDeals, companyCells, dealCreateInput, importColumns, importIdOf, importKeys, IMPORT_ROWS_MAX, matchCompanies,
-  memberNamed, ownerCells, parseCsv, personEmails, readRows, summarize, writeImportRow,
-  type CompanyLink, type DealMatch, type DealOutcome, type ImportMapping, type ImportMatch, type ImportObject, type ImportPreview,
+  importRowIdentity, memberNamed, ownerCells, parseCsv, personEmails, readRows, summarize, writeImportRow,
+  type CompanyLink, type DealMatch, type DealOutcome, type ImportMapping, type ImportMatch, type ImportPreview,
   type ImportWrite, type RegisterCompany, type RowOutcome,
 } from "./lib/objects/csvImport";
 import {
@@ -840,34 +842,91 @@ export const run = internalAction({
   },
 });
 
+type PartyRow = typeof writeRow.type;
+type PartyBatch = ImportScope & {
+  object: PartyObject;
+  importId: string;
+  rows: Array<Extract<PartyRow, { kind: "update" }> | (Extract<PartyRow, { kind: "create" }> & { createOnce?: string })>;
+};
+type PartyTally = Tally & { unprocessed: number[]; streams: Array<{ row: number; streamId: string }> };
+
+export async function writePartyBatch(ctx: MutationCtx, a: PartyBatch, access: Access): Promise<PartyTally> {
+  refuseNarrowed(access, "a company or person import");
+  if (access.userId !== a.userId) throw new ConvexError("The import reviewer changed");
+  return persistPartyBatch(ctx, a, access);
+}
+
+async function persistPartyBatch(ctx: MutationCtx, a: PartyBatch, access: Access | null): Promise<PartyTally> {
+  const s = partyStores(ctx);
+  let accountSaved = false;
+  const out: PartyTally = { created: 0, updated: 0, unchanged: 0, failed: [], unprocessed: [], streams: [] };
+  const { unprocessed } = await syncPartyBatch(a.rows, {
+    hasBudget: () => partySyncHasBudget(ctx),
+    visit: async (row) => {
+      const fail = (message: string) => out.failed.push({ row: row.row, message });
+      const once = row.kind === "create" && row.createOnce;
+      const importId = once ? `${a.importId}.${once}` : a.importId;
+      const outcome: ImportWrite = row.kind === "update"
+        ? { ...row, match: { ...row.match, snapshot: row.match.snapshot as ImportMatch["snapshot"] } }
+        : once ? { ...row, row: 0 } : row;
+      const linked = row.kind === "update" && row.match.stream ? ctx.db.normalizeId("canonEntities", row.match.stream) : null;
+      const entity = linked ? await ctx.db.get(linked) : null;
+      const streamId = entity && entity.orgId === a.orgId && entity.entityType === a.object ? entity._id : undefined;
+      let edit = row.kind === "update";
+      if (access) {
+        if (row.kind === "update") {
+          const { recordId, stream } = row.match;
+          if (!recordId.startsWith(a.object === "account" ? "acc_" : "con_") || (stream !== null && !streamId) || await mergedAwayEntity(ctx, a.orgId, a.object, recordId)) {
+            return fail("The matched record changed. Review it again.");
+          }
+        }
+        const identity = importRowIdentity(a.object, importId, outcome);
+        const found = streamId ?? await findEntity(s.facts, { orgId: a.orgId, ...identity });
+        if (found) {
+          const target = entity ?? await ctx.db.get(found as Id<"canonEntities">);
+          if (!target || target.orgId !== a.orgId || target.entityType !== a.object || target.mergedInto) {
+            return fail("The matched record is no longer available");
+          }
+          const hot = await s.objects.getHotRow(found);
+          if (hot && hot.lifecycle.status !== "active") return fail("The matched record is no longer active");
+          if (once) {
+            if (!hot || target.projectionId !== identity.projectionId) {
+              return fail("A different record matched. Review it again.");
+            }
+            out.unchanged++;
+            out.streams.push({ row: row.row, streamId: found });
+            return;
+          }
+          edit = true;
+        }
+        const message = importWriteError(access, a.object, edit ? "edit" : "create", Object.keys(row.values));
+        if (message) return fail(message);
+      }
+      const res = await writeImportRow(s, { orgId: a.orgId, object: a.object, importId, actorId: a.userId, now: Date.now(), outcome, ...(streamId ? { streamId } : {}) });
+      const problems = res.result.status === "invalid" ? res.result.errors : res.rejected;
+      if (problems.length) return fail(problems.map((p) => p.message).join("; "));
+      if (access && (res.result.status === "conflict" || (once && res.result.status !== "applied"))) {
+        return fail("The record could not be saved. Review it again.");
+      }
+      out.streams.push({ row: row.row, streamId: res.entityId });
+      if (res.result.status === "unchanged") out.unchanged++;
+      else {
+        if (a.object === "account" && res.result.status === "applied") accountSaved = true;
+        out[edit ? "updated" : "created"]++;
+      }
+    },
+  });
+  if (accountSaved) await markOnboardingStep(ctx, a.orgId, "add_records");
+  out.unprocessed = unprocessed.map((r) => r.row);
+  return out;
+}
+
 /** Write up to WRITE_BATCH planned company or person rows. Rows past the transaction's read budget come back to resubmit. */
 export const writeBatch = internalMutation({
   args: { orgId: v.id("organizations"), userId: v.id("users"), object: partyArg, importId: v.string(), rows: v.array(writeRow) },
   handler: async (ctx, a) => {
-    const s = partyStores(ctx);
-    let accountSaved = false;
-    const out = { created: 0, updated: 0, unchanged: 0, failed: [] as Array<{ row: number; message: string }>, unprocessed: [] as number[] };
-    const { unprocessed } = await syncPartyBatch(a.rows, {
-      hasBudget: () => partySyncHasBudget(ctx),
-      visit: async (row) => {
-        const outcome: ImportWrite = row.kind === "create" ? row : { ...row, match: { ...row.match, snapshot: row.match.snapshot as ImportMatch["snapshot"] } };
-        // A register row's stream must be this org's record of this object; otherwise the row is found by its identity.
-        const linked = row.kind === "update" && row.match.stream ? ctx.db.normalizeId("canonEntities", row.match.stream) : null;
-        const entity = linked ? await ctx.db.get(linked) : null;
-        const streamId = entity && entity.orgId === a.orgId && entity.entityType === a.object ? entity._id : undefined;
-        const res = await writeImportRow(s, { orgId: a.orgId, object: a.object, importId: a.importId, actorId: a.userId, now: Date.now(), outcome, ...(streamId ? { streamId } : {}) });
-        const problems = res.result.status === "invalid" ? res.result.errors : res.rejected;
-        if (problems.length) out.failed.push({ row: row.row, message: problems.map((p) => p.message).join("; ") });
-        else if (res.result.status === "unchanged") out.unchanged++;
-        else {
-          if (a.object === "account" && res.result.status === "applied") accountSaved = true;
-          out[row.kind === "create" ? "created" : "updated"]++;
-        }
-      },
-    });
-    if (accountSaved) await markOnboardingStep(ctx, a.orgId, "add_records");
-    out.unprocessed = unprocessed.map((r) => r.row);
-    return out;
+    const { created, updated, unchanged, failed, unprocessed } = await persistPartyBatch(ctx, a, null);
+    return { created, updated, unchanged, failed, unprocessed };
   },
 });
 

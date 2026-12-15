@@ -665,6 +665,15 @@ export type ImportWrite =
   | { kind: "create"; row: number; key: string | null; values: PartyValues }
   | { kind: "update"; row: number; key: string; values: PartyValues; match: ImportMatch };
 
+export function importRowIdentity(object: PartyObject, importId: string, outcome: ImportWrite) {
+  const recordId = outcome.kind === "update" ? outcome.match.recordId : undefined;
+  const ids = object === "account" ? accountExternalIds({ domain: outcome.key, recordId }) : contactExternalIds({ email: outcome.key, recordId });
+  return {
+    projectionId: recordId ?? `csv:${importId}:${outcome.row}`,
+    externalIds: [...ids, { provider: `csv:${importId}`, externalId: String(outcome.row) }],
+  };
+}
+
 /**
  * Write one row to its record's stream. A matched row with a stream lands
  * there (`streamId`, checked by the caller); a matched unworked row is
@@ -677,12 +686,10 @@ export async function writeImportRow(
 ): Promise<PartyWriteResult & { entityId: string }> {
   const o = a.outcome;
   const ref = `csv:${a.importId}:${o.row}`;
-  const recordId = o.kind === "update" ? o.match.recordId : undefined;
-  const ids = a.object === "account" ? accountExternalIds({ domain: o.key, recordId }) : contactExternalIds({ email: o.key, recordId });
   const label = a.object === "account" ? o.values.name : o.values.fullName;
   const entityId = a.streamId ?? await ensureEntity(s.facts, {
-    orgId: a.orgId, entityType: a.object, projectionTable: a.object === "account" ? "recordAccounts" : "recordContacts", projectionId: recordId ?? ref,
-    externalIds: [...ids, { provider: `csv:${a.importId}`, externalId: String(o.row) }], ...(typeof label === "string" ? { label } : {}),
+    orgId: a.orgId, entityType: a.object, projectionTable: a.object === "account" ? "recordAccounts" : "recordContacts",
+    ...importRowIdentity(a.object, a.importId, o), ...(typeof label === "string" ? { label } : {}),
   });
   const out = await writeParty(s, {
     orgId: a.orgId, object: a.object, streamId: entityId, now: a.now, values: o.values,
