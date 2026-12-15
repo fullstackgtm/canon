@@ -128,13 +128,23 @@ export type DealCreate = {
 
 const isOneOf = <T extends string>(list: readonly T[], value: string): value is T => (list as readonly string[]).includes(value);
 
+export function dealCloseDateError(value: string): string | null {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    const [year, month, day] = value.split("-").map(Number);
+    const date = new Date(Date.UTC(year, month - 1, day));
+    if (date.toISOString().slice(0, 10) === value) return null;
+  }
+  return "Close date is a date (YYYY-MM-DD)";
+}
+
 /** Parse a new deal against the org's pipelines. The stage must be an active stage of the chosen pipeline. */
 export function planDealCreate(pipelines: readonly Pipeline[], input: DealCreateInput): { ok: true; deal: DealCreate; revenueType: RevenueType } | { ok: false; error: string } {
   const name = input.name.trim();
   if (!name || name.length > 200) return { ok: false, error: "A deal needs a name of up to 200 characters" };
   const currency = (input.currency ?? "USD").trim().toUpperCase();
   if (!/^[A-Z]{3}$/.test(currency)) return { ok: false, error: "Currency is a three-letter code, such as USD" };
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.closeDate) || Number.isNaN(Date.parse(input.closeDate))) return { ok: false, error: "Close date is a date (YYYY-MM-DD)" };
+  const dateError = dealCloseDateError(input.closeDate);
+  if (dateError) return { ok: false, error: dateError };
   if (input.amount !== undefined && !(Number.isInteger(input.amount) && input.amount >= 0)) return { ok: false, error: "Amount is a whole number of cents, 0 or more" };
   const dealType = input.dealType ?? "new_business";
   if (!isOneOf(DEAL_TYPES, dealType)) return { ok: false, error: `Deal type is one of ${DEAL_TYPES.join(", ")}` };

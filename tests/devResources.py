@@ -106,15 +106,59 @@ def boat_checks():
         (root / index).write_text("initial")
         scripts = root / "scripts/dev"
         scripts.mkdir(parents=True)
-        (scripts / "boat-run.sh").write_text("exit 75")
+        boat = scripts / "boat-run.sh"
+        boat.write_text('echo "remote $*"')
         (scripts / "verify-build.sh").write_text("touch local-build")
-        env = {"PATH": os.environ["PATH"], "HOME": str(scratch)}
+        (root / "scripts/typecheck.sh").write_text("touch local-typecheck")
+        (scripts / "node-test.mjs").write_text("console.log('local', ...process.argv.slice(2))")
+        env = {"PATH": os.environ["PATH"], "HOME": str(scratch), "CANONCRM_OFFLOAD": "local"}
         subprocess.run([sys.executable, str(RUNNER), "offload", "boat"], cwd=root, env=env, check=True)
-        for mode in ("next", "image"):
-            result = subprocess.run([sys.executable, str(RUNNER), "check", "--kind", "build", "--",
-                                     *runner["VERIFY"], mode], cwd=root, env=env, capture_output=True)
-            assert result.returncode == 1 and b"require Boat" in result.stderr
-            assert not (root / "local-build").exists()
+
+        def check(kind, *args):
+            return subprocess.run([sys.executable, str(RUNNER), "check", "--kind", kind, "--", *args],
+                                  cwd=root, env=env, capture_output=True, text=True)
+
+        tests = ["node", "scripts/dev/node-test.mjs", "--default-concurrency=2", "--"]
+        typecheck = ["bash", "scripts/typecheck.sh"]
+        for kind, command in [("check", typecheck), ("target", typecheck), ("check", ["eslint"]),
+                              ("generate", runner["EXAMPLES"]), ("target", tests + ["sample.ts"]),
+                              ("build", runner["VERIFY"] + ["next"]), ("build", runner["VERIFY"] + ["image"])]:
+            result = check(kind, *command)
+            assert result.returncode == 0 and result.stdout.startswith("remote "), result
+            assert "ignoring CANONCRM_OFFLOAD=local" in result.stderr
+        assert check("check", *typecheck, "--pi-runtime").stdout.startswith("remote ")
+        assert check("check", *typecheck, "--local-reason=stack").returncode == 2
+        assert check("check", *typecheck, "--unknown").returncode == 2
+        assert check("generate", *runner["EXAMPLES"], "--local").returncode == 2
+        assert check("check", "eslint", "--local-reason=stack").returncode == 2
+        result = check("target", *tests, "--local-reason=stack", "sample.ts")
+        assert "local test dependency: stack" in result.stderr
+        assert result.returncode == 0 and result.stdout.strip() == "local --default-concurrency=2 -- sample.ts", result
+        assert check("target", *tests, "--local-reason=unknown", "sample.ts").returncode == 2
+        assert check("target", *tests, "--local-reason=files").returncode == 2
+        assert check("target", *tests, "sample.ts", "--local-reason=stack").returncode == 2
+        assert check("target", *tests, "--local-reason=stack", "--watch").returncode == 2
+        boat.write_text("exit 75")
+        assert check("target", *tests, "sample.ts").returncode == 75
+        assert check("target", *tests, "--local-reason=stack", "sample.ts").stdout.startswith("local ")
+        for kind, command in [("target", typecheck), ("build", runner["VERIFY"] + ["next"]),
+                              ("build", runner["VERIFY"] + ["image"])]:
+            result = check(kind, *command)
+            assert result.returncode == 75 and "Boat unavailable" in result.stderr
+        env["CANONCRM_PREPUSH_ON_BOAT_FAILURE"] = "queue"
+        assert check("check", *typecheck).returncode == 75
+        assert check("build", *runner["VERIFY"], "next").returncode == 75
+        boat.write_text("exit 9")
+        failed = check("target", *typecheck)
+        assert failed.returncode == 9 and "Boat unavailable" not in failed.stderr
+        assert not (root / "local-build").exists() and not (root / "local-typecheck").exists()
+        boat.unlink()
+        assert check("check", *typecheck).returncode == 75
+        (root / "scripts/typecheck.sh").write_text("touch local-typecheck; exit 17")
+        assert check("target", *typecheck).returncode == 17 and (root / "local-typecheck").exists()
+        subprocess.run([sys.executable, str(RUNNER), "offload", "local"], cwd=root, env=env, check=True)
+        assert check("target", *tests, "--local-reason=files", "sample.ts").stdout.startswith("local ")
+        assert check("build", *runner["VERIFY"], "image").returncode == 1
         subprocess.run(["git", "init", "-q"], cwd=root, check=True)
 
         def transfer(action):

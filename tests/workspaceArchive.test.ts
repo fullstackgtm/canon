@@ -5,14 +5,15 @@
  * Rae is workspace A's admin, Avery a rep there, and Bo workspace B's admin.
  */
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { gunzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 import { ARCHIVE_TABLES, entryOf, exported, type ArchiveEntry, type ArchiveScope } from "../convex/lib/workspaceArchive/tables.ts";
-import { exportWorkspace, liveCounts, readArchive, tarFileSink, verifyArchive, type Transport } from "../cli/workspaceArchive.ts";
+import { exportWorkspace, liveCounts, readArchive, tarFileSink, verifyArchive, verifyWorkspace, type Transport } from "../cli/workspaceArchive.ts";
 
 const A = "organizations:a";
 const B = "organizations:b";
@@ -166,6 +167,8 @@ test("only a person who is an admin creates an export key, and the key stops wor
 
 test("an archive file reads back and verifies, and a changed part fails", async () => {
   const db = seedTwoWorkspaces();
+  await db.patch("ledgerEntries:a", { shard: 0, seq: 1 });
+  await db.insert("ledgerEntries", { orgId: A, shard: 1, seq: 1 });
   const { key } = await T.createExportKey.handler(ctxFor(db, identityOf("clerk_admina")), {});
   const dir = mkdtempSync(join(tmpdir(), "canon-archive-"));
   try {
@@ -175,6 +178,11 @@ test("an archive file reads back and verifies, and a changed part fails", async 
     sink.close();
     const files = readArchive(path);
     assert.equal(verifyArchive(files).ok, true);
+    assert.equal((await verifyWorkspace(files)).ledger.status, "clean");
+    await db.insert("ledgerEntries", { orgId: A, shard: 1, seq: 2 });
+    const drift = await verifyWorkspace(files, transport(db, key));
+    assert.equal(drift.ok, false);
+    assert.equal(drift.ledger.status, "clean");
     const part = [...files.keys()].find((p) => p.startsWith("sections/deals/"))!;
     files.set(part, Buffer.from(files.get(part)!).fill(0, 20, 21));
     const checked = verifyArchive(files);
@@ -183,4 +191,69 @@ test("an archive file reads back and verifies, and a changed part fails", async 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+function ledgerArchive(...groups: string[][]) {
+  const files = new Map<string, Buffer>();
+  const parts = groups.map((lines, i) => {
+    const file = `sections/ledgerEntries/${i + 1}.ndjson.gz`;
+    const bytes = gzipSync(lines.join("\n") + "\n");
+    files.set(file, bytes);
+    return { file, rows: lines.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+  });
+  const ledgerEntries = { count: groups.flat().length, parts };
+  files.set("manifest.json", Buffer.from(JSON.stringify({ formatVersion: 1, workspace: { id: A }, sections: { ledgerEntries } })));
+  return files;
+}
+
+test("verify counts all entries at shared positions across parts without exposing archive data or blocking import", async () => {
+  const db = seedTwoWorkspaces();
+  await db.patch("ledgerEntries:a", { shard: 0, seq: 1, object: "task", source: { kind: "import", ref: "private" } });
+  for (const [shard, seq, object, kind] of [
+    [0, 2, "association", "hubspot"], [1, 1, "deal", "user"], [0, 1, "association", "import"],
+    [0, 1, "custom_private", "private"], [0, 2, "__proto__", "constructor"],
+  ]) await db.insert("ledgerEntries", { orgId: A, shard, seq, object, source: { kind, ref: "private" } });
+  const { key } = await T.createExportKey.handler(ctxFor(db, identityOf("clerk_admina")), {});
+  const { rows = [] } = await transport(db, key).page({ section: "ledgerEntries" });
+  const files = ledgerArchive(rows.slice(0, 3), rows.slice(3));
+  const { ledger, ...result } = await verifyWorkspace(files);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result, verifyArchive(files));
+  assert.deepEqual(ledger, {
+    status: "affected", entries: 6, distinctPositions: 3, duplicatePositions: 2, collidingEntries: 5,
+    breakdown: [
+      { object: "other", source: "other", count: 2 }, { object: "association", source: "hubspot", count: 1 },
+      { object: "association", source: "import", count: 1 }, { object: "task", source: "import", count: 1 },
+    ],
+  });
+  files.delete("sections/ledgerEntries/2.ndjson.gz");
+  const missing = await verifyWorkspace(files);
+  assert.equal(missing.ok, false);
+  assert.equal(missing.ledger.status, "inconclusive");
+});
+
+test("a partial or unreadable ledger cannot pass as clean even when hashes and counts match", async () => {
+  const row = JSON.stringify({ orgId: { $ref: "organizations", id: A }, shard: 0, seq: 1 });
+  const { ledger, ok } = await verifyWorkspace(ledgerArchive([row, row], ["{private", row.replace(A, B)]));
+  assert.equal(ok, true);
+  assert.equal(ledger.status, "inconclusive");
+  assert.equal(ledger.collidingEntries, 2);
+  assert.doesNotMatch(JSON.stringify(ledger), /private|organizations:/);
+  const empty = ledgerArchive();
+  assert.equal((await verifyWorkspace(empty)).ledger.status, "clean");
+  empty.set("manifest.json", Buffer.from(JSON.stringify({ formatVersion: 1, workspace: { id: A }, sections: {} })));
+  assert.equal((await verifyWorkspace(empty)).ledger.status, "inconclusive");
+});
+
+test("listing the same part twice cannot manufacture a ledger collision", async () => {
+  const files = ledgerArchive([JSON.stringify({ orgId: { $ref: "organizations", id: A }, shard: 0, seq: 1 })]);
+  const { manifest } = verifyArchive(files);
+  const ledger = manifest.sections.ledgerEntries;
+  ledger.parts.push(ledger.parts[0]);
+  ledger.count++;
+  files.set("manifest.json", Buffer.from(JSON.stringify(manifest)));
+  const result = await verifyWorkspace(files);
+  assert.equal(result.ok, true);
+  assert.equal(result.ledger.status, "inconclusive");
+  assert.equal(result.ledger.duplicatePositions, 0);
 });

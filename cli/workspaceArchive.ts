@@ -7,6 +7,7 @@
  *
  * Node built-ins only.
  */
+import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { closeSync, fstatSync, openSync, readSync, writeSync } from "node:fs";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -367,12 +368,113 @@ export function readArchive(path: string): Map<string, Buffer> {
 
 export type SectionCheck = { section: string; manifest: number; archive: number; live?: number; problems: string[] };
 
-/** Check every part's checksum and row count against the manifest, and with `live`, each section's count against it. */
-export function verifyArchive(files: Map<string, Uint8Array>, live?: Record<string, number>): { manifest: Manifest; checks: SectionCheck[]; ok: boolean } {
+const LEDGER_OBJECTS = ["account", "contact", "deal", "lead", "task", "note", "call", "meeting", "offering", "product", "lineItem", "association"];
+const LEDGER_SOURCES = ["user", "salesforce", "hubspot", "import", "call", "email", "linkedin", "enrichment", "pipeline", "agent_run", "canon_field"];
+const LEDGER_PATH = "sections/ledgerEntries/";
+
+type LedgerBucket = { object: string; source: string; count: number };
+export type LedgerPositionReport = {
+  status: "clean" | "affected" | "inconclusive";
+  entries: number;
+  distinctPositions: number;
+  duplicatePositions: number;
+  collidingEntries: number;
+  breakdown: LedgerBucket[];
+};
+
+const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+
+class LedgerPositions {
+  private readonly parts = new Set<string>();
+  private readonly shards = new Map<number, Map<number, LedgerBucket | null>>();
+  private readonly buckets = new Map<string, LedgerBucket>();
+  private entries = 0;
+  private distinctPositions = 0;
+  private duplicatePositions = 0;
+  private incomplete = false;
+
+  addPart(file: string, lines: string[], workspaceId: string) {
+    if (!file.startsWith(LEDGER_PATH) || this.parts.has(file) || typeof workspaceId !== "string" || !workspaceId) return;
+    this.parts.add(file);
+    for (const line of lines) {
+      let row: unknown;
+      try { row = JSON.parse(line); }
+      catch { this.incomplete = true; continue; }
+      if (!isRecord(row) || !isRecord(row.orgId) || row.orgId.$ref !== "organizations" || row.orgId.id !== workspaceId ||
+          typeof row.shard !== "number" || !Number.isSafeInteger(row.shard) || row.shard < 0 ||
+          typeof row.seq !== "number" || !Number.isSafeInteger(row.seq) || row.seq < 1) {
+        this.incomplete = true;
+        continue;
+      }
+      const object = typeof row.object === "string" && LEDGER_OBJECTS.includes(row.object) ? row.object : "other";
+      const kind = isRecord(row.source) ? row.source.kind : undefined;
+      const source = typeof kind === "string" && LEDGER_SOURCES.includes(kind) ? kind : "other";
+      const key = `${object}/${source}`;
+      const bucket = this.buckets.get(key) ?? { object, source, count: 0 };
+      this.buckets.set(key, bucket);
+      this.entries++;
+      const shard = this.shards.get(row.shard) ?? new Map<number, LedgerBucket | null>();
+      this.shards.set(row.shard, shard);
+      const first = shard.get(row.seq);
+      if (first === undefined) {
+        this.distinctPositions++;
+        shard.set(row.seq, bucket);
+        continue;
+      }
+      if (first !== null) {
+        this.duplicatePositions++;
+        first.count++;
+        shard.set(row.seq, null);
+      }
+      bucket.count++;
+    }
+  }
+
+  report(manifest: Manifest, files: Map<string, Uint8Array>): LedgerPositionReport {
+    const section = manifest.sections.ledgerEntries;
+    const complete = Array.isArray(section?.parts) && typeof manifest.workspace?.id === "string" && manifest.workspace.id.length > 0 &&
+      !this.incomplete && this.entries === section.count && this.parts.size === section.parts.length &&
+      !Array.from(files.keys()).some((file) => file.startsWith(LEDGER_PATH) && !this.parts.has(file));
+    const breakdown = [...this.buckets.values()].filter((b) => b.count > 0)
+      .sort((a, b) => b.count - a.count || a.object.localeCompare(b.object) || a.source.localeCompare(b.source));
+    return {
+      status: !complete ? "inconclusive" : this.duplicatePositions ? "affected" : "clean",
+      entries: this.entries,
+      distinctPositions: this.distinctPositions,
+      duplicatePositions: this.duplicatePositions,
+      collidingEntries: breakdown.reduce((sum, b) => sum + b.count, 0),
+      breakdown,
+    };
+  }
+}
+
+function readManifest(files: Map<string, Uint8Array>): Manifest {
   const raw = files.get("manifest.json");
   if (!raw) throw new Error("Not a Canon workspace archive: it has no manifest.json.");
   const manifest = JSON.parse(Buffer.from(raw).toString("utf8")) as Manifest;
   if (manifest.formatVersion !== FORMAT_VERSION) throw new Error(`Archive format ${manifest.formatVersion} is not one this canon reads (${FORMAT_VERSION}).`);
+  return manifest;
+}
+
+/** Check every part's checksum and row count against the manifest, and with `live`, each section's count against it. */
+export function verifyArchive(files: Map<string, Uint8Array>, live?: Record<string, number>) {
+  return checkArchive(files, readManifest(files), live);
+}
+
+export async function verifyWorkspace(files: Map<string, Uint8Array>, transport?: Transport) {
+  const manifest = readManifest(files);
+  let live: Record<string, number> | undefined;
+  if (transport) {
+    const plan = await transport.plan();
+    if (plan.workspace.id !== manifest.workspace.id) throw new Error("The export key is for a different workspace.");
+    live = await liveCounts(transport);
+  }
+  const positions = new LedgerPositions();
+  const result = checkArchive(files, manifest, live, positions);
+  return { ...result, ledger: positions.report(manifest, files) };
+}
+
+function checkArchive(files: Map<string, Uint8Array>, manifest: Manifest, live?: Record<string, number>, positions?: LedgerPositions) {
   const listed = new Set<string>(["manifest.json"]);
   const checks: SectionCheck[] = [];
   for (const [section, s] of Object.entries(manifest.sections)) {
@@ -383,11 +485,13 @@ export function verifyArchive(files: Map<string, Uint8Array>, live?: Record<stri
       const bytes = files.get(part.file);
       if (!bytes) { problems.push(`${part.file} is missing`); continue; }
       if (sha256(bytes) !== part.sha256) { problems.push(`${part.file} checksum differs`); continue; }
-      let text: string;
-      try { text = inflatePart(bytes).toString("utf8"); }
+      let content: Buffer;
+      try { content = inflatePart(bytes); }
       catch { problems.push(`${part.file} could not be decompressed within the archive limit`); continue; }
-      const rows = text ? text.split("\n").filter(Boolean).length : 0;
+      const lines = content.toString("utf8").split("\n").filter(Boolean);
+      const rows = lines.length;
       if (rows !== part.rows) problems.push(`${part.file} holds ${rows} rows, manifest says ${part.rows}`);
+      else if (positions && section === "ledgerEntries" && isUtf8(content)) positions.addPart(part.file, lines, manifest.workspace?.id);
       archive += rows;
     }
     if (archive !== s.count && !problems.length) problems.push(`parts hold ${archive} rows, manifest says ${s.count}`);
