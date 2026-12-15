@@ -44,6 +44,12 @@ records do not exist for the caller (404), and role checks are the dashboard's
 tokens (`fsgtm_agent_...`) get 403. On a local dev stack a request with no token
 is the demo user; in production it is 401.
 
+For the curl examples, set `BASE` to your trusted Canon URL. Use a private
+editor or secret manager to save a single `Authorization: Bearer <token>`
+header in `~/.canon/record-api.headers` (mode `0600`), replacing `<token>`
+with your credential. Keep the file outside your checkout. curl reads the
+header from the file so the token stays out of command arguments and history.
+
 ## Writes and proposals
 
 Writes call the same Convex functions as the MCP `canon_*` record tools.
@@ -164,20 +170,20 @@ Records come back as `{id, object, version, status, title, values, createdAt, up
 **List.** `filter` repeats, as `field:op:value` with the list view's ops (`eq neq in contains startsWith gt gte lt lte hasAny hasAll empty notEmpty`; list values comma-separated; `empty` and `notEmpty` take no value). A value is typed as its field is: a number for numbers and money (cents), epoch milliseconds or an ISO date and time with a timezone for dates and times (`createdAt`, `updatedAt` included), `YYYY-MM-DD` for dates, `true` or `false` for checkboxes, and text otherwise. A formula or rollup field filters as the type it gives. `sort=field:asc|desc`, `limit` (1 to 200, 50 by default), `cursor` from `nextCursor`, `deleted=true` for archived records. Returns `{data, nextCursor, total}`.
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" \
+curl -H "@$HOME/.canon/record-api.headers" \
   "$BASE/api/v1/records/lead?filter=company:contains:acme&sort=updatedAt:desc&limit=50"
 ```
 
 **Groups.** `GET /api/v1/records/<object>/groups?field=<apiName>` counts the records in each value of one field, as a grouped list does: a picklist, owner, lookup or yes/no field, or a date with `bucket=day|week|month|quarter|year` (month by default; date-times bucket by UTC day). `filter` repeats as in List. Returns `{data: [{key, count, sum}], rows, sum, summed, truncated}`: `sum` is a deal's amount in cents, `key` null holds the records with none, and past 100 groups `truncated` is true. A group's records are a List with its key as a filter. A field the caller's role hides cannot be grouped on.
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/records/lead/groups?field=status"
+curl -H "@$HOME/.canon/record-api.headers" "$BASE/api/v1/records/lead/groups?field=status"
 ```
 
 **Get.** `{data}`. Companies and people use their register id (`acc_...`); others their record id.
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/records/lead/$ID"
+curl -H "@$HOME/.canon/record-api.headers" "$BASE/api/v1/records/lead/$ID"
 ```
 
 **Create.** `201` with `{status, id, version, data}`. A company, person or deal create answers `{status, id}` only. A create is never a proposal: a `source` other than `user` is refused, since agents propose values on records that exist.
@@ -191,7 +197,7 @@ Send an `Idempotency-Key` header (up to 200 characters; a new UUID per create) t
 - A key is your user's in this workspace: another user's same key, or another workspace's, is a different key. It is kept for 24 hours.
 
 ```sh
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+curl -X POST -H "@$HOME/.canon/record-api.headers" -H "Content-Type: application/json" \
   -H "Idempotency-Key: $(uuidgen)" \
   -d '{"values":{"lastName":"Rivera","company":"Acme"}}' "$BASE/api/v1/records/lead"
 ```
@@ -201,20 +207,20 @@ The MCP create tools take the same key as an `idempotencyKey` argument: `canon_c
 **Update.** `PATCH`, only the fields sent change; `null` clears one. Answers as a create does, with `200`; a company or person update answers `{status, id, version}`.
 
 ```sh
-curl -X PATCH -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+curl -X PATCH -H "@$HOME/.canon/record-api.headers" -H "Content-Type: application/json" \
   -d '{"values":{"company":"Acme Inc"},"expectedVersion":3}' "$BASE/api/v1/records/lead/$ID"
 ```
 
 **Delete** archives the record: it leaves lists, search, reports and agents until restored, and nothing is erased. It answers as an update does, with the record as it now is (`status: "deleted"`); archiving an archived record answers `unchanged`. `?expectedVersion=n` is optional, and required for a line item. Companies, people and deals are archived and restored only by admins and managers (403 otherwise). A company or person is archived through the function its own page uses, so the archive shows in its history as the caller's and its Undo is Restore. Get still reads an archived record, with `status: "deleted"`; List leaves it out unless `deleted=true`.
 
 ```sh
-curl -X DELETE -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/records/lead/$ID"
+curl -X DELETE -H "@$HOME/.canon/record-api.headers" "$BASE/api/v1/records/lead/$ID"
 ```
 
 **Restore.**
 
 ```sh
-curl -X POST -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/records/lead/$ID/restore"
+curl -X POST -H "@$HOME/.canon/record-api.headers" "$BASE/api/v1/records/lead/$ID/restore"
 ```
 
 Deal create takes the arguments of `canon_create_deal` in `values`: `name`,
@@ -243,13 +249,13 @@ keeps the survivor's. Merge returns `{mergeId, survivorId}`; undo takes the
 `mergeId`. Dismiss marks a group (2 to 8 ids) as not duplicates.
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/records/account/duplicates"
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+curl -H "@$HOME/.canon/record-api.headers" "$BASE/api/v1/records/account/duplicates"
+curl -X POST -H "@$HOME/.canon/record-api.headers" -H "Content-Type: application/json" \
   -d '{"ids":["acc_1","acc_2"]}' "$BASE/api/v1/records/account/merge/preview"
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+curl -X POST -H "@$HOME/.canon/record-api.headers" -H "Content-Type: application/json" \
   -d '{"survivorId":"acc_1","loserIds":["acc_2"],"picks":{"industry":"acc_2"}}' "$BASE/api/v1/records/account/merge"
-curl -X POST -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/merges/$MERGE_ID/undo"
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+curl -X POST -H "@$HOME/.canon/record-api.headers" "$BASE/api/v1/merges/$MERGE_ID/undo"
+curl -X POST -H "@$HOME/.canon/record-api.headers" -H "Content-Type: application/json" \
   -d '{"ids":["acc_1","acc_3"]}' "$BASE/api/v1/records/account/duplicates/dismiss"
 ```
 
@@ -259,7 +265,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 /api/v1/associations?object=account|contact&id=...` reads a record's links.
 
 ```sh
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+curl -X POST -H "@$HOME/.canon/record-api.headers" -H "Content-Type: application/json" \
   -d '{"op":"link","contactId":"con_1","accountId":"acc_1"}' "$BASE/api/v1/associations"
 ```
 
@@ -268,10 +274,10 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 to the deal if needed.
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/deals/$STREAM/roles"
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+curl -H "@$HOME/.canon/record-api.headers" "$BASE/api/v1/deals/$STREAM/roles"
+curl -X POST -H "@$HOME/.canon/record-api.headers" -H "Content-Type: application/json" \
   -d '{"contactId":"con_1","role":"champion","reason":"ran the pilot"}' "$BASE/api/v1/deals/$STREAM/roles"
-curl -X DELETE -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/deals/$STREAM/roles/con_1"
+curl -X DELETE -H "@$HOME/.canon/record-api.headers" "$BASE/api/v1/deals/$STREAM/roles/con_1"
 ```
 
 **Activities.** One note, task, call or meeting about several records; the
@@ -280,7 +286,7 @@ so it shows on every timeline. `201`. `GET
 /api/v1/records/<account|contact|deal>/<id>/activities` reads a timeline.
 
 ```sh
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+curl -X POST -H "@$HOME/.canon/record-api.headers" -H "Content-Type: application/json" \
   -d '{"object":"note","values":{"body":"Intro call"},"targets":[{"object":"account","id":"acc_1"},{"object":"contact","id":"con_1"}]}' "$BASE/api/v1/activities"
 ```
 
@@ -358,11 +364,11 @@ and `id` of its `started` answer: `state` is `running`, `done` or `failed`, and
 answers `404`.
 
 ```sh
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+curl -X POST -H "@$HOME/.canon/record-api.headers" -H "Content-Type: application/json" \
   -d '{"args":{"contactId":"con_1","role":"champion"}}' "$BASE/api/v1/records/deal/$STREAM/methods/setRole"
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+curl -X POST -H "@$HOME/.canon/record-api.headers" -H "Content-Type: application/json" \
   -d '{"args":{}}' "$BASE/api/v1/records/deal/$STREAM/methods/regenerateState"
-curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/jobs/dealState/$STREAM"
+curl -H "@$HOME/.canon/record-api.headers" "$BASE/api/v1/jobs/dealState/$STREAM"
 ```
 
 ## OpenAPI
@@ -402,7 +408,7 @@ service, not this API.
 To generate a typed client, run a generator against either document:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/openapi.json" > canon.json
+curl -H "@$HOME/.canon/record-api.headers" "$BASE/api/v1/openapi.json" > canon.json
 npx openapi-typescript canon.json -o canon.d.ts
 ```
 

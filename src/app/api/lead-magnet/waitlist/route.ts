@@ -1,7 +1,8 @@
 import { ConvexError } from "convex/values";
 import { z } from "zod";
-import { api } from "../../../../../convex/_generated/api";
-import { plainConvexClient, rateLimit, tooManyRequests } from "../../cli/_lib";
+import { api } from "../../../../../convex/_generated/api.js";
+import { readBoundedJson } from "../../../../lib/readBoundedJson.ts";
+import { plainConvexClient, rateLimit, tooManyRequests } from "../../cli/_lib.ts";
 
 export const runtime = "nodejs";
 const input = z.object({
@@ -13,8 +14,10 @@ const input = z.object({
 });
 export async function POST(request: Request) {
   if (!rateLimit(request, "/api/lead-magnet/waitlist", 5, 3600000)) return tooManyRequests();
+  const body = await readBoundedJson(request, 16 * 1024);
+  if (body instanceof Response) return body;
   try {
-    const parsed = input.safeParse(await request.json());
+    const parsed = input.safeParse(body);
     if (!parsed.success)
       return Response.json(
         { error: "Enter a valid work email and research session." },

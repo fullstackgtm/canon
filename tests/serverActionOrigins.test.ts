@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { once } from "node:events";
+import { createServer, get, type RequestListener } from "node:http";
 import { createRequire } from "node:module";
+import { test } from "node:test";
+import { proxyRequest } from "next/dist/server/lib/router-utils/proxy-request.js";
+import { parseUrl } from "next/dist/shared/lib/router/utils/parse-url.js";
 import nextConfig from "../next.config.ts";
+import { configureConvexProxyHeaders } from "../src/lib/convexProxyHeaders.ts";
 import {
   APP_CSP_SOURCE,
   CONVEX_PROXY_CSP,
@@ -88,6 +93,71 @@ test("next.config.ts security headers enforce app-wide CSP, preserve visitor CSP
   assert.equal(bySource.get("/convex/api/storage/:path*")?.["Content-Security-Policy"], STORAGE_SANDBOX_CSP);
   assert.equal(bySource.get("/convex/api/storage/:path*")?.["X-Content-Type-Options"], "nosniff");
   assert.equal(bySource.get("/convex-site/modules/file")?.["Content-Security-Policy"], STORAGE_SANDBOX_CSP);
+});
+
+test("self-hosted Convex responses keep their security policy through Next's HTTP proxy", async (t) => {
+  const serve = async (handler: RequestListener) => {
+    const server = createServer(handler).listen(0, "127.0.0.1");
+    t.after(() => { server.close(); });
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    return `http://127.0.0.1:${address.port}`;
+  };
+  const api = await serve((request, response) => {
+    response.setHeader("Content-Type", "application/json");
+    if (request.method === "POST") request.pipe(response);
+    else response.end("body");
+  });
+  const site = await serve((_, response) => {
+    response.setHeader("Content-Security-Policy", "form-action 'self'");
+    response.setHeader("Referrer-Policy", "no-referrer");
+    response.setHeader("Set-Cookie", ["first=1; HttpOnly", "second=2; SameSite=Lax"]);
+    response.setHeader("X-Frame-Options", "SAMEORIGIN");
+    response.end("body");
+  });
+  const app = await serve((request, response) => {
+    const [, prefix, ...path] = (request.url ?? "").split("/");
+    return proxyRequest(request, response, parseUrl(`${prefix === "convex" ? api : site}/${path.join("/")}`));
+  });
+  t.after(() => configureConvexProxyHeaders(null));
+  configureConvexProxyHeaders({ api, site });
+  configureConvexProxyHeaders({ api, site });
+
+  const query = await fetch(app + "/convex/api/query", { method: "POST", body: "{}" });
+  assert.equal(await query.text(), "{}");
+  assert.equal(query.headers.get("content-security-policy"), "default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
+  assert.equal(query.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(query.headers.get("x-frame-options"), "DENY");
+
+  const csv = { method: "POST", headers: { "Content-Type": "text/csv" }, body: "name\nExample\n" };
+  for (const [path, upload] of [
+    ["/convex/api/storage/upload?ticket=one", csv],
+    ["/convex/api/storage/example", undefined],
+    ["/convex-site/modules/file?token=example", undefined],
+  ] as const) {
+    const file = await fetch(app + path, upload);
+    assert.equal(await file.text(), upload?.body ?? "body");
+    assert.match(file.headers.get("content-security-policy") ?? "", /default-src 'none'; sandbox; frame-ancestors 'none'; base-uri 'none'/);
+    assert.equal(file.headers.get("referrer-policy"), "no-referrer");
+    assert.equal(file.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(file.headers.get("x-frame-options"), "DENY");
+  }
+
+  const form = await fetch(app + "/convex-site/outbound/unsubscribe");
+  assert.equal(await form.text(), "body");
+  assert.match(form.headers.get("content-security-policy") ?? "", /form-action 'self'/);
+  assert.match(form.headers.get("content-security-policy") ?? "", /default-src 'none'/);
+  assert.equal(form.headers.get("referrer-policy"), "no-referrer");
+  assert.deepEqual(form.headers.getSetCookie(), ["first=1; HttpOnly", "second=2; SameSite=Lax"]);
+
+  const [direct] = await once(get(api + "/api/query"), "response");
+  direct.resume();
+  assert.equal(direct.headers["content-security-policy"], undefined);
+  configureConvexProxyHeaders(null);
+  const disabled = await fetch(app + "/convex/api/query");
+  assert.equal(await disabled.text(), "body");
+  assert.equal(disabled.headers.get("content-security-policy"), null);
 });
 
 test("dashboard trial rotates Next's nonce and never configures a report destination", async () => {

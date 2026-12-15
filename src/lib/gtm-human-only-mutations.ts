@@ -9,6 +9,7 @@
  * surface); hosted agents, CLI tokens and agent tokens never reach these.
  */
 export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
+  "api.cliAuth.approve": "a person checks the requesting device and pairing code before granting workspace access",
   "api.claudeAuth.save": "the owner connects their own Claude plan from their signed-in session",
   "api.claudeAuth.disconnect": "the owner removes their Claude setup token from their signed-in session",
   "api.icpChallengeActions.startWithClaude": "a dashboard click spends the signed-in owner's Claude plan",

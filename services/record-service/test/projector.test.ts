@@ -499,7 +499,7 @@ describe("projector with no configured ledger source", () => {
     await ledger.close();
   });
 
-  it("learns where the ledger is from Convex's nudge and pulls with the service's own token", async () => {
+  it("learns the ledger from a nudge and catches up on the first projected reads after restart", async () => {
     const sourceUrl = await ledger.listen();
     ledger.set("o9", "lead", "lead-grace", { lastName: "Hopper" }, 1000);
     const ws = ctx.client.ws("o9");
@@ -509,10 +509,24 @@ describe("projector with no configured ledger source", () => {
     assert.deepEqual((await ws.post("p/lead/list", {})).json.rows.map((r: { id: string }) => r.id), ["lead-grace"]);
 
     await ctx.app.shutdown();
-    ledger.set("o9", "lead", "lead-ada", { lastName: "Lovelace" }, 2000);
+    ledger.set("o9", "deal", "renewal", { name: "Renewal", amount: 12_300, currency: "USD", isClosed: false }, 1500);
     ctx = await startApp({ dataDir: ctx.cfg.dataDir, projector: { pollMs: 0 } });
-    assert.equal((await ctx.client.ws("o9").post("projector/nudge", { wait: true })).status, 200, "a restart remembers the source, so a nudge without one still pulls");
-    assert.deepEqual((await ctx.client.ws("o9").post("p/lead/list", {})).json.rows.map((r: { id: string }) => r.id).sort(), ["lead-ada", "lead-grace"]);
+    const restarted = ctx.client.ws("o9");
+    const beforeReads = ledger.requests;
+    const [list, search, report] = await Promise.all([
+      restarted.post("p/deal/list", { filter: [{ field: "isClosed", op: "eq", value: false }] }),
+      restarted.post("p/search", { q: "Renewal" }),
+      restarted.post("p/deal/aggregate", { measures: [{ fn: "sum", field: "amount" }] }),
+    ]);
+    assert.deepEqual(list.json.rows.map((r: { id: string }) => r.id), ["renewal"]);
+    assert.deepEqual(search.json.hits.map((r: { id: string }) => r.id), ["renewal"]);
+    assert.deepEqual(report.json.total, [12_300]);
+    assert.equal((await restarted.post("p/deal/list")).json.total, 1);
+    assert.equal(ledger.requests - beforeReads, 2, "the reads share one heads check and one tail page");
+
+    ledger.set("o9", "lead", "lead-ada", { lastName: "Lovelace" }, 2000);
+    assert.equal((await restarted.post("projector/nudge", { wait: true })).status, 200, "a restart remembers the source, so a nudge without one still pulls");
+    assert.deepEqual((await restarted.post("p/lead/list")).json.rows.map((r: { id: string }) => r.id).sort(), ["lead-ada", "lead-grace"]);
   });
 });
 

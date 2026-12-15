@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { localSignInDestination } from "@/lib/cliPairing";
 
 export function LocalAuthForm({ setup, invite }: { setup: boolean; invite?: string }) {
   const [error, setError] = useState("");
@@ -22,7 +23,7 @@ export function LocalAuthForm({ setup, invite }: { setup: boolean; invite?: stri
           });
           const result = await response.json();
           if (!response.ok) { setError(result.error || "Sign-in failed"); return; }
-          window.location.assign("/dashboard");
+          window.location.assign(registering ? "/dashboard" : localSignInDestination(new URL(window.location.href)));
         } catch { setError("Could not reach Canon. Try again."); }
         finally { setBusy(false); }
       }}>

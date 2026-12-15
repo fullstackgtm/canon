@@ -213,7 +213,7 @@ export function buildStartingPlan(args: {
     tasks.splice(0, 1, {
       id: "connect_crm",
       label: `Connect ${crm === "salesforce" ? "Salesforce" : "HubSpot"}`,
-      href: "/dashboard/integrations",
+      href: `/dashboard/integrations?selected=${crm}`,
     });
   return {
     archetypes,

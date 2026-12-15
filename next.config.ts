@@ -1,5 +1,5 @@
 import type { NextConfig } from "next";
-import { nextSecurityHeaders, serverActionAllowedOrigins } from "./src/lib/nextSecurityConfig.ts";
+import { nextSecurityHeaders, SELFHOST_CONVEX_ORIGINS, serverActionAllowedOrigins } from "./src/lib/nextSecurityConfig.ts";
 
 const allowedOrigins = serverActionAllowedOrigins(process.env);
 
@@ -8,13 +8,14 @@ const nextConfig: NextConfig = {
   env: { NEXT_PUBLIC_CANON_AUTH: process.env.CANON_AUTH ?? "clerk" },
   output: "standalone",
   async rewrites() {
+    const { api, site } = SELFHOST_CONVEX_ORIGINS;
     return process.env.NEXT_PUBLIC_CANON_SELFHOST === "true" ? [
-      { source: "/convex/api/:version([0-9]+\\.[0-9]+\\.[0-9]+(?:-[a-zA-Z0-9.-]+)?)/sync", destination: "http://127.0.0.1:3210/api/:version/sync" },
-      { source: "/convex/api/storage/:id([a-zA-Z0-9_-]+)", destination: "http://127.0.0.1:3210/api/storage/:id" },
+      { source: "/convex/api/:version([0-9]+\\.[0-9]+\\.[0-9]+(?:-[a-zA-Z0-9.-]+)?)/sync", destination: `${api}/api/:version/sync` },
+      { source: "/convex/api/storage/:id([a-zA-Z0-9_-]+)", destination: `${api}/api/storage/:id` },
       ...["sync", "query", "query_ts", "query_at_ts", "mutation", "action"].map((path) => ({
-        source: `/convex/api/${path}`, destination: `http://127.0.0.1:3210/api/${path}`,
+        source: `/convex/api/${path}`, destination: `${api}/api/${path}`,
       })),
-      { source: "/convex-site/:path*", destination: "http://127.0.0.1:3211/:path*" },
+      { source: "/convex-site/:path*", destination: `${site}/:path*` },
     ] : [];
   },
   experimental: {

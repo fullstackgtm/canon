@@ -150,7 +150,21 @@ type Build = { build: number; def: ResolvedObjectDef; stored: string; signature:
 /** The definition as projection_builds stores it. */
 const storedDef = (def: ResolvedObjectDef) => JSON.stringify(plainObjectDef(def));
 
-type Job = { heads: Heads | "all"; done: Promise<void> };
+const FIRST_READ_WAIT_MS = 1_500;
+const FIRST_READ_RETRY_MS = 5_000;
+
+type Job = { heads: Heads | "all"; done: Promise<void>; readWait?: Promise<void> };
+type Activity = { at: number; initial?: Job | { retryAt: number } | "ready" };
+
+function waitForRead(ws: string, done: Promise<void>): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, FIRST_READ_WAIT_MS).unref();
+    void done.catch((e) => console.error(JSON.stringify({ msg: "projector first read failed", ws, err: String(e).slice(0, 500) }))).finally(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
 
 export class Projector {
   private readonly registry: Registry;
@@ -160,7 +174,7 @@ export class Projector {
   private readonly chains = new Map<string, Promise<unknown>>();
   /** A catch-up waiting to start, which later nudges merge into. */
   private readonly queued = new Map<string, Job>();
-  private readonly lastActive = new Map<string, number>();
+  private readonly active = new Map<string, Activity>();
   private readonly timer: NodeJS.Timeout | null;
   private stopping = false;
   /** Workspaces being removed: their runs stop and new ones are refused. */
@@ -178,9 +192,28 @@ export class Projector {
     return this.source !== null;
   }
 
-  /** Mark a workspace as in use, so the poll keeps it caught up. */
-  touch(ws: string) {
-    this.lastActive.set(ws, Date.now());
+  private touch(ws: string): Activity {
+    const now = Date.now();
+    let activity = this.active.get(ws);
+    if (!activity || (now - activity.at > this.opts.activeMs && !this.chains.has(ws))) {
+      activity = { at: now };
+      this.active.set(ws, activity);
+    }
+    activity.at = now;
+    return activity;
+  }
+
+  /** Share one bounded wait for missed nudges before readers open their snapshots. */
+  async beforeRead(ws: string) {
+    this.checkStopping(ws);
+    const activity = this.touch(ws);
+    const first = activity.initial;
+    if (first === "ready" || !this.source || this.source.ready?.() === false) return;
+    if (first && "retryAt" in first && activity.at < first.retryAt) return;
+    if (!this.registry.exists(ws)) return;
+    const job = first && "done" in first ? first : this.enqueue(ws, activity);
+    await (job.readWait ??= waitForRead(ws, job.done));
+    this.checkStopping(ws);
   }
 
   private serial<T>(ws: string, fn: () => Promise<T>): Promise<T> {
@@ -203,20 +236,31 @@ export class Projector {
     if (!this.source) return Promise.reject(new HttpError(503, "projector not configured"));
     if (this.stopping) return Promise.reject(new HttpError(503, "projector stopping"));
     if (this.paused.has(ws)) return Promise.reject(new HttpError(409, "workspace is being removed"));
-    this.touch(ws);
+    return this.enqueue(ws, this.touch(ws), heads).done;
+  }
+
+  private enqueue(ws: string, activity: Activity, heads?: Heads): Job {
     const waiting = this.queued.get(ws);
     if (waiting) {
       if (!heads) waiting.heads = "all";
       else if (waiting.heads !== "all") for (const [s, seq] of Object.entries(heads)) waiting.heads[s] = Math.max(waiting.heads[s] ?? 0, seq);
-      return waiting.done;
+      return waiting;
     }
     const job = { heads: heads ? { ...heads } : "all" } as Job;
-    job.done = this.serial(ws, () => {
+    job.done = this.serial(ws, async () => {
       this.queued.delete(ws);
-      return this.runCatchUp(ws, job.heads);
+      if (job.heads !== "all" || activity.initial === "ready") return this.runCatchUp(ws, job.heads);
+      activity.initial = job;
+      try {
+        await this.runCatchUp(ws, job.heads);
+        activity.initial = "ready";
+      } catch (e) {
+        activity.initial = { retryAt: Date.now() + FIRST_READ_RETRY_MS };
+        throw e;
+      }
     });
     this.queued.set(ws, job);
-    return job.done;
+    return job;
   }
 
   /** Rebuild one object from the mirror into new tables and swap its view, even if its columns did not change. */
@@ -234,15 +278,13 @@ export class Projector {
   private poll() {
     if (this.source?.ready?.() === false) return;
     const now = Date.now();
-    for (const [ws, at] of this.lastActive) {
-      if (now - at > this.opts.activeMs) {
-        this.lastActive.delete(ws);
+    for (const [ws, activity] of this.active) {
+      if (this.chains.has(ws)) continue;
+      if (now - activity.at > this.opts.activeMs) {
+        this.active.delete(ws);
         continue;
       }
-      if (this.queued.has(ws) || this.chains.has(ws)) continue;
-      this.catchUp(ws).catch((e) => console.error(JSON.stringify({ msg: "projector poll failed", ws, err: String(e).slice(0, 500) })));
-      // catchUp refreshes lastActive; a poll alone must not keep a workspace active forever.
-      this.lastActive.set(ws, at);
+      this.enqueue(ws, activity).done.catch((e) => console.error(JSON.stringify({ msg: "projector poll failed", ws, err: String(e).slice(0, 500) })));
     }
   }
 
@@ -270,7 +312,7 @@ export class Projector {
     this.paused.add(ws);
     try {
       this.queued.delete(ws);
-      this.lastActive.delete(ws);
+      this.active.delete(ws);
       for (let tail = this.chains.get(ws); tail; tail = this.chains.get(ws)) {
         await tail.catch(() => {});
         if (this.chains.get(ws) === tail) this.chains.delete(ws);
@@ -285,6 +327,7 @@ export class Projector {
     const source = this.source!;
     const t0 = performance.now();
     const current = await source.heads(ws);
+    this.checkStopping(ws);
     const target = heads === "all" ? current.heads : heads;
     await this.registry.with(ws, async (w) => {
       const builds = await this.ensureDefs(w, current.defs, await loadBuilds(w));

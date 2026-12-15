@@ -1,15 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
+import { accessOf } from "../convex/lib/access.ts";
 
 const user = { _id: "rep", orgId: "org", role: "other", isActive: true };
-const files = loadConvex(["records.ts", "icps.ts", "companyWebFacts.ts", "dialer.ts"], {
+const lookups: string[] = [];
+const files = loadConvex(["records.ts", "icps.ts", "companyWebFacts.ts", "companySystems.ts", "dialer.ts"], {
   "lib.ts": (r) => ({ ...r, requireUser: async () => user }),
   "lib/dialer/hours.ts": (r) => ({ ...r, callingHoursProblem: () => null }),
   "lib/suppressions/store.ts": (r) => ({ ...r, callerOutreachPurpose: async () => "manual", suppressionFor: async () => ({ voice: { blocked: false } }) }),
   "lib/recordingPolicy.ts": (r) => ({ ...r, readPolicy: async () => ({ callRecording: false }) }),
   "permissions.ts": (r) => ({ ...r, requireWriteAccess: async () => ({ role: user.role, rules: { contact: { edit: user.role === "rep" } } }) }),
-}, { process: { env: { TELNYX_API_KEY: "fake", TELNYX_CONNECTION_ID: "fake" } } });
+}, {
+  process: { env: { TELNYX_API_KEY: "fake", TELNYX_CONNECTION_ID: "fake" } },
+  fetch: async (url: string) => {
+    lookups.push(url);
+    return Response.json({ Status: 3 });
+  },
+});
 function context(tables = {}) {
   const db = memoryDb(tables);
   const scheduled: unknown[] = [];
@@ -28,6 +36,72 @@ test("ICP derivations refuse a full workspace before spending and cap daily rese
   const ctx = context();
   for (let i = 0; i < 20; i++) await files["icps.ts"].reserveDerivation.handler(ctx, { orgId: "org" });
   await assert.rejects(files["icps.ts"].reserveDerivation.handler(ctx, { orgId: "org" }));
+});
+
+test("account reads and polls never start research, including from an old tab", async () => {
+  const domain = "works.example", accountId = "acc_1";
+  const row = { id: accountId, domain, name: "Private Name", employees: 17, ownerId: "rep" };
+  const ctx = context({ fakeRecordAccounts: [{ _id: "a", recordId: accountId, ws: "org", row }] });
+  const member = { role: "rep", userId: "rep" } as const;
+  let access = accessOf(member);
+  const run = async (ref: unknown, args: { rows?: unknown[] }) => {
+    const [, file, fn] = String(ref).split(".");
+    if (fn === "callerContext") return { orgId: "org", access };
+    if (fn === "fakeOverlay") return { rows: args.rows, done: args.rows!.length };
+    if (fn === "heads") return { defs: [] };
+    if (fn === "sourcesForDomain") return [];
+    return files[`${file}.ts`][fn].handler(ctx, args);
+  };
+  const caller = { runQuery: run, runMutation: run };
+  const web = files["companyWebFacts.ts"], crm = files["companySystems.ts"];
+  const request = { accountId, expectedDomain: domain };
+  const usage = () => [ctx.scheduled.length, ctx.db.rows("moduleRateLimits").length, lookups.length];
+  for (const action of ["forAccount", "cachedForAccount"]) {
+    const website = await web[action].handler(caller, { accountId });
+    const systems = await crm[action].handler(caller, { accountId });
+    assert.deepEqual([website.reading, website.facts, systems.systems, ...usage()], [false, null, null, 0, 0, 0]);
+  }
+
+  for (const feature of [web, crm]) {
+    access = accessOf({ ...member, preview: { adminId: "admin", asUserId: "rep", asName: "Rep" } });
+    assert.equal((await feature.cachedForAccount.handler(caller, { accountId })).canResearch, false);
+    await assert.rejects(feature.researchForAccount.handler(caller, request), /preview/);
+    access = accessOf({ role: "rep", userId: "other", rules: [{ object: "account", visibility: "own", unowned: false }] });
+    assert.equal(await feature.cachedForAccount.handler(caller, { accountId }), null);
+    await assert.rejects(feature.researchForAccount.handler(caller, request));
+    access = accessOf({ ...member, rules: [{ object: "account", fields: [{ apiName: "domain", level: "hidden" }] }] });
+    assert.equal(await feature.cachedForAccount.handler(caller, { accountId }), null);
+    await assert.rejects(feature.researchForAccount.handler(caller, request));
+    access = accessOf(member);
+    await assert.rejects(feature.researchForAccount.handler(caller, { ...request, expectedDomain: "changed.example" }));
+  }
+  assert.deepEqual(usage(), [0, 0, 0]);
+
+  access = accessOf({ ...member, rules: [{ object: "account", fields: ["name", "employees"].map((apiName) => ({ apiName, level: "hidden" })) }] });
+  const started = await web.researchForAccount.handler(caller, request);
+  assert.deepEqual([started.reading, started.recordSize.employees], [true, undefined]);
+  await web.researchForAccount.handler(caller, request);
+  const marker = ctx.db.rows("companyWebFactReads")[0];
+  await web.expire.handler(ctx, { domain, startedAt: marker.startedAt });
+  const unavailable = await web.researchForAccount.handler(caller, request);
+  assert.equal(unavailable.reading, false);
+  assert.ok(unavailable.retryAt > Date.now());
+  await ctx.db.patch(ctx.db.rows("companyWebFacts")[0]._id, { fetchedAt: Date.now() - 6 * 60_000 });
+  const investigation = await web.readAndEnsure.handler(ctx, { domain, orgId: "org", refresh: true });
+  assert.equal(investigation.reading, false);
+  const poll = await web.cachedForAccount.handler(caller, { accountId });
+  assert.deepEqual([poll.facts.status, poll.reading, poll.canResearch, ...usage()], ["error", false, true, 2, 1, 0]);
+  assert.equal((await web.researchForAccount.handler(caller, request)).reading, true);
+
+  const checked = await crm.researchForAccount.handler(caller, request);
+  assert.equal(checked.systems.salesforce.verdict, "none");
+  assert.ok(lookups.some((url) => new URL(url).searchParams.get("name") === domain));
+  assert.ok(lookups.every((url) => !url.includes("private")));
+  const before = usage();
+  await ctx.db.patch(ctx.db.rows("companySystems")[0]._id, { probedAt: 0 });
+  assert.equal((await crm.forAccount.handler(caller, { accountId })).systems.probedAt, 0);
+  assert.deepEqual(usage(), before);
+  assert.deepEqual(ctx.db.rows("moduleRateLimits").map((r) => r.count), [2, 1]);
 });
 
 test("website extraction stops quietly at its daily cap and cached reads consume nothing", async () => {

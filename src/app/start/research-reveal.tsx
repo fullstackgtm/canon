@@ -12,6 +12,10 @@ import {
 } from "./research-reveal-state";
 export { CARD_LABELS, isCardId, type CardId } from "./research-reveal-state";
 
+type Presentation =
+  | { screen: ScreenId; mode: "manual" | "tour" }
+  | { screen: "team"; mode: "setup" };
+
 export function useResearchReveal(
   completions: CardId[],
   createdAt: number | undefined,
@@ -19,8 +23,9 @@ export function useResearchReveal(
   events: ResearchEvent[] = [],
 ) {
   const available = availableScreens(completions);
-  const [selection, select] = useState<ScreenId | null>(null);
-  const [tour, setTour] = useState(false);
+  const [presentation, setPresentation] = useState<Presentation | null>(null);
+  const selection = presentation?.screen;
+  const editingSetup = presentation?.mode === "setup";
   const [reduced, setReduced] = useState(true);
   const [elapsed, setElapsed] = useState(0);
   const focusTitle = useRef(false);
@@ -29,7 +34,7 @@ export function useResearchReveal(
       ? selection
       : (available[0] ?? "offer");
   const next = available[available.indexOf(screen) + 1];
-  const touring = tour && !failed && Boolean(next);
+  const touring = presentation?.mode === "tour" && !failed && Boolean(next);
   const pending = !failed && !available.length;
   useEffect(() => {
     if (!pending || createdAt === undefined) return;
@@ -57,8 +62,9 @@ export function useResearchReveal(
     if (!first || selection) return;
     const params = new URLSearchParams(window.location.search);
     const requested = requestedScreen(params.get("phase"));
+    const screen = requested && available.includes(requested) ? requested : first;
     const frame = requestAnimationFrame(() =>
-      select(requested && available.includes(requested) ? requested : first),
+      setPresentation((current) => current ?? { screen, mode: "manual" }),
     );
     return () => cancelAnimationFrame(frame);
   }, [available, first, selection]);
@@ -80,12 +86,11 @@ export function useResearchReveal(
 
   const navigate = useCallback(
     (target: ScreenId) => {
-      setTour(false);
-      if (target === screen) return;
-      focusTitle.current = true;
-      select(target);
+      if (editingSetup) return;
+      focusTitle.current = target !== screen;
+      setPresentation({ screen: target, mode: "manual" });
     },
-    [screen, setTour, select],
+    [editingSetup, screen, setPresentation],
   );
 
   useEffect(() => {
@@ -94,24 +99,28 @@ export function useResearchReveal(
     if (params.get("frozen") === "1") return;
     const timer = window.setTimeout(
       () => {
-        select(next);
+        setPresentation((current) =>
+          current === presentation
+            ? { screen: next, mode: next === "waitlist" ? "manual" : "tour" }
+            : current,
+        );
         if (next === "waitlist") {
           focusTitle.current = Boolean(
             document.activeElement?.closest(".research-actions"),
           );
-          setTour(false);
         }
       },
       (screen === "market" ? 6500 : 5000) / qaSpeed(params.get("speed")),
     );
     return () => clearTimeout(timer);
-  }, [touring, screen, next]);
+  }, [touring, screen, next, presentation]);
 
   function move(key: string) {
     const target = screenForKey(screen, key, available);
     if (target) navigate(target);
   }
   useEffect(() => {
+    if (editingSetup) return;
     const onKey = (event: KeyboardEvent) => {
       if (
         event.defaultPrevented ||
@@ -132,7 +141,7 @@ export function useResearchReveal(
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [available, navigate, screen]);
+  }, [available, editingSetup, navigate, screen]);
   return {
     screen,
     available,
@@ -144,11 +153,21 @@ export function useResearchReveal(
     events,
     touring,
     toggleTour() {
-      if (!touring) select(first);
-      setTour(!touring);
+      if (editingSetup || !first) return;
+      setPresentation(touring ? { screen, mode: "manual" } : { screen: first, mode: "tour" });
     },
     pauseTour() {
-      setTour(false);
+      setPresentation((current) =>
+        current?.mode === "tour"
+          ? { screen: current.screen, mode: "manual" }
+          : current,
+      );
+    },
+    setup: {
+      open: editingSetup,
+      onOpenChange(open: boolean) {
+        setPresentation({ screen: "team", mode: open ? "setup" : "manual" });
+      },
     },
   };
 }

@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useAction } from "convex/react";
 import { api } from "../../../convex/_generated/api";
-import type { WebsiteFactsRead } from "../../../convex/companyWebFacts";
+import { ResearchControls, useCompanyResearch } from "./company-research";
 import { CompanyPeople } from "./company-people";
 
 function Source({ url, children }: { url: string; children: ReactNode }) {
@@ -11,38 +11,26 @@ function Source({ url, children }: { url: string; children: ReactNode }) {
 }
 
 export function CompanyWebFacts({ accountId, onPeopleAdded }: { accountId: string; onPeopleAdded?: () => void }) {
-  const read = useAction(api.companyWebFacts.forAccount);
-  const [state, setState] = useState<WebsiteFactsRead | null>();
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    let current = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    async function load() {
-      try {
-        const next = await read({ accountId });
-        if (!current) return;
-        setState(next);
-        if (next?.reading) timer = setTimeout(() => void load(), 2_000);
-      } catch { if (current) setFailed(true); }
-    }
-    void load();
-    return () => { current = false; clearTimeout(timer); };
-  }, [read, accountId]);
+  const cached = useAction(api.companyWebFacts.cachedForAccount);
+  const research = useAction(api.companyWebFacts.researchForAccount);
+  const lookup = useCompanyResearch(accountId, cached, research);
+  const state = lookup.data;
   const facts = state?.facts;
   const hasFacts = facts && (facts.linkedinUrl || facts.socials.length || facts.addresses.length || facts.founded || facts.domainRegistered || facts.roleFamilies?.length || facts.physicalOperations?.length || facts.locationCount || facts.openRoles || facts.emails.length || facts.staff?.length);
   return (
     <section aria-label="From their website" className="mt-4 border border-border bg-card p-4">
       <h2 className="mb-2 text-sm font-medium">From their website</h2>
-      <CompanyPeople accountId={accountId} websiteReading={state === undefined || Boolean(state?.reading)} onAdded={onPeopleAdded} />
+      <ResearchControls lookup={lookup} checkedAt={facts?.fetchedAt}
+        label={!facts ? "Read public website" : facts.status === "ok" ? "Refresh website facts" : "Retry website read"}
+        pending="Reading the public website…">
+        This uses one daily website read. Canon sends this domain to the company’s site, the RDAP registration service and, when needed, the Wayback Machine. It may read linked job boards.
+        If configured, a model through OpenRouter may receive public team or homepage text to find staff. Model charges may apply.
+      </ResearchControls>
+      <CompanyPeople accountId={accountId} websiteReading={lookup.status === "loading" || lookup.busy} onAdded={onPeopleAdded} />
       {state?.discoverySources?.length ? <div className="mb-4 text-sm"><h3 className="font-medium">Where we found this company</h3>{state.discoverySources.map((source, i) => <blockquote key={i} className="mt-2 border-l-2 border-border pl-3 text-muted-foreground"><Source url={source.url}>Source page</Source><p className="mt-1">{source.quote}</p></blockquote>)}</div> : null}
-      {state?.limitReached && <p role="status" className="mb-2 text-sm text-muted-foreground">Daily website read limit reached. Try again tomorrow.</p>}
-      {failed ? <p className="text-sm text-muted-foreground">We couldn&apos;t load the website facts. Reopen this company to try again.</p>
-        : state === undefined || state?.reading ? <p role="status" className="text-sm text-muted-foreground">Reading their public website…</p>
-        : !state ? <p className="text-sm text-muted-foreground">No public website is available for this company.</p>
-        : !facts && state.limitReached ? null
-        : !facts ? <p className="text-sm text-muted-foreground">Website facts haven&apos;t been read yet.</p>
-        : facts.status === "unreadable" ? <p className="text-sm text-muted-foreground">We couldn&apos;t read this website with a free direct request.</p>
-        : facts.status === "error" ? <p className="text-sm text-muted-foreground">The website read failed. We&apos;ll try again when this read expires.</p>
+      {!facts ? null
+        : facts.status === "unreadable" ? <p className="text-sm text-muted-foreground">The last request could not read this website.</p>
+        : facts.status === "error" ? <p className="text-sm text-muted-foreground">The last website read failed.</p>
         : <>
           {hasFacts ? <ul className="space-y-2 text-sm text-muted-foreground">
             {facts.linkedinUrl && <li><Source url={facts.linkedinUrl}>LinkedIn company profile</Source></li>}
@@ -78,7 +66,6 @@ export function CompanyWebFacts({ accountId, onPeopleAdded }: { accountId: strin
             {facts.staffModelStatus === "failed" && <p className="mt-2 text-xs text-muted-foreground">The additional staff search was unavailable. Names from the page&apos;s structured data are shown when verified.</p>}
           </div>}
           <p className="mt-3 text-xs text-muted-foreground">Pages read: {facts.pages.map((p, i) => <span key={p.kind}>{i > 0 && " · "}<Source url={p.url}>{p.kind === "home" ? "Homepage" : p.kind[0].toUpperCase() + p.kind.slice(1)}</Source></span>)}</p>
-          <p className="mt-2 text-xs text-muted-foreground">Read {new Date(facts.fetchedAt).toLocaleDateString()} · Public website</p>
         </>}
     </section>
   );

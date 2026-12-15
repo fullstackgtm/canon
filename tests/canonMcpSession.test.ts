@@ -48,6 +48,15 @@ for (const revision of ["2026-07-28", "2025-11-25", "2025-06-18"]) test(`streama
     assert.ok(docs.content[0].text.length > 0);
     const play = listed.find((t: { name: string }) => t.name === "canon_deal_play");
     assert.deepEqual(play.annotations, { readOnlyHint: false, destructiveHint: true, openWorldHint: false });
+    for (const name of ["canon_website_facts", "canon_company_systems"]) {
+      const lookup = listed.find((t: { name: string }) => t.name === name);
+      assert.equal(lookup.annotations.openWorldHint, true);
+      for (const action of ["get", "research"]) {
+        await request("tools/call", { name, arguments: { action, args: { accountId: "acc_1", ...(action === "research" ? { expectedDomain: "works.example" } : {}) } } });
+        assert.equal(budgets.at(-1), action === "get" ? "read" : "write");
+        assert.ok(convexCalls.at(-1)!.endsWith(action === "get" ? ":cachedForAccount" : ":researchForAccount"));
+      }
+    }
     assert.match(play.description, /- get \[read\]:/);
     // The retired tools are not listed; a call to one answers with its methods, whatever it is passed, and runs nothing.
     for (const name of Object.keys(RETIRED_TOOLS)) {

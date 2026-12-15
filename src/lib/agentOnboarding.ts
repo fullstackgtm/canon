@@ -10,19 +10,22 @@ export const mcpUrl = (origin: string) => `${origin}/mcp`;
 
 export type AgentClient = { id: string; label: string; steps: { text: string; code?: string }[] };
 
+function pairingSteps(origin: string): AgentClient["steps"] {
+  return [
+    { text: "Use a private terminal with CANON_TOKEN unset so the CLI uses your new login. Choose one of the following methods." },
+    { text: "With Docker Compose, run these commands in the install directory. The host needs no Node installation.", code: "docker compose exec canoncrm npm run canon -- login &&\ndocker compose exec canoncrm npm run canon -- whoami &&\ndocker compose exec canoncrm npm run canon -- mcp-config" },
+    { text: "Without Compose, use a Canon checkout on your computer with Node.js 22.15 or newer.", code: `npm ci &&\nnpm run canon -- login --url ${origin} &&\nnpm run canon -- whoami --url ${origin} &&\nnpm run canon -- mcp-config --url ${origin}` },
+    { text: "Open the link from your terminal. Check the site address and sign in as the owner or a member who can manage API tokens. The agent will act as that member. If the dashboard opens instead, reopen the printed link." },
+    { text: "Compare the code and reported device name with your terminal. Approve only a login you started. Choose Deny if either differs." },
+    { text: "Check the member, role and workspace in whoami. The client setup hides the token. Only the person pairing the device should use --show-token in a private terminal to fill in private client JSON. Keep tokens out of commands, chat, logs and shared files." },
+    { text: `Reconnect your client to ${mcpUrl(origin)} and ask it to call canon_whoami. Check that the same member, role and workspace appear before making changes.` },
+    { text: `Revoke a token at ${origin}/dashboard/cli-auth. Admins can also open Settings > Agents and API > Paired agents.` },
+  ];
+}
+
 export function agentClients(origin: string, paired = LOCAL_AUTH || CONVEX_AUTH): AgentClient[] {
   const url = mcpUrl(origin);
-  if (paired) return [
-    {
-      id: "paired-clients", label: "Claude Code, Cursor or Codex",
-      steps: [
-        { text: "In your Docker Compose install directory, pair this machine. Open the printed link on your computer and approve the code:", code: "docker compose exec canoncrm npm run canon -- login" },
-        { text: "Print setup for your client. This explicitly includes your token, so keep the output private:", code: "docker compose exec canoncrm npm run canon -- mcp-config --show-token" },
-        { text: `Without Compose (Render, Railway or another host), use a Canon checkout on your computer with Node.js 22.15 or newer:`, code: `npm ci\nnpm run canon -- login --url ${origin}\nnpm run canon -- mcp-config --url ${origin} --show-token` },
-        { text: "Apply the setup for your client, reconnect it, then ask it to call canon_whoami. Revoke tokens in Settings > API access." },
-      ],
-    },
-  ];
+  if (paired) return [{ id: "paired-clients", label: "Claude Code, Cursor or Codex", steps: pairingSteps(origin) }];
   return [
     {
       id: "claude-code",
@@ -94,24 +97,19 @@ export function stepPrompt(stepId: string, domain: string | null): string | null
 }
 
 export function selfHostedStarterPrompt(origin: string): string {
-  return `Help me set up our CRM at ${origin}. If Canon tools are missing, have me run docker compose exec canoncrm npm run canon -- login in the install directory, approve pairing at the printed public link as my member, then use docker compose exec canoncrm npm run canon -- mcp-config --show-token privately to configure the client. Without Compose (Render, Railway or another host), use a checkout on my computer with Node.js 22.15 or newer: npm ci, then npm run canon -- login --url ${origin} and npm run canon -- mcp-config --url ${origin} --show-token. Send the paired token as Authorization: Bearer <token> to ${mcpUrl(origin)}. Never put the token in chat or committed files.
+  return `Help me set up our CRM at ${origin}. If Canon tools are missing, point me to ${origin}/auth.md and wait while I pair the device and reconnect the client. I will check the code and requester myself. Never approve a pairing for me or ask for, read or print my credentials.
 
-Call canon_whoami and get_docs first. Ask about our sales process, the records we track, and the fields and pipeline stages we need. Inspect the existing model and list members with canon_members. Propose a small setup before writing anything. After I approve, use canon_data_model to create or edit custom objects, fields and stages, canon_views for useful views, and canon_reports for reports. Data-model changes require an admin member. If Canon holds a change for browser approval, show me the action and the approval link. Wait for my decision, then confirm only the approved request ID with canon_approvals. Propose rules with canon_automations; a person must approve them. If a tool is unavailable, report it rather than claiming the change succeeded. Confirm the resulting setup and explain what remains. Ask before any write I have not approved. Do not invent CRM data.`;
+Call canon_whoami and show me the member, role and workspace. Wait for me to confirm them before you continue. Then call get_docs. Ask about our sales process, the records we track, and the fields and pipeline stages we need. Inspect the existing model and list members with canon_members. Propose a small setup before writing anything. After I approve, use canon_data_model to create or edit custom objects, fields and stages, canon_views for useful views, and canon_reports for reports. Data-model changes require an admin member. If Canon holds a change for browser approval, show me the action and the approval link. Wait for my decision, then confirm only the approved request ID with canon_approvals. Propose rules with canon_automations for a person to approve. Report any unavailable tools. Confirm the resulting setup and explain what remains. Ask before any write I have not approved. Do not invent CRM data.`;
 }
 
 export function selfHostedAuthText(origin: string): string {
+  const instructions = pairingSteps(origin).map(({ text, code }) => code ? `${text}\n\n\`\`\`sh\n${code}\n\`\`\`` : text);
   return `## Connect your agent
 
-In your Docker Compose install directory, run docker compose exec canoncrm npm run canon -- login.
-No Node installation is needed on the host. Open the printed public link on your computer.
-Sign in as the member the agent should act as, check the pairing code and approve it.
-Run docker compose exec canoncrm npm run canon -- mcp-config for client configuration with a placeholder.
-Add --show-token only when you need the real token, and keep that output private.
-The container stores it in /data/canon-cli/credentials.json (0600) in the persistent data volume, so updates preserve it.
-Without Compose (Render, Railway or another host), use a checkout on your computer with Node.js 22.15 or newer: npm ci, then npm run canon -- login --url ${origin} and npm run canon -- mcp-config --url ${origin}.
-Checkout credentials live in ~/.canon/credentials.json, or CANON_HOME/credentials.json when set.
-Send Authorization: Bearer <token> to ${mcpUrl(origin)}. This install uses paired tokens only.
-Call canon_whoami to confirm the member. Permissions follow that member's role.
-Revoke the pairing in Settings > API access. Tokens expire after 90 days.
+${instructions.join("\n\n")}
+
+The client sends Authorization: Bearer <token> to ${mcpUrl(origin)}. This install accepts paired tokens only.
+The CLI stores credentials with mode 0600 in /data/canon-cli/credentials.json on the persistent Compose volume or ~/.canon/credentials.json for a checkout. CANON_HOME overrides the directory.
+Tokens expire after 90 days. Logging out of the CLI only removes the local copy.
 `;
 }

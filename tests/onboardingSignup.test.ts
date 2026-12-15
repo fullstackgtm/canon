@@ -3,7 +3,8 @@ import test from "node:test";
 import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
 import { buildSync } from "esbuild";
-import { createElement, type ReactNode } from "react";
+import { parseHTML } from "linkedom";
+import { act, createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 const require = createRequire(import.meta.url);
@@ -181,7 +182,10 @@ test("lookup failures preserve the invitation for retry without granting signup"
   assert.match(await response.text(), /Try again/);
 });
 
-test("only hosted claims offer Clerk account switching for the wrong identity", () => {
+test("only the verified account can open or claim a hosted invitation", async () => {
+  const { window, document } = parseHTML("<html><body></body></html>");
+  Object.assign(globalThis, { window, document, IS_REACT_ACT_ENVIRONMENT: true });
+  const { createRoot } = await import("react-dom/client");
   const source = buildSync({
     entryPoints: ["src/app/start/[token]/claim/page.tsx"],
     bundle: true,
@@ -192,15 +196,31 @@ test("only hosted claims offer Clerk account switching for the wrong identity", 
     packages: "external",
     external: ["*/convex/_generated/api", "@/*"],
   }).outputFiles[0].text;
-  function wrongAccount(mode: string) {
+  const back = `/start/${token}/claim`;
+  const landing = "/dashboard/accounts?segment=best";
+  async function visit({
+    mode = "clerk", claimed = false, allowed = false, orgId = "org",
+  }: {
+    mode?: string;
+    claimed?: boolean;
+    allowed?: boolean | "pending";
+    orgId?: string | null;
+  }) {
+    let signedIn = true;
+    const actions: string[] = [];
+    const router = { replace: (href: string) => actions.push(href) };
+    const claim = async () => {
+      actions.push("claim");
+      return { redirect: landing };
+    };
     const stubs: Record<string, unknown> = {
       "next/navigation": {
         useParams: () => ({ token }),
-        useRouter: () => ({}),
+        useRouter: () => router,
       },
-      "next/link": ({ children }: { children: ReactNode }) => children,
+      "next/link": ({ children, href }: { children: ReactNode; href: string }) => createElement("a", { href }, children),
       "@/components/crm/use-auth-state": {
-        useAuthState: () => ({ isAuthenticated: true }),
+        useAuthState: () => ({ isAuthenticated: signedIn }),
       },
       "@/lib/authMode": {
         CONVEX_AUTH: mode === "convex",
@@ -208,15 +228,34 @@ test("only hosted claims offer Clerk account switching for the wrong identity", 
       },
       "@/lib/utils": {},
       "@clerk/nextjs": {
+        useAuth: () => {
+          assert.equal(allowed, true, "Provisioning requires verified access");
+          return { orgId };
+        },
+        useOrganizationList: () => ({
+          isLoaded: true,
+          userMemberships: { data: [] },
+          createOrganization: () => {
+            actions.push("create");
+            return { id: "new" };
+          },
+          setActive: () => actions.push("activate"),
+        }),
         useClerk: () => {
           assert.equal(mode, "clerk");
-          return {};
+          return {
+            signOut: ({ redirectUrl }: { redirectUrl: string }) => {
+              actions.push(redirectUrl);
+              signedIn = false;
+            },
+          };
         },
       },
       "convex/react": {
-        useMutation: () => () => {},
+        useMutation: () => claim,
         useQuery: (key: string) =>
-          key === "get" ? { invited: true, status: "ready" } : false,
+          key === "get" ? { invited: true, claimed, status: "ready" }
+            : allowed === "pending" ? undefined : allowed,
       },
     };
     const compiled = { exports: {} as { default: () => ReactNode } };
@@ -229,9 +268,31 @@ test("only hosted claims offer Clerk account switching for the wrong identity", 
           ? { api: { researchSessions: { get: "get" } } }
           : (stubs[id] ?? require(id)),
     });
-    return renderToStaticMarkup(createElement(compiled.exports.default));
+    const element = document.createElement("div");
+    const root = createRoot(element);
+    const render = () => act(async () => root.render(createElement(compiled.exports.default)));
+    try {
+      await render();
+      if (allowed === false || !orgId) {
+        assert.ok(element.querySelector(`a[href="/start/${token}"]`));
+        await act(async () => { element.querySelector("button")?.click(); });
+      }
+      if (!signedIn) {
+        await render();
+        assert.ok(element.querySelector(`a[href="/sign-in?redirect_url=${encodeURIComponent(back)}"]`));
+        assert.ok(element.querySelector(`a[href="/api/lead-magnet/invite?token=${token}"]`));
+      }
+      return actions;
+    } finally {
+      await act(async () => root.unmount());
+    }
   }
-  assert.match(wrongAccount("clerk"), /Switch account/);
+  for (const claimed of [false, true]) {
+    assert.deepEqual(await visit({ claimed }), [back]);
+    assert.deepEqual(await visit({ claimed, allowed: true }), ["claim", landing]);
+  }
+  assert.deepEqual(await visit({ claimed: true, allowed: "pending" }), []);
+  assert.deepEqual(await visit({ claimed: true, allowed: true, orgId: null }), []);
   for (const mode of ["convex", "local"])
-    assert.doesNotMatch(wrongAccount(mode), /Switch account/);
+    assert.deepEqual(await visit({ mode }), []);
 });

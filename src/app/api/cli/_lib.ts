@@ -1,4 +1,5 @@
 import { trustedClientIp } from "../../../lib/clientIp.ts";
+import { USER_CODE_ALPHABET } from "../../../lib/cliPairing.ts";
 import { signServiceJwt } from "../../../lib/canonServiceJwt.ts";
 import { evidenceSigner } from "../../../lib/moduleEvidence.ts";
 import { createHash, randomBytes } from "node:crypto";
@@ -27,9 +28,6 @@ export function newDeviceCode() {
 export function newCliToken() {
   return `fsgtm_${randomBytes(32).toString("hex")}`;
 }
-
-// Unambiguous alphabet (no 0/O/1/I) for the human-facing pairing code.
-const USER_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
 export function newUserCode() {
   const bytes = randomBytes(8);

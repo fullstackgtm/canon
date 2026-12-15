@@ -1,5 +1,5 @@
 "use node";
-import { siteUrl } from "./lib/siteUrl";
+import { RESEARCH_USER_AGENT } from "./lib/homepageFetch";
 
 import { v } from "convex/values";
 import { internalAction } from "./_generated/server";
@@ -39,7 +39,7 @@ export const extract = internalAction({
           if (Date.now() - startedAt > 120_000) return null;
           const r = await publicHttpGet(url, {
             timeoutMs: 8_000, maxRedirects: 3, maxBytes: 2_000_000,
-            headers: { "User-Agent": `CanonCRM-WebsiteFacts/1 (+${siteUrl()})`, ...(new URL(url).hostname === "rdap.org" ? { Accept: "application/rdap+json, application/json" } : {}) },
+            headers: { "User-Agent": RESEARCH_USER_AGENT, ...(new URL(url).hostname === "rdap.org" ? { Accept: "application/rdap+json, application/json" } : {}) },
           });
           return r.status >= 200 && r.status < 300 ? { text: new TextDecoder().decode(r.body), finalUrl: r.finalUrl } : null;
         },

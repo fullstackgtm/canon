@@ -94,20 +94,28 @@ const relationTools: CanonTool[] = [
       stop: m(api.tamInvestigations.stop, "{ investigationId } -> null (returns unused held credits and opens kept companies for staged review)"),
     },
   ),
-  groupTool(
-    "canon_website_facts",
-    "Facts Canon read from a company's public website, each with the page it came from: LinkedIn URL, social profiles, addresses, founding year (or the first Wayback capture), size clues (RDAP domain registration year, first seen on the web, location count, open roles grouped by field/technician, sales, engineering, operations or other, and physical operations with verbatim website sentences), role mailboxes, and up to 25 staff names with stated titles, source URLs and verbatim quotes. Size clues are evidence, never inferred headcount. recordSize carries only existing private CRM headcount with its record URL; no paid size provider is called. Public website facts are shared across workspaces; suppressed names are excluded. Staff comes only from the team page, or the homepage when no team page is found. staffModelStatus reports complete, skipped-no-key or failed for the additional model extraction. discoverySources contains source URLs and verbatim quotes from this workspace's approved market investigations. Reading a company that has none or whose read is over 90 days old starts a read: call again until reading is false.",
-    {
-      get: a(api.companyWebFacts.forAccount, "{ accountId } -> { domain, reading, facts: { status: \"ok\" | \"unreadable\" | \"error\", pages, linkedinUrl?, socials, addresses, founded?, locationCount?, openRoles?, domainRegistered?, roleFamilies?, physicalOperations?, emails, staff?, staffModelStatus?, fetchedAt } | null, recordSize?: { employees?, url }, discoverySources?: [{ kind, url, quote }] } | null (null: no readable company or no domain)"),
-    },
-  ),
-  groupTool(
-    "canon_company_systems",
-    "Whether a company runs Salesforce or HubSpot, read for free from public DNS (email sender lists and signing keys, website hosting) and the Salesforce sign-in address guessed from its domain and name. Each vendor has a verdict: confirmed (two independent clues, or a sign-in page that redirects to the company's own login), likely (one clue; a guessed sign-in address can belong to another company with the same name), none, or unknown (a lookup failed). Signals carry the DNS name or URL read and the verbatim record. Shared across workspaces; a read is kept 30 days, one with failed lookups 1 day. Reading a company with no fresh read probes it first.",
-    {
-      get: a(api.companySystems.forAccount, "{ accountId } -> { domain, systems: { probedAt, salesforce: { verdict, orgId?, signals }, hubspot: { verdict, portalId?, signals }, errors } | null, limitReached? } | null (null: no readable company or no domain)"),
-    },
-  ),
+  {
+    ...groupTool(
+      "canon_website_facts",
+      "Use get for saved website facts and research only when the member requests an external read. If facts are missing or stale, check canResearch and use the domain returned by get as expectedDomain. Poll get while reading is true. Facts include source pages for LinkedIn URL, social profiles, addresses, founding year (or the first Wayback capture), size clues (RDAP domain registration year, first seen on the web, location count, open roles grouped by field/technician, sales, engineering, operations or other, and physical operations with verbatim website sentences), role mailboxes, and up to 25 staff names with stated titles, source URLs and verbatim quotes. Size clues are evidence, never inferred headcount. recordSize carries only existing private CRM headcount with its record URL; no paid size provider is called. Public website facts are shared across workspaces; suppressed names are excluded. Staff comes only from the team page, or the homepage when no team page is found. staffModelStatus reports complete, skipped-no-key or failed for the additional model extraction. discoverySources contains source URLs and verbatim quotes from this workspace's approved market investigations. Complete reads can be refreshed after 90 days. After an unavailable read, retryAt gives the earliest retry time in epoch milliseconds.",
+      {
+        get: readAction(api.companyWebFacts.cachedForAccount, "{ accountId } -> { domain, reading, canResearch, retryAt?, facts: { status: \"ok\" | \"unreadable\" | \"error\", pages, linkedinUrl?, socials, addresses, founded?, locationCount?, openRoles?, domainRegistered?, roleFamilies?, physicalOperations?, emails, staff?, staffModelStatus?, fetchedAt } | null, recordSize?: { employees?, url }, discoverySources?: [{ kind, url, quote }] } | null (null: no readable company or no domain)"),
+        research: a(api.companyWebFacts.researchForAccount, "{ accountId, expectedDomain: domain from get } -> same as get, plus limitReached? (uses a daily website read. Sends the domain to the site, RDAP and sometimes the Wayback Machine. May read linked job boards and send public team or homepage text to a model via OpenRouter for staff extraction, which can incur charges.)"),
+      },
+    ),
+    openWorldHint: true,
+  },
+  {
+    ...groupTool(
+      "canon_company_systems",
+      "Use get for saved CRM signals and research only when the member requests an external check. If results are missing or stale, check canResearch and use the domain returned by get as expectedDomain. Each vendor has a verdict: confirmed (two independent clues, or a sign-in page that redirects to the company's own login), likely (one clue; a guessed sign-in address can belong to another company with the same name), none, or unknown (a lookup failed). Signals carry the DNS name or URL read and the verbatim record. Public results are shared across workspaces. A member can refresh them after 30 days, or one day after a failed lookup. retryAt gives the earliest retry time in epoch milliseconds.",
+      {
+        get: readAction(api.companySystems.cachedForAccount, "{ accountId } -> { domain, canResearch, retryAt?, systems: { probedAt, salesforce: { verdict, orgId?, signals }, hubspot: { verdict, portalId?, signals }, errors } | null, limitReached? } | null (null: no readable company or no domain)"),
+        research: a(api.companySystems.researchForAccount, "{ accountId, expectedDomain: domain from get } -> same as get (uses a daily CRM check. Sends the domain and Salesforce hostnames derived from the company name and domain to Cloudflare DNS. May visit the corresponding public Salesforce sign-in pages.)"),
+      },
+    ),
+    openWorldHint: true,
+  },
   groupTool(
     "canon_deal_play",
     "A deal's play: the control plane for working a large account (docs/deal-plays.md). get returns the brief, its cited evidence, the decision window, the account map with each person's thread (untouched, waiting, replied, engaged, quiet), the outreach plan (steps a touch completed are marked) and the keeper's flags with a proposed step for each. Write research you did with add_items: give each fact a sourceUrl and a quote copied exactly from that page, and Canon marks it verified when the quote is there. Persona, angle, why-now and the alpha are hypotheses. A deal is named by its stream id; roles are set with canon_call (deal.setRole). Channels: linkedin, email, call, meeting, task, other. Item kinds: timeline, signal, competitor, risk, gap, discovery.",

@@ -10,6 +10,7 @@ import { join, relative } from "node:path";
 import test from "node:test";
 import type { ProviderCapability } from "../modules/kernel/providers.ts";
 import { PROVIDERS } from "../convex/lib/providers/registry.ts";
+import { RESEARCH_USER_AGENT } from "../convex/lib/homepageFetch.ts";
 
 const ROOT = join(import.meta.dirname, "..");
 
@@ -92,6 +93,24 @@ function callSites(): Map<string, Entry[]> {
   }
   return found;
 }
+
+test("public research identifies the product without the installation's address", () => {
+  assert.match(RESEARCH_USER_AGENT, /^CanonCRM\/\d+(?:\.\d+)*$/);
+  const research: string[] = [];
+  for (const file of sources("convex")) {
+    const code = readFileSync(join(ROOT, file), "utf8");
+    if (!/\bpublicHttpGet\(/.test(code)) continue;
+    assert.doesNotMatch(code, /\bsiteUrl\(|\b(?:NEXT_PUBLIC_)?SITE_URL\b/, file);
+    for (const header of code.matchAll(/["']user-agent["']\s*:\s*([^,}\n]+)/gi)) {
+      if (header[1].trim() === "RESEARCH_USER_AGENT") research.push(file);
+      else assert.match(header[1].trim(), /^"[\w-]+\/\d+ \(\+https:\/\/github\.com\/fullstackgtm\/[\w-]+\)"$/, file);
+    }
+  }
+  assert.deepEqual(research.sort(), [
+    "convex/companyWebFactsFetch.ts", "convex/marketSourcesSearch.ts", "convex/researchAgentActions.ts",
+    "convex/signalActions.ts", "convex/tamFetch.ts", "convex/tamInvestigationWorker.ts",
+  ]);
+});
 
 test("every provider call site in convex/ is in the census, and every census row still is one", () => {
   const sites = callSites();

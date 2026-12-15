@@ -17,6 +17,7 @@ import { availableDraft } from "../research-scene-model";
 import { OutreachConnector, ResearchScene } from "../research-scene";
 import { SCREENS, type ScreenId } from "../research-reveal-state";
 import { ActivityLine, StepFeedback, narration } from "../research-engagement";
+import { ResearchSetup } from "../research-setup";
 import {
   BrandImage,
   CompanyStage,
@@ -37,7 +38,7 @@ const DESCRIPTIONS: Record<ScreenId, string> = {
   offer: "What your website says you sell, in your own words.",
   market: "Companies that match your buyers, and a sample sorted into segments.",
   buyers: "The companies and roles your website points to.",
-  team: "What your website, pricing page and job posts show about how you sell.",
+  team: "Review the public findings and adjust your CRM or seller count.",
   plan: "A point of view on positioning, with the quotes behind it.",
   waitlist:
     "Canon opens by invitation. Join the waitlist and we’ll open your workspace with this research.",
@@ -69,7 +70,8 @@ function SessionProgress({ token }: { token: string }) {
       ? ["market" as const]
       : []),
     ...(session?.icp ? ["buyers" as const] : []),
-    ...(session?.teamShape ||
+    ...(session?.status === "ready" ||
+    session?.teamShape ||
     session?.events.some((event) => event.kind === "team")
       ? ["team" as const]
       : []),
@@ -182,7 +184,11 @@ function SessionProgress({ token }: { token: string }) {
             </div>
           )}
         </header>
-        <div className="research-app" onFocusCapture={flow.pauseTour}>
+        <div
+          className="research-app"
+          onFocusCapture={flow.pauseTour}
+          onPointerDownCapture={flow.pauseTour}
+        >
           <nav className="research-rail" aria-label="Research stages">
             <ol>
               {SCREENS.map((id, index) => (
@@ -225,8 +231,9 @@ function SessionProgress({ token }: { token: string }) {
               className="research-stage-layout"
               onTouchStart={(event) => {
                 if (
-                  event.target instanceof HTMLElement &&
-                  event.target.closest("input,textarea,select,button,a,summary")
+                  flow.setup.open ||
+                  (event.target instanceof Element &&
+                    event.target.closest("input,textarea,select,button,a,summary,[role=dialog]"))
                 ) {
                   touch.current = null;
                   return;
@@ -237,7 +244,7 @@ function SessionProgress({ token }: { token: string }) {
                 };
               }}
               onTouchEnd={(event) => {
-                if (!touch.current) return;
+                if (!touch.current || flow.setup.open) return;
                 const dx = event.changedTouches[0].clientX - touch.current.x;
                 const dy = event.changedTouches[0].clientY - touch.current.y;
                 if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.5)
@@ -288,7 +295,10 @@ function SessionProgress({ token }: { token: string }) {
                           <BuyersStage session={session} compact={compact} />
                         )}
                         {screen === "team" && (
-                          <TeamStage session={session} compact={compact} />
+                          <div className="research-sections research-team">
+                            <ResearchSetup session={session} {...flow.setup} />
+                            <TeamStage session={session} compact={compact} />
+                          </div>
                         )}
                         {screen === "plan" && (
                           <PositioningStage session={session} compact={compact} />

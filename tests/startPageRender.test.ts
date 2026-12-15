@@ -154,6 +154,7 @@ function render(screen: ScreenId, invited = false, snapshot?: object) {
       CARD_LABELS,
       useResearchReveal: () => ({
         screen,
+        setup: { open: false },
         available: [...CARD_IDS, "waitlist"],
         revealed: CARD_IDS,
         reduced: true,
@@ -178,13 +179,12 @@ function render(screen: ScreenId, invited = false, snapshot?: object) {
     "next/navigation": { useParams: () => ({ token: "test" }) },
     "convex/react": { useQuery: () => snapshot ?? session, useMutation: () => () => {} },
     "@/components/ui/dialog": {
-      Dialog: ({ open, children }: { open: boolean; children?: ReactNode }) =>
-        open ? children : null,
-      DialogContent: childrenOnly,
+      Dialog: childrenOnly,
+      DialogTrigger: childrenOnly,
+      DialogContent: () => null,
       DialogTitle: childrenOnly,
       DialogDescription: childrenOnly,
     },
-    "../../../../convex/_generated/api": { api: { researchSessions: {} } },
   };
   const compiled = { exports: {} as { default: ComponentType } };
   runInNewContext((snapshot ? live : built).outputFiles[0].text, {
@@ -192,7 +192,9 @@ function render(screen: ScreenId, invited = false, snapshot?: object) {
     exports: compiled.exports,
     URL,
     require: (id: string) =>
-      Object.hasOwn(stubs, id) ? stubs[id] : require(id),
+      id.endsWith("/convex/_generated/api")
+        ? { api: { researchSessions: {} } }
+        : Object.hasOwn(stubs, id) ? stubs[id] : require(id),
   });
   return renderToStaticMarkup(createElement(compiled.exports.default));
 }

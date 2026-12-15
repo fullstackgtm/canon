@@ -3,7 +3,7 @@ import { ConvexError, v } from "convex/values";
 import { can, refusal } from "./lib/capabilities";
 import { action, internalMutation, internalQuery, mutation, query, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { getCurrentUser, requireUser, withRole } from "./lib";
+import { agentClientOf, getCurrentUser, requireUser, withRole } from "./lib";
 import { credentialMember } from "./lib/membership";
 import { Id } from "./_generated/dataModel";
 
@@ -76,7 +76,7 @@ export const start = internalMutation({
       deviceCodeHash: args.deviceCodeHash,
       userCode: args.userCode,
       status: "pending",
-      requesterLabel: args.requesterLabel?.slice(0, 120),
+      requesterLabel: args.requesterLabel?.trim().slice(0, 120) || undefined,
       provider: args.provider,
       createdAt: now,
       expiresAt: now + ttlMs,
@@ -92,10 +92,8 @@ export const start = internalMutation({
 export const describe = query({
   args: { userCode: v.string() },
   handler: async (ctx, args) => {
-    // Only the people who can approve (authenticated admins/managers) may see
-    // the requester details — never an anonymous caller holding a user code.
     const user = await getCurrentUser(ctx);
-    if (!user || !can(user, "tokens.manage")) return null;
+    if (!user || !can(user, "tokens.manage") || await agentClientOf(ctx)) return null;
     const requests = await ctx.db
       .query("cliAuthRequests")
       .withIndex("by_userCode", (q) => q.eq("userCode", args.userCode.trim().toUpperCase()))
@@ -106,7 +104,10 @@ export const describe = query({
     );
     if (!request) return null;
     return {
-      requesterLabel: request.requesterLabel ?? "unknown device",
+      requestId: request._id,
+      userCode: request.userCode,
+      provider: request.provider ?? null,
+      requesterLabel: request.requesterLabel?.trim() || "unknown device",
       createdAt: request.createdAt,
     };
   },
@@ -207,22 +208,21 @@ export const claim = mutation({
 
 export const approve = mutation({
   args: {
+    requestId: v.optional(v.id("cliAuthRequests")),
     userCode: v.string(),
     decision: v.union(v.literal("approved"), v.literal("denied")),
   },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
     if (!can(user, "tokens.manage")) throw new ConvexError(refusal("tokens.manage"));
-    const requests = await ctx.db
-      .query("cliAuthRequests")
-      .withIndex("by_userCode", (q) => q.eq("userCode", args.userCode.trim().toUpperCase()))
-      .order("desc")
-      .take(5);
-    const request = requests.find(
-      (candidate) => candidate.status === "pending" && Date.now() <= candidate.expiresAt,
-    );
-    if (!request) {
-      throw new ConvexError("No pending CLI pairing request for that code");
+    if (await agentClientOf(ctx)) throw new ConvexError("Review this request in Canon as a signed-in member.");
+    // Accept the old argument shape only to give stale tabs a useful recovery message.
+    if (!args.requestId) throw new ConvexError("Refresh the pairing page and check the device before deciding.");
+    const code = args.userCode.trim().toUpperCase();
+    const request = await ctx.db.get(args.requestId);
+    if (!request || request.userCode !== code || request.provider !== undefined ||
+        request.status !== "pending" || Date.now() > request.expiresAt) {
+      throw new ConvexError("This pairing request is no longer available. Start a new login.");
     }
     await ctx.db.patch(request._id, {
       status: args.decision,
@@ -251,7 +251,7 @@ export const list = query({
         return {
           _id: token._id,
           userName: owner?.name ?? "Unknown user",
-          requesterLabel: token.requesterLabel ?? null,
+          requesterLabel: token.requesterLabel?.trim() || null,
           createdAt: token.createdAt,
           lastUsedAt: token.lastUsedAt ?? null,
           expiresAt: token.expiresAt ?? null,

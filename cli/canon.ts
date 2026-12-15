@@ -26,6 +26,7 @@ import { httpImportTransport, ImportRefusedError, importWorkspace, printImportRe
 const DEFAULT_URL = "https://canoncrm.com";
 const CALLBACK_PORT = Number(process.env.CANON_CALLBACK_PORT ?? 8976);
 const VERSION = "0.1.0";
+const PAIRED_AGENTS = "Settings > Agents and API > Paired agents";
 
 type Stored = { client?: OAuthClientInformationMixed; tokens?: OAuthTokens; verifier?: string; cliToken?: string };
 type CredentialFile = Record<string, Stored>;
@@ -200,7 +201,8 @@ export async function pairDevice(base: string, io: { fetchImpl?: typeof fetch; o
     if (!response.ok) throw new Error(`${base}${path} answered HTTP ${response.status}.`);
     return (await response.json()) as T;
   };
-  const pairing = await post<Pairing>("/api/cli/auth/start", { requesterLabel: `canon CLI on ${hostname()}` });
+  const requesterLabel = `canon CLI on ${hostname()}`.slice(0, 120);
+  const pairing = await post<Pairing>("/api/cli/auth/start", { requesterLabel });
   const verificationUrl = browserUrl(pairing.verificationUrl);
   const publicUrl = new URL(base);
   if (base !== process.env.CANON_INTERNAL_URL || process.env.SITE_URL) {
@@ -208,7 +210,7 @@ export async function pairDevice(base: string, io: { fetchImpl?: typeof fetch; o
     verificationUrl.hostname = publicUrl.hostname;
     verificationUrl.port = publicUrl.port;
   }
-  log(`Approve this machine in Canon, signed in as the member the CLI will act as:\n  ${verificationUrl.href}\nThe page shows code ${pairing.userCode}.`);
+  log(`Sign in as a member who can manage API tokens. The agent will act as that member.\n  ${verificationUrl.href}\nCompare code ${pairing.userCode} and device "${requesterLabel}" with the page. Approve only the login you started. Deny any mismatch.`);
   open(verificationUrl.href);
   for (const deadline = Date.now() + pairing.expiresInSeconds * 1000; Date.now() < deadline;) {
     await wait(pairing.intervalSeconds * 1000);
@@ -418,23 +420,28 @@ function parseArgs(text: string): Record<string, unknown> {
 
 function mcpConfig(base: string, token: string): string {
   const url = `${base}/mcp`;
-  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-  return `Claude Code:\nclaude mcp add --scope user --transport http canon ${quote(url)} --header ${quote(`Authorization: Bearer ${token}`)}
+  return `Keep tokens out of commands, chat, logs and shared files. Use private user configuration only.
 
-Cursor (~/.cursor/mcp.json), or another client accepting mcpServers JSON:
+Cursor (~/.cursor/mcp.json) and other mcpServers clients
 ${JSON.stringify({ mcpServers: { canon: { url, headers: { Authorization: `Bearer ${token}` } } } }, null, 2)}
 
-Codex (~/.codex/config.toml):
+Claude Code (~/.claude.json)
+Merge the canon entry above into your user mcpServers. Add "type": "http" beside "url".
+
+Codex (~/.codex/config.toml)
+Supply CANON_TOKEN through the private environment that launches Codex.
+
 [mcp_servers.canon]
 url = ${JSON.stringify(url)}
 bearer_token_env_var = "CANON_TOKEN"
-Set CANON_TOKEN in the environment that launches Codex to the paired token.`;
+
+Reconnect your client and call canon_whoami. Check the member, role and workspace before making changes.`;
 }
 
 const USAGE = `canon ${VERSION} — Canon from the command line (talks to <url>/mcp)
 
   canon login [--url <url>]            sign in through the browser (OAuth), or pair with a self-hosted Canon
-  canon mcp-config [--url <url>] [--show-token]   print client setup; tokens hidden by default
+  canon mcp-config [--url <url>] [--show-token]   hide the token unless explicitly included in private JSON
   canon logout [--url <url>]
   canon whoami
   canon deals [--name <text>] [--limit <n>]
@@ -513,21 +520,23 @@ export async function main(argv = process.argv.slice(2)) {
       if (paired) await pairDevice(base);
       const client = await connect(base, { interactive: !paired });
       await client.close();
-      console.log(paired ? `Paired with ${base}. Revoke it in Settings > API access.` : `Signed in to ${base}.`);
-      if (paired) console.log(`Client setup: canon mcp-config --url ${base} (add --show-token to include the token).`);
+      console.log(paired ? `Paired with ${base}. Revoke access in ${PAIRED_AGENTS}.` : `Signed in to ${base}.`);
+      if (paired) console.log("Using the same CLI and URL, run whoami to check your account, then mcp-config for client setup.");
       return;
     }
     case "mcp-config": {
+      const showToken = flags.get("--show-token");
+      if (showToken !== undefined && showToken !== "true") throw new Error("--show-token takes no value. Omit it to hide the token.");
       const token = process.env.CANON_TOKEN ?? readCredentials()[base]?.cliToken;
       if (!token) throw new Error(`No paired token for ${base}. Run canon login --url ${base} first.`);
-      console.log(mcpConfig(base, flags.has("--show-token") ? token : "<token>"));
-      if (!flags.has("--show-token")) console.log(`Token hidden. Stored in ${credentialsPath()} (or supplied by CANON_TOKEN). Use --show-token to include it; keep that output private.`);
+      console.log(mcpConfig(base, showToken ? token : "<token>"));
+      if (!showToken) console.log(`Token hidden. Read from ${credentialsPath()} or CANON_TOKEN. Only use --show-token in a private terminal to fill in the JSON.`);
       return;
     }
     case "logout": {
       const paired = Boolean(readCredentials()[base]?.cliToken);
       updateCredentials(base, () => undefined);
-      console.log(paired ? `Forgot the token for ${base}. It works until you revoke it in Settings > API access.` : `Signed out of ${base}.`);
+      console.log(paired ? `Forgot the token for ${base}. To end access, revoke it in ${PAIRED_AGENTS}.` : `Signed out of ${base}.`);
       return;
     }
     case "whoami":

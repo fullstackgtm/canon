@@ -366,59 +366,80 @@ tunnel open and use its localhost URL instead.
 
 ## Use the canon CLI and MCP clients
 
-The `canon` CLI and other MCP clients reach a self-hosted Canon at `<your URL>/mcp`
-with a paired CLI token. A self-hosted Canon has no OAuth server, so `/mcp` takes
-those tokens only. With `CANON_AUTH=local` or `CANON_AUTH=convex`, pair in your
-Docker Compose install directory. No Node installation is needed on the host:
+With `CANON_AUTH=local` or `CANON_AUTH=convex`, your agent connects to
+`<your URL>/mcp` with a paired token. It acts as the member who approves the
+login. Choose the owner or a member who can manage API tokens.
+
+### Pair from a private terminal
+
+Use one of the following methods. Leave `CANON_TOKEN` unset while pairing.
+If set, it takes precedence over the saved login.
+
+**Docker Compose.** Run these commands in the install directory on the host.
+The container includes Node.js.
 
 ```sh
-docker compose exec canoncrm npm run canon -- login
-docker compose exec canoncrm npm run canon -- whoami
-docker compose exec canoncrm npm run canon -- mcp-config --show-token
+docker compose exec canoncrm npm run canon -- login &&
+docker compose exec canoncrm npm run canon -- whoami &&
+docker compose exec canoncrm npm run canon -- mcp-config
 ```
 
-`login` prints a public link to `/dashboard/cli-auth` and a code. Open the
-link on your computer, sign in as the member the agent should act as, check
-the code and approve it. The CLI stores the token in
-`/data/canon-cli/credentials.json` (mode `0600`) in the persistent volume, so
-container updates preserve it. It never prints the token unless you request
-`mcp-config --show-token`. Keep that output private. It acts with the approving
-member's role.
-
-Without Docker Compose (including Render or Railway), run the CLI from a
-Canon checkout on your own computer with Node.js 22.15 or newer:
+**Without Compose, including Render and Railway.** Use a Canon checkout on
+your computer with Node.js 22.15 or newer. Replace `https://crm.example.com`
+with your install's public URL.
 
 ```sh
-npm ci
-npm run canon -- login --url https://crm.example.com
-npm run canon -- mcp-config --url https://crm.example.com --show-token
+npm ci &&
+npm run canon -- login --url https://crm.example.com &&
+npm run canon -- whoami --url https://crm.example.com &&
+npm run canon -- mcp-config --url https://crm.example.com
 ```
 
-Use your install's public URL. Checkout credentials live in
-`~/.canon/credentials.json`, or `CANON_HOME/credentials.json` when set.
-Set `CANON_URL` to skip `--url`. Inside the container the CLI's public address
-defaults to `SITE_URL`; `CANON_URL` overrides it and `--url` takes precedence.
-`CANON_INTERNAL_URL` changes only the CLI's request address, leaving pairing
-links, credential keys and printed client URLs public. The Compose image sets
-it to `http://127.0.0.1:3000`. If you override the container's `PORT`, set
-`CANON_INTERNAL_URL` to match.
+Open the link printed by `login`. Check the site address before signing in.
+If you land on the dashboard, reopen the printed link. At `/dashboard/cli-auth`,
+compare the code and device name with your terminal. The device supplies its own
+name. **Approve only a login you started and recognize.** Choose **Deny** if
+either detail differs. For a missing or expired request, start a new login.
 
-`mcp-config` prints a Claude Code command, Cursor-compatible `mcpServers` JSON
-and Codex TOML. It hides the token by default and names its credentials file.
-Add `--show-token` to produce configuration with the real token, and put it only
-in your client's private configuration. For Codex, supply the token through
-`CANON_TOKEN` in the environment that starts Codex. Every client sends
-`Authorization: Bearer <token>` to `<your URL>/mcp`. A headless agent sets
-`CANON_TOKEN` instead of using the credentials file. The same token works on the
-record API (`/api/v1`). Client syntax follows the
-[Claude Code documentation](https://code.claude.com/docs/en/mcp),
-[Cursor documentation](https://cursor.com/docs/mcp) and
-[Codex documentation](https://developers.openai.com/codex/mcp).
+After approval, check the member, role and workspace in `whoami`. If any are
+wrong, revoke the pairing and sign in again with the intended account.
 
-**Settings > API access** lists each paired machine. Revoke one there, and its
-next request is refused. Turning a member off on the Team page revokes their
-tokens too. A token expires after 90 days. `canon logout` only forgets the
-token on that machine. Revoke it as well.
+### Connect your MCP client
+
+`mcp-config` shows the public URL and client settings with the token hidden.
+To fill in the private configuration, run just the last command again with
+`--show-token` in a private terminal. Treat its JSON like a password. Keep
+tokens out of command arguments, chat, logs and project files.
+
+- [Cursor](https://cursor.com/docs/mcp) users can merge the `canon` entry into
+  `mcpServers` in `~/.cursor/mcp.json`. Preserve any other servers.
+- For [Claude Code](https://code.claude.com/docs/en/mcp), merge the same entry
+  into `mcpServers` in `~/.claude.json`. Add `"type": "http"` beside `"url"`.
+- For [Codex](https://developers.openai.com/codex/mcp), merge the TOML section
+  into `~/.codex/config.toml`. Use a secret manager to supply only the token
+  through `CANON_TOKEN` in the environment that starts Codex.
+
+Restrict private files to your user (mode `0600`). Reconnect your client and
+ask it to call `canon_whoami`. Check that it reports the same member, role and
+workspace before letting the agent change anything.
+
+### Manage access
+
+Open `/dashboard/cli-auth` to revoke a device. Admins can also open
+**Settings > Agents and API > Paired agents**. Revocation stops every client
+using that token. Turning off a member revokes their tokens too. Tokens expire
+after 90 days. `canon logout` only removes the CLI's local copy. The same token
+also works with the [record API](record-api.md).
+
+The CLI stores credentials with mode `0600` in `/data/canon-cli/credentials.json`
+on the persistent Compose volume or `~/.canon/credentials.json` in a checkout.
+`CANON_HOME` overrides the directory. Keep the volume and its backups private.
+
+Set `CANON_URL` to skip `--url`. Inside the container, the public address
+defaults to `SITE_URL`. `CANON_URL` overrides it and `--url` takes precedence.
+`CANON_INTERNAL_URL` changes only the request address. Pairing links, credential
+keys and client URLs stay public. Compose uses `http://127.0.0.1:3000`.
+If you override the container's `PORT`, set `CANON_INTERNAL_URL` to match.
 
 ## Preserve data and upgrade
 
@@ -513,14 +534,15 @@ Pair your agent's MCP client first, as
 [Use the canon CLI and MCP clients](#use-the-canon-cli-and-mcp-clients) describes.
 Reconnect the client, then paste this prompt into your agent:
 
-> Help me set up our CRM. Call canon_whoami and get_docs first. Ask about our
+> Help me set up our CRM. Call canon_whoami and show me the member, role and
+> workspace. Wait for me to confirm them, then call get_docs. Ask about our
 > sales process, record types, fields and pipeline stages. Inspect the existing
 > model and list members with canon_members. Propose a small setup and ask for
 > approval before writing. After approval, use canon_data_model for custom objects,
 > fields and stages, canon_views for views, and canon_reports for reports.
 > Data-model changes require an admin member. Use canon_automations to propose
 > rules for a person to approve. If a tool is unavailable, report it. Confirm
-> the resulting setup. Do not invent records or include credentials in chat.
+> the resulting setup. Do not invent records or request credentials.
 
 ## Automated outbound email
 

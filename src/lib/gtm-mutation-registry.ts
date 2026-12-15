@@ -25,7 +25,6 @@ export const gtmMutationRegistry = {
   "api.callIntelligence.proposeDealNextStepPatchPlan": api.callIntelligence.proposeDealNextStepPatchPlan,
   "api.callProviders.connect": api.callProviders.connect,
   "api.callProviders.disconnect": api.callProviders.disconnect,
-  "api.cliAuth.approve": api.cliAuth.approve,
   "api.cliAuth.revoke": api.cliAuth.revoke,
   "api.competitive.createCompetitor": api.competitive.createCompetitor,
   "api.competitive.generateFromDeals": api.competitive.generateFromDeals,

@@ -1,5 +1,4 @@
 "use node";
-import { siteUrl } from "./lib/siteUrl";
 
 /**
  * Homepage text for TAM explorer scoring (convex/tam.ts runJob). Cached in
@@ -11,13 +10,13 @@ import { v } from "convex/values";
 import { internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { publicHttpGet } from "../engine/src/publicHttp.ts";
-import { fetchHomepage, MIN_TEXT } from "./lib/homepageFetch";
+import { fetchHomepage, MIN_TEXT, RESEARCH_USER_AGENT } from "./lib/homepageFetch";
 import { SITE_TEXT_CHARS } from "./lib/tam/jevSegments";
 
 const direct = (url: string) =>
   publicHttpGet(url, {
     timeoutMs: 10_000, maxRedirects: 4, maxBytes: 3_000_000,
-    headers: { "User-Agent": `fullstackgtm-tam/1 (+${siteUrl()})` },
+    headers: { "User-Agent": RESEARCH_USER_AGENT },
   }).then((r) => (r.status >= 200 && r.status < 300 ? { text: new TextDecoder().decode(r.body), finalUrl: r.finalUrl } : null)).catch(() => null);
 
 function visibleText(html: string): string {

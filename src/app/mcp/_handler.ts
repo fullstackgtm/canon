@@ -155,7 +155,7 @@ export function createCanonMcpHandler({ clientFor, budgetFor, requestedMode = "a
             title: tool.title,
             // A held dangerous call answers with its pending action, not the tool's own shape.
             outputSchema: tool.risk === "dangerous" || Object.values(tool.actionRisks ?? {}).includes("dangerous") ? undefined : tool.outputSchema && (tool.outputSchema instanceof z.ZodObject ? tool.outputSchema : z.object(tool.outputSchema)),
-            annotations: { readOnlyHint: tool.risk === "read", destructiveHint: tool.risk === "dangerous", openWorldHint: false },
+            annotations: { readOnlyHint: tool.risk === "read", destructiveHint: tool.risk === "dangerous", openWorldHint: tool.openWorldHint ?? false },
           },
           async (args: Record<string, unknown>, ctx: ServerContext) => {
             // The record API's budgets (api/v1/_rateLimit.ts): a paired token shares one budget across /mcp and

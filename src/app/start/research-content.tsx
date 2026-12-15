@@ -433,14 +433,15 @@ export function TeamStage({
   compact: boolean;
 }) {
   const team = session.teamShape;
-  const crm = team ? crmHeadline(team) : null;
-  const motionValue = team?.motion.value ?? "unknown";
-  const motionEvidence = team?.motion.evidence[0];
-  const hiring = team?.hiring.value;
-  const size = team?.sizeBand.value;
-  const modules = session.startingPlan?.modules ?? [];
+  if (!team) return <Unknown>No public team details were available.</Unknown>;
+  const crm = crmHeadline(team);
+  const motionValue = team.motion.value;
+  const motionEvidence = team.motion.evidence[0];
+  const hiring = team.hiring.value;
+  const size = team.sizeBand.value;
   return (
-    <div className="research-sections">
+    <section>
+      <h3>Public findings</h3>
       <dl className="research-facts">
         <div>
           <dt>CRM</dt>
@@ -509,7 +510,7 @@ export function TeamStage({
                   {plural(hiring.sales, "sales role")},{" "}
                   {plural(hiring.cs, "customer role")}
                 </p>
-                {team?.hiring.evidence[0] && (
+                {team.hiring.evidence[0] && (
                   <Source url={team.hiring.evidence[0].url}>
                     Your public job board
                   </Source>
@@ -536,19 +537,7 @@ export function TeamStage({
           </dd>
         </div>
       </dl>
-      {modules.length > 0 && (
-        <section>
-          <h3>Your workspace would start with</h3>
-          <Chips
-            items={modules.map((module) => module.label)}
-            budget={compact ? 48 : 60}
-          />
-        </section>
-      )}
-      <Unknown>
-        Public signals only, not a view of what your team uses day to day.
-      </Unknown>
-    </div>
+    </section>
   );
 }
 

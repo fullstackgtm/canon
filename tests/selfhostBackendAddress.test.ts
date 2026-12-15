@@ -40,5 +40,6 @@ test("the backend's Node actions reach it on its in-container address whatever h
   const calls = [`POST ${backend}/api/actions/query`, `POST ${backend}/api/storage/abc`];
   assert.deepEqual(seen, [...calls, ...calls]);
   const entrypoint = readFileSync("scripts/selfhost/entrypoint.mjs", "utf8");
-  assert.match(entrypoint, /daemon\("Convex", "\/convex\/run_backend\.sh", \[\], backendEnv\(env, /, "the container starts the backend with this environment");
+  assert.match(entrypoint, /daemon\("Convex", "\/convex\/run_backend\.sh", \["--interface", "127\.0\.0\.1"\],\s*backendEnv\(env, /,
+    "the container starts Convex on loopback with its internal callback addresses");
 });
