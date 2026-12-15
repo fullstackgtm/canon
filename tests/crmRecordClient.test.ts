@@ -12,6 +12,8 @@ import {
   recordClient,
 } from "../convex/lib/recordClient.ts";
 import { AccountsListRequest, EditRequest } from "../convex/lib/recordContract.ts";
+import { accessOf } from "../convex/lib/access.ts";
+import { scopedRecordClient } from "../convex/lib/scopedRecordClient.ts";
 
 const fixtureUrl = new URL("./fixtures/pdl-sample.json", import.meta.url);
 
@@ -268,6 +270,66 @@ test("http getContact posts to contacts/get and returns the contact, or null on 
   assert.equal((await http.getContact("ws", "con_1"))?.fullName, "Ada");
   assert.equal(await http.getContact("ws", "con_missing"), null);
   assert.deepEqual(seen[0], { url: "https://rs.test/v1/workspaces/ws/contacts/get", body: { id: "con_1" } });
+});
+
+test("a CSV Company lookup rejects an incompatible service, a missing workspace and invalid evidence", async () => {
+  const body = { csvCompanyImport: "contact-46ff0de0a699bdc2", fileRows: 2 };
+  const reply = { ...body, workspaceId: "ws", ids: ["con_lee"] };
+  let health: unknown = null;
+  let response = Response.json({});
+  const paths: string[] = [];
+  const http = createHttpRecordClient({ baseUrl: "https://rs.test", token: "fixture", fetchImpl: async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (path === "/healthz") return health ? Response.json(health) : new Response(null, { status: 503 });
+    paths.push(path);
+    assert.equal(new Headers(init?.headers).get("X-Workspace-Id"), "ws");
+    assert.deepEqual(JSON.parse(String(init?.body)), body);
+    return response;
+  } });
+  const read = () => http.csvCompanyContacts("ws", body.csvCompanyImport, body.fileRows);
+  for (health of [null, { ok: true, version: "1.59.0+old" }, { ok: false, version: "1.60.0" }, { ok: true, version: "1.60.0broken" }]) {
+    await assert.rejects(read(), /1\.60\.0/);
+  }
+  assert.deepEqual(paths, []);
+  health = { ok: true, version: "1.60.0+new" };
+  response = new Response("workspace not provisioned", { status: 404 });
+  await assert.rejects(read(), /404/);
+  assert.deepEqual(paths, ["/v1/workspaces/ws/contacts/get"]);
+  response = new Response("old contact handler", { status: 400 });
+  await assert.rejects(read(), /400/);
+  for (const invalid of [
+    { contact: {} }, { ...reply, csvCompanyImport: "contact-0000000000000000" }, { ...reply, workspaceId: "other" },
+    { ...reply, fileRows: 1 }, { ...reply, ids: ["acc_wrong"] }, { ...reply, ids: ["con_a", "con_a"] },
+    { ...reply, ids: ["con_a", "con_b", "con_c"] }, { ...reply, result: { rejected: [] } },
+  ]) {
+    response = Response.json(invalid);
+    await assert.rejects(read(), /CSV Company/);
+  }
+  response = Response.json(reply);
+  assert.deepEqual(await read(), ["con_lee"]);
+});
+
+test("only the system client reads historical CSV Company IDs and a fake read creates no workspace", async () => {
+  const store = createMemoryRecordStore();
+  const client = createFakeRecordClient({ store });
+  const file = "contact-46ff0de0a699bdc2";
+  const key = `csv:${file}:links:40`;
+  const records = [{ accountDomain: "north.test", fullName: "Lee", email: "lee@north.test" }];
+  const { ids } = await client.upsertContacts("ws", { records, source: "csv", idempotencyKey: key });
+  assert.deepEqual(await client.csvCompanyContacts("ws", file, 41), [ids[0]]);
+  assert.deepEqual(await client.csvCompanyContacts("ws", file, 40), []);
+  assert.deepEqual(await client.csvCompanyContacts("other", file, 41), []);
+  assert.deepEqual(await client.provision("other"), { created: true });
+  for (const count of [NaN, Infinity, 0, 1.5, 25_001]) await assert.rejects(client.csvCompanyContacts("ws", file, count));
+  await assert.rejects(client.csvCompanyContacts("ws", "account-46ff0de0a699bdc2", 41));
+  const admin = accessOf({ userId: "admin", role: "admin" });
+  const rep = accessOf({ userId: "rep", role: "rep", rules: [{ object: "contact", visibility: "own" }] });
+  for (const principals of [[admin], [rep], [admin, rep]]) {
+    const scoped = scopedRecordClient(client, principals, async () => null);
+    await assert.rejects(scoped.csvCompanyContacts("ws", file, 41), /CSV/);
+  }
+  await store.rememberKey("ws", key, { upserted: 1, ids: ["acc_north"] });
+  await assert.rejects(client.csvCompanyContacts("ws", file, 41), /CSV Company/);
 });
 
 test("fake client: `at` follows the order edits were applied, strictly increasing, whatever the callers stamped", async () => {

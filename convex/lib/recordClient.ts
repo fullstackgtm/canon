@@ -13,6 +13,7 @@
  * Pure module: no Convex or Node imports, so tests import it directly.
  */
 import { fnv1a32 } from "../../engine/src/portable/hash.ts";
+import { LEGACY_CSV_WRITE_BATCH, CsvCompanyLookup, CsvCompanyReply, csvCompanyBatchIds } from "../../services/record-service/src/csvCompanyContacts.ts";
 import { matchInbound, type InboundMatch } from "./objects/inboundMatch.ts";
 import type { InboundMatchInput } from "../../modules/kernel/inboundMatchInput.ts";
 import type {
@@ -78,6 +79,8 @@ export type RecordClient = {
   listContacts(ws: string, req: ContactsListRequest): Promise<ContactsListResponse>;
   get(ws: string, id: string): Promise<GetResponse | null>;
   getContact(ws: string, id: string): Promise<ContactRow | null>;
+  /** System import only. Count all parsed data rows before filtering. Acceptance says nothing about the current company. */
+  csvCompanyContacts(ws: string, importId: string, fileRows: number): Promise<string[]>;
   upsertAccounts(ws: string, body: UpsertAccountsRequest): Promise<UpsertResponse>;
   upsertContacts(ws: string, body: UpsertContactsRequest): Promise<UpsertResponse>;
   edit(ws: string, body: EditRequest): Promise<EditResponse>;
@@ -486,7 +489,7 @@ export function createMemoryRecordStore(): FakeRecordStore {
       state.edits.set(req.idempotencyKey, { response, request });
       return response;
     },
-    async seenKey(ws, key) { return wsOf(ws).keys.get(key) ?? null; },
+    async seenKey(ws, key) { return workspaces.get(ws)?.keys.get(key) ?? null; },
     async rememberKey(ws, key, response) { wsOf(ws).keys.set(key, response); },
   };
 }
@@ -559,6 +562,16 @@ export function createFakeRecordClient(opts: {
       return { account, contacts, history };
     },
     getContact: (ws, id) => store.getContact(ws, id),
+    async csvCompanyContacts(ws, importId, fileRows) {
+      CsvCompanyLookup.parse({ csvCompanyImport: importId, fileRows });
+      const ids = new Set<string>();
+      for (let offset = 0; offset < fileRows; offset += LEGACY_CSV_WRITE_BATCH) {
+        const saved = await store.seenKey(ws, `csv:${importId}:links:${offset}`);
+        if (saved === null) continue;
+        for (const id of csvCompanyBatchIds(saved, fileRows - offset)) ids.add(id);
+      }
+      return [...ids];
+    },
     async upsertAccounts(ws, body) {
       const seen = await store.seenKey(ws, body.idempotencyKey);
       if (seen) return seen;
@@ -819,7 +832,7 @@ export const SHARED_SEARCH_MAX = 200;
 export function createHttpRecordClient(opts: { baseUrl: string; token: string; fetchImpl?: typeof fetch }): RecordClient {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const base = opts.baseUrl.replace(/\/$/, "");
-  async function call<T>(path: string, ws: string | null, body: unknown, allow404 = false, signal?: AbortSignal, provisioned = false): Promise<T | null> {
+  async function call<T>(path: string, ws: string | null, body: unknown, allow404 = false, signal?: AbortSignal, provision: "ifMissing" | "never" = "ifMissing"): Promise<T | null> {
     const response = await fetchImpl(`${base}${path}`, {
       method: "POST",
       signal,
@@ -837,9 +850,9 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
       // a session (or whose import is still waiting) has none yet. Provisioning is
       // idempotent: create it, then retry once. An empty workspace answers empty.
       const provisionPath = ws ? `${w(ws)}/provision` : null;
-      if (response.status === 404 && ws && !provisioned && path !== provisionPath && detail.includes("workspace not provisioned")) {
-        await call(provisionPath!, ws, {}, false, signal, true);
-        return call<T>(path, ws, body, allow404, signal, true);
+      if (response.status === 404 && ws && provision === "ifMissing" && path !== provisionPath && detail.includes("workspace not provisioned")) {
+        await call(provisionPath!, ws, {}, false, signal, "never");
+        return call<T>(path, ws, body, allow404, signal, "never");
       }
       if (allow404 && response.status === 404) return null;
       throw new Error(`record service ${path} failed: HTTP ${response.status}${detail ? ` ${detail}` : ""}`);
@@ -867,12 +880,13 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
     filter?.minFit === undefined && filter?.maxFit === undefined ? filter : {
       ...filter, ...(filter.minFit !== undefined ? { minFit: filter.minFit * 100 } : {}), ...(filter.maxFit !== undefined ? { maxFit: filter.maxFit * 100 } : {}),
     };
-  const contractVersion = async () => {
+  const contractVersion = async (requireHealthy = false) => {
     try {
       const res = await fetchImpl(`${base}/healthz`, { method: "GET", signal: AbortSignal.timeout(10_000) });
       if (!res.ok) return null;
-      const version = String(((await res.json()) as { version?: unknown }).version ?? "");
-      return /^\d+\.\d+\.\d+/.exec(version)?.[0] ?? null;
+      const { ok, version } = await res.json() as { ok?: unknown; version?: unknown };
+      if (requireHealthy && (ok !== true || typeof version !== "string" || !/^\d+\.\d+\.\d+(?:\+[A-Za-z0-9.-]+)?$/.test(version))) return null;
+      return /^\d+\.\d+\.\d+/.exec(String(version ?? ""))?.[0] ?? null;
     } catch {
       return null;
     }
@@ -903,6 +917,15 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
       return r && { ...r, account: toUnit(r.account) };
     },
     getContact: async (ws, id) => (await call<GetContactResponse>(`${w(ws)}/contacts/get`, ws, { id }, true))?.contact ?? null,
+    async csvCompanyContacts(ws, importId, fileRows) {
+      const body = CsvCompanyLookup.parse({ csvCompanyImport: importId, fileRows });
+      if (!atLeastVersion(await contractVersion(true), "1.60.0")) throw new Error("CSV Company imports need a healthy record service 1.60.0 or newer.");
+      const reply = CsvCompanyReply.safeParse(await call<unknown>(`${w(ws)}/contacts/get`, ws, body, false, undefined, "never"));
+      if (!reply.success || reply.data.workspaceId !== ws || reply.data.csvCompanyImport !== importId || reply.data.fileRows !== fileRows) {
+        throw new Error("Invalid CSV Company lookup response.");
+      }
+      return reply.data.ids;
+    },
     upsertAccounts: async (ws, body) => (await call<UpsertResponse>(`${w(ws)}/accounts/upsert`, ws, body))!,
     upsertContacts: async (ws, body) => (await call<UpsertResponse>(`${w(ws)}/contacts/upsert`, ws, body))!,
     edit: async (ws, body) => (await call<EditResponse>(`${w(ws)}/records/edit`, ws, body))!,

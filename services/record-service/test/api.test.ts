@@ -55,6 +55,56 @@ describe("record service API", () => {
     assert.equal(r.status, 403);
   });
 
+  it("reads only accepted contacts from the workspace's exact legacy CSV Company batches", async () => {
+    const csvCompanyImport = "contact-46ff0de0a699bdc2";
+    const key = `csv:${csvCompanyImport}:links:`;
+    const body = { csvCompanyImport, fileRows: 41 };
+    const a = ctx.client.ws("csv-a");
+    const b = ctx.client.ws("csv-b");
+    assert.equal((await client(ctx.base, "wrong").ws("csv-a").post("contacts/get", body)).status, 401);
+    assert.equal((await ctx.client.call("POST", "/v1/workspaces/csv-a/contacts/get", body, "csv-b")).status, 403);
+    assert.equal((await a.post("contacts/get", body)).status, 404);
+    assert.equal(ctx.app.registry.exists("csv-a"), false);
+    for (const ws of [a, b]) {
+      await ws.post("provision");
+      await ws.post("accounts/upsert", { source: "csv", idempotencyKey: key + "20", records: [{ domain: "north.test", name: "North" }] });
+    }
+    for (const invalid of [
+      { ...body, csvCompanyImport: key }, { ...body, csvCompanyImport: "account-46ff0de0a699bdc2" },
+      { ...body, id: "con_1" }, { ...body, offset: 0 }, { csvCompanyImport },
+      ...[0, -1, 1.5, 25_001, "41"].map(fileRows => ({ ...body, fileRows })),
+    ]) assert.equal((await a.post("contacts/get", invalid)).status, 400);
+    assert.deepEqual((await a.post("contacts/get", body)).json, { ...body, workspaceId: "csv-a", ids: [] });
+    const save = async (ws: typeof a, idempotencyKey: string, name: string) => {
+      const records = [{ accountDomain: "north.test", email: `${name}@north.test`, fullName: name }];
+      const result = await ws.post("contacts/upsert", { source: "csv", idempotencyKey, records });
+      assert.equal(result.json.upserted, 1);
+      return result.json.ids[0] as string;
+    };
+    const first = await save(a, key + "0", "lee");
+    const later = await save(a, key + "40", "ada");
+    await save(a, key + "60", "lee");
+    const last = await a.post("contacts/upsert", {
+      source: "csv", idempotencyKey: key + "24980", merge: { matchBy: ["email"] },
+      records: [
+        { accountDomain: "north.test", email: "sal@north.test", fullName: "Sal" },
+        { accountDomain: "missing.test", email: "rejected@missing.test", fullName: "Rejected" },
+      ],
+    });
+    assert.equal(last.json.rejected.length, 1);
+    await save(a, key + "1", "unaligned");
+    await save(a, key + "25000", "beyond");
+    await save(a, "csv:contact-0000000000000000:links:0", "unrelated");
+    const other = await save(b, key + "0", "kim");
+    assert.deepEqual((await a.post("contacts/get", body)).json, { ...body, workspaceId: "csv-a", ids: [first, later] });
+    assert.deepEqual((await b.post("contacts/get", body)).json, { ...body, workspaceId: "csv-b", ids: [other] });
+    const full = { ...body, fileRows: 25_000 };
+    assert.deepEqual((await a.post("contacts/get", full)).json, { ...full, workspaceId: "csv-a", ids: [first, later, last.json.ids[0]] });
+    assert.equal((await a.post("contacts/get", { ...body, fileRows: 24_981 })).status, 500);
+    assert.equal((await a.post("contacts/get", { id: first })).json.contact.id, first);
+    assert.equal(await save(a, key + "0", "ignored"), first);
+  });
+
   it("returns 400 for invalid bodies (zod)", async () => {
     const ws = ctx.client.ws("zod");
     assert.deepEqual((await ws.post("provision")).json, { created: true });
