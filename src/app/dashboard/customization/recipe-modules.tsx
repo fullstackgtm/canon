@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useAction, useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
@@ -11,7 +11,9 @@ import { toast } from "@/lib/toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 
 type Preview = FunctionReturnType<typeof api.modules.previewInstall>;
-type Installed = NonNullable<FunctionReturnType<typeof api.modules.installed>>["modules"][number];
+type InstalledView = NonNullable<FunctionReturnType<typeof api.modules.installed>>;
+type Installed = InstalledView["modules"][number];
+type InstalledProps = { onInstall: (source: string) => void; onBrowse: () => void };
 type Example = NonNullable<FunctionReturnType<typeof api.modules.examples>>["examples"][number];
 type Readiness = FunctionReturnType<typeof api.modules.readiness>["modules"][string];
 
@@ -36,19 +38,40 @@ const recordGrants = (names: readonly string[]) =>
  * The workspace's modules (docs/modules.md), one row each: on or off, version, source and a newer build, with one
  * action. Its details hold its commit, background work, an upgrade in progress, and turning it off or uninstalling.
  */
-export function InstalledModules({ onInstall, onBrowse }: { onInstall: (source: string) => void; onBrowse: () => void }) {
+export function InstalledModules(props: InstalledProps) {
   const view = useQuery(api.modules.installed);
+  const me = useQuery(api.users.me);
+  if (!view || !me) return <div className="h-14 animate-pulse border border-border bg-muted/40" />;
+  return <ModuleList key={`${me.orgId}:${me._id}:${view.canEdit}`} view={view} {...props} />;
+}
+
+function ModuleList({ view, onInstall, onBrowse }: InstalledProps & { view: InstalledView }) {
   const catalog = useQuery(api.modules.examples);
   const setEnabled = useMutation(api.modules.setEnabled);
   const uninstall = useMutation(api.modules.uninstall);
   const cancelUpgrade = useMutation(api.modules.cancelUpgrade);
   const grants = useQuery(api.moduleGrants.list);
   const [busy, setBusy] = useState(false);
-  if (!view) return <div className="h-14 animate-pulse border border-border bg-muted/40" />;
+  const pending = useRef(false);
+  useLayoutEffect(() => () => { pending.current = false; }, []);
 
   async function run(change: () => Promise<unknown>, done: string) {
+    if (pending.current) return;
+    pending.current = true;
     setBusy(true);
-    try { await change(); toast.success(done); } catch (e) { toast.error(getErrorMessage(e)); } finally { setBusy(false); }
+    try {
+      await change();
+      if (pending.current) toast.success(done);
+    } catch (error) {
+      if (!pending.current) return;
+      const message = getErrorMessage(error);
+      toast.error(message.includes("Module activity publication is retaining this source.")
+        ? "This module is still updating. Try again in a moment."
+        : message);
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
   }
   const toggle = (m: Installed) => void run(() => setEnabled({ moduleId: m.moduleId, enabled: !m.enabled }), m.enabled ? `${m.title} turned off` : `${m.title} turned on`);
 
@@ -72,11 +95,28 @@ export function InstalledModules({ onInstall, onBrowse }: { onInstall: (source: 
   );
 }
 
+function PendingChanges({ id, retrying }: { id: string; retrying: boolean }) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), 15_000);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <p id={id} role="status" className="px-4 pb-2 text-xs text-muted-foreground">
+      {retrying ? "Background updates are delayed. Canon will retry them automatically."
+        : slow ? "Module changes are taking longer than usual. You can leave and check back later."
+        : "Finishing module changes…"}
+    </p>
+  );
+}
+
 function ModuleRow({ m, status: { fromCanon, update }, canEdit, busy, grants, onInstall, onToggle, onCancelUpgrade, onUninstall }: {
   m: Installed; status: ReturnType<typeof moduleStatus>; canEdit: boolean; busy: boolean; grants: ReactNode;
   onInstall: (source: string) => void; onToggle: () => void; onCancelUpgrade: () => void; onUninstall: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const statusId = useId();
+  const toggle = { disabled: busy || m.toggleBlocked, "aria-describedby": m.toggleBlocked ? statusId : undefined, onClick: onToggle };
   const imports = m.imports ?? [];
   const attention = imports.some((i) => i.error) || m.upgrade?.error || m.jobs?.feedError || m.jobs?.runnerPaused || m.jobs?.feeds?.some((f) => f.error) || (m.jobs?.failed.length ?? 0) > 0;
   return (
@@ -98,9 +138,10 @@ function ModuleRow({ m, status: { fromCanon, update }, canEdit, busy, grants, on
             ? <button type="button" className={primary} disabled={busy} onClick={() => onInstall(update.source)}>Update</button>
             : m.enabled
               ? <Link className={primary} href={navEntries(m)[0]?.href ?? "/dashboard"}>Open</Link>
-              : canEdit && <button type="button" className={primary} disabled={busy} onClick={onToggle}>Turn on</button>}
+              : canEdit && <button type="button" className={primary} {...toggle}>Turn on</button>}
         </span>
       </div>
+      {canEdit && m.toggleBlocked && <PendingChanges id={statusId} retrying={m.jobs?.activityPublication?.state === "failed"} />}
       {m.autoUpgrade && m.autoUpgrade.newReads.length > 0 && (
         <p className="px-4 pb-2 text-xs text-muted-foreground" role="status">
           Upgraded to v{m.autoUpgrade.version}; now also reads: {m.autoUpgrade.newReads.join(", ")}
@@ -125,7 +166,7 @@ function ModuleRow({ m, status: { fromCanon, update }, canEdit, busy, grants, on
           )}
           {canEdit && (
             <div className="flex flex-wrap gap-2 pt-1">
-              <button type="button" role="switch" aria-checked={m.enabled} aria-label={`${m.title} on`} className={btn} disabled={busy} onClick={onToggle}>{m.enabled ? "Turn off" : "Turn on"}</button>
+              <button type="button" role="switch" aria-checked={m.enabled} aria-label={`${m.title} on`} className={btn} {...toggle}>{m.enabled ? "Turn off" : "Turn on"}</button>
               {(!m.upgrade || m.upgrade.error) && !m.development && (
                 <button type="button" className={btn} disabled={busy} onClick={() => onInstall(update?.source ?? m.source)}><ArrowUpCircle className="h-3.5 w-3.5" />{m.upgrade ? "Upgrade to a fixed version" : "Check for updates"}</button>
               )}

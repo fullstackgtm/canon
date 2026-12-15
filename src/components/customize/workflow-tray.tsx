@@ -49,7 +49,7 @@ export function WorkflowTray() {
     // A record action or a workspace change goes to Ask Canon, which runs record methods with canon_call (admitted
     // again, risky ones held for approval) and proposes workspace changes for an admin; the pencil closes so its answer shows.
     if (tier !== "page") {
-      openAskCanon({ question: scopedAskQuestion(tier, request, { record, admin }) });
+      openAskCanon({ mode: "act", question: scopedAskQuestion(tier, request, { record, admin }) });
       setRequest(""); setPicked(null); attachments.clear();
       ctx.setCustomizing(false);
       return;

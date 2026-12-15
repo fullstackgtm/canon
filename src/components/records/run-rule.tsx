@@ -1,5 +1,9 @@
 "use client";
 
+import { MessageSquare } from "lucide-react";
+import { IntegrationGate } from "@/components/integration-gate";
+import { openRecordBrief } from "@/lib/open-ask-canon";
+import { btn } from "./record-parts";
 import { RecordActionsRail } from "./record-actions-rail";
 
 /**
@@ -8,5 +12,15 @@ import { RecordActionsRail } from "./record-actions-rail";
  * see the object's automatic When… rules.
  */
 export function RunRule(props: { object: string; id: string; title?: string; deleted?: boolean; companyId?: string | null }) {
-  return <RecordActionsRail {...props} />;
+  const { object, id, title, deleted } = props;
+  return <>
+    {!deleted && id && (object === "account" || object === "contact" || object === "deal") && (
+      <IntegrationGate feature="chatgpt">
+        <button type="button" className={btn} onClick={() => openRecordBrief({ object, id, title: title || object })}>
+          <MessageSquare className="size-3" /> Brief me
+        </button>
+      </IntegrationGate>
+    )}
+    <RecordActionsRail {...props} />
+  </>;
 }

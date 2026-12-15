@@ -21,10 +21,10 @@ import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { DEFAULT_MODELS, forcedToolCall } from "../engine/src/llm.ts";
 import { resolveClaudeLlm, resolveLlm } from "./lib/llmResolver";
-import { callerClient, requireCaller, type ActionCaller } from "./records";
+import { callerClient, requireCaller } from "./records";
 import { agentClientOf } from "./lib";
 import { admitThenRead } from "./lib/scopedRecordClient";
-import { hiddenFields, type Access } from "./lib/access";
+import { hiddenFields, viewerAccessHash, type Access } from "./lib/access";
 import { ask, MAX_QUESTION_CHARS, STEP_TOOL, type AskMessage, type RecordRef, type SeenRecords, type Source } from "./lib/ask/askLoop";
 import { buildPlane } from "./dealPlays";
 import { dealChatContext } from "./lib/ask/dealContext";
@@ -94,12 +94,13 @@ function dataFor(ctx: ActionCtx, orgId: string, access: Access): AskData {
         : null;
     },
   }, (object) => new Set(hiddenFields(access, object)));
-  return { ...data, conversations, thread };
+  return { ...data, viewerId: access.userId, conversations, thread };
 }
 
 export const send = action({
   args: {
     question: v.string(),
+    timeZone: v.optional(v.string()),
     useClaude: v.optional(v.literal(true)),
     streamId: v.optional(v.string()),
     chatId: v.optional(v.id("dealChats")),
@@ -130,6 +131,7 @@ export const send = action({
       const result = await ask(
         {
           tools: askTools(dataFor(ctx, caller.orgId, caller.access)),
+          timeZone: args.timeZone,
           glossary: glossaryOf(await ctx.runQuery(internal.dataModel.relabels, { orgId: caller.orgId as Id<"organizations"> })),
           signal: controller.signal,
           ...(plane ? { context: dealChatContext(plane) } : {}),
@@ -161,9 +163,12 @@ const STEP_PROMPT_MAX = 100_000;
  * The route's actions below answer a person's own dashboard session only. An agent token has /mcp itself, and must
  * not reach a model call on the person's plan, or the identity `begin` hands out, through them.
  */
-async function personCaller(ctx: ActionCtx): Promise<ActionCaller> {
+async function personCaller(ctx: ActionCtx, expected?: string) {
   if (await agentClientOf(ctx)) throw new ConvexError("Ask Canon answers a person's own dashboard session. Agents use /mcp.");
-  return requireCaller(ctx, { read: true });
+  const caller = await requireCaller(ctx, { read: true });
+  const scope = await viewerAccessHash(caller.orgId, caller.userId, caller.access);
+  if (expected !== undefined && expected !== scope) throw new ConvexError("Your workspace or access changed. Reload the page and ask again.");
+  return { ...caller, scope };
 }
 
 /**
@@ -174,25 +179,25 @@ async function personCaller(ctx: ActionCtx): Promise<ActionCaller> {
  */
 export const begin = action({
   /** The workspace the panel shows. A request whose session resolves elsewhere is refused, never run in another workspace. */
-  args: { orgId: v.optional(v.string()) },
+  args: { orgId: v.optional(v.string()), scope: v.optional(v.string()), readOnly: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<
-    | { status: "ok"; glossary: string; agent: { clerkUserId: string; clerkOrgId: string | null } | null }
+    | { status: "ok"; glossary: string; scope: string; agent: { clerkUserId: string; clerkOrgId: string | null } | null }
     | { status: "not_connected" }
   > => {
-    const caller = await personCaller(ctx);
+    const caller = await personCaller(ctx, args.scope);
     if (args.orgId !== undefined && args.orgId !== caller.orgId) throw new ConvexError("Ask Canon is signed in to another workspace than this page. Reload the page and ask again.");
     if (!(await resolveLlm(ctx, caller.userId as Id<"users">))) return { status: "not_connected" };
-    const agent = caller.access.preview ? null
+    const agent = args.readOnly || caller.access.preview ? null
       : await ctx.runQuery(internal.agentIdentityData.clerkIdentity, { userId: caller.userId as Id<"users">, orgId: caller.orgId as Id<"organizations"> });
-    return { status: "ok", glossary: glossaryOf(await ctx.runQuery(internal.dataModel.relabels, { orgId: caller.orgId as Id<"organizations"> })), agent };
+    return { status: "ok", scope: caller.scope, glossary: glossaryOf(await ctx.runQuery(internal.dataModel.relabels, { orgId: caller.orgId as Id<"organizations"> })), agent };
   },
 });
 
 /** One Ask Canon model step on the caller's own plan (never a Canon key). For src/app/api/ask/route.ts. */
 export const step = action({
-  args: { prompt: v.string(), schema: v.any() },
+  args: { prompt: v.string(), schema: v.any(), scope: v.optional(v.string()) },
   handler: async (ctx, args): Promise<{ status: "ok"; value: unknown } | { status: "not_connected" }> => {
-    const caller = await personCaller(ctx);
+    const caller = await personCaller(ctx, args.scope);
     if (args.prompt.length > STEP_PROMPT_MAX) throw new ConvexError("That step is too long.");
     if (!args.schema || typeof args.schema !== "object" || Array.isArray(args.schema)) throw new ConvexError("A step needs its schema.");
     const llm = await resolveLlm(ctx, caller.userId as Id<"users">);
@@ -212,9 +217,9 @@ export const step = action({
 
 /** Run one of Ask Canon's read tools (lib/ask/tools.ts) for the caller, with the records it showed. For src/app/api/ask/route.ts. */
 export const read = action({
-  args: { tool: v.string(), args: v.any() },
+  args: { tool: v.string(), args: v.any(), scope: v.optional(v.string()) },
   handler: async (ctx, args): Promise<{ result: unknown; seen: RecordRef[] }> => {
-    const caller = await personCaller(ctx);
+    const caller = await personCaller(ctx, args.scope);
     const tool = askTools(dataFor(ctx, caller.orgId, caller.access)).find((t) => t.name === args.tool);
     if (!tool) throw new ConvexError(`No read tool ${args.tool.slice(0, 60)}.`);
     const input = args.args && typeof args.args === "object" && !Array.isArray(args.args) ? (args.args as Record<string, unknown>) : {};

@@ -11,6 +11,7 @@ import { describe, type RuleNames, type RuleShape } from "../../../modules/kerne
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { useScopeRecord } from "@/components/customize/customize-mode";
 import { openAskCanon } from "@/lib/open-ask-canon";
+import { useIntegrationAvailable } from "@/components/integration-gate";
 import { cn } from "@/lib/utils";
 import { MethodAction } from "./method-action";
 import { methodBadge, newRulePrompt, railHasContent, recordRail } from "./record-actions";
@@ -37,6 +38,9 @@ function ruleNames(ws: Workspace, object: string): RuleNames {
 export function RecordActionsRail({ object, id, title, deleted, companyId }: { object: string; id: string; title?: string; deleted?: boolean; companyId?: string | null }) {
   const desc = useQuery(api.objects.describe, { object });
   const rules = useQuery(api.automations.list);
+  const available = useIntegrationAvailable("chatgpt");
+  const permissions = useQuery(api.permissions.mine);
+  const canAsk = available && permissions && !permissions.preview;
   const [open, setOpen] = useState(false);
   useScopeRecord(desc ? { object, id, title, label: desc.label } : { object, id, title });
   const rail = recordRail(object, desc?.methods as readonly ActionMethod[] | undefined, rules, { deleted });
@@ -44,7 +48,7 @@ export function RecordActionsRail({ object, id, title, deleted, companyId }: { o
   const ws = useQuery(api.automations.workspace, open && (rail.automatic?.length ?? 0) > 0 ? {} : "skip");
   if (!desc || deleted || !railHasContent(rail)) return null;
   const label = desc.label;
-  const ask = (kind: "action" | "automation") => { setOpen(false); openAskCanon({ draft: newRulePrompt(kind, label) }); };
+  const ask = (kind: "action" | "automation") => { setOpen(false); openAskCanon({ mode: "act", draft: newRulePrompt(kind, label) }); };
   return <>
     <button type="button" className={btn} onClick={() => setOpen(true)} data-testid="record-actions-rail"><Zap className="h-3 w-3" /> Actions &amp; rules</button>
     <Sheet open={open} onOpenChange={setOpen}>
@@ -56,7 +60,7 @@ export function RecordActionsRail({ object, id, title, deleted, companyId }: { o
         <section aria-labelledby={`${id}-actions`} className="space-y-2 border-b border-border p-4">
           <div className="flex items-center justify-between gap-2">
             <h2 id={`${id}-actions`} className="record-section-title">Actions on {label}</h2>
-            <button type="button" className={btn} onClick={() => ask("action")}><Plus className="h-3 w-3" /> New action</button>
+            {canAsk && <button type="button" className={btn} onClick={() => ask("action")}><Plus className="h-3 w-3" /> New action</button>}
           </div>
           {rail.actions.length === 0
             ? <p className="record-value text-muted-foreground">Nothing you can run on this {label.toLowerCase()} right now.</p>
@@ -73,7 +77,7 @@ export function RecordActionsRail({ object, id, title, deleted, companyId }: { o
         <section aria-labelledby={`${id}-when`} className="space-y-2 p-4">
           <div className="flex items-center justify-between gap-2">
             <h2 id={`${id}-when`} className="record-section-title">When… on {label}</h2>
-            {rail.automatic && <button type="button" className={btn} onClick={() => ask("automation")}><Plus className="h-3 w-3" /> Automation</button>}
+            {canAsk && rail.automatic && <button type="button" className={btn} onClick={() => ask("automation")}><Plus className="h-3 w-3" /> Automation</button>}
           </div>
           {rail.automatic === null
             ? <p className="record-value text-muted-foreground">Admins manage the rules that run on their own.</p>

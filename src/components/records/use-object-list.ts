@@ -66,7 +66,7 @@ export function useObjectList(
   const [total, setTotal] = useState(0);
   const [cursor, setCursor] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const [loadingMore, setLoadingMore] = useState(false);
+  const [fetchingMore, setFetchingMore] = useState(false);
   const key = query ? JSON.stringify(query) : null;
   // The first page on screen: when it was asked for and how far the projection had got (board-pending.ts).
   const [read, setRead] = useState<{ key: string; at: number; through: ProjectedThrough } | null>(null);
@@ -137,13 +137,19 @@ export function useObjectList(
     };
   }, [key, reload]);
 
+  const overlayIds = useMemo(() => [...new Set((rows ?? []).slice(0, OVERLAY_MAX).flatMap((r) => streamOf(r) ?? []))] as Id<"canonEntities">[], [rows]);
+  const firstSize = query?.object === "deal" ? (query.limit ?? PAGE) : OVERLAY_MAX;
+  const live = useQuery(api.objects.hotRows, overlayIds.length ? { streamIds: overlayIds.slice(0, firstSize) } : "skip");
+  const more = useQuery(api.objects.hotRows, overlayIds.length > firstSize ? { streamIds: overlayIds.slice(firstSize) } : "skip");
+  const checkingMore = overlayIds.length > firstSize && !more;
+  const loadingMore = fetchingMore || checkingMore;
   const loadMore = useCallback(async () => {
     if (!key || !cursor || loadingMore) return;
     const q = JSON.parse(key) as ListQuery;
     const mine = generation.current;
     // A page continues the rows its cursor came from; if a refresh replaced them meanwhile, appending would skip records.
     const epoch = rowsEpoch.current;
-    setLoadingMore(true);
+    setFetchingMore(true);
     try {
       const page = await list({ object: q.object, filter: q.filter, ...(q.related?.length ? { related: q.related } : {}), ...(q.sort ? { sort: q.sort } : {}), ...(q.deleted ? { deleted: true } : {}), limit: PAGE, cursor });
       if (mine !== generation.current || epoch !== rowsEpoch.current) return;
@@ -152,22 +158,21 @@ export function useObjectList(
     } catch (cause) {
       if (mine === generation.current) setError(getErrorMessage(cause));
     } finally {
-      setLoadingMore(false);
+      setFetchingMore(false);
     }
   }, [key, cursor, loadingMore, list]);
 
-  const overlayIds = useMemo(() => [...new Set((rows ?? []).slice(0, OVERLAY_MAX).flatMap((r) => streamOf(r) ?? []))] as Id<"canonEntities">[], [rows]);
-  const live = useQuery(api.objects.hotRows, overlayIds.length ? { streamIds: overlayIds } : "skip");
   const hotOf = useMemo(() => {
-    const byStream = new Map((live ?? []).flatMap((r) => (r ? [[r.streamId as string, r] as const] : [])));
+    const byStream = new Map(overlayIds.map((id, index) => [String(id), index < firstSize ? live?.[index] : more?.[index - firstSize]] as const));
     return (row: ListRow) => byStream.get(streamOf(row) ?? "");
-  }, [live]);
+  }, [live, more, firstSize, overlayIds]);
 
+  const checkedCount = checkingMore ? firstSize : rows?.length ?? 0;
   const overlaidRows = useMemo(() => {
-    if (!rows) return null;
+    if (!rows || (!live && rows[0]?.object === "deal")) return null;
     // Deleted or restored since the page loaded: it leaves this list until the next reload.
-    return rows.flatMap((row) => overlaid(row, hotOf(row), Boolean(query?.deleted)) ?? []);
-  }, [rows, hotOf, query?.deleted]);
+    return rows.slice(0, checkedCount).flatMap((row) => overlaid(row, hotOf(row), Boolean(query?.deleted)) ?? []);
+  }, [rows, checkedCount, hotOf, live, query?.deleted]);
   // Records a merge removed (its losers), held off the list until a read no longer lists them.
   const { shown, removed, remove: hide, restore } = useHeldRemovals("rows", overlaidRows, key ?? "", () => reload(), { firstPage: query?.limit ?? PAGE });
   // A save anywhere reloads the list; an undo that brought records back (a merge undone in a quick view) shows them at once.
@@ -177,7 +182,8 @@ export function useObjectList(
     if (saves.removed && saves.removed.object === query?.object) hide(saves.removed.ids);
     void reload(saves);
   });
-  const shownTotal = Math.max(0, total - removed);
+  const noLongerListed = overlaidRows ? checkedCount - overlaidRows.length : 0;
+  const shownTotal = Math.max(0, total - noLongerListed - removed);
 
   const firstPageOnly = rows !== null && rows.length <= (query?.limit ?? PAGE);
   useEffect(() => {
@@ -196,6 +202,7 @@ export function useObjectList(
     const valueOf = (row: ListRow, w: string) => (w === "$updatedAt" ? row.updatedAt : w === "$createdAt" ? row.createdAt : w === "$title" ? row.title : row.values[w] ?? null);
     const changed = rows.flatMap((row) => {
       const hot = hotOf(row);
+      if (hot === null && overlaid(row, hot) === null) return [`${row.id}@missing`];
       if (!hot || hot.version <= row.version) return [];
       const now = overlaid(row, hot, row.status === "deleted");
       // Deleted or restored elsewhere: the total and the page's fill change, whatever the sort.

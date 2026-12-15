@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { searchHitDetail } from "../shell/record-search";
 import { RecordLink } from "./record-context";
 export { recordHref } from "./record-target";
 import { useAction } from "convex/react";
@@ -15,8 +16,7 @@ export type PickedRecord = { id: string; title: string };
 const SEARCH_DEBOUNCE_MS = 150;
 const linkBtn = "text-xs text-muted-foreground underline hover:text-foreground";
 
-
-/** Records of one object whose title matches what is typed; a reply to an older query never replaces a newer one. */
+/** Only results for the current search can be picked, even when the same term is entered again. */
 export function RecordPicker({ object, label, autoFocus, onPick, onCancel }: {
   object: ListedObject;
   label: string;
@@ -25,50 +25,123 @@ export function RecordPicker({ object, label, autoFocus, onPick, onCancel }: {
   onCancel?: () => void;
 }) {
   const search = useAction(api.objects.search);
+  const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const listId = useId();
   const [q, setQ] = useState("");
-  const [hits, setHits] = useState<SearchHit[]>([]);
-  const latest = useRef(0);
+  const [open, setOpen] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const term = open ? q.trim() : "";
+  const request = useMemo(() => ({ object, term, attempt, search }), [object, term, attempt, search]);
+  const [answer, setAnswer] = useState<{ request: typeof request; hits: SearchHit[] | null; active: number }>();
+  const current = answer?.request === request ? answer : undefined;
+  const failed = current?.hits === null;
+  const hits = current?.hits ?? [];
+  const active = current?.active ?? 0;
+
   useEffect(() => {
-    const seq = ++latest.current;
-    const term = q.trim();
-    const settle = (next: SearchHit[]) => { if (seq === latest.current) setHits(next); };
-    if (!term) {
-      settle([]);
+    if (!request.term) return;
+    let live = true;
+    const settle = (hits: SearchHit[] | null) => {
+      if (live) setAnswer({ request, hits, active: 0 });
+    };
+    const timer = setTimeout(() => {
+      request.search({ q: request.term, objects: [request.object], limit: 8, perObject: 8 })
+        .then(({ hits }) => settle(hits), () => settle(null));
+    }, SEARCH_DEBOUNCE_MS);
+    return () => { live = false; clearTimeout(timer); };
+  }, [request]);
+
+  function pick(hit: SearchHit) {
+    setOpen(false);
+    onPick({ id: hit.id, title: hit.title });
+  }
+
+  function retry() {
+    input.current?.focus();
+    setAttempt((n) => n + 1);
+  }
+
+  function onKeyDown(e: KeyboardEvent) {
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) {
+      e.stopPropagation();
       return;
     }
-    const timer = setTimeout(() => {
-      search({ q: term, objects: [object], limit: 8, perObject: 8 }).then((r) => settle(r.hits), () => settle([]));
-    }, SEARCH_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [q, object, search]);
+    if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (hits[active]) pick(hits[active]);
+      else if (failed) retry();
+      return;
+    }
+    if (e.key === "Escape" && (term || onCancel)) {
+      e.preventDefault();
+      e.stopPropagation();
+      input.current?.focus();
+      setOpen(false);
+      onCancel?.();
+      return;
+    }
+    if (!q.trim() || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const last = hits.length - 1;
+    let next: number;
+    if (e.key === "ArrowDown") next = Math.min(last, active + 1);
+    else if (e.key === "ArrowUp") next = Math.max(0, active - 1);
+    else if (e.key === "Home" && hits.length) next = 0;
+    else if (e.key === "End" && hits.length) next = last;
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+    setOpen(true);
+    if (current && hits[next]) {
+      setAnswer({ ...current, active: next });
+      list.current?.children[next]?.scrollIntoView?.({ block: "nearest" });
+    }
+  }
 
+  const status = !current ? "Searching…" : failed ? "Search failed." : "No matches";
+  const popup = "absolute z-20 mt-1 max-h-60 w-full overflow-y-auto border border-border bg-popover text-sm shadow-md";
   return (
-    <div className="relative">
+    <div className="relative" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
       <input
+        ref={input}
+        role="combobox"
         aria-label={label}
+        aria-autocomplete="list"
+        aria-expanded={hits.length > 0}
+        aria-controls={hits.length ? listId : undefined}
+        aria-activedescendant={hits.length ? `${listId}-${active}` : undefined}
+        autoComplete="off"
         placeholder={label}
         autoFocus={autoFocus}
         value={q}
-        onChange={(e) => setQ(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") onCancel?.();
-          if (e.key === "Enter") {
-            e.preventDefault();
-            if (hits[0]) onPick({ id: hits[0].id, title: hits[0].title });
-          }
-        }}
+        onChange={(e) => { setQ(e.target.value); setOpen(true); }}
+        onFocus={() => setOpen(true)}
+        onClick={() => setOpen(true)}
+        onKeyDown={onKeyDown}
         className="w-full border border-border bg-background px-2 py-1 text-sm"
       />
-      {hits.length > 0 && (
-        <ul role="listbox" aria-label={label} className="absolute z-20 mt-1 max-h-60 w-full overflow-y-auto border border-border bg-popover text-sm shadow-md">
-          {hits.map((h) => (
-            <li key={h.id} role="option" aria-selected={false}>
-              <button type="button" onClick={() => onPick({ id: h.id, title: h.title })} className="flex w-full items-baseline justify-between gap-2 px-2 py-1.5 text-left hover:bg-muted">
-                <span>{h.title || h.id}</span>
-                {typeof h.detail?.domain === "string" && <span className="text-xs text-muted-foreground">{h.detail.domain}</span>}
-              </button>
-            </li>
-          ))}
+      <div className={term && !hits.length ? `${popup} px-2 py-1.5` : "sr-only"}>
+        <span role="status">{term && !hits.length && status}</span>
+        {failed && (
+          <button type="button" className={`${linkBtn} ml-2`} onMouseDown={(e) => e.preventDefault()} onKeyDown={onKeyDown} onClick={retry}>Retry</button>
+        )}
+      </div>
+      {current && hits.length > 0 && (
+        <ul ref={list} id={listId} role="listbox" aria-label={label} className={popup}>
+          {hits.map((hit, index) => {
+            const hint = hit.detail && searchHitDetail(hit);
+            return (
+              <li key={hit.id} id={`${listId}-${index}`} role="option" aria-selected={active === index}
+                onMouseDown={(e) => e.preventDefault()}
+                onPointerMove={() => { if (active !== index) setAnswer({ ...current, active: index }); }}
+                onClick={(e) => { e.preventDefault(); pick(hit); }}
+                className="cursor-pointer break-words px-2 py-1.5 border-l-2 border-transparent aria-selected:border-primary aria-selected:bg-accent">
+                <span>{hit.title || hit.id}</span>
+                {hint && <span className="block text-xs text-muted-foreground">{hint}</span>}
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>

@@ -51,13 +51,14 @@ const list = async (q: { filter?: Array<{ field: string; value: unknown }>; limi
   const from = Number(q.cursor ?? 0), to = from + (q.limit ?? 50);
   return { rows: ids.slice(from, to).map(row), total: ids.length, nextCursor: to < ids.length ? String(to) : null, projectedThrough: {} };
 };
-const objectList = load("../src/components/records/use-object-list.ts", {
-  "convex/react": { useAction: () => list, useQuery: () => undefined },
+const listModule = (hooks: object) => load("../src/components/records/use-object-list.ts", {
+  "convex/react": hooks,
   "../../../convex/_generated/api": { api: { objects: { list: "objects.list", hotRows: "objects.hotRows" } } },
   "../../../convex/lib/objects/views": views,
   "./record-context": context, "./hot-overlay": hotOverlay, "./use-related-changes": related, "@/lib/utils": { getErrorMessage: String },
 }) as { useObjectList: (q: unknown) => { rows: Array<{ id: string }> | null; total: number; hide: (ids: string[]) => void; loadMore: () => Promise<void> } };
 
+const objectList = listModule({ useAction: () => list, useQuery: () => undefined });
 type Listed = ReturnType<typeof objectList.useObjectList>;
 const query = { object: "account", filter: [] };
 function Probe({ out, q = query }: { out: (l: Listed) => void; q?: unknown }) {
@@ -216,4 +217,32 @@ test("a merge made in a quick view over the list takes its losers off the list a
   const before = paints.length;
   await React.act(async () => { context.announceRecordsSaved([], undefined, undefined, false, { removed: { object: "account", ids: ["acc_dup"] } }); });
   assert.deepEqual(paints[before], { rows: ["acc_keep", "acc_next"], total: 2 });
+});
+
+test("a reassigned deal leaves the list as soon as its live read is denied", async (t) => {
+  const rows = ["removed", "kept"].map(id => ({ ...row(id), object: "deal" }));
+  const read = async () => ({ rows, total: 2, nextCursor: null, projectedThrough: {} });
+  const hot = rows.map(r => ({ ...r, streamId: r.id, lifecycle: { status: r.status } }));
+  let live: (typeof hot[number] | null)[] | undefined;
+  const { useObjectList } = listModule({ useAction: () => read, useQuery: () => live });
+  const root = createRoot(document.createElement("div") as never);
+  t.after(() => React.act(async () => { root.unmount(); }));
+  const paints: Array<{ ids: string[] | null; total: number }> = [];
+  function Deals() {
+    const listed = useObjectList({ object: "deal", filter: [] });
+    paints.push({ ids: listed.rows?.map(r => r.id) ?? null, total: listed.total });
+    return null;
+  }
+  const render = () => React.act(async () => { root.render(React.createElement(Deals)); });
+  await render();
+  assert.equal(paints.at(-1)?.ids, null);
+  live = hot;
+  await render();
+  assert.deepEqual(paints.at(-1), { ids: ["removed", "kept"], total: 2 });
+  live = [null, hot[1]];
+  await render();
+  assert.deepEqual(paints.at(-1), { ids: ["kept"], total: 1 });
+  live = undefined;
+  await render();
+  assert.equal(paints.at(-1)?.ids, null);
 });

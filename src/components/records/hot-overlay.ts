@@ -19,9 +19,10 @@ export const streamOf = (row: ListRow & { stream?: string | null }): string | nu
  * row's stays until the next read. Null when the record left the list (archived or restored since the page loaded).
  */
 export function overlaid<R extends ListRow>(row: R, hot: HotRow | null | undefined, deleted = false): R | null {
+  const titled = REGISTER_TITLE[row.object];
+  if (hot === null && titled === undefined) return null;
   if (!hot || hot.version < row.version) return row;
   if (!statusListed(hot.lifecycle.status, deleted)) return null;
-  const titled = REGISTER_TITLE[row.object];
   const title = titled === undefined ? hot.title : Object.hasOwn(hot.values, titled) ? String(hot.values[titled] ?? "") : row.title;
   return { ...row, version: hot.version, title, values: { ...row.values, ...(hot.values as ListRow["values"]) }, updatedAt: hot.updatedAt, status: hot.lifecycle.status };
 }

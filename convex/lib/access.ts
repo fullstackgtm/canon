@@ -17,6 +17,7 @@
  * Pure: no database access, no Node-only imports.
  */
 import { ConvexError } from "convex/values";
+import { artifactSha256 } from "./artifactVersioning.ts";
 import { ownerAdmitted, type OwnerScope } from "./objects/listSpec.ts";
 import { baseFields, STANDARD_OBJECTS } from "./objects/registry.ts";
 import { isCustomObjectName, ACTIVITY_OBJECT } from "../../modules/kernel/reportLanguage.ts";
@@ -76,6 +77,15 @@ export type Access = {
   /** Set while an admin previews another member: reads as that member, every write refused. */
   preview?: { adminId: string; asUserId: string; asName: string };
 };
+
+export function viewerAccessHash(orgId: string, userId: string, access: Access) {
+  const { teamOwners, rules, preview, ...viewer } = access;
+  return artifactSha256({
+    orgId, userId, viewer, teamOwners: [...teamOwners].sort(),
+    preview: preview ? [preview.adminId, preview.asUserId] : null,
+    permissions: Object.fromEntries(Object.keys(rules).map(object => [object, permissionOf(access, object)])),
+  });
+}
 
 export type TeamInput = { memberIds: readonly string[]; leadId?: string | null };
 

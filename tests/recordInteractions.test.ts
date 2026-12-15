@@ -6,6 +6,9 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import * as React from "react";
 import ts from "typescript";
+import { parseHTML } from "linkedom";
+import * as recordSearch from "../src/components/shell/record-search.ts";
+import type { PickedRecord, RecordPicker as Picker } from "../src/components/records/lookup-field.tsx";
 import { inspectionHref, inspectionTarget, recordHref, recordListOf } from "../src/components/records/record-target.ts";
 import { overlaid } from "../src/components/records/hot-overlay.ts";
 import * as pendingEdits from "../src/components/records/pending-edits.ts";
@@ -19,7 +22,7 @@ function load(file: string, stubs: Record<string, unknown>) {
   const source = readFileSync(new URL(`../src/components/records/${file}.tsx`, import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS } });
   const exports: Record<string, (...args: never[]) => Element> = {};
-  runInNewContext(outputText, { exports, crypto: { randomUUID }, require: (id: string) => {
+  runInNewContext(outputText, { exports, setTimeout, clearTimeout, crypto: { randomUUID }, require: (id: string) => {
     if (id === "react/jsx-runtime") return require(id);
     return stubs[id] ?? {};
   } });
@@ -114,4 +117,82 @@ test("company and person field saves send the version they started from, and a s
     assert.equal(await save(field, "Draft", 1), true);
     assert.equal(writes, 1);
   }
+});
+
+test("a lookup never links a previous answer and Enter picks the active same-name company", async (t) => {
+  const { window, document } = parseHTML("<html><body></body></html>");
+  Object.assign(document, { oninput: null });
+  Object.assign(globalThis, { window, document, IS_REACT_ACT_ENVIRONMENT: true });
+  const { createRoot } = await import("react-dom/client");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const replies: Array<(ids: string[]) => void> = [];
+  const search = async ({ q, objects }: { q: string; objects: string[] }) => {
+    const ids = await new Promise<string[]>((resolve) => replies.push(resolve));
+    return { hits: ids.map((id) => ({ id, object: objects[0], title: q + " Street", detail: { domain: id + ".test" } })) };
+  };
+  const { RecordPicker } = load("lookup-field", {
+    react: React, "convex/react": { useAction: () => search }, "../../../convex/_generated/api": { api: { objects: { search } } },
+    "../shell/record-search": recordSearch,
+  }) as { RecordPicker: typeof Picker };
+  const picked: PickedRecord[] = [];
+  const root = createRoot(document.body);
+  t.after(async () => {
+    await React.act(async () => { root.unmount(); });
+    for (const key of ["window", "document", "IS_REACT_ACT_ENVIRONMENT"]) Reflect.deleteProperty(globalThis, key);
+  });
+  const render = (object: "account" | "contact") => React.act(async () => {
+    const picker = React.createElement(RecordPicker, { object, label: "Find a record", onPick: (hit) => picked.push({ ...hit }) });
+    root.render(React.createElement("label", null, picker));
+  });
+  await render("account");
+  const input = document.querySelector("input")!;
+  const type = (term: string) => React.act(async () => {
+    // Linkedom returns null for an input without an explicit type. React checks it on each event.
+    input.type = "text";
+    input.setAttribute("value", term);
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  const key = (key: string) => React.act(async () => {
+    const event = Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), { key });
+    input.dispatchEvent(event);
+    if (key === "Enter") assert.ok(event.defaultPrevented);
+  });
+  const startSearch = async () => {
+    await React.act(async () => { t.mock.timers.runAll(); });
+    const respond = replies.shift()!;
+    return (...ids: string[]) => React.act(async () => respond(ids));
+  };
+
+  await type("Lake");
+  const lake = await startSearch();
+  await lake("lake");
+  assert.match(document.body.textContent!, /Lake Street/);
+  await type("Market");
+  await key("Enter");
+  assert.deepEqual(picked, []);
+  assert.doesNotMatch(document.body.textContent!, /Lake Street/);
+
+  const oldMarket = await startSearch();
+  await render("contact");
+  const contact = await startSearch();
+  await render("account");
+  const market = await startSearch();
+  await oldMarket("stale");
+  await key("Enter");
+  assert.deepEqual(picked, []);
+  await market("market", "other");
+  await contact("late");
+  await key("ArrowDown");
+  const active = document.getElementById(input.getAttribute("aria-activedescendant")!);
+  assert.match(active?.textContent ?? "", /other\.test/);
+  await key("Enter");
+  assert.deepEqual(picked, [{ id: "other", title: "Market Street" }]);
+
+  await type("Lake");
+  const again = await startSearch();
+  await again("lake", "second");
+  const click = new window.Event("click", { bubbles: true, cancelable: true });
+  await React.act(async () => { document.querySelectorAll('[role="option"]')[1].dispatchEvent(click); });
+  assert.deepEqual(picked.at(-1), { id: "second", title: "Lake Street" });
+  assert.ok(click.defaultPrevented, "the enclosing label must not activate Change after the pick");
 });
