@@ -1,6 +1,6 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { createEvalWorkspace, restrictToTools } from "../../cli.ts";
 import { MockHubspot } from "./mock/server.ts";
 import { getScenario } from "./scenarios/index.ts";
 import { runAnthropicAgent } from "./providers/anthropic.ts";
@@ -99,18 +99,15 @@ export async function runOne(
   const ctx = scenario.setup(server);
   const baseUrl = await server.start();
 
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "crm-eval-"));
-  const home = path.join(tmp, "home");
-  const workdir = path.join(tmp, "work");
-  await mkdir(home, { recursive: true });
-  await mkdir(workdir, { recursive: true });
+  const { tmp, home, workdir } = await createEvalWorkspace("crm-eval-");
 
   const rawExec = createRawExecutor(baseUrl);
   const fsgtmExec = createFsgtmExecutor({ apiBaseUrl: baseUrl, home, workdir });
-  const execute = async (name: string, input: any): Promise<string> => {
+  const tools = toolsForArm(arm);
+  const execute = restrictToTools(tools, async (name: string, input: any): Promise<string> => {
     if (name === FSGTM_TOOL.name) return fsgtmExec(String(input?.args ?? ""));
     return rawExec(name, input);
-  };
+  });
 
   const started = Date.now();
   let loop: AgentLoopResult = { turns: 0, toolCalls: 0, toolErrors: 0, inputTokens: 0, outputTokens: 0, finalText: "" };
@@ -122,7 +119,7 @@ export async function runOne(
       model: provider.model,
       system: BASE_SYSTEM + ARM_NOTES[arm],
       prompt: scenario.prompt,
-      tools: toolsForArm(arm),
+      tools,
       execute,
       maxTurns: scenario.maxTurns ?? 40,
       onEvent: (event: TranscriptEvent) => transcript.push(event),

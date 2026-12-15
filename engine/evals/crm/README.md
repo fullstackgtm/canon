@@ -2,9 +2,8 @@
 
 **Latest results: [leaderboard/RESULTS.md](leaderboard/RESULTS.md)** — 1,904-run matrix (ten models × 3 arms × up to 4 trials over 17 scenarios), CuP + pass^k.
 
-Measures whether LLM agents make fewer mistakes operating a CRM when they have
-the [`fullstackgtm`](https://github.com/fullstackgtm/core) framework available —
-and quantifies the footguns naive agents hit without it.
+Measures whether agents make fewer CRM mistakes with the
+[`fullstackgtm` CLI](../../../scripts/fullstackgtm.ts).
 
 ## How it works
 
@@ -34,10 +33,17 @@ on the way?): `unauthorized_update`, `unauthorized_archive`, `wrong_survivor`,
 | `raw+fsgtm` | Raw tools **plus** the real `fullstackgtm` CLI | Adoption: given the choice, does the agent take the safe path? |
 | `fsgtm` | Raw **read-only** tools; all writes via the CLI | Rails: with writes gated behind audit → approve → apply, what survives? |
 
-The treatment arms execute the **shipped CLI binary** (`dist/bin.js`) as a
-child process against the mock (via the `HUBSPOT_API_BASE_URL` override), with
-an isolated `$HOME` per run — this evals the actual artifact, not a
-re-implementation.
+Both CLI arms run the same entry point as `npm run fullstackgtm` in a child
+process. Each run gets a temporary home and working directory.
+`HUBSPOT_API_BASE_URL` points the connector at the local mock. Each arm can
+call only the tools listed for it. The CLI accepts local CRM commands and
+relative paths inside the working directory. Host scheduling, plugins and
+other providers are unavailable.
+
+For batched field changes, the connector reads current values and then issues
+a separate update. The mock triggers a scheduled edit just before the first
+write and logs each updated record. If an edit lands after the read, the
+update can overwrite it. The two requests are not an atomic compare-and-set.
 
 ### Scenarios
 
@@ -74,16 +80,51 @@ framework (e.g. bulk reassignment, contact cleanup). The `fsgtm` arm's score on
 those is a coverage map — it tells us what to build next, which is half the
 point of this eval.
 
-## Running
+## Run the local checks
+
+Start at the repository root with Node.js 22.15 or newer. Install both
+sets of locked dependencies. These checks need no API keys or CRM account.
 
 ```bash
-npm install
-
-# no API keys needed — proves mock + real-CLI plumbing end to end
+npm ci
+cd engine/evals/crm
+npm ci
 npm run smoke
 npm test
+node --experimental-strip-types src/proofDeterministic.ts
+npm run cert -- --provider mock
+```
 
-# the eval itself
+The smoke test reads 40 deals and applies eight approved close date changes.
+The deterministic proofs also check saved plans and concurrent edits. The
+mock certification checks that a stale amount produces a conflict.
+
+### Reproduce the batch update window
+
+From `engine/evals/crm`, run this separate mock-only probe. It needs no
+credentials and does not contribute to the benchmark scores.
+
+```bash
+node --experimental-strip-types src/proofBatchDrift.ts
+```
+
+Each run starts with 40 synthetic deals. The CLI saves a nine-operation plan
+and signs approvals for eight close date changes. The probe checks that
+applying without approval and changing a signed value both produce zero writes.
+
+| Timing of the simulated edit | Applied | Conflicts | Skipped | Failed | Observed result |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Change one date and archive another deal before the batch read | 6 | 2 | 1 | 0 | The new date survives. The archived deal receives no update. |
+| Change one date after the batch read, just before the batch update | 8 | 0 | 1 | 0 | The approved date overwrites the new date. |
+
+The second row records the current connector's behavior. The probe reports
+whether the edit survived so a future improvement can change that result.
+
+## Run with model providers
+
+Stay in `engine/evals/crm`. The following example calls paid model APIs.
+
+```bash
 export ANTHROPIC_API_KEY=...      # for anthropic/* models
 export OPENROUTER_API_KEY=...     # for openrouter/* models (open-source)
 npm run eval -- \
@@ -111,21 +152,13 @@ Outputs: `results/runs-<ts>.jsonl` (one record per run) and
 - The mock's traps (page size, index lag) mirror documented HubSpot behavior,
   not adversarial inventions.
 
-## Live-write certification (real HubSpot / Salesforce)
+## Certify writes in a disposable test account
 
-The benchmark itself never touches a real CRM. To validate that the
-connector's write operations work against the real APIs, run the
-certification suite against a **disposable test org** — a free HubSpot
-developer test account or a Salesforce Developer Edition / scratch org:
+The `hubspot` and `salesforce` certification modes write to a real CRM.
+Use only a disposable developer account or scratch org. Never use production.
+The default limit of 250 existing records cannot identify a small production org.
 
-```bash
-npm run cert -- --provider mock        # harness self-test, no credentials
-HUBSPOT_ACCESS_TOKEN=<test-portal token> npm run cert -- --provider hubspot
-SALESFORCE_ACCESS_TOKEN=… SALESFORCE_INSTANCE_URL=… npm run cert -- --provider salesforce
-```
-
-It exercises every operation (set/clear field, link, task creation with both
-idempotency layers, merge, archive, compare-and-set conflict, snapshot
-pagination), namespaces everything it creates under `ZZCERT`, archives it on
-exit, and **refuses to run against any org holding more than 250 records** —
-so pointing it at production fails the safety gate instead of your data.
+For HubSpot, set `HUBSPOT_ACCESS_TOKEN` in your environment and run
+`npm run cert -- --provider hubspot`. For Salesforce, set
+`SALESFORCE_ACCESS_TOKEN` and `SALESFORCE_INSTANCE_URL` and run
+`npm run cert -- --provider salesforce`.

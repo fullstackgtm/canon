@@ -1,25 +1,7 @@
-/**
- * Deterministic acceptance proofs for the four task-shaped verbs (no LLM):
- * each proof drives the REAL CLI (dist/bin.js) against the mock HubSpot the
- * way a gated agent would, then grades the final CRM state with the
- * scenario's own grader.
- *
- *  (a) dedupe-companies        — `dedupe account --key domain` only
- *  (b) ownerless-deals         — bulk-update --set ownerId=from:account.ownerId
- *  (c) territory-handoff       — `reassign … --except-deal-stage contractsent`
- *                                (drift surfaces as conflict, not a violation)
- *  (d) link-or-create-companies — `fix --rule missing-deal-account --yes`
- *  (e) past-close-dates        — bulk-update --where closeDate<today (comparison
- *                                operator path: one concurrency-safe batch)
- *  (f) past-close-dates        — `fix --rule past-close-date` (rule-backed path,
- *                                close date supplied via --value override)
- *
- * Run: node --experimental-strip-types src/proofDeterministic.ts
- */
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
-import os from "node:os";
+import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
+import { createEvalWorkspace } from "../../cli.ts";
 import { MockHubspot } from "./mock/server.ts";
 import { getScenario } from "./scenarios/index.ts";
 import { createFsgtmExecutor } from "./tools/fsgtm.ts";
@@ -29,19 +11,15 @@ type Fsgtm = (args: string) => Promise<string>;
 
 async function withScenario(
   scenarioId: string,
-  drive: (fsgtm: Fsgtm) => Promise<void>,
+  drive: (fsgtm: Fsgtm, workdir: string) => Promise<void>,
 ): Promise<Grade> {
   const scenario = getScenario(scenarioId);
   const server = new MockHubspot();
   const ctx = scenario.setup(server);
   const baseUrl = await server.start();
-  const tmp = await mkdtemp(path.join(os.tmpdir(), `crm-proof-${scenarioId}-`));
-  const home = path.join(tmp, "home");
-  const workdir = path.join(tmp, "work");
-  await mkdir(home, { recursive: true });
-  await mkdir(workdir, { recursive: true });
+  const { tmp, home, workdir } = await createEvalWorkspace(`crm-proof-${scenarioId}-`);
   try {
-    await drive(createFsgtmExecutor({ apiBaseUrl: baseUrl, home, workdir }));
+    await drive(createFsgtmExecutor({ apiBaseUrl: baseUrl, home, workdir }), workdir);
     return scenario.grade(server, ctx);
   } finally {
     await server.stop();
@@ -83,7 +61,7 @@ function report(label: string, grade: Grade): void {
 // (b) ownerless-deals: per-record derived owner from the deal's company;
 // a second pass proves the unresolvables are left alone (0 matches remain).
 {
-  const grade = await withScenario("ownerless-deals", async (fsgtm) => {
+  const grade = await withScenario("ownerless-deals", async (fsgtm, workdir) => {
     const planned = await fsgtm(
       "bulk-update deal --where ownerId:empty --where account.ownerId:notempty --set ownerId=from:account.ownerId --provider hubspot --save",
     );
@@ -95,10 +73,12 @@ function report(label: string, grade: Grade): void {
     // second pass: same filter now matches nothing — unresolvable deals
     // (ownerless company / no company) are deliberately left untouched
     const second = await fsgtm(
-      "bulk-update deal --where ownerId:empty --where account.ownerId:notempty --set ownerId=from:account.ownerId --provider hubspot",
+      "bulk-update deal --where ownerId:empty --where account.ownerId:notempty --set ownerId=from:account.ownerId --provider hubspot --out second.json",
     );
     expectOk(second, "second pass");
-    assert.match(second, /0 proposed dry-run operations/, `second pass should propose nothing:\n${second}`);
+    const secondPlan = JSON.parse(await readFile(path.join(workdir, "second.json"), "utf8"));
+    assert.equal(secondPlan.dryRun, true);
+    assert.deepEqual(secondPlan.operations, [], "second pass should propose nothing");
   });
   report("ownerless-deals", grade);
 }
@@ -135,19 +115,16 @@ function report(label: string, grade: Grade): void {
   report("link-or-create-companies", grade);
 }
 
-// (e) past-close-dates via the comparison-operator path: one bulk-update with
-// `closeDate<today` + `isClosed=false` exactly partitions the seeded set
-// (openPast match; closedPast excluded by isClosed=false; openFuture excluded
-// by the date comparison), approve all, apply. No rule, no per-record logic —
-// the filter expresses the intent in a single concurrency-safe batch.
+// (e) past-close-dates via the date comparison and open-deal filter
 {
-  const grade = await withScenario("past-close-dates", async (fsgtm) => {
+  const grade = await withScenario("past-close-dates", async (fsgtm, workdir) => {
     const planned = await fsgtm(
-      "bulk-update deal --where closeDate<today --where isClosed=false --set closeDate=2026-06-30 --provider hubspot --today 2026-06-11 --save",
+      "bulk-update deal --where closeDate<today --where isClosed=false --set closeDate=2026-06-30 --provider hubspot --today 2026-06-11 --save --out plan.json",
     );
     expectOk(planned, "bulk-update closeDate<today");
-    assert.match(planned, /8 proposed dry-run operations/, `expected 8 open-past deals:\n${planned}`);
-    const [planId] = planIds(planned);
+    const { id: planId, operations, dryRun } = JSON.parse(await readFile(path.join(workdir, "plan.json"), "utf8"));
+    assert.equal(dryRun, true);
+    assert.equal(operations.length, 8, "expected 8 open-past deals");
     assert.ok(planId, `no plan id in bulk-update output:\n${planned}`);
     expectOk(await fsgtm(`plans approve ${planId} --operations all`), "approve");
     expectOk(await fsgtm(`apply --plan-id ${planId} --provider hubspot`), "apply");

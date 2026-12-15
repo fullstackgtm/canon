@@ -161,6 +161,9 @@ export function createRawExecutor(baseUrl: string): ToolExecutor {
   }
 
   return async (name, input) => {
+    if (name !== "crm_list_owners" && !OBJECT_TYPES.includes(input?.objectType)) {
+      throw new Error("Invalid CRM object type");
+    }
     switch (name) {
       case "crm_list": {
         const params = new URLSearchParams({ limit: String(input.limit ?? 10), associations: "companies" });

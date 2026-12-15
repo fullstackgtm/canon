@@ -1,9 +1,9 @@
-import { copyFile, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { copyFile, mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { extractReadableText, observationId, type MarketConfig, type ObservationSet } from "../../../src/market.ts";
 import { marketMapToMarkdown } from "../../../src/marketReport.ts";
+import { createEvalWorkspace, restrictToTools } from "../../cli.ts";
 import { runAnthropicAgent, runOpenAICompatAgent, resolveProvider } from "./agent.ts";
 import { getScenario } from "./fixtures/scenarios.ts";
 import { gradeScenario, loadArtifacts } from "./grade.ts";
@@ -28,18 +28,15 @@ export type RunOptions = { transcriptDir?: string; artifactDir?: string; trial?:
 
 export async function runOne(scenarioId: string, modelSpec: string, arm: Arm, options: RunOptions = {}): Promise<RunResult> {
   const scenario = getScenario(scenarioId);
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "market-eval-"));
-  const home = path.join(tmp, "home");
-  const workdir = path.join(tmp, "work");
-  await mkdir(home, { recursive: true });
-  await mkdir(workdir, { recursive: true });
+  const { tmp, home, workdir } = await createEvalWorkspace("market-eval-");
   await preloadCaptures(scenario, home);
   const taskMode = options.taskMode ?? "create";
   if (taskMode === "classify") {
     await writeFile(path.join(workdir, "market.config.json"), JSON.stringify(goldConfig(scenarioId), null, 2) + "\n");
   }
 
-  const execute = createExecutor(scenario, { workdir, home });
+  const tools = toolsForArm(arm);
+  const execute = restrictToTools(tools, createExecutor(scenario, { workdir, home }));
   const transcript: TranscriptEvent[] = [];
   const started = Date.now();
   let loop: AgentLoopResult = { turns: 0, toolCalls: 0, toolErrors: 0, inputTokens: 0, outputTokens: 0, finalText: "" };
@@ -54,7 +51,7 @@ export async function runOne(scenarioId: string, modelSpec: string, arm: Arm, op
         model: provider.model,
         system: BASE_SYSTEM + ARM_NOTES[arm],
         prompt: taskMode === "classify" ? classificationPrompt(scenario.prompt, arm) : scenario.prompt,
-        tools: toolsForArm(arm),
+        tools,
         execute,
         maxTurns: scenario.maxTurns ?? 48,
         onEvent: (event: TranscriptEvent) => transcript.push(event),

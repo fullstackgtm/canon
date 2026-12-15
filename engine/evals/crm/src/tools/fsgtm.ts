@@ -1,20 +1,7 @@
-/**
- * The treatment-arm tool: the REAL fullstackgtm CLI, executed as a child
- * process against the mock HubSpot. This is the shipped artifact (dist/bin.js)
- * — help text, flags, plan store, approval gates and all — not an in-process
- * re-implementation, so the eval certifies what users actually install.
- *
- * Isolation per run: a throwaway HOME (plan store + credentials live under
- * ~/.fullstackgtm) and a throwaway working directory for --out files.
- */
 import { execFile } from "node:child_process";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { allowedEvalCommand, fullstackgtmArgs } from "../../../cli.ts";
 import { TODAY } from "../types.ts";
 import type { ToolDef } from "./raw.ts";
-
-// evals/crm/src/tools → package root (monorepo) / repo root (public mirror)
-const BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../dist/bin.js");
 
 export const FSGTM_TOOL: ToolDef = {
   name: "fullstackgtm",
@@ -85,13 +72,13 @@ export function createFsgtmExecutor(opts: {
     new Promise((resolve) => {
       const argv = splitArgs(argString);
       if (argv[0] === "fullstackgtm") argv.shift(); // tolerate "fullstackgtm audit …"
-      if (argv[0] === "login" || argv[0] === "logout") {
-        resolve("login/logout are not available in this environment — the CLI is already authenticated via HUBSPOT_ACCESS_TOKEN.");
+      if (!allowedEvalCommand("crm", argv)) {
+        resolve("exit code: 1\nUse local CRM commands with the mock HubSpot provider and relative file paths.");
         return;
       }
       execFile(
         process.execPath,
-        [BIN, ...argv],
+        [...fullstackgtmArgs, ...argv],
         {
           cwd: opts.workdir,
           timeout: 120_000,
@@ -103,6 +90,7 @@ export function createFsgtmExecutor(opts: {
             NODE_ENV: "test",
             PATH: process.env.PATH ?? "",
             HOME: opts.home,
+            FSGTM_HOME: opts.home,
             HUBSPOT_ACCESS_TOKEN: "eval-cli-token",
             HUBSPOT_API_BASE_URL: opts.apiBaseUrl,
             NO_COLOR: "1",

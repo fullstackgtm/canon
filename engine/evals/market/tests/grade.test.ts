@@ -1,8 +1,31 @@
 import assert from "node:assert/strict";
+import { rm } from "node:fs/promises";
 import test from "node:test";
+import { createEvalWorkspace, restrictToTools } from "../../cli.ts";
 import { getScenario } from "../src/fixtures/scenarios.ts";
 import { mapClaims } from "../src/grade.ts";
 import { runOne } from "../src/runner.ts";
+import { createExecutor, toolsForArm } from "../src/tools.ts";
+
+test("the assisted tool rejects live captures, nested models and unverified evidence", async () => {
+  const { tmp, home, workdir } = await createEvalWorkspace("market-tool-test-");
+  try {
+    const execute = createExecutor(getScenario("creative-intelligence-mini"), { home, workdir });
+    const raw = restrictToTools(toolsForArm("raw"), execute);
+    await assert.rejects(raw("fullstackgtm", { args: "market schema" }));
+    for (const args of [
+      "fullstackgtm market capture --help",
+      "market --profile other refresh --help",
+      "market classify --help",
+      "market observe --unverified --help",
+      "market report --out ../outside.md --help",
+    ]) {
+      assert.match(await execute("fullstackgtm", { args }), /^exit code: 1\n/, args);
+    }
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
 
 test("claim mapping recognizes semantically named generated claims", () => {
   const scenario = getScenario("creative-intelligence-mini");

@@ -2,12 +2,11 @@ import { execFile } from "node:child_process";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { extractReadableText, type CaptureEntry } from "../../../src/market.ts";
+import { allowedEvalCommand, fullstackgtmArgs } from "../../cli.ts";
 import type { Arm, MarketEvalScenario, ToolDef, ToolExecutor } from "./types.ts";
 
-const BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../dist/bin.js");
 const MAX_OUTPUT_CHARS = 20_000;
 
 function safePath(root: string, requested: string): string {
@@ -168,13 +167,13 @@ function runFsgtm(argString: string, opts: { workdir: string; home: string }): P
   return new Promise((resolve) => {
     const argv = splitArgs(argString);
     if (argv[0] === "fullstackgtm") argv.shift();
-    if (argv[0] !== "market") {
-      resolve("exit code: 1\nOnly fullstackgtm market commands are available in this eval arm.");
+    if (!allowedEvalCommand("market", argv)) {
+      resolve("exit code: 1\nUse offline market commands with verified evidence and relative file paths.");
       return;
     }
     execFile(
       process.execPath,
-      [BIN, ...argv],
+      [...fullstackgtmArgs, ...argv],
       {
         cwd: opts.workdir,
         timeout: 120_000,
