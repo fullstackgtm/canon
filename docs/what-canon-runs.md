@@ -1,109 +1,136 @@
 # What Canon runs, stores and connects to
 
-This is the list to check the code against before installing Canon, by hand or
-with an agent. It covers the Docker install in [self-hosting.md](self-hosting.md).
-The network findings come from reading the code, not from capturing traffic. If
-the code does something this page doesn't list, treat that as a finding and
-report it.
+The default [Docker install](self-hosting.md) supports local sign-in and
+record editing without vendor keys or AI plans. **Some features can still
+contact external sites.** Check [public lookups](#local-mode-and-public-lookups)
+before using real domains.
+
+This is a source review, without traffic captures or live vendor tests.
+Before installing, compare it with your version and flag any differences.
 
 ## What runs
 
-`docker compose up` starts one container from `Dockerfile.selfhost`: built on your
-machine with `--build`, or the image published for a signed release, which
-`scripts/selfhost/install.sh` pulls. Its entrypoint, `scripts/selfhost/entrypoint.mjs`, runs as user `canon` (uid 1001)
-under `tini` and starts five things in order (four if you set `RECIPE_RUNTIME_URL` to use an external runtime):
+[Compose](../docker-compose.yml) starts one Canon container. Under `tini`, the
+[entrypoint](../scripts/selfhost/entrypoint.mjs) sets ownership of `/data` as
+root, then switches to `canon` (UID 1001) before starting services.
 
-| Process | Listens on | What it is |
+| Process | Container port | When and why |
 |---|---|---|
-| Recipe runtime (`workerd`) | 127.0.0.1:8790, inside the container | Bundled `workerd` running `services/recipe-runtime` via `scripts/selfhost/recipe-runtime.capnp` when `RECIPE_RUNTIME_URL` is unset. Executes recipe and module server code in Dynamic Worker isolates with `globalOutbound: null` (no outbound network) and empty `env: {}`. |
-| Convex backend | 127.0.0.1:3210 and 3211, inside the container | The open-source Convex backend, an image pinned by digest. It stores the database in SQLite. |
-| Convex CLI, at each start | nothing | Pushes the app's functions from `convex/` to that backend when they changed, runs any data-epoch migrations after the app starts, asks whether the first owner exists, and exits. |
-| Record service | 127.0.0.1:8787, inside the container | `services/record-service`, a Node and DuckDB store for records. |
-| Next.js | 0.0.0.0:3000, inside the container | The web app. It forwards `/convex` and `/convex-site` to the backend. |
+| Recipe runtime (`workerd`) | 8790 | Runs recipe and module server code unless you set `RECIPE_RUNTIME_URL`. A watchdog restarts it if it stops responding. |
+| Convex backend and Node action runner | 3210, 3211 | Run functions and HTTP actions against the local database. |
+| Convex CLI | None | Pushes functions when source, backend version, or settings change. Runs pending migrations between record service and Next.js startup. Checks for an owner. |
+| Record service | 8787 | Serves workspace records from DuckDB. |
+| Next.js | 3000 | Serves the app and proxies `/convex` and `/convex-site` to Convex. |
+| Claude Code | None | The [record service](../services/record-service/src/claudeCode.ts) starts the bundled CLI for each [Claude request](#personal-ai-plans). |
 
-Compose publishes only port 3000, and only on the host's loopback address
-(`127.0.0.1:${FRONTEND_PORT}`). Nothing is reachable from other machines until
-you add an SSH tunnel or a reverse proxy.
+By default, Compose publishes only the app at `127.0.0.1:3000`. Set
+`FRONTEND_PORT` to change the host port. Keep the other ports unpublished
+and the Docker network private. The installer's `--domain` option adds
+a Caddy container for HTTPS and certificate renewal. It publishes TCP 80,
+TCP 443, and UDP 443.
 
-By default (when `RECIPE_RUNTIME_URL` is unset), the container runs the bundled
-`workerd` recipe runtime on `127.0.0.1:8790`, authenticated with a generated
-shared secret stored at `/data/credentials/recipe_runtime_secret`. `workerd`
-receives only `PATH` and `RECIPE_RUNTIME_SECRET` in its environment (Next.js and
-the record service never receive that secret), and every module or recipe bundle
-executes in an isolate with `globalOutbound: null` and `env: {}`. A watchdog
-restarts `workerd` if a call stuck in a loop stops it from answering. If you set
-`RECIPE_RUNTIME_URL` and `RECIPE_RUNTIME_SECRET`, the container does not start
-the bundled `workerd` process and calls your runtime instead.
+The built-in `workerd` receives only `PATH` and `RECIPE_RUNTIME_SECRET`. Its
+[isolates](../services/recipe-runtime/src/index.ts) get an empty environment
+and no direct outbound network. Canon can still fetch data for a module.
+An external runtime receives signed requests with inputs, settings, and
+bundle code as needed.
 
 ## What it stores
 
-Everything lives in the Compose volume `data`, mounted at `/data`:
+The Compose `data` volume mounts at `/data`. Protect it and its
+[backups](updating.md#back-up-and-restore). Each contains encrypted
+credentials and the key that unlocks them.
 
-| Path | Holds |
+| Path | Contents |
 |---|---|
-| `/data/convex` | The Convex database and file storage |
-| `/data/records` | The record service's database |
-| `/data/credentials` | Keys the container makes on first start: the backend's instance secret and admin key, the record service token, the key that encrypts stored vendor tokens, the RSA key that signs sign-in sessions, the recipe runtime secret (`recipe_runtime_secret`, when using the built-in runtime), and the setup code |
+| `/data/convex` | SQLite database, files, functions, and their configuration, including integration settings |
+| `/data/records` | Workspace DuckDB files and any downloaded prospect index |
+| `/data/credentials` | Generated `instance_secret`, `admin_key`, `record_service_token`, `token_encryption_key`, and `service_jwt_private.pem`. Also `recipe_runtime_secret` for the built-in runtime and `setup_code` unless supplied. |
+| `/data/data-epoch` | Data migration version |
+| `/data/canon-cli/credentials.json` | Paired credentials if you log in with the CLI inside the container |
 
-The first owner registers with the setup code, which the container prints in its
-log until an owner exists, or the `CANON_SETUP_CODE` you set. Everyone else joins
-by invitation. Passwords are
-stored as scrypt hashes. Nothing is written outside the volume except temporary
-files inside the container.
+The first person to use the setup code at `/sign-in` becomes the owner.
+Until then, startup logs show the generated code or point to your
+`CANON_SETUP_CODE` setting. Local passwords use scrypt. Others join by invitation.
+
+Outside this volume, protect `.env`, optional `.env.integrations`, Docker
+logs, and Caddy's `caddy_data` and `caddy_config` volumes. The installer pins
+the release verification key in `.canon/release-signers`.
 
 ## What it connects to
 
-### While installing
+### Installation and updates
 
-`scripts/selfhost/install.sh` clones the release from github.com and pulls its
-image from ghcr.io. The image is built by the public repository's `image`
-workflow, from the commit the signed release tag names.
+The [installer](../scripts/selfhost/install.sh) fetches source from GitHub,
+verifies the release tag, and pulls the image from `ghcr.io`. The `--domain`
+option also pulls Caddy from Docker Hub.
+[Updates](updating.md) are manual. `npm run selfhost:releases` fetches tags.
 
-### While building the image
+[Building from source](../Dockerfile.selfhost) uses `ghcr.io`, `public.ecr.aws`,
+Docker Hub, Debian and Ubuntu package mirrors, and `registry.npmjs.org`.
+Fonts ship with the app. The record service includes
+`@anthropic-ai/claude-code` even without a plan.
 
-| Host | Why |
-|---|---|
-| ghcr.io | The Convex backend image, pinned by digest |
-| public.ecr.aws, Docker Hub | The `node:22-bookworm-slim` and `ubuntu:24.04` base images |
-| deb.debian.org, archive.ubuntu.com | System packages |
-| registry.npmjs.org | `npm ci` for the app, the record service and the recipe runtime |
+### Local mode and public lookups
 
-Fonts are bundled, so the build makes no font downloads.
+The default startup probes and [health checks](../scripts/selfhost/health.mjs)
+use in-container addresses. The image disables Next.js telemetry and the
+Convex beacon. Local sign-in works without Clerk.
 
-### While running, with no vendor keys set
+- **CRM checks** can send hostnames derived from a company's domain and name
+  to `cloudflare-dns.com` and `*.my.salesforce.com`. **Website checks** can
+  query the company site, linked job boards, `rdap.org`, and `web.archive.org`.
+  Workspaces on the same installation share these cached results by domain.
 
-At startup and on page loads, the container makes no outbound connections. Every
-startup request goes to 127.0.0.1. Usage reporting is off: `DISABLE_BEACON`,
-`DISABLE_METRICS_ENDPOINT`, `NEXT_TELEMETRY_DISABLED` and `DO_NOT_TRACK` are set.
-There is no analytics or crash reporting, and with `CANON_AUTH=local` the Clerk
-client is not loaded. Scheduled jobs whose vendor key is missing return without
-calling anyone.
+  **In `release/2026-12-13`, opening an account can start both checks.**
+  That release can include your installation URL in the `User-Agent` header
+  on website requests. Check the [account page](../src/components/records/register-page.tsx)
+  and [website fetcher](../convex/companyWebFactsFetch.ts) in your version.
+- Research and module actions can fetch public URLs, including
+  `api.usaspending.gov`. The browser can request company icons from
+  `www.google.com/s2/favicons` on `/start`.
+- Recipe and module installs and update checks can read `api.github.com`
+  and `raw.githubusercontent.com`.
 
-These calls only happen because someone using Canon started them or set up
-their target:
+### Personal AI plans
 
-| Host | When |
-|---|---|
-| A company's own website, rdap.org, web.archive.org | Reading facts about a company's website |
-| Any public URL | A module reads a web page a member asked for |
-| Slack or webhook URLs a member entered, and cloudflare-dns.com to look up the webhook's host | Sending notifications or record webhooks |
-| api.usaspending.gov and public pages | Running a market investigation that uses those sources |
-| api.github.com, raw.githubusercontent.com | Installing a recipe from a public GitHub repository |
+The default Compose file leaves your host's Claude and Codex profiles
+unmounted. After you [connect a plan](selfhost-integrations.md#connect-a-personal-ai-plan),
+one action can make several model calls. Prompts can include questions, chat
+history, record and conversation excerpts, buyer details, deal values, and
+public page text.
 
-The `/start` research screen shows company icons from `www.google.com/s2/favicons`.
-Your browser loads them, not the container.
+- **ChatGPT** uses a device code. Convex polls for approval, exchanges
+  the code, and refreshes tokens at `auth.openai.com`. The
+  [model client](../engine/src/llm.ts) sends the access token, account ID,
+  and inputs to `chatgpt.com/backend-api/codex/responses` with `store: false`.
+  Scheduled deal work, agents, and analysis of connected conversations or
+  calls can use a member's plan without another click.
+- **Claude** runs when the [signed-in token owner](../convex/claudeAuth.ts)
+  clicks a supported dashboard action. Convex rejects agent credentials for
+  this flow. It posts the user ID, decrypted setup token, prompt, and model
+  to the record service's authenticated `/v1/claude-code/run` endpoint over
+  loopback HTTP. The CLI receives the prompt on stdin and the token in
+  `CLAUDE_CODE_OAUTH_TOKEN`. It contacts Anthropic and returns text and usage
+  through the service.
 
-### With vendor keys
+The runner gives Claude Code a minimal environment. It uses a temporary
+directory for `HOME` and the working directory, then removes it. It disables
+tools, MCP servers, connectors, Chrome, session persistence, telemetry, and
+updates. **The child shares the container's user, filesystem, and network.**
+Provider retention policies still apply.
 
-Each vendor key you add turns on its integration, and that integration then calls
-its vendor. [selfhost-integrations.md](selfhost-integrations.md) lists them, and
-`npm run selfhost:doctor` shows which are on. Paid data calls stay off unless their
-own switch is on as well.
+Convex encrypts each user's plan tokens and stores metadata such as the
+ChatGPT email or Claude token's last four characters. **Ask Canon** keeps
+general threads in tab memory. Canon saves drafts and proposals in Convex.
+**Deal chat** saves questions, answers, and sources there for users with
+unrestricted read access to the deal. Owners can share chats read-only
+with members who still have that access.
 
-## What it never does
+### Other integrations
 
-- It never calls a server run by Canon's publishers. Releases are tags you choose
-  to fetch with `npm run selfhost:releases` ([updating.md](updating.md)).
-- It never updates itself. An upgrade is a new checkout and a rebuild, which you run.
-- It needs no account with any provider, and never reads credentials from the host.
-  The container sees only the environment you give it in `.env`.
+[Workspace connections](../src/app/dashboard/integrations/catalog.ts) can
+import leads from Explee and meetings from Granola or Avoma. They can send
+audiences to Instantly, EmailBison, or Smartlead. [Optional integrations](selfhost-integrations.md)
+can also contact other providers, Slack, webhook destinations, or a backup
+bucket. Syncs, notifications, and backups can run in the background.
