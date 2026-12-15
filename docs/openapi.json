@@ -4517,33 +4517,21 @@
                         "type": "object",
                         "properties": {
                           "key": {
-                            "anyOf": [
-                              {
-                                "type": "string"
-                              },
-                              {
-                                "type": "number"
-                              },
-                              {
-                                "type": "boolean"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "description": "null holds the records with no value"
+                            "description": "null holds the records with no value",
+                            "type": [
+                              "string",
+                              "number",
+                              "boolean",
+                              "null"
+                            ]
                           },
                           "count": {
                             "type": "integer"
                           },
                           "sum": {
-                            "anyOf": [
-                              {
-                                "type": "number"
-                              },
-                              {
-                                "type": "null"
-                              }
+                            "type": [
+                              "number",
+                              "null"
                             ]
                           }
                         },
@@ -4558,24 +4546,16 @@
                       "type": "integer"
                     },
                     "sum": {
-                      "anyOf": [
-                        {
-                          "type": "number"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "description": "A deal's amount in cents, when the caller may read it"
+                      "description": "A deal's amount in cents, when the caller may read it",
+                      "type": [
+                        "number",
+                        "null"
+                      ]
                     },
                     "summed": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
+                      "type": [
+                        "string",
+                        "null"
                       ]
                     },
                     "truncated": {
@@ -4652,33 +4632,21 @@
                         "type": "object",
                         "properties": {
                           "key": {
-                            "anyOf": [
-                              {
-                                "type": "string"
-                              },
-                              {
-                                "type": "number"
-                              },
-                              {
-                                "type": "boolean"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "description": "null holds the records with no value"
+                            "description": "null holds the records with no value",
+                            "type": [
+                              "string",
+                              "number",
+                              "boolean",
+                              "null"
+                            ]
                           },
                           "count": {
                             "type": "integer"
                           },
                           "sum": {
-                            "anyOf": [
-                              {
-                                "type": "number"
-                              },
-                              {
-                                "type": "null"
-                              }
+                            "type": [
+                              "number",
+                              "null"
                             ]
                           }
                         },
@@ -4693,24 +4661,16 @@
                       "type": "integer"
                     },
                     "sum": {
-                      "anyOf": [
-                        {
-                          "type": "number"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "description": "A deal's amount in cents, when the caller may read it"
+                      "description": "A deal's amount in cents, when the caller may read it",
+                      "type": [
+                        "number",
+                        "null"
+                      ]
                     },
                     "summed": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
+                      "type": [
+                        "string",
+                        "null"
                       ]
                     },
                     "truncated": {
@@ -4787,33 +4747,21 @@
                         "type": "object",
                         "properties": {
                           "key": {
-                            "anyOf": [
-                              {
-                                "type": "string"
-                              },
-                              {
-                                "type": "number"
-                              },
-                              {
-                                "type": "boolean"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "description": "null holds the records with no value"
+                            "description": "null holds the records with no value",
+                            "type": [
+                              "string",
+                              "number",
+                              "boolean",
+                              "null"
+                            ]
                           },
                           "count": {
                             "type": "integer"
                           },
                           "sum": {
-                            "anyOf": [
-                              {
-                                "type": "number"
-                              },
-                              {
-                                "type": "null"
-                              }
+                            "type": [
+                              "number",
+                              "null"
                             ]
                           }
                         },
@@ -4828,24 +4776,16 @@
                       "type": "integer"
                     },
                     "sum": {
-                      "anyOf": [
-                        {
-                          "type": "number"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "description": "A deal's amount in cents, when the caller may read it"
+                      "description": "A deal's amount in cents, when the caller may read it",
+                      "type": [
+                        "number",
+                        "null"
+                      ]
                     },
                     "summed": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
+                      "type": [
+                        "string",
+                        "null"
                       ]
                     },
                     "truncated": {
@@ -4922,33 +4862,21 @@
                         "type": "object",
                         "properties": {
                           "key": {
-                            "anyOf": [
-                              {
-                                "type": "string"
-                              },
-                              {
-                                "type": "number"
-                              },
-                              {
-                                "type": "boolean"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "description": "null holds the records with no value"
+                            "description": "null holds the records with no value",
+                            "type": [
+                              "string",
+                              "number",
+                              "boolean",
+                              "null"
+                            ]
                           },
                           "count": {
                             "type": "integer"
                           },
                           "sum": {
-                            "anyOf": [
-                              {
-                                "type": "number"
-                              },
-                              {
-                                "type": "null"
-                              }
+                            "type": [
+                              "number",
+                              "null"
                             ]
                           }
                         },
@@ -4963,24 +4891,16 @@
                       "type": "integer"
                     },
                     "sum": {
-                      "anyOf": [
-                        {
-                          "type": "number"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "description": "A deal's amount in cents, when the caller may read it"
+                      "description": "A deal's amount in cents, when the caller may read it",
+                      "type": [
+                        "number",
+                        "null"
+                      ]
                     },
                     "summed": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
+                      "type": [
+                        "string",
+                        "null"
                       ]
                     },
                     "truncated": {
@@ -5057,33 +4977,21 @@
                         "type": "object",
                         "properties": {
                           "key": {
-                            "anyOf": [
-                              {
-                                "type": "string"
-                              },
-                              {
-                                "type": "number"
-                              },
-                              {
-                                "type": "boolean"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "description": "null holds the records with no value"
+                            "description": "null holds the records with no value",
+                            "type": [
+                              "string",
+                              "number",
+                              "boolean",
+                              "null"
+                            ]
                           },
                           "count": {
                             "type": "integer"
                           },
                           "sum": {
-                            "anyOf": [
-                              {
-                                "type": "number"
-                              },
-                              {
-                                "type": "null"
-                              }
+                            "type": [
+                              "number",
+                              "null"
                             ]
                           }
                         },
@@ -5098,24 +5006,16 @@
                       "type": "integer"
                     },
                     "sum": {
-                      "anyOf": [
-                        {
-                          "type": "number"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "description": "A deal's amount in cents, when the caller may read it"
+                      "description": "A deal's amount in cents, when the caller may read it",
+                      "type": [
+                        "number",
+                        "null"
+                      ]
                     },
                     "summed": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
+                      "type": [
+                        "string",
+                        "null"
                       ]
                     },
                     "truncated": {
@@ -5192,33 +5092,21 @@
                         "type": "object",
                         "properties": {
                           "key": {
-                            "anyOf": [
-                              {
-                                "type": "string"
-                              },
-                              {
-                                "type": "number"
-                              },
-                              {
-                                "type": "boolean"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "description": "null holds the records with no value"
+                            "description": "null holds the records with no value",
+                            "type": [
+                              "string",
+                              "number",
+                              "boolean",
+                              "null"
+                            ]
                           },
                           "count": {
                             "type": "integer"
                           },
                           "sum": {
-                            "anyOf": [
-                              {
-                                "type": "number"
-                              },
-                              {
-                                "type": "null"
-                              }
+                            "type": [
+                              "number",
+                              "null"
                             ]
                           }
                         },
@@ -5233,24 +5121,16 @@
                       "type": "integer"
                     },
                     "sum": {
-                      "anyOf": [
-                        {
-                          "type": "number"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "description": "A deal's amount in cents, when the caller may read it"
+                      "description": "A deal's amount in cents, when the caller may read it",
+                      "type": [
+                        "number",
+                        "null"
+                      ]
                     },
                     "summed": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
+                      "type": [
+                        "string",
+                        "null"
                       ]
                     },
                     "truncated": {
@@ -5327,33 +5207,21 @@
                         "type": "object",
                         "properties": {
                           "key": {
-                            "anyOf": [
-                              {
-                                "type": "string"
-                              },
-                              {
-                                "type": "number"
-                              },
-                              {
-                                "type": "boolean"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "description": "null holds the records with no value"
+                            "description": "null holds the records with no value",
+                            "type": [
+                              "string",
+                              "number",
+                              "boolean",
+                              "null"
+                            ]
                           },
                           "count": {
                             "type": "integer"
                           },
                           "sum": {
-                            "anyOf": [
-                              {
-                                "type": "number"
-                              },
-                              {
-                                "type": "null"
-                              }
+                            "type": [
+                              "number",
+                              "null"
                             ]
                           }
                         },
@@ -5368,24 +5236,16 @@
                       "type": "integer"
                     },
                     "sum": {
-                      "anyOf": [
-                        {
-                          "type": "number"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "description": "A deal's amount in cents, when the caller may read it"
+                      "description": "A deal's amount in cents, when the caller may read it",
+                      "type": [
+                        "number",
+                        "null"
+                      ]
                     },
                     "summed": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
+                      "type": [
+                        "string",
+                        "null"
                       ]
                     },
                     "truncated": {
@@ -5462,33 +5322,21 @@
                         "type": "object",
                         "properties": {
                           "key": {
-                            "anyOf": [
-                              {
-                                "type": "string"
-                              },
-                              {
-                                "type": "number"
-                              },
-                              {
-                                "type": "boolean"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "description": "null holds the records with no value"
+                            "description": "null holds the records with no value",
+                            "type": [
+                              "string",
+                              "number",
+                              "boolean",
+                              "null"
+                            ]
                           },
                           "count": {
                             "type": "integer"
                           },
                           "sum": {
-                            "anyOf": [
-                              {
-                                "type": "number"
-                              },
-                              {
-                                "type": "null"
-                              }
+                            "type": [
+                              "number",
+                              "null"
                             ]
                           }
                         },
@@ -5503,24 +5351,16 @@
                       "type": "integer"
                     },
                     "sum": {
-                      "anyOf": [
-                        {
-                          "type": "number"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "description": "A deal's amount in cents, when the caller may read it"
+                      "description": "A deal's amount in cents, when the caller may read it",
+                      "type": [
+                        "number",
+                        "null"
+                      ]
                     },
                     "summed": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
+                      "type": [
+                        "string",
+                        "null"
                       ]
                     },
                     "truncated": {
@@ -5597,33 +5437,21 @@
                         "type": "object",
                         "properties": {
                           "key": {
-                            "anyOf": [
-                              {
-                                "type": "string"
-                              },
-                              {
-                                "type": "number"
-                              },
-                              {
-                                "type": "boolean"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "description": "null holds the records with no value"
+                            "description": "null holds the records with no value",
+                            "type": [
+                              "string",
+                              "number",
+                              "boolean",
+                              "null"
+                            ]
                           },
                           "count": {
                             "type": "integer"
                           },
                           "sum": {
-                            "anyOf": [
-                              {
-                                "type": "number"
-                              },
-                              {
-                                "type": "null"
-                              }
+                            "type": [
+                              "number",
+                              "null"
                             ]
                           }
                         },
@@ -5638,24 +5466,16 @@
                       "type": "integer"
                     },
                     "sum": {
-                      "anyOf": [
-                        {
-                          "type": "number"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "description": "A deal's amount in cents, when the caller may read it"
+                      "description": "A deal's amount in cents, when the caller may read it",
+                      "type": [
+                        "number",
+                        "null"
+                      ]
                     },
                     "summed": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
+                      "type": [
+                        "string",
+                        "null"
                       ]
                     },
                     "truncated": {
@@ -5732,33 +5552,21 @@
                         "type": "object",
                         "properties": {
                           "key": {
-                            "anyOf": [
-                              {
-                                "type": "string"
-                              },
-                              {
-                                "type": "number"
-                              },
-                              {
-                                "type": "boolean"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "description": "null holds the records with no value"
+                            "description": "null holds the records with no value",
+                            "type": [
+                              "string",
+                              "number",
+                              "boolean",
+                              "null"
+                            ]
                           },
                           "count": {
                             "type": "integer"
                           },
                           "sum": {
-                            "anyOf": [
-                              {
-                                "type": "number"
-                              },
-                              {
-                                "type": "null"
-                              }
+                            "type": [
+                              "number",
+                              "null"
                             ]
                           }
                         },
@@ -5773,24 +5581,16 @@
                       "type": "integer"
                     },
                     "sum": {
-                      "anyOf": [
-                        {
-                          "type": "number"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "description": "A deal's amount in cents, when the caller may read it"
+                      "description": "A deal's amount in cents, when the caller may read it",
+                      "type": [
+                        "number",
+                        "null"
+                      ]
                     },
                     "summed": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
+                      "type": [
+                        "string",
+                        "null"
                       ]
                     },
                     "truncated": {
@@ -5867,33 +5667,21 @@
                         "type": "object",
                         "properties": {
                           "key": {
-                            "anyOf": [
-                              {
-                                "type": "string"
-                              },
-                              {
-                                "type": "number"
-                              },
-                              {
-                                "type": "boolean"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "description": "null holds the records with no value"
+                            "description": "null holds the records with no value",
+                            "type": [
+                              "string",
+                              "number",
+                              "boolean",
+                              "null"
+                            ]
                           },
                           "count": {
                             "type": "integer"
                           },
                           "sum": {
-                            "anyOf": [
-                              {
-                                "type": "number"
-                              },
-                              {
-                                "type": "null"
-                              }
+                            "type": [
+                              "number",
+                              "null"
                             ]
                           }
                         },
@@ -5908,24 +5696,16 @@
                       "type": "integer"
                     },
                     "sum": {
-                      "anyOf": [
-                        {
-                          "type": "number"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "description": "A deal's amount in cents, when the caller may read it"
+                      "description": "A deal's amount in cents, when the caller may read it",
+                      "type": [
+                        "number",
+                        "null"
+                      ]
                     },
                     "summed": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
+                      "type": [
+                        "string",
+                        "null"
                       ]
                     },
                     "truncated": {
@@ -6917,13 +6697,9 @@
                       },
                       "parentId": {
                         "description": "null or absent removes the parent",
-                        "anyOf": [
-                          {
-                            "type": "string"
-                          },
-                          {
-                            "type": "null"
-                          }
+                        "type": [
+                          "string",
+                          "null"
                         ]
                       }
                     },
