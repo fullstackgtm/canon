@@ -109,7 +109,8 @@ export async function admitThenRead<T>(client: RecordClient, ws: string, read: (
 export function scopedRecordClient(base: RecordClient, accesses: readonly Access[], dealScope: () => Promise<OwnerScope | null>, definitions: () => Promise<readonly ObjectDef[]> = async () => []): RecordClient {
   if (!accesses.length) throw new ConvexError("A scoped read needs at least one principal");
   const matchInbound: RecordClient["matchInbound"] = async () => { throw new ConvexError("Inbound matching runs only as Canon."); };
-  if (!accesses.some(isRestricted)) return { ...base, matchInbound };
+  const csvCompanyContacts: RecordClient["csvCompanyContacts"] = async () => { throw new ConvexError("Only a CSV import can read previous Company links."); };
+  if (!accesses.some(isRestricted)) return { ...base, matchInbound, csvCompanyContacts };
   let dealIds: Promise<OwnerScope | null> | undefined;
   const scopeOf = (object: string): Promise<OwnerScope | null> => {
     if (object === "lineItem") return scopeOf("deal").then((parent) => {
@@ -286,7 +287,7 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
         .map((h) => (h.detail ? { ...h, detail: Object.fromEntries(Object.entries(h.detail).filter(([k]) => !hidden(h.object).has(k))) } : h));
       return { ...found, hits };
     },
-    matchInbound,
+    matchInbound, csvCompanyContacts,
     async listDuplicates(ws, object, limit) {
       await loadHidden();
       const found = await base.listDuplicates(ws, object, limit, await legacyScope(base, accesses, object));

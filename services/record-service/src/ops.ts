@@ -8,6 +8,7 @@ import { all, compact, lit, one, type Params } from "./db.ts";
 import { NONE, REGION_OF_COUNTRY, SIZE_BANDS } from "./core/kernel/dimensions.ts";
 import { industryFilterKeys, industryFilterSql, industryKey, industryKeySql } from "./core/kernel/industries.ts";
 import { HttpError } from "./errors.ts";
+import { LEGACY_CSV_WRITE_BATCH, csvCompanyBatchIds, type CsvCompanyLookup, type CsvCompanyReply } from "./csvCompanyContacts.ts";
 import { accountSql } from "./icpTree.ts";
 import { LEDGER_OWNED } from "./register.ts";
 import { ICP_STATS_SQL, normDomain, refitSql, parseFua, priorResult, saveResult, writeChanges, writeHistory } from "./upsert.ts";
@@ -221,6 +222,30 @@ export async function getContact(ws: Workspace, id: string): Promise<GetContactR
     const row = await one(c, `SELECT ${CONTACT_COLS} FROM contacts WHERE id = $id LIMIT 1`, { id });
     if (!row) throw new HttpError(404, "contact not found");
     return { contact: toContact(row) };
+  });
+}
+
+export async function csvCompanyContacts(ws: Workspace, { csvCompanyImport, fileRows }: CsvCompanyLookup): Promise<CsvCompanyReply> {
+  return ws.read(async (c) => {
+    const prefix = `contacts.upsert:csv:${csvCompanyImport}:links:`;
+    const maxBatches = Math.ceil(fileRows / LEGACY_CSV_WRITE_BATCH);
+    const rows = await all(c, `SELECT i,
+        CASE WHEN json_array_length(result, '$.ids') <= ${LEGACY_CSV_WRITE_BATCH}
+               AND json_array_length(result, '$.rejected') <= ${LEGACY_CSV_WRITE_BATCH}
+             THEN result END AS receipt
+      FROM range(0, $fileRows::BIGINT, ${LEGACY_CSV_WRITE_BATCH}) AS batches(i)
+      JOIN idempotency ON key = $prefix || i::VARCHAR
+      ORDER BY i LIMIT ${maxBatches + 1}`, { fileRows, prefix });
+    const ids = new Set<string>();
+    let previous = -1;
+    for (const row of rows) {
+      const offset = Number(row.i);
+      if (offset === previous) throw new HttpError(500, "Duplicate CSV Company batch");
+      previous = offset;
+      const batch = csvCompanyBatchIds(JSON.parse(String(row.receipt)), fileRows - offset);
+      for (const id of batch) ids.add(id);
+    }
+    return { workspaceId: ws.id, csvCompanyImport, fileRows, ids: [...ids] };
   });
 }
 

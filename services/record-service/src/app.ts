@@ -13,6 +13,7 @@ import {
   UpsertObjectsBody, WORKSPACE_ID_RE, ProjectionListBody, ledgerSourceAllowed, ProjectionSearchBody, ProjectorNudgeBody, ProjectorRebuildBody, DuplicatesBody, ModuleAggregateBody, ModuleSyncBody,
 } from "./contract.ts";
 import { ResearchImports } from "./research.ts";
+import { CsvCompanyLookup } from "./csvCompanyContacts.ts";
 import { timerMs } from "./timers.ts";
 import * as objects from "./objects.ts";
 import { icpTreeCounts, territoryTreeCounts } from "./icpTree.ts";
@@ -219,7 +220,12 @@ export function createApp(cfg: Config) {
     return registry.with(ws, (w) => ops.getAccount(w, b.id));
   });
   wsRoute("POST", "contacts/get", "contacts.get", async ({ ws, body }) => {
-    const b = parse(GetContactBody, await body());
+    const raw = await body();
+    if (raw && typeof raw === "object" && "csvCompanyImport" in raw) {
+      const lookup = parse(CsvCompanyLookup, raw);
+      return registry.with(ws, (w) => ops.csvCompanyContacts(w, lookup));
+    }
+    const b = parse(GetContactBody, raw);
     return registry.with(ws, (w) => ops.getContact(w, b.id));
   });
   wsRoute("POST", "records/edit", "records.edit", async ({ ws, body }) => {
