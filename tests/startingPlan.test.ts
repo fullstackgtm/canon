@@ -72,6 +72,13 @@ test("starting plans keep unknowns, combine archetypes, cap modules and use ship
   const unknown = buildStartingPlan({ company });
   assert.deepEqual(unknown.archetypes, []);
   assert.deepEqual(unknown.questions, ["crm", "sellers"]);
+  for (const crm of ["salesforce", "hubspot"] as const) {
+    const plan = buildStartingPlan({ answers: { crm, sellers: "11-49" } });
+    assert.equal(
+      plan.tasks.find((task) => task.id === "connect_crm")?.href,
+      `/dashboard/integrations?selected=${crm}`,
+    );
+  }
 });
 
 test("team signals use public pricing and each ATS API, with quotes; missing stays unknown", async () => {
@@ -224,6 +231,10 @@ test("session edits survive findings, cached visitors do not inherit answers, an
   const cached = await fn.start.handler(ctx, { ipHash: "starting-plan-network", domain: "acme.example" });
   const copy = await fn.get.handler(ctx, { token: cached.token });
   assert.deepEqual(JSON.parse(JSON.stringify(copy.onboardingAnswers)), {});
+  assert.deepEqual(
+    structuredClone(copy.startingPlan),
+    buildStartingPlan({ company, segmentId: "seg-a" }),
+  );
   assert.equal(copy.companySummaryEdit, null);
   assert.deepEqual(Array.from(copy.feedback), []);
   assert.equal(copy.planConfirmedAt, null);

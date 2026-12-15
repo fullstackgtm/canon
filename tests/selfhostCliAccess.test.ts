@@ -45,6 +45,9 @@ test("a self-hosted /mcp is served without the hosted flag, takes only paired CL
 
 test("canon login against a self-hosted Canon pairs through its device flow and keeps the token without printing it", async () => {
   const home = mkdtempSync(join(tmpdir(), "canon-cli-"));
+  const saved = { ...process.env };
+  delete process.env.CANON_TOKEN;
+  delete process.env.CANON_URL;
   process.env.CANON_HOME = home;
   process.env.CANON_INTERNAL_URL = "http://127.0.0.1:3000";
   process.env.SITE_URL = "https://crm.example.com";
@@ -72,21 +75,25 @@ test("canon login against a self-hosted Canon pairs through its device flow and 
       await main(["mcp-config"]);
       assert.ok(!output.join("\n").includes(token));
       assert.ok(output.join("\n").includes(join(home, "credentials.json")));
+      assert.doesNotMatch(output.join("\n"), /--header/);
       output.length = 0;
       await main(["mcp-config", "--url", "https://crm.example.com", "--show-token"]);
       const config = output.join("\n");
-      assert.ok(config.includes(`Authorization: Bearer ${token}`));
-      const json = JSON.parse(config.slice(config.indexOf("{"), config.lastIndexOf("}") + 1));
+      const jsonText = config.slice(config.indexOf("{"), config.lastIndexOf("}") + 1);
+      const json = JSON.parse(jsonText);
       assert.deepEqual(json.mcpServers.canon, { url: "https://crm.example.com/mcp", headers: { Authorization: `Bearer ${token}` } });
+      assert.ok(!config.replace(jsonText, "").includes(token), "the token belongs only in private client JSON");
+      assert.doesNotMatch(config, /--header/);
       assert.match(config, /bearer_token_env_var = "CANON_TOKEN"/);
+      output.length = 0;
+      await assert.rejects(main(["mcp-config", "--show-token", "false"]));
+      assert.equal(output.length, 0);
     } finally { console.log = log; }
     assert.deepEqual(opened, ["https://crm.example.com/dashboard/cli-auth?code=ABCD-EFGH"]);
     assert.equal(requests.filter((r) => r.startsWith("/api/cli/auth/poll")).length, 2, "it polls until the pairing is approved");
     assert.ok(lines.join("\n").includes("ABCD-EFGH") && !lines.join("\n").includes(token), "it shows the code to approve, never the token");
   } finally {
-    delete process.env.CANON_INTERNAL_URL;
-    delete process.env.SITE_URL;
-    delete process.env.CANON_HOME;
+    process.env = saved;
     rmSync(home, { recursive: true, force: true });
   }
 });

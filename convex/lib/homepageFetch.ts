@@ -13,6 +13,7 @@
  * file every billed ScrapingBee response through onScrapingBee.
  */
 export const MIN_TEXT = 200;
+export const RESEARCH_USER_AGENT = "CanonCRM/1";
 
 /** Hobby plan, $19 for 75,000 credits: the highest per-credit price, so the ledger never undercounts. */
 export const SCRAPINGBEE_MICRO_PER_CREDIT = 253;

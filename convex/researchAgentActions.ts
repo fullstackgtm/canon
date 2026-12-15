@@ -1,6 +1,5 @@
 "use node";
 import { hiringSalesFinding } from "./lib/signals/hiring";
-import { siteUrl } from "./lib/siteUrl";
 
 /**
  * Research agent runs (convex/researchAgents.ts): page through a TAM scope by
@@ -33,7 +32,7 @@ import { paidCallsAllowed, tregCall } from "./lib/treg";
 import { normalizeDomain, type RecordClient } from "./lib/recordClient";
 import type { AccountRow, AccountsFilter, ContactRow } from "./lib/recordContract";
 import { contactScopeValidator } from "./researchAgents";
-import { fetchHomepage, MIN_TEXT } from "./lib/homepageFetch";
+import { fetchHomepage, MIN_TEXT, RESEARCH_USER_AGENT } from "./lib/homepageFetch";
 import { profileUrl } from "./lib/enrichProfile";
 import {
   ACCOUNT_MS,
@@ -75,7 +74,7 @@ const SLICE_MS = 4 * 60_000;
 const direct = (url: string) =>
   publicHttpGet(url, {
     timeoutMs: 12_000, maxRedirects: 4, maxBytes: 3_000_000,
-    headers: { "User-Agent": `canoncrm-research/1 (+${siteUrl()})`, Accept: "text/html,*/*;q=0.5" },
+    headers: { "User-Agent": RESEARCH_USER_AGENT, Accept: "text/html,*/*;q=0.5" },
   }).then((r) => (r.status >= 200 && r.status < 300 ? { text: new TextDecoder().decode(r.body), finalUrl: r.finalUrl } : null)).catch(() => null);
 
 /** Plain fetch of any public page; the homepage also falls back to the fetch Worker (text only, no links). */

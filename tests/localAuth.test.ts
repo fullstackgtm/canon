@@ -4,6 +4,7 @@ import { createPublicKey, generateKeyPairSync, verify } from "node:crypto";
 import { jwksFor, signServiceJwt } from "../src/lib/canonServiceJwt.ts";
 import { hashPassword, verifyPassword, signLocalSessionToken } from "../src/lib/localAuthCrypto.ts";
 import { localAuthGate } from "../src/lib/localAuthGate.ts";
+import { localSignInDestination } from "../src/lib/cliPairing.ts";
 import { isLocalAuthOriginAllowed, localAuthCookieSecure } from "../src/lib/localAuthOrigin.ts";
 import { setupCodeMatches } from "../src/lib/setupCode.ts";
 import { newSetupCode } from "../scripts/selfhost/platform.mjs";
@@ -57,6 +58,32 @@ test("local auth gates pages and APIs using a live session, while sign-in and in
   assert.equal((await localAuthGate(request("/dashboard", "canon_session=valid"), resolve))?.status, 307);
   assert.equal((await localAuthGate(request("/api/modules/transition"), resolve))?.status, 401);
   for (const path of ["/sign-in", "/sign-up?invite=test", "/api/local-auth", "/api/public/version"]) assert.equal(await localAuthGate(request(path), resolve), null);
+});
+
+test("local sign-in carries just one generated code back to CLI review", async () => {
+  const gate = async (path: string, method = "GET") => {
+    const response = await localAuthGate(new Request(`https://crm.test${path}`, { method }), async () => null);
+    assert.equal(response?.status, 307);
+    return new URL(response.headers.get("location")!);
+  };
+  const review = "/dashboard/cli-auth?code=ABCD-2345";
+  const signIn = await gate(review);
+  assert.equal(signIn.pathname + signIn.search, "/sign-in?pair=ABCD-2345");
+  assert.equal(localSignInDestination(signIn), review);
+  const env = process.env;
+  try {
+    process.env = { ...env, SITE_URL: "https://install.test", NEXT_PUBLIC_SITE_URL: "https://build.test" };
+    assert.equal((await gate(review)).origin, "https://install.test");
+  } finally {
+    process.env = env;
+  }
+  for (const path of ["/sign-in", "/sign-up?pair=ABCD-2345", "/sign-in?pair=/other", "/sign-in?pair=ABCD-2345&pair=WXYZ-9876", "/sign-in?next=https://other.test"]) {
+    assert.equal(localSignInDestination(new URL(path, signIn)), "/dashboard");
+  }
+  for (const path of ["/dashboard?code=ABCD-2345", "/dashboard/cli-auth", "/dashboard/cli-auth?code=ABCD-10IO", `${review}&code=WXYZ-9876`, `${review}&next=/elsewhere`]) {
+    assert.equal((await gate(path)).search, "");
+  }
+  assert.equal((await gate(review, "POST")).search, "");
 });
 
 test("credential lookup and registration admit only the local auth broker", async () => {

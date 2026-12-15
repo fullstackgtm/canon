@@ -44,7 +44,6 @@ function renderAccounts(query = "") {
       SignalsStatus: () => { signalStatusMounts++; return createElement("div", null, "Signal management"); },
       HeatBadge: empty,
     },
-    "@/components/crm/research-claim-fallback": { ResearchClaimFallback: empty },
     "@/components/crm/add-records-dialog": { AddRecordsDialog: (props: DialogProps) => { captured.dialog = props; return null; }, useFillTick: () => 0 },
     "@/components/records/list-page-blocks": listPageBlocks,
     "@/components/records/csv-import": { CsvImport: empty },

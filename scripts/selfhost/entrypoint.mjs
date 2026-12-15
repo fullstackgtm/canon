@@ -379,7 +379,8 @@ async function main() {
   // The backend's scratch directory (run_backend.sh puts it in the volume) holds one unpacked
   // function runtime and socket per backend process, which it never removes. Nothing runs yet.
   await rm("/data/convex/tmp", { recursive: true, force: true });
-  daemon("Convex", "/convex/run_backend.sh", [], backendEnv(env, { backend: BACKEND, backendSite: BACKEND_SITE }), "/convex");
+  daemon("Convex", "/convex/run_backend.sh", ["--interface", "127.0.0.1"],
+    backendEnv(env, { backend: BACKEND, backendSite: BACKEND_SITE }), "/convex");
   await waitFor(`${BACKEND}/version`);
   if (runtime.builtIn) await waitForRuntime(runtime.url);
   const names = await convexEnvNames("/app/convex");

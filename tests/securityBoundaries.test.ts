@@ -20,6 +20,43 @@ test("only the deployment-selected ingress header supplies client IPs on every s
   }
 });
 
+test("a person approves only the pending CLI request they reviewed, even when a code is reused", async () => {
+  const db = memoryDb({
+    organizations: [{ _id: "org", name: "Test", clerkOrgId: "workspace" }],
+    users: [{ _id: "ada", orgId: "org", clerkUserId: "member", role: "admin", isActive: true }],
+  });
+  const auth = loaded["cliAuth.ts"];
+  const ctx = { db, auth: { getUserIdentity: async () => ({ subject: "ada|session", issuer: "https://convex.test" }) } };
+  const userCode = "ABCD-2345";
+  const start = (deviceCodeHash: string, provider?: string) => auth.start.handler(ctx, {
+    deviceCodeHash, userCode, provider, registrationIpHash: "test", requesterLabel: deviceCodeHash,
+  });
+  const first = await start("first");
+  await assert.rejects(auth.approve.handler(ctx, { userCode, decision: "approved" }), "an old tab can submit before the requester loads");
+  assert.equal((await db.get(first.cliAuthRequestId))?.status, "pending");
+  const review = await auth.describe.handler(ctx, { userCode });
+  assert.equal(review.requestId, first.cliAuthRequestId);
+  assert.equal(review.userCode, userCode);
+  const next = await start("second");
+  const approve = { requestId: review.requestId, userCode, decision: "approved" };
+  const agent = { db, auth: { getUserIdentity: async () => ({ subject: "member", issuer: env.CANON_SERVICE_JWT_ISSUER, org_id: "workspace", azp: "canon-cli-token" }) } };
+  assert.equal(await auth.describe.handler(agent, { userCode }), null);
+  await assert.rejects(auth.approve.handler(agent, approve));
+  await assert.rejects(auth.approve.handler(ctx, { ...approve, userCode: "WXYZ-9876" }));
+  await auth.approve.handler(ctx, approve);
+  assert.equal((await db.get(first.cliAuthRequestId))?.status, "approved");
+  await assert.rejects(auth.approve.handler(ctx, approve));
+  assert.equal((await db.get(next.cliAuthRequestId))?.status, "pending");
+  await auth.approve.handler(ctx, { requestId: next.cliAuthRequestId, userCode, decision: "denied" });
+  assert.equal((await auth.poll.handler(ctx, { deviceCodeHash: "second" })).status, "denied");
+  await assert.rejects(auth.claim.handler(ctx, { deviceCodeHash: "second", tokenHash: "fake" }));
+  const provider = await start("provider", "hubspot");
+  await assert.rejects(auth.approve.handler(ctx, { ...approve, requestId: provider.cliAuthRequestId }));
+  const expired = await start("expired");
+  await db.patch(expired.cliAuthRequestId, { expiresAt: 1 });
+  await assert.rejects(auth.approve.handler(ctx, { ...approve, requestId: expired.cliAuthRequestId }));
+});
+
 test("both insertion bridges require the server identity before invoking an internal mutation", async () => {
   for (const [file, name] of [["cliAuth.ts", "startFromServer"], ["agentAuth.ts", "registerFromServer"]]) {
     let calls = 0;

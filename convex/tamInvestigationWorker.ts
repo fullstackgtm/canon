@@ -1,5 +1,5 @@
 "use node";
-import { siteUrl } from "./lib/siteUrl";
+import { RESEARCH_USER_AGENT } from "./lib/homepageFetch";
 import { v } from "convex/values";
 import { internalAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -39,7 +39,7 @@ async function model(ctx: ActionCtx, run: Doc<"tamInvestigations">, prompt: stri
 }
 async function directPage(url: string) {
   if (!catalogAllowsFetch(url)) return null;
-  const r = await publicHttpGet(url, { timeoutMs: 8_000, maxRedirects: 3, maxBytes: 1_000_000, headers: { "User-Agent": `CanonCRM-MarketMap/1 (+${siteUrl()})` }, lookup: async (host) => {
+  const r = await publicHttpGet(url, { timeoutMs: 8_000, maxRedirects: 3, maxBytes: 1_000_000, headers: { "User-Agent": RESEARCH_USER_AGENT }, lookup: async (host) => {
     if (!catalogAllowsFetch(`https://${host}`)) throw new Error("This source does not allow automated reads.");
     return resolvePublicAddresses(host);
   } });

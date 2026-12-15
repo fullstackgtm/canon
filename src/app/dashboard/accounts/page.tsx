@@ -17,7 +17,6 @@ import { useDebouncedFilter, useListFilters } from "@/lib/list-filters";
 import { GrowthBadge, HeatBadge } from "@/components/crm/signals-ui";
 import { heatChunks, signalDomain } from "../../../../convex/lib/signals/heat";
 import { FIT_BANDS, SIZE_BANDS } from "../../../../convex/lib/chartBins";
-import { ResearchClaimFallback } from "@/components/crm/research-claim-fallback";
 import { AddRecordsDialog, useFillTick } from "@/components/crm/add-records-dialog";
 import { CsvImport } from "@/components/records/csv-import";
 import { useListPageBlocks } from "@/components/records/list-page-blocks";
@@ -438,7 +437,6 @@ function AccountsView() {
         if (!open && fillIcp !== undefined) setState({ fill: "" });
       }} icpId={fillIcp} object="account" onAdded={() => setAdded((n) => n + 1)} />
 
-      <ResearchClaimFallback hasClaimedSession={session === undefined ? undefined : session !== null} />
       {importing && (
         <div role="status" className="mb-4 flex items-center gap-2 border border-border bg-card px-4 py-3 text-sm">
           <Loader2 className="h-4 w-4 motion-safe:animate-spin" /> Adding your researched accounts for {session?.domain}… {(session?.importedAccounts ?? 0).toLocaleString()} ready.

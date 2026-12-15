@@ -165,66 +165,47 @@ export function dashboardScriptTrial(
   return `script-src 'nonce-${nonce}' 'strict-dynamic'${dev ? " 'unsafe-eval'" : ""}; worker-src 'self' blob:; report-to canon-local-only`;
 }
 
+export const SELFHOST_CONVEX_ORIGINS = {
+  api: "http://127.0.0.1:3210",
+  site: "http://127.0.0.1:3211",
+};
+
+const baselineHeaders = {
+  "Strict-Transport-Security": "max-age=63072000; includeSubDomains; preload",
+  "X-Frame-Options": "DENY",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  // The dialer's browser audio needs the microphone on Canon's own pages only (docs/dialer.md, D2).
+  "Permissions-Policy": "camera=(), microphone=(self), geolocation=()",
+  "X-DNS-Prefetch-Control": "on",
+};
+const proxyHeaders = {
+  "Content-Security-Policy": CONVEX_PROXY_CSP,
+  "X-Content-Type-Options": baselineHeaders["X-Content-Type-Options"],
+};
+const storageHeaders = {
+  ...proxyHeaders,
+  "Content-Security-Policy": STORAGE_SANDBOX_CSP,
+  "X-Frame-Options": baselineHeaders["X-Frame-Options"],
+  "Referrer-Policy": "no-referrer",
+};
+
+export const CONVEX_RESPONSE_HEADERS = {
+  proxy: { ...baselineHeaders, ...proxyHeaders },
+  storage: { ...baselineHeaders, ...storageHeaders },
+};
+
+function rule(source: string, values: Record<string, string>) {
+  return { source, headers: Object.entries(values).map(([key, value]) => ({ key, value })) };
+}
+
 export function nextSecurityHeaders(env: Env = process.env) {
   return [
-    {
-      source: "/(.*)",
-      headers: [
-        {
-          key: "Strict-Transport-Security",
-          value: "max-age=63072000; includeSubDomains; preload",
-        },
-        { key: "X-Frame-Options", value: "DENY" },
-        { key: "X-Content-Type-Options", value: "nosniff" },
-        {
-          key: "Referrer-Policy",
-          value: "strict-origin-when-cross-origin",
-        },
-        {
-          key: "Permissions-Policy",
-          // The dialer's browser audio needs the microphone on Canon's own pages (docs/dialer.md, D2); frames and other origins stay blocked.
-          value: "camera=(), microphone=(self), geolocation=()",
-        },
-        { key: "X-DNS-Prefetch-Control", value: "on" },
-      ],
-    },
-    {
-      source: APP_CSP_SOURCE,
-      headers: [
-        { key: "Content-Security-Policy", value: appContentSecurityPolicy(env) },
-      ],
-    },
-    {
-      source: "/convex/:path*",
-      headers: [
-        { key: "Content-Security-Policy", value: CONVEX_PROXY_CSP },
-        { key: "X-Content-Type-Options", value: "nosniff" },
-      ],
-    },
-    {
-      source: "/convex/api/storage/:path*",
-      headers: [
-        { key: "Content-Security-Policy", value: STORAGE_SANDBOX_CSP },
-        { key: "X-Content-Type-Options", value: "nosniff" },
-        { key: "X-Frame-Options", value: "DENY" },
-        { key: "Referrer-Policy", value: "no-referrer" },
-      ],
-    },
-    {
-      source: "/convex-site/:path*",
-      headers: [
-        { key: "Content-Security-Policy", value: CONVEX_PROXY_CSP },
-        { key: "X-Content-Type-Options", value: "nosniff" },
-      ],
-    },
-    {
-      source: "/convex-site/modules/file",
-      headers: [
-        { key: "Content-Security-Policy", value: STORAGE_SANDBOX_CSP },
-        { key: "X-Content-Type-Options", value: "nosniff" },
-        { key: "X-Frame-Options", value: "DENY" },
-        { key: "Referrer-Policy", value: "no-referrer" },
-      ],
-    },
+    rule("/(.*)", baselineHeaders),
+    rule(APP_CSP_SOURCE, { "Content-Security-Policy": appContentSecurityPolicy(env) }),
+    rule("/convex/:path*", proxyHeaders),
+    rule("/convex/api/storage/:path*", storageHeaders),
+    rule("/convex-site/:path*", proxyHeaders),
+    rule("/convex-site/modules/file", storageHeaders),
   ];
 }

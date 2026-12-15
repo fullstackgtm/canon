@@ -3,38 +3,60 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
-import { createElement, type ReactNode } from "react";
+import { createElement, type ElementType, type Key, type ReactNode } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { SAFE_STUBS } from "./support/safeStubs.ts";
+import * as cliPairing from "../src/lib/cliPairing.ts";
 
 const require = createRequire(import.meta.url);
 
-test("CLI pairing puts its heading in the view frame and keeps the pairing form and tokens", () => {
+test("CLI decisions require the requester for the entered code, including keyboard submit", () => {
+  const pending = { userCode: "ABCD-2345", requestId: "request", requesterLabel: "test laptop", createdAt: 1 };
+  let pairing: unknown;
+  let submit: () => void;
+  let deny: () => void;
+  const decisions: unknown[] = [];
+  const capture = (render: typeof jsx) => (tag: ElementType, props: {
+    onSubmit: (event: { preventDefault(): void }) => void; type: string; onClick: () => void;
+  }, key?: Key) => {
+    if (tag === "form") submit = () => props.onSubmit({ preventDefault() {} });
+    if (tag === "button" && props.type === "button") deny = props.onClick;
+    return render(tag, props, key);
+  };
   const stubs: Record<string, unknown> = {
     ...SAFE_STUBS,
-    "next/navigation": { useSearchParams: () => new URLSearchParams() },
+    "@/lib/cliPairing": cliPairing,
+    "react/jsx-runtime": { jsx: capture(jsx), jsxs: capture(jsxs) },
+    "next/navigation": { useSearchParams: () => new URLSearchParams("code=ABCD-2345") },
     "convex/react": {
-      useMutation: () => () => {},
-      useQuery: (query: string) => query === "list" ? [{
-        _id: "token", userName: "Test user", createdAt: 1, lastUsedAt: null, revokedAt: null,
-      }] : null,
+      useMutation: () => (args: object) => { decisions.push({ ...args }); return { orgName: "Test" }; },
+      useQuery: (query: string) => query === "list" ? [] : pairing,
     },
     "../../../../convex/_generated/api": { api: { cliAuth: { list: "list", revoke: "revoke", describe: "describe", approve: "approve" } } },
     "@/components/agent-permissions": { AgentPermissions: () => null },
     "../settings/settings-ui": { SettingsTabs: () => null },
-    "@/components/dashboard": { ViewFrame: ({ title, children }: { title: string; children?: ReactNode }) => createElement("section", null, createElement("h1", null, title), children) },
+    "@/components/dashboard": { ViewFrame: ({ children }: { children?: ReactNode }) => children },
   };
   const { outputText } = ts.transpileModule(readFileSync(new URL("../src/app/dashboard/cli-auth/page.tsx", import.meta.url), "utf8"), {
     compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
   });
   const exports: { default?: () => ReactNode } = {};
   runInNewContext(outputText, { exports, require: (id: string) => Object.hasOwn(stubs, id) ? stubs[id] : require(id) });
-  const html = renderToStaticMarkup(createElement(exports.default!));
-  assert.match(html, /^<section><h1>CLI Pairing<\/h1><div class="space-y-6">/, "preserve spacing between page sections");
-  assert.match(html, /<form/);
-  assert.deepEqual([...html.matchAll(/<code>(.*?)<\/code>/g)].map((match) => match[1]), [
-    "canon login", "fullstackgtm login --via &lt;url&gt;",
+  for (pairing of [
+    undefined, null, {}, { ...pending, userCode: "WXYZ-9876" }, { ...pending, provider: "hubspot" },
+    { ...pending, requestId: undefined }, { ...pending, requesterLabel: undefined },
+    { requesterLabel: pending.requesterLabel, createdAt: pending.createdAt }, pending,
+  ]) {
+    const html = renderToStaticMarkup(createElement(exports.default!));
+    const count = decisions.length;
+    submit!();
+    deny!();
+    assert.equal(html.includes(pending.requesterLabel), decisions.length > count);
+  }
+  assert.deepEqual(decisions, [
+    { requestId: "request", userCode: "ABCD-2345", decision: "approved" },
+    { requestId: "request", userCode: "ABCD-2345", decision: "denied" },
   ]);
-  assert.match(html, /Test user/);
 });

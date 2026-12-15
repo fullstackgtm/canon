@@ -1,5 +1,5 @@
 "use node";
-import { siteUrl } from "./lib/siteUrl";
+import { RESEARCH_USER_AGENT } from "./lib/homepageFetch";
 import { v } from "convex/values";
 import { internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -61,7 +61,7 @@ export const run = internalAction({
         fetchPage: async (url) => {
           check();
           const response = await publicHttpGet(url, { timeoutMs: 8_000, maxRedirects: 3, maxBytes: 1_000_000,
-            headers: { "User-Agent": `CanonCRM-MarketSources/1 (+${siteUrl()})` },
+            headers: { "User-Agent": RESEARCH_USER_AGENT },
             lookup: async (hostname) => {
               if (!eligibleSource(`https://${hostname}/`, run.seeds)) throw new Error("This source does not allow automated reads.");
               return resolvePublicAddresses(hostname);

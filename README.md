@@ -73,6 +73,28 @@ instead.
 
 To install by hand, follow [docs/self-hosting.md](docs/self-hosting.md).
 
+## Set up your CRM with your agent
+
+After creating the owner, pair your agent from a private terminal. For Docker
+Compose, run these commands in the install directory. The host needs no Node.js.
+
+```sh
+docker compose exec canoncrm npm run canon -- login &&
+docker compose exec canoncrm npm run canon -- whoami &&
+docker compose exec canoncrm npm run canon -- mcp-config
+```
+
+Open the printed link on your Canon site. Sign in as the owner or a member who
+can manage API tokens. Approve only a login you started, with the same code and
+device name as your terminal. The device supplies its own name. Deny a mismatch.
+
+Check the member, role and workspace in `whoami`. Follow the
+[private client setup](docs/self-hosting.md#use-the-canon-cli-and-mcp-clients)
+for Claude Code, Cursor or Codex. That guide also covers installs without Compose.
+Keep tokens out of commands and chat. Reconnect the client and ask it to call
+`canon_whoami`. When the account matches, try the
+[CRM setup prompt](docs/self-hosting.md#set-up-your-crm-with-your-agent).
+
 ## Updates
 
 Releases are signed `release/<date>` tags. `npm run selfhost:releases` lists
@@ -124,29 +146,3 @@ The licenses cover the code, not the CanonCRM name or logo. You can run,
 customize and sell services around CanonCRM under its name. A changed version
 that you offer to the public needs its own name. [TRADEMARK.md](TRADEMARK.md)
 has the details.
-
-## Set up your CRM with your agent
-
-After creating your owner, run these in the install directory on your Docker
-Compose host. No Node installation is needed on the host:
-
-```sh
-docker compose exec canoncrm npm run canon -- login
-docker compose exec canoncrm npm run canon -- mcp-config --show-token
-```
-
-The pairing is stored in `/data/canon-cli/credentials.json` in the data volume
-and survives container updates. Without Docker Compose (Render, Railway or
-another host), use a Canon checkout on your computer with Node.js 22.15 or newer:
-
-```sh
-npm ci
-npm run canon -- login --url https://crm.example.com
-npm run canon -- mcp-config --url https://crm.example.com --show-token
-```
-
-Approve the code as the member the agent should act as. Add `--show-token` to
-`mcp-config` when you are ready to put the token into private client configuration.
-Follow [Set up your CRM with your agent](docs/self-hosting.md#set-up-your-crm-with-your-agent)
-for client setup and a starter prompt covering objects, fields, pipeline stages,
-views, reports and automation proposals.

@@ -284,8 +284,8 @@ export function createApp(cfg: Config) {
     return registry.with(ws, (w) => objects.editObject(w, o, b));
   });
   // A workspace with nothing projected yet lists as empty rather than 404.
-  const projected = <T>(ws: string, fn: (w: Workspace | null) => Promise<T>) => {
-    projector.touch(ws);
+  const projected = async <T>(ws: string, fn: (w: Workspace | null) => Promise<T>) => {
+    await projector.beforeRead(ws);
     return registry.exists(ws) ? registry.with(ws, fn) : fn(null);
   };
   wsRoute("POST", "p/search", "projection.search", async ({ ws, body }) => {

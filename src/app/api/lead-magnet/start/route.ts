@@ -6,14 +6,6 @@ import { clientIp, authBrokerClient, rateLimit, sha256, tooManyRequests } from "
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const RESEARCH_COOKIE = "fsgtm_rs";
-
-/**
- * Homepage domain submit -> anonymous research session. Computes the IP hash
- * server-side (salted, never stored raw) for the Convex per-IP limit, passes
- * the honeypot through, and sets the `fsgtm_rs` cookie so the session can be
- * claimed after sign-up even if the redirect URL is lost.
- */
 export async function POST(request: Request) {
   if (!rateLimit(request, "/api/lead-magnet/start", 10, 60_000)) return tooManyRequests();
   const body = await readBoundedJson(request, 16 * 1024);
@@ -25,12 +17,10 @@ export async function POST(request: Request) {
   const ipHash = sha256(`${salt}:${clientIp(request)}`).slice(0, 32);
   try {
     const { token, cached } = await authBrokerClient().action(api.researchSessions.startFromServer, { domain, ipHash, website, example: body.example === true });
-    const response = Response.json({ token, cached, url: `/start/${token}${body.example === true ? "?replay=1" : ""}` }, { headers: { "Cache-Control": "no-store" } });
-    response.headers.append(
-      "Set-Cookie",
-      `${RESEARCH_COOKIE}=${token}; Path=/; Max-Age=${7 * 24 * 3600}; SameSite=Lax${process.env.NODE_ENV === "production" ? "; Secure" : ""}`,
+    return Response.json(
+      { token, cached, url: `/start/${token}${body.example === true ? "?replay=1" : ""}` },
+      { headers: { "Cache-Control": "no-store" } },
     );
-    return response;
   } catch (error) {
     const message = error instanceof ConvexError ? String(error.data) : "Could not start research. Try again.";
     const status = /too many|capacity|already running/i.test(message) ? 429 : 400;

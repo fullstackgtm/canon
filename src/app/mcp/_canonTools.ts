@@ -35,6 +35,7 @@ export type CanonTool = {
   description: string;
   inputSchema: z.ZodRawShape;
   risk: ToolRisk;
+  openWorldHint?: boolean;
   riskFor?: (args: Record<string, unknown>) => ToolRisk;
   /** A write with an existing approval policy to enforce regardless of its risk label. */
   requiresApproval?: (args: Record<string, unknown>) => boolean;

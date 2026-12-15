@@ -24,10 +24,7 @@ const DEV_MODE =
 
 const RETRY_MS = 2500;
 const MAX_ATTEMPTS = 16;
-
-function clearResearchCookie() {
-  document.cookie = "fsgtm_rs=; Path=/; Max-Age=0; SameSite=Lax";
-}
+const CLERK_HOSTED = !CONVEX_AUTH && !LOCAL_AUTH && !DEV_MODE;
 
 function SwitchAccount({ token }: { token: string }) {
   const { signOut } = useClerk();
@@ -35,8 +32,8 @@ function SwitchAccount({ token }: { token: string }) {
   return (
     <button
       type="button"
-      className="mt-4 mr-4 underline"
-      onClick={() => void signOut({ redirectUrl: `/sign-in?redirect_url=${encodeURIComponent(back)}` })}
+      className="underline"
+      onClick={() => void signOut({ redirectUrl: back })}
     >
       Switch account
     </button>
@@ -46,11 +43,15 @@ function SwitchAccount({ token }: { token: string }) {
 function WorkspaceProvisioner({
   name,
   returnPath,
+  claimed,
   onReady,
+  onError,
 }: {
   name: string;
   returnPath: string;
+  claimed: boolean;
   onReady: (ready: boolean) => void;
+  onError: (message: string) => void;
 }) {
   const { orgId } = useAuth();
   const { isLoaded, createOrganization, setActive, userMemberships } =
@@ -73,9 +74,16 @@ function WorkspaceProvisioner({
     started.current = true;
     void (async () => {
       const existing = userMemberships.data?.[0]?.organization;
+      if (!existing && claimed) {
+        onError("This research belongs to an existing workspace. Ask a member for access.");
+        return;
+      }
       const organization = existing ?? (await createOrganization({ name }));
       await setActive({ organization: organization.id });
-    })().catch(() => setFailed(true));
+    })().catch(() => {
+      if (claimed) onError("Could not open the workspace that claimed this research.");
+      else setFailed(true);
+    });
   }, [
     isLoaded,
     orgId,
@@ -84,7 +92,9 @@ function WorkspaceProvisioner({
     createOrganization,
     setActive,
     name,
+    claimed,
     onReady,
+    onError,
   ]);
 
   if (!orgId && (userMemberships.data?.length ?? 0) > 1)
@@ -96,7 +106,7 @@ function WorkspaceProvisioner({
       />
     );
 
-  return failed ? (
+  return failed && !claimed ? (
     <CreateOrganization
       afterCreateOrganizationUrl={returnPath}
       skipInvitationScreen
@@ -115,21 +125,20 @@ export default function ClaimPage() {
   );
   const claim = useMutation(api.researchSessions.claim);
   const [error, setError] = useState("");
-  const [workspaceReady, setWorkspaceReady] = useState(LOCAL_AUTH || DEV_MODE);
+  const [workspaceReady, setWorkspaceReady] = useState(!CLERK_HOSTED);
+  const canClaim =
+    allowed === true || ((LOCAL_AUTH || DEV_MODE) && session?.claimed === true);
+  const ready =
+    !isLoading &&
+    isAuthenticated &&
+    canClaim &&
+    session?.status === "ready" &&
+    (session.invited || session.claimed);
   const attempts = useRef(0);
   const started = useRef(false);
 
   useEffect(() => {
-    if (
-      !workspaceReady ||
-      (!allowed && !session?.claimed) ||
-      isLoading ||
-      !isAuthenticated ||
-      started.current ||
-      session?.status !== "ready" ||
-      (!session.invited && !session.claimed)
-    )
-      return;
+    if (!ready || !workspaceReady || started.current) return;
     started.current = true;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -139,7 +148,6 @@ export default function ClaimPage() {
       try {
         const result = await claim({ token });
         if (cancelled) return;
-        clearResearchCookie();
         router.replace(result.redirect);
       } catch (cause) {
         if (cancelled) return;
@@ -151,7 +159,6 @@ export default function ClaimPage() {
           timer = setTimeout(attempt, RETRY_MS);
           return;
         }
-        clearResearchCookie();
         setError(message);
       }
     };
@@ -161,18 +168,7 @@ export default function ClaimPage() {
       started.current = false;
       if (timer) clearTimeout(timer);
     };
-  }, [
-    isLoading,
-    isAuthenticated,
-    claim,
-    token,
-    router,
-    session?.status,
-    session?.invited,
-    session?.claimed,
-    workspaceReady,
-    allowed,
-  ]);
+  }, [claim, token, router, ready, workspaceReady]);
 
   useEffect(() => {
     if (
@@ -182,6 +178,20 @@ export default function ClaimPage() {
     )
       router.replace(`/start/${token}`);
   }, [session, router, token]);
+
+  if (
+    session === undefined ||
+    isLoading ||
+    (isAuthenticated && !canClaim && allowed === undefined)
+  )
+    return (
+      <main className="mx-auto max-w-md px-6 py-24">
+        <p role="status">Checking your invitation…</p>
+        <Link className="mt-4 inline-block underline" href={`/start/${token}`}>
+          Back to your research
+        </Link>
+      </main>
+    );
 
   if (!session || (!session.invited && !session.claimed))
     return (
@@ -198,7 +208,7 @@ export default function ClaimPage() {
       </main>
     );
 
-  if (!isLoading && !isAuthenticated) {
+  if (!isAuthenticated) {
     const back = `/start/${token}/claim`;
     return (
       <main className="mx-auto max-w-md px-6 py-24 text-center">
@@ -206,12 +216,14 @@ export default function ClaimPage() {
           Sign in to keep your TAM
         </h1>
         <div className="mt-6 flex justify-center gap-4">
-          <Link
-            className="bg-primary px-5 py-2.5 text-xs font-medium text-primary-foreground"
-            href={`/api/lead-magnet/invite?token=${token}`}
-          >
-            Sign up
-          </Link>
+          {session.invited && (
+            <Link
+              className="bg-primary px-5 py-2.5 text-xs font-medium text-primary-foreground"
+              href={`/api/lead-magnet/invite?token=${token}`}
+            >
+              Sign up
+            </Link>
+          )}
           <Link
             className="px-5 py-2.5 text-sm underline"
             href={`/sign-in?redirect_url=${encodeURIComponent(back)}`}
@@ -223,18 +235,21 @@ export default function ClaimPage() {
     );
   }
 
-  if (isAuthenticated && allowed !== true && !session.claimed)
+  if (!canClaim)
     return (
       <main className="mx-auto max-w-md px-6 py-24">
         <h1 className="font-display text-2xl">
-          {allowed === undefined
-            ? "Checking your invitation…"
-            : "Sign in with the verified email on your invitation."}
+          Sign in with the verified email on your invitation.
         </h1>
-        {allowed === false && !CONVEX_AUTH && !LOCAL_AUTH && !DEV_MODE && <SwitchAccount token={token} />}
-        <Link className="mt-4 inline-block underline" href={`/start/${token}`}>
-          Back to your research
-        </Link>
+        <div className="mt-4 flex flex-wrap items-center gap-4 text-sm">
+          {CLERK_HOSTED && <SwitchAccount token={token} />}
+          <Link className="underline" href={`/start/${token}`}>
+            Back to your research
+          </Link>
+          <Link className="underline" href="/dashboard/accounts">
+            Go to my accounts
+          </Link>
+        </div>
       </main>
     );
 
@@ -264,12 +279,14 @@ export default function ClaimPage() {
           <p className="mt-2 text-sm text-muted-foreground">
             Copying your TAM in. You will land on your fit-sorted accounts.
           </p>
-          {!LOCAL_AUTH && !DEV_MODE && allowed && (
+          {CLERK_HOSTED && ready && (
             <div className="mt-8 flex justify-center text-left">
               <WorkspaceProvisioner
                 name={session.companyFinding?.name || session.domain}
                 returnPath={`/start/${token}/claim`}
+                claimed={session.claimed}
                 onReady={setWorkspaceReady}
+                onError={setError}
               />
             </div>
           )}

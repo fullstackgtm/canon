@@ -6,6 +6,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { POST as startResearch } from "../src/app/api/lead-magnet/start/route.ts";
+import { POST as joinWaitlist } from "../src/app/api/lead-magnet/waitlist/route.ts";
 import { canonJobTools } from "../src/app/mcp/_canonJobTools.ts";
 import { startConvexStub } from "./fixtures/convexStub.ts";
 
@@ -138,14 +139,19 @@ test("marketing and MCP research start use the server broker with a server-deriv
   process.env.CANON_SERVICE_JWT_ISSUER = "https://broker.example";
   process.env.CANON_SERVICE_JWT_PRIVATE_KEY = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
   delete process.env.CANON_CLIENT_IP_HEADER;
-  const request = new Request("http://localhost/api/lead-magnet/start", { method: "POST", body: JSON.stringify({ domain: "linear.app", example: true, ipHash: "spoofed" }) });
   try {
-    const response = await startResearch(request);
-    assert.equal(response.status, 200);
-    assert.ok(response.headers.get("set-cookie")?.includes("new-session"));
+    for (const example of [false, true]) {
+      const response = await startResearch(new Request("http://localhost/api/lead-magnet/start", {
+        method: "POST", body: JSON.stringify({ domain: "linear.app", example, ipHash: "spoofed" }),
+      }));
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("set-cookie"), null);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.equal((await response.json()).url, example ? "/start/new-session?replay=1" : "/start/new-session");
+    }
     const tool = canonJobTools.find((t) => t.name === "canon_research")!;
     await tool.run({} as any, { action: "start", args: { domain: "vendor.example" } }, new Request("http://localhost/mcp"));
-    assert.equal(stub.calls.length, 2);
+    assert.equal(stub.calls.length, 3);
     for (const call of stub.calls) {
       assert.equal(call.kind, "action");
       assert.equal(call.path, "researchSessions:startFromServer");
@@ -159,6 +165,25 @@ test("marketing and MCP research start use the server broker with a server-deriv
   }
 });
 
+
+test("the waitlist caps the whole request before writing a valid signup", async () => {
+  const previous = process.env.NEXT_PUBLIC_CONVEX_URL;
+  const stub = await startConvexStub(() => ({ value: { saved: true } }));
+  process.env.NEXT_PUBLIC_CONVEX_URL = stub.url;
+  const signup = { token: "a".repeat(32), email: "seller@acme.example" };
+  const post = (body: object) => joinWaitlist(new Request("http://localhost/api/lead-magnet/waitlist", {
+    method: "POST", body: JSON.stringify(body),
+  }));
+  try {
+    assert.equal((await post({ ...signup, padding: "x".repeat(16 * 1024) })).status, 413);
+    assert.equal((await post(signup)).status, 200);
+    assert.deepEqual(stub.calls, [{ kind: "mutation", path: "researchSessions:joinWaitlist", args: signup }]);
+  } finally {
+    await stub.close();
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_CONVEX_URL;
+    else process.env.NEXT_PUBLIC_CONVEX_URL = previous;
+  }
+});
 
 test("cached research also refuses exhausted IP and global budgets without cloning", async () => {
   for (const [key, count] of [["ip:network", 5], ["cached-global", 300]] as const) {

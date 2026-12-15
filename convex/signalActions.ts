@@ -1,6 +1,6 @@
 "use node";
 import { SALES_WINDOW_MS } from "./lib/signals/hiring";
-import { siteUrl } from "./lib/siteUrl";
+import { RESEARCH_USER_AGENT } from "./lib/homepageFetch";
 
 /**
  * The signal check (convex/signals.ts): walk the org's accounts by fit, one
@@ -38,7 +38,7 @@ const boardFetch: typeof fetch = (input, init) => twinFetch(input, { ...init, si
 const webGet: WebGet = (url) =>
   publicHttpGet(url, {
     timeoutMs: 8_000, maxRedirects: 4, maxBytes: 3_000_000,
-    headers: { "User-Agent": `canoncrm-signals/1 (+${siteUrl()})`, Accept: "text/html,application/xml,application/rss+xml,application/atom+xml,*/*;q=0.5" },
+    headers: { "User-Agent": RESEARCH_USER_AGENT, Accept: "text/html,application/xml,application/rss+xml,application/atom+xml,*/*;q=0.5" },
   }).then((r) => ({ status: r.status, text: new TextDecoder().decode(r.body), finalUrl: r.finalUrl })).catch(() => null);
 
 async function pool<T, R>(items: T[], n: number, fn: (item: T) => Promise<R>): Promise<R[]> {
