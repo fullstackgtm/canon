@@ -4,9 +4,11 @@
  * against §12 in tests/forecastEngine.test.ts.
  */
 
+import { addMoney, amountIn, countAmount, currencyOf, describe, exclude, merge, moneyText, nativePrice, numbersOf, scopeOf, totals, type Totals } from "./money.ts";
+
 /** A deal as the module reads it (`reads.deals`). Amounts are minor units. */
 export type Deal = {
-  id: string; name?: string; amount?: number | null; closeDate?: string | null; stage?: string | null;
+  id: string; name?: string; amount?: number | null; currency?: string | null; closeDate?: string | null; stage?: string | null;
   forecastCategory?: string | null; isClosed?: boolean; isWon?: boolean; ownerId?: string | null; nextStep?: string | null;
 };
 /** Where a deal stands for the forecast. `lost` only where a move or flow needs it; numbers count it as `omit`. */
@@ -24,25 +26,28 @@ export function categoryOf(d: Deal): Category {
 export const standingOf = (d: Deal): Standing => (d.isClosed && !d.isWon && d.forecastCategory !== "closed_won" ? "lost" : categoryOf(d));
 const RANK: Record<Standing, number> = { lost: -1, omit: 0, pipeline: 1, best_case: 2, commit: 3, won: 4 };
 
-export type Numbers = { won: number; commit: number; bestCase: number; pipeline: number; openCount: number };
-const zero = (): Numbers => ({ won: 0, commit: 0, bestCase: 0, pipeline: 0, openCount: 0 });
-const add = (a: Numbers, b: Numbers): Numbers => ({ won: a.won + b.won, commit: a.commit + b.commit, bestCase: a.bestCase + b.bestCase, pipeline: a.pipeline + b.pipeline, openCount: a.openCount + b.openCount });
+export const hasStanding = (d: Deal) => typeof d.isWon === "boolean" && typeof d.isClosed === "boolean" && "forecastCategory" in d;
 
-/**
- * Each member's own system numbers from in-period deals, cumulative as in Clari and Salesforce: Commit = won + commit,
- * Best case = Commit + best case. Pipeline is its own. A deal no member owns counts under `null` (the "Unassigned" row).
- */
-export function systemNumbers(deals: readonly Deal[], members: readonly string[]): Map<string | null, Numbers> {
-  const out = new Map<string | null, Numbers>(members.map((m) => [m, zero()]));
+/** A category can be empty, entirely unpriced, or have a subtotal. Preserve those distinctions through the tree. */
+export function systemNumbers(deals: readonly Deal[], members: readonly string[], currency: string | null, includeOmittedOpen = false) {
+  const out = new Map<string | null, Totals>(members.map((m) => [m, totals(currency)]));
   for (const d of deals) {
+    if (!("ownerId" in d) || !("closeDate" in d) || !hasStanding(d)) {
+      for (const t of out.values()) t.incomplete = "fields";
+      break;
+    }
     const owner = d.ownerId && out.has(d.ownerId) ? d.ownerId : null;
-    const n = out.get(owner) ?? zero();
-    const amount = d.amount ?? 0, c = categoryOf(d);
-    if (c === "won") { n.won += amount; n.commit += amount; n.bestCase += amount; }
-    else if (c === "commit") { n.commit += amount; n.bestCase += amount; n.openCount += 1; }
-    else if (c === "best_case") { n.bestCase += amount; n.openCount += 1; }
-    else if (c === "pipeline") { n.pipeline += amount; n.openCount += 1; }
-    out.set(owner, n);
+    const c = categoryOf(d), open = !d.isClosed && !d.isWon;
+    if (c === "omit" && !(includeOmittedOpen && open)) continue;
+    const t = out.get(owner) ?? totals(currency);
+    const amount = amountIn(d, currency);
+    if (amount === null) exclude(t, d);
+    if (c === "won") countAmount(t.won, amount);
+    if (c === "won" || c === "commit") countAmount(t.commit, amount);
+    if (c !== "pipeline" && c !== "omit") countAmount(t.bestCase, amount);
+    if (c === "pipeline") countAmount(t.pipeline, amount);
+    if (open) { t.openCount++; countAmount(t.open, amount); }
+    out.set(owner, t);
   }
   return out;
 }
@@ -76,7 +81,7 @@ export function tree(members: readonly Member[], teams: readonly Team[]): Map<st
 
 export type Submission = { member: string; call: number; upside?: number | null };
 export type Adjustment = { by: string; member: string; field: "call" | "upside"; to: number; at?: number };
-export type RollupRow = Numbers & {
+export type RollupRow = ReturnType<typeof numbersOf> & {
   member: string; parent: string | null; target: number;
   /** The member's own call, if they submitted. */
   call: number | null;
@@ -84,7 +89,7 @@ export type RollupRow = Numbers & {
   adjustedCall: number | null; adjusted: boolean;
   /** The sum of their direct reports' calls after this member's adjustments (Adjust rollup), and before (Team rollup). */
   reportsCall: number; reportsCallUnadjusted: number;
-  gap: number; coverage: number | null; commitShare: number | null;
+  gap: number | null; coverage: number | null; commitShare: number | null;
 };
 
 /** The adjustment `by` made to `member`'s `field`, latest first. */
@@ -98,26 +103,32 @@ function adjustmentOf(adjs: readonly Adjustment[], by: string | null, member: st
  * Every member's rollup for one week: their subtree's system numbers and targets, their call, their reports' calls
  * after their own adjustments, gap to go (target − won), coverage (call ÷ target) and commit share (commit ÷ call).
  */
-export function rollup(parent: ReadonlyMap<string, string | null>, numbers: ReadonlyMap<string | null, Numbers>, submissions: readonly Submission[], adjustments: readonly Adjustment[], targets: ReadonlyMap<string, number>): Map<string, RollupRow> {
+export function rollup(parent: ReadonlyMap<string, string | null>, numbers: ReadonlyMap<string | null, Totals>, submissions: readonly Submission[], adjustments: readonly Adjustment[], targets: ReadonlyMap<string, number>): Map<string, RollupRow> {
   const children = new Map<string, string[]>();
   for (const [m, p] of parent) if (p) children.set(p, [...(children.get(p) ?? []), m]);
   const callOf = new Map(submissions.map((s) => [s.member, s.call]));
   const out = new Map<string, RollupRow>();
+  const subtotals = new Map<string, Totals>();
   const visit = (m: string): RollupRow => {
     const done = out.get(m);
     if (done) return done;
     const kids = (children.get(m) ?? []).map(visit);
-    const own = numbers.get(m) ?? zero();
-    const sum = kids.reduce((a, k) => add(a, k), own);
-    const target = kids.reduce((n, k) => n + k.target, targets.get(m) ?? 0);
+    const own = numbers.get(m)!;
+    const unassigned = !parent.get(m) && numbers.get(null);
+    const total = kids.reduce((a, k) => merge(a, subtotals.get(k.member)!), unassigned ? merge(own, unassigned) : own);
+    subtotals.set(m, total);
+    const sum = numbersOf(total);
+    const target = kids.reduce((n, k) => addMoney(n, k.target), targets.get(m) ?? 0);
     const call = callOf.has(m) ? callOf.get(m)! : null;
     const adj = adjustmentOf(adjustments, parent.get(m) ?? null, m, "call");
-    const reportsCall = kids.reduce((n, k) => n + (k.adjustedCall ?? 0), 0);
-    const reportsCallUnadjusted = kids.reduce((n, k) => n + (k.call ?? 0), 0);
+    const reportsCall = kids.reduce((n, k) => addMoney(n, k.adjustedCall ?? 0), 0);
+    const reportsCallUnadjusted = kids.reduce((n, k) => addMoney(n, k.call ?? 0), 0);
     const row: RollupRow = {
       ...sum, member: m, parent: parent.get(m) ?? null, target, call,
       adjustedCall: adj ? adj.to : call, adjusted: adj !== null, reportsCall, reportsCallUnadjusted,
-      gap: target - sum.won, coverage: call !== null && target > 0 ? call / target : null, commitShare: call ? sum.commit / call : null,
+      gap: sum.wonComplete && sum.won !== null ? addMoney(target, -sum.won) : null,
+      coverage: call !== null && target > 0 ? call / target : null,
+      commitShare: call && sum.commitComplete && sum.commit !== null ? sum.commit / call : null,
     };
     out.set(m, row);
     return row;
@@ -134,47 +145,57 @@ const inPeriod = (d: Deal | null, p: Period) => !!d && !!d.closeDate && d.closeD
 const counts = (d: Deal | null, p: Period): d is Deal => inPeriod(d, p) && standingOf(d!) !== "lost" && standingOf(d!) !== "omit";
 
 export type MoveBucket = "new" | "moved_in" | "increased" | "decreased" | "slipped" | "moved_out" | "lost";
-export type Moves = {
-  start: number; end: number;
-  buckets: Record<MoveBucket, { amount: number; deals: Array<{ id: string; amount: number }> }>;
-  /** Won in the window: it stays in the period's amount, so it isn't a step. */
-  won: { amount: number; deals: Array<{ id: string; amount: number }> };
-  /** A close date moved earlier, staying in the period. */
-  pulledIn: Array<{ id: string; from: string; to: string }>;
-  categoryMoves: Array<{ id: string; from: Standing; to: Standing; amount: number }>;
-};
+type Move = { amount: number; deals: Array<{ id: string; amount: number }> };
+type Compared = { change: DealChange; start: number | null; end: number | null };
 
-/**
- * What moved in the period's amount between two snapshots: each deal in it at either end falls in one step, and
- * start + the signed steps = end, checked. Category moves list every deal whose standing changed.
- */
-export function moves(changes: readonly DealChange[], period: Period): Moves {
-  const buckets = Object.fromEntries((["new", "moved_in", "increased", "decreased", "slipped", "moved_out", "lost"] as const).map((b) => [b, { amount: 0, deals: [] as Array<{ id: string; amount: number }> }])) as Moves["buckets"];
-  const put = (b: MoveBucket, id: string, amount: number) => { buckets[b].amount += amount; buckets[b].deals.push({ id, amount }); };
-  const out: Moves = { start: 0, end: 0, buckets, won: { amount: 0, deals: [] }, pulledIn: [], categoryMoves: [] };
-  for (const c of changes) {
-    const was = counts(c.before, period) ? c.before : null, is = counts(c.after, period) ? c.after : null;
-    const a0 = was?.amount ?? 0, a1 = is?.amount ?? 0;
-    out.start += a0; out.end += a1;
-    if (was && is) {
-      if (a1 > a0) put("increased", c.id, a1 - a0);
-      if (a1 < a0) put("decreased", c.id, a1 - a0);
-      if (c.before!.closeDate! > c.after!.closeDate!) out.pulledIn.push({ id: c.id, from: c.before!.closeDate!, to: c.after!.closeDate! });
-    } else if (was) {
-      if (c.after && standingOf(c.after) === "lost") put("lost", c.id, -a0);
-      else if (c.after && inPeriod(c.after, period)) put("lost", c.id, -a0);
-      else if (c.after && c.after.closeDate && c.after.closeDate > period.end) put("slipped", c.id, -a0);
-      else put("moved_out", c.id, -a0);
-    } else if (is) put(c.before ? "moved_in" : "new", c.id, a1);
-    if (c.before && c.after && (inPeriod(c.before, period) || inPeriod(c.after, period))) {
-      const from = standingOf(c.before), to = standingOf(c.after);
-      if (from !== to) out.categoryMoves.push({ id: c.id, from, to, amount: to === "lost" ? (c.before.amount ?? 0) : (c.after.amount ?? 0) });
-      if (to === "won" && from !== "won" && is) { out.won.amount += a1; out.won.deals.push({ id: c.id, amount: a1 }); }
+/** Exclude both ends together. A deal with no price in one snapshot must never look newly created or lost. */
+export function moves(changes: readonly DealChange[], period: Period, currency: string | null) {
+  const buckets = Object.fromEntries((["new", "moved_in", "increased", "decreased", "slipped", "moved_out", "lost"] as const)
+    .map((b) => [b, { amount: 0, deals: [] as Move["deals"] }])) as Record<MoveBucket, Move>;
+  const won: Move = { amount: 0, deals: [] };
+  const put = (b: Move, id: string, amount: number) => {
+    b.amount = addMoney(b.amount, amount);
+    b.deals.push({ id, amount });
+  };
+  const categoryMoves: Array<{ id: string; from: Standing; to: Standing } & ReturnType<typeof nativePrice>> = [];
+  const pulledIn: Array<{ id: string; from: string; to: string }> = [];
+  const compared: Compared[] = [];
+  const excluded: Array<{ id: string; before: string; after: string }> = [];
+  const scope = scopeOf(currency);
+  let start = 0, end = 0;
+  for (const change of changes) {
+    const { id, before, after } = change;
+    const unknown = [before, after].some((d) => d && (!hasStanding(d) || !("closeDate" in d)));
+    // A category change is visible even when its prices are not comparable.
+    if (!unknown && before && after && (inPeriod(before, period) || inPeriod(after, period))) {
+      const from = standingOf(before), to = standingOf(after);
+      if (from !== to) categoryMoves.push({ id, from, to, ...nativePrice(to === "lost" ? before : after) });
     }
+    const was = !unknown && counts(before, period) ? before : null;
+    const is = !unknown && counts(after, period) ? after : null;
+    const a0 = was && amountIn(was, currency), a1 = is && amountIn(is, currency);
+    if (unknown || (was && a0 === null) || (is && a1 === null)) {
+      exclude(scope, unknown ? {} : was && a0 === null ? was : is!);
+      excluded.push({ id, before: before ? nativePrice(before).amountText : "—", after: after ? nativePrice(after).amountText : "—" });
+      continue;
+    }
+    if (a0 === null && a1 === null) continue;
+    compared.push({ change, start: a0, end: a1 });
+    if (a0 !== null) start = addMoney(start, a0);
+    if (a1 !== null) end = addMoney(end, a1);
+    if (a0 !== null && a1 !== null) {
+      if (a1 !== a0) put(a1 > a0 ? buckets.increased : buckets.decreased, id, addMoney(a1, -a0));
+      if (before!.closeDate! > after!.closeDate!) pulledIn.push({ id, from: before!.closeDate!, to: after!.closeDate! });
+    } else if (a0 !== null) {
+      if (after && (standingOf(after) === "lost" || inPeriod(after, period))) put(buckets.lost, id, -a0);
+      else if (after?.closeDate && after.closeDate > period.end) put(buckets.slipped, id, -a0);
+      else put(buckets.moved_out, id, -a0);
+    } else if (a1 !== null) put(before ? buckets.moved_in : buckets.new, id, a1);
+    if (before && after && a1 !== null && standingOf(after) === "won" && standingOf(before) !== "won") put(won, id, a1);
   }
-  const steps = Object.values(buckets).reduce((n, b) => n + b.amount, 0);
-  if (out.start + steps !== out.end) throw new Error(`What moved doesn't add up: ${out.start} + ${steps} ≠ ${out.end}.`);
-  return out;
+  const steps = Object.values(buckets).reduce((n, b) => addMoney(n, b.amount), 0);
+  if (addMoney(start, steps) !== end) throw new Error(`What moved doesn't add up: ${start} + ${steps} ≠ ${end}.`);
+  return { ...describe(scope), period, compared, excluded, start, end, buckets, won, categoryMoves, pulledIn };
 }
 
 export type FlowEnd = "won" | "upgraded" | "downgraded" | "idle" | "slipped" | "lost";
@@ -185,20 +206,18 @@ export type Flow = {
 };
 
 /** Where the deals of one category in the period at the start went by the end, and which deals came into it. */
-export function flow(changes: readonly DealChange[], period: Period, from: Category): Flow {
+export function flow({ compared, period }: ReturnType<typeof moves>, from: Category): Flow {
   const ends = Object.fromEntries((["won", "upgraded", "downgraded", "idle", "slipped", "lost"] as const).map((e) => [e, { amount: 0, deals: [] as string[] }])) as Flow["ends"];
   const out: Flow = { from, start: { amount: 0, deals: 0 }, ends, into: [] };
-  for (const c of changes) {
-    const startIn = counts(c.before, period) && categoryOf(c.before!) === from;
-    if (startIn) {
-      const amount = c.before!.amount ?? 0;
-      out.start.amount += amount; out.start.deals += 1;
+  for (const { change: c, start, end: finish } of compared) {
+    if (start !== null && categoryOf(c.before!) === from) {
+      out.start.amount = addMoney(out.start.amount, start); out.start.deals += 1;
       const to = c.after ? standingOf(c.after) : "lost";
       const end: FlowEnd = to === "lost" ? "lost" : !inPeriod(c.after, period) ? "slipped" : to === "won" && from !== "won" ? "won"
         : RANK[to] > RANK[from] ? "upgraded" : RANK[to] < RANK[from] ? "downgraded" : "idle";
-      ends[end].amount += amount; ends[end].deals.push(c.id);
-    } else if (counts(c.after, period) && categoryOf(c.after!) === from) {
-      out.into.push({ id: c.id, from: c.before ? standingOf(c.before) : "new", amount: c.after!.amount ?? 0 });
+      ends[end].amount = addMoney(ends[end].amount, start); ends[end].deals.push(c.id);
+    } else if (finish !== null && categoryOf(c.after!) === from) {
+      out.into.push({ id: c.id, from: c.before ? standingOf(c.before) : "new", amount: finish });
     }
   }
   return out;
@@ -209,19 +228,23 @@ export type Risk = { rule: RiskRule; severity: "high" | "medium" | "low"; eviden
 export type RiskSettings = { noActivityDays: number; stalledDays: Record<string, number>; pushesFlag: number; amountDropPct: number; minContacts: number };
 export const DEFAULT_RISK_SETTINGS: RiskSettings = { noActivityDays: 14, stalledDays: {}, pushesFlag: 2, amountDropPct: 0.1, minContacts: 2 };
 /** One version of a deal in its history window, oldest first: when it started and its fields then. */
-export type Version = { at: number; amount?: number | null; closeDate?: string | null; forecastCategory?: string | null; stage?: string | null; isClosed?: boolean; isWon?: boolean };
+export type Version = { at: number; amount?: number | null; currency?: string | null; closeDate?: string | null; forecastCategory?: string | null; stage?: string | null; isClosed?: boolean; isWon?: boolean };
 export type ActivityRef = { at: number; personId?: string | null };
 
 const DAY = 86_400_000;
 const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
-/** Whole currency units with separators, as evidence quotes them: $200,000. */
-export const dollars = (minor: number) => `${minor < 0 ? "−" : ""}$${Math.round(Math.abs(minor) / 100).toLocaleString("en-US")}`;
+/** Direct engine callers keep whole-dollar USD labels. Stored evidence uses moneyText for every currency. */
+function quotePrice(currency: string, amount: number) {
+  return currency === "USD" && amount % 100 === 0
+    ? `${amount < 0 ? "−" : ""}$${(Math.abs(amount) / 100).toLocaleString("en-US")}`
+    : moneyText(currency, amount);
+}
 
 /**
  * A deal's risk flags from its history window (oldest version first), its activities and settings, each with evidence
  * built only from the values read, so it can be checked verbatim. Closed deals have none.
  */
-export function risksOf(deal: Deal, history: readonly Version[], activities: readonly ActivityRef[], settings: RiskSettings, now: number): Risk[] {
+export function risksOf(deal: Deal, history: readonly Version[], activities: readonly ActivityRef[], settings: RiskSettings, now: number, quote = quotePrice): Risk[] {
   if (deal.isClosed || deal.isWon) return [];
   const out: Risk[] = [];
   const today = isoDay(now);
@@ -240,10 +263,11 @@ export function risksOf(deal: Deal, history: readonly Version[], activities: rea
   const dates = history.map((v) => v.closeDate).filter((x): x is string => !!x).filter((x, i, a) => i === 0 || a[i - 1] !== x);
   const pushes = dates.filter((x, i) => i > 0 && x > dates[i - 1]).length;
   if (pushes >= settings.pushesFlag) out.push({ rule: "pushed", severity: "high", evidence: `Close date moved ${dates.join(" → ")}` });
-  const amounts = history.map((v) => v.amount).filter((x): x is number => typeof x === "number");
-  const peak = amounts.length ? Math.max(...amounts) : null, now$ = deal.amount ?? null;
-  if (peak !== null && now$ !== null && peak > 0 && (peak - now$) / peak >= settings.amountDropPct - 1e-12) {
-    out.push({ rule: "amount_down", severity: "medium", evidence: `Amount ${dollars(peak)} → ${dollars(now$)} (−${Math.round(((peak - now$) / peak) * 100)}%)` });
+  const currency = currencyOf(deal.currency);
+  const first = history[0] && amountIn(history[0], currency), current = amountIn(deal, currency);
+  if (currency && first != null && current !== null && first > 0 && (first - current) / first >= settings.amountDropPct - 1e-12) {
+    const drop = Math.round(((first - current) / first) * 100);
+    out.push({ rule: "amount_down", severity: "medium", evidence: `Amount ${quote(currency, first)} → ${quote(currency, current)} (−${drop}%)` });
   }
   // Only samples that hold a category: an amount or close date alone would read as pipeline.
   const cats = history.filter((v) => v.forecastCategory != null || v.isClosed !== undefined).map((v) => categoryOf({ id: deal.id, ...v }));
@@ -259,6 +283,6 @@ export function risksOf(deal: Deal, history: readonly Version[], activities: rea
 
 /** A member's call at a week against what closed: error = call − actual, accuracy = 1 − |error| ÷ actual. */
 export function accuracyOf(call: number, actual: number) {
-  const error = call - actual;
+  const error = addMoney(call, -actual);
   return { call, actual, error, accuracy: actual > 0 ? 1 - Math.abs(error) / actual : null };
 }

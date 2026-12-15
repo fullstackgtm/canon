@@ -34,7 +34,7 @@ const PROJECT: OrgObjectExtension & { apiName: string } = {
 };
 
 let user = ADMIN;
-const FILES = ["ledgerFeed.ts", "objects.ts", "automations.ts", "records.ts", "deals.ts", "customObjects.ts", "permissions.ts", "canon.ts", "activityTargets.ts", "apiIdempotency.ts", "onboarding.ts", "leadConversion.ts", "companyPeople.ts", "associations.ts", "recordMerges.ts", "moduleActivities.ts", "dealLineItems.ts", "marketActions.ts", "offerings.ts"];
+const FILES = ["ledgerFeed.ts", "objects.ts", "automations.ts", "records.ts", "deals.ts", "customObjects.ts", "permissions.ts", "canon.ts", "activityTargets.ts", "apiIdempotency.ts", "onboarding.ts", "leadConversion.ts", "callSuggestions.ts", "companyPeople.ts", "associations.ts", "recordMerges.ts", "moduleActivities.ts", "dealLineItems.ts", "marketActions.ts", "offerings.ts"];
 const websitePriceQuote = "USD 49 per month";
 let websitePlanConnected = false;
 const M = loadConvex(FILES, {
@@ -867,6 +867,30 @@ test("scoped custom creates admit every row before any write and keep the server
   const result = await run([valid, valid]) as Array<{ status: string }>;
   assert.deepEqual(Array.from(result, (r) => r.status), ["applied", "applied"]);
   assert.equal(db.rows("ledgerEntries").length, before + 2);
+});
+
+test("a lead stays untouched on an impossible close date and converts on leap day", async () => {
+  const run = runner("action");
+  const lead = await run("objects:writeScoped", { object: "lead", values: { lastName: "Park", company: "Jupiter", email: "lee@jupiter.example", status: "qualified" } }) as { streamId: string };
+  const convert = (closeDate: string) => run("leadConversion:convert", {
+    leadId: lead.streamId, domain: "jupiter.example", deal: { name: "Jupiter pilot", stage: "proposal", pipelineId: null, closeDate },
+  });
+  const before = db.checkpoint();
+  await assert.rejects(convert("2027-02-31"), /close date/i);
+  assert.deepEqual(db.checkpoint(), before);
+  const { deal } = await convert("2028-02-29") as { deal: { streamId: string } };
+  const read = await call([staticDoc], "get", `/records/deal/${deal.streamId}`);
+  assert.equal((read.body as { data: { values: { closeDate: string } } }).data.values.closeDate, "2028-02-29");
+});
+
+test("an impossible close date override leaves a suggested deal, person and company pending", async () => {
+  const source = { orgId: ORG, userId: ADMIN._id, meetingStreamId: "meeting:pilot", status: "pending", createdAt: 1 };
+  const id = await db.insert("callSuggestions", { ...source, kind: "deal", key: "meeting:pilot", values: { name: "Pilot", closeDate: "2028-02-29" } });
+  await db.insert("callSuggestions", { ...source, kind: "account", key: "pilot.example", values: { name: "Pilot", domain: "pilot.example" } });
+  await db.insert("callSuggestions", { ...source, kind: "contact", key: "sam@pilot.example", values: { name: "Sam", domain: "pilot.example", email: "sam@pilot.example" } });
+  const before = db.checkpoint();
+  await assert.rejects(runner("action")("callSuggestions:create", { ids: [id], deal: { closeDate: "2027-04-31" } }), /close date/i);
+  assert.deepEqual(db.checkpoint(), before);
 });
 
 test("conversion refuses a caller-supplied domain matching a hidden company before writing", async () => {

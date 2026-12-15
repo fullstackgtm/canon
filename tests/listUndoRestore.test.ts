@@ -10,6 +10,8 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { parseHTML } from "linkedom";
+import { listRowsInMemory } from "../convex/lib/objects/listSpec.ts";
+import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
 
 const { window, document } = parseHTML("<!doctype html><html><body></body></html>");
 // The records-saved event is a window event: the modules under test get a plain EventTarget as their window.
@@ -51,15 +53,15 @@ const list = async (q: { filter?: Array<{ field: string; value: unknown }>; limi
   const from = Number(q.cursor ?? 0), to = from + (q.limit ?? 50);
   return { rows: ids.slice(from, to).map(row), total: ids.length, nextCursor: to < ids.length ? String(to) : null, projectedThrough: {} };
 };
+type Listed = ReturnType<typeof import("../src/components/records/use-object-list.ts").useObjectList>;
 const listModule = (hooks: object) => load("../src/components/records/use-object-list.ts", {
   "convex/react": hooks,
-  "../../../convex/_generated/api": { api: { objects: { list: "objects.list", hotRows: "objects.hotRows" } } },
+  "../../../convex/_generated/api": { api: { permissions: { mine: "viewer" }, objects: { list: "objects.list", hotRows: "objects.hotRows" } } },
   "../../../convex/lib/objects/views": views,
   "./record-context": context, "./hot-overlay": hotOverlay, "./use-related-changes": related, "@/lib/utils": { getErrorMessage: String },
-}) as { useObjectList: (q: unknown) => { rows: Array<{ id: string }> | null; total: number; hide: (ids: string[]) => void; loadMore: () => Promise<void> } };
+}) as { useObjectList: (q: unknown, opts?: { watch?: string[] }) => Listed };
 
-const objectList = listModule({ useAction: () => list, useQuery: () => undefined });
-type Listed = ReturnType<typeof objectList.useObjectList>;
+const objectList = listModule({ useAction: () => list, useQuery: () => undefined, useQueries: () => ({}) });
 const query = { object: "account", filter: [] };
 function Probe({ out, q = query }: { out: (l: Listed) => void; q?: unknown }) {
   out(objectList.useObjectList(q));
@@ -219,30 +221,205 @@ test("a merge made in a quick view over the list takes its losers off the list a
   assert.deepEqual(paints[before], { rows: ["acc_keep", "acc_next"], total: 2 });
 });
 
+async function dealList(read: (args: { cursor?: string; limit: number }) => Promise<unknown>, live: (ids: string[]) => unknown, watch?: string[]) {
+  const { ConvexProvider, useQueries, useQuery } = await import("convex/react");
+  const listeners = new Set<() => void>();
+  const viewer = { scope: "rep", objects: { deal: { read: true, fields: {} } } };
+  const client = {
+    watchQuery(_: unknown, { streamIds }: { streamIds?: string[] }) {
+      return {
+        localQueryResult: () => streamIds ? live(streamIds) : { ...viewer },
+        onUpdate: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); },
+      };
+    },
+  };
+  const { useObjectList } = listModule({ useAction: () => read, useQuery, useQueries });
+  const root = createRoot(document.createElement("div") as never);
+  const paints: Listed[] = [];
+  function Deals({ q }: { q: unknown }) {
+    const listed = useObjectList(q, { watch });
+    React.useLayoutEffect(() => { paints.push(listed); });
+    return null;
+  }
+  return {
+    get list() { return paints.at(-1)!; },
+    viewer, paints,
+    render: (q: unknown) => React.act(async () => {
+      root.render(React.createElement(ConvexProvider, { client: client as never }, React.createElement(Deals, { q })));
+    }),
+    update: () => React.act(async () => { for (const fn of listeners) fn(); }),
+    more: () => React.act(async () => { await paints.at(-1)!.loadMore(); }),
+    unmount: async () => { await React.act(async () => { root.unmount(); }); },
+  };
+}
+
 test("a reassigned deal leaves the list as soon as its live read is denied", async (t) => {
   const rows = ["removed", "kept"].map(id => ({ ...row(id), object: "deal" }));
   const read = async () => ({ rows, total: 2, nextCursor: null, projectedThrough: {} });
-  const hot = rows.map(r => ({ ...r, streamId: r.id, lifecycle: { status: r.status } }));
+  const hot = rows.map(r => ({ ...r, streamId: r.id, lifecycle: { status: r.status }, complete: true }));
   let live: (typeof hot[number] | null)[] | undefined;
-  const { useObjectList } = listModule({ useAction: () => read, useQuery: () => live });
-  const root = createRoot(document.createElement("div") as never);
-  t.after(() => React.act(async () => { root.unmount(); }));
-  const paints: Array<{ ids: string[] | null; total: number }> = [];
-  function Deals() {
-    const listed = useObjectList({ object: "deal", filter: [] });
-    paints.push({ ids: listed.rows?.map(r => r.id) ?? null, total: listed.total });
-    return null;
-  }
-  const render = () => React.act(async () => { root.render(React.createElement(Deals)); });
-  await render();
-  assert.equal(paints.at(-1)?.ids, null);
+  const mounted = await dealList(read, () => live);
+  t.after(mounted.unmount);
+  const state = () => ({ ids: mounted.list.rows?.map(r => r.id) ?? null, total: mounted.list.total });
+  await mounted.render({ object: "deal", filter: [] });
+  assert.equal(state().ids, null);
   live = hot;
-  await render();
-  assert.deepEqual(paints.at(-1), { ids: ["removed", "kept"], total: 2 });
+  await mounted.update();
+  assert.deepEqual(state(), { ids: ["removed", "kept"], total: 2 });
   live = [null, hot[1]];
-  await render();
-  assert.deepEqual(paints.at(-1), { ids: ["kept"], total: 1 });
+  await mounted.update();
+  assert.deepEqual(state(), { ids: ["kept"], total: 1 });
+  live = hot;
+  await mounted.update();
+  await React.act(async () => { mounted.list.hide(["removed"]); });
+  live = [null, hot[1]];
+  await mounted.update();
+  await React.act(async () => { context.announceRecordsSaved([], undefined, undefined, false, { restored: { object: "deal", ids: ["removed"] } }); });
+  assert.deepEqual(state(), { ids: ["kept"], total: 1 });
   live = undefined;
-  await render();
-  assert.equal(paints.at(-1)?.ids, null);
+  await mounted.update();
+  assert.equal(state().ids, null);
+});
+
+test("every deal page stays live while later pages load, including deals beyond the first 100", async (t) => {
+  const deals = Array.from({ length: 170 }, (_, i) => ({ ...row(String(i)), object: "deal" }));
+  const denied = new Set<string>();
+  let pending = "", incomplete = "", failed = "";
+  const mounted = await dealList(async ({ cursor, limit }) => {
+    const start = Number(cursor ?? 0), end = start + limit;
+    return { rows: deals.slice(start, end), total: deals.length, nextCursor: end < deals.length ? String(end) : null, projectedThrough: {} };
+  }, (ids) => {
+    assert.ok(ids.length <= 100);
+    if (ids.includes(pending)) return undefined;
+    if (ids.includes(failed)) throw new Error("Unavailable");
+    return ids.map(id => {
+      const r = deals[Number(id)];
+      return denied.has(id) ? null : { ...r, streamId: id, lifecycle: { status: r.status }, complete: id !== incomplete };
+    });
+  });
+  t.after(mounted.unmount);
+  for (const limit of [10, 20, 50]) {
+    denied.clear();
+    incomplete = pending = "";
+    const counts = () => [mounted.list.rows?.length, mounted.list.total, mounted.list.loadingMore];
+    await mounted.render({ object: "deal", filter: [], limit });
+    assert.deepEqual(counts(), [limit, 170, false]);
+    await mounted.more();
+    assert.deepEqual(counts(), [limit + 50, 170, false]);
+    pending = String(limit + 50);
+    await mounted.more();
+    assert.deepEqual(counts(), [limit + 50, 170, true]);
+    denied.add("52");
+    await mounted.update();
+    assert.deepEqual(counts(), [limit + 49, 169, true]);
+    failed = pending;
+    pending = "";
+    await mounted.update();
+    assert.ok(mounted.list.error);
+    assert.deepEqual(counts(), [limit + 49, 169, false]);
+    failed = "";
+    await mounted.update();
+    assert.deepEqual(counts(), [limit + 99, 169, false]);
+    denied.add("104");
+    incomplete = "105";
+    await mounted.update();
+    assert.equal(mounted.list.rows?.slice(102, 105).map(r => r.id).join(","), "103,106,107");
+    assert.deepEqual(counts(), [limit + 97, 167, false]);
+    await mounted.more();
+    assert.deepEqual(counts(), [Math.min(limit + 150, 170) - 3, 167, false]);
+  }
+});
+
+test("a deal moving from page three to the top keeps verified rows live through the sort refresh", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const deals = Array.from({ length: 140 }, (_, i) => ({ ...row(String(i)), object: "deal" }));
+  const edited = { ...deals[114], version: 3, updatedAt: 10 };
+  const checked = new Set<string>();
+  let ordered = deals, waiting = false, denied = "";
+  const mounted = await dealList(async ({ cursor, limit }) => {
+    const start = Number(cursor ?? 0), end = start + limit;
+    return { rows: ordered.slice(start, end), total: ordered.length, nextCursor: end < ordered.length ? String(end) : null, projectedThrough: {} };
+  }, ids => {
+    if (waiting && !checked.has(ids.join())) return undefined;
+    checked.add(ids.join());
+    return ids.map(id => {
+      const r = id === edited.id && ordered !== deals ? edited : deals[Number(id)];
+      return id === denied ? null : { ...r, streamId: id, lifecycle: { status: r.status }, complete: true };
+    });
+  }, ["$updatedAt"]);
+  t.after(mounted.unmount);
+  await mounted.render({ object: "deal", filter: [], limit: 20 });
+  await mounted.more();
+  await mounted.more();
+  const before = mounted.paints.length;
+  ordered = [edited, ...deals.filter(r => r.id !== edited.id)];
+  waiting = true;
+  await mounted.update();
+  await React.act(async () => { t.mock.timers.tick(900); });
+  assert.equal(mounted.list.rows?.length, 120);
+  denied = "105";
+  await mounted.update();
+  assert.equal(mounted.list.rows?.some(r => r.id === denied), false);
+  waiting = false;
+  await mounted.update();
+  assert.equal(mounted.list.rows?.[0].id, edited.id);
+  assert.ok(mounted.paints.slice(before).every(p => (p.rows?.length ?? 0) >= 119));
+  await mounted.more();
+  assert.deepEqual([mounted.list.rows?.length, mounted.list.total, mounted.list.hasMore], [139, 139, false]);
+});
+
+test("a second edit crossing a refresh cursor cannot take an already loaded deal off the list", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const def = resolveObjectDef(STANDARD_OBJECTS.deal);
+  for (const total of [140, 265]) {
+    const deals = Array.from({ length: total }, (_, i) => ({ ...row(String(i)), object: "deal", status: "active" as const, updatedAt: 1000 - i }));
+    let seq = 1;
+    const edit = (i: number) => { deals[i] = { ...deals[i], version: 3, updatedAt: 1000 + ++seq }; };
+    const mounted = await dealList(async q => {
+      if (seq === 2 && q.cursor) edit(120);
+      return listRowsInMemory(def, deals, q, { "0": seq });
+    }, ids => ids.map(id => ({ ...deals[Number(id)], streamId: id, lifecycle: { status: "active" }, complete: true })), ["$updatedAt"]);
+    t.after(mounted.unmount);
+    await mounted.render({ object: "deal", filter: [], limit: 50 });
+    await mounted.more();
+    await mounted.more();
+    const before = mounted.paints.length;
+    edit(115);
+    await mounted.update();
+    await React.act(async () => { t.mock.timers.tick(900); });
+    assert.ok(mounted.paints.slice(before).every(p => p.rows?.some(r => r.id === "120")));
+    assert.equal(mounted.list.rows?.slice(0, 2).map(r => r.id).join(), "120,115");
+    assert.equal(mounted.list.rows?.length, Math.min(total, 150));
+    assert.equal(mounted.list.hasMore, total > 150);
+  }
+});
+
+test("a changed deal filter or viewer clears the previous read before late pages can land", async (t) => {
+  const calls: Array<(ids: string[]) => void> = [];
+  const deal = (id: string) => ({ ...row(id), object: "deal" });
+  const mounted = await dealList(async () => new Promise(resolve => {
+    calls.push(ids => resolve({ rows: ids.map(deal), total: ids.length + 1, nextCursor: "more", projectedThrough: {} }));
+  }), ids => ids.map(id => ({ ...deal(id), streamId: id, lifecycle: { status: "active" }, complete: true })));
+  t.after(mounted.unmount);
+  const show = (value: string) => mounted.render({ object: "deal", filter: [{ field: "stage", op: "eq", value }] });
+  const answer = (i: number, id: string) => React.act(async () => { calls[i]([id]); });
+  const state = () => [mounted.list.rows?.[0]?.id, mounted.list.total, mounted.list.hasMore, mounted.list.loadingMore];
+  await show("A");
+  await answer(0, "old");
+  assert.deepEqual(state(), ["old", 2, true, false]);
+  await React.act(async () => { void mounted.list.loadMore(); });
+  const before = mounted.paints.length;
+  await show("B");
+  await show("A");
+  await answer(1, "late-page");
+  await answer(2, "late-B");
+  assert.deepEqual(state(), [undefined, 0, false, false]);
+  assert.ok(mounted.paints.slice(before).every(p => p.rows === null && p.total === 0 && !p.hasMore));
+  await answer(3, "new");
+  assert.deepEqual(state(), ["new", 2, true, false]);
+  mounted.viewer.scope = "preview";
+  await mounted.update();
+  assert.deepEqual(state(), [undefined, 0, false, false]);
+  await answer(4, "preview");
+  assert.deepEqual(state(), ["preview", 2, true, false]);
 });

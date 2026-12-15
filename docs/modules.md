@@ -3447,7 +3447,7 @@ Salesforce count them (Closed won; Commit, won plus commit; Best case, Commit pl
 shows the caller and each direct report with their call, their reports' call after the caller's adjustments and
 before (Adjust rollup and Team rollup), Canon's numbers, the target from Settings > Targets (`targets.forYear`) and
 coverage, with Adjust (a reason, never by an agent), Reopen, Drill in and History. My forecast shows a rep's deals in
-the quarter by category and submits their call, upside and note, freezing the numbers it rests on. A week's calls are
+the quarter by category and lets them submit their call, upside and note. A week's calls are
 keyed by the week, so a new week starts at "Update required" with nothing to reset. Its engine (`engine.ts`) is
 golden-tested against the plan's §12. Version 1.1.0 adds Inspect: the quarter's open deals with the last 7 days' changes
 marked (`deals.changesBetween`: an amount down in red, a pushed close date with every date it held, a category move),
@@ -3461,12 +3461,61 @@ Best case's deals went (won, upgraded, downgraded, unchanged, slipped, lost, and
 Canon's deal history (`deals.changesBetween`); and it reads deals' next step, so "No next step" flags. Version 1.3.0 closes a quarter (Settings, admins; never an agent):
 each person's call at the accuracy week (the fourth week anyone called, by default) against what their part of the tree
 won, in an Accuracy tab, and the quarter's final won; and puts a Forecast panel on Canon's deal page (the deal's
-category, close date, next step and risks, with Dismiss, and Open in Forecast). An agent's Submit my call (`saveCall`, `agent: propose`) is a
-draft: it waits on Patch plans as one plan, "Submit a call of $X (upside $Y) for the week of …: <note>", for the person
-to approve; a person's own submits at once. Version 1.5.0 draws What moved as a waterfall: the amount at the start,
+category, close date, next step and risks, with Dismiss, and Open in Forecast). Version 1.5.0 draws What moved as a waterfall: the amount at the start,
 each step, and the amount at the end. Version 1.6.0 lists the people on a deal on its Insights (`deals.people`): each
 with their title, role and when activity last named them, and how many of them activity has reached. It reads people's
 names and titles.
+
+**Forecast 1.7.1** confirms whether a submission saved a deal snapshot. To update a manual install from
+Canon, open **Customization** and select **Your workspace**. Choose **Update** beside Forecast, review
+the changes and select **Upgrade to v1.7.1**. From 1.6.0, this approves the `deals.currency` read added in
+1.7.0. From 1.7.0, the upgrade needs no new permissions.
+
+Forecast adds only visible amounts in the workspace currency and shows the number excluded, broken
+down by currency where both fields are visible. It never converts money. Deal rows keep their own currency.
+An empty category is zero. A category with deals but no comparable amounts has no subtotal. The gap and
+accuracy need complete wins. Targets still use the workspace currency.
+
+What moved compares the same deals at both dates. A deal that contributes an unreadable or foreign price at
+either date stays out of both totals and appears separately. Inspect and the amount-drop risk compare prices
+for the same deal in the same currency at the two endpoints. Intermediate amounts have no currency in deal
+history, so a temporary peak alone no longer triggers the risk.
+
+History labels older calls and adjustments **currency unverified**. Submit a fresh call or adjustment in the
+workspace currency to use it in this week's forecast. A change to the workspace currency also leaves earlier
+entries in their recorded units. Weekly totals, figures at submission and accuracy require unrestricted CRM
+reads in addition to the usual member or manager access. Saved risk evidence requires a visible deal. Canon
+also hides that evidence during role previews and from roles with any custom permission rule. The next risk
+check refreshes earlier evidence. The notification bell directs people to **Inspect** for risk details,
+even for older notices. Inspect checks the viewer's current access.
+
+People submit with `saveCall`. **My forecast** confirms the call and says whether it saved a private deal
+snapshot. A call can succeed without one during setup, with restricted CRM access, or when required deal
+fields are missing. Gaining access later never adds a snapshot to an earlier call. If access and deal data
+allow, submit the full call again in the same week and quarter to capture the figures at that time.
+The new submission replaces that week's call, so include any upside and note you want to keep.
+
+Agents use `draftCall` with the same arguments. The proposal includes the manual call, upside and note.
+Anyone in the workspace with unrestricted CRM reads can see these in Patch plans. The draft reads no deals
+and saves no deal snapshot. A person with approval rights reviews the proposal before it can take effect.
+Closing a quarter prevents later approvals from changing its calls. If a call changes during closing,
+refresh the quarter and close it again.
+
+Pending proposals from an earlier version cannot apply after an upgrade. Ask the agent to propose the call
+again if needed. Only a human workspace admin can review the contents of older `saveCall` proposals in
+Patch plans.
+
+The upgrade leaves original submissions, weekly figures, accuracy and risk evidence in private collections.
+The background job restores only manual call fields for current members. It skips calls already restored or
+resubmitted. An archived deal or former member on an old record does not need to be restored. The job moves
+each old final total to the admin archive before making the closed quarter's dates readable again. Saved
+quarter links show calculations from the deals the viewer can read today.
+
+Admins can look up the original documents by key with `legacy.submission`, `legacy.rollup` and
+`legacy.accuracy`. The old closed quarter, including its final total, is in `legacy.period` under `original`.
+These generated figures have no verified currency. They stay out of History, Accuracy, charts and report
+measures. Saved reports and widgets that used the old weekly rollups source lose that source. Use History
+for verified weeks and the Team and Accuracy CSV exports for the corresponding figures.
 
 ## Install and enable
 

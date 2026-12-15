@@ -12,7 +12,16 @@ import { accessFor } from "./permissions";
 const SHOWN = 30;
 const UNREAD_COUNTED = 99;
 
-const shape = (n: Doc<"notifications">) => ({ id: n._id, message: n.message, subject: n.subject ?? null, badge: n.badge ?? null, link: n.link ?? null, at: n.at, read: n.readAt !== undefined, moduleId: n.source.moduleId });
+function shape(n: Doc<"notifications">) {
+  // Old Inspect notices contain deal evidence but no deal id to check against the recipient's current access.
+  const risk = n.source.moduleId === "@canon/forecast" && n.link === "/dashboard/m/forecast/inspect";
+  return {
+    id: n._id, moduleId: n.source.moduleId, at: n.at, read: n.readAt !== undefined,
+    badge: n.badge ?? null, link: n.link ?? null,
+    subject: risk ? "Forecast needs review" : n.subject ?? null,
+    message: risk ? "Open Inspect to review the risks you can see." : n.message,
+  };
+}
 
 /**
  * The caller's latest notifications, and how many they haven't read (counted to 99). `module`: one module's only. In

@@ -18,6 +18,7 @@ import { accessFor, dealVisible, requireWriteAccess } from "./permissions";
 import { edgeStore } from "./associations";
 import { createDealAsUser, saveDealEdit } from "./deals";
 import { orgPipelines } from "./pipelines";
+import { dealCloseDateError } from "./lib/pipelines";
 import { applyEdgeCommand } from "./lib/objects/associations";
 import { dealOfStream, mayEdit } from "./dealCommittee";
 import { evidenceLink, linkToDeal } from "./dealGaps";
@@ -393,6 +394,14 @@ export const create = action({
     if (kinds.has("account") || kinds.has("contact")) refuseLockedWrite(caller.access, "account", ["domain", "name", "ownerId"]);
     for (const s of picked.filter((x) => x.kind === "contact")) refuseLockedWrite(caller.access, "contact", ["fullName", ...(s.values.email ? ["email"] : []), ...(s.values.title ? ["title"] : []), ...(s.values.linkedinUrl ? ["linkedinUrl"] : [])]);
 
+    const dealSuggestion = picked.find((x) => x.kind === "deal");
+    const proposedCloseDate = args.deal?.closeDate ?? dealSuggestion?.values.closeDate;
+    if (dealSuggestion && proposedCloseDate !== undefined) {
+      refuseLockedWrite(caller.access, "deal", ["closeDate"]);
+      const dateError = dealCloseDateError(proposedCloseDate);
+      if (dateError) throw new ConvexError(dateError);
+    }
+
     const client = clientFor(ctx);
     const created: Array<{ id: Id<"callSuggestions">; recordId: string }> = [];
     const companyByDomain = new Map<string, string>();
@@ -503,7 +512,6 @@ export const create = action({
 
     // The deal's company: the one created or matched here, else the existing company of the meeting's or the
     // conversation's people; they are on the deal with the people added here.
-    const dealSuggestion = picked.find((x) => x.kind === "deal");
     let deal: { id: Id<"callSuggestions">; name: string; amount?: number; closeDate: string; nextStep?: string; companyId?: string; contactIds: string[] } | undefined;
     if (dealSuggestion) {
       const companyId = [...companyByDomain.values()][0] ?? visibleMeeting[0];
@@ -511,7 +519,7 @@ export const create = action({
       const visibleOriginContacts = (await Promise.all(originContacts.map(async (id) => ((await callerClient(ctx, caller).getContact(caller.orgId, id)) ? id : null)))).filter((id): id is string => id !== null);
       const meetingDay = origin?.day ?? new Date().toISOString().slice(0, 10);
       const closeDays = origin?.defaultCloseDays ?? defaultModel("calls.model").defaultCloseDays;
-      const closeDate = args.deal?.closeDate ?? dealSuggestion.values.closeDate ?? new Date(Date.parse(meetingDay) + closeDays * 86_400_000).toISOString().slice(0, 10);
+      const closeDate = proposedCloseDate ?? new Date(Date.parse(meetingDay) + closeDays * 86_400_000).toISOString().slice(0, 10);
       const amount = args.deal?.amount ?? dealSuggestion.values.amount;
       deal = {
         id: dealSuggestion._id, name: (args.deal?.name ?? dealSuggestion.values.name ?? "New deal").trim(), closeDate,

@@ -113,6 +113,7 @@ test("Home distinguishes same-name deals without querying or exposing a restrict
       return companies;
     } },
     "@/lib/open-ask-canon": {},
+    "@/lib/deal-money": require("../src/lib/deal-money.ts"),
   };
   const { outputText } = ts.transpileModule(readFileSync(new URL("../src/app/dashboard/home/pipeline.tsx", import.meta.url), "utf8"), {
     compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -122,6 +123,10 @@ test("Home distinguishes same-name deals without querying or exposing a restrict
   const render = () => renderToStaticMarkup(createElement(exports.Pipeline, { href: "/dashboard/deals" }));
   const full = render();
   assert.match(full, /JPY\s123\.45/);
+  rows[0].values.amount = -9000000000000001;
+  assert.match(render(), /-JPY\s90,000,000,000,000\.01/);
+  description.fields = description.fields.filter(f => f.apiName !== "currency");
+  assert.doesNotMatch(render(), /JPY|90,000,000/);
   for (const buyer of Object.values(companies)) assert.ok(full.includes(`aria-label="Brief me on ${buyer} · Expansion"`));
   account.read = false;
   const restricted = render();

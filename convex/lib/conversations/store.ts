@@ -3,11 +3,15 @@
  * read of conversationMessages text: every surface that shows it goes through here, so the owner's permission
  * check (intake.ts mayReadText) holds everywhere. tests/conversationIntake.test.ts fails on another reader.
  */
+import { ConvexError, getDocumentSize } from "convex/values";
+import { foldText, QUOTE_MIN_CHARS } from "../../../modules/kernel/evidence.ts";
 import type { Doc, Id } from "../../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../../_generated/server";
 import type { Access } from "../access.ts";
-import type { StoredMessage } from "./extract.ts";
 import { messageIdForms } from "../email/messageIds.ts";
+import { BODY_MAX } from "../email/replies.ts";
+import { MESSAGE_TEXT_MAX } from "../linkedin/inbound.ts";
+import { THREAD_READ_MAX, type StoredMessage } from "./extract.ts";
 import { mayReadText, messageIdOfKey } from "./intake.ts";
 
 /** A message's text as one reader may see it: the text, or only whose conversation it was. */
@@ -104,6 +108,44 @@ export async function ownerThread(ctx: QueryCtx, conversation: Doc<"conversation
   if (conversation.ownerUserId !== userId) return [];
   const rows = await ctx.db.query("conversationMessages").withIndex("by_conversationId_and_at", (q) => q.eq("conversationId", conversation._id)).order("desc").take(limit);
   return rows.map((m) => ({ at: m.at, from: m.from, direction: m.direction === "out" ? "us" : "them", text: m.text, stored: m._creationTime }));
+}
+
+const QUOTE_READ_BYTES = 8 * 1024 * 1024;
+
+export async function isLatestInboundQuote(
+  ctx: QueryCtx, access: Access, conversation: Doc<"conversations">, evidence: string, suggestedAt: number,
+): Promise<boolean> {
+  if (!mayReadText(access, conversation.ownerUserId)) {
+    throw new ConvexError("You can't read the original messages. Review the deal with the conversation owner.");
+  }
+  const quote = foldText(evidence);
+  if (quote.length < QUOTE_MIN_CHARS) return false;
+  const bodyLimit = conversation.channel === "email" ? BODY_MAX : MESSAGE_TEXT_MAX;
+  const messages = ctx.db.query("conversationMessages").withIndex("by_conversationId_and_at", (q) => q.eq("conversationId", conversation._id));
+  let count = 0;
+  let bytes = 0;
+  let lastAt = 0;
+  let quotedAt = 0;
+  let otherInboundAt = 0;
+  for await (const message of messages) {
+    count++;
+    bytes += getDocumentSize(message);
+    if (count > THREAD_READ_MAX || bytes > QUOTE_READ_BYTES) return false;
+    if (message.orgId !== conversation.orgId || !Number.isFinite(message.at) || message.at <= 0) return false;
+    lastAt = Math.max(lastAt, message.at);
+    if (message.direction === "out") continue;
+    if (!(message._creationTime < suggestedAt) || !message.from.trim() || message.text.length >= bodyLimit) return false;
+    const text = foldText(message.text);
+    if (!text) return false;
+    const index = text.indexOf(quote);
+    if (index < 0) {
+      otherInboundAt = Math.max(otherInboundAt, message.at);
+    } else {
+      if (quotedAt || index !== text.lastIndexOf(quote)) return false;
+      quotedAt = message.at;
+    }
+  }
+  return lastAt === conversation.lastMessageAt && quotedAt > otherInboundAt;
 }
 
 /** Delete the stored text behind a timeline key, every inbox's copy (a contact's erase). */

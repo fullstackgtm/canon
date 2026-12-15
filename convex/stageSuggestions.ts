@@ -13,12 +13,17 @@ import { ConvexError, v } from "convex/values";
 import { internalMutation, mutation, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUser } from "./lib";
-import { requireWriteAccess } from "./permissions";
+import { requireWriteAccess, roleIn, sightJudge } from "./permissions";
+import type { Access } from "./lib/access";
+import { can, refusal } from "./lib/capabilities";
+import { isLatestInboundQuote } from "./lib/conversations/store";
 import { orgPipelines } from "./pipelines";
 import { stageOf, type Pipeline, type PipelineStage } from "./lib/pipelines";
 import { dealOfStream } from "./dealCommittee";
 import { canDecide } from "./callSuggestions";
 import { requireWritable, saveDealAsCaller } from "./objects";
+
+const EVIDENCE_MAX = 600;
 
 /** The closed stage an outcome moves this deal to: its pipeline's first active one for that outcome. */
 export function closedStageFor(pipelines: readonly Pipeline[], stage: string | null, outcome: "won" | "lost"): PipelineStage | null {
@@ -55,11 +60,26 @@ export const record = internalMutation({
     if (seen) return 0;
     await ctx.db.insert("callSuggestions", {
       orgId: args.orgId, conversationId: args.conversationId, userId: args.userId, kind: "stage", key, dealId: streamId, via: args.channel,
-      values: { stage: target.value, name: target.label }, evidence: args.evidence.slice(0, 600), status: "pending", createdAt: Date.now(),
+      values: { stage: target.value, name: target.label }, evidence: args.evidence.slice(0, EVIDENCE_MAX), status: "pending", createdAt: Date.now(),
     });
     return 1;
   },
 });
+
+async function currentEvidence(ctx: QueryCtx, access: Access, suggestion: Doc<"callSuggestions">): Promise<boolean> {
+  const { conversationId, orgId, userId, via, evidence } = suggestion;
+  const thread = conversationId ? await ctx.db.get(conversationId) : null;
+  if (!thread || thread.orgId !== orgId || thread.ownerUserId !== userId || thread.channel !== via) return false;
+  if (!await roleIn(ctx, { _id: userId }, orgId)) return false;
+  if (userId !== access.userId) {
+    const judge = sightJudge(ctx, [access]);
+    if (!thread.contactIds.some((id) => judge.record("contact", id))) {
+      throw new ConvexError("You can't verify this conversation here. Review the deal and edit its stage manually.");
+    }
+  }
+  const quote = evidence && evidence.length < EVIDENCE_MAX ? evidence : "";
+  return isLatestInboundQuote(ctx, access, thread, quote, suggestion._creationTime);
+}
 
 /** Move the deal to the suggested stage, as the caller's own edit. */
 export const accept = mutation({
@@ -69,16 +89,20 @@ export const accept = mutation({
     const access = await requireWriteAccess(ctx, user);
     const s = await ctx.db.get(args.id);
     if (!s || s.kind !== "stage" || !s.dealId || !s.values.stage || !await canDecide(ctx, user, access, s)) throw new ConvexError("This suggestion is gone or already handled");
-    const deal = await dealOfStream(ctx, user.orgId, s.dealId);
-    const now = Date.now();
-    // Returned, not thrown: a throw would roll the dismissal back and leave the stale suggestion pending.
-    if (!deal || deal.isClosed || deal.stage === s.values.stage) {
-      await ctx.db.patch(s._id, { status: "dismissed", decidedAt: now });
-      return { moved: false, reason: "This deal is already closed or at that stage" };
-    }
+    if (!can(user, "deals.write")) throw new ConvexError(refusal("deals.write"));
     const streamId = s.dealId as Id<"canonEntities">;
     const values = { stage: s.values.stage };
     await requireWritable(ctx, user, access, "deal", "edit", streamId, values);
+    const deal = await dealOfStream(ctx, user.orgId, s.dealId);
+    const now = Date.now();
+    if (!deal || deal.archivedAt !== undefined || deal.isClosed || deal.stage === s.values.stage) {
+      await ctx.db.patch(s._id, { status: "dismissed", decidedAt: now });
+      return { moved: false, reason: "This deal is archived, closed or already at that stage." };
+    }
+    if (!await currentEvidence(ctx, access, s)) {
+      await ctx.db.patch(s._id, { status: "dismissed", decidedAt: now });
+      return { moved: false, reason: "This suggestion may be out of date. Review the conversation and edit the deal stage manually." };
+    }
     const result = await saveDealAsCaller(ctx, user, streamId, values);
     if (result.status !== "applied" && result.status !== "unchanged") {
       throw new ConvexError(result.status === "invalid" ? result.errors.map((e) => e.message).join("; ") : "The deal changed meanwhile; try again");
