@@ -20,7 +20,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { OAuthClientInformationMixed, OAuthClientMetadata, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
-import { exportWorkspace, httpTransport, liveCounts, readArchive, tarFileSink, verifyArchive, type SectionCheck } from "./workspaceArchive.ts";
+import { exportWorkspace, httpTransport, readArchive, tarFileSink, verifyWorkspace, type LedgerPositionReport, type SectionCheck } from "./workspaceArchive.ts";
 import { httpImportTransport, ImportRefusedError, importWorkspace, printImportReport } from "./workspaceImport.ts";
 
 const DEFAULT_URL = "https://canoncrm.com";
@@ -347,6 +347,27 @@ function printChecks(checks: SectionCheck[]) {
   }
 }
 
+function printLedgerPositions(report: LedgerPositionReport) {
+  const { status, entries, distinctPositions, duplicatePositions, collidingEntries } = report;
+  if (status === "inconclusive") {
+    console.log("Ledger positions: inconclusive. The ledger section is missing or could not be checked in full.");
+    console.log("Keep the original backup and verify a fresh export if available.");
+    if (!duplicatePositions) return;
+    console.log("Counts below cover only the readable entries.");
+  } else {
+    console.log(`Ledger positions: ${status}. Entries checked: ${entries}. Distinct positions: ${distinctPositions}.`);
+    if (status === "clean") {
+      console.log("No duplicate positions found in this archive. This does not check live lists or timelines.");
+      return;
+    }
+  }
+  console.log(`Warning: ${duplicatePositions} duplicate position${duplicatePositions === 1 ? "" : "s"}, ${collidingEntries} colliding entries by object and source:`);
+  for (const { object, source, count } of report.breakdown) console.log(`  ${object} (${source}): ${count}`);
+  console.log("Lists and timelines may omit saved activities or links. These counts cannot tell you which records are missing.");
+  console.log("Keep the archive and back up the source workspace before recovery. Do not blindly replay the import.");
+  console.log("Importing into a new workspace assigns new deal and activity IDs. It does not repair the source in place.");
+}
+
 async function workspaceCommand(base: string, sub: string | undefined, rest: string[], flags: Map<string, string>) {
   if (sub === "export") {
     const key = await exportKey();
@@ -373,17 +394,10 @@ async function workspaceCommand(base: string, sub: string | undefined, rest: str
     if (!rest[0]) throw new Error("Usage: canon workspace verify <archive> [--url <url>]   (with CANON_EXPORT_KEY set, also compares live counts)");
     const files = readArchive(rest[0]);
     const key = process.env.CANON_EXPORT_KEY?.trim();
-    let live: Record<string, number> | undefined;
-    if (key) {
-      const transport = httpTransport(requestBase(base), key);
-      const plan = await transport.plan();
-      const archived = verifyArchive(files).manifest.workspace.id;
-      if (plan.workspace.id !== archived) throw new Error(`The export key is for workspace ${plan.workspace.id}; this archive is of ${archived}.`);
-      live = await liveCounts(transport);
-    }
-    const { checks, ok } = verifyArchive(files, live);
+    const { checks, ok, ledger } = await verifyWorkspace(files, key ? httpTransport(requestBase(base), key) : undefined);
     printChecks(checks);
     console.log(ok ? "Archive verified." : "Archive does not match.");
+    printLedgerPositions(ledger);
     if (!ok) process.exitCode = 1;
     return;
   }
@@ -460,7 +474,8 @@ const USAGE = `canon ${VERSION} — Canon from the command line (talks to <url>/
   canon audiences <action> [--args <json>]   audiences and filtered contact CSV exports
   canon csv-upload <generate_url|claim> [--args <json>]   upload preparation; imports no records
   canon workspace export [--out <path>]   export the whole workspace to an archive (an admin's export key)
-  canon workspace verify <archive>     check an archive; with CANON_EXPORT_KEY, against live counts too
+  canon workspace verify <archive>     check archive integrity and duplicate ledger positions offline
+                                       set CANON_EXPORT_KEY to compare live counts too
   canon workspace import [--dry-run] <archive>   import an archive into a new, empty workspace (an admin's import key)
   canon tools                          list every hosted tool
   canon call <tool> [--args <json>]    call any hosted tool; --args @file.json reads a file

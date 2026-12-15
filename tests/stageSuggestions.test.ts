@@ -39,55 +39,120 @@ test("the prompt asks for an outcome only on a thread with a deal; a call's prom
   assert.doesNotMatch(conversationFactsPrompt(context({ source: { kind: "call", id: "test-call" }, askOutcome: undefined }), define), /outcome/);
 });
 
-const S = loadConvex(["stageSuggestions.ts"], {
-  "lib.ts": (real) => ({ ...real, requireUser: async () => ({ _id: "test-vendor", orgId: "test-shop", role: "admin", isActive: true }) }),
-  "permissions.ts": (real) => ({ ...real, requireWriteAccess: async () => ({ userId: "test-vendor", role: "admin", rules: [] }), accessFor: async () => ({ userId: "test-vendor", role: "admin", rules: [] }) }),
-  "objects.ts": (real) => ({ ...real, requireWritable: async () => undefined, saveDealAsCaller: async (_ctx: unknown, _user: unknown, streamId: string, values: unknown) => (saved.push({ streamId, values }), { status: "applied" }) }),
-})["stageSuggestions.ts"]!;
-const saved: unknown[] = [];
+const seller = { _id: "users:vendor", orgId: "organizations:shop", name: "Vendor Bot", role: "admin", isActive: true };
+const modules = loadConvex(["deals.ts", "stageSuggestions.ts", "dealGaps.ts", "callSuggestions.ts"], {
+  "lib.ts": (real) => ({ ...real, requireUser: async (ctx: { user: typeof seller }) => ctx.user, getCurrentUser: async () => seller }),
+});
+const S = modules["stageSuggestions.ts"]!;
 
-function setup(deal: Record<string, unknown> = {}) {
-  saved.length = 0;
-  const db = memoryDb({
-    deals: [{ _id: "test-rental", orgId: "test-shop", name: "Moon garden lantern rental", stage: "prospecting", isClosed: false, primaryRepId: "test-vendor", ...deal }],
-    canonEntities: [{ _id: "test-stream", orgId: "test-shop", projectionTable: "deals", projectionId: "test-rental", entityType: "opportunity" }],
-    callSuggestions: [],
+async function setup(channel: "email" | "linkedin" = "email") {
+  const { orgId, _id: userId } = seller;
+  const db = memoryDb({ organizations: [{ _id: orgId }], users: [seller] });
+  const ctx = { db, user: seller, scheduler: { runAfter: async () => {} } };
+  await modules["deals.ts"]!.create!.handler(ctx, { name: "Moon garden lantern rental", stage: "prospecting", closeDate: "2099-05-20" });
+  const deal = db.rows("deals")[0]!;
+  const streamId = db.rows("canonEntities").find((e) => e.projectionId === deal._id)!._id;
+  const conversationId = await db.insert("conversations", {
+    orgId, ownerUserId: userId, channel, contactIds: [], lastMessageAt: 100, counterpart: {},
+    accountRef: "test-inbox", externalThreadId: "lantern-rental", createdAt: 100, updatedAt: 100,
   });
-  const ctx = { db };
-  const record = () => S.record!.handler(ctx, { orgId: "test-shop", userId: "test-vendor", conversationId: "test-thread", channel: "email", dealId: "test-rental", outcome: "lost", evidence: lost.outcome.evidence });
-  const rows = () => db.rows("callSuggestions");
-  return { db, ctx, record, rows };
+  let latest = 100;
+  const message = async (at: number, text: string, direction: "in" | "out" = "in") => {
+    const externalMessageId = String(db.rows("conversationMessages").length);
+    latest = Math.max(at, latest);
+    await db.patch(conversationId, { lastMessageAt: latest });
+    return db.insert("conversationMessages", { orgId, conversationId, externalMessageId, at, direction, from: direction === "in" ? "buyer" : "seller", text });
+  };
+  const source = await message(100, thread[1]!.text);
+  const record = () => S.record!.handler(ctx, { orgId, userId, conversationId, channel, dealId: deal._id, outcome: "lost", evidence: lost.outcome.evidence });
+  const accept = (id: string, user = seller) => S.accept!.handler({ ...ctx, user }, { id });
+  const visible = async () => {
+    const page = await modules["dealGaps.ts"]!.forDeal!.handler(ctx, { streamId });
+    const inbox = await modules["callSuggestions.ts"]!.mine!.handler(ctx, {});
+    return [page.stage?.id, inbox.groups[0]?.suggestions[0]?.id];
+  };
+  return { db, deal, streamId, source, message, record, accept, visible };
 }
 
-test("a loss suggests the deal's pipeline's closed-lost stage once, and accepting it is the person's own deal edit", async () => {
-  const s = setup();
+test("a seller reply leaves the original loss actionable once through the deal writer", async () => {
+  const s = await setup();
   assert.equal(await s.record(), 1);
   assert.equal(await s.record(), 0, "one pending stage change per deal");
-  const [row] = s.rows();
-  assert.equal(row!.kind, "stage");
-  assert.equal(row!.dealId, "test-stream");
-  assert.deepEqual(JSON.parse(JSON.stringify(row!.values)), { stage: "closed_lost", name: "Closed lost" });
-  assert.equal(row!.status, "pending");
+  const row = s.db.rows("callSuggestions")[0]!;
+  assert.equal(row.kind, "stage");
+  assert.equal(row.dealId, s.streamId);
+  assert.deepEqual(structuredClone(row.values), { stage: "closed_lost", name: "Closed lost" });
+  assert.equal(row.status, "pending");
+  await s.message(200, thread[2]!.text, "out");
+  assert.deepEqual(structuredClone(await s.accept(row._id)), { moved: true, stage: "Closed lost" });
+  assert.equal(s.deal.stage, "closed_lost");
+  assert.equal(row.status, "created");
+  const facts = s.db.rows("facts").length;
+  await assert.rejects(s.accept(row._id), /gone or already handled/);
+  assert.equal(s.db.rows("facts").length, facts);
+});
 
-  assert.deepEqual(JSON.parse(JSON.stringify(await S.accept!.handler(s.ctx, { id: row!._id }))), { moved: true, stage: "Closed lost" });
-  assert.deepEqual(JSON.parse(JSON.stringify(saved)), [{ streamId: "test-stream", values: { stage: "closed_lost" } }]);
-  assert.equal(s.rows()[0]!.status, "created");
-  // Handled: a second accept changes nothing.
-  await assert.rejects(S.accept!.handler(s.ctx, { id: row!._id }), /gone or already handled/);
-  assert.equal(saved.length, 1);
+test("a buyer reversal repeated inline cannot close the deal through the old card on either seller view", async () => {
+  const s = await setup();
+  const facts = s.db.rows("facts").length;
+  await s.record();
+  const { _id: id } = s.db.rows("callSuggestions")[0]!;
+  await s.message(200, "We changed our minds. We signed the rental agreement.");
+  await s.message(300, 'Where do we collect the lanterns? We wrote "We signed the rental agreement."');
+  assert.deepEqual(await s.visible(), [id, id]);
+  assert.equal((await s.accept(id)).moved, false);
+  assert.equal(s.deal.stage, "prospecting");
+  assert.equal(s.db.rows("facts").length, facts);
+  assert.deepEqual(await s.visible(), [undefined, undefined]);
+  await assert.rejects(s.accept(id));
+});
+
+test("LinkedIn accepts reordered history but rejects ambiguous or newly delivered buyer messages", async () => {
+  for (const scenario of ["history", "tie", "backfill", "copy", "newer", "erased"]) {
+    const s = await setup("linkedin");
+    if (scenario === "history") await s.message(50, "What does this cost?");
+    if (scenario === "tie") await s.message(100, "Actually, we signed after all.");
+    if (scenario === "copy") await s.message(50, lost.outcome.evidence);
+    if (scenario === "newer") await s.message(200, "Actually, we signed after all.");
+    await s.record();
+    const row = s.db.rows("callSuggestions")[0]!;
+    if (scenario === "backfill") await s.message(50, "We signed after all.");
+    if (scenario === "erased") await s.db.delete(s.source);
+    const accepted = scenario === "history";
+    assert.equal((await s.accept(row._id)).moved, accepted, scenario);
+    assert.equal(s.deal.stage, accepted ? "closed_lost" : "prospecting", scenario);
+  }
+});
+
+test("a caller without stage permission cannot consume a stale card", async () => {
+  const s = await setup();
+  await s.record();
+  const row = s.db.rows("callSuggestions")[0]!;
+  await s.message(200, "We signed after all.");
+  await s.db.insert("rolePermissions", { orgId: seller.orgId, role: "manager", rules: [{ object: "deal", fields: [{ apiName: "stage", level: "readOnly" }] }] });
+  await assert.rejects(s.accept(row._id, { ...seller, role: "manager" }), /read-only/);
+  await assert.rejects(s.accept(row._id, { ...seller, role: "rep" }));
+  await s.db.insert("accessPreviews", { orgId: seller.orgId, userId: seller._id, asUserId: "users:other", expiresAt: Date.now() + 60_000 });
+  await assert.rejects(s.accept(row._id), /preview/);
+  assert.equal(row.status, "pending");
+  assert.equal(s.deal.stage, "prospecting");
 });
 
 test("a deal closed or moved meanwhile drops its suggestion instead of moving again; a closed deal gets none", async () => {
-  const s = setup();
+  const s = await setup();
   await s.record();
-  const [row] = s.rows();
-  await s.db.patch("test-rental", { isClosed: true, stage: "closed_won" });
-  // Returned, not thrown, so the dismissal commits (a throw rolls the whole mutation back).
-  assert.equal((await S.accept!.handler(s.ctx, { id: row!._id })).moved, false);
-  assert.equal(s.rows()[0]!.status, "dismissed");
-  assert.deepEqual(saved, []);
-  assert.equal(await setup({ isClosed: true, stage: "closed_won" }).record(), 0);
-  assert.equal(await setup({ archivedAt: 1 }).record(), 0);
+  const row = s.db.rows("callSuggestions")[0]!;
+  const facts = s.db.rows("facts").length;
+  await s.db.patch(s.deal._id, { isClosed: true, stage: "closed_won" });
+  assert.equal((await s.accept(row._id)).moved, false);
+  assert.equal(row.status, "dismissed");
+  assert.equal(s.db.rows("facts").length, facts);
+  const closed = await setup();
+  await closed.db.patch(closed.deal._id, { isClosed: true, stage: "closed_won" });
+  assert.equal(await closed.record(), 0);
+  const archived = await setup();
+  await archived.db.patch(archived.deal._id, { archivedAt: 1 });
+  assert.equal(await archived.record(), 0);
 });
 
 test("the closed stage comes from the deal's own pipeline", async () => {

@@ -3,6 +3,7 @@ import test from "node:test";
 import { ask, MAX_ROUNDS, stepPrompt, type ToolCaller } from "../convex/lib/ask/askLoop.ts";
 import { askTools, recordAskData, type AskData, type ObjectInfo } from "../convex/lib/ask/tools.ts";
 import { createFakeRecordClient, createMemoryRecordStore, type RecordClient } from "../convex/lib/recordClient.ts";
+import { addField } from "../convex/lib/objects/fieldBuilder.ts";
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
 import { registerListDef } from "../convex/lib/objects/listSpec.ts";
 
@@ -38,7 +39,7 @@ async function twoOrgs() {
 const describeObject: AskData["describe"] = async (object): Promise<ObjectInfo | null> => {
   if (object !== "account" && object !== "contact") return null;
   const def = registerListDef(object, resolveObjectDef(STANDARD_OBJECTS[object]));
-  return { object, label: def.label, fields: def.fields.map((f) => ({ fieldId: f.fieldId, apiName: f.apiName, label: f.label, type: f.type })) };
+  return { object, label: def.label, fields: def.fields };
 };
 const noLedger = { describe: describeObject, facts: async () => null, receipts: async () => null };
 
@@ -97,14 +98,18 @@ test("personal lists use the viewer behind the request and refuse to guess if ow
 });
 
 test("a field-history answer can cite the visible record and shows the units of money", async () => {
+  const total = addField("deal", undefined, { label: "Line total", type: "rollup", compute: {
+    formula: "", rollup: { object: "lineItem", via: "dealId", fn: "sum", field: "totalPrice" },
+  } }, new Set(), () => resolveObjectDef(STANDARD_OBJECTS.lineItem));
+  const rebate = addField("deal", total.ext, { label: "Rebate", type: "formula", compute: { formula: "-amount", returns: "currency" } });
+  const ratio = addField("deal", rebate.ext, { label: "Ratio", type: "formula", compute: { formula: "amount / 2", returns: "number" } });
+  const { fields } = resolveObjectDef(STANDARD_OBJECTS.deal, ratio.ext);
   const deal = { id: "d1", object: "deal", title: "Renewal", createdAt: 1, updatedAt: 1, deletedAt: null,
-    version: 1, status: "active" as const, values: { amount: 120034, currency: "EUR" } };
+    version: 1, status: "active" as const, values: { amount: 120034, currency: "EUR",
+      "custom.line_total": 9000000000000001, "custom.rebate": -120034, "custom.ratio": 600.17 } };
   const data: AskData = {
     ...noLedger,
-    describe: async () => ({ object: "deal", label: "Opportunity", fields: [
-      { fieldId: "amount", apiName: "amount", label: "Amount", type: "currency" },
-      { fieldId: "currency", apiName: "currency", label: "Currency", type: "text" },
-    ] }),
+    describe: async () => ({ object: "deal", label: "Opportunity", fields }),
     list: async () => ({ rows: [deal], nextCursor: null, projectedThrough: {}, total: 1 }),
     search: async () => [], accountContacts: async () => [],
     receipts: async () => ({ state: { value: 120034 }, facts: [{ value: 120034, sourceKind: "crm" }] }),
@@ -117,8 +122,22 @@ test("a field-history answer can cite the visible record and shows the units of 
   const reply = await ask({ tools, call: model.call }, [], "What supports the amount?");
   assert.deepEqual(reply.sources, [{ object: "deal", id: "d1", title: "Renewal", href: "/dashboard/records/deal/d1" }]);
   assert.match(model.prompts[1], /1200\.34/);
+  const description = await tools.find(t => t.name === "describe_object")!.run({ object: "deal" }, new Map()) as { fields: { apiName: string }[] };
+  assert.deepEqual(description.fields.find(f => f.apiName === "custom.line_total"), {
+    apiName: "custom.line_total", label: "Line total", type: "formula", returns: "currency",
+  });
   const record = await tools.find(t => t.name === "get_record")!.run({ object: "deal", id: "d1" }, new Map());
-  assert.deepEqual((record as { values: unknown }).values, { amount: { cents: 120034, units: "1200.34" }, currency: "EUR" });
+  assert.deepEqual((record as { values: unknown }).values, {
+    amount: { cents: 120034, units: "1200.34" }, currency: "EUR", "custom.ratio": 600.17,
+    "custom.line_total": { cents: 9000000000000001, units: "90000000000000.01" }, "custom.rebate": { cents: -120034, units: "-1200.34" },
+  });
+  const restricted = askTools({ ...data,
+    describe: async () => ({ object: "deal", label: "Opportunity", fields: fields.filter(f => f.apiName === "currency") }),
+    facts: async () => ["amount", "currency"].map(attribute => ({ attribute, value: attribute === "amount" ? 120034 : "EUR", state: "accepted", sourceKind: "crm", updatedAt: 1 })),
+  });
+  const read = (name: string) => restricted.find(t => t.name === name)!.run({ object: "deal", id: "d1", attribute: "amount" }, new Map());
+  assert.deepEqual((await read("get_record") as { facts: unknown }).facts, [{ attribute: "currency", value: "EUR", state: "accepted", source: "crm" }]);
+  assert.ok("error" in (await read("get_field_receipts") as object));
 });
 
 test("a turn searches, reads, and cites only records the tools showed it", async () => {

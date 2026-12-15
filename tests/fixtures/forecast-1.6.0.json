@@ -1,0 +1,151 @@
+{
+  "kind": "module",
+  "id": "@canon/forecast",
+  "version": "1.6.0",
+  "title": "Forecast",
+  "reads": {
+    "deals": ["name", "amount", "closeDate", "stage", "forecastCategory", "isClosed", "isWon", "ownerId", "companyName", "nextStep"],
+    "users": ["name", "managerId", "title", "isActive"],
+    "teams": ["name", "managerId", "memberIds"],
+    "targets": ["year", "fyStart", "repMonths"],
+    "activities": ["kind", "at", "dealId", "personId", "subject", "outcome"],
+    "people": ["name", "title"]
+  },
+  "collections": {
+    "settings": {
+      "schema": {
+        "type": "object",
+        "value": {
+          "scope": {"fieldType": {"type": "union", "value": [{"type": "literal", "value": "workspace"}], "labels": {"workspace": "Workspace"}}, "optional": false},
+          "cadenceDay": {"fieldType": {"type": "number"}, "optional": false, "label": "Calls reset on", "help": "The day of the week a new week's calls are due: 1 is Monday, 7 Sunday."},
+          "accuracyWeek": {"fieldType": {"type": "number"}, "optional": true, "label": "Accuracy week", "help": "Which week's call accuracy compares with what closed: 4 is the fourth week anyone called in the quarter."}
+        }
+      },
+      "key": {"from": ["scope"]},
+      "indexes": {},
+      "access": {"manager": "all", "rep": "all"},
+      "label": "Forecast settings"
+    },
+    "periods": {
+      "schema": {
+        "type": "object",
+        "value": {
+          "period": {"fieldType": {"type": "string"}, "optional": false, "label": "Period"},
+          "label": {"fieldType": {"type": "string"}, "optional": false, "label": "Label"},
+          "grain": {"fieldType": {"type": "union", "value": [{"type": "literal", "value": "quarter"}, {"type": "literal", "value": "month"}], "labels": {"quarter": "Quarter", "month": "Month"}}, "optional": false, "label": "Grain"},
+          "start": {"fieldType": {"type": "string"}, "optional": false, "label": "Starts", "widget": "date"},
+          "end": {"fieldType": {"type": "string"}, "optional": false, "label": "Ends", "widget": "date"},
+          "status": {"fieldType": {"type": "union", "value": [{"type": "literal", "value": "open"}, {"type": "literal", "value": "closing"}, {"type": "literal", "value": "closed"}], "labels": {"open": "Open", "closing": "Closing", "closed": "Closed"}}, "optional": false, "label": "Status"},
+          "finalWon": {"fieldType": {"type": "number"}, "optional": true, "label": "Final won", "widget": "money"},
+          "closedAt": {"fieldType": {"type": "number"}, "optional": true, "label": "Closed", "widget": "time"},
+          "alias": {"fieldType": {"type": "boolean"}, "optional": true, "label": "The current quarter"}
+        }
+      },
+      "key": "auto",
+      "indexes": {"byStatus": ["status", "start"]},
+      "access": {"manager": "all", "rep": "all"},
+      "title": "label"
+    },
+    "submissions": {
+      "schema": {
+        "type": "object",
+        "value": {
+          "period": {"fieldType": {"type": "string"}, "optional": false, "label": "Period"},
+          "week": {"fieldType": {"type": "string"}, "optional": false, "label": "Week of", "widget": "date"},
+          "member": {"fieldType": {"type": "ref", "to": "users"}, "optional": false, "label": "Member"},
+          "call": {"fieldType": {"type": "number"}, "optional": false, "label": "Call", "widget": "money"},
+          "upside": {"fieldType": {"type": "number"}, "optional": true, "label": "Upside", "widget": "money"},
+          "note": {"fieldType": {"type": "string", "maxLength": 1000}, "optional": true, "label": "Note"},
+          "system": {"fieldType": {"type": "any"}, "optional": true, "label": "Canon's numbers then"},
+          "submittedAt": {"fieldType": {"type": "number"}, "optional": true, "label": "Submitted", "widget": "time"},
+          "status": {"fieldType": {"type": "union", "value": [{"type": "literal", "value": "due"}, {"type": "literal", "value": "submitted"}], "labels": {"due": "Update required", "submitted": "Submitted"}}, "optional": false, "label": "Status"}
+        }
+      },
+      "key": "auto",
+      "owner": "member",
+      "indexes": {"byPeriod": ["period", "week", "member"], "byMember": ["member", "period"]},
+      "access": {"manager": "hier", "rep": "own"},
+      "title": "{$doc.week} call"
+    },
+    "adjustments": {
+      "schema": {
+        "type": "object",
+        "value": {
+          "period": {"fieldType": {"type": "string"}, "optional": false, "label": "Period"},
+          "week": {"fieldType": {"type": "string"}, "optional": false, "label": "Week of", "widget": "date"},
+          "by": {"fieldType": {"type": "ref", "to": "users"}, "optional": false, "label": "Adjusted by"},
+          "member": {"fieldType": {"type": "ref", "to": "users"}, "optional": false, "label": "Member"},
+          "from": {"fieldType": {"type": "number"}, "optional": false, "label": "Their call", "widget": "money"},
+          "to": {"fieldType": {"type": "number"}, "optional": false, "label": "Adjusted to", "widget": "money"},
+          "reason": {"fieldType": {"type": "string", "maxLength": 500}, "optional": false, "label": "Reason"}
+        }
+      },
+      "key": "auto",
+      "owner": "by",
+      "indexes": {"byPeriod": ["period", "week", "member"], "byMember": ["member", "period"]},
+      "access": {"manager": "hier", "rep": "none"}
+    },
+    "rollups": {
+      "schema": {
+        "type": "object",
+        "value": {
+          "period": {"fieldType": {"type": "string"}, "optional": false, "label": "Period"},
+          "week": {"fieldType": {"type": "string"}, "optional": false, "label": "Week of", "widget": "date"},
+          "member": {"fieldType": {"type": "ref", "to": "users"}, "optional": false, "label": "Member"},
+          "asOf": {"fieldType": {"type": "string"}, "optional": false, "label": "As of", "widget": "date"},
+          "won": {"fieldType": {"type": "number"}, "optional": false, "label": "Closed won", "widget": "money"},
+          "commit": {"fieldType": {"type": "number"}, "optional": false, "label": "Commit", "widget": "money"},
+          "bestCase": {"fieldType": {"type": "number"}, "optional": false, "label": "Best case", "widget": "money"},
+          "pipeline": {"fieldType": {"type": "number"}, "optional": false, "label": "Pipeline", "widget": "money"},
+          "openCount": {"fieldType": {"type": "number"}, "optional": false, "label": "Open deals"},
+          "target": {"fieldType": {"type": "number"}, "optional": false, "label": "Target", "widget": "money"},
+          "call": {"fieldType": {"type": "number"}, "optional": true, "label": "Call", "widget": "money"},
+          "top": {"fieldType": {"type": "boolean"}, "optional": true, "label": "Top of the tree"}
+        }
+      },
+      "key": {"from": ["period", "week", "member"]},
+      "owner": "member",
+      "indexes": {"byPeriod": ["period", "week", "member"], "byMember": ["member", "period"]},
+      "access": {"manager": "hier", "rep": "own"},
+      "report": {"dimensions": ["member", "period", "week", "top", "member.team"], "measures": ["won", "commit", "bestCase", "pipeline", "call", "target"], "members": "member"}
+    },
+    "accuracy": {
+      "schema": {
+        "type": "object",
+        "value": {
+          "period": {"fieldType": {"type": "string"}, "optional": false, "label": "Period"},
+          "member": {"fieldType": {"type": "ref", "to": "users"}, "optional": false, "label": "Member"},
+          "week": {"fieldType": {"type": "string"}, "optional": true, "label": "Call of the week of", "widget": "date"},
+          "call": {"fieldType": {"type": "number"}, "optional": false, "label": "Call", "widget": "money"},
+          "actual": {"fieldType": {"type": "number"}, "optional": false, "label": "Closed won", "widget": "money"},
+          "error": {"fieldType": {"type": "number"}, "optional": false, "label": "Call minus won", "widget": "money"},
+          "accuracy": {"fieldType": {"type": "number"}, "optional": true, "label": "Accuracy"}
+        }
+      },
+      "key": {"from": ["period", "member"]},
+      "owner": "member",
+      "indexes": {"byPeriod": ["period", "member"]},
+      "access": {"manager": "hier", "rep": "own"}
+    },
+    "risks": {
+      "schema": {
+        "type": "object",
+        "value": {
+          "deal": {"fieldType": {"type": "ref", "to": "deals"}, "optional": false, "label": "Deal"},
+          "rule": {"fieldType": {"type": "union", "value": [{"type": "literal", "value": "no_activity"}, {"type": "literal", "value": "overdue"}, {"type": "literal", "value": "stalled"}, {"type": "literal", "value": "pushed"}, {"type": "literal", "value": "amount_down"}, {"type": "literal", "value": "category_down"}, {"type": "literal", "value": "single_threaded"}, {"type": "literal", "value": "no_next_step"}], "labels": {"no_activity": "No activity", "overdue": "Overdue", "stalled": "Stalled in stage", "pushed": "Close date pushed", "amount_down": "Amount down", "category_down": "Category down", "single_threaded": "Single-threaded", "no_next_step": "No next step"}}, "optional": false, "label": "Risk"},
+          "severity": {"fieldType": {"type": "union", "value": [{"type": "literal", "value": "high"}, {"type": "literal", "value": "medium"}, {"type": "literal", "value": "low"}], "labels": {"high": "High", "medium": "Medium", "low": "Low"}}, "optional": false, "label": "Severity"},
+          "evidence": {"fieldType": {"type": "string", "maxLength": 500}, "optional": false, "label": "Why"},
+          "since": {"fieldType": {"type": "number"}, "optional": false, "label": "Since", "widget": "time"},
+          "owner": {"fieldType": {"type": "ref", "to": "users"}, "optional": true, "label": "Deal owner"},
+          "dismissReason": {"fieldType": {"type": "string", "maxLength": 500}, "optional": true, "label": "Dismissed because"},
+          "status": {"fieldType": {"type": "union", "value": [{"type": "literal", "value": "open"}, {"type": "literal", "value": "dismissed"}], "labels": {"open": "Open", "dismissed": "Dismissed"}}, "optional": false, "label": "Status"}
+        }
+      },
+      "key": {"from": ["deal", "rule"]},
+      "owner": "owner",
+      "indexes": {"byDeal": ["deal", "status"], "byStatus": ["status", "severity"]},
+      "access": {"manager": "hier", "rep": "own"},
+      "title": "{$doc.rule}"
+    }
+  }
+}

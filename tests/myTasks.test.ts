@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { FULL_PERMISSION } from "../convex/lib/access.ts";
 import { dueCount, groupTasks, localDay } from "../src/lib/my-tasks.ts";
+import { taskListFor } from "../src/components/tasks/task-list.ts";
 
 const t = (id: string, dueDate: string | null, status: string | null = "not_started", subject = id) => ({ id, subject, dueDate, status });
 
@@ -18,4 +20,35 @@ test("open tasks group by the viewer's day; done ones drop out; each group sorts
 
 test("localDay is the local calendar day, zero padded", () => {
   assert.equal(localDay(new Date(2026, 0, 5, 23, 59)), "2026-01-05");
+});
+
+test("My work and the due count follow preview and never fall back to the caller for a denied or incomplete read", () => {
+  const me = { _id: "manager", orgId: "org" };
+  const mine = { orgId: "org", scope: "scoped", preview: { asUserId: "seller" }, objects: { task: FULL_PERMISSION } };
+  const desc = { readable: true, fields: ["ownerId", "status", "dueDate", "updatedAt"].map((apiName) => ({ apiName })) };
+  for (const view of ["open", "done", { dueBy: "2026-12-15" }] as const) {
+    const list = taskListFor({ me, mine }, desc, view);
+    assert.equal(list.state, "ready");
+    assert.equal(list.query.filter.find((f) => f.field === "ownerId")?.value, "seller");
+    assert.equal(list.preview, true);
+    const caller = taskListFor({ me, mine: { ...mine, preview: null } }, desc, view);
+    assert.equal(caller.query?.filter.find((f) => f.field === "ownerId")?.value, "manager");
+    assert.equal(taskListFor({ me, mine }, undefined, view).state, "loading");
+    const denied: NonNullable<Parameters<typeof taskListFor>[0]>["mine"][] = [
+      { ...mine, orgId: "other" },
+      { ...mine, orgId: undefined, scope: undefined },
+      { ...mine, scope: "" },
+      { ...mine, preview: { asUserId: "" } },
+      { ...mine, objects: {} },
+      { ...mine, objects: { task: { ...FULL_PERMISSION, read: false } } },
+      { ...mine, objects: { task: { ...FULL_PERMISSION, fields: { ownerId: "hidden" } } } },
+    ];
+    for (const invalid of denied) {
+      assert.deepEqual(taskListFor({ me, mine: invalid }, desc, view), { state: "unavailable", query: null });
+    }
+    for (const field of ["status", "ownerId", view === "done" ? "updatedAt" : "dueDate"]) {
+      const fields = desc.fields.filter((f) => f.apiName !== field);
+      assert.equal(taskListFor({ me, mine }, { ...desc, fields }, view).query, null);
+    }
+  }
 });
