@@ -2,14 +2,17 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { makeFunctionReference } from "convex/server";
+import type { AuthTokenFetcher } from "convex/react";
+import { anyApi, makeFunctionReference } from "convex/server";
 import { buildSync } from "esbuild";
 import { parseHTML } from "linkedom";
-import { act, Activity, createElement, StrictMode, useEffect, type ReactNode } from "react";
+import { act, Activity, createElement, StrictMode, useEffect, useLayoutEffect, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 const require = createRequire(import.meta.url);
-const { useConvex, useAction, useMutation } = require("convex/react") as typeof import("convex/react");
+const sdk = require("convex/react") as typeof import("convex/react");
+const { useConvex, useAction, useMutation, useConvexAuth } = sdk;
+type Client = ReturnType<typeof useConvex>;
 const { window, document } = parseHTML("<html><body></body></html>");
 const sockets: Socket[] = [];
 const frames: string[] = [];
@@ -51,6 +54,53 @@ const a = { userId: "one", sessionId: "first", orgId: "a" as string | null, orgR
 const b = { ...a, orgId: "b" };
 const jwt = (claims: object) => `e30.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.fixture`;
 
+const source = buildSync({
+  stdin: {
+    contents: 'export * from "./src/components/convex-provider"; export * from "./src/components/convex-auth-lifetime";',
+    resolveDir: process.cwd(),
+  },
+  bundle: true, write: false,
+  platform: "node", format: "cjs", jsx: "automatic", packages: "external",
+  external: ["@/lib/toast", "*/convex/_generated/api"],
+}).outputFiles[0].text;
+
+function loadProvider(mode: string, {
+  clerk, getToken = async () => null, warning, Client = sdk.ConvexReactClient, signedIn = () => true,
+  authToken = () => null,
+}: {
+  clerk?: object;
+  authToken?: () => string | null;
+  getToken?: (options: { forceRefreshToken: boolean }) => Promise<string | null>;
+  warning?: (message: string) => void;
+  Client?: typeof sdk.ConvexReactClient;
+  signedIn?: () => boolean;
+} = {}) {
+  const compiled = { exports: {} };
+  const env = { NODE_ENV: mode === "dev" ? "development" : "production", NEXT_PUBLIC_CANON_AUTH: mode, NEXT_PUBLIC_CONVEX_URL: "http://127.0.0.1:1" };
+  runInNewContext(source, {
+    module: compiled, window, document, atob, TextDecoder, AbortController, queueMicrotask, console,
+    process: { env },
+    fetch: async () => ({ ok: true, json: async () => ({ token: await getToken({ forceRefreshToken: false }) }) }),
+    require(id: string) {
+      if (id === "convex/react") return { ...sdk, ConvexReactClient: Client };
+      if (id === "@clerk/nextjs") return clerk;
+      if (id === "@convex-dev/auth/react") return { useAuthToken: authToken };
+      if (id === "@/lib/toast") return { toast: { warning } };
+      if (id === "@convex-dev/auth/nextjs") return {
+        ConvexAuthNextjsProvider: ({ client, children }: { client: Client; children: ReactNode }) =>
+          createElement(sdk.ConvexProviderWithAuth, {
+            client, useAuth: () => ({ isLoading: false, isAuthenticated: signedIn(), fetchAccessToken: getToken }),
+          }, children),
+      };
+      if (id.endsWith("_generated/api")) return { api: anyApi };
+      return require(id);
+    },
+  });
+  return compiled.exports as typeof import("../src/components/convex-auth-lifetime.ts") & {
+    ConvexClientProvider: (props: { waitForAuth: boolean; children?: ReactNode }) => ReactNode;
+  };
+}
+
 test("the hosted provider never reconnects a pending action or mutation as another Clerk identity", async (t) => {
   let viewer: typeof a | null | undefined;
   let refresh: Promise<string | null> | undefined;
@@ -73,36 +123,21 @@ test("the hosted provider never reconnects a pending action or mutation as anoth
       session: viewer && { id: viewer.sessionId, user: { id: viewer.userId }, lastActiveOrganizationId: viewer.orgId, getToken },
     }),
   };
-  const source = buildSync({
-    entryPoints: ["src/components/convex-provider.tsx"], bundle: true, write: false,
-    platform: "node", format: "cjs", jsx: "automatic", packages: "external",
-    external: ["@/lib/toast", "*/convex/_generated/api"],
-  }).outputFiles[0].text;
-  const compiled = { exports: {} };
-  runInNewContext(source, {
-    module: compiled, window, document, atob, TextDecoder, queueMicrotask, console,
-    process: { env: { NODE_ENV: "production", NEXT_PUBLIC_CONVEX_URL: "http://127.0.0.1:1" } },
-    require(id: string) {
-      if (id === "@clerk/nextjs") return clerk;
-      if (id === "@/lib/toast") return { toast: { warning: (message: string) => warnings.push(message) } };
-      if (id === "@convex-dev/auth/nextjs" || id.endsWith("_generated/api")) return {};
-      return require(id);
-    },
-  });
-  const { ConvexClientProvider } = compiled.exports as {
-    ConvexClientProvider: (props: { waitForAuth: boolean; children?: ReactNode }) => ReactNode;
-  };
+  const { ConvexClientProvider, observeConvexAuth } = loadProvider("clerk", { clerk, warning: message => warnings.push(message) });
   const clients = new Set<ReturnType<typeof useConvex>>();
   const errors: Error[] = [];
   const results: unknown[] = [];
   let submit!: (from: string) => void;
+  let primary!: Client;
   function Probe({ name }: { name: string }) {
     const client = useConvex();
     const save = useMutation(makeFunctionReference<"mutation">("fixture:save"));
     const run = useAction(makeFunctionReference<"action">("fixture:run"));
     useEffect(() => {
       clients.add(client);
-      if (name === "primary") submit = (from) => {
+      if (name !== "primary") return;
+      primary = client;
+      submit = (from) => {
         for (const call of [save, run]) void call({ from }).then(value => results.push(value), error => errors.push(error));
       };
     }, [client, name, save, run]);
@@ -172,6 +207,9 @@ test("the hosted provider never reconnects a pending action or mutation as anoth
   assert.equal(warnings.length, 1);
   await render(null);
   assert.equal(document.body.textContent, "ready");
+  let invalidated = 0;
+  observeConvexAuth(primary, () => invalidated++);
+  assert.equal(invalidated, 1);
   const count = sockets.length;
   await render(undefined);
   assert.equal(sockets.length, count);
@@ -183,9 +221,12 @@ test("the hosted provider never reconnects a pending action or mutation as anoth
     await render(a);
     await reconnect();
     const previousSocketCount: number = sockets.length;
+    const events: string[] = [];
+    observeConvexAuth(primary, () => events.push(`revoked while ${document.body.textContent}`));
     socket().close(1006);
     submit("a");
     await act(async () => resolve(token));
+    assert.deepEqual(events, ["revoked while ready"]);
     assert.equal(canLeave(), true);
     assert.deepEqual(frames.splice(0), ["Auth one/a"]);
     refresh = undefined;
@@ -202,6 +243,7 @@ test("the hosted provider never reconnects a pending action or mutation as anoth
   assert.equal(errors.length, 8);
 
   const sameViewer = socket();
+  observeConvexAuth(primary, () => invalidated++);
   missCache = true;
   await render({ ...a, orgRole: "admin" });
   await act(async () => sameViewer.receive({
@@ -211,10 +253,12 @@ test("the hosted provider never reconnects a pending action or mutation as anoth
   }));
   missCache = false;
   assert.equal(socket(), sameViewer);
+  assert.equal(invalidated, 1);
   assert.equal(document.body.textContent, "ready");
   assert.deepEqual(frames.splice(0), ["Auth one/a"]);
 
   await render(b, true);
+  assert.equal(invalidated, 2);
   await act(async () => { for (const peer of sockets.slice(-2)) peer.connect(); });
   assert.equal(document.body.textContent, "readyready");
   await render(b);
@@ -227,4 +271,249 @@ test("the hosted provider never reconnects a pending action or mutation as anoth
   await reconnect();
   assert.equal(document.body.textContent, "ready");
   assert.deepEqual(frames.slice(4), ["Auth one/b"]);
+});
+
+for (const mode of ["local", "convex"]) {
+  test(`${mode} auth never replays a mutation or a retained action after the SDK rejects a session`, async t => {
+    const events: string[] = [];
+    let sub = "one";
+    let missing = false;
+    const { ConvexClientProvider, observeConvexAuth } = loadProvider(mode, {
+      getToken: async () => {
+        if (!missing) return jwt({ sub });
+        missing = false;
+        return null;
+      },
+      warning: () => events.push("warning"),
+    });
+    let client!: Client;
+    function Probe() {
+      const current = useConvex();
+      const { isAuthenticated } = useConvexAuth();
+      useEffect(() => { client = current; }, [current]);
+      return isAuthenticated ? "signed in" : "guest";
+    }
+    const root = createRoot(document.body);
+    t.after(async () => { await act(async () => root.unmount()); });
+    frames.length = 0;
+    await act(async () => root.render(createElement(StrictMode, null,
+      createElement(ConvexClientProvider, { waitForAuth: mode === "local" }, createElement(Probe)))));
+    await act(async () => sockets.at(-1)!.connect());
+    assert.deepEqual(frames.splice(0), ["Auth one/none"]);
+    const save = makeFunctionReference<"mutation">("fixture:save");
+    const run = makeFunctionReference<"action">("fixture:run");
+    for (const next of ["one", "missing", "two", "one"]) {
+      assert.equal(document.body.textContent, "signed in");
+      const old = client;
+      const first = sockets.at(-1)!;
+      const previous = sub;
+      if (next === "missing") missing = true;
+      else sub = next;
+      observeConvexAuth(old, () => events.push(`revoked while ${document.body.textContent}`));
+      const rejected = () => events.push("rejected");
+      void old.mutation(save, { from: "pending" }).catch(rejected);
+      await act(async () => {
+        first.receive({ type: "AuthError", baseVersion: 1, authUpdateAttempted: true, error: "expired" });
+        void old.action(run, { from: "queued" }).catch(rejected);
+        void old.mutation(save, { from: "queued" }).catch(rejected);
+      });
+      assert.deepEqual(events.splice(0), ["revoked while signed in", "warning", "rejected", "rejected", "rejected"]);
+      await assert.rejects(old.action(run, { from: "retained" }));
+      if (next === "missing") {
+        assert.equal(sockets.at(-1), first, "a second loss for this account waits for recovery");
+        await act(async () => { window.dispatchEvent(new window.Event("online")); });
+      }
+      await act(async () => sockets.at(-1)!.connect());
+      assert.deepEqual(frames.splice(0), [`Mutation pending as ${previous}/none`, `Auth ${sub}/none`]);
+      assert.notEqual(client, old);
+      assert.equal(document.body.textContent, "signed in");
+    }
+  });
+}
+
+test("an auth observer can only bind to a live SDK confirmation, even during a batched return", async () => {
+  let fetch!: AuthTokenFetcher;
+  let report!: (ok: boolean) => void;
+  class Transport extends sdk.ConvexReactClient {
+    override setAuth(token: AuthTokenFetcher, change: (ok: boolean) => void) {
+      fetch = token;
+      report = change;
+    }
+  }
+  const { convexClientLifetime, observeConvexAuth } = loadProvider("convex", { Client: Transport });
+  const owner = convexClientLifetime("http://127.0.0.1:1", "self-hosted");
+  const events: string[] = [];
+  const client = owner.current();
+  const bind = (target: Client, name: string) => observeConvexAuth(target, () => events.push(name));
+  const update = (ok: boolean) => events.push(ok ? "signed in" : "signed out");
+  bind(client, "pending");
+  assert.deepEqual(events.splice(0), ["pending"]);
+  let finish!: (token: string) => void;
+  client.setAuth(() => new Promise(resolve => { finish = resolve; }), update);
+  const staleReport = report;
+  const stale = fetch({ forceRefreshToken: true });
+  client.clearAuth();
+  let token = jwt({ sub: "one" });
+  client.setAuth(async () => token, update);
+  assert.equal(await fetch({ forceRefreshToken: false }), token);
+  report(true);
+  const unsubscribe = bind(client, "detached");
+  unsubscribe();
+  unsubscribe();
+  bind(client, "active");
+  staleReport(false);
+  finish(jwt({ sub: "two" }));
+  assert.equal(await stale, null);
+  for (token of [jwt({ sub: "one", iat: 5 }), jwt({}), "opaque"]) {
+    assert.equal(await fetch({ forceRefreshToken: true }), token);
+  }
+  assert.deepEqual(events.splice(0), ["signed in"]);
+  report(false);
+  report(true);
+  bind(client, "expired");
+  assert.deepEqual(events.splice(0), ["active", "signed out", "expired"]);
+  const fresh = owner.current();
+  assert.notEqual(fresh, client);
+  fresh.setAuth(async () => "opaque", update);
+  report(true);
+  bind(fresh, "fresh");
+  void fresh.close();
+  bind(fresh, "closed");
+  assert.deepEqual(events, ["signed in", "fresh", "closed"]);
+});
+
+test("repeated missing or rejected refreshes pause until a manual or network retry", async t => {
+  let failure: "missing" | "rejected" | null = null;
+  const { ConvexClientProvider } = loadProvider("convex", {
+    getToken: async ({ forceRefreshToken }) => {
+      if (!forceRefreshToken || !failure) return jwt({ sub: "one" });
+      return failure === "missing" ? null : jwt({ sub: "one", iat: 2, exp: 3601 });
+    },
+  });
+  const root = createRoot(document.body);
+  t.after(async () => { await act(async () => root.unmount()); });
+  for (const retry of ["manual", "online"]) {
+    const before = sockets.length;
+    failure = retry === "manual" ? "missing" : "rejected";
+    await act(async () => root.render(createElement(ConvexClientProvider, { key: retry, waitForAuth: true }, "child")));
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const socket = sockets.at(-1)!;
+      await act(async () => socket.connect());
+      if (failure === "rejected") {
+        await act(async () => socket.receive({ type: "AuthError", baseVersion: 1, authUpdateAttempted: true, error: "rejected" }));
+      }
+    }
+    assert.equal(sockets.length - before, 2);
+    const button = document.querySelector<HTMLButtonElement>("[role=alert] button");
+    assert.ok(button);
+    failure = null;
+    await act(async () => {
+      if (retry === "manual") button.click();
+      else window.dispatchEvent(new window.Event("online"));
+    });
+    assert.equal(sockets.length - before, 3);
+    await act(async () => sockets.at(-1)!.connect());
+    assert.equal(document.body.textContent, "child");
+  }
+});
+
+for (const [mode, change, next] of [
+  ["clerk", "Clerk organization switch", b],
+  ["convex", "Convex account switch", { ...a, userId: "two" }],
+  ["convex", "Convex sign-out", null],
+] as const) {
+  test(`${change} retires the previous client before layout effects run`, async t => {
+    let viewer: typeof a | null = a;
+    let issued = 1;
+    let opaque = false;
+    const authToken = () => viewer && jwt({ sub: viewer.userId, org_id: viewer.orgId, iat: issued });
+    const getToken = async () => authToken();
+    const { ConvexClientProvider, observeConvexAuth } = loadProvider(mode, {
+      clerk: {
+        ClerkProvider: ({ children }: { children: ReactNode }) => children,
+        useAuth: () => ({ ...viewer, isLoaded: true, isSignedIn: true }),
+        useSession: () => ({ session: { id: viewer?.sessionId, user: { id: viewer?.userId }, getToken } }),
+      },
+      authToken: () => opaque ? "opaque" : authToken(),
+      getToken, signedIn: () => Boolean(viewer), warning: () => {},
+    });
+    const events: string[] = [];
+    let current!: Client;
+    function Probe() {
+      const client = useConvex();
+      useLayoutEffect(() => { current = client; }, [client]);
+      return null;
+    }
+    function Parent({ retained }: { retained?: Client }) {
+      useLayoutEffect(() => {
+        if (!retained) return;
+        let active = true;
+        const stop = observeConvexAuth(retained, () => { active = false; });
+        stop();
+        events.push(active ? "active" : "revoked");
+        void retained.action(makeFunctionReference<"action">("fixture:run"), { from: "retained" })
+          .catch(() => { events.push("rejected"); });
+      });
+      return createElement(ConvexClientProvider, { waitForAuth: false }, createElement(Probe));
+    }
+    const root = createRoot(document.body);
+    t.after(async () => { await act(async () => root.unmount()); });
+    const render = (retained?: Client) => act(async () => root.render(createElement(Parent, { retained })));
+    await render();
+    await act(async () => sockets.at(-1)!.connect());
+    const first = current;
+    const socket = sockets.at(-1)!;
+    issued++;
+    await render();
+    assert.equal(current, first);
+    if (mode === "convex") {
+      opaque = true;
+      await render();
+      assert.equal(current, first);
+      opaque = false;
+    }
+    frames.length = 0;
+    viewer = next;
+    await render(first);
+    assert.deepEqual([...events, ...frames], ["revoked", "rejected"]);
+    assert.equal(socket.closed, true);
+    if (viewer) await act(async () => sockets.at(-1)!.connect());
+    assert.notEqual(current, first);
+  });
+}
+
+test("a direct provider never commits a cached private query for a signed-out visitor", async t => {
+  let signedIn = true;
+  const { ConvexClientProvider } = loadProvider("convex", {
+    signedIn: () => signedIn, getToken: async () => jwt({ sub: "one" }),
+  });
+  const views: string[] = [];
+  function Probe() {
+    const { isAuthenticated } = useConvexAuth();
+    const value = sdk.useQuery(makeFunctionReference<"query">("fixture:private"));
+    const view = `${isAuthenticated ? "member" : "guest"} ${value ?? "pending"}`;
+    useEffect(() => { views.push(view); }, [view]);
+    return view;
+  }
+  const root = createRoot(document.body);
+  t.after(async () => { await act(async () => root.unmount()); });
+  const render = () => act(async () => root.render(createElement(ConvexClientProvider, { waitForAuth: false }, createElement(Probe))));
+  await render();
+  assert.equal(document.body.textContent, "guest pending");
+  const socket = sockets.at(-1)!;
+  await act(async () => {
+    socket.connect();
+    socket.receive({
+      type: "Transition",
+      startVersion: { ts: "AQAAAAAAAAA=", identity: 1, querySet: 1 },
+      endVersion: { ts: "AgAAAAAAAAA=", identity: 1, querySet: 1 },
+      modifications: [{ type: "QueryUpdated", queryId: 0, value: "private", logLines: [] }],
+    });
+  });
+  assert.equal(document.body.textContent, "member private");
+  views.length = 0;
+  signedIn = false;
+  await render();
+  await act(async () => sockets.at(-1)!.connect());
+  assert.deepEqual(views, ["guest pending"]);
 });

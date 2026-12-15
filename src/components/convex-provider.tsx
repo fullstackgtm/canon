@@ -1,13 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ConvexProvider, ConvexProviderWithAuth, ConvexReactClient, useConvexAuth, useMutation } from "convex/react";
 import { ConvexProviderWithClerk } from "convex/react-clerk";
 import { ClerkProvider, useAuth, useSession } from "@clerk/nextjs";
 import { api } from "../../convex/_generated/api";
 import { ConvexAuthNextjsProvider } from "@convex-dev/auth/nextjs";
+import { useAuthToken } from "@convex-dev/auth/react";
 import { LOCAL_AUTH, CONVEX_AUTH } from "@/lib/authMode";
-import { hostedClientLifetime } from "./hosted-convex-client";
+import { convexClientLifetime, unverifiedSubject, type AuthSource } from "./convex-auth-lifetime";
 
 async function fetchLocalAccessToken() {
   const response = await fetch("/api/local-auth", { cache: "no-store" });
@@ -18,16 +19,14 @@ async function fetchLocalAccessToken() {
 
 function useLocalAuth() {
   const [state, setState] = useState({ isLoading: true, isAuthenticated: false });
-  const fetchAccessToken = useCallback(async () => {
-    const token = await fetchLocalAccessToken();
-    setState({ isLoading: false, isAuthenticated: Boolean(token) });
-    return token;
-  }, []);
   useEffect(() => {
-    void fetchLocalAccessToken().then((token) => setState({ isLoading: false, isAuthenticated: Boolean(token) }))
-      .catch(() => setState({ isLoading: false, isAuthenticated: false }));
+    let current = true;
+    void fetchLocalAccessToken().catch(() => null).then(token => {
+      if (current) setState({ isLoading: false, isAuthenticated: Boolean(token) });
+    });
+    return () => { current = false; };
   }, []);
-  return { ...state, fetchAccessToken };
+  return { ...state, fetchAccessToken: fetchLocalAccessToken };
 }
 
 const DEV_MODE =
@@ -39,7 +38,7 @@ const convexUrl =
   process.env.NEXT_PUBLIC_CANON_SELFHOST === "true" && typeof window !== "undefined"
     ? `${window.location.origin}/convex`
     : process.env.NEXT_PUBLIC_CONVEX_URL || "https://placeholder.convex.cloud";
-const convex = CONVEX_AUTH || LOCAL_AUTH || DEV_MODE ? new ConvexReactClient(convexUrl) : null;
+const devClient = DEV_MODE && !CONVEX_AUTH && !LOCAL_AUTH ? new ConvexReactClient(convexUrl) : null;
 
 const clerkRedirects = {
   signInUrl: "/sign-in",
@@ -68,13 +67,21 @@ function DevDataBootstrapper() {
  * arrives, but an action fired from a mount effect while Clerk is still loading
  * goes out without a token and fails with "Not authenticated".
  */
-function AwaitConvexAuth({ children, retry }: { children: React.ReactNode; retry?: () => void }) {
+function AwaitConvexAuth({ children, retry, waitForAuth = true, selfHosted }: {
+  children: React.ReactNode;
+  retry?: () => void;
+  waitForAuth?: boolean;
+  selfHosted?: { readonly authSignal?: AbortSignal };
+}) {
   const { isLoading, isAuthenticated } = useConvexAuth();
   useEffect(() => {
     if (!retry || isLoading || isAuthenticated) return;
     window.addEventListener("online", retry);
     return () => window.removeEventListener("online", retry);
   }, [isLoading, isAuthenticated, retry]);
+  // Convex renders the signed-out state before its effect clears the previous client's queries.
+  if (!isAuthenticated && selfHosted?.authSignal) return null;
+  if (!waitForAuth) return children;
   if (isLoading) return null;
   if (retry && !isAuthenticated) {
     return (
@@ -88,17 +95,26 @@ function AwaitConvexAuth({ children, retry }: { children: React.ReactNode; retry
 
 type LoadedAuth = Extract<ReturnType<typeof useAuth>, { isLoaded: true }>;
 
+function useSessionClient(source: AuthSource) {
+  const createOwner = () => convexClientLifetime(convexUrl, source);
+  const [owner, setOwner] = useState(createOwner);
+  const client = useSyncExternalStore(owner.subscribe, owner.current, owner.current);
+  // A replacement viewer can submit work in a layout effect, before the SDK's passive cleanup.
+  useLayoutEffect(() => () => {
+    if (client.authSignal) void client.close();
+  }, [client]);
+  const retry = () => setOwner(current => current === owner ? createOwner() : current);
+  return { client, retry };
+}
+
 function HostedSession({ auth, session, children }: {
   auth: LoadedAuth;
   session: ReturnType<typeof useSession>["session"];
   children: React.ReactNode;
 }) {
-  const createOwner = () => hostedClientLifetime(convexUrl, auth.isSignedIn
+  const { client, retry } = useSessionClient(auth.isSignedIn
     ? { userId: auth.userId, sessionId: auth.sessionId, orgId: auth.orgId }
     : null);
-  const [owner, setOwner] = useState(createOwner);
-  const retry = () => setOwner(current => current === owner ? createOwner() : current);
-  const client = useSyncExternalStore(owner.subscribe, owner.current, owner.current);
   const currentSession = useRef(session);
   useLayoutEffect(() => { currentSession.current = session; }, [session]);
 
@@ -112,7 +128,7 @@ function HostedSession({ auth, session, children }: {
     return matches() ? token : null;
   };
   return (
-    <ConvexProviderWithClerk client={client} useAuth={() => ({ ...auth, getToken })}>
+    <ConvexProviderWithClerk key={client.generation} client={client} useAuth={() => ({ ...auth, getToken })}>
       <AwaitConvexAuth retry={auth.isSignedIn ? retry : undefined}>{children}</AwaitConvexAuth>
     </ConvexProviderWithClerk>
   );
@@ -129,6 +145,30 @@ function HostedProvider({ children }: { children: React.ReactNode }) {
   return <HostedSession key={JSON.stringify([userId, sessionId, orgId])} auth={auth} session={session}>{children}</HostedSession>;
 }
 
+type SelfHostedProps = { children: React.ReactNode; waitForAuth: boolean };
+
+function ConvexAuthSession(props: SelfHostedProps) {
+  // Convex Auth can replace the token without changing its signed-in flag or token fetcher.
+  const token = useAuthToken();
+  const [previous, setPrevious] = useState<string | null>(null);
+  const subject = token === null ? null : unverifiedSubject(token) ?? previous ?? "";
+  if (subject !== previous) setPrevious(subject);
+  return <SelfHostedProvider key={JSON.stringify(subject)} {...props} />;
+}
+
+function SelfHostedProvider({ children, waitForAuth }: SelfHostedProps) {
+  const { client, retry } = useSessionClient("self-hosted");
+  const content = (
+    <AwaitConvexAuth selfHosted={client} retry={client.needsRetry ? retry : undefined} waitForAuth={LOCAL_AUTH || waitForAuth}>
+      {children}
+    </AwaitConvexAuth>
+  );
+  if (CONVEX_AUTH) {
+    return <ConvexAuthNextjsProvider key={client.generation} client={client}>{content}</ConvexAuthNextjsProvider>;
+  }
+  return <ConvexProviderWithAuth key={client.generation} client={client} useAuth={useLocalAuth}>{content}</ConvexProviderWithAuth>;
+}
+
 export function ConvexClientProvider({
   children,
   waitForAuth = true,
@@ -136,16 +176,16 @@ export function ConvexClientProvider({
   children: React.ReactNode;
   waitForAuth?: boolean;
 }) {
-  if (!convex) {
-    return <ClerkProvider {...clerkRedirects}><HostedProvider>{children}</HostedProvider></ClerkProvider>;
-  }
   if (CONVEX_AUTH) {
-    return <ConvexAuthNextjsProvider client={convex}>{waitForAuth ? <AwaitConvexAuth>{children}</AwaitConvexAuth> : children}</ConvexAuthNextjsProvider>;
+    return <ConvexAuthSession waitForAuth={waitForAuth}>{children}</ConvexAuthSession>;
   }
   if (LOCAL_AUTH) {
-    return <ConvexProviderWithAuth client={convex} useAuth={useLocalAuth}><AwaitConvexAuth>{children}</AwaitConvexAuth></ConvexProviderWithAuth>;
+    return <SelfHostedProvider waitForAuth={waitForAuth}>{children}</SelfHostedProvider>;
   }
-  return <ConvexProvider client={convex}><DevDataBootstrapper />{children}</ConvexProvider>;
+  if (devClient) {
+    return <ConvexProvider client={devClient}><DevDataBootstrapper />{children}</ConvexProvider>;
+  }
+  return <ClerkProvider {...clerkRedirects}><HostedProvider>{children}</HostedProvider></ClerkProvider>;
 }
 
 export function ClerkAuthProvider({
