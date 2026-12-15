@@ -7,7 +7,8 @@
  */
 import { isRegisterObject, type ListFilter, type ListRequest, type ListResponse, type ListRow, type SearchResponse } from "../objects/listSpec.ts";
 import { FILTER_OPS, isCustomObjectName } from "../../../modules/kernel/reportLanguage.ts";
-import { STANDARD_OBJECTS } from "../objects/registry.ts";
+import { STANDARD_OBJECTS, type FieldShape } from "../objects/registry.ts";
+import { centsToUnits } from "../pipelines.ts";
 import type { ContactRow } from "../recordContract.ts";
 import type { RecordClient } from "../recordClient.ts";
 import { recordHref, seenKey, type AskTool, type RecordRef, type SeenRecords } from "./askLoop.ts";
@@ -29,8 +30,8 @@ const DETAIL_TEXT_MAX = 4_000;
 /** Message text one read_conversation returns, newest first, inside a tool result. */
 const THREAD_TEXT_BUDGET = 4_500;
 
-export type FieldInfo = { fieldId: string; apiName: string; label: string; type: string; options?: Array<{ value: string; label: string; active?: boolean }> };
-export type ObjectInfo = { object: string; label: string; fields: FieldInfo[] };
+export type FieldInfo = FieldShape & { fieldId: string; apiName: string; label: string };
+export type ObjectInfo = { object: string; label: string; fields: readonly FieldInfo[] };
 export type FactInfo = { attribute: string; value: unknown; state: string; sourceKind: string | null; updatedAt: number };
 
 export type AskData = {
@@ -146,9 +147,10 @@ function conversationMatches(c: ConversationInfo, q: string): boolean {
   return q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
 }
 
-function fieldValue(field: FieldInfo | undefined, value: unknown) {
-  return field?.type === "currency" && typeof value === "number"
-    ? { cents: value, units: (value / 100).toFixed(2) }
+function fieldValue(field: FieldInfo, value: unknown) {
+  const type = field.type === "formula" ? field.returns : field.type;
+  return type === "currency" && typeof value === "number" && Number.isFinite(value)
+    ? { cents: value, units: centsToUnits(value) }
     : value;
 }
 
@@ -167,7 +169,7 @@ function note(seen: SeenRecords, object: string, id: string, title: string): Rec
   return { ...ref, link: recordHref(object, id) };
 }
 
-const trimFact = (f: unknown, field: FieldInfo | undefined) => {
+const trimFact = (f: unknown, field: FieldInfo) => {
   const x = f as Record<string, unknown>;
   const evidence = typeof x.evidence === "string" ? x.evidence.slice(0, 400) : null;
   return {
@@ -233,7 +235,7 @@ export function askTools(data: AskData): AskTool[] {
   return [
     {
       name: "describe_object",
-      description: `The fields of one object (apiName, label, type, picklist values) so you can filter and read it. Objects: ${ASK_OBJECTS.join(", ")}.`,
+      description: `The fields of one object (apiName, label, type, formula return type, picklist values) so you can filter and read it. Objects: ${ASK_OBJECTS.join(", ")}.`,
       args: "object",
       async run(args) {
         const o = await info(objectArg(args.object));
@@ -241,7 +243,8 @@ export function askTools(data: AskData): AskTool[] {
           object: o.object, label: o.label,
           fields: o.fields.map((f) => ({
             apiName: f.apiName, label: f.label, type: f.type,
-            ...(f.options ? { options: f.options.filter((x) => x.active !== false).map((x) => x.value) } : {}),
+            ...(f.type === "formula" ? { returns: f.returns } : {}),
+            ...("options" in f ? { options: f.options.filter((x) => x.active !== false).map((x) => x.value) } : {}),
           })),
         };
       },
@@ -302,13 +305,15 @@ export function askTools(data: AskData): AskTool[] {
           data.facts(object, row.id).catch(() => null),
           object === "account" ? data.accountContacts(row.id).catch(() => []) : Promise.resolve([]),
         ]);
+        const fields = new Map(o.fields.map(f => [f.apiName, f]));
+        const visibleFacts = facts?.flatMap(f => {
+          const field = fields.get(f.attribute);
+          return field ? [{ attribute: f.attribute, value: fieldValue(field, f.value), state: f.state, source: f.sourceKind }] : [];
+        });
         return {
           ...ref,
           values: valuesOf(o, row, DETAIL_TEXT_MAX),
-          ...(facts ? { facts: facts.slice(0, 40).map((f) => ({
-            attribute: f.attribute, value: fieldValue(o.fields.find(field => field.apiName === f.attribute), f.value),
-            state: f.state, source: f.sourceKind,
-          })) } : {}),
+          ...(visibleFacts ? { facts: visibleFacts.slice(0, 40) } : {}),
           ...(object === "account"
             ? {
                 contacts: contacts.slice(0, CONTACTS_MAX).map((c) => ({
@@ -332,9 +337,9 @@ export function askTools(data: AskData): AskTool[] {
         // The record must be one the caller's list returns: its facts are no one else's to read (CP14).
         const [row] = (await data.list(object, { filter: [{ field: "id", op: "eq", value: id }], limit: 1 })).rows;
         if (!row || row.id !== id || row.object !== object) return { error: "No such record in this workspace." };
-        const out = await data.receipts(object, id, attribute) as { state: { value: unknown } | null; facts: unknown[] } | null;
-        if (!out) return { error: "No fact history for that record or field." };
         const field = (await info(object)).fields.find(f => f.apiName === attribute);
+        const out = field && await data.receipts(object, id, attribute) as { state: { value: unknown } | null; facts: unknown[] } | null;
+        if (!field || !out) return { error: "No fact history for that record or field." };
         return {
           ...note(seen, object, id, row.title), attribute,
           current: out.state && { ...out.state, value: fieldValue(field, out.state.value) },

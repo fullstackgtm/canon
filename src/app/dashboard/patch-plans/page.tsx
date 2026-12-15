@@ -239,7 +239,7 @@ export default function PatchPlansPage() {
     const available = selected.operations
       .map((operation) => operation.packageOpId)
       .filter((id): id is string => typeof id === "string");
-    const approved = selected.plan.status === "approved" ? selected.plan.approvedOperationIds ?? [] : available;
+    const approved = selected.plan.status === "approved" && !selected.execution?.legacyForecast ? selected.plan.approvedOperationIds ?? [] : available;
     setSelectedOperationIds(new Set(approved));
     selectionPlanRef.current = selected.plan._id;
     setSelectionReadyPlanId(selected.plan._id);
@@ -302,6 +302,12 @@ export default function PatchPlansPage() {
   }, [selected, selectedOperationIds, selectionReadyPlanId]);
 
   const hostedExecution = useMemo(() => hostedExecutionReadiness(selected), [selected]);
+  const forecast = selected?.execution?.legacyForecast;
+  const reviewing = selected?.plan.status === "pending_approval" || selected?.plan.status === "approved";
+  const forecastStatus = !reviewing ? "History only"
+    : forecast?.blocker ? "Blocked"
+    : selected?.plan.applyClaim ? "In progress"
+    : hostedExecution.canApply ? "Ready to apply" : "Awaiting review";
 
   async function decide(patchPlanId: Id<"patchPlans">, decision: "approved" | "rejected") {
     setBusyPlanId(patchPlanId);
@@ -415,6 +421,7 @@ export default function PatchPlansPage() {
                   <button
                     key={plan._id}
                     type="button"
+                    disabled={"restricted" in plan && plan.restricted}
                     onClick={() => selectPlan(plan._id)}
                     aria-current={selectedPlanId === plan._id ? "true" : undefined}
                     className={`relative w-full overflow-hidden rounded-lg border px-3 py-3 text-left transition-all duration-150 ${
@@ -426,7 +433,8 @@ export default function PatchPlansPage() {
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="truncate text-sm font-medium">
-                          {plan.source === "cli" ? String(plan.args?.title ?? plan.externalPlanId) : `${plan.verb}.${plan.operation}`}
+                          {"restricted" in plan ? "Private Forecast submission"
+                            : plan.source === "cli" ? String(plan.args?.title ?? plan.externalPlanId) : `${plan.verb}.${plan.operation}`}
                         </div>
                         <div className="mt-1 line-clamp-2 text-xs leading-4 text-muted-foreground">
                           {plan.reason ?? "No reason provided"}
@@ -477,6 +485,7 @@ export default function PatchPlansPage() {
                     <div>
                       <div className="text-base font-semibold">
                         {(() => {
+                          if (forecast) return "Legacy Forecast submission";
                           const selectedRows = selected.operations.filter((operation) => !operation.packageOpId || selectedOperationIds.has(operation.packageOpId));
                           const contacts = selectedRows.filter((operation) => operation.objectType === "contact" && operation.fieldOrAction === "create_record");
                           return contacts.length === selectedRows.length && contacts.length > 0
@@ -486,6 +495,11 @@ export default function PatchPlansPage() {
                       </div>
                       <p className="mt-1 max-w-3xl text-sm leading-6 text-muted-foreground">
                         {(() => {
+                          if (forecast) {
+                            if (!reviewing) return "This historical proposal includes private deal totals captured when it was created.";
+                            if (forecast.blocker) return forecast.blocker;
+                            return "Review all writes together. Applying saves the call in Forecast with the private deal totals captured when it was proposed.";
+                          }
                           const selectedRows = selected.operations.filter((operation) => !operation.packageOpId || selectedOperationIds.has(operation.packageOpId));
                           const sources = Array.from(new Set(selectedRows.map((operation) => operationContext(operation.objectType, operation.fieldOrAction, operation.afterValue) && (operation.afterValue as CreatePayload)?.source).filter(Boolean)));
                           const source = sources.length === 1 ? ` sourced from ${label(String(sources[0]))}` : "";
@@ -515,7 +529,7 @@ export default function PatchPlansPage() {
                     <div>
                       <div className="text-xs font-medium text-muted-foreground">Execution</div>
                       <div className="mt-1 text-sm font-medium">
-                        {hostedExecution.canApply
+                        {forecast ? forecastStatus : hostedExecution.canApply
                           ? `Hosted${hostedExecution.provider ? ` · ${label(hostedExecution.provider)}` : ""}`
                           : hostedExecution.known ? "Waiting on requirements" : "Checking capabilities"}
                       </div>
@@ -523,19 +537,19 @@ export default function PatchPlansPage() {
                   </div>
                 </div>
 
-                <div className="min-h-16 rounded-lg border border-border/70 bg-muted/20 p-3">
+                {(!forecast || reviewing) && <div className="min-h-16 rounded-lg border border-border/70 bg-muted/20 p-3">
                   <div className="flex flex-wrap items-center gap-2">
                   {selected.plan.status === "pending_approval" && (
                     <>
-                      <button
+                      {!forecast?.blocker && <button
                         type="button"
                         onClick={() => decide(selected.plan._id, "approved")}
-                        disabled={busyPlanId === selected.plan._id || selectedOperationIds.size === 0}
+                        disabled={busyPlanId === selected.plan._id || selectedOperationIds.size === 0 || (forecast && selectionReadyPlanId !== selected.plan._id)}
                         className="inline-flex items-center gap-2 rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
                       >
                         {busyPlanId === selected.plan._id ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
-                        Approve selected ({selectedOperationIds.size})
-                      </button>
+                        {forecast ? "Approve entire submission" : `Approve selected (${selectedOperationIds.size})`}
+                      </button>}
                       <button
                         type="button"
                         onClick={() => decide(selected.plan._id, "rejected")}
@@ -554,10 +568,10 @@ export default function PatchPlansPage() {
                       className="inline-flex items-center gap-2 rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
                     >
                       {busyPlanId === selected.plan._id ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
-                      Apply from hosted
+                      {forecast ? "Apply to Forecast" : "Apply from hosted"}
                     </button>
                   )}
-                  {selected.plan.status === "approved" && (
+                  {selected.plan.status === "approved" && !forecast && (
                     <button
                       type="button"
                       onClick={() => decide(selected.plan._id, "approved")}
@@ -579,7 +593,7 @@ export default function PatchPlansPage() {
                     </button>
                   )}
                   </div>
-                  {selected.plan.status === "approved" && !hostedExecution.canApply && (
+                  {selected.plan.status === "approved" && !hostedExecution.canApply && !forecast?.blocker && (
                     <div className="mt-2 text-xs leading-5 text-muted-foreground" role="status">
                       {!hostedExecution.known ? (
                         <span className="inline-flex items-center gap-1.5">
@@ -603,17 +617,17 @@ export default function PatchPlansPage() {
                       Sync state: {label(hostedExecution.syncState)}. Apply will revalidate the approval and provider state before writing.
                     </p>
                   )}
-                </div>
+                </div>}
 
                 <div>
                   <div className="flex items-center justify-between gap-3">
                     <div>
                       <h3 className="text-sm font-semibold">Operations ({selected.operations.length})</h3>
-                      {(selected.plan.status === "pending_approval" || selected.plan.status === "approved") && (
+                      {!forecast && reviewing && (
                         <p className="mt-0.5 text-xs text-muted-foreground">Checked rows are approved; unchecked rows are excluded.</p>
                       )}
                     </div>
-                    {selected.plan.status === "pending_approval" || selected.plan.status === "approved" ? (
+                    {!forecast && reviewing ? (
                       <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
                         <input
                           type="checkbox"
@@ -651,7 +665,7 @@ export default function PatchPlansPage() {
                       return (
                         <details key={operation._id} className={`group rounded-lg border border-border bg-background transition-all duration-150 hover:-translate-y-px hover:border-primary/25 hover:bg-muted/20 hover:shadow-sm open:translate-y-0 open:border-primary/30 open:bg-background open:shadow-sm ${(selected.plan.status === "pending_approval" || selected.plan.status === "approved") && packageOperationId && !selectedOperationIds.has(packageOperationId) ? "opacity-55" : ""}`}>
                           <summary className="flex cursor-pointer list-none items-center justify-between gap-4 px-4 py-3 marker:hidden">
-                            {packageOperationId && (
+                            {packageOperationId && !forecast && (
                               <input
                                 type="checkbox"
                                 checked={selectedOperationIds.has(packageOperationId)}

@@ -1,5 +1,5 @@
 import { CLOSED_DEAL_STAGES, type SearchHit } from "../../../convex/lib/objects/listSpec.ts";
-import { formatDealAmount } from "../../lib/deal-money.ts";
+import { formatExactDealAmount } from "../../lib/deal-money.ts";
 import { STANDARD_OBJECTS, type PicklistOption } from "../../../convex/lib/objects/registry.ts";
 import { recordHref } from "../records/record-target.ts";
 import type { ModuleActivitySearchHit } from "../../../modules/kernel/activities.ts";
@@ -23,7 +23,7 @@ export function searchHitDetail(hit: SearchHit): string | null {
   if (hit.object === "account") return text(d.domain);
   if (hit.object === "contact") return text(d.email) ?? text(d.company);
   if (hit.object === "deal") {
-    const amount = formatDealAmount(d);
+    const amount = formatExactDealAmount(d, "symbol");
     const stage = text(d.stage);
     return [amount, stage && stageLabel(stage)].filter(Boolean).join(" · ") || null;
   }

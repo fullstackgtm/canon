@@ -81,8 +81,8 @@ function dataFor(ctx: ActionCtx, orgId: string, access: Access): AskData {
   const data = recordAskData(client, orgId, {
     async describe(object): Promise<ObjectInfo | null> {
       const d = await ctx.runQuery(api.objects.describe, { object });
-      if (!d) return null;
-      return { object, label: d.label, fields: d.fields.map((f) => ({ fieldId: f.fieldId, apiName: f.apiName, label: f.label, type: f.type, ...("options" in f ? { options: f.options } : {}) })) };
+      if (!d?.readable) return null;
+      return { object, label: d.label, fields: d.fields };
     },
     async facts(object, id) {
       return (await entityOf(ctx, orgId, access, object, id))?.fields ?? null;

@@ -10,6 +10,7 @@ import { recordHref } from "@/components/records/record-target";
 import { useLookupTitles } from "@/components/records/lookup-field";
 import { useObjectList } from "@/components/records/use-object-list";
 import { useLocalDay } from "@/components/tasks/use-local-day";
+import { formatExactDealAmount } from "@/lib/deal-money";
 import { openAskCanon, openRecordBrief, SELLER_PROMPTS } from "@/lib/open-ask-canon";
 
 export function DailyBriefs() {
@@ -79,9 +80,7 @@ function OpenDeals({ href, showCompanies }: { href: string; showCompanies: boole
               const label = duplicates.length ? `${title} · #${ref}` : title;
               const close = typeof values.closeDate === "string" ? values.closeDate : "";
               const late = close && close < today;
-              const currency = typeof values.currency === "string" ? values.currency.trim().toUpperCase() : "";
-              const amount = field("amount") && field("currency") && typeof values.amount === "number" && /^[A-Z]{3}$/.test(currency)
-                ? new Intl.NumberFormat("en-US", { style: "currency", currency, currencyDisplay: "code", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(values.amount / 100) : null;
+              const amount = field("amount") && field("currency") ? formatExactDealAmount(values, "code") : null;
               const stageLabel = stage && "options" in stage && typeof values.stage === "string"
                 ? stage.options.find(option => option.value === values.stage)?.label ?? values.stage : null;
               const next = typeof values.nextStep === "string" ? values.nextStep.trim() : "";

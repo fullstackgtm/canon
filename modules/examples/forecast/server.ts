@@ -5,7 +5,9 @@
  */
 import type { CallContext, CallFunctions, Intent, ReadDoc, RecordChange } from "../../kernel/calls.ts";
 import { lastDay, periodOf, shiftPeriod } from "../../kernel/pacing.ts";
-import { accuracyOf, categoryOf, DEFAULT_RISK_SETTINGS, dollars, flow, moves, risksOf, rollup, standingOf, systemNumbers, tree, type Adjustment, type Deal, type DealChange, type Member, type Submission, type Team, type Version } from "./engine.ts";
+import { accuracyOf, categoryOf, DEFAULT_RISK_SETTINGS, flow, hasStanding, moves, risksOf, rollup, standingOf, systemNumbers, tree, type Adjustment, type Deal, type DealChange, type Member, type Submission, type Team, type Version } from "./engine.ts";
+import { adjustmentHistory, frozen, historyCalls, openHistory, snapshot } from "./history.ts";
+import { addMoney, amountIn, currencyOf, merge, moneyText, nativePrice, numbersOf, totals } from "./money.ts";
 
 type Settings = { cadenceDay: number };
 const DEFAULTS: Settings = { cadenceDay: 1 };
@@ -26,44 +28,127 @@ function quarterOf(day: string, fyStart: number) {
   return { period: p.key, label: p.label, start: p.start, end: lastDay(p) };
 }
 
-type Row = ReturnType<typeof rollup> extends Map<string, infer R> ? R : never;
-/** Where a member's row sits: the period and week it is for, whether it is a report of the reader, and their submission's key. */
-type Place = { period: string; week: string; rootId: string; callerId: string; parent: ReadonlyMap<string, string | null> };
-/** A member's row as the Team page shows it: their rollup, their name and whether they have submitted this week. */
-function shape(r: Row, names: Map<string, string>, submitted: Set<string>, reports: number, at: Place) {
+const unitOf = (ctx: CallContext) => currencyOf(ctx.workspace?.currency);
+function requiredCurrency(ctx: CallContext) {
+  const currency = unitOf(ctx);
+  if (!currency) throw new Error("Set the workspace currency before recording a forecast.");
+  return currency;
+}
+
+function liveNumbers(ctx: CallContext, reads: Record<string, unknown>, deals: Deal[], members: string[], includeOmittedOpen = false) {
+  const numbers = systemNumbers(deals, members, unitOf(ctx), includeOmittedOpen);
+  // The same gate as stored sums distinguishes a known empty list from a possibly denied deal read.
+  if (!deals.length && !reads.access && ctx.caller.role !== "admin" && ctx.caller.role !== "system") {
+    for (const n of numbers.values()) n.incomplete = "empty";
+  }
+  return numbers;
+}
+
+// A closed period can also carry an unverified pre-upgrade total. Return only the calendar on live pages.
+function calendar(period: ReadDoc) {
+  const { period: key, label, start, end, grain, status } = period.data;
+  return { period: key, label, start, end, grain, status };
+}
+
+function myCall(ctx: CallContext, reads: Record<string, unknown>, period: ReadDoc) {
+  const me = ctx.caller.userId;
+  const week = weekOf(today(ctx), settingsOf(reads.settings as ReadDoc | null).cadenceDay);
+  const key = `${period.data.period}|${week}|${me}`;
+  const sub = (reads.subs as ReadDoc[]).find((s) => s.key === key);
+  return { me, week, key, sub };
+}
+
+function personal(ctx: CallContext, reads: Record<string, unknown>, period: ReadDoc) {
+  const me = ctx.caller.userId;
+  const source = reads.deals as Deal[];
+  // Do not reveal who owns a deal or when it closes by including it in a filtered list.
+  const blocked = source.some((d) => !("ownerId" in d) || !("closeDate" in d));
+  const deals = blocked ? [] : source.filter((d) => d.ownerId === me && d.closeDate &&
+    d.closeDate >= String(period.data.start) && d.closeDate <= String(period.data.end));
+  const total = liveNumbers(ctx, reads, deals, [me]).get(me)!;
+  if (blocked) total.incomplete = "fields";
+  return { deals, numbers: numbersOf(total) };
+}
+
+function submit(ctx: CallContext, reads: Record<string, unknown>, capture: boolean) {
+  const period = reads.period as ReadDoc | null;
+  if (!period) throw new Error("Pick a period first.");
+  if (period.data.status === "closed") throw new Error("That period is closed.");
+  const currency = requiredCurrency(ctx);
+  const { call, upside, note } = ctx.args;
+  if (typeof call !== "number" || !Number.isSafeInteger(call) || call < 0) throw new Error("Give your call as an amount.");
+  if (upside != null && !Number.isSafeInteger(upside)) throw new Error("Give upside as an amount.");
+  const { me, week, key, sub } = myCall(ctx, reads, period);
+  // Patch plans expose every proposed write to workspace reviewers. Only a direct submission reads any deals.
+  const numbers = capture ? personal(ctx, reads, period).numbers : null;
+  const hasSnapshot = !!reads.access && numbers !== null && numbers.openCount !== null;
+  const identity = { period: period.data.period, week, member: me, submittedAt: ctx.now };
+  const data = {
+    ...identity, currency, call, ...(upside != null ? { upside } : {}), ...(typeof note === "string" && note ? { note } : {}),
+    hasSnapshot,
+  };
+  // Approving a draft replays the writes. Check the named quarter even when the original request used "current".
+  const expect = [
+    { collection: "periods", key: period.key, version: period.version },
+    { collection: "memberCalls", key, version: sub?.version ?? null },
+  ];
+  const intents: Intent[] = [{ op: "put", collection: "memberCalls", key, data, expect }];
+  if (sub?.data.status !== "submitted") intents.push({ op: "transition", machine: "submission", name: "submit", key });
+  if (hasSnapshot) intents.push(snapshot("call", `call|${key}`, { ...identity, ...frozen(numbers) }));
+  return { intents, value: {
+    call, currency, week, hasSnapshot, ...(numbers ? { scope: numbers.scope } : {}), callText: moneyText(currency, call),
+    upsideText: upside == null ? "" : ` with ${moneyText(currency, upside)} upside`,
+  } };
+}
+
+const categoryLabel = { won: "Closed won", commit: "Commit", best_case: "Best case", pipeline: "Pipeline", omit: "Omitted", lost: "Closed lost" };
+const excludedWins = (count: number) => `${count} ${count === 1 ? "win" : "wins"} excluded`;
+function detail(d: Deal) {
   return {
-    // Only the caller's own direct reports take the caller's adjustment: rollup applies a parent's to its children.
-    period: at.period, week: at.week, person: true, isReport: at.parent.get(r.member) === at.callerId, subKey: `${at.period}|${at.week}|${r.member}`, callValue: r.call ?? 0,
-    member: r.member, name: names.get(r.member) ?? r.member, won: r.won, commit: r.commit, bestCase: r.bestCase, pipeline: r.pipeline,
-    openCount: r.openCount, target: r.target, call: r.call, adjustedCall: r.adjustedCall, adjusted: r.adjusted,
-    reportsCall: r.reportsCall, reportsCallUnadjusted: r.reportsCallUnadjusted, gap: r.gap, coverage: r.coverage,
-    status: submitted.has(r.member) ? "submitted" : "due", statusLabel: submitted.has(r.member) ? "Submitted" : "Update required", reports, hasReports: reports > 0,
+    id: d.id, name: d.name ?? "", ...nativePrice(d), closeDate: d.closeDate ?? null, stage: d.stage ?? null,
+    category: hasStanding(d) ? categoryLabel[categoryOf(d)] : "Unavailable",
+    open: hasStanding(d) ? !d.isClosed && !d.isWon : null,
   };
 }
 
-/**
- * A period's week as the Team page and the weekly freeze read it: the tree, Canon's numbers from the period's deals,
- * this week's submitted calls after the managers' adjustments, and each member's target for the quarter's three months.
- */
+function sameUnit(doc: ReadDoc, currency: string | null) {
+  return !!currency && doc.data.currency === currency;
+}
+
+/** Roll up only calls and adjustments entered in the current unit. Older entries remain in History. */
 function weekOfPeriod(ctx: CallContext, reads: Record<string, unknown>, period: ReadDoc) {
   const settings = settingsOf(reads.settings as ReadDoc | null);
   const week = weekOf(today(ctx), settings.cadenceDay);
+  const currency = unitOf(ctx);
   const users = reads.users as Array<Member & { isActive?: boolean }>;
   const parent = tree(users, (reads.teams as Team[]) ?? []);
   const names = new Map(users.map((u) => [u.id, u.name ?? u.id]));
-  const numbers = systemNumbers(reads.deals as Deal[], users.map((u) => u.id));
+  const numbers = liveNumbers(ctx, reads, reads.deals as Deal[], users.map((u) => u.id));
   const thisWeek = (reads.subs as ReadDoc[]).filter((x) => x.data.week === week && x.data.status === "submitted");
-  const subs: Submission[] = thisWeek.map((x) => ({ member: String(x.data.member), call: Number(x.data.call), upside: (x.data.upside as number | undefined) ?? null }));
-  const adjs: Adjustment[] = (reads.adjs as ReadDoc[]).filter((a) => a.data.week === week).map((a) => ({ by: String(a.data.by), member: String(a.data.member), field: "call", to: Number(a.data.to), at: a.updatedAt }));
+  const subs: Submission[] = thisWeek.filter((s) => sameUnit(s, currency)).map((x) => ({ member: String(x.data.member), call: Number(x.data.call) }));
+  const stale = new Set(thisWeek.filter((s) => !sameUnit(s, currency)).map((s) => String(s.data.member)));
+  const latest = new Map<string, ReadDoc>();
+  for (const a of adjustmentHistory(reads)) {
+    const key = `${a.data.by}|${a.data.member}`;
+    if (a.data.week === week && a.updatedAt >= (latest.get(key)?.updatedAt ?? 0)) latest.set(key, a);
+  }
+  const adjs: Adjustment[] = [];
+  const staleAdjustments = new Set<string>();
+  for (const a of latest.values()) {
+    const member = String(a.data.member), by = String(a.data.by);
+    if (parent.get(member) !== by) continue;
+    if (sameUnit(a, currency) && Number.isSafeInteger(a.data.to)) adjs.push({ by, member, field: "call", to: Number(a.data.to), at: a.updatedAt });
+    else staleAdjustments.add(member);
+  }
   const targets = new Map<string, number>();
   const plan = (reads.plan as Array<{ fyStart?: number; repMonths?: Record<string, number[]> }> | undefined)?.[0];
   if (plan?.repMonths) {
     const fy = plan.fyStart ?? 1, [, m0] = String(period.data.start).split("-").map(Number);
     const first = (m0 - fy + 12) % 12;
-    for (const [rep, months] of Object.entries(plan.repMonths)) targets.set(rep, (months[first] ?? 0) + (months[first + 1] ?? 0) + (months[first + 2] ?? 0));
+    for (const [rep, months] of Object.entries(plan.repMonths)) targets.set(rep, months.slice(first, first + 3).reduce(addMoney, 0));
   }
   const rows = rollup(parent, numbers, subs, adjs, targets);
-  return { settings, week, users, parent, names, numbers, rows, submitted: new Set(subs.map((x) => x.member)) };
+  return { settings, week, users, parent, names, numbers, rows, stale, staleAdjustments, submitted: new Set(subs.map((x) => x.member)) };
 }
 
 /** A deal's people as Insights lists them: on the deal, and how many of them activity has named. */
@@ -75,6 +160,7 @@ function onDeal(team: Array<{ id: string; name?: string | null; title?: string |
 }
 
 export const calls: CallFunctions = {
+  ...historyCalls,
   /**
    * Keep the current and next fiscal quarters open, and the `current` period doc naming the quarter today is in, which
    * every page reads when its URL names no period.
@@ -85,7 +171,7 @@ export const calls: CallFunctions = {
     const now = quarterOf(day, fyStart);
     const next = quarterOf(shiftPeriod(periodOf(day, "quarter", fyStart), "quarter", 1, fyStart).start, fyStart);
     const have = new Map((reads.periods as ReadDoc[]).map((p) => [p.key, p]));
-    const intents: Intent[] = [];
+    const intents: Intent[] = [openHistory(ctx.now)];
     for (const q of [now, next]) {
       if (!have.has(q.period)) intents.push({ op: "put", collection: "periods", key: q.period, data: { ...q, grain: "quarter", status: "open" }, expect: [{ collection: "periods", key: q.period, version: null }] });
     }
@@ -104,67 +190,58 @@ export const calls: CallFunctions = {
   team(ctx, reads) {
     const period = reads.period as ReadDoc | null;
     if (!period) return { value: { rows: [], root: null, period: null } };
-    const { week, parent, names, numbers, rows, submitted } = weekOfPeriod(ctx, reads, period);
-    const rootId = typeof ctx.args.member === "string" && ctx.args.member && rows.has(ctx.args.member) ? ctx.args.member : ctx.caller.userId;
-    const root = rows.get(rootId);
-    if (!root) return { value: { rows: [], root: null, period: period.data, week } };
-    const kids = [...parent].filter(([, p]) => p === rootId).map(([m]) => m);
-    const count = (m: string) => [...parent.values()].filter((p) => p === m).length;
-    const at: Place = { period: String(period.data.period), week, rootId, callerId: ctx.caller.userId, parent };
-    const top = shape(root, names, submitted, kids.length, at);
-    const list = [top, ...kids.map((k) => shape(rows.get(k)!, names, submitted, count(k), at))];
-    // Deals no member owns count at the top of the tree, as their own row and in its totals, so the company's number is
-    // whole (plan risk 2); a manager lower down doesn't own them.
+    const { week, parent, names, numbers, rows, submitted, stale, staleAdjustments } = weekOfPeriod(ctx, reads, period);
+    const rootId = typeof ctx.args.member === "string" && rows.has(ctx.args.member) ? ctx.args.member : ctx.caller.userId;
+    if (!rows.has(rootId)) return { value: { rows: [], root: null, period: calendar(period), week } };
+    const children = (m: string) => [...parent].filter(([, p]) => p === m).map(([id]) => id);
+    const shape = (member: string) => {
+      const row = rows.get(member)!;
+      const reports = children(member), due = !submitted.has(member);
+      const missing = reports.filter((id) => stale.has(id) || staleAdjustments.has(id)).length;
+      const statusLabel = !row.currency ? "Workspace currency unavailable" : stale.has(member) ? `Resubmit in ${row.currency}` : due ? "Update required" : "Submitted";
+      return {
+        ...row, period: period.data.period, week, person: true, isReport: !!row.currency && parent.get(member) === ctx.caller.userId,
+        subKey: `${period.data.period}|${week}|${member}`,
+        name: names.get(member) ?? member, reports: reports.length, hasReports: reports.length > 0,
+        target: row.currency ? row.target : null,
+        reportsCall: row.currency && reports.some((id) => rows.get(id)?.adjustedCall != null) ? row.reportsCall : null,
+        reportsCallUnadjusted: row.currency && reports.some((id) => rows.get(id)?.call != null) ? row.reportsCallUnadjusted : null,
+        reportsNote: missing ? `Calls or adjustments for ${missing} ${missing === 1 ? "report" : "reports"} need a currency update.` : "",
+        status: due ? "due" : "submitted", statusLabel: staleAdjustments.has(member) ? `${statusLabel} · old adjustment excluded` : statusLabel,
+      };
+    };
+    const top = shape(rootId);
+    const list = [top, ...children(rootId).map(shape)];
     const unowned = numbers.get(null);
-    if (unowned && (unowned.won || unowned.bestCase || unowned.pipeline) && !parent.get(rootId)) {
-      for (const f of ["won", "commit", "bestCase", "pipeline", "openCount"] as const) top[f] += unowned[f];
-      top.gap = top.target - top.won;
-      list.push({ ...top, ...unowned, member: "unassigned", name: "Unassigned (no Canon owner)", target: 0, call: null, adjustedCall: null, adjusted: false,
-        reportsCall: 0, reportsCallUnadjusted: 0, gap: 0, coverage: null, status: "none", statusLabel: "Not forecast", reports: 0, hasReports: false, isReport: false, person: false, callValue: 0 });
+    if (unowned && !parent.get(rootId)) {
+      list.push({ ...top, ...numbersOf(unowned), member: "unassigned", name: "Unassigned (no Canon owner)", target: null, call: null, adjustedCall: null,
+        adjusted: false, reportsCall: null, reportsCallUnadjusted: null, reportsNote: "", gap: null, coverage: null, commitShare: null,
+        status: "none", statusLabel: "Not forecast", reports: 0, hasReports: false, isReport: false, person: false });
     }
-    return { value: { period: period.data, week, root: top, rows: list } };
+    return { value: { currency: top.currency, period: calendar(period), week, root: top, rows: list } };
   },
 
-  /** My forecast: the caller's own numbers, this week's call and their deals in the period by category. */
   mine(ctx, reads) {
     const period = reads.period as ReadDoc | null;
-    if (!period) return { value: { deals: [], period: null } };
-    const settings = settingsOf(reads.settings as ReadDoc | null);
-    const week = weekOf(today(ctx), settings.cadenceDay);
-    const me = ctx.caller.userId;
-    const deals = (reads.deals as Deal[]).filter((d) => d.closeDate && d.closeDate >= String(period.data.start) && d.closeDate <= String(period.data.end));
-    const n = systemNumbers(deals, [me]).get(me)!;
-    const sub = (reads.subs as ReadDoc[]).find((s) => s.data.week === week && s.data.member === me);
-    const label: Record<string, string> = { won: "Closed won", commit: "Commit", best_case: "Best case", pipeline: "Pipeline", omit: "Omitted" };
+    if (!period) return { value: { member: ctx.caller.userId, deals: [], period: null } };
+    const { week, sub } = myCall(ctx, reads, period);
+    const { deals, numbers } = personal(ctx, reads, period);
+    const submitted = sub?.data.status === "submitted";
+    const current = sub && sameUnit(sub, numbers.currency);
     return { value: {
-      period: period.data, week, ...n,
-      call: sub?.data.status === "submitted" ? Number(sub.data.call) : null, upside: sub?.data.upside ?? null, note: sub?.data.note ?? null,
-      status: sub?.data.status === "submitted" ? "submitted" : "due", statusLabel: sub?.data.status === "submitted" ? "Submitted" : "Update required",
-      deals: deals.map((d) => ({ id: d.id, name: d.name ?? "", amount: d.amount ?? 0, closeDate: d.closeDate, stage: d.stage ?? null, category: label[categoryOf(d)], open: !d.isClosed && !d.isWon })),
+      member: ctx.caller.userId, period: calendar(period), week, ...numbers, deals: deals.map(detail),
+      call: submitted && current ? sub.data.call : null, upside: current ? sub.data.upside ?? null : null, note: sub?.data.note ?? null,
+      status: submitted && current ? "submitted" : "due",
+      statusLabel: !numbers.currency ? "Workspace currency unavailable" : submitted && !current ? `Resubmit in ${numbers.currency}. See History for the previous call.` : submitted ? "Submitted" : "Update required",
     } };
   },
 
-  /** Save and submit the caller's call for this week of the period: the system numbers it rests on are frozen with it. */
   saveCall(ctx, reads) {
-    const period = reads.period as ReadDoc | null;
-    if (!period) throw new Error("Pick a period first.");
-    const call = Number(ctx.args.call);
-    if (!Number.isFinite(call) || call < 0) throw new Error("Give your call as an amount.");
-    const settings = settingsOf(reads.settings as ReadDoc | null);
-    const week = weekOf(today(ctx), settings.cadenceDay);
-    const me = ctx.caller.userId;
-    const key = `${period.data.period}|${week}|${me}`;
-    const existing = (reads.subs as ReadDoc[]).find((s) => s.key === key);
-    const deals = (reads.deals as Deal[]).filter((d) => d.closeDate && d.closeDate >= String(period.data.start) && d.closeDate <= String(period.data.end));
-    const system = systemNumbers(deals, [me]).get(me)!;
-    const data = {
-      period: period.data.period, week, member: me, call, ...(ctx.args.upside != null ? { upside: Number(ctx.args.upside) } : {}),
-      ...(typeof ctx.args.note === "string" && ctx.args.note ? { note: ctx.args.note } : {}), system, submittedAt: ctx.now,
-    };
-    const expect = [{ collection: "submissions", key, version: existing?.version ?? null }];
-    const intents: Intent[] = [{ op: "put", collection: "submissions", key, data, expect }];
-    if (existing?.data.status !== "submitted") intents.push({ op: "transition", machine: "submission", name: "submit", key });
-    return { intents, value: { call, week } };
+    return submit(ctx, reads, true);
+  },
+
+  draftCall(ctx, reads) {
+    return submit(ctx, reads, false);
   },
 
   /**
@@ -194,9 +271,11 @@ export const calls: CallFunctions = {
   assess(ctx, reads) {
     const keys = ctx.args.keys as string[];
     const deals = new Map((reads.deals as Deal[]).map((d) => [d.id, d]));
-    const changes = new Map((reads.changes as Array<DealChange & { closeDates?: string[]; amounts?: number[]; categories?: string[] }>).map((c) => [c.id, c]));
+    const changes = new Map((reads.changes as Array<DealChange & { categories?: string[] }>).map((c) => [c.id, c]));
     const acts = reads.acts as Array<{ dealId?: string | null; at?: number | null; personId?: string | null }>;
     const existing = reads.existing as ReadDoc[];
+    const checked = new Set(((reads.checked ?? []) as ReadDoc[]).map((r) => r.key));
+    const legacy = new Map(((reads.legacy ?? []) as ReadDoc[]).filter((r) => !checked.has(String(r.data.deal))).map((r) => [r.key, r.data]));
     const since = ctx.now - 90 * 86_400_000;
     const byKey: Record<string, Intent[]> = {};
     for (const id of keys) {
@@ -206,33 +285,42 @@ export const calls: CallFunctions = {
       const before = change?.before ?? deal ?? null, after = deal ?? null;
       const dates = change?.closeDates?.length ? change.closeDates : [after?.closeDate].filter((x): x is string => !!x);
       const history: Version[] = [
-        ...(before ? [{ at: since, amount: before.amount ?? null, forecastCategory: before.forecastCategory ?? null, stage: before.stage ?? null, isClosed: before.isClosed, isWon: before.isWon, closeDate: dates[0] ?? before.closeDate ?? null }] : []),
+        ...(before ? [{ at: since, currency: change?.after?.currency === after?.currency ? before.currency : null, amount: before.amount ?? null, forecastCategory: before.forecastCategory ?? null, stage: before.stage ?? null, isClosed: before.isClosed, isWon: before.isWon, closeDate: dates[0] ?? before.closeDate ?? null }] : []),
         ...dates.slice(1).map((closeDate) => ({ at: since, closeDate })),
-        // Every amount and category it held in the window, so a drop from a peak in it (or since it was created) is flagged.
-        ...(change?.amounts ?? []).map((amount) => ({ at: since, amount })),
+        // Intermediate amounts have no matching currency. Only categories can use intermediate samples.
         ...(change?.categories ?? []).map((forecastCategory) => ({ at: since, forecastCategory, isClosed: false, isWon: false })),
-        ...(after ? [{ at: ctx.now, amount: after.amount ?? null, forecastCategory: after.forecastCategory ?? null, stage: after.stage ?? null, isClosed: after.isClosed, isWon: after.isWon, closeDate: after.closeDate ?? null }] : []),
+        ...(after ? [{ at: ctx.now, currency: after.currency, amount: after.amount ?? null, forecastCategory: after.forecastCategory ?? null, stage: after.stage ?? null, isClosed: after.isClosed, isWon: after.isWon, closeDate: after.closeDate ?? null }] : []),
       ];
-      const fired = deal ? risksOf(deal, history, acts.filter((a) => a.dealId === id && typeof a.at === "number") as Array<{ at: number; personId?: string | null }>, DEFAULT_RISK_SETTINGS, ctx.now) : [];
+      const fired = deal ? risksOf(deal, history, acts.filter((a) => a.dealId === id && typeof a.at === "number") as Array<{ at: number; personId?: string | null }>, DEFAULT_RISK_SETTINGS, ctx.now, moneyText) : [];
       const mine = existing.filter((r) => r.data.deal === id);
+      // Import a dismissal only on the first reassessment. Later flags can clear and recur independently.
+      if (deal && [...legacy.values()].some((r) => r.deal === id)) {
+        out.push({ op: "put", collection: "checkedDeals", key: id, data: { deal: id }, expect: [{ collection: "checkedDeals", key: id, version: null }] });
+      }
       for (const r of fired) {
         const key = `${id}|${r.rule}`, doc = mine.find((x) => x.key === key);
         const owner = deal?.ownerId ?? null;
-        const data = { deal: id, rule: r.rule, severity: r.severity, evidence: r.evidence, ...(owner ? { owner } : {}) };
+        const data = { severity: r.severity, evidence: r.evidence, ...(owner ? { owner } : {}) };
         if (!doc) {
-          out.push({ op: "put", collection: "risks", key, data: { ...data, since: ctx.now }, expect: [{ collection: "risks", key, version: null }] });
+          const original = legacy.get(key);
+          const dismissed = original?.status === "dismissed" && (r.rule === "amount_down" || original.evidence === r.evidence);
+          const reason = dismissed && original.dismissReason != null ? { dismissReason: original.dismissReason } : {};
+          out.push({ op: "put", collection: "activeRisks", key, data: { deal: id, rule: r.rule, ...data, ...reason, since: original?.since ?? ctx.now }, expect: [{ collection: "activeRisks", key, version: null }] });
+          if (dismissed) out.push({ op: "transition", machine: "risk", name: "restore", key });
           // A new high risk tells the deal's owner, once: a reopened or a lower one waits for them on Inspect.
-          if (r.severity === "high" && owner) out.push({ op: "notify", to: [owner], subject: `${deal?.name ?? "A deal"} is at risk`, badge: "Forecast", message: r.evidence, link: "inspect" } as Intent);
+          if (!original && r.severity === "high" && owner) out.push({
+            op: "notify", to: [owner], subject: "Forecast needs review", badge: "Forecast",
+            message: "Open Inspect to review the risks you can see.", link: "inspect",
+          });
         }
         else if (doc.data.evidence !== r.evidence || (doc.data.owner ?? null) !== owner) {
           // The risk follows its deal's owner, who reads and dismisses it, whether or not its evidence moved.
           // A patch names no key field (deal, rule): the kernel refuses one that does, even unchanged.
-          const { deal: _deal, rule: _rule, ...moved } = data;
-          out.push({ op: "patch", collection: "risks", key, data: moved, ...(owner ? {} : { unset: ["owner"] }), expect: [{ collection: "risks", key, version: doc.version }] });
+          out.push({ op: "patch", collection: "activeRisks", key, data, ...(owner ? {} : { unset: ["owner"] }), expect: [{ collection: "activeRisks", key, version: doc.version }] });
           if (doc.data.status === "dismissed" && doc.data.evidence !== r.evidence) out.push({ op: "transition", machine: "risk", name: "reopen", key });
         }
       }
-      for (const doc of mine) if (doc.data.status === "open" && !fired.some((r) => `${id}|${r.rule}` === doc.key)) out.push({ op: "delete", collection: "risks", key: doc.key, expect: [{ collection: "risks", key: doc.key, version: doc.version }] });
+      for (const doc of mine) if (doc.data.status === "open" && !fired.some((r) => `${id}|${r.rule}` === doc.key)) out.push({ op: "delete", collection: "activeRisks", key: doc.key, expect: [{ collection: "activeRisks", key: doc.key, version: doc.version }] });
     }
     return { byKey };
   },
@@ -244,57 +332,68 @@ export const calls: CallFunctions = {
   inspect(ctx, reads) {
     const period = reads.period as ReadDoc | null;
     if (!period) return { value: { rows: [], period: null } };
-    const changes = new Map((reads.changes as Array<DealChange & { closeDates?: string[]; amounts?: number[] }>).map((c) => [c.id, c]));
+    const changes = new Map((reads.changes as DealChange[]).map((c) => [c.id, c]));
     const risks = new Map<string, string[]>();
     for (const r of reads.risks as ReadDoc[]) if (r.data.status === "open") risks.set(String(r.data.deal), [...(risks.get(String(r.data.deal)) ?? []), String(r.data.evidence)]);
-    const label: Record<string, string> = { won: "Closed won", commit: "Commit", best_case: "Best case", pipeline: "Pipeline", omit: "Omitted", lost: "Closed lost" };
-    const rows = (reads.deals as Array<Deal & { companyName?: string | null }>).filter((d) => !d.isClosed).map((d) => {
+    const rows = (reads.deals as Array<Deal & { companyName?: string | null }>).filter((d) => d.isClosed === false && "closeDate" in d).map((d) => {
       const c = changes.get(d.id), b = c?.before ?? null;
-      const amountBefore = b && b.amount !== d.amount ? b.amount ?? null : null;
+      const price = nativePrice(d);
+      const old = b && amountIn(b, price.currency);
+      const amountBefore = c?.after?.currency === price.currency && old !== null && price.amount !== null && old !== price.amount ? old : null;
+      const previous = currencyOf(b?.currency);
+      const unitChanged = previous && price.currency && previous !== price.currency;
       const dates = c?.closeDates ?? [];
       // Pushed against where it stood at the window's start, or, for a deal made since, the first close date it held.
       const first = b?.closeDate ?? dates[0] ?? null;
       const pushed = !!(first && d.closeDate && d.closeDate > first);
-      const from = b ? standingOf(b) : null, to = standingOf(d);
+      const from = b && hasStanding(b) ? standingOf(b) : null, to = hasStanding(d) ? standingOf(d) : null;
       const flags = risks.get(d.id) ?? [];
       return {
-        id: d.id, name: d.name ?? "", ownerId: d.ownerId ?? null, companyName: d.companyName ?? null, amount: d.amount ?? 0, closeDate: d.closeDate ?? null, stage: d.stage ?? null,
-        category: label[to], amountBefore, amountDown: amountBefore !== null && (d.amount ?? 0) < amountBefore, amountWas: amountBefore === null ? "" : `Was ${dollars(amountBefore)}`,
+        id: d.id, name: d.name ?? "", ownerId: d.ownerId ?? null, companyName: d.companyName ?? null, ...price, closeDate: d.closeDate ?? null, stage: d.stage ?? null,
+        category: to ? categoryLabel[to] : "Unavailable", amountBefore, amountDown: amountBefore !== null && price.amount !== null && price.amount < amountBefore,
+        amountWas: unitChanged ? `Currency changed from ${previous} to ${price.currency}` : amountBefore === null ? "" : `Was ${moneyText(price.currency, amountBefore)}`,
         pushed, datesHeld: dates.length > 1 ? `Close date moved ${dates.join(" → ")}` : "",
-        categoryMove: from && from !== to ? `${label[from]} → ${label[to]}` : "", moved: !!(from && from !== to),
+        categoryMove: from && to && from !== to ? `${categoryLabel[from]} → ${categoryLabel[to]}` : "", moved: !!(from && to && from !== to),
         risks: flags.join(" · "), riskCount: flags.length, atRisk: flags.length > 0, mine: d.ownerId === ctx.caller.userId,
       };
     });
-    return { value: { period: period.data, days: ctx.args.days ?? 7, rows } };
+    return { value: { period: calendar(period), days: ctx.args.days ?? 7, rows } };
   },
 
   /**
    * What moved in the quarter's amount between two dates (engine moves: start + the steps = end, checked), the category
    * moves, and where the deals of Commit and of Best case went (engine flow).
    */
-  moved(_ctx, reads) {
+  moved(ctx, reads) {
     const period = reads.period as ReadDoc | null;
     if (!period) return { value: { period: null, steps: [], categoryMoves: [], flows: [] } };
     const p = { start: String(period.data.start), end: String(period.data.end) };
-    const changes = reads.changes as DealChange[];
+    const source = reads.changes as DealChange[];
+    const blocked = source.some(({ before, after }) => (before && !("closeDate" in before)) || (after && !("closeDate" in after)));
+    const changes = blocked ? [] : source;
     const names = new Map(changes.map((c) => [c.id, (c.after ?? c.before)?.name ?? c.id]));
-    const m = moves(changes, p);
+    const m = moves(changes, p, unitOf(ctx));
     const STEP: Record<string, string> = { new: "New", moved_in: "Moved in", increased: "Increased", decreased: "Decreased", slipped: "Slipped", moved_out: "Pulled out of the quarter", lost: "Lost" };
     const steps = Object.entries(m.buckets).filter(([, b]) => b.deals.length).map(([k, b]) => ({ step: STEP[k], amount: b.amount, deals: b.deals.length, names: b.deals.map((d) => names.get(d.id)).join(", ") }));
-    const label: Record<string, string> = { won: "Closed won", commit: "Commit", best_case: "Best case", pipeline: "Pipeline", omit: "Omitted", lost: "Closed lost" };
     const END: Record<string, string> = { won: "Won", upgraded: "Upgraded", downgraded: "Downgraded", idle: "Unchanged", slipped: "Slipped", lost: "Lost" };
     const flows = (["commit", "best_case"] as const).flatMap((from) => {
-      const f = flow(changes, p, from);
+      const f = flow(m, from);
       return [
-        ...Object.entries(f.ends).filter(([, e]) => e.deals.length).map(([k, e]) => ({ from: label[from], to: END[k], amount: e.amount, deals: e.deals.length, names: e.deals.map((id) => names.get(id)).join(", ") })),
-        ...(f.into.length ? [{ from: label[from], to: "Came in", amount: f.into.reduce((n, x) => n + x.amount, 0), deals: f.into.length, names: f.into.map((x) => names.get(x.id)).join(", ") }] : []),
+        ...Object.entries(f.ends).filter(([, e]) => e.deals.length).map(([k, e]) => ({ from: categoryLabel[from], to: END[k], amount: e.amount, deals: e.deals.length, names: e.deals.map((id) => names.get(id)).join(", ") })),
+        ...(f.into.length ? [{ from: categoryLabel[from], to: "Came in", amount: f.into.reduce((n, x) => addMoney(n, x.amount), 0), deals: f.into.length, names: f.into.map((x) => names.get(x.id)).join(", ") }] : []),
       ];
     });
+    const available = !!m.currency && m.compared.length > 0;
+    const value = (amount: number) => available ? amount : null;
     return { value: {
-      period: period.data, start: m.start, end: m.end, won: m.won.amount,
-      newAmount: m.buckets.new.amount + m.buckets.moved_in.amount, up: m.buckets.increased.amount, down: m.buckets.decreased.amount,
-      slipped: m.buckets.slipped.amount + m.buckets.moved_out.amount, lost: m.buckets.lost.amount, steps,
-      categoryMoves: m.categoryMoves.map((c) => ({ deal: names.get(c.id), from: label[c.from], to: label[c.to], amount: c.amount })),
+      period: calendar(period), currency: m.currency, excludedCount: m.excludedCount, excludedCurrencies: m.excludedCurrencies,
+      scope: blocked ? "Movement needs visible close dates." : m.scope, excluded: m.excluded.map((x) => ({ ...x, deal: names.get(x.id) })), available,
+      start: value(m.start), end: value(m.end), won: value(m.won.amount),
+      newAmount: value(addMoney(m.buckets.new.amount, m.buckets.moved_in.amount)), up: value(m.buckets.increased.amount), down: value(m.buckets.decreased.amount),
+      slipped: value(addMoney(m.buckets.slipped.amount, m.buckets.moved_out.amount)), lost: value(m.buckets.lost.amount),
+      // The waterfall's money mode always prints dollars. Its number mode takes major units.
+      startUnits: value(m.start / 100), endUnits: value(m.end / 100), steps: steps.map((step) => ({ ...step, units: step.amount / 100 })),
+      categoryMoves: m.categoryMoves.map((c) => ({ ...c, deal: names.get(c.id), from: categoryLabel[c.from], to: categoryLabel[c.to] })),
       flows,
     } };
   },
@@ -314,33 +413,61 @@ export const calls: CallFunctions = {
     const weekN = Math.max(1, Number((reads.settings as ReadDoc | null)?.data.accuracyWeek ?? 4));
     const users = reads.users as Array<Member & { isActive?: boolean }>;
     const parent = tree(users, (reads.teams as Team[]) ?? []);
-    const numbers = systemNumbers(reads.deals as Deal[], users.map((u) => u.id));
+    const currency = requiredCurrency(ctx);
+    const numbers = systemNumbers(reads.deals as Deal[], users.map((u) => u.id), currency);
     const rows = rollup(parent, numbers, [], [], new Map());
-    const subs = (reads.subs as ReadDoc[]).filter((x) => x.data.status === "submitted");
+    // The original calls still establish which week to score while the manual copies are being restored.
+    const saved = reads.subs as ReadDoc[];
+    const entries = new Map([...((reads.originals ?? []) as ReadDoc[]), ...saved].map((x) => [x.key, x]));
+    const subs = [...entries.values()].filter((x) => x.data.status === "submitted");
     const weeks = [...new Set(subs.map((x) => String(x.data.week)))].sort();
     const week = weeks[Math.min(weekN, weeks.length) - 1] ?? null;
     const intents: Intent[] = [];
     const existing = new Map((reads.existing as ReadDoc[]).map((d) => [d.key, d]));
-    // Deals no member owns count at the top of the tree, as the Team page counts them.
-    const unowned = numbers.get(null)?.won ?? 0;
     for (const sub of subs.filter((x) => x.data.week === week)) {
       const member = String(sub.data.member), row = rows.get(member);
-      const actual = (row?.won ?? 0) + (row && !row.parent ? unowned : 0);
-      const a = accuracyOf(Number(sub.data.call), actual);
+      if (!row) continue; // A former member's original call stays in the archive.
+      if (!reads.access) throw new Error("Forecast is setting up saved results. Close this quarter after setup finishes.");
+      const actual = row.won;
+      const call = sameUnit(sub, currency) ? Number(sub.data.call) : null;
+      const comparison = call !== null && actual !== null && row.wonComplete ? accuracyOf(call, actual) : null;
+      const note = row.wonExcluded ? `${excludedWins(row.wonExcluded)}. Accuracy unavailable.`
+        : !row.wonComplete ? "Win amounts unavailable"
+        : call === null ? "Call currency unverified or different" : "";
       const key = `${period.data.period}|${member}`;
-      intents.push({ op: "put", collection: "accuracy", key, data: { period: period.data.period, member, week, call: a.call, actual: a.actual, error: a.error, ...(a.accuracy === null ? {} : { accuracy: a.accuracy }) }, expect: [{ collection: "accuracy", key, version: existing.get(key)?.version ?? null }] });
+      intents.push(snapshot("accuracy", key, {
+        period: period.data.period, member, week, currency, call, callText: moneyText(currencyOf(sub.data.currency), sub.data.call),
+        actual, error: comparison?.error ?? null, accuracy: comparison?.accuracy ?? null, excludedCount: row.wonExcluded, exclusions: note,
+      }, existing.get(key)?.version ?? null));
     }
-    const finalWon = [...rows.values()].filter((r) => !r.parent).reduce((n, r) => n + r.won, 0) + unowned;
-    intents.push({ op: "patch", collection: "periods", key: period.key, data: { status: "closed", finalWon, closedAt: ctx.now }, expect: [{ collection: "periods", key: period.key, version: period.version }] });
-    return { intents, value: { label: period.data.label, members: intents.length - 1, week, finalWon } };
+    // Top-level managers each include unassigned wins. The workspace counts them once.
+    const all = numbersOf([...numbers.values()].reduce(merge, totals(currency)));
+    const finalWon = all.won, wonExcluded = all.wonExcluded;
+    const finalWonText = `${moneyText(currency, finalWon)}${wonExcluded ? ` · ${excludedWins(wonExcluded)}` : ""}`;
+    const members = intents.length;
+    intents.push({ op: "put", collection: "periodResults", key: period.key, data: {
+      period: period.key, currency, ...(finalWon === null ? {} : { finalWon }), wonExcluded, finalWonText,
+    }, expect: [{ collection: "periodResults", key: period.key, version: null }] });
+    // Check existing calls and new arrivals before any writes, so a stale close gets the normal retry message.
+    intents.unshift({
+      op: "patch", collection: "periods", key: period.key, data: { status: "closed", closedAt: ctx.now },
+      expect: [
+        { collection: "periods", key: period.key, version: period.version },
+        ...saved.map(({ key, version }) => ({ collection: "memberCalls", key, version })),
+      ],
+      require: {
+        count: { view: "submissions.forPeriod", args: { period: { doc: "period" } } },
+        atLeast: saved.length, atMost: saved.length,
+      },
+    });
+    return { intents, value: { label: period.data.label, members, week, finalWon, currency, wonExcluded, finalWonText } };
   },
 
   /** The deal page's Forecast panel (P6): the deal's forecast category, close date and next step; its risks are a view. */
   dealPanel(_ctx, reads) {
     const deal = (reads.deal as Deal[])[0];
     if (!deal) return { value: { category: null } };
-    const label: Record<string, string> = { won: "Closed won", commit: "Commit", best_case: "Best case", pipeline: "Pipeline", omit: "Omitted", lost: "Closed lost" };
-    return { value: { category: label[standingOf(deal)], closeDate: deal.closeDate ?? null, nextStep: deal.nextStep ?? null } };
+    return { value: { category: hasStanding(deal) ? categoryLabel[standingOf(deal)] : "Unavailable", closeDate: deal.closeDate ?? null, nextStep: deal.nextStep ?? null } };
   },
 
   /**
@@ -351,18 +478,18 @@ export const calls: CallFunctions = {
   freezeWeek(ctx, reads) {
     const period = reads.period as ReadDoc | null;
     if (!period) return { intents: [] };
-    const { settings, week, users, numbers, rows, submitted } = weekOfPeriod(ctx, reads, period);
+    requiredCurrency(ctx);
+    const { settings, week, users, rows, submitted } = weekOfPeriod(ctx, reads, period);
     const existing = new Map((reads.existing as ReadDoc[]).map((d) => [d.key, d]));
     const asOf = today(ctx);
-    // As on the Team page, deals no member owns count in each top-level member's numbers.
-    const unowned = numbers.get(null);
-    const intents: Intent[] = [...rows.values()].map((r) => {
-      const key = `${period.data.period}|${week}|${r.member}`;
-      const add = (f: "won" | "commit" | "bestCase" | "pipeline" | "openCount") => r[f] + (!r.parent && unowned ? unowned[f] : 0);
-      const data = { period: period.data.period, week, member: r.member, top: !r.parent, asOf, won: add("won"), commit: add("commit"), bestCase: add("bestCase"), pipeline: add("pipeline"),
-        openCount: add("openCount"), target: r.target, ...(r.adjustedCall !== null ? { call: r.adjustedCall } : {}) };
-      return { op: "put", collection: "rollups", key, data, expect: [{ collection: "rollups", key, version: existing.get(key)?.version ?? null }] };
-    });
+    const intents: Intent[] = [openHistory(ctx.now)];
+    for (const row of rows.values()) {
+      const key = `${period.data.period}|${week}|${row.member}`;
+      intents.push(snapshot("week", key, {
+        period: period.data.period, week, member: row.member, top: !row.parent, asOf, ...frozen(row),
+        target: row.target, call: row.adjustedCall,
+      }, existing.get(key)?.version ?? null));
+    }
     const iso = ((new Date(ctx.now).getUTCDay() + 6) % 7) + 1;
     const due = iso === settings.cadenceDay ? users.filter((u) => u.isActive !== false && !submitted.has(u.id)).map((u) => u.id) : [];
     for (let i = 0; i < due.length; i += 50) intents.push({ op: "notify", to: due.slice(i, i + 50), subject: "Your forecast call is due", badge: "Forecast", message: `Submit your call for the week of ${week}.`, link: "mine" } as Intent);
@@ -381,13 +508,18 @@ export const calls: CallFunctions = {
     const parent = tree(users, (reads.teams as Team[]) ?? []);
     const names = new Map(users.map((u) => [u.id, u.name ?? u.id]));
     const under = (m: string) => { for (let p: string | null | undefined = m; p; p = parent.get(p)) if (p === member) return true; return false; };
-    const top = !parent.get(member);
-    const label: Record<string, string> = { won: "Closed won", commit: "Commit", best_case: "Best case", pipeline: "Pipeline", omit: "Omitted" };
-    const deals = (reads.deals as Array<Deal & { companyName?: string | null }>).filter((d) => d.ownerId && names.has(d.ownerId) ? under(d.ownerId) : top);
-    const rows = deals.map((d) => ({ id: d.id, name: d.name ?? "", companyName: d.companyName ?? null, owner: d.ownerId && names.has(d.ownerId) ? names.get(d.ownerId)! : "No Canon owner",
-      amount: d.amount ?? 0, closeDate: d.closeDate, stage: d.stage ?? null, category: label[categoryOf(d)], open: !d.isClosed && !d.isWon }));
-    const sum = (f: (r: (typeof rows)[number]) => boolean) => rows.filter(f).reduce((n, r) => n + r.amount, 0);
-    return { value: { period: period.data, deals: rows, total: sum((r) => r.category === "Closed won" || r.category === "Commit"), won: sum((r) => r.category === "Closed won"), open: sum((r) => r.open) } };
+    const top = parent.get(member) === null;
+    const source = reads.deals as Array<Deal & { companyName?: string | null }>;
+    const blocked = source.some((d) => !("ownerId" in d) || !("closeDate" in d));
+    const deals = blocked ? [] : source.filter((d) => d.ownerId && names.has(d.ownerId) ? under(d.ownerId) : top);
+    const grouped = liveNumbers(ctx, reads, deals, users.map((u) => u.id), true);
+    const total = [...grouped.values()].reduce(merge, totals(unitOf(ctx)));
+    if (blocked) total.incomplete = "fields";
+    const n = numbersOf(total);
+    const rows = deals.map((d) => ({
+      ...detail(d), companyName: d.companyName ?? null, owner: d.ownerId && names.has(d.ownerId) ? names.get(d.ownerId)! : "No Canon owner",
+    }));
+    return { value: { period: calendar(period), deals: rows, ...n, total: n.commit } };
   },
 
   /** A deal's insights: its activity, newest first, how many people it has reached, and when it was last touched. */
@@ -396,9 +528,8 @@ export const calls: CallFunctions = {
     if (!deal) return { value: { deal: null, activities: [], team: [] } };
     const acts = (reads.acts as Array<{ id: string; kind?: string; at?: number | null; subject?: string | null; outcome?: string | null; personId?: string | null }>).filter((a) => typeof a.at === "number").sort((a, b) => b.at! - a.at!);
     const last = acts[0]?.at ?? null;
-    const label: Record<string, string> = { won: "Closed won", commit: "Commit", best_case: "Best case", pipeline: "Pipeline", omit: "Omitted", lost: "Closed lost" };
     return { value: {
-      deal: { name: deal.name ?? "", amount: deal.amount ?? 0, closeDate: deal.closeDate ?? null, category: label[standingOf(deal)], nextStep: deal.nextStep ?? null },
+      deal: { name: deal.name ?? "", ...nativePrice(deal), closeDate: deal.closeDate ?? null, category: hasStanding(deal) ? categoryLabel[standingOf(deal)] : "Unavailable", nextStep: deal.nextStep ?? null },
       lastAt: last, daysSince: last === null ? null : Math.floor((ctx.now - last) / 86_400_000), count: acts.length,
       people: new Set(acts.map((a) => a.personId).filter(Boolean)).size,
       // The people on the deal (deals.people, 1.6.0), each with their role and when activity last named them.

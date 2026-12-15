@@ -158,6 +158,7 @@ export const apply = action({
       const message = error instanceof Error ? error.message : String(error);
       await ctx.runMutation(internal.patchPlans.recordApplyFailure, {
         patchPlanId: args.patchPlanId,
+        claimId: claim.claimId,
         error: message,
         providerResult,
       });
