@@ -409,11 +409,19 @@ var calls = {
     });
     return { intents, value: { moved: intents.length } };
   },
-  /** The day each step would go out for someone enrolled now, with no outcome stopping them and every task done on its day. */
   timeline(ctx, reads) {
     const sequence = reads.sequence;
-    const steps = (reads.steps ?? []).map((d) => d.data).sort((a, b) => a.position - b.position);
     if (!sequence) return { value: { rows: [] } };
+    const steps = stepsOf(reads.steps ?? []);
+    if (steps.some((step) => !MANUAL_STEPS.includes(step.kind))) {
+      const rows2 = steps.map(({ kind }, i) => ({
+        n: i + 1,
+        kind: KIND_LABEL[kind],
+        day: null,
+        who: MANUAL_STEPS.includes(kind) ? "Rep task after launch" : kind === "auto_email" ? "Blocks launch. Choose Manual email." : "Blocks launch. Choose LinkedIn task."
+      }));
+      return { value: { rows: rows2 } };
+    }
     const s = scheduleOf(reads.schedule);
     const interval = sequence.data.intervalType === "calendar_days" ? "calendar_days" : "schedule_days";
     const rows = [];
@@ -421,7 +429,7 @@ var calls = {
     for (let i = 0; i < steps.length; i++) {
       const next = plan({ stepIndex: i, lastDay }, steps, s, ctx.now, interval);
       if (next.done) break;
-      rows.push({ n: i + 1, kind: KIND_LABEL[steps[i].kind], day: next.day, who: MANUAL_STEPS.includes(steps[i].kind) ? "The rep, from their task inbox" : "Canon, from the sender" });
+      rows.push({ n: i + 1, kind: KIND_LABEL[steps[i].kind], day: next.day, who: "Rep task" });
       lastDay = next.day;
     }
     return { value: { rows } };

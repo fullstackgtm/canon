@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
-import { batchesByShard, collapseDayFilters, dayColumnsOf, expandDayFilters, groupsOf, VIEW_GROUPS_MAX, projectedPast, runBulk, viewSpecProblem, VIEW_COLUMNS_MAX } from "../convex/lib/objects/views.ts";
+import { batchesByShard, collapseDayFilters, dayColumnsOf, groupsFromCurrencyLeaves, expandDayFilters, countOnlyGroups, VIEW_GROUPS_MAX, projectedPast, runBulk, viewSpecProblem, VIEW_COLUMNS_MAX } from "../convex/lib/objects/views.ts";
 import { shardOf } from "../convex/lib/objects/write.ts";
 import { listViewDef } from "../convex/lib/objects/listSpec.ts";
 
@@ -12,9 +12,11 @@ test("grouped lists preserve aggregate order through the view limit", () => {
     { keys: [null], values: [20, 300] },
     ...Array.from({ length: VIEW_GROUPS_MAX - 1 }, (_, i) => ({ keys: [`g${i}`], values: [1, 10] })),
   ];
-  const aggregate = { groups, subtotals: [], total: [140, 1500], rows: 140, truncated: false, projectedThrough: { "0": 7 } };
+  const leaves = groups.map((g) => ({ ...g, keys: [...g.keys, "USD"] }));
+  const aggregate = { groups: leaves, subtotals: groups, total: [140, 1500], rows: 140, truncated: false, projectedThrough: { "0": 7 } };
   const original = structuredClone(aggregate);
-  const result = groupsOf(aggregate, "amount");
+  const result = groupsFromCurrencyLeaves(aggregate);
+  assert.ok(result);
   assert.deepEqual(result.groups.slice(0, 3), [
     { key: "a", count: 1, sum: 10 },
     { key: "z", count: 20, sum: 200 },
@@ -26,7 +28,7 @@ test("grouped lists preserve aggregate order through the view limit", () => {
   assert.equal(result.sum, 1500);
   assert.deepEqual(result.projectedThrough, { "0": 7 });
   assert.deepEqual(aggregate, original);
-  const contacts = groupsOf({ ...aggregate, groups: groups.slice(1, 3), truncated: true }, null);
+  const contacts = countOnlyGroups({ ...aggregate, groups: groups.slice(1, 3), truncated: true });
   assert.deepEqual(contacts.groups, [{ key: "z", count: 20, sum: null }, { key: null, count: 20, sum: null }]);
   assert.equal(contacts.sum, null);
   assert.equal(contacts.truncated, true);

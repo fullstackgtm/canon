@@ -25,11 +25,7 @@ export type PendingMove = {
 };
 /** What a save answered: a problem means it was refused or failed. */
 export type SaveOutcome = { problem: string | null; saves: Save[]; version?: number };
-/**
- * A card as the live totals count it right now: its live row's column, amount and version. Null when the caller can't
- * read it or the totals don't count it (no access, archived, deleted); undefined until it has loaded.
- */
-export type LiveCard = { column: string; amount: number; version: number } | null | undefined;
+export type LiveCard = { column: string; version: number } | null;
 /** How long an answered move may wait for the reads to show it before the board shows what they say: just past a read's 4 s catch-up polling. */
 export const RETIRE_AFTER_MS = 5000;
 
@@ -37,10 +33,10 @@ export const RETIRE_AFTER_MS = 5000;
 export function liveCardOf(row: { version: number; values: Record<string, unknown>; lifecycle?: { status: string } } | null, field: string): LiveCard {
   if (!row || (row.lifecycle && row.lifecycle.status !== "active")) return null;
   const value = row.values[field];
-  return { column: JSON.stringify(value === undefined || value === "" ? null : value), amount: typeof row.values.amount === "number" ? row.values.amount : 0, version: row.version };
+  return { column: JSON.stringify(value === undefined || value === "" ? null : value), version: row.version };
 }
 /** Where a board's header counts come from: a projection read, or live totals read with each pending card's live row. */
-export type Counts = { read: Read | null } | { live: (id: string) => LiveCard };
+export type Counts = { read: Read | null } | { live: (id: string) => LiveCard | undefined };
 
 const byCard = <M extends PendingMove>(moves: readonly M[]): Map<string, M[]> => {
   const cards = new Map<string, M[]>();
@@ -52,7 +48,7 @@ const newest = (moves: readonly PendingMove[], id: string) => byCard(moves).get(
  * The card's moves are history: all answered, and its live row is at least as new as the last answer. The live row
  * and the totals then agree on where the card is, even when someone else has moved it since.
  */
-const history = (card: readonly PendingMove[], live: LiveCard): boolean =>
+const history = (card: readonly PendingMove[], live: LiveCard | undefined): boolean =>
   !!live && card.every((m) => m.answered) && live.version >= Math.max(...card.map((m) => m.answered!.version));
 
 /** A projection read shows the move: it was asked for after the save answered, and the projection had passed the save. */
@@ -160,35 +156,24 @@ export function cardsIn(column: string, rows: readonly ListRow[], moves: readonl
   return opts.full && cards.length > rows.length ? cards.slice(0, rows.length) : cards;
 }
 
-/**
- * How far each column's header is off from what the pending moves show: count and amount per column id.
- * - A projection read misses each move it doesn't show yet: the card leaves its `from` and joins its `to`.
- * - Live totals count each card where its live row says, at the same timestamp: the card leaves that column for its
- *   newest target, nothing when it is already there. Before the live row loads nothing has been sent, so the totals
- *   still count it where its row said when its first move began; a live row the caller can't read shifts nothing.
- */
-export function headerShift(moves: readonly PendingMove[], counts: Counts, amountOf: ((row: ListRow) => number) | null): Map<string, { count: number; sum: number }> {
-  const shift = new Map<string, { count: number; sum: number }>();
-  const add = (column: string, sign: number, amount: number) => {
-    const cur = shift.get(column) ?? { count: 0, sum: 0 };
-    shift.set(column, { count: cur.count + sign, sum: cur.sum + sign * amount });
-  };
-  const move = (from: string, to: string, amount: number) => {
+export function headerShift(moves: readonly PendingMove[], counts: Counts): Map<string, number> {
+  const countByTouchedColumn = new Map<string, number>();
+  const move = (from: string, to: string) => {
     if (from === to) return;
-    add(from, -1, amount);
-    add(to, 1, amount);
+    countByTouchedColumn.set(from, (countByTouchedColumn.get(from) ?? 0) - 1);
+    countByTouchedColumn.set(to, (countByTouchedColumn.get(to) ?? 0) + 1);
   };
   if ("read" in counts) {
-    for (const m of moves) if (!readShows(counts.read, m)) move(m.from, m.to, amountOf?.(m.row) ?? 0);
-    return shift;
+    for (const m of moves) if (!readShows(counts.read, m)) move(m.from, m.to);
+    return countByTouchedColumn;
   }
   for (const [id, card] of byCard(moves)) {
     const live = counts.live(id);
     if (live === null || history(card, live)) continue;
     const latest = card.at(-1)!;
-    move(live === undefined ? card[0]!.counted : live.column, latest.to, live?.amount ?? amountOf?.(latest.row) ?? 0);
+    move(live === undefined ? card[0]!.counted : live.column, latest.to);
   }
-  return shift;
+  return countByTouchedColumn;
 }
 
 /**
@@ -206,10 +191,11 @@ export function overtaken(moves: readonly PendingMove[], counts: Counts, field: 
   });
 }
 
-/** A column's count and sum with its shift; a priced card entering a column with a null sum starts it. */
-export function shifted<T extends { count: number; sum: number | null }>(total: T, shift: { count: number; sum: number } | undefined): T {
-  if (!shift) return total;
-  return { ...total, count: Math.max(0, total.count + shift.count), sum: shift.sum ? Math.max(0, (total.sum ?? 0) + shift.sum) : total.sum };
+export type HeaderTotal = { count: number; sum: number | null; currency?: string | null };
+
+export function shifted(total: HeaderTotal, pendingCountChange: number | undefined): HeaderTotal {
+  if (pendingCountChange === undefined) return total;
+  return { count: Math.max(0, total.count + pendingCountChange), sum: null };
 }
 
 /** The headers show the move: its projection read does, or its card's moves have answered and the live totals count it at its newest target. */

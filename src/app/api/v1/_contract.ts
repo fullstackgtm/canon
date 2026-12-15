@@ -161,7 +161,7 @@ export const WriteResult = z.object({
 export const GroupsBody = z.object({
   data: z.array(z.object({ key: z.union([z.string(), z.number(), z.boolean(), z.null()]).describe("null holds the records with no value"), count: z.number().int(), sum: z.number().nullable() })),
   rows: z.number().int(),
-  sum: z.number().nullable().describe("A deal's amount in cents, when the caller may read it"),
+  sum: z.number().nullable().describe("Deal amounts in cents when all priced deals have one visible currency. Null for missing, mixed, hidden or incomplete totals."),
   summed: z.string().nullable(),
   truncated: z.boolean().describe("More than 100 groups matched"),
 });

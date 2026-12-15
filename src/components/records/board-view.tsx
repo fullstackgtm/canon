@@ -8,17 +8,17 @@ import type { Id } from "../../../convex/_generated/dataModel";
 import Link from "next/link";
 import { ArrowRightLeft, Lock } from "lucide-react";
 import type { ListRow, ListSort, Scalar } from "../../../convex/lib/objects/listSpec";
-import { boardColumns, type BoardColumnOf } from "../../../convex/lib/objects/views";
+import { boardColumns, projectedPast, type BoardColumnOf } from "../../../convex/lib/objects/views";
 import { ReadFailure } from "@/components/dashboard";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { formatValue, type FieldDescription, type TeamMember } from "./fields";
 import { useLookupTitles } from "./lookup-field";
-import { moneyText, useWorkspaceMoney } from "./money";
+import { dealAmountText, useWorkspaceMoney } from "./money";
 import { RecordQuickView } from "./record-context";
 import { recordHref } from "./record-target";
 import { useGroups } from "./use-groups";
 import { useObjectList, type ListedObject, type Save } from "./use-object-list";
-import { applyAnswer, beginMove, cardsIn, columnShows, countsShow, headerShift, liveCardOf, markSent, moveFrom, nextRetirement, nextSends, overtaken, owedBeyond, owedSaves, sendUnsent, shifted, stillPending, type Counts, type LiveCard, type PendingMove, type Read, type SaveOutcome } from "./board-pending";
+import { applyAnswer, beginMove, cardsIn, columnShows, countsShow, headerShift, liveCardOf, markSent, moveFrom, nextRetirement, nextSends, overtaken, owedBeyond, owedSaves, sendUnsent, shifted, stillPending, type Counts, type HeaderTotal, type LiveCard, type PendingMove, type Read, type SaveOutcome } from "./board-pending";
 import type { MoveOutcome } from "./board-move";
 import { cn } from "@/lib/utils";
 
@@ -32,7 +32,7 @@ export type BoardSaves = { n: number; saves: Save[] };
 /** A column given in place of the field's own (a deal pipeline's stages): `value` "" holds the records with none. */
 export type BoardColumnSpec = { value: string; label: string; accepts: boolean };
 /** A column's count and amount (cents), shown in its header. */
-export type ColumnTotal = { count: number; amount: number };
+export type ColumnTotal = { count: number; amount: number | null; currency?: string | null };
 
 function BoardColumn({
   object, column, field, filter, sort, watch, onStale, cardFields, team, saves, writable, total, shownTotal, dragging, setDragging, moves, onRead, hrefOf, moveTo, targets, limit,
@@ -50,9 +50,9 @@ function BoardColumn({
   saves: BoardSaves;
   writable: boolean;
   /** From the server's grouped counts; null while they load. */
-  total: { count: number; sum: number | null } | null;
+  total: HeaderTotal | null;
   /** `total` with the moves its read doesn't show yet. */
-  shownTotal: { count: number; sum: number | null } | null;
+  shownTotal: HeaderTotal | null;
   dragging: ListRow | null;
   setDragging: (row: ListRow | null) => void;
   moves: readonly PendingMove[];
@@ -85,6 +85,7 @@ function BoardColumn({
   // A company on a card reads by name, as it does in the table.
   const lookupTitles = useLookupTitles(cardFields.filter((f) => f.type === "lookup"), cards);
   const money = useWorkspaceMoney();
+  const amount = shownTotal?.sum != null ? dealAmountText(shownTotal.sum, shownTotal.currency, money) : "";
   const accepts = writable && column.accepts;
   const refused = dragging !== null && !accepts;
 
@@ -129,7 +130,7 @@ function BoardColumn({
           {writable && !column.accepts && <Lock aria-label="Takes no cards" className="h-3 w-3 shrink-0 text-muted-foreground" />}
           <span className="truncate">{column.label}</span>
         </span>
-        <span className="shrink-0 tabular-nums text-muted-foreground">{shownTotal === null ? "…" : `${shownTotal.count.toLocaleString()}${shownTotal.sum !== null ? ` · ${moneyText(shownTotal.sum, money)}` : ""}`}</span>
+        <span className="shrink-0 tabular-nums text-muted-foreground">{shownTotal === null ? "…" : `${shownTotal.count.toLocaleString()}${amount ? ` · ${amount}` : ""}`}</span>
       </header>
       <div className="flex min-h-24 flex-col gap-2 p-2">
         {error && <p className="text-xs text-destructive">{error}</p>}
@@ -178,7 +179,9 @@ function BoardColumn({
                     </div>
                   );
                 }
-                const shown = formatValue(f, raw as never, team, typeof row.values.currency === "string" && row.values.currency && object === "deal" ? { ...money, currency: row.values.currency } : money);
+                const shown = object === "deal" && f.apiName === "amount"
+                  ? dealAmountText(raw, row.values.currency, money)
+                  : formatValue(f, raw as never, team, typeof row.values.currency === "string" && row.values.currency && object === "deal" ? { ...money, currency: row.values.currency } : money);
                 return shown ? <div key={f.fieldId} className="truncate text-xs text-muted-foreground">{f.label}: <span className="tabular-nums">{shown}</span></div> : null;
               })}
             </article>
@@ -254,7 +257,7 @@ export function BoardView({
   const liveIds = totals ? [...new Set(moves.map((m) => m.id))].sort().join(",") : "";
   const liveQueries = useMemo(() => Object.fromEntries(liveIds ? liveIds.split(",").map((id) => [id, { query: api.objects.hotRows, args: { streamIds: [id as Id<"canonEntities">] } }]) : []), [liveIds]);
   const live = useQueries(liveQueries);
-  const liveCard = (id: string): LiveCard => {
+  const liveCard = (id: string): LiveCard | undefined => {
     const r = live[id] as Array<{ version: number; values: Record<string, unknown>; lifecycle?: { status: string } } | null> | Error | undefined;
     if (r === undefined) return undefined;
     return liveCardOf(Array.isArray(r) ? r[0] ?? null : null, groupBy.fieldId);
@@ -263,11 +266,14 @@ export function BoardView({
   const columns: BoardColumnOf[] = given
     ? given.map((c) => ({ key: c.value === "" ? null : c.value, label: c.label, accepts: c.accepts }))
     : boardColumns(groupBy, team ?? [], res?.groups.map((g) => g.key));
-  const counts = new Map(res?.groups.map((g) => [keyId(g.key), { count: g.count, sum: g.sum }]));
-  const totalOf = (key: Scalar | null) => {
+  const current = res && projectedPast(res.projectedThrough, groupOwed);
+  const counts = new Map(res?.groups.map((g, i) => [keyId(g.key), {
+    count: g.count, sum: current ? g.sum : null, currency: res.currencies?.groups[i],
+  }]));
+  const totalOf = (key: Scalar | null): HeaderTotal | null => {
     const org = totals?.get(key === null ? "" : String(key));
-    if (totals) return org ? { count: org.count, sum: org.amount } : { count: 0, sum: 0 };
-    return res ? counts.get(keyId(key)) ?? { count: 0, sum: res.summed ? 0 : null } : null;
+    if (totals) return org ? { count: org.count, sum: org.amount, currency: org.currency } : { count: 0, sum: null };
+    return counts.get(keyId(key)) ?? (res && !res.truncated ? { count: 0, sum: null } : null);
   };
   // A card someone else has moved on since my moves answered is drawn where its live row says.
   const drawn = overtaken(moves, counted, groupBy.fieldId);
@@ -275,9 +281,7 @@ export function BoardView({
     const c = columns.find((col) => keyId(col.key) === column);
     return !c || columnShows(totalOf(c.key)?.count, reads.get(column), m);
   };
-  const summed = totals ? "amount" : res?.summed ?? null;
-  const amountOf = summed ? (row: ListRow) => (typeof row.values[summed] === "number" ? (row.values[summed] as number) : 0) : null;
-  const shift = headerShift(moves, counted, amountOf);
+  const shift = headerShift(moves, counted);
   const shownTotalOf = (key: Scalar | null) => {
     const t = totalOf(key);
     return t && shifted(t, shift.get(keyId(key)));
@@ -345,7 +349,8 @@ export function BoardView({
   return (
     <>
       {!writable && readOnly && <p className="mb-2 flex items-center gap-1 text-xs text-muted-foreground"><Lock className="h-3 w-3" /> {readOnly}</p>}
-      {res?.truncated && <p className="mb-2 text-xs text-muted-foreground">Showing the first {res.groups.length} values; filter to see the rest.</p>}
+      {res?.truncated && <p className="mb-2 text-xs text-muted-foreground">Showing the first {res.groups.length} values. Filter to see the rest.</p>}
+      {res?.partialSums && <p className="mb-2 text-xs text-muted-foreground">Some amounts are unavailable. Narrow the filters to see more totals.</p>}
       <div className="flex snap-x snap-mandatory gap-3 overflow-x-auto pb-4 sm:snap-none">
         {columns.map((c) => (
           <BoardColumn

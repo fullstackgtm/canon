@@ -4,8 +4,8 @@ import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/s
 import type { Id } from "./_generated/dataModel";
 import { getCurrentUser, requireCap, logDataModelChange } from "./lib";
 import { accessFor, visibleDeals } from "./permissions";
-import { hiddenFields, isRestricted } from "./lib/access";
-import { planPipelineSave, resolvePipelines, type Pipeline, type PipelineInput } from "./lib/pipelines";
+import { canReadDealMoney, permissionOf } from "./lib/access";
+import { planPipelineSave, resolvePipelines, totalDealMoney, type Pipeline, type PipelineInput } from "./lib/pipelines";
 import type { Provenance } from "../recipes/templates.ts";
 import { resolveObjectDef, STANDARD_OBJECTS, type OrgObjectExtension } from "./lib/objects/registry";
 import { fromStored, toStored } from "./lib/objects/validators";
@@ -46,20 +46,24 @@ export const totals = query({
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
     if (!user) return null;
-    // Totals count only the deals the caller sees (CP14).
     const access = await accessFor(ctx, user);
-    const deals = isRestricted(access)
-      ? await visibleDeals(ctx, user.orgId, access, TOTALS_CAP + 1)
-      : await ctx.db.query("deals").withIndex("by_orgId_archivedAt", (q) => q.eq("orgId", user.orgId).eq("archivedAt", undefined)).take(TOTALS_CAP + 1);
-    const byStage = new Map<string, { stage: string; count: number; amount: number }>();
-    // A role that may not see deal amounts sees counts only (CP14).
-    const amounts = !hiddenFields(access, "deal").includes("amount");
+    const deal = permissionOf(access, "deal");
+    if (!deal.read || deal.fields.stage === "hidden") return null;
+    const deals = await visibleDeals(ctx, user.orgId, access, TOTALS_CAP + 1);
+    const partial = deals.length > TOTALS_CAP;
+    const amounts = !partial && canReadDealMoney(access);
+    const byStage = new Map<string, typeof deals>();
     for (const d of deals.slice(0, TOTALS_CAP)) {
       const stage = d.stage ?? "";
-      const t = byStage.get(stage) ?? { stage, count: 0, amount: 0 };
-      byStage.set(stage, { stage, count: t.count + 1, amount: t.amount + (amounts ? d.amount ?? 0 : 0) });
+      const bucket = byStage.get(stage) ?? [];
+      bucket.push(d);
+      byStage.set(stage, bucket);
     }
-    return { stages: [...byStage.values()], partial: deals.length > TOTALS_CAP };
+    const stages = [...byStage].map(([stage, bucket]) => {
+      const money = amounts ? totalDealMoney(bucket) : null;
+      return { stage, count: bucket.length, amount: money?.cents ?? null, currency: money?.currency ?? null };
+    });
+    return { stages, partial };
   },
 });
 

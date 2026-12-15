@@ -32,7 +32,13 @@ test("interrupt after the first owner, then retry twice without duplicating memb
 
 test("deal preview is read-only, double submit schedules once and losing member permission stops the job before writes", async () => {
   const db = memoryDb({ users: [actor], csvUploads: [{ _id: "claim", orgId: "org", storageId: "file" }] });
-  const file = "Deal name,Close date,Stage,Owner\nA,2026-12-01,Proposal,Lee.Park@CO.test\nB,2026-12-01,Proposal,kim@co.test\nC,2026-12-01,Proposal,Kim@co.test";
+  const file = [
+    "Deal name,Close date,Stage,Owner",
+    "A,2026-12-01,Proposal,Lee.Park@CO.test",
+    "B,2026-12-01,Proposal,kim@co.test",
+    "C,2026-12-01,Proposal,Kim@co.test",
+    "D,2026-12-01,Proposal,",
+  ].join("\n");
   const scheduled: unknown[] = [];
   let interrupt = false;
   const invoke = async (ref: unknown, args: unknown) => {
@@ -80,14 +86,18 @@ test("deal preview is read-only, double submit schedules once and losing member 
   const retry = await csv.enqueue.handler(ctx, args);
   await csv.run.handler(ctx, scheduled.at(-1));
   assert.equal((await db.get(retry.jobId))?.status, "failed");
-  assert.equal(db.rows("deals").length, 3);
+  assert.equal(db.rows("deals").length, 4);
+  const entries = db.rows("ledgerEntries").length;
   interrupt = false;
   const last = await csv.enqueue.handler(ctx, args);
   await csv.run.handler(ctx, scheduled.at(-1));
   assert.equal((await db.get(last.jobId))?.status, "completed");
+  assert.equal(db.rows("ledgerEntries").length, entries);
   const members = db.rows("users").slice(1);
   assert.deepEqual(members.map(m => m.email), emails);
-  assert.deepEqual(db.rows("deals").map(d => d.primaryRepId), [members[0]._id, members[1]._id, members[1]._id]);
+  const owners = [members[0]._id, members[1]._id, members[1]._id, actor._id];
+  assert.deepEqual(db.rows("deals").map(d => d.primaryRepId), owners);
+  assert.deepEqual(db.rows("recordRows").map(r => (r.values as Record<string, unknown>).ownerId), owners);
 });
 
 test("a deal import waits for its writes and stays completed if the list is still behind", async () => {

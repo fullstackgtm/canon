@@ -6,7 +6,9 @@ import { runInNewContext } from "node:vm";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import { buildStartingPlan } from "../convex/lib/startingPlan.ts";
 import { matchPage, moduleSlug, pagesOf, parseModuleManifest } from "../modules/kernel/manifest.ts";
+import * as agentOnboarding from "../src/lib/agentOnboarding.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 import { SAFE_STUBS } from "./support/safeStubs.ts";
 
@@ -47,86 +49,194 @@ test("Integrations -> Dialer links to /dashboard/m/dialer/dialer", () => {
   assert.doesNotMatch(html, /href="\/dashboard\/dialer"/);
 });
 
-test("connect_agent is skippable in onboarding and checklist does not lock later steps or hide CreditsMeter", async () => {
-  const user = { _id: "u1", orgId: "org1", role: "admin" };
-  const loaded = loadConvex(["onboarding.ts"], {
-    "lib.ts": (r) => ({ ...r, getCurrentUser: async () => user }),
-    "agentConnections.ts": (r) => ({ ...r, hasAgentConnection: async () => false }),
-    "lib/icpsInterface.ts": (r) => ({ ...r, readIcps: async () => [] }),
-  });
-  const onboarding = loaded["onboarding.ts"];
+const handlers = loadConvex(["onboarding.ts", "records.ts", "apiIdempotency.ts", "csvImports.ts", "researchAgents.ts"], {}, {
+  process: { env: { CANON_AUTH: "local", TOKEN_ENCRYPTION_KEY: "fixture", CANON_SERVICE_JWT_ISSUER: "fixture", CANON_SERVICE_JWKS: "fixture" } },
+});
+const onboarding = handlers["onboarding.ts"];
+const owner = { _id: "owner", clerkUserId: "owner", isActive: true, orgId: "org", role: "admin", name: "Owner", email: "owner@example.test" };
+const startingPlan = buildStartingPlan({ answers: { crm: "salesforce", sellers: "11-49" }, segmentId: "clinics" });
 
-  const db = memoryDb({
-    organizations: [{ _id: "org1" }],
-    users: [user],
-    orgOnboardingSteps: [],
-    researchRuns: [],
-    integrations: [],
-  });
-  const ctx = { db };
-  await onboarding.skipStep.handler(ctx, { stepId: "connect_agent" });
-  await db.patch("org1", { startingPlan: { tasks: [{ id: "watch_signals" }] } });
-  await onboarding.completePlanTask.handler(ctx, { stepId: "watch_signals" });
-  const steps = await onboarding.getSteps.handler(ctx, {});
-  assert.equal(steps.find((s: { id: string }) => s.id === "watch_signals")?.done, true);
-  assert.equal(steps.find((s: { id: string; done: boolean }) => s.id === "connect_agent")?.done, true);
+function workspace(role = "admin") {
+  const db = memoryDb({ organizations: [{ _id: "org" }], users: [{ ...owner, role }] });
+  const invoke = (ref: unknown, args: unknown): Promise<unknown> => {
+    const [, file, name] = String(ref).split(".");
+    return handlers[file + ".ts"][name].handler(ctx, args);
+  };
+  const ctx = { db, auth: { getUserIdentity: async () => ({ subject: "owner" }) }, runQuery: invoke, runMutation: invoke };
+  return ctx;
+}
 
-  const queryResults = [steps.map((step: { id: string }) => ({ ...step, done: false })), null, null];
-  const hook = loadTsx<{ useOnboardingSteps: () => Array<{ id: string; skippable?: boolean; href?: string; prompt?: string }> }>("src/hooks/use-onboarding-steps.ts", {
-    "convex/react": { useQuery: () => queryResults.shift() },
-    "@/components/shell/agent-onboarding": { useOrigin: () => "http://localhost" },
-    "@/lib/agentOnboarding": { starterPrompt: () => "prompt", stepPrompt: () => null },
-    "../../convex/_generated/api": { api: { onboarding: {}, agentConnections: {} } },
-  });
-  const defaults = hook.useOnboardingSteps();
-  assert.equal(defaults[0].id, "review_icp");
-  assert.equal(defaults.find((step) => step.id === "connect_agent")?.skippable, true);
-  for (const id of ["review_icp", "research_accounts"]) {
-    const step = defaults.find((step) => step.id === id);
-    assert.ok(step?.href);
-    assert.equal(step.prompt, undefined);
-  }
-
-  const checklistMod = loadTsx<{ OnboardingChecklist: (props: { steps: unknown[] }) => ReactNode }>(
-    "src/components/shell/onboarding-checklist.tsx",
-    {
-      "@/components/agent-permissions": { AgentPermissions: () => null },
-      "next/link": linkStub,
-      "convex/react": { useMutation: () => async () => {} },
-      sonner: { toast: { success: () => {}, error: () => {} } },
-      "@/lib/utils": { cn: require("clsx").clsx },
-      "@/components/shell/credits-meter": {
-        CreditsMeter: () => createElement("div", { "data-credits-meter": "true" }, "Credits"),
-      },
-      "../../../convex/_generated/api": {
-        api: { onboarding: { completePlanTask: "completePlanTask", skipStep: "skipStep" } },
-      },
-    },
-  );
-
-  const openHtml = renderToStaticMarkup(
-    createElement(checklistMod.OnboardingChecklist, {
-      steps: [
-        { id: "connect_agent", label: "Connect your agent", prompt: "prompt", skippable: true, done: false },
-        { id: "review_icp", label: "Review your ideal customers", href: "/dashboard/accounts", prompt: "choose accounts", completable: true, done: false },
-        { id: "connect_crm", label: "Connect your CRM", href: "/dashboard/integrations", skippable: true, done: false },
-      ],
-    }),
-  );
-  assert.match(openHtml, /href="\/dashboard\/accounts"/);
-  assert.match(openHtml, /href="\/dashboard\/integrations"/);
-  assert.match(openHtml, /aria-label="Copy agent prompt for Review your ideal customers"/);
-  assert.match(openHtml, /aria-label="Complete Review your ideal customers"/);
-  assert.equal((openHtml.match(/>Skip</g) ?? []).length, 2);
-
-  const doneHtml = renderToStaticMarkup(
-    createElement(checklistMod.OnboardingChecklist, {
-      steps: [
-        { id: "connect_agent", label: "Connect your agent", skippable: true, done: true },
-        { id: "connect_crm", label: "Connect your CRM", skippable: true, done: true },
-      ],
-    }),
-  );
-  assert.match(doneHtml, /data-credits-meter="true"/);
+const { checklistSteps } = loadTsx<Pick<typeof import("../src/hooks/use-onboarding-steps.ts"), "checklistSteps">>("src/hooks/use-onboarding-steps.ts", {
+  "@/components/shell/agent-onboarding": {},
+  "@/components/shell/use-nav-sections": {},
+  "@/lib/agentOnboarding": agentOnboarding,
+  "@/lib/authMode": { LOCAL_AUTH: true },
+  "../../convex/_generated/api": {},
 });
 
+async function checklist(ctx: ReturnType<typeof workspace>, hidden: string[] = []) {
+  const items = ["accounts", "icps", "fields", "automations", "integrations", "settings", "cli-auth"]
+    .filter((id) => !hidden.includes(id)).map((id) => ({ id, href: "/dashboard/" + id }));
+  const steps = await onboarding.getSteps.handler(ctx, {});
+  const unmarked = steps.some((step: { id: string; done: boolean }) => step.id === "add_records" && !step.done);
+  const hasAccounts = unmarked && (await handlers["records.ts"].count.handler(ctx, { filter: {} })).total > 0;
+  return checklistSteps({ steps, items, origin: "http://localhost", agent: null, hasAccounts });
+}
+
+test("checklist writes refuse preview and unauthorized members and mark only the active workspace once", async () => {
+  const ctx = workspace();
+  const { db } = ctx;
+  await db.insert("organizations", { _id: "active", clerkOrgId: "selected", startingPlan });
+  await db.insert("orgMemberships", { _id: "membership", orgId: "active", userId: "owner", isActive: true, role: "admin" });
+  ctx.auth.getUserIdentity = async () => ({ subject: "owner", org_id: "selected" });
+  await db.insert("chatgptAuth", { userId: "owner", status: "connected" });
+  const preview = await db.insert("accessPreviews", { orgId: "active", userId: "owner", asUserId: "former", expiresAt: Date.now() + 60_000 });
+  const skip = () => onboarding.skipStep.handler(ctx, { stepId: "invite_team" });
+  const complete = () => onboarding.completePlanTask.handler(ctx, { stepId: "watch_signals" });
+  assert.equal((await checklist(ctx)).length, 0);
+  await assert.rejects(skip, /preview/);
+  await assert.rejects(complete, /preview/);
+  await db.delete(preview);
+  await db.patch("membership", { role: "manager" });
+  assert.ok(!(await checklist(ctx)).some((step) => ["invite_team", "watch_signals"].includes(step.id)));
+  await assert.rejects(skip);
+  await assert.rejects(complete);
+  await db.patch("membership", { role: "admin" });
+  await assert.rejects(onboarding.skipStep.handler(ctx, { stepId: "triage_tam" }));
+  await assert.rejects(onboarding.completePlanTask.handler(ctx, { stepId: "add_records" }));
+  assert.equal(db.rows("orgOnboardingSteps").length, 0);
+  for (let i = 0; i < 10; i++) await db.insert("orgOnboardingSteps", { orgId: "active", stepId: "legacy-" + i });
+  for (const write of [skip, complete, skip, complete]) await write();
+  assert.deepEqual(db.rows("orgOnboardingSteps").slice(10).map((row) => [row.orgId, row.stepId]), [
+    ["active", "invite_team"], ["active", "watch_signals"],
+  ]);
+  const steps = await checklist(ctx);
+  assert.ok(steps.find((step) => step.id === "watch_signals")?.done);
+  assert.ok(steps.find((step) => step.id === "invite_team")?.done);
+});
+
+test("a core workspace offers only usable record entry paths and needs no research provider", async () => {
+  const ctx = workspace();
+  const steps = await checklist(ctx);
+  const next = steps.find((step) => !step.skippable && !step.done);
+  assert.equal(next?.id, "add_records");
+  assert.equal(next?.href, "/dashboard/accounts");
+  assert.ok(!steps.some((step) => step.id === "research_accounts"));
+  assert.ok(!next?.completable);
+  await assert.rejects(onboarding.skipStep.handler(ctx, { stepId: "research_accounts" }));
+  await onboarding.skipStep.handler(ctx, { stepId: "connect_agent" });
+  assert.ok((await checklist(ctx)).find((step) => step.id === "connect_agent")?.done);
+  await ctx.db.patch("owner", { role: "manager" });
+  const rule = await ctx.db.insert("rolePermissions", { orgId: "org", role: "manager", rules: [{ object: "account", create: false }] });
+  const entry = async () => {
+    const step = (await onboarding.getSteps.handler(ctx, {})).find((s: { id: string }) => s.id === "add_records");
+    return step && { manual: step.entry.manual, csv: step.entry.csv };
+  };
+  assert.deepEqual(await entry(), { manual: false, csv: true });
+  await ctx.db.patch(rule, { rules: [{ object: "account", visibility: "own" }] });
+  assert.deepEqual(await entry(), { manual: true, csv: false });
+  await ctx.db.patch(rule, { rules: [{ object: "account", visibility: "own", fields: [{ apiName: "domain", level: "readOnly" }] }] });
+  assert.equal(await entry(), undefined);
+});
+
+test("single account and CSV writes earn durable workspace progress only after an account is saved", async () => {
+  const values = { name: "Atlas", domain: "atlas.example" };
+  for (const source of ["manual", "csv"]) {
+    const ctx = workspace();
+    const saved = async () => (await checklist(ctx)).find((step) => step.id === "add_records")?.done;
+    const write = (empty: boolean) => source === "manual"
+      ? handlers["records.ts"].upsert.handler(ctx, { object: "account", accounts: empty ? [] : [values], idempotencyKey: "first" })
+      : handlers["csvImports.ts"].writeBatch.handler(ctx, {
+        orgId: "org", userId: "owner", object: "account", importId: "first",
+        rows: empty ? [] : [{ row: 2, kind: "create", key: values.domain, values }],
+      });
+    if (source === "manual") await assert.rejects(write(true));
+    else await write(true);
+    assert.equal(await saved(), false);
+    await write(false);
+    await write(false);
+    const table = source === "manual" ? "fakeRecordAccounts" : "canonEntities";
+    assert.equal(ctx.db.rows(table).length, 1);
+    if (source === "manual") {
+      // A register-only account from before onboarding tracked writes.
+      await ctx.db.delete(ctx.db.rows("orgOnboardingSteps")[0]._id);
+      assert.equal(await saved(), true);
+      assert.equal(ctx.db.rows("orgOnboardingSteps").length, 0);
+      await write(false);
+    }
+    await ctx.db.delete(ctx.db.rows(table)[0]._id);
+    assert.equal(await saved(), true);
+    assert.equal(ctx.db.rows("orgOnboardingSteps").length, 1);
+  }
+});
+
+test("a saved plan still offers the first account until an import actually saves one", async () => {
+  const ctx = workspace();
+  await ctx.db.patch("org", { startingPlan });
+  const session = await ctx.db.insert("researchSessions", { claimedByOrgId: "org", importStatus: "failed", importedAccounts: 0 });
+  await ctx.db.insert("researchSessions", { claimedByOrgId: "other", importStatus: "done", importedAccounts: 12 });
+  const next = async () => (await checklist(ctx)).find((step) => !step.done && !step.skippable);
+  assert.equal((await next())?.id, "add_records");
+  assert.ok(!(await checklist(ctx)).some((step) => step.id === "triage_tam" && step.completable));
+  await ctx.db.patch(session, { importStatus: "done" });
+  assert.equal((await next())?.id, "add_records");
+  await ctx.db.patch(session, { importedAccounts: 1 });
+  assert.equal((await next())?.href, "/dashboard/accounts?segment=clinics");
+  assert.deepEqual((await ctx.db.get("org"))?.startingPlan, startingPlan);
+});
+
+test("a planned CRM opens and counts only the selected provider and never forwards an arbitrary URL", async () => {
+  const ctx = workspace();
+  await ctx.db.insert("integrations", { orgId: "org", provider: "hubspot", isActive: true });
+  const crm = async (href: string) => {
+    const tasks = startingPlan.tasks.map((task) => task.id === "connect_crm" ? { ...task, href } : task);
+    await ctx.db.patch("org", { startingPlan: { ...startingPlan, tasks } });
+    return (await checklist(ctx)).find((step) => step.id === "connect_crm");
+  };
+  const salesforce = "/dashboard/integrations?selected=salesforce";
+  const hubspot = "/dashboard/integrations?selected=hubspot";
+  assert.equal((await crm("/dashboard/integrations"))?.done, false, "an older Salesforce plan still needs Salesforce");
+  const selected = await crm(salesforce);
+  assert.equal(selected?.href, salesforce);
+  assert.equal(selected?.done, false);
+  assert.ok(!(await checklist(ctx, ["integrations"])).some((step) => step.id === "connect_crm"));
+  const connected = await crm(hubspot);
+  assert.equal(connected?.href, hubspot);
+  assert.equal(connected?.done, true);
+  assert.equal((await crm(salesforce + "&redirect=https://example.test"))?.href, "/dashboard/integrations");
+  assert.equal((await crm("https://example.test" + salesforce))?.href, "/dashboard/integrations");
+});
+
+test("plan links follow available pages, preserve the segment and count only completed account research and real CRM connections", async () => {
+  const ctx = workspace();
+  const { db } = ctx;
+  await db.patch("org", { startingPlan });
+  await db.insert("researchSessions", { claimedByOrgId: "org", importStatus: "done", importedAccounts: 1 });
+  await db.insert("integrations", { orgId: "org", provider: "stripe", isActive: true });
+  await db.insert("users", { ...owner, _id: "synced", clerkUserId: "salesforce:123" });
+  const before = await checklist(ctx);
+  assert.ok(!before.some((step) => step.id === "watch_signals" || step.id === "research_accounts"));
+  assert.equal(before.find((step) => step.id === "triage_tam")?.href, "/dashboard/accounts?segment=clinics");
+  assert.equal(before.find((step) => step.id === "connect_crm")?.done, false);
+  assert.equal(before.find((step) => step.id === "invite_team")?.done, false);
+  await db.insert("integrations", { orgId: "org", provider: "salesforce", isActive: true });
+  await db.insert("chatgptAuth", { userId: "owner", status: "connected" });
+  const run = { orgId: "org", scope: { entity: "account", filter: {} }, done: 1, answered: 1, status: "running" };
+  for (const status of ["failed", "cancelled", "running"]) await db.insert("researchRuns", { ...run, status });
+  const contactRun = await db.insert("researchRuns", { ...run, scope: { entity: "contact", scope: { ids: ["person"] } } });
+  await handlers["researchAgents.ts"].progressRun.handler(ctx, { runId: contactRun, set: { status: "done" } });
+  const unanswered = await db.insert("researchRuns", { ...run, answered: 0, unknown: 1 });
+  await handlers["researchAgents.ts"].stopForCredits.handler(ctx, { runId: unanswered, reason: "cap" });
+  const steps = await checklist(ctx);
+  const research = steps.find((step) => step.id === "research_accounts");
+  assert.equal(research?.href, "/dashboard/fields");
+  assert.equal(research?.skippable, true);
+  assert.equal(research?.done, false);
+  assert.ok(steps.find((step) => step.id === "connect_crm")?.done);
+  assert.ok(!(await checklist(ctx, ["accounts", "fields", "automations", "integrations"])).some((step) => startingPlan.tasks.some((t) => t.id === step.id)));
+  const runId = await db.insert("researchRuns", run);
+  await handlers["researchAgents.ts"].progressRun.handler(ctx, { runId, set: { status: "done" } });
+  await db.delete(runId);
+  assert.ok((await checklist(ctx)).find((step) => step.id === "research_accounts")?.done);
+  assert.deepEqual((await db.get("org"))?.startingPlan, startingPlan);
+});

@@ -137,6 +137,11 @@ export function fieldLevel(access: Access, object: string, apiName: string): Fie
   return permissionOf(access, object).fields[apiName] ?? "editable";
 }
 
+export function canReadDealMoney(access: Access): boolean {
+  const { read, fields } = permissionOf(access, "deal");
+  return read && fields.amount !== "hidden" && fields.currency !== "hidden";
+}
+
 /** The fields of `object` the caller may not see. */
 export function hiddenFields(access: Access, object: string): string[] {
   return Object.entries(permissionOf(access, object).fields).filter(([, l]) => l === "hidden").map(([f]) => f);

@@ -18,6 +18,7 @@ import { getCurrentUser, memberInOrg, requireUser, userBelongsToOrg } from "./li
 import { addNoLoginMember, MEMBER_EMAIL } from "./users";
 import { narrowsReads, refuseNarrowed } from "./lib/access";
 import { accessFor, requireUnrestricted } from "./permissions";
+import { markOnboardingStep } from "./onboarding";
 import { clientFor } from "./records";
 import { partyStores, partySyncHasBudget } from "./canon";
 import { insertDeal, saveDealEdit } from "./deals";
@@ -800,6 +801,7 @@ export const writeBatch = internalMutation({
   args: { orgId: v.id("organizations"), userId: v.id("users"), object: partyArg, importId: v.string(), rows: v.array(writeRow) },
   handler: async (ctx, a) => {
     const s = partyStores(ctx);
+    let accountSaved = false;
     const out = { created: 0, updated: 0, unchanged: 0, failed: [] as Array<{ row: number; message: string }>, unprocessed: [] as number[] };
     const { unprocessed } = await syncPartyBatch(a.rows, {
       hasBudget: () => partySyncHasBudget(ctx),
@@ -813,9 +815,13 @@ export const writeBatch = internalMutation({
         const problems = res.result.status === "invalid" ? res.result.errors : res.rejected;
         if (problems.length) out.failed.push({ row: row.row, message: problems.map((p) => p.message).join("; ") });
         else if (res.result.status === "unchanged") out.unchanged++;
-        else out[row.kind === "create" ? "created" : "updated"]++;
+        else {
+          if (a.object === "account" && res.result.status === "applied") accountSaved = true;
+          out[row.kind === "create" ? "created" : "updated"]++;
+        }
       },
     });
+    if (accountSaved) await markOnboardingStep(ctx, a.orgId, "add_records");
     out.unprocessed = unprocessed.map((r) => r.row);
     return out;
   },

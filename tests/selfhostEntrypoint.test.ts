@@ -1,18 +1,24 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
+import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import {
   chownRecursive,
   convexCliEnv,
+  convexFunctionEnvChanges,
   finalizeStartup,
   nextEnv,
   recordServiceEnv,
   resolveInternalUrl,
   workerdEnv,
 } from "../scripts/selfhost/entrypoint.mjs";
+import { startAuthDiscovery } from "../scripts/selfhost/convexAuth.mjs";
 import { checkHealth } from "../scripts/selfhost/health.mjs";
 import { backendEnv } from "../scripts/selfhost/platform.mjs";
 import { requiresClerkPublishableKey } from "../scripts/start-standalone.mjs";
@@ -28,6 +34,8 @@ const FULL_ENV: Record<string, string> = {
   CONVEX_CLOUD_ORIGIN: "https://crm.example.com/convex",
   CONVEX_SITE_ORIGIN: "https://crm.example.com/convex-site",
   CANON_AUTH: "local",
+  JWT_PRIVATE_KEY: "convex-auth-key",
+  JWKS: "convex-auth-jwks",
   CANON_SETUP_CODE: "ABCDE-FGHIJ-KLMNO",
   CANON_SERVICE_JWT_PRIVATE_KEY: `-----BEGIN ${"PRIVATE"} KEY-----\nsecret\n-----END ${"PRIVATE"} KEY-----`,
   CANON_SERVICE_JWT_ISSUER: "https://crm.example.com/service",
@@ -124,6 +132,9 @@ test("per-process env allowlists isolate secrets across record-service, Next, wo
   }
 
   const cli = convexCliEnv(FULL_ENV);
+  for (const child of [records, next, workerd, convex, cli]) {
+    assert.equal("JWT_PRIVATE_KEY" in child || "JWKS" in child, false);
+  }
   assert.equal(cli.CONVEX_SELF_HOSTED_URL, "http://127.0.0.1:3210");
   assert.equal(cli.CONVEX_SELF_HOSTED_ADMIN_KEY, FULL_ENV.CONVEX_SELF_HOSTED_ADMIN_KEY);
   for (const forbidden of [
@@ -307,11 +318,112 @@ test("start-standalone exempts CANON_AUTH=convex and CANON_AUTH=local from requi
   }
 });
 
+const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const operator = {
+  JWT_PRIVATE_KEY: privateKey.export({ type: "pkcs8", format: "pem" }).toString().trim(),
+  JWKS: JSON.stringify({ keys: [{ ...publicKey.export({ format: "jwk" }), use: "sig", alg: "RS256" }] }),
+};
+
+async function boot(input: Record<string, string>, saved: Record<string, string> = {}) {
+  const changes = await convexFunctionEnvChanges(new Set(["CANON_AUTH"]), {
+    CANON_AUTH: "convex", SITE_URL: FULL_ENV.SITE_URL, ...input,
+  }, FULL_ENV.CANON_SETUP_CODE, async (url, init) => {
+    assert.equal(url, "http://127.0.0.1:3210/api/query");
+    const { args: { name } } = JSON.parse(String(init?.body));
+    assert.ok(name === "JWT_PRIVATE_KEY" || name === "JWKS");
+    return Response.json({ status: "success", value: name in saved ? { name, value: saved[name] } : null });
+  });
+  return Object.fromEntries(changes.map(({ name, value }) => [name, value]));
+}
+
+test("Convex Auth can sign with the operator's keys even when no function source names them", async () => {
+  const values = await boot({ ...operator, JWT_PRIVATE_KEY: operator.JWT_PRIVATE_KEY.replace(/\n/g, "\\n") });
+  assert.ok(values.JWT_PRIVATE_KEY && values.JWKS, "missing Convex Auth signing pair");
+  const [published] = JSON.parse(values.JWKS).keys;
+  assert.deepEqual(Object.keys(published).sort(), ["alg", "e", "kty", "n", "use"]);
+  assert.ok(createPublicKey({ key: published, format: "jwk" }).equals(publicKey));
+  const message = Buffer.from("owner session");
+  assert.ok(verify("sha256", message, publicKey, sign("sha256", message, values.JWT_PRIVATE_KEY)));
+  const adopted = await boot({}, {
+    JWT_PRIVATE_KEY: operator.JWT_PRIVATE_KEY.replace(/\n/g, " "),
+    JWKS: JSON.stringify({ keys: [{ ...publicKey.export({ format: "jwk" }), use: "sig" }] }),
+  });
+  assert.ok(adopted.JWT_PRIVATE_KEY === values.JWT_PRIVATE_KEY && adopted.JWKS === values.JWKS);
+});
+
+test("a fresh backend keeps its own Convex Auth key across restarts", async () => {
+  const env = { CANON_SERVICE_JWT_PRIVATE_KEY: operator.JWT_PRIVATE_KEY };
+  const first = await boot(env);
+  assert.ok(first.JWT_PRIVATE_KEY && first.JWKS);
+  assert.ok(!createPublicKey(first.JWT_PRIVATE_KEY).equals(publicKey));
+  const signature = sign("sha256", Buffer.from("owner"), first.JWT_PRIVATE_KEY);
+  const next = await boot(env, { JWT_PRIVATE_KEY: first.JWT_PRIVATE_KEY, JWKS: first.JWKS });
+  assert.ok(next.JWT_PRIVATE_KEY === first.JWT_PRIVATE_KEY && next.JWKS === first.JWKS);
+  const key = createPublicKey({ key: JSON.parse(next.JWKS).keys[0], format: "jwk" });
+  assert.ok(verify("sha256", Buffer.from("owner"), key, signature));
+});
+
+test("invalid or unreadable Convex Auth keys stop startup without exposing or replacing credentials", async () => {
+  const wrong = generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey.export({ format: "jwk" });
+  const invalid: Record<string, string>[] = [
+    { JWT_PRIVATE_KEY: operator.JWT_PRIVATE_KEY },
+    { JWKS: operator.JWKS },
+    { ...operator, JWT_PRIVATE_KEY: "sensitive-input" },
+    { ...operator, JWT_PRIVATE_KEY: operator.JWT_PRIVATE_KEY.replace("\n-----END", "AAAA\n-----END") },
+    { ...operator, JWKS: "sensitive-input" },
+    { ...operator, JWKS: JSON.stringify({ keys: [wrong] }) },
+    { ...operator, JWKS: JSON.stringify({ keys: [privateKey.export({ format: "jwk" })] }) },
+    { ...operator, JWKS: JSON.stringify({ keys: [{ ...publicKey.export({ format: "jwk" }), alg: "RS512" }] }) },
+    { ...operator, CANON_SERVICE_JWT_PRIVATE_KEY: operator.JWT_PRIVATE_KEY },
+  ];
+  const safe = (error: unknown) => error instanceof Error &&
+    /JWT_PRIVATE_KEY|JWKS/.test(error.message) && !/sensitive-input|BEGIN PRIVATE/.test(error.message);
+  for (const input of invalid) await assert.rejects(boot(input, operator), safe);
+  await assert.rejects(boot({}, { JWKS: operator.JWKS }), safe);
+  for (const response of [new Response("sensitive-input", { status: 500 }), new Response("sensitive-input"), Response.json({})]) {
+    await assert.rejects(convexFunctionEnvChanges(new Set(), { CANON_AUTH: "convex" }, "", async () => response.clone()), safe);
+  }
+});
+
+test("only Convex Auth discovery can reach HTTP actions through a loopback port mapped by Docker", async (t) => {
+  const upstream = createServer((req, res) => {
+    res.end(JSON.stringify({ path: req.url, auth: req.headers.authorization, cookie: req.headers.cookie }));
+  });
+  await once(upstream.listen(0, "127.0.0.1"), "listening");
+  t.after(() => { upstream.close(); });
+  const backend = "http://127.0.0.1:" + (upstream.address() as AddressInfo).port;
+  const probe = createServer();
+  await once(probe.listen(0, "127.0.0.1"), "listening");
+  const port = (probe.address() as AddressInfo).port;
+  await once(probe.close(), "close");
+  const issuer = "http://127.0.0.1:" + port + "/convex-site";
+  const env = { CANON_AUTH: "convex", CONVEX_SITE_ORIGIN: issuer, PORT: "3000" };
+  const listener = await startAuthDiscovery(env, backend);
+  assert.ok(listener);
+  t.after(() => { listener.close(); });
+  assert.equal((listener.address() as AddressInfo).address, "127.0.0.1");
+  await assert.rejects(startAuthDiscovery(env, backend), /EADDRINUSE/);
+  for (const path of ["/.well-known/openid-configuration", "/.well-known/jwks.json"]) {
+    const response = await fetch(issuer + path, { headers: { authorization: "secret", cookie: "session=private" } });
+    assert.deepEqual(await response.json(), { path });
+  }
+  assert.equal((await fetch(issuer + "/api/auth/signin")).status, 404);
+  assert.equal((await fetch(issuer + "/.well-known/jwks.json?other")).status, 404);
+  assert.equal((await fetch(issuer + "/.well-known/jwks.json", { method: "POST" })).status, 404);
+  for (const other of [
+    { CANON_AUTH: "local" }, { CANON_AUTH: "clerk" }, { PORT: String(port) },
+    { CONVEX_SITE_ORIGIN: backend }, { CONVEX_SITE_ORIGIN: "https://crm.example.com/convex-site" },
+  ]) {
+    assert.equal(await startAuthDiscovery({ ...env, ...other }, backend), undefined);
+  }
+  await assert.rejects(startAuthDiscovery({ ...env, CONVEX_SITE_ORIGIN: "http://localhost:3211/convex-site" }, backend), /SITE_URL/);
+});
+
 test("function env sends setup code only to Convex Auth and clears stale values in local mode", async () => {
-  const { convexFunctionEnvChanges } = await import("../scripts/selfhost/entrypoint.mjs");
   for (const mode of ["local", "convex", "clerk"]) for (const code of [FULL_ENV.CANON_SETUP_CODE, "GENER-ATED2-CODE3"]) {
-    const env = { ...FULL_ENV, CANON_AUTH: mode };
-    const changes = convexFunctionEnvChanges(new Set(["CANON_AUTH", "CANON_SETUP_CODE"]), env, code);
+    const env = { ...operator, CANON_AUTH: mode, CANON_SETUP_CODE: FULL_ENV.CANON_SETUP_CODE };
+    const changes = await convexFunctionEnvChanges(new Set(["CANON_AUTH", "CANON_SETUP_CODE", "JWT_PRIVATE_KEY", "JWKS"]), env, code);
+    assert.equal(changes.filter(({ name }) => name === "JWT_PRIVATE_KEY" || name === "JWKS").length, mode === "convex" ? 2 : 0);
     assert.deepEqual(changes.find((c: { name: string }) => c.name === "CANON_SETUP_CODE"), mode === "convex" ? { name: "CANON_SETUP_CODE", value: code } : { name: "CANON_SETUP_CODE" });
     assert.equal(recordServiceEnv(env).CANON_SETUP_CODE, undefined);
     assert.equal(workerdEnv(env).CANON_SETUP_CODE, undefined);

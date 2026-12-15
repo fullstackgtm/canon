@@ -3,9 +3,9 @@
   "catalog": "beta",
   "visibility": "open",
   "id": "@canon/sequences",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "title": "Sequences",
-  "description": "Multi-step outreach from your own Gmail, LinkedIn and calls: steps on a schedule, A/B variants on emails, and a rep's task inbox. Canon does the sending, inside each sender's limits; a reply, bounce, unsubscribe, booked meeting or new deal stops the contact's sequence.",
+  "description": "Schedule tasks for reps. Reps send messages themselves, and replies don't stop follow-ups.",
   "author": {
     "org": "canon"
   },
@@ -2082,7 +2082,7 @@
             "rep"
           ],
           "agent": "human",
-          "reason": "Launching starts the steps for everyone enrolled, as the sequence's senders.",
+          "reason": "A person must approve the task schedule for everyone enrolled.",
           "guards": [
             {
               "when": {
@@ -2126,7 +2126,7 @@
                 },
                 "atMost": 0
               },
-              "message": "Automatic email and LinkedIn steps send once Canon's outbox lands. Until then, use manual email, call, LinkedIn task and task steps."
+              "message": "Automatic steps block launch. In Steps, change Automatic email to Manual email. For a LinkedIn invite or message, choose LinkedIn task."
             }
           ],
           "dirties": [
@@ -2243,7 +2243,7 @@
             "rep"
           ],
           "agent": "human",
-          "reason": "Resuming sends messages as the rep's senders.",
+          "reason": "Only a person can restart tasks for this contact.",
           "dirties": [
             {
               "job": "advance",
@@ -2579,7 +2579,7 @@
       "returns": "value"
     },
     "timeline": {
-      "label": "When each step goes out",
+      "label": "Preview task dates",
       "roles": [
         "admin",
         "manager",
@@ -2629,18 +2629,19 @@
       "result": {
         "kind": "table",
         "rows": "rows",
-        "empty": "Add a step to see when it goes out.",
+        "empty": "Add a step to preview its due date.",
         "columns": [
           {
             "label": "Step",
             "value": "{$row.n|number}. {$row.kind}"
           },
           {
-            "label": "Goes out",
-            "value": "{$row.day|date}"
+            "label": "Estimated due date",
+            "value": "{$row.day|date}",
+            "empty": "Launch blocked"
           },
           {
-            "label": "Who does it",
+            "label": "Action",
             "value": "{$row.who}"
           }
         ]
@@ -3164,7 +3165,7 @@
         {
           "c": "header",
           "title": "Tasks",
-          "subtitle": "The calls, emails and other steps your sequences have due, oldest first."
+          "subtitle": "Send emails and LinkedIn messages yourself, then mark the task Done. If someone replies, choose Finish on the sequence's People tab to stop their follow-ups."
         },
         {
           "c": "banner",
@@ -3183,7 +3184,7 @@
         {
           "c": "table",
           "from": "tasks",
-          "empty": "Nothing due. Tasks appear when a sequence reaches a step you do.",
+          "empty": "No open tasks. To plan a follow-up, open the Sequences tab and choose New sequence.",
           "search": [
             "contactName"
           ],
@@ -3359,20 +3360,30 @@
         {
           "c": "header",
           "title": "Sequences",
-          "subtitle": "Steps your reps' contacts move through, sent from their own Gmail and LinkedIn.",
+          "subtitle": "Launch schedules tasks for reps. Reps make the calls and send each email or LinkedIn message themselves.",
           "actions": [
             {
               "op": "sequences.create",
               "label": "New sequence",
               "then": "sequences/:key",
               "initial": {
-                "intervalType": "schedule_days",
-                "dailyNewPerSender": 10,
-                "addPolicy": "once",
-                "contactLatencyDays": 0,
-                "stopOnMeeting": true,
-                "stopOnOpenDeal": true
-              }
+                "intervalType": "schedule_days"
+              },
+              "fields": [
+                {
+                  "field": "name",
+                  "label": "Name"
+                },
+                {
+                  "field": "schedule",
+                  "label": "Schedule",
+                  "help": "Leave blank to use weekdays from 8 AM to 5 PM New York time."
+                },
+                {
+                  "field": "intervalType",
+                  "label": "Count delays in"
+                }
+              ]
             }
           ]
         },
@@ -3380,7 +3391,7 @@
           "c": "table",
           "from": "sequences",
           "rowLink": "sequences/:key",
-          "empty": "No sequences yet.",
+          "empty": "Choose New sequence, give it a name, then add your first task.",
           "search": [
             "name"
           ],
@@ -3491,7 +3502,8 @@
             {
               "transition": "launch",
               "machine": "sequence",
-              "target": "sequence"
+              "target": "sequence",
+              "toast": "Sequence launched. Reps can find each step in Tasks when it's due."
             },
             {
               "transition": "pause",
@@ -3513,7 +3525,7 @@
         {
           "c": "banner",
           "tone": "warn",
-          "text": "Paused: no new tasks or sends.",
+          "text": "Paused. No new tasks appear until you launch again.",
           "when": {
             "bind": "sequence",
             "field": "status",
@@ -3525,7 +3537,7 @@
         {
           "c": "banner",
           "tone": "info",
-          "text": "Draft: build the steps and settings, add people, then Launch. Steps a rep does (calls, tasks, LinkedIn tasks, manual emails) run now; automatic email and LinkedIn steps come with Canon's outbox.",
+          "text": "Add a step. On a person's record, choose Add to a sequence and select this draft. Return here and choose Launch. Review the recipients, then select Approve launch. This schedules tasks without sending messages.",
           "when": {
             "bind": "sequence",
             "field": "status",
@@ -3544,7 +3556,51 @@
               "body": [
                 {
                   "c": "header",
-                  "title": "Steps"
+                  "title": "Steps",
+                  "subtitle": "The preview assumes you start now and complete each task on its due date.",
+                  "actions": [
+                    {
+                      "op": "steps.create",
+                      "parent": {
+                        "route": "key"
+                      },
+                      "initial": {
+                        "delayDays": 0,
+                        "kind": "task"
+                      },
+                      "fields": [
+                        {
+                          "field": "kind",
+                          "label": "Kind",
+                          "hide": [
+                            "auto_email",
+                            "linkedin_invite",
+                            "linkedin_message"
+                          ],
+                          "help": "Manual email requires an email address that Canon marks valid. The rep sends it."
+                        },
+                        {
+                          "field": "delayDays",
+                          "label": "Delay in days",
+                          "help": "Use 0 for the first available day. Later steps count from the day the rep completes or skips the previous task."
+                        },
+                        {
+                          "field": "note",
+                          "label": "Note for the rep"
+                        },
+                        {
+                          "field": "priority",
+                          "label": "Priority"
+                        },
+                        {
+                          "field": "variants",
+                          "label": "Manual email variants",
+                          "help": "Optional drafts for launch review. For sender variables, add a mailbox in Settings. Reps send the email themselves."
+                        }
+                      ],
+                      "label": "Add step"
+                    }
+                  ]
                 },
                 {
                   "c": "flow",
@@ -3552,7 +3608,7 @@
                   "title": "{$row.kind}",
                   "action": "after {$row.delayDays|number} days",
                   "card": "{$row.note}",
-                  "empty": "No steps yet. Add one below.",
+                  "empty": "Start with a Task. Add a note to tell the rep what to do.",
                   "details": [
                     {
                       "label": "Kind",
@@ -3560,7 +3616,7 @@
                     },
                     {
                       "label": "Wait",
-                      "value": "{$row.delayDays|number} days after the step before"
+                      "value": "{$row.delayDays|number} days"
                     },
                     {
                       "label": "Note",
@@ -3604,7 +3660,92 @@
                     {
                       "op": "steps.update",
                       "label": "Edit",
-                      "aria": "Edit the {$row.kind} step"
+                      "aria": "Edit the {$row.kind} step",
+                      "when": {
+                        "field": "kind",
+                        "in": [
+                          "manual_email",
+                          "linkedin_task",
+                          "call",
+                          "task"
+                        ]
+                      },
+                      "fields": [
+                        {
+                          "field": "position",
+                          "label": "Order"
+                        },
+                        {
+                          "field": "kind",
+                          "label": "Kind",
+                          "hide": [
+                            "auto_email",
+                            "linkedin_invite",
+                            "linkedin_message"
+                          ],
+                          "help": "Manual email requires an email address that Canon marks valid. The rep sends it."
+                        },
+                        {
+                          "field": "delayDays",
+                          "label": "Delay in days"
+                        },
+                        {
+                          "field": "note",
+                          "label": "Note for the rep"
+                        },
+                        {
+                          "field": "priority",
+                          "label": "Priority"
+                        },
+                        {
+                          "field": "variants",
+                          "label": "Manual email variants",
+                          "help": "Optional drafts for launch review. For sender variables, add a mailbox in Settings. Reps send the email themselves."
+                        }
+                      ]
+                    },
+                    {
+                      "op": "steps.update",
+                      "label": "Edit",
+                      "aria": "Edit the {$row.kind} step",
+                      "when": {
+                        "field": "kind",
+                        "in": [
+                          "auto_email",
+                          "linkedin_invite",
+                          "linkedin_message"
+                        ]
+                      },
+                      "dialog": {
+                        "description": "This step blocks launch. Change Automatic email to Manual email, or a LinkedIn invite or message to LinkedIn task."
+                      },
+                      "fields": [
+                        {
+                          "field": "position",
+                          "label": "Order"
+                        },
+                        {
+                          "field": "kind",
+                          "label": "Kind"
+                        },
+                        {
+                          "field": "delayDays",
+                          "label": "Delay in days"
+                        },
+                        {
+                          "field": "note",
+                          "label": "Note for the rep"
+                        },
+                        {
+                          "field": "priority",
+                          "label": "Priority"
+                        },
+                        {
+                          "field": "variants",
+                          "label": "Email variants",
+                          "help": "Choose Manual email to keep your drafts. The rep sends the email."
+                        }
+                      ]
                     },
                     {
                       "op": "steps.delete",
@@ -3614,49 +3755,11 @@
                   ]
                 },
                 {
-                  "c": "form",
-                  "op": "steps.create",
-                  "parent": {
-                    "route": "key"
-                  },
-                  "submit": "Add step",
-                  "initial": {
-                    "delayDays": 2,
-                    "kind": "auto_email"
-                  },
-                  "fields": [
-                    {
-                      "field": "kind",
-                      "label": "Kind"
-                    },
-                    {
-                      "field": "delayDays",
-                      "label": "Days after the step before"
-                    },
-                    {
-                      "field": "thread",
-                      "label": "Reply in the first email's thread"
-                    },
-                    {
-                      "field": "variants",
-                      "label": "Email variants"
-                    },
-                    {
-                      "field": "note",
-                      "label": "Note for the rep"
-                    },
-                    {
-                      "field": "priority",
-                      "label": "Priority"
-                    }
-                  ]
-                },
-                {
                   "c": "actions",
                   "items": [
                     {
                       "call": "timeline",
-                      "label": "When each step goes out",
+                      "label": "Preview task dates",
                       "args": {
                         "sequence": {
                           "route": "key"
@@ -3707,7 +3810,7 @@
                 {
                   "c": "table",
                   "from": "enrollments",
-                  "empty": "No one is enrolled yet.",
+                  "empty": "On a person's record, choose Add to a sequence. For an audience, choose Add people here, review the counts, then select Enroll them.",
                   "search": [
                     "contactName"
                   ],
@@ -3854,7 +3957,8 @@
                     },
                     {
                       "field": "schedule",
-                      "label": "Schedule"
+                      "label": "Schedule",
+                      "help": "Leave blank to use weekdays from 8 AM to 5 PM New York time."
                     },
                     {
                       "field": "intervalType",
@@ -3862,35 +3966,8 @@
                     },
                     {
                       "field": "senders",
-                      "label": "Senders"
-                    },
-                    {
-                      "field": "dailyNewPerSender",
-                      "label": "First emails per sender a day"
-                    },
-                    {
-                      "field": "maxAddsPerDay",
-                      "label": "Most people added a day"
-                    },
-                    {
-                      "field": "maxActivePerRep",
-                      "label": "Most active people per rep"
-                    },
-                    {
-                      "field": "addPolicy",
-                      "label": "Add a person"
-                    },
-                    {
-                      "field": "contactLatencyDays",
-                      "label": "Days since last contacted"
-                    },
-                    {
-                      "field": "stopOnMeeting",
-                      "label": "Stop on a booked meeting"
-                    },
-                    {
-                      "field": "stopOnOpenDeal",
-                      "label": "Stop when they join an open deal"
+                      "label": "Sender variables for Manual email",
+                      "help": "Optional. Choose Gmail and enter the linked mailbox's Canon ID in Sender. An email address alone won't fill sender variables. You can also write your signature directly in the draft."
                     }
                   ]
                 }
@@ -3988,7 +4065,7 @@
         {
           "c": "header",
           "title": "Schedules",
-          "subtitle": "The days and hours sends go out, in the sender's time zone.",
+          "subtitle": "Choose which days count toward task delays and when the workday starts and ends.",
           "actions": [
             {
               "op": "schedules.create",
@@ -3997,7 +4074,35 @@
                 "start": "08:00",
                 "end": "17:00",
                 "timeZone": "America/New_York"
-              }
+              },
+              "fields": [
+                {
+                  "field": "name",
+                  "label": "Name"
+                },
+                {
+                  "field": "days",
+                  "label": "Days"
+                },
+                {
+                  "field": "start",
+                  "label": "From",
+                  "help": "HH:MM in this schedule's time zone"
+                },
+                {
+                  "field": "end",
+                  "label": "To"
+                },
+                {
+                  "field": "timeZone",
+                  "label": "Time zone"
+                },
+                {
+                  "field": "holidays",
+                  "label": "Holidays",
+                  "help": "Dates to skip, YYYY-MM-DD"
+                }
+              ]
             }
           ]
         },
@@ -4027,7 +4132,35 @@
             {
               "op": "schedules.update",
               "label": "Edit",
-              "aria": "Edit {$row.name}"
+              "aria": "Edit {$row.name}",
+              "fields": [
+                {
+                  "field": "name",
+                  "label": "Name"
+                },
+                {
+                  "field": "days",
+                  "label": "Days"
+                },
+                {
+                  "field": "start",
+                  "label": "From",
+                  "help": "HH:MM in this schedule's time zone"
+                },
+                {
+                  "field": "end",
+                  "label": "To"
+                },
+                {
+                  "field": "timeZone",
+                  "label": "Time zone"
+                },
+                {
+                  "field": "holidays",
+                  "label": "Holidays",
+                  "help": "Dates to skip, YYYY-MM-DD"
+                }
+              ]
             }
           ]
         }

@@ -1,47 +1,118 @@
 "use client";
 
-import { useQuery } from "convex/react";
+import { useEffect, useState } from "react";
+import { useAction, useQuery } from "convex/react";
+import type { FunctionReturnType } from "convex/server";
 import type { OnboardingStep } from "@/components/shell/onboarding-checklist";
+import type { NavItem } from "@/components/shell/nav";
 import { useOrigin } from "@/components/shell/agent-onboarding";
-import { starterPrompt, stepPrompt } from "@/lib/agentOnboarding";
+import { useNav } from "@/components/shell/use-nav-sections";
+import { mcpUrl, selfHostedStarterPrompt, stepPrompt } from "@/lib/agentOnboarding";
+import { CONVEX_AUTH, LOCAL_AUTH } from "@/lib/authMode";
 import { api } from "../../convex/_generated/api";
 
-const STEP_META: Record<string, { label: string; href?: string; skippable?: boolean }> = {
-  connect_agent: { label: "Connect your agent", skippable: true },
-  review_icp: { label: "Review your ideal customers", href: "/dashboard/icps" },
-  research_accounts: { label: "Research accounts and people", href: "/dashboard/accounts" },
-  connect_crm: { label: "Connect your CRM", href: "/dashboard/integrations", skippable: true },
-  invite_team: { label: "Invite your team", href: "/dashboard/settings/team", skippable: true },
+type Steps = FunctionReturnType<typeof api.onboarding.getSteps>;
+const LABELS: Record<Steps[number]["id"], string> = {
+  add_records: "Add your first account",
+  review_icp: "Review your ideal customers",
+  triage_tam: "Choose your first accounts",
+  watch_signals: "Watch your accounts for signals",
+  research_accounts: "Research accounts with AI fields",
+  connect_agent: "Connect your agent",
+  connect_crm: "Connect your CRM",
+  invite_team: "Invite your team",
 };
 
-/** Onboarding checklist state, backed by `api.onboarding.getSteps`. */
+function entryHint({ manual, csv }: { manual: boolean; csv: boolean }) {
+  if (!manual) return "Choose Import CSV.";
+  return csv ? "Choose Add records → One record, or Import CSV." : "Choose Add records → One record.";
+}
+
+function connectionPrompt(origin: string) {
+  if (LOCAL_AUTH || CONVEX_AUTH) return selfHostedStarterPrompt(origin);
+  return `Connect to Canon at ${mcpUrl(origin)} using MCP with OAuth. Give me the sign-in link if needed. Call canon_whoami and confirm which workspace I'm connected to. Ask before making changes.`;
+}
+
+/** A register-only account can predate checklist marks. Never carry its count into another workspace. */
+function useExistingAccounts(scope?: string) {
+  const count = useAction(api.records.count);
+  const [result, setResult] = useState<{ scope: string; present: boolean | null }>();
+  useEffect(() => {
+    if (!scope) return;
+    let current = true;
+    void count({ filter: {} }).then(
+      ({ total }) => { if (current) setResult({ scope, present: total > 0 }); },
+      () => { if (current) setResult({ scope, present: null }); },
+    );
+    return () => { current = false; };
+  }, [count, scope]);
+  return !scope ? false : result?.scope === scope ? result.present : undefined;
+}
+
 export function useOnboardingSteps(): OnboardingStep[] {
   const steps = useQuery(api.onboarding.getSteps, {});
-  const plan = useQuery(api.onboarding.getStartingPlan, {});
   const agent = useQuery(api.agentConnections.mine, {});
-  const domain = agent?.domain ?? null;
+  const permissions = useQuery(api.permissions.mine);
   const origin = useOrigin();
-  // Nothing while loading, so a finished workspace never flashes the checklist.
-  if (!steps || plan === undefined) return [];
+  const { sections, tools, home } = useNav();
+  const items = [...sections.flatMap((section) => section.items), ...(tools?.items ?? [])];
+  const writable = permissions && !permissions.preview;
+  const entry = steps?.find((step) => step.entry && !step.done)?.entry;
+  const hasAccounts = useExistingAccounts(writable && home && items.some((item) => item.href === "/dashboard/accounts") ? entry?.scope : undefined);
+  if (!writable || !steps?.length || !home || hasAccounts === undefined) return [];
+  return checklistSteps({ steps, agent, origin, items, hasAccounts });
+}
 
-  const defaults = steps
-    .filter((step) => step.id in STEP_META)
-    .map((step) => ({
-      id: step.id,
-      ...STEP_META[step.id],
-      prompt: (step.id === "connect_agent" ? starterPrompt(origin, domain) : agent?.connected ? stepPrompt(step.id, domain) : null) ?? undefined,
-      done: step.done,
-    }));
-  const planned = (plan?.tasks ?? []).map((task) => ({
-    ...task,
-    prompt: defaults.find((step) => step.id === task.id)?.prompt,
-    done: steps.some((step) => step.id === task.id && step.done),
-    completable: true,
-  }));
-  const remaining = defaults.filter((step) => !planned.some((task) => task.id === step.id));
-  return [
-    ...planned,
-    ...remaining.filter((step) => !step.skippable && !plan),
-    ...remaining.filter((step) => step.skippable),
-  ];
+export function checklistSteps({ steps, agent, origin, items, hasAccounts }: {
+  steps: Steps;
+  agent: FunctionReturnType<typeof api.agentConnections.mine> | undefined;
+  origin: string;
+  items: Pick<NavItem, "id" | "href">[];
+  hasAccounts: boolean | null;
+}): OnboardingStep[] {
+  const visible = (href: string) => items.some((item) => item.href === href);
+  const accounts = visible("/dashboard/accounts");
+  const links = {
+    add_records: accounts && "/dashboard/accounts",
+    review_icp: items.find((item) => item.id === "icps")?.href,
+    triage_tam: accounts && "/dashboard/accounts",
+    watch_signals: visible("/dashboard/automations") && "/dashboard/automations#signals",
+    research_accounts: visible("/dashboard/fields") && "/dashboard/fields",
+    connect_agent: undefined,
+    connect_crm: visible("/dashboard/integrations") && "/dashboard/integrations",
+    invite_team: visible("/dashboard/settings") && "/dashboard/settings/team",
+  };
+
+  const result: OnboardingStep[] = [];
+  const needsAccount = hasAccounts === false && steps.some((step) => step.entry && !step.done);
+  for (const { id, done, skippable, entry, task, crmProvider } of steps) {
+    // A previous backend returns unfiltered steps without the permission-aware action flags.
+    if (typeof skippable !== "boolean") continue;
+    // A saved plan needs the entry link only while its workspace is empty.
+    if (entry?.planned && (done || hasAccounts)) continue;
+    if (id === "triage_tam" && !done && needsAccount) continue;
+    let href = links[id];
+    if (id !== "connect_agent" && !href) continue;
+    let label = task?.label ?? LABELS[id];
+    if (entry && hasAccounts === null) label = "Add an account";
+    if (id === "research_accounts") label = LABELS[id]; // AI fields opens without the saved segment.
+    if (id === "connect_crm") {
+      label = LABELS[id];
+      if (crmProvider === "salesforce" || crmProvider === "hubspot") {
+        href = `/dashboard/integrations?selected=${crmProvider}`;
+        label = crmProvider === "salesforce" ? "Connect Salesforce" : "Connect HubSpot";
+      }
+    }
+    if (id === "triage_tam" && task && /^\/dashboard\/accounts\?segment=[^&#]+$/.test(task.href)) href = task.href;
+
+    const prompt = id === "connect_agent" ? connectionPrompt(origin)
+      : id === "research_accounts" && agent?.connected ? stepPrompt(id, agent.domain) : null;
+    result.push({
+      id, label,
+      href: href || undefined, done: done || (id === "add_records" && hasAccounts === true), skippable,
+      hint: entry ? entryHint(entry) : undefined,
+      prompt: prompt ?? undefined, completable: Boolean(task && !skippable),
+    });
+  }
+  return result;
 }

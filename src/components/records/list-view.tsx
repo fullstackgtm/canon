@@ -38,7 +38,7 @@ import { ExportView } from "./list-export";
 import { useObjectList, type ListedObject, type Save } from "./use-object-list";
 import { DealCreateDialog } from "./deal-create";
 import { useLookupTitles } from "./lookup-field";
-import { useWorkspaceMoney, type Money } from "./money";
+import { dealAmountText, useWorkspaceMoney, type Money } from "./money";
 import { RecordLink, RecordQuickView, rememberSaved, useRecordInspection, useRecordsSaved } from "./record-context";
 import { recordHref } from "./record-target";
 export { recordHref } from "./record-target";
@@ -273,7 +273,6 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
   const pipelines = useQuery(api.pipelines.list, object === "deal" ? {} : "skip");
   const bin = url.bin === "1";
   const [spec, setSpec] = useState<Spec>(() => defaultSpec(desc));
-  const stageTotals = useQuery(api.pipelines.totals, object === "deal" && spec.layout === "board" ? {} : "skip");
   const [dirty, setDirty] = useState(false);
   // Counts specs loaded from outside the filter bar, so its typed drafts reset then and only then.
   const [specLoads, setSpecLoads] = useState(0);
@@ -376,6 +375,7 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
   const groupKind = tableGroup ? groupKeyKind(def, tableGroup.field) : null;
   // A deal board grouped by stage shows one pipeline: its stages in order, and "No stage" on the default.
   const pipeline = groupBy?.apiName === "stage" ? pipelines?.find((p) => (p.id ?? "") === url.pipeline) ?? pipelines?.[0] : undefined;
+  const stageTotals = useQuery(api.pipelines.totals, board && pipeline && !listFilter.length ? {} : "skip");
   const pipelineColumns = pipeline && [
     ...pipeline.stages.map((s) => ({ value: s.value, label: s.active ? s.label : `${s.label} (inactive)`, accepts: s.active })),
     ...(pipeline.isDefault ? [{ value: "", label: "No stage", accepts: true }] : []),
@@ -390,13 +390,14 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
   // What decides membership and order, as use-object-list watches it.
   const watch = useMemo(() => {
     const names = [...filter.map((f) => f.field), spec.sort?.field ?? "updatedAt"];
+    if (object === "deal" && (board || grouped)) names.push("amount", "currency");
     return [...new Set(names.flatMap((n) => {
       const col = columns.get(n);
       if (!col) return [];
       if (col.fieldId) return [col.fieldId as string];
       return col.column === "updated_at" ? ["$updatedAt"] : col.column === "created_at" ? ["$createdAt"] : col.column === "title" ? ["$title"] : [];
     }))];
-  }, [filter, spec.sort, columns]);
+  }, [filter, spec.sort, columns, object, board, grouped]);
   const { rows, total, hasMore, loadMore, loadingMore, reload, error, hide } = useObjectList(listQuery, { watch });
   const onCreated = (saves: Save[]) => {
     setCreating(false);
@@ -441,10 +442,12 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
       if (!f) return "";
       const value = r.values[f.fieldId];
       if (f.type === "lookup" && typeof value === "string") return titles[value] ?? value;
+      if (related.relation.object === "deal" && related.field === "amount") return dealAmountText(value, r.values.currency, money);
       return formatValue(f, value as CellValue, team, related.relation.object === "deal" && typeof r.values.currency === "string" ? { ...money, currency: r.values.currency } : money);
     }).filter(Boolean).join("; ");
     const value = f ? row.values[f.fieldId] : null;
     if (f?.type === "lookup" && typeof value === "string") return titles[value] ?? value;
+    if (object === "deal" && name === "amount") return dealAmountText(value, row.values.currency, money);
     return f ? formatValue(f, value as CellValue, team, moneyOf(row)) : "";
   };
 

@@ -7,7 +7,8 @@
  */
 import { shardOf } from "./write.ts";
 import { FILTERS_MAX, ListRequestError, listColumns, type ListFilter, type ListSort, type ProjectedThrough, type Scalar } from "./listSpec.ts";
-import { bucketEnd, groupKeyKind, type AggregateRequest, type AggregateResponse } from "./reportSpec.ts";
+import { totalDealMoney } from "../pipelines.ts";
+import { bucketEnd, groupKeyKind, type AggregateGroup, type AggregateRequest, type AggregateResponse } from "./reportSpec.ts";
 import { REPORT_BUCKETS, type ReportBucket } from "../../../modules/kernel/reportLanguage.ts";
 import type { ResolvedObjectDef } from "./registry.ts";
 import { calendarKind, daysFilter } from "./calendar.ts";
@@ -84,9 +85,6 @@ export function boardColumns(field: BoardField, members: readonly Member[], seen
   return [...defined, ...others.map((key) => ({ key, label: otherLabel(key), accepts: false })), { key: null, label: field.type === "checkbox" ? "Not set" : `No ${field.label.toLowerCase()}`, accepts: true }];
 }
 
-/** The field a grouped list sums per group beside the count, where the app already sums one: a deal's amount (cents). */
-export const GROUP_SUM_FIELD: Readonly<Record<string, string>> = { deal: "amount" };
-
 /** Groups a grouped list shows, of the GROUPS_MAX an aggregate returns; past them it asks for a narrower filter. */
 export const VIEW_GROUPS_MAX = 100;
 
@@ -104,21 +102,62 @@ export type GroupsResponse = {
   sum: number | null;
   /** The field summed, or null when only counted. */
   summed: string | null;
+  /** Aligned with groups so older API adapters can still forward the original group objects. */
+  currencies?: { groups: (string | null)[]; total: string | null };
+  partialSums?: boolean;
   /** More groups than VIEW_GROUPS_MAX matched. */
   truncated: boolean;
   projectedThrough: ProjectedThrough;
 };
 
-/** An aggregate over one group key (count, then the sum when `summed`) as a grouped list's groups. */
-export function groupsOf(res: AggregateResponse, summed: string | null): GroupsResponse {
+export function countOnlyGroups(res: AggregateResponse): GroupsResponse {
   return {
-    groups: res.groups.slice(0, VIEW_GROUPS_MAX).map((g) => ({ key: g.keys[0] ?? null, count: g.values[0] ?? 0, sum: summed ? g.values[1] ?? null : null })),
+    groups: res.groups.slice(0, VIEW_GROUPS_MAX).map((g) => ({ key: g.keys[0] ?? null, count: g.values[0] ?? 0, sum: null })),
     rows: res.rows,
-    sum: summed ? res.total[1] ?? null : null,
-    summed,
+    sum: null,
+    summed: null,
     truncated: res.truncated || res.groups.length > VIEW_GROUPS_MAX,
     projectedThrough: res.projectedThrough,
   };
+}
+
+const rowCount = (groups: AggregateGroup[]) => groups.reduce((n, g) => n + (g.values[0] ?? 0), 0);
+
+function coveredMoney(leaves: AggregateGroup[], count: number) {
+  if (rowCount(leaves) !== count) return null;
+  return totalDealMoney(leaves.map((g) => ({ amount: g.values[1], currency: g.keys[1] })));
+}
+
+export function groupsFromCurrencyLeaves(res: AggregateResponse, order?: AggregateRequest["groupOrder"]): GroupsResponse | null {
+  const allKeys = rowCount(res.subtotals) === res.rows;
+  if (!allKeys && (order === "firstMeasureDesc" || !res.subtotals.length)) return null;
+
+  const keys = order ? [...res.subtotals].sort((a, b) => (b.values[0] ?? 0) - (a.values[0] ?? 0)) : res.subtotals;
+  const result = countOnlyGroups({ ...res, groups: keys, truncated: !allKeys });
+  const byKey = new Map<Scalar | null, AggregateGroup[]>();
+  for (const leaf of res.groups) {
+    const key = leaf.keys[0] ?? null;
+    const bucket = byKey.get(key) ?? [];
+    bucket.push(leaf);
+    byKey.set(key, bucket);
+  }
+  const currencies: (string | null)[] = [];
+  for (const group of result.groups) {
+    const money = coveredMoney(byKey.get(group.key) ?? [], group.count);
+    group.sum = money?.cents ?? null;
+    currencies.push(money?.currency ?? null);
+  }
+  const grand = coveredMoney(res.groups, res.rows);
+  return {
+    ...result, summed: "amount", sum: grand?.cents ?? null,
+    currencies: { groups: currencies, total: grand?.currency ?? null },
+    partialSums: res.truncated,
+  };
+}
+
+export function withoutUnverifiedSums(res: GroupsResponse): GroupsResponse {
+  if (!res.summed || res.currencies) return res;
+  return { ...res, groups: res.groups.map((group) => ({ ...group, sum: null })), sum: null, summed: null, partialSums: true };
 }
 
 /**
