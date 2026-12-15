@@ -3377,26 +3377,46 @@ contact scopes. Canon independently validates the exact scope shape. Map filters
 remain available through the platform operation. Definition dialogs, list
 integrations, default installation and the built-in page cutover belong to later units.
 
-**Sequences** (`modules/examples/sequences/`, building) is multi-step outreach sent from the rep's own linked Gmail,
-LinkedIn and calls (decision 2026-10-18: no Canon-provisioned mailboxes in phase 1). Version 0.1.0 builds sequences:
-named schedules, steps of seven kinds with day delays, A/B variants on email steps (at most 5, shares adding to 100),
-settings for senders, pacing and stop rules, and "When each step goes out" for someone enrolled now (`timeline`, over
-the pure engine in `engine.ts` and the kit's `sequences.ts`, whose step timing and A/B arms Canon also runs launched
-sequences by). Version 0.2.0 adds people from an audience: Add people freezes it (`audiences.snapshot`)
-as an enroll run, the `snap` job copies each page of 500 (`audiences.members`) and the `check` job marks who to skip
-and why (no email or LinkedIn URL for the steps' channels, active in another sequence, enrolled before, a name field it
-can't fill); Enroll them writes the enrollments page by page (`enroll` job), leaving out anyone active elsewhere by
-then. Suppressed and LinkedIn-cadence contacts are skipped once Canon gives modules those reads. Version 0.3.0 runs
-sequences whose steps a rep does (calls, tasks, LinkedIn tasks, manual emails): Launch (a person's, never an agent's)
-starts the enrolled people (`launch` job), an enrollment's timed transitions (`start`, `wake` at `nextAt`) dirty the
-`advance` job, which plans each person's next step with the engine and puts a task on its day, and Done or Skip on a
-task moves the person on, or finishes them after the last step. Reps land on Tasks, their open tasks oldest first.
-Launch refuses a sequence with an automatic email or LinkedIn step until Canon's outbox (SQ1) sends them. Version 0.4.0 puts a Sequences panel on Canon's person page (`contributes.personPage`): the person's
-enrollments with Pause, Resume and Finish, and Add to a sequence (`enrollOne`, agent `propose`), which runs the same
-checks as an audience's and refuses with the reason. Version 0.5.0 reports on what runs now: a sequence's Report tab
-(`sequenceStats`: people by state and finish reason, tasks done, open and overdue, tasks by step), a Team page for
-admins and managers (report builders over `enrollments` and `tasks` by rep and state) and an Export people CSV. The
-send funnel and A/B figures follow Canon's outbox.
+**Sequences** (`modules/examples/sequences/`, `@canon/sequences` 0.7.1, beta) schedules tasks for reps.
+Reps send their own emails and LinkedIn messages. Launch never sends a message. Replies, bounces, unsubscribes,
+meetings, and new deals do not stop the sequence automatically. To stop follow-ups for a person, choose **Finish**
+on the sequence's **People** tab. This skips their open tasks and keeps their history.
+
+An admin or manager can find **Sequences** under **Prospect and engage** in **Customization** → **Browse**.
+Choose **Install**, then **Turn on** in **Your workspace**. For an installed Canon copy, choose **Update**
+in **Your workspace** and review the upgrade. Reps can then open **Sequences** under **Work**.
+
+1. On the **Sequences** tab, choose **New sequence** and give it a name. The default schedule runs on weekdays
+   from 8 AM to 5 PM New York time.
+2. Choose **Add step**, keep **Task**, and add a note for the rep. A delay of zero uses the first available
+   schedule day. Save the step. **Preview task dates** assumes the sequence starts now and the rep completes each
+   task on its due date.
+3. On a person's record, choose **Add to a sequence** and select the draft. To add an audience instead, choose
+   **Add people** on the **People** tab. Review the counts, then choose **Enroll them**.
+4. Return to the draft and choose **Launch**. Review the recipients and variables, then choose **Approve launch**.
+   Only the sequence owner, a manager, or an admin can approve. An agent cannot launch. **Manual email** requires
+   an address with Canon status `valid`.
+5. Open **Tasks** when the step is due. After a **Task**, **Manual email**, or **LinkedIn task**, choose **Done**.
+   A **Call** needs a logged outbound call with an outcome. **Skip** advances without completing the task.
+   Each delay counts from the day the rep completes or skips the previous step.
+
+For **Manual email** drafts with `{{sender.name}}` or `{{sender.address}}`, open the sequence's **Settings**.
+Under **Sender variables for Manual email**, choose **Gmail** and enter the linked mailbox's Canon ID in **Sender**.
+Review uses the name and address of a mailbox you can access. You can also write your signature directly in the draft.
+
+Upgrades leave saved steps as written. **Automatic email**,
+**LinkedIn invite**, and **LinkedIn message** block the whole launch. The preview shows which steps to edit and
+withholds dates while any automatic step remains. To keep email variants, change **Automatic email** to **Manual email**.
+For either LinkedIn step, choose **LinkedIn task**.
+
+The person panel uses `enrollOne` (agents can propose). **Add people** freezes the audience with `audiences.snapshot`.
+The `snap` job copies pages of 500 from `audiences.members`, `check` records who to skip, and `enroll` adds people
+after confirmation. Both paths skip people already in this sequence or active in another. A missing email
+address or a missing value in an email draft can also prevent enrollment.
+The `launch` job starts pending enrollments. Timed transitions (`start` and `wake` at `nextAt`) trigger `advance`,
+which schedules the next task or finishes the enrollment. The **Report** tab shows enrollment and task counts.
+Admins and managers can compare reps on the **Team** page and use **Export people** to download a CSV.
+See [Sequences call tasks](#sequences-call-tasks) for Dialer and call history.
 
 **Win-loss** (`modules/examples/win-loss/`, building) opens a review on every closed deal from the deal feed, or by a
 backfill over a date range, with the outcome, amount, rep and segment it closed at. A rep confirms it with the reasons

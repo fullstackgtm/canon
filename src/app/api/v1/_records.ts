@@ -16,6 +16,7 @@ import { parseSplits } from "../../../../modules/kernel/splits.ts";
 import { setRecordLifecycle, type LifecycleOp } from "../../mcp/_recordLifecycle.ts";
 import { editParty } from "../../mcp/_partyEdit.ts";
 import { isGenericObject } from "../../../../convex/lib/objects/describe.ts";
+import { withoutUnverifiedSums } from "../../../../convex/lib/objects/views.ts";
 import { columnKind, type ColumnKind } from "../../../../convex/lib/objects/listSpec.ts";
 import { GROUP_QUERY, LIST_QUERY, readQuery, VERSION_QUERY, WRITE_MESSAGES, WriteBody, type ApiRecord } from "./_contract.ts";
 
@@ -111,9 +112,9 @@ export async function groupRecords(client: V1Client, object: string, params: URL
   const def = await describe(client, object);
   const field = params.get("field")!;
   const bucket = params.get("bucket");
-  const res = await client.action(api.objects.groups, {
+  const res = withoutUnverifiedSums(await client.action(api.objects.groups, {
     object, filter: params.getAll("filter").map((f) => parseFilter(def, f)), group: { field, ...(bucket ? { bucket: bucket as ReportBucket } : {}) },
-  });
+  }));
   return { status: 200, body: { data: res.groups, rows: res.rows, sum: res.sum, summed: res.summed, truncated: res.truncated } };
 }
 

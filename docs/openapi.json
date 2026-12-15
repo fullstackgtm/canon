@@ -4546,7 +4546,7 @@
                       "type": "integer"
                     },
                     "sum": {
-                      "description": "A deal's amount in cents, when the caller may read it",
+                      "description": "Deal amounts in cents when all priced deals have one visible currency. Null for missing, mixed, hidden or incomplete totals.",
                       "type": [
                         "number",
                         "null"
@@ -4661,7 +4661,7 @@
                       "type": "integer"
                     },
                     "sum": {
-                      "description": "A deal's amount in cents, when the caller may read it",
+                      "description": "Deal amounts in cents when all priced deals have one visible currency. Null for missing, mixed, hidden or incomplete totals.",
                       "type": [
                         "number",
                         "null"
@@ -4776,7 +4776,7 @@
                       "type": "integer"
                     },
                     "sum": {
-                      "description": "A deal's amount in cents, when the caller may read it",
+                      "description": "Deal amounts in cents when all priced deals have one visible currency. Null for missing, mixed, hidden or incomplete totals.",
                       "type": [
                         "number",
                         "null"
@@ -4891,7 +4891,7 @@
                       "type": "integer"
                     },
                     "sum": {
-                      "description": "A deal's amount in cents, when the caller may read it",
+                      "description": "Deal amounts in cents when all priced deals have one visible currency. Null for missing, mixed, hidden or incomplete totals.",
                       "type": [
                         "number",
                         "null"
@@ -5006,7 +5006,7 @@
                       "type": "integer"
                     },
                     "sum": {
-                      "description": "A deal's amount in cents, when the caller may read it",
+                      "description": "Deal amounts in cents when all priced deals have one visible currency. Null for missing, mixed, hidden or incomplete totals.",
                       "type": [
                         "number",
                         "null"
@@ -5121,7 +5121,7 @@
                       "type": "integer"
                     },
                     "sum": {
-                      "description": "A deal's amount in cents, when the caller may read it",
+                      "description": "Deal amounts in cents when all priced deals have one visible currency. Null for missing, mixed, hidden or incomplete totals.",
                       "type": [
                         "number",
                         "null"
@@ -5236,7 +5236,7 @@
                       "type": "integer"
                     },
                     "sum": {
-                      "description": "A deal's amount in cents, when the caller may read it",
+                      "description": "Deal amounts in cents when all priced deals have one visible currency. Null for missing, mixed, hidden or incomplete totals.",
                       "type": [
                         "number",
                         "null"
@@ -5351,7 +5351,7 @@
                       "type": "integer"
                     },
                     "sum": {
-                      "description": "A deal's amount in cents, when the caller may read it",
+                      "description": "Deal amounts in cents when all priced deals have one visible currency. Null for missing, mixed, hidden or incomplete totals.",
                       "type": [
                         "number",
                         "null"
@@ -5466,7 +5466,7 @@
                       "type": "integer"
                     },
                     "sum": {
-                      "description": "A deal's amount in cents, when the caller may read it",
+                      "description": "Deal amounts in cents when all priced deals have one visible currency. Null for missing, mixed, hidden or incomplete totals.",
                       "type": [
                         "number",
                         "null"
@@ -5581,7 +5581,7 @@
                       "type": "integer"
                     },
                     "sum": {
-                      "description": "A deal's amount in cents, when the caller may read it",
+                      "description": "Deal amounts in cents when all priced deals have one visible currency. Null for missing, mixed, hidden or incomplete totals.",
                       "type": [
                         "number",
                         "null"
@@ -5696,7 +5696,7 @@
                       "type": "integer"
                     },
                     "sum": {
-                      "description": "A deal's amount in cents, when the caller may read it",
+                      "description": "Deal amounts in cents when all priced deals have one visible currency. Null for missing, mixed, hidden or incomplete totals.",
                       "type": [
                         "number",
                         "null"

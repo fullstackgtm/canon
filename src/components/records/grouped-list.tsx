@@ -12,7 +12,7 @@ import { bucketLabel } from "@/components/reports/present";
 import { useContactAnswers, type AiField } from "@/components/research/ai-cell";
 import { formatValue, type CellValue, type FieldDescription, type TeamMember } from "./fields";
 import { useLookupTitles } from "./lookup-field";
-import { moneyText, useWorkspaceMoney } from "./money";
+import { dealAmountText, useWorkspaceMoney } from "./money";
 import { useObjectList, type ListedObject } from "./use-object-list";
 import type { BoardSaves } from "./board-view";
 import { useGroups } from "./use-groups";
@@ -28,7 +28,7 @@ const keyId = (key: Scalar | null) => JSON.stringify(key);
 export type RowContext = { lookupTitles: Record<string, string>; aiAnswers: ReturnType<typeof useContactAnswers> };
 
 function GroupSection({
-  object, def, group, groupKey, label, count, sum, filter, related, sort, watch, onStale, saves, columnCount, open, onToggle, lookupFields, aiFields, renderRow,
+  object, def, group, groupKey, label, count, amount, filter, related, sort, watch, onStale, saves, columnCount, open, onToggle, lookupFields, aiFields, renderRow,
 }: {
   object: ListedObject;
   def: ResolvedObjectDef;
@@ -37,7 +37,7 @@ function GroupSection({
   groupKey: Scalar | null;
   label: string;
   count: number;
-  sum: number | null;
+  amount: string;
   filter: ViewFilter[];
   sort?: ListSort;
   watch: readonly string[];
@@ -55,7 +55,6 @@ function GroupSection({
   const { rows, total, hasMore, loadMore, loadingMore, reload, error } = useObjectList(query, { watch, onStale });
   const lookupTitles = useLookupTitles(lookupFields, rows);
   const aiAnswers = useContactAnswers(rows?.map((r) => r.id), aiFields);
-  const money = useWorkspaceMoney();
   useEffect(() => {
     if (open && saves.n > 0) void reload(saves.saves);
   }, [saves, open, reload]);
@@ -67,7 +66,7 @@ function GroupSection({
           <button type="button" aria-expanded={open} onClick={onToggle} className="inline-flex items-center gap-1.5 text-xs font-medium hover:text-foreground">
             <Icon className="h-3 w-3" aria-hidden />
             <span>{label}</span>
-            <span className="tabular-nums text-muted-foreground">{count.toLocaleString()}{sum !== null ? ` · ${moneyText(sum, money)}` : ""}</span>
+            <span className="tabular-nums text-muted-foreground">{count.toLocaleString()}{amount ? ` · ${amount}` : ""}</span>
           </button>
         </td>
       </tr>
@@ -132,11 +131,13 @@ export function GroupedRows({
   if (error) return <ReadFailure message={error} retry={reload} retained={res !== null} />;
   if (!res) return <LoadingRows />;
   if (!res.groups.length) return <p className="p-4 text-sm text-muted-foreground">No records match these filters.</p>;
+  const total = dealAmountText(res.sum, res.currencies?.total, money);
   return (
     <>
       <div className="mb-2 text-xs font-medium text-muted-foreground">
-        {res.rows.toLocaleString()} in {res.groups.length.toLocaleString()} groups{res.sum !== null ? ` · ${moneyText(res.sum, money)}` : ""}
-        {res.truncated && <> · showing the first {res.groups.length}; filter to see the rest</>}
+        {res.rows.toLocaleString()} {res.rows === 1 ? "record" : "records"}{total ? ` · ${total}` : ""}
+        {" · "}{res.truncated && "showing the first "}{res.groups.length.toLocaleString()} {res.groups.length === 1 ? "group" : "groups"}
+        {res.partialSums && <> · Some amounts are unavailable. Narrow the filters to see more totals.</>}
       </div>
       <div className="overflow-x-auto border border-border">
         <table className="w-full text-sm">
@@ -154,7 +155,7 @@ export function GroupedRows({
                 groupKey={g.key}
                 label={labelOf(g.key)}
                 count={g.count}
-                sum={g.sum}
+                amount={dealAmountText(g.sum, res.currencies?.groups[i], money)}
                 filter={filter}
                 sort={sort}
                 watch={groupWatch}

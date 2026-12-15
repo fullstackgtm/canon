@@ -174,7 +174,11 @@ curl -H "@$HOME/.canon/record-api.headers" \
   "$BASE/api/v1/records/lead?filter=company:contains:acme&sort=updatedAt:desc&limit=50"
 ```
 
-**Groups.** `GET /api/v1/records/<object>/groups?field=<apiName>` counts the records in each value of one field, as a grouped list does: a picklist, owner, lookup or yes/no field, or a date with `bucket=day|week|month|quarter|year` (month by default; date-times bucket by UTC day). `filter` repeats as in List. Returns `{data: [{key, count, sum}], rows, sum, summed, truncated}`: `sum` is a deal's amount in cents, `key` null holds the records with none, and past 100 groups `truncated` is true. A group's records are a List with its key as a filter. A field the caller's role hides cannot be grouped on.
+**Groups.** `GET /api/v1/records/<object>/groups?field=<apiName>` counts records by one field, such as a picklist, owner, lookup or yes/no field. For dates, use `bucket=day|week|month|quarter|year`. The default is month. Date-times use UTC days. Repeat `filter` as in List. A field hidden by your role cannot be a group key.
+
+The response has `{data: [{key, count, sum}], rows, sum, summed, truncated}`. A null `key` holds records with no value. Above 100 groups, `truncated` is true and `rows` still counts every match. To list a group's records, add its key as a filter to List.
+
+For deals, each `sum` is in cents when every priced deal in that group or in the full result shares one visible currency. Zero is a price. Unpriced deals still count. Mixed currencies, hidden price fields, incomplete currency coverage and groups with no prices return `null` for the sum. Use `field=currency` for separate totals or `filter=currency:eq:CAD` to limit the result to Canadian dollars.
 
 ```sh
 curl -H "@$HOME/.canon/record-api.headers" "$BASE/api/v1/records/lead/groups?field=status"

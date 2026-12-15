@@ -7,7 +7,6 @@ import type { CallFunctions, Intent, ReadDoc, RecordChange } from "../../kernel/
 import { firstDay, localDate, MANUAL_STEPS, plan, type Schedule, type Step, type StepKind } from "../../kernel/sequences.ts";
 import { skipReasons, type Candidate } from "./engine.ts";
 
-/** A schedule doc as the engine reads it; a sequence without one sends Mon–Fri 08:00–17:00 New York time. */
 const scheduleOf = (doc: ReadDoc | null): Schedule => doc
   ? { days: ((doc.data.days as string[] | undefined) ?? []).map(Number), start: String(doc.data.start), end: String(doc.data.end), timeZone: String(doc.data.timeZone), holidays: (doc.data.holidays as string[] | undefined) ?? [] }
   : { days: [1, 2, 3, 4, 5], start: "08:00", end: "17:00", timeZone: "America/New_York", holidays: [] };
@@ -309,11 +308,18 @@ export const calls: CallFunctions = {
     });
     return { intents, value: { moved: intents.length } };
   },
-  /** The day each step would go out for someone enrolled now, with no outcome stopping them and every task done on its day. */
   timeline(ctx, reads) {
     const sequence = reads.sequence as ReadDoc | null;
-    const steps = ((reads.steps as ReadDoc[]) ?? []).map((d) => d.data as unknown as Step & { position: number }).sort((a, b) => a.position - b.position);
     if (!sequence) return { value: { rows: [] } };
+    const steps = stepsOf((reads.steps as ReadDoc[]) ?? []);
+    if (steps.some((step) => !MANUAL_STEPS.includes(step.kind))) {
+      const rows = steps.map(({ kind }, i) => ({
+        n: i + 1, kind: KIND_LABEL[kind], day: null,
+        who: MANUAL_STEPS.includes(kind) ? "Rep task after launch"
+          : kind === "auto_email" ? "Blocks launch. Choose Manual email." : "Blocks launch. Choose LinkedIn task.",
+      }));
+      return { value: { rows } };
+    }
     const s = scheduleOf(reads.schedule as ReadDoc | null);
     const interval = sequence.data.intervalType === "calendar_days" ? "calendar_days" : "schedule_days";
     const rows: Array<{ n: number; kind: string; day: string; who: string }> = [];
@@ -321,7 +327,7 @@ export const calls: CallFunctions = {
     for (let i = 0; i < steps.length; i++) {
       const next = plan({ stepIndex: i, lastDay }, steps, s, ctx.now, interval);
       if (next.done) break;
-      rows.push({ n: i + 1, kind: KIND_LABEL[steps[i].kind], day: next.day, who: MANUAL_STEPS.includes(steps[i].kind) ? "The rep, from their task inbox" : "Canon, from the sender" });
+      rows.push({ n: i + 1, kind: KIND_LABEL[steps[i].kind], day: next.day, who: "Rep task" });
       lastDay = next.day;
     }
     return { value: { rows } };

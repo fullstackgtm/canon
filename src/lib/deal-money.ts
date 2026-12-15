@@ -1,13 +1,7 @@
 import { formatCurrency } from "./utils.ts";
+import { dealMoney, type DealFields, type DealMoney } from "../../convex/lib/pipelines.ts";
 
-type DealFields = { amount?: unknown; currency?: unknown };
-type DealMoney = { cents: number; currency: string };
-
-export function dealMoney({ amount, currency }: DealFields): DealMoney | null {
-  const code = typeof currency === "string" ? currency.trim() : "";
-  if (typeof amount !== "number" || !Number.isFinite(amount) || !/^[a-zA-Z]{3}$/.test(code)) return null;
-  return { cents: amount, currency: code.toUpperCase() };
-}
+export { dealMoney };
 
 export function formatDealAmount(deal: DealFields) {
   const money = dealMoney(deal);

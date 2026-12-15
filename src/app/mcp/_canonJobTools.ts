@@ -12,10 +12,11 @@ import type { ConvexHttpClient } from "convex/browser";
 import type { FunctionReference } from "convex/server";
 import { z } from "zod/v4";
 import { api } from "../../../convex/_generated/api.js";
+import { withoutUnverifiedSums, type GroupsResponse } from "../../../convex/lib/objects/views.ts";
 import type { CanonTool, ToolRisk } from "./_canonTools.ts";
 
 type Ref = FunctionReference<"query" | "mutation" | "action", "public">;
-type ConvexStep = { kind: "query" | "mutation" | "action"; ref: Ref; args: string; fixed?: Record<string, unknown>; risk: ToolRisk };
+type ConvexStep = { kind: "query" | "mutation" | "action"; ref: Ref; args: string; fixed?: Record<string, unknown>; result?: (value: unknown) => unknown; risk: ToolRisk };
 type Step = { kind: "server"; args: string; risk: ToolRisk } | ConvexStep;
 
 export const q = (ref: Ref, args = "{}"): ConvexStep => ({ kind: "query", risk: "read", ref, args });
@@ -37,7 +38,8 @@ async function call(convex: ConvexHttpClient, step: Step, args: Record<string, u
   }
   if (step.kind === "query") return convex.query(step.ref as never, args as never);
   if (step.kind === "mutation") return convex.mutation(step.ref as never, args as never);
-  return convex.action(step.ref as never, args as never);
+  const value = await convex.action(step.ref as never, args as never);
+  return step.result ? step.result(value) : value;
 }
 
 /** One tool over a set of named actions; the description lists each action's args. */
@@ -172,13 +174,16 @@ export const canonJobTools: CanonTool[] = [
   ),
   groupTool(
     "canon_views",
-    "Saved list views of any object, as the record lists show them (/dashboard/records/<object>): filters, sort, columns, and a table (optionally grouped) or a board whose columns are a picklist's values. Private to their creator until shared with the workspace. `groups` reads an object's records grouped by one field with a count per group (and a deal's amount, in cents); a group's records are canon_list_records with the group's key added as a filter (eq the key, empty for null, or gte/lt the bucket's first day for a date).",
+    "Saved views at /dashboard/records/<object> include filters, sorting, columns and an optionally grouped table or board. Private to their creator until shared with the workspace. `groups` reads an object's records grouped by one field with a count per group. Deal sums in cents require one visible currency for all priced deals. A null sum means the total is unavailable. Group by currency to see separate totals. A group's records are canon_list_records with the group's key added as a filter (eq the key, empty for null, or gte/lt the bucket's first day for a date).",
     {
       list: q(api.savedViews.list, "{ object }"),
       create: m(api.savedViews.create, `{ object, name, shared: boolean, spec: ${VIEW_SPEC} } -> viewId`),
       update: m(api.savedViews.update, `{ viewId, name?, shared?, spec? } (its creator or an admin)`),
       remove: dangerous(m(api.savedViews.remove, "{ viewId } (its creator or an admin)")),
-      groups: readAction(api.objects.groups, "{ object, filter?: [{ field, op, value? }], group: { field, bucket? } } -> { groups: [{ key, count, sum }], rows, sum, summed, truncated }"),
+      groups: {
+        ...readAction(api.objects.groups, "{ object, filter?: [{ field, op, value? }], group: { field, bucket? } } -> { groups: [{ key, count, sum }], rows, sum, summed, truncated, currencies?: { groups (same order), total }, partialSums? (some sums could not be verified) }"),
+        result: (value) => withoutUnverifiedSums(value as GroupsResponse),
+      },
     },
   ),
   groupTool(

@@ -14,6 +14,7 @@ import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/regist
 import * as peopleList from "../src/lib/people-list.ts";
 import { listColumns, registerListDef } from "../convex/lib/objects/listSpec.ts";
 import type { ViewFilter } from "../modules/kernel/reportValidators.ts";
+import { formatMoney } from "../modules/kernel/text.ts";
 
 const require = createRequire(import.meta.url);
 const empty = () => null;
@@ -71,31 +72,31 @@ const stubs: Record<string, unknown> = {
     requestedRelations = query?.related;
     return { rows: showRelatedRows ? [{ ...person, related: {
       company: [{ ...person, updatedAt: 1700000000000, values: { employees: 500 } }],
-      deal: [{ ...person, createdAt: 1710000000000, updatedAt: 1720000000000, values: { amount: 100 } }, { ...person, createdAt: 1730000000000, updatedAt: 1740000000000, values: { amount: 200 } }],
+      deal: [{ ...person, createdAt: 1710000000000, updatedAt: 1720000000000, values: { amount: 100, currency: "USD" } }, { ...person, createdAt: 1730000000000, updatedAt: 1740000000000, values: { amount: 200, currency: "CAD" } }],
     } }] : [], total: showRelatedRows ? 1 : 0 };
   } },
   "./deal-create": { DealCreateDialog: empty },
   "./lookup-field": { useLookupTitles: () => ({}) },
-  "./money": { useWorkspaceMoney: () => ({ currency: "USD" }) },
   "./record-context": { useRecordInspection: () => ({}), useRecordsSaved: empty, RecordQuickView: empty, RecordLink: ({ children }: { children: ReactNode }) => createElement("a", null, children) },
   "./record-target": { recordHref: () => "/" },
   "./convert-lead": { ConvertLeadDialog: empty },
   "./merge-dialog": { MergeDialog: empty },
 };
-function loadComponent(name: string) {
-  const source = readFileSync(new URL(`../src/components/records/${name}.tsx`, import.meta.url), "utf8");
+function loadComponent(name: string, extension = "tsx") {
+  const source = readFileSync(new URL(`../src/components/records/${name}.${extension}`, import.meta.url), "utf8");
   const exports: Record<string, (...args: never[]) => ReactNode> = {};
   runInNewContext(ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, {
     exports,
     require: (id: string) => {
       if (Object.hasOwn(stubs, id)) return stubs[id];
-      if (id.startsWith("../../../convex/lib/") || id === "../../../modules/kernel/reportLanguage") return require(`../${id.slice(9)}.ts`);
+      if (id.startsWith("../../../convex/lib/") || id === "../../../modules/kernel/reportLanguage" || id === "../../../modules/kernel/text") return require(`../${id.slice(9)}.ts`);
       assert.ok(["react", "react/jsx-runtime", "lucide-react"].includes(id), `Unexpected dependency: ${id}`);
       return require(id);
     },
   });
   return exports;
 }
+stubs["./money"] = loadComponent("money", "ts");
 const filterBar = loadComponent("filter-bar");
 stubs["./filter-bar"] = {
   ...filterBar,
@@ -196,7 +197,7 @@ test("selected related columns request their rows and render company and multipl
     assert.deepEqual(Array.from(requestedRelations as string[]), ["company", "deal"]);
     assert.match(html, />Company › Employees<\/th>/);
     assert.match(html, />500<\/td>/);
-    assert.match(html, />100; 200<\/td>/);
+    assert.ok(html.includes(`>${formatMoney(100, "USD", 2)}; ${formatMoney(200, "CAD", 2)}</td>`));
     for (const timestamps of [[1700000000000], [1710000000000, 1730000000000], [1720000000000, 1740000000000]]) {
       const expected = timestamps.map((ms) => new Date(ms).toLocaleString()).join("; ");
       assert.ok(html.includes(`>${expected}</td>`), `Related timestamp cell missing: ${expected}`);

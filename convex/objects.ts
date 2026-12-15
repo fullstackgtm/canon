@@ -13,7 +13,7 @@ import { agentClientOf, currentMemberInOrg, getCurrentUser, memberInOrg, require
 import { accessFor, dealVisible, entitySight, principalAccess, recordVisible, requireWriteAccess, roleIn, sightJudge, workspaceMembers } from "./permissions";
 import { metadataFields } from "./lib/metadataFields";
 import { admitThenRead, visibleIds } from "./lib/scopedRecordClient";
-import { canSeeRecord, hiddenFields, may, ownerScope, refuseLockedWrite, requireRowAccess, withoutHidden, type Access, type RecordOp } from "./lib/access";
+import { canReadDealMoney, canSeeRecord, hiddenFields, may, ownerScope, refuseLockedWrite, requireRowAccess, withoutHidden, type Access, type RecordOp } from "./lib/access";
 import { orgObjectDefs, scheduleNudge, shardHeads } from "./ledgerFeed";
 import { scheduleDealHistory } from "./dealHistory";
 import { scheduleWebhookFanout } from "./recordWebhooks";
@@ -28,7 +28,7 @@ import { peopleColumnRows } from "./lib/peopleFilterClient";
 import { normalizeDomain } from "./lib/recordClient";
 import { isRegisterObject, ListRequestError, listRowOf, REGISTER_COLUMNS, type ListResponse, type ListRow, type ProjectedThrough, type SearchResponse } from "./lib/objects/listSpec";
 import { AGENT_SOURCES } from "./lib/canon/gate";
-import { BULK_MAX, GROUP_SUM_FIELD, groupsOf, type GroupsResponse } from "./lib/objects/views";
+import { BULK_MAX, groupsFromCurrencyLeaves, countOnlyGroups, type GroupsResponse } from "./lib/objects/views";
 import { DEAL_READ_ONLY, describeObject, EDITABLE_OBJECTS, isGenericObject, LEAD_READ_ONLY, LINE_INPUT_FIELDS } from "./lib/objects/describe";
 import { activityReportDef } from "./lib/objects/reportSpec";
 import { ACTIVITY_OBJECT, isCustomObjectName } from "../modules/kernel/reportLanguage";
@@ -2420,13 +2420,16 @@ export const groups = action({
     const caller = await requireCaller(ctx, { read: true });
     requireListed(object);
     if (isCustomObjectName(object) && (await ctx.runQuery(internal.objects.archivedObjects, { orgId: caller.orgId as Id<"organizations"> })).includes(object)) throw new ConvexError(`Unknown object ${object}`);
-    // Summed only where the caller may read the amount; a hidden one is left out rather than refusing the whole grouping.
-    const field = GROUP_SUM_FIELD[object];
-    const summed = field && !hiddenFields(caller.access, object).includes(field) ? field : null;
-    const res = await asListError(() => callerClient(ctx, caller).aggregate(caller.orgId, object, {
-      filter: filter ?? [], groupBy: [group], groupOrder, measures: [{ fn: "count" }, ...(summed ? [{ fn: "sum" as const, field: summed }] : [])],
+    const client = callerClient(ctx, caller);
+    const readCounts = async () => countOnlyGroups(await asListError(() => client.aggregate(caller.orgId, object, {
+      filter: filter ?? [], groupBy: [group], groupOrder, measures: [{ fn: "count" }],
+    })));
+    if (object !== "deal" || !canReadDealMoney(caller.access)) return readCounts();
+
+    const res = await asListError(() => client.aggregate(caller.orgId, object, {
+      filter: filter ?? [], groupBy: [group, { field: "currency" }], measures: [{ fn: "count" }, { fn: "sum", field: "amount" }],
     }));
-    return groupsOf(res, summed);
+    return groupsFromCurrencyLeaves(res, groupOrder) ?? { ...await readCounts(), partialSums: true };
   },
 });
 

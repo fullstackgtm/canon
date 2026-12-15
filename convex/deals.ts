@@ -562,7 +562,7 @@ export async function insertDeal(
   });
   const deal = await ctx.db.get(dealId);
   if (!deal) throw new ConvexError("Deal not found");
-  const { result, rejected, entityId } = await saveDealValues(ctx, deal, a.source, a.values, { now, creates: true });
+  const { result, rejected, entityId } = await saveDealValues(ctx, deal, a.source, { ...a.values, ownerId: a.repId }, { now, creates: true });
   return { dealId, entityId, result, rejected };
 }
 

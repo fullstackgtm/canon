@@ -4,14 +4,14 @@ import { chown, lchown, lstat, mkdir, readFile, writeFile, rename, readdir, rm }
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { INTEGRATIONS_AVAILABLE, integrationEnabled, integrationNeeds } from "../../convex/lib/integrationsAvailable.ts";
+import { convexAuthKeys, startAuthDiscovery } from "./convexAuth.mjs";
 import { functionsDigest, mustPush } from "./functions.mjs";
 import { advanceDataEpoch, checkDataEpoch, imageContract } from "./dataEpoch.mjs";
 import { backendEnv, newSetupCode, newTokenEncryptionKey, platformSiteUrl, SETUP_CODE_FILE } from "./platform.mjs";
 import { keepAlive, runtimeAnswers, runtimeChoice } from "./recipeRuntime.mjs";
 
 // How the processes in this container reach each other. SITE_URL and its port are the browser's
-// address: the published port can differ from the container's, and a public domain may not
-// resolve from inside, so no process calls another through it.
+// address. Only OIDC discovery needs to reach the public issuer from inside the container.
 const BACKEND = "http://127.0.0.1:3210";
 const BACKEND_SITE = "http://127.0.0.1:3211";
 const RECORDS = "http://127.0.0.1:8787";
@@ -274,12 +274,23 @@ async function waitForRuntime(url) {
  * @param {Set<string>} names
  * @param {Record<string, string | undefined>} env
  * @param {string} setupCode
+ * @param {typeof fetch} [fetchImpl]
  */
-export function convexFunctionEnvChanges(names, env, setupCode) {
-  return [...new Set([...names, "CANON_SETUP_CODE"])].filter((name) => name !== "CONVEX_CLOUD_URL" && name !== "CONVEX_SITE_URL").map((name) => {
-    const value = name === "CANON_SETUP_CODE" ? (env.CANON_AUTH === "convex" ? setupCode : undefined) : env[name];
+export async function convexFunctionEnvChanges(names, env, setupCode, fetchImpl = fetch) {
+  const selected = new Set([...names, "CANON_SETUP_CODE"]);
+  // An unset scanner match deletes the backend variable. Keep the pair when Convex Auth is off.
+  for (const name of ["CONVEX_CLOUD_URL", "CONVEX_SITE_URL", "CANON_SERVICE_JWT_PRIVATE_KEY", "JWT_PRIVATE_KEY", "JWKS"]) selected.delete(name);
+  const enabled = env.CANON_AUTH === "convex";
+  if (enabled) selected.add("SITE_URL");
+  const changes = [...selected].map((name) => {
+    const value = name === "CANON_SETUP_CODE" ? (enabled ? setupCode : undefined) : env[name];
     return { name, ...(value === undefined ? {} : { value }) };
   });
+  if (enabled) {
+    const keys = await convexAuthKeys(env, BACKEND, fetchImpl);
+    for (const [name, value] of Object.entries(keys)) changes.push({ name, value });
+  }
+  return changes;
 }
 
 async function convexEnvNames(dir) {
@@ -389,9 +400,10 @@ async function main() {
     if ("flag" in definition) names.add(definition.flag);
     console.log(`${definition.label}: ${integrationEnabled(feature, env) ? "on" : `off (${integrationNeeds(feature)})`}`);
   }
-  const changes = convexFunctionEnvChanges(names, env, setupCode);
+  const changes = await convexFunctionEnvChanges(names, env, setupCode);
+  await startAuthDiscovery(env, BACKEND_SITE);
   const updated = await fetch(`${BACKEND}/api/update_environment_variables`, {
-    method: "POST", headers: { Authorization: `Convex ${env.CONVEX_SELF_HOSTED_ADMIN_KEY}`, "Content-Type": "application/json" }, body: JSON.stringify({ changes }),
+    method: "POST", redirect: "error", headers: { Authorization: `Convex ${env.CONVEX_SELF_HOSTED_ADMIN_KEY}`, "Content-Type": "application/json" }, body: JSON.stringify({ changes }),
   });
   if (!updated.ok) throw new Error(`Setting backend environment failed (${updated.status})`);
   const cliEnv = convexCliEnv(env, { backend: BACKEND });
@@ -399,7 +411,7 @@ async function main() {
   const digest = functionsDigest({
     source: await readFile("/app/.source-sha256", "utf8").catch(() => null),
     backend: await (await fetch(`${BACKEND}/version`)).text(),
-    env: changes,
+    env: bakedAuth === "convex" ? [...changes, { name: "CONVEX_SITE_URL", value: publicActions }] : changes,
   });
   const recorded = await readFile(PUSHED, "utf8").then((text) => JSON.parse(text).digest, () => null);
   if (mustPush(digest, recorded)) {

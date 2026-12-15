@@ -42,7 +42,12 @@ const call = async (file: string, name: string, args: unknown, ctx: unknown = {}
 const row = (object: string, id: string, values: Record<string, unknown>): ListRow =>
   ({ id, object, version: 1, status: "active", title: id, createdAt: 1, updatedAt: 1, deletedAt: null, values: values as ListRow["values"] });
 
-async function workspace() {
+async function workspace(deals: ListRow[] = [
+  row("deal", "d1", { currency: "USD", stage: "prospecting", amount: 1000, closeDate: "2026-10-31", ownerId: REP }),
+  row("deal", "d2", { currency: "USD", stage: "prospecting", amount: 2500, closeDate: "2026-11-01", ownerId: REP }),
+  row("deal", "d3", { currency: "USD", stage: "negotiation", amount: 4000, closeDate: "2026-11-30", ownerId: "users:jordan" }),
+  row("deal", "d4", { currency: "USD", stage: "negotiation", amount: 700, ownerId: REP }),
+]) {
   const store = createMemoryRecordStore();
   const account = (id: string, industry: string | undefined, ownerId: string, employees: number) =>
     ({ id, domain: `${id}.example`, name: id, fit: 0.5, status: "new", segmentIds: [], source: "pdl", updatedAt: 1, version: 1, ownerId, employees, ...(industry ? { industry } : {}) }) as AccountRow;
@@ -50,12 +55,8 @@ async function workspace() {
     account("a1", "software", REP, 50), account("a2", "software", "users:jordan", 500), account("a3", "fintech", REP, 80),
     account("a4", undefined, REP, 900), account("a5", "fintech", "users:jordan", 20),
   ]);
-  // Deals closing either side of a month boundary; a lead board by status.
   const rows = [
-    row("deal", "d1", { stage: "prospecting", amount: 1000, closeDate: "2026-10-31", ownerId: REP }),
-    row("deal", "d2", { stage: "prospecting", amount: 2500, closeDate: "2026-11-01", ownerId: REP }),
-    row("deal", "d3", { stage: "negotiation", amount: 4000, closeDate: "2026-11-30", ownerId: "users:jordan" }),
-    row("deal", "d4", { stage: "negotiation", amount: 700, ownerId: REP }),
+    ...deals,
     row("lead", "l1", { status: "new", ownerId: REP }), row("lead", "l2", { status: "working", ownerId: REP }), row("lead", "l3", { status: "new", ownerId: "users:jordan" }),
   ];
   const defs = ["deal", "lead"].map((o) => plainObjectDef(resolveObjectDef(STANDARD_OBJECTS[o as "deal"])));
@@ -94,6 +95,23 @@ test("grouped counts match the list under the same filters, for companies in the
   assert.deepEqual(pipeline.groups.map((g: { key: unknown; count: number }) => [g.key, g.count]), [["negotiation", 1], ["prospecting", 2]]);
 });
 
+test("deal groups count mixed currencies without adding their cents", async () => {
+  caller = { orgId: ORG, userId: ADMIN._id, access: accessOf({ userId: ADMIN._id, role: "admin" }) };
+  await workspace([
+    row("deal", "d1", { stage: "prospecting", amount: 12300, currency: "USD" }),
+    row("deal", "d2", { stage: "prospecting", amount: 48765, currency: "CAD" }),
+  ]);
+  const stages = await assertGroupsMatchList("deal", [], { field: "stage" });
+  assert.deepEqual(stages.groups, [{ key: "prospecting", count: 2, sum: null }]);
+  assert.equal(stages.sum, null);
+  const currencies = await assertGroupsMatchList("deal", [], { field: "currency" });
+  assert.deepEqual(currencies.groups, [{ key: "CAD", count: 1, sum: 48765 }, { key: "USD", count: 1, sum: 12300 }]);
+  assert.equal(currencies.sum, null);
+  assert.deepEqual(currencies.currencies, { groups: ["CAD", "USD"], total: null });
+  const cad = await assertGroupsMatchList("deal", [{ field: "currency", op: "eq", value: "CAD" }], { field: "stage" });
+  assert.deepEqual([cad.sum, cad.currencies.total], [48765, "CAD"]);
+});
+
 test("a grouped list counts only the records the caller sees, refuses a hidden field and leaves out a hidden amount", async () => {
   await workspace();
   caller = { orgId: ORG, userId: REP, access: accessOf({ userId: REP, role: "rep", rules: [{ object: "account", visibility: "own", unowned: false }] }) };
@@ -101,9 +119,39 @@ test("a grouped list counts only the records the caller sees, refuses a hidden f
   assert.deepEqual(own.groups.map((g: { key: unknown; count: number }) => [g.key, g.count]), [["fintech", 1], ["software", 1], [null, 1]]);
   caller = { orgId: ORG, userId: REP, access: accessOf({ userId: REP, role: "rep", rules: [{ object: "account", fields: [{ apiName: "industry", level: "hidden" }] }] }) };
   await assert.rejects(call("objects.ts", "groups", { object: "account", group: { field: "industry" } }));
-  caller = { orgId: ORG, userId: REP, access: accessOf({ userId: REP, role: "rep", rules: [{ object: "deal", fields: [{ apiName: "amount", level: "hidden" }] }] }) };
-  const deals = await call("objects.ts", "groups", { object: "deal", group: { field: "stage" } });
-  assert.deepEqual(deals.groups.map((g: { key: unknown; count: number; sum: unknown }) => [g.key, g.count, g.sum]), [["negotiation", 2, null], ["prospecting", 2, null]]);
+  for (const apiName of ["amount", "currency", "stage"]) {
+    caller = { orgId: ORG, userId: REP, access: accessOf({ userId: REP, role: "rep", rules: [{ object: "deal", fields: [{ apiName, level: "hidden" }] }] }) };
+    await assert.rejects(call("objects.ts", "groups", { object: "deal", group: { field: apiName } }));
+    if (apiName === "stage") continue;
+    const deals = await call("objects.ts", "groups", { object: "deal", group: { field: "stage" } });
+    assert.deepEqual(deals.groups.map((g: { key: unknown; count: number; sum: unknown }) => [g.key, g.count, g.sum]), [["negotiation", 2, null], ["prospecting", 2, null]]);
+    assert.deepEqual([deals.sum, deals.summed, deals.currencies], [null, null, undefined]);
+  }
+});
+
+test("a capped aggregate still ranks a large deal group beyond the first 500 keys", async () => {
+  caller = { orgId: ORG, userId: ADMIN._id, access: accessOf({ userId: ADMIN._id, role: "admin" }) };
+  const deals = Array.from({ length: 502 }, (_, i) =>
+    row("deal", String(i), { name: i < 500 ? `A${i}` : "Zen", amount: 50, currency: "USD" }));
+  await workspace(deals);
+  const result = await call("objects.ts", "groups", { object: "deal", group: { field: "name" }, groupOrder: "firstMeasureDesc" });
+  assert.deepEqual([result.rows, result.truncated, result.groups.length], [502, true, 100]);
+  assert.deepEqual(result.groups[0], { key: "Zen", count: 2, sum: null });
+  assert.equal(result.sum, null);
+  assert.equal(result.partialSums, true);
+});
+
+test("the native API and MCP retain counts from a pre-upgrade backend but drop its unverified sums", async () => {
+  const legacy = {
+    query: async () => ({ fields: [] }),
+    action: async () => ({ groups: [{ key: "prospecting", count: 2, sum: 61065 }], rows: 2, sum: 61065, summed: "amount", truncated: false }),
+  };
+  const native = await groupRecords(legacy as unknown as V1Client, "deal", new URLSearchParams("field=stage"));
+  const tool = canonTools.find((t) => t.name === "canon_views")!;
+  const mcp = await tool.run(legacy as never, { action: "groups", args: { object: "deal", group: { field: "stage" } } }) as { groups: unknown[]; rows: number; sum: number | null };
+  const expected = [{ key: "prospecting", count: 2, sum: null }];
+  assert.deepEqual(native.body, { data: expected, rows: 2, sum: null, summed: null, truncated: false });
+  assert.deepEqual([mcp.groups, mcp.rows, mcp.sum], [expected, 2, null]);
 });
 
 test("every list, grouped, board and calendar read a restricted caller makes reaches the record service only through their scoped client", async () => {

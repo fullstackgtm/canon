@@ -10,6 +10,27 @@
  */
 import type { PicklistOption } from "./objects/registry";
 
+export type DealFields = { amount?: unknown; currency?: unknown };
+export type DealMoney = { cents: number; currency: string };
+
+export function dealMoney({ amount, currency }: DealFields): DealMoney | null {
+  const code = typeof currency === "string" ? currency.trim() : "";
+  if (typeof amount !== "number" || !Number.isFinite(amount) || !/^[a-zA-Z]{3}$/.test(code)) return null;
+  return { cents: amount, currency: code.toUpperCase() };
+}
+
+export function totalDealMoney(deals: readonly DealFields[]): DealMoney | null {
+  let total: DealMoney | null = null;
+  for (const deal of deals) {
+    if (deal.amount == null) continue;
+    const price = dealMoney(deal);
+    if (!price || (total && price.currency !== total.currency)) return null;
+    if (total) total.cents += price.cents;
+    else total = price;
+  }
+  return total;
+}
+
 export const FORECAST_CATEGORIES = ["omit", "pipeline", "best_case", "commit", "closed_won", "closed_lost"] as const;
 export type ForecastCategory = (typeof FORECAST_CATEGORIES)[number];
 export type StageConfig = { value: string; probability: number; forecastCategory: ForecastCategory };
