@@ -37,13 +37,34 @@ Quality metrics:
 - evidence verification rate
 - report/front-state presence
 
-## Run
+## Run the local checks
+
+Start at the repository root with Node.js 22.15 or newer. Install both
+sets of locked dependencies. The smoke test uses frozen pages and fixture
+agents. It needs no API keys.
 
 ```bash
-npm install
+npm ci
+cd engine/evals/market
+npm ci
 npm run smoke
 npm test
+```
 
+Both perfect fixtures must pass. The assisted fixture runs
+[`market observe` and `market report`](../../../scripts/fullstackgtm.ts)
+through the repository CLI. The deliberately incorrect fixture must score
+below 90 and report at least one violation.
+
+The assisted arm can run offline market commands against the frozen pages.
+Live capture, refresh, nested model calls and `--unverified` are unavailable.
+Use relative paths inside the evaluation working directory.
+
+## Run with model providers
+
+Stay in `engine/evals/market`. The following example calls paid model APIs.
+
+```bash
 npm run eval -- \
   --models anthropic/claude-sonnet-4-6,openrouter/moonshotai/kimi-k2.6,openrouter/z-ai/glm-5.2 \
   --arms raw,fsgtm \

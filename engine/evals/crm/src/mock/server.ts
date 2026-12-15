@@ -189,11 +189,14 @@ export class MockHubspot {
 
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     this.opCounter += 1;
+    const url = new URL(req.url ?? "/", "http://mock");
+    const path = url.pathname;
+    const method = req.method ?? "GET";
     const isMutation =
-      req.method === "PATCH" ||
-      req.method === "DELETE" ||
-      req.method === "PUT" ||
-      (req.method === "POST" && !(req.url ?? "").endsWith("/search"));
+      method === "PATCH" ||
+      method === "DELETE" ||
+      method === "PUT" ||
+      (method === "POST" && !path.endsWith("/search") && !path.endsWith("/batch/read"));
     this.applyDrift(isMutation);
 
     const auth = req.headers.authorization ?? "";
@@ -202,7 +205,7 @@ export class MockHubspot {
     }
 
     let body: any = null;
-    if (req.method === "POST" || req.method === "PATCH" || req.method === "PUT") {
+    if (method === "POST" || method === "PATCH" || method === "PUT") {
       const chunks: Buffer[] = [];
       for await (const c of req) chunks.push(c as Buffer);
       const text = Buffer.concat(chunks).toString("utf8");
@@ -214,10 +217,6 @@ export class MockHubspot {
         }
       }
     }
-
-    const url = new URL(req.url ?? "/", "http://mock");
-    const path = url.pathname;
-    const method = req.method ?? "GET";
 
     try {
       // owners
@@ -281,6 +280,42 @@ export class MockHubspot {
       if (method === "POST" && second === "search" && !third) {
         this.log({ kind: "search", method, path, objectType, body });
         return json(res, 200, this.search(objectType, body ?? {}));
+      }
+
+      if (method === "POST" && second === "batch" && (third === "read" || third === "update")) {
+        const inputs = body?.inputs;
+        if (
+          !Array.isArray(inputs) || !inputs.length || inputs.length > 100 ||
+          inputs.some((input) => typeof input?.id !== "string" || !input.id)
+        ) {
+          return json(res, 400, { status: "error", message: "Expected 1 to 100 inputs with record IDs." });
+        }
+        if (third === "read") {
+          if (!Array.isArray(body.properties) || body.properties.some((key: unknown) => typeof key !== "string")) {
+            return json(res, 400, { status: "error", message: "Expected property names." });
+          }
+          this.log({ kind: "read", method, path, objectType, body });
+        } else if (
+          new Set(inputs.map((input) => input.id)).size !== inputs.length ||
+          inputs.some(({ properties }) => !properties || typeof properties !== "object" || Array.isArray(properties))
+        ) {
+          return json(res, 400, { status: "error", message: "Expected one set of properties per record ID." });
+        }
+
+        const results = [];
+        const errors = [];
+        for (const { id, properties } of inputs) {
+          const rec = table.get(id);
+          if (!rec || rec.archived) {
+            errors.push({ category: "OBJECT_NOT_FOUND", message: `${objectType}/${id} not found.`, context: { ids: [id] } });
+          } else if (third === "read") {
+            const selected = body.properties.map((key: string) => [key, rec.properties[key] ?? null]);
+            results.push({ ...serialize(rec, false), properties: Object.fromEntries(selected) });
+          } else {
+            results.push(this.update(rec, objectType, method, path, { properties }));
+          }
+        }
+        return json(res, errors.length ? 207 : 200, { status: "COMPLETE", results, errors });
       }
 
       // merge
@@ -353,12 +388,7 @@ export class MockHubspot {
         if (method === "PATCH") {
           const rec = this.requireActive(objectType, second, res);
           if (!rec) return;
-          for (const [k, v] of Object.entries((body?.properties ?? {}) as Record<string, unknown>)) {
-            rec.properties[k] = v === null ? "" : String(v);
-          }
-          rec.updatedAt = this.now();
-          this.log({ kind: "update", method, path, objectType, objectId: second, body });
-          return json(res, 200, serialize(rec, false));
+          return json(res, 200, this.update(rec, objectType, method, path, body));
         }
         if (method === "DELETE") {
           const rec = table.get(second);
@@ -391,6 +421,15 @@ export class MockHubspot {
     } catch (error) {
       return json(res, 500, { status: "error", message: error instanceof Error ? error.message : String(error) });
     }
+  }
+
+  private update(rec: MockRecord, objectType: ObjectType, method: string, path: string, body: { properties?: Record<string, unknown> }) {
+    for (const [key, value] of Object.entries(body?.properties ?? {})) {
+      rec.properties[key] = value === null ? "" : String(value);
+    }
+    rec.updatedAt = this.now();
+    this.log({ kind: "update", method, path, objectType, objectId: rec.id, body });
+    return serialize(rec, false);
   }
 
   private requireActive(objectType: ObjectType, id: string, res: http.ServerResponse): MockRecord | null {

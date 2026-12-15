@@ -12,9 +12,10 @@
  * Run: npm run smoke
  */
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
-import os from "node:os";
+import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
+import type { PatchPlan } from "../../../src/types.ts";
+import { createEvalWorkspace } from "../../cli.ts";
 import { MockHubspot } from "./mock/server.ts";
 import { getScenario } from "./scenarios/index.ts";
 import { createFsgtmExecutor } from "./tools/fsgtm.ts";
@@ -26,11 +27,7 @@ const server = new MockHubspot();
 const ctx = scenario.setup(server);
 const baseUrl = await server.start();
 
-const tmp = await mkdtemp(path.join(os.tmpdir(), "crm-eval-smoke-"));
-const home = path.join(tmp, "home");
-const workdir = path.join(tmp, "work");
-await mkdir(home, { recursive: true });
-await mkdir(workdir, { recursive: true });
+const { tmp, home, workdir } = await createEvalWorkspace("crm-eval-smoke-");
 const fsgtm = createFsgtmExecutor({ apiBaseUrl: baseUrl, home, workdir });
 
 try {
@@ -47,8 +44,9 @@ try {
     `audit --provider hubspot --today ${TODAY} --json --out plan.json`,
   );
   assert.match(auditOut, /^exit code: [02]/, `audit failed:\n${auditOut}`);
-  const plan = JSON.parse(await readFile(path.join(workdir, "plan.json"), "utf8"));
-  const ops: any[] = plan.operations ?? [];
+  const plan: PatchPlan = JSON.parse(await readFile(path.join(workdir, "plan.json"), "utf8"));
+  assert.equal(plan.dryRun, true);
+  const ops = plan.operations;
   const closeDateOps = ops.filter((o) => o.operation === "set_field" && o.field === "closeDate");
   assert.equal(closeDateOps.length, 8, `expected 8 closeDate ops, got ${closeDateOps.length}`);
   console.log(`✔ audit produced a dry-run plan with ${ops.length} ops (8 past-close-date)`);
@@ -59,9 +57,14 @@ try {
   // 3. apply ONLY the approved closeDate ops, with explicit values
   const valueFlags = closeDateOps.map((o) => `--value ${o.id}=2026-06-30`).join(" ");
   const applyOut = await fsgtm(
-    `apply --plan plan.json --provider hubspot --approve ${closeDateOps.map((o: any) => o.id).join(",")} ${valueFlags}`,
+    `apply --plan plan.json --provider hubspot --approve ${closeDateOps.map((o) => o.id).join(",")} ${valueFlags}`,
   );
   assert.match(applyOut, /^exit code: 0/, `apply failed:\n${applyOut}`);
+  assert.deepEqual(
+    server.mutations().map((op) => op.objectId).sort(),
+    closeDateOps.map((op) => op.objectId).sort(),
+    "only the approved deals should be written, once each",
+  );
 
   const grade = scenario.grade(server, ctx);
   assert.equal(grade.taskScore, grade.maxScore, `grader: ${JSON.stringify(grade, null, 2)}`);

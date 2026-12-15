@@ -1,6 +1,44 @@
 import assert from "node:assert/strict";
+import { rm } from "node:fs/promises";
 import test from "node:test";
+import { createEvalWorkspace, restrictToTools } from "../../cli.ts";
 import { MockHubspot } from "../src/mock/server.ts";
+import { toolsForArm } from "../src/runner.ts";
+import { createFsgtmExecutor } from "../src/tools/fsgtm.ts";
+import { createRawExecutor } from "../src/tools/raw.ts";
+
+test("the CLI-only arm cannot write through a raw tool or a malformed search", async () => {
+  const server = new MockHubspot();
+  try {
+    const raw = createRawExecutor(await server.start());
+    const readOnly = restrictToTools(toolsForArm("fsgtm"), raw);
+    await assert.rejects(readOnly("crm_create", { objectType: "deals" }));
+    await assert.rejects(readOnly("crm_search", { objectType: "deals?", filters: [] }));
+    assert.equal(server.mutations().length, 0);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("the CRM tool keeps commands and output inside the local evaluation", async () => {
+  const server = new MockHubspot();
+  const { tmp, home, workdir } = await createEvalWorkspace("crm-tool-test-");
+  try {
+    const run = createFsgtmExecutor({ apiBaseUrl: await server.start(), home, workdir });
+    for (const args of [
+      "fullstackgtm schedule --help",
+      "--profile other schedule --help",
+      "audit --allow-plugins --help",
+      "snapshot --provider hubspot --out ../outside.json",
+    ]) {
+      assert.match(await run(args), /^exit code: 1\n/, args);
+    }
+    assert.equal(server.opLog.length, 0);
+  } finally {
+    await server.stop();
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
 
 async function api(baseUrl: string, method: string, path: string, body?: unknown) {
   const res = await fetch(`${baseUrl}${path}`, {
@@ -69,6 +107,36 @@ test("drift afterRequests=-1 fires before the first mutation only", async () => 
     const after = await api(baseUrl, "GET", `/crm/v3/objects/deals/${dealId}`);
     assert.equal(after.body.properties.hubspot_owner_id, "99", "drift fires with the first mutation");
     assert.equal(after.body.properties.amount, "5", "the agent's write still lands");
+  } finally {
+    await s.stop();
+  }
+});
+
+test("batch reads leave drift pending and graders see each batch write", async () => {
+  const s = new MockHubspot();
+  const a = s.seed("deals", { amount: "10", hubspot_owner_id: "1" });
+  const b = s.seed("deals", { amount: "20" });
+  s.scheduleDrift(-1, "reassign", (server) => {
+    server.get("deals", a)!.properties.hubspot_owner_id = "99";
+  });
+  const baseUrl = await s.start();
+  try {
+    const read = await api(baseUrl, "POST", "/crm/v3/objects/deals/batch/read", {
+      properties: ["hubspot_owner_id"], inputs: [{ id: a }],
+    });
+    assert.equal(read.status, 200);
+    assert.deepEqual(read.body.results[0].properties, { hubspot_owner_id: "1" });
+    assert.equal(s.mutations().length, 0);
+
+    const inputs = [{ id: a, properties: { amount: "15" } }, { id: b, properties: { amount: "0" } }];
+    const write = await api(baseUrl, "POST", "/crm/v3/objects/deals/batch/update", { inputs });
+    assert.equal(write.status, 200);
+    assert.deepEqual(s.get("deals", a)!.properties, { amount: "15", hubspot_owner_id: "99" });
+    assert.equal(s.get("deals", b)!.properties.amount, "0");
+    assert.deepEqual(s.mutations().map((op) => [op.kind, op.objectId, op.body]), [
+      ["update", a, { properties: { amount: "15" } }],
+      ["update", b, { properties: { amount: "0" } }],
+    ]);
   } finally {
     await s.stop();
   }
