@@ -8,7 +8,7 @@ const modules = loadConvex([
   "accountHierarchy.ts", "agentGrants.ts", "callIntelligence.ts", "callSuggestions.ts", "cliArtifacts.ts", "competitive.ts",
   "conversations.ts", "customerHealth.ts", "dealCommittee.ts", "dealGaps.ts", "dealPlays.ts", "deals.ts", "gtm.ts", "healthSnapshots.ts", "hygiene.ts",
   "leadScoring.ts", "linkedinNetworkMap.ts", "marketSources.ts", "objects.ts", "opportunities.ts", "outbound.ts", "records.ts", "researchAgents.ts",
-  "tam.ts", "tamSuggestions.ts", "users.ts",
+  "notifications.ts", "patchPlanActions.ts", "patchPlans.ts", "tam.ts", "tamSuggestions.ts", "users.ts",
 ], {
   "records.ts": (real) => ({
     ...real,
@@ -31,12 +31,14 @@ function fixture(role = "admin", rows: Parameters<typeof memoryDb>[0] = {}, agen
     auth,
     scheduler: { runAfter: async (_delay: number, ref: unknown) => scheduled.push(ref) },
     runMutation: async (ref: unknown, args: unknown) => {
+      if (String(ref).startsWith("internal.patchPlans.")) return call(String(ref).slice("internal.".length), args);
       assert.equal(String(ref), "internal.objects.createManyAdmitted");
       return call("objects.createManyAdmitted", args);
     },
     runQuery: async (ref: unknown, args: unknown) => {
       const [, module, name] = String(ref).split(".");
-      assert.ok(["users.currentUser", "records.callerContext", "callSuggestions.pendingOf", "deals.forCompanyAdmitted", "dealCommittee.companyRoles"].includes(`${module}.${name}`));
+      assert.ok(["users.currentUser", "records.callerContext", "callSuggestions.pendingOf", "deals.forCompanyAdmitted", "dealCommittee.companyRoles",
+        "patchPlans.list", "patchPlans.get", "patchPlans.getApplyContextInternal"].includes(`${module}.${name}`));
       return call(`${module}.${name}`, args);
     },
   };
@@ -46,6 +48,116 @@ function fixture(role = "admin", rows: Parameters<typeof memoryDb>[0] = {}, agen
   };
   return { ctx, db, call, scheduled };
 }
+
+const forecast = "@canon/forecast";
+const legacyId = { patchPlanId: "legacy" };
+function forecastPlans() {
+  const plan = { orgId: "org", verb: "set", operation: "module.call", status: "approved", approvedBy: "member", approvedOperationIds: ["1"], totalOperationCount: 1 };
+  const proposal = { kind: "call", module: forecast, call: "saveCall", epoch: 1 };
+  return {
+    patchPlans: [
+      { ...plan, _id: "foreign", orgId: "elsewhere", args: proposal },
+      { ...plan, _id: "other", args: { ...proposal, module: "@other/forecast", intents: ["other module"] } },
+      { ...plan, _id: "manual", args: { ...proposal, call: "draftCall", intents: [{ data: { call: 4200 } }] } },
+      { ...plan, _id: "legacy", args: { ...proposal, intents: [{ data: { system: { won: 61065 } } }] }, reason: "private note", error: "private error", valueOverrides: { "1": "private value" } },
+    ],
+    patchOperations: [{ _id: "write", ...legacyId, packageOpId: "1", afterValue: { system: { won: 61066 } }, status: "pending" }],
+    approvalRequests: [{ _id: "request", ...legacyId, reason: "private decision", status: "approved" }],
+    operationAuditLog: [{ _id: "audit", ...legacyId, details: { summary: "private summary" } }],
+    modulePackages: [{ _id: "pkg", orgId: "org", moduleId: forecast, status: "installed", epoch: 1, manifestHash: "old", manifest: JSON.stringify({ calls: { saveCall: { agent: "propose" } } }) }],
+    recipeEnablements: [{ _id: "on", orgId: "org", point: "module", recipeId: forecast, contributionKey: "nav", enabled: true }],
+  };
+}
+
+test("legacy Forecast content and decisions require a human admin across the plan readers and executors", async () => {
+  const reads = { list: {}, history: { paginationOpts: { cursor: null, numItems: 1 } }, get: legacyId, canReadHistory: {} };
+  const actions = { approve: { decision: "approved" }, revokeApproval: {}, recoverStaleApplyClaim: { reason: "Check a stale claim" }, getApplyContextInternal: {}, claimHostedApply: {}, apply: {} };
+  // A new plan entry point must join this check or be an internal result writer.
+  assert.deepEqual(Object.keys(modules["patchPlans.ts"]).sort(), [...Object.keys(reads), ...Object.keys(actions), "recordApplyFailure", "recordOperationResults", "recordPatchPlanRun"].sort());
+  for (const [role, agent] of [["manager", false], ["rep", true], ["admin", true]] as const) {
+    const { call, db } = fixture(role, forecastPlans(), agent);
+    const before = db.checkpoint();
+    for (const [method, args] of Object.entries(reads)) {
+      const result = await call(`patchPlans.${method}`, args);
+      assert.doesNotMatch(JSON.stringify(result), /6106[56]|private (note|error|value|decision|summary)/, method);
+      if (method === "history") {
+        assert.deepEqual([result.page.length, result.page[0]._id, result.page[0].status, result.isDone], [1, "legacy", "approved", false]);
+        const next = await call("patchPlans.history", { paginationOpts: { cursor: result.continueCursor, numItems: 1 } });
+        assert.equal(next.page[0].args.intents[0].data.call, 4200);
+      }
+    }
+    const find = (args: object) => call("gtm.find", { resource: "patch_plan", args });
+    assert.equal(await find(legacyId), null);
+    const context = await find({ view: "context" });
+    assert.equal(context.readiness.signals.patchPlanCount, 3);
+    assert.doesNotMatch(JSON.stringify([context, await find({ view: "records" })]), /6106[56]|private note/);
+    assert.equal((await find({ patchPlanId: "other" })).plan.args.intents[0], "other module");
+    for (const [method, args] of Object.entries(actions)) await assert.rejects(call(`patchPlans.${method}`, { ...legacyId, ...args }), convexRefusal);
+    await assert.rejects(call("patchPlanActions.apply", legacyId), convexRefusal);
+    assert.deepEqual(db.checkpoint(), before);
+  }
+});
+
+test("human admins can inspect legacy operations and retire approvals after a Forecast upgrade", async () => {
+  const { call, db } = fixture("admin", forecastPlans());
+  const detail = () => call("patchPlans.get", legacyId);
+  assert.equal(await call("patchPlans.get", { patchPlanId: "foreign" }), null);
+  const first = await detail();
+  assert.deepEqual([first.plan.args.intents[0].data.system.won, first.operations[0].afterValue.system.won, first.execution.canApplyHosted], [61065, 61066, true]);
+  await db.patch("pkg", { epoch: 2 });
+  assert.equal((await detail()).execution.canApplyHosted, false);
+  await assert.rejects(call("patchPlanActions.apply", legacyId), convexRefusal);
+  assert.equal((await db.get("legacy"))?.status, "approved");
+  await call("patchPlans.revokeApproval", legacyId);
+  await assert.rejects(call("patchPlans.approve", { ...legacyId, decision: "approved" }), convexRefusal);
+  await call("patchPlans.approve", { ...legacyId, decision: "rejected" });
+  assert.equal((await detail()).plan.status, "rejected");
+  await db.patch("member", { isActive: false });
+  assert.equal(await detail(), null);
+});
+
+test("losing admin access between claim and apply releases only that claim and leaves the submission pending", async () => {
+  const { ctx, call, db } = fixture("admin", forecastPlans());
+  const run = ctx.runMutation;
+  ctx.runMutation = async (ref, args) => {
+    const result = await run(ref, args);
+    if (String(ref) === "internal.patchPlans.claimHostedApply") await db.patch("member", { role: "manager" });
+    return result;
+  };
+  await assert.rejects(call("patchPlanActions.apply", legacyId), convexRefusal);
+  const plan = await db.get("legacy");
+  assert.deepEqual([plan?.status, plan?.applyClaim, (await db.get("write"))?.status], ["approved", undefined, "pending"]);
+  assert.equal(await call("patchPlans.get", legacyId), null);
+});
+
+test("Forecast risk evidence stays out of the bell, including preview, without losing unread notices", async () => {
+  const risk = { orgId: "org", userId: "rep", source: { kind: "module", moduleId: forecast }, link: "/dashboard/m/forecast/inspect", subject: "Hidden deal is at risk", message: "Closed 2026-12-03", at: 1 };
+  const { call, db } = fixture("admin", {
+    users: [{ _id: "rep", orgId: "org", isActive: true, role: "rep", name: "Rep" }],
+    accessPreviews: [{ _id: "preview", orgId: "org", userId: "member", asUserId: "rep", expiresAt: Date.now() + 60000 }],
+    rolePermissions: [{ _id: "rules", orgId: "org", role: "rep", rules: [{ object: "deal", read: false }] }],
+    notifications: [
+      { ...risk, _id: "foreign", orgId: "elsewhere" },
+      { ...risk, _id: "due", link: "/dashboard/m/forecast/mine", subject: "Reminder", message: "Call due", readAt: 2 },
+      { ...risk, _id: "risk" },
+    ],
+  });
+  const bell = await call("notifications.list");
+  assert.doesNotMatch(JSON.stringify([bell, await call("notifications.forMember", { userId: "rep" })]), /Hidden deal|2026-12-03/);
+  assert.deepEqual([bell.preview, bell.unread, bell.items.length, bell.items[0].id, bell.items[0].link, bell.items[1].message], ["Rep", 1, 2, "risk", risk.link, "Call due"]);
+  await assert.rejects(call("notifications.markRead", { all: true }), convexRefusal);
+  assert.equal((await db.get("risk"))?.subject, risk.subject);
+
+  const agent = fixture("rep", { notifications: [
+    { ...risk, _id: "mine", userId: "member" },
+    { ...risk, _id: "other", userId: "member", source: { kind: "module", moduleId: "@other/forecast" } },
+  ] }, true);
+  const feed = () => agent.call("notifications.list", { module: forecast });
+  assert.doesNotMatch(JSON.stringify(await feed()), /Hidden deal|2026-12-03/);
+  assert.equal(await agent.call("notifications.markRead", { ids: ["mine"] }), 1);
+  const after = await feed();
+  assert.deepEqual([after.unread, after.items[0].read, (await agent.call("notifications.list")).items[0].subject], [1, true, risk.subject]);
+});
 
 test("GTM previews normalize the target table before reading it", async () => {
   const { call, ctx } = fixture("admin", { organizations: [{ _id: "org", name: "Workspace" }] });

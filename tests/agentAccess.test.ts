@@ -71,7 +71,7 @@ test("Ask Canon over an owner's reads: hidden companies, their receipts and hidd
   const data = recordAskData(client, "ws", {
     describe: async (object) => {
       const def = registerListDef(object as "account", resolveObjectDef(STANDARD_OBJECTS.account));
-      return { object, label: def.label, fields: def.fields.map((f) => ({ fieldId: f.fieldId, apiName: f.apiName, label: f.label, type: f.type })) };
+      return { object, label: def.label, fields: def.fields };
     },
     facts: async () => [{ attribute: "industry", value: "software", state: "accepted", sourceKind: "agent_run", updatedAt: 1 }, { attribute: "name", value: "Atlas Cloud", state: "accepted", sourceKind: "crm", updatedAt: 1 }],
     receipts: async (_o, id, attribute) => (receiptsAsked.push(`${id}:${attribute}`), { state: null, facts: [] }),

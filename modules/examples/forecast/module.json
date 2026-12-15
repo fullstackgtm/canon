@@ -2,9 +2,9 @@
   "kind": "module",
   "visibility": "open",
   "id": "@canon/forecast",
-  "version": "1.6.0",
+  "version": "1.7.1",
   "title": "Forecast",
-  "description": "Each person's weekly call for the quarter, rolled up the manager chain beside Canon's own numbers from the deals closing in it: Closed won, Commit, Best case and Pipeline, cumulative as Clari and Salesforce count them. Reps submit a call and an upside with a note; managers see their reports' calls, adjust them with a reason, and call their own number from the adjusted sum, against the targets saved in Reports > Targets.",
+  "description": "Compare weekly calls and targets with deals closing in the quarter. Forecast totals only visible amounts in the workspace currency, lists exclusions and shows each deal in its original currency. Managers can adjust calls with a reason.",
   "author": {
     "org": "canon"
   },
@@ -25,6 +25,7 @@
     "deals": [
       "name",
       "amount",
+      "currency",
       "closeDate",
       "stage",
       "forecastCategory",
@@ -227,8 +228,24 @@
         ]
       },
       "access": {
-        "manager": "all",
-        "rep": "all"
+        "manager": {
+          "scope": "all",
+          "where": {
+            "field": "finalWon",
+            "in": [
+              null
+            ]
+          }
+        },
+        "rep": {
+          "scope": "all",
+          "where": {
+            "field": "finalWon",
+            "in": [
+              null
+            ]
+          }
+        }
       },
       "title": "label"
     },
@@ -334,11 +351,9 @@
           "period"
         ]
       },
-      "access": {
-        "manager": "hier",
-        "rep": "own"
-      },
-      "title": "{$doc.week} call"
+      "access": {},
+      "title": "{$doc.week} call",
+      "label": "Original call (currency unverified)"
     },
     "adjustments": {
       "schema": {
@@ -537,28 +552,8 @@
           "period"
         ]
       },
-      "access": {
-        "manager": "hier",
-        "rep": "own"
-      },
-      "report": {
-        "dimensions": [
-          "member",
-          "period",
-          "week",
-          "top",
-          "member.team"
-        ],
-        "measures": [
-          "won",
-          "commit",
-          "bestCase",
-          "pipeline",
-          "call",
-          "target"
-        ],
-        "members": "member"
-      }
+      "access": {},
+      "label": "Legacy rollup (currency unverified)"
     },
     "accuracy": {
       "schema": {
@@ -633,12 +628,725 @@
           "member"
         ]
       },
+      "access": {},
+      "label": "Legacy accuracy (currency unverified)"
+    },
+    "risks": {
+      "schema": {
+        "type": "object",
+        "value": {
+          "deal": {
+            "fieldType": {
+              "type": "ref",
+              "to": "deals"
+            },
+            "optional": false,
+            "label": "Deal"
+          },
+          "rule": {
+            "fieldType": {
+              "type": "union",
+              "value": [
+                {
+                  "type": "literal",
+                  "value": "no_activity"
+                },
+                {
+                  "type": "literal",
+                  "value": "overdue"
+                },
+                {
+                  "type": "literal",
+                  "value": "stalled"
+                },
+                {
+                  "type": "literal",
+                  "value": "pushed"
+                },
+                {
+                  "type": "literal",
+                  "value": "amount_down"
+                },
+                {
+                  "type": "literal",
+                  "value": "category_down"
+                },
+                {
+                  "type": "literal",
+                  "value": "single_threaded"
+                },
+                {
+                  "type": "literal",
+                  "value": "no_next_step"
+                }
+              ],
+              "labels": {
+                "no_activity": "No activity",
+                "overdue": "Overdue",
+                "stalled": "Stalled in stage",
+                "pushed": "Close date pushed",
+                "amount_down": "Amount down",
+                "category_down": "Category down",
+                "single_threaded": "Single-threaded",
+                "no_next_step": "No next step"
+              }
+            },
+            "optional": false,
+            "label": "Risk"
+          },
+          "severity": {
+            "fieldType": {
+              "type": "union",
+              "value": [
+                {
+                  "type": "literal",
+                  "value": "high"
+                },
+                {
+                  "type": "literal",
+                  "value": "medium"
+                },
+                {
+                  "type": "literal",
+                  "value": "low"
+                }
+              ],
+              "labels": {
+                "high": "High",
+                "medium": "Medium",
+                "low": "Low"
+              }
+            },
+            "optional": false,
+            "label": "Severity"
+          },
+          "evidence": {
+            "fieldType": {
+              "type": "string",
+              "maxLength": 500
+            },
+            "optional": false,
+            "label": "Why"
+          },
+          "since": {
+            "fieldType": {
+              "type": "number"
+            },
+            "optional": false,
+            "label": "Since",
+            "widget": "time"
+          },
+          "owner": {
+            "fieldType": {
+              "type": "ref",
+              "to": "users"
+            },
+            "optional": true,
+            "label": "Deal owner"
+          },
+          "dismissReason": {
+            "fieldType": {
+              "type": "string",
+              "maxLength": 500
+            },
+            "optional": true,
+            "label": "Dismissed because"
+          },
+          "status": {
+            "fieldType": {
+              "type": "union",
+              "value": [
+                {
+                  "type": "literal",
+                  "value": "open"
+                },
+                {
+                  "type": "literal",
+                  "value": "dismissed"
+                }
+              ],
+              "labels": {
+                "open": "Open",
+                "dismissed": "Dismissed"
+              }
+            },
+            "optional": false,
+            "label": "Status"
+          }
+        }
+      },
+      "key": {
+        "from": [
+          "deal",
+          "rule"
+        ]
+      },
+      "owner": "owner",
+      "indexes": {
+        "byDeal": [
+          "deal",
+          "status"
+        ],
+        "byStatus": [
+          "status",
+          "severity"
+        ]
+      },
+      "access": {},
+      "title": "{$doc.rule}",
+      "label": "Original risk evidence"
+    },
+    "snapshotAccess": {
+      "schema": {
+        "type": "object",
+        "value": {
+          "since": {
+            "fieldType": {
+              "type": "number"
+            },
+            "optional": false
+          },
+          "owner": {
+            "fieldType": {
+              "type": "ref",
+              "to": "users"
+            },
+            "optional": true
+          }
+        }
+      },
+      "key": "auto",
+      "indexes": {},
+      "access": {
+        "manager": "ownerOrUnrestricted",
+        "rep": "ownerOrUnrestricted"
+      },
+      "owner": "owner"
+    },
+    "snapshots": {
+      "schema": {
+        "type": "object",
+        "value": {
+          "kind": {
+            "fieldType": {
+              "type": "union",
+              "value": [
+                {
+                  "type": "literal",
+                  "value": "call"
+                },
+                {
+                  "type": "literal",
+                  "value": "week"
+                },
+                {
+                  "type": "literal",
+                  "value": "accuracy"
+                }
+              ]
+            },
+            "optional": false
+          },
+          "member": {
+            "fieldType": {
+              "type": "ref",
+              "to": "users"
+            },
+            "optional": false
+          },
+          "period": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": false
+          },
+          "week": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": false
+          },
+          "currency": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": false
+          },
+          "excludedCount": {
+            "fieldType": {
+              "type": "number"
+            },
+            "optional": false
+          },
+          "exclusions": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": false
+          },
+          "excludedCurrencies": {
+            "fieldType": {
+              "type": "any"
+            },
+            "optional": true
+          },
+          "unavailableCount": {
+            "fieldType": {
+              "type": "number"
+            },
+            "optional": true
+          },
+          "submittedAt": {
+            "fieldType": {
+              "type": "number"
+            },
+            "optional": true
+          },
+          "top": {
+            "fieldType": {
+              "type": "boolean"
+            },
+            "optional": true
+          },
+          "asOf": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": true
+          },
+          "won": {
+            "fieldType": {
+              "type": "union",
+              "value": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "optional": true
+          },
+          "commit": {
+            "fieldType": {
+              "type": "union",
+              "value": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "optional": true
+          },
+          "bestCase": {
+            "fieldType": {
+              "type": "union",
+              "value": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "optional": true
+          },
+          "pipeline": {
+            "fieldType": {
+              "type": "union",
+              "value": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "optional": true
+          },
+          "openCount": {
+            "fieldType": {
+              "type": "union",
+              "value": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "optional": true
+          },
+          "call": {
+            "fieldType": {
+              "type": "union",
+              "value": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "optional": true
+          },
+          "actual": {
+            "fieldType": {
+              "type": "union",
+              "value": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "optional": true
+          },
+          "error": {
+            "fieldType": {
+              "type": "union",
+              "value": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "optional": true
+          },
+          "accuracy": {
+            "fieldType": {
+              "type": "union",
+              "value": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "optional": true
+          },
+          "target": {
+            "fieldType": {
+              "type": "number"
+            },
+            "optional": true
+          },
+          "callText": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": true
+          }
+        }
+      },
+      "key": "auto",
+      "indexes": {
+        "byMember": [
+          "member",
+          "kind"
+        ],
+        "byPeriod": [
+          "period",
+          "kind"
+        ],
+        "byKind": [
+          "kind"
+        ]
+      },
       "access": {
         "manager": "hier",
         "rep": "own"
+      },
+      "owner": "member",
+      "setOf": {
+        "parent": "snapshotAccess"
       }
     },
-    "risks": {
+    "periodResults": {
+      "schema": {
+        "type": "object",
+        "value": {
+          "period": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": false
+          },
+          "currency": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": true
+          },
+          "finalWon": {
+            "fieldType": {
+              "type": "number"
+            },
+            "optional": true
+          },
+          "wonExcluded": {
+            "fieldType": {
+              "type": "number"
+            },
+            "optional": true
+          },
+          "finalWonText": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": true
+          },
+          "original": {
+            "fieldType": {
+              "type": "any"
+            },
+            "optional": true
+          },
+          "sourceVersion": {
+            "fieldType": {
+              "type": "number"
+            },
+            "optional": true
+          },
+          "archivedAt": {
+            "fieldType": {
+              "type": "number"
+            },
+            "optional": true
+          }
+        }
+      },
+      "key": {
+        "from": [
+          "period"
+        ]
+      },
+      "indexes": {},
+      "access": {},
+      "label": "Final results and original quarters"
+    },
+    "memberCalls": {
+      "schema": {
+        "type": "object",
+        "value": {
+          "period": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": false,
+            "label": "Period"
+          },
+          "week": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": false,
+            "label": "Week of",
+            "widget": "date"
+          },
+          "member": {
+            "fieldType": {
+              "type": "ref",
+              "to": "users"
+            },
+            "optional": false,
+            "label": "Member"
+          },
+          "call": {
+            "fieldType": {
+              "type": "number"
+            },
+            "optional": false,
+            "label": "Call",
+            "widget": "money"
+          },
+          "upside": {
+            "fieldType": {
+              "type": "number"
+            },
+            "optional": true,
+            "label": "Upside",
+            "widget": "money"
+          },
+          "note": {
+            "fieldType": {
+              "type": "string",
+              "maxLength": 1000
+            },
+            "optional": true,
+            "label": "Note"
+          },
+          "submittedAt": {
+            "fieldType": {
+              "type": "number"
+            },
+            "optional": true,
+            "label": "Submitted",
+            "widget": "time"
+          },
+          "status": {
+            "fieldType": {
+              "type": "union",
+              "value": [
+                {
+                  "type": "literal",
+                  "value": "due"
+                },
+                {
+                  "type": "literal",
+                  "value": "submitted"
+                }
+              ],
+              "labels": {
+                "due": "Update required",
+                "submitted": "Submitted"
+              }
+            },
+            "optional": false,
+            "label": "Status"
+          },
+          "currency": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": true
+          },
+          "hasSnapshot": {
+            "fieldType": {
+              "type": "boolean"
+            },
+            "optional": true
+          }
+        }
+      },
+      "key": "auto",
+      "owner": "member",
+      "indexes": {
+        "byPeriod": [
+          "period",
+          "week",
+          "member"
+        ],
+        "byMember": [
+          "member",
+          "period"
+        ]
+      },
+      "access": {
+        "manager": "hier",
+        "rep": "own"
+      },
+      "title": "{$doc.week} call"
+    },
+    "managerAdjustments": {
+      "schema": {
+        "type": "object",
+        "value": {
+          "period": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": false,
+            "label": "Period"
+          },
+          "week": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": false,
+            "label": "Week of",
+            "widget": "date"
+          },
+          "by": {
+            "fieldType": {
+              "type": "ref",
+              "to": "users"
+            },
+            "optional": false,
+            "label": "Adjusted by"
+          },
+          "member": {
+            "fieldType": {
+              "type": "ref",
+              "to": "users"
+            },
+            "optional": false,
+            "label": "Member"
+          },
+          "from": {
+            "fieldType": {
+              "type": "union",
+              "value": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "optional": true,
+            "label": "Their call",
+            "widget": "money"
+          },
+          "to": {
+            "fieldType": {
+              "type": "number"
+            },
+            "optional": false,
+            "label": "Adjusted to",
+            "widget": "money"
+          },
+          "reason": {
+            "fieldType": {
+              "type": "string",
+              "maxLength": 500
+            },
+            "optional": false,
+            "label": "Reason"
+          },
+          "currency": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": false
+          }
+        }
+      },
+      "key": "auto",
+      "owner": "by",
+      "indexes": {
+        "byPeriod": [
+          "period",
+          "week",
+          "member"
+        ],
+        "byMember": [
+          "member",
+          "period"
+        ]
+      },
+      "access": {
+        "manager": "hier",
+        "rep": "none"
+      }
+    },
+    "activeRisks": {
       "schema": {
         "type": "object",
         "value": {
@@ -803,7 +1511,34 @@
         "manager": "hier",
         "rep": "own"
       },
-      "title": "{$doc.rule}"
+      "title": "{$doc.rule}",
+      "retainedEvidence": {
+        "deal": "deal"
+      }
+    },
+    "checkedDeals": {
+      "schema": {
+        "type": "object",
+        "value": {
+          "deal": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": false
+          }
+        }
+      },
+      "key": {
+        "from": [
+          "deal"
+        ]
+      },
+      "indexes": {
+        "byDeal": [
+          "deal"
+        ]
+      },
+      "access": {}
     }
   },
   "exports": {
@@ -816,6 +1551,18 @@
         {
           "label": "Member",
           "value": "{$row.name}"
+        },
+        {
+          "label": "Currency",
+          "value": "{$row.currency}"
+        },
+        {
+          "label": "Excluded deals",
+          "value": "{$row.excludedCount}"
+        },
+        {
+          "label": "Exclusions",
+          "value": "{$row.exclusions}"
         },
         {
           "label": "Call",
@@ -852,13 +1599,16 @@
         {
           "label": "Status",
           "value": "{$row.statusLabel}"
+        },
+        {
+          "label": "Calls excluded",
+          "value": "{$row.reportsNote}"
         }
       ]
     },
     "accuracy.csv": {
       "label": "Export accuracy",
       "filename": "forecast-accuracy",
-      "view": "accuracy.all",
       "columns": [
         {
           "label": "Period",
@@ -874,21 +1624,27 @@
         },
         {
           "label": "Call",
-          "value": "{$row.call|money}"
+          "value": "{$row.callText}"
         },
         {
           "label": "Closed won",
-          "value": "{$row.actual|money}"
+          "value": "{$row.actualText}"
         },
         {
           "label": "Call minus won",
-          "value": "{$row.error|money}"
+          "value": "{$row.errorText}"
         },
         {
           "label": "Accuracy",
           "value": "{$row.accuracy|percent}"
+        },
+        {
+          "label": "Comparison",
+          "value": "{$row.exclusions}"
         }
-      ]
+      ],
+      "call": "accuracyHistory",
+      "rows": "rows"
     }
   },
   "views": {
@@ -906,7 +1662,8 @@
     },
     "rollups.forPeriod": {
       "kind": "list",
-      "collection": "rollups",
+      "collection": "snapshots",
+      "parent": "workspace",
       "args": {
         "period": "string"
       },
@@ -914,13 +1671,15 @@
       "eq": [
         {
           "arg": "period"
-        }
+        },
+        "week"
       ],
       "limit": 1000
     },
     "rollups.ofMember": {
       "kind": "list",
-      "collection": "rollups",
+      "collection": "snapshots",
+      "parent": "workspace",
       "args": {
         "member": "string"
       },
@@ -928,19 +1687,26 @@
       "eq": [
         {
           "arg": "member"
-        }
+        },
+        "week"
       ],
       "order": "desc",
-      "limit": 200
+      "limit": 1000
     },
     "accuracy.all": {
       "kind": "list",
-      "collection": "accuracy",
+      "collection": "snapshots",
+      "parent": "workspace",
+      "index": "byKind",
+      "eq": [
+        "accuracy"
+      ],
       "limit": 1000
     },
     "accuracy.forPeriod": {
       "kind": "list",
-      "collection": "accuracy",
+      "collection": "snapshots",
+      "parent": "workspace",
       "args": {
         "period": "string"
       },
@@ -948,13 +1714,14 @@
       "eq": [
         {
           "arg": "period"
-        }
+        },
+        "accuracy"
       ],
       "limit": 1000
     },
     "risks.open": {
       "kind": "list",
-      "collection": "risks",
+      "collection": "activeRisks",
       "index": "byStatus",
       "eq": [
         "open"
@@ -963,7 +1730,7 @@
     },
     "risks.forDeals": {
       "kind": "list",
-      "collection": "risks",
+      "collection": "activeRisks",
       "args": {
         "deals": "string[]"
       },
@@ -977,7 +1744,7 @@
     },
     "risks.forDeal": {
       "kind": "list",
-      "collection": "risks",
+      "collection": "activeRisks",
       "args": {
         "deal": "string"
       },
@@ -1025,7 +1792,7 @@
     },
     "submissions.forPeriod": {
       "kind": "list",
-      "collection": "submissions",
+      "collection": "memberCalls",
       "args": {
         "period": "string"
       },
@@ -1039,7 +1806,7 @@
     },
     "submissions.mine": {
       "kind": "list",
-      "collection": "submissions",
+      "collection": "memberCalls",
       "args": {
         "period": "string"
       },
@@ -1056,7 +1823,7 @@
     },
     "submissions.ofMember": {
       "kind": "list",
-      "collection": "submissions",
+      "collection": "memberCalls",
       "args": {
         "member": "string"
       },
@@ -1071,7 +1838,7 @@
     },
     "adjustments.ofMember": {
       "kind": "list",
-      "collection": "adjustments",
+      "collection": "managerAdjustments",
       "args": {
         "member": "string"
       },
@@ -1086,6 +1853,145 @@
     },
     "adjustments.forPeriod": {
       "kind": "list",
+      "collection": "managerAdjustments",
+      "args": {
+        "period": "string"
+      },
+      "index": "byPeriod",
+      "eq": [
+        {
+          "arg": "period"
+        }
+      ],
+      "limit": 1000
+    },
+    "legacy.submission": {
+      "kind": "one",
+      "collection": "submissions",
+      "args": {
+        "key": "string"
+      },
+      "key": {
+        "arg": "key"
+      }
+    },
+    "legacy.rollup": {
+      "kind": "one",
+      "collection": "rollups",
+      "args": {
+        "key": "string"
+      },
+      "key": {
+        "arg": "key"
+      }
+    },
+    "legacy.accuracy": {
+      "kind": "one",
+      "collection": "accuracy",
+      "args": {
+        "key": "string"
+      },
+      "key": {
+        "arg": "key"
+      }
+    },
+    "snapshotAccess.one": {
+      "kind": "one",
+      "collection": "snapshotAccess",
+      "key": "workspace"
+    },
+    "snapshots.atSubmit": {
+      "kind": "list",
+      "collection": "snapshots",
+      "parent": "workspace",
+      "args": {
+        "member": "string"
+      },
+      "index": "byMember",
+      "eq": [
+        {
+          "arg": "member"
+        },
+        "call"
+      ],
+      "order": "desc",
+      "limit": 1000
+    },
+    "legacy.period": {
+      "kind": "one",
+      "collection": "periodResults",
+      "args": {
+        "key": "string"
+      },
+      "key": {
+        "arg": "key"
+      }
+    },
+    "results.all": {
+      "kind": "list",
+      "collection": "periodResults",
+      "limit": 200
+    },
+    "legacy.callsByMember": {
+      "kind": "list",
+      "collection": "submissions",
+      "args": {
+        "member": "string"
+      },
+      "index": "byMember",
+      "eq": [
+        {
+          "arg": "member"
+        }
+      ],
+      "order": "desc",
+      "limit": 200
+    },
+    "legacy.callsForPeriod": {
+      "kind": "list",
+      "collection": "submissions",
+      "args": {
+        "period": "string"
+      },
+      "index": "byPeriod",
+      "eq": [
+        {
+          "arg": "period"
+        }
+      ],
+      "limit": 1000
+    },
+    "legacy.risksForDeals": {
+      "kind": "list",
+      "collection": "risks",
+      "args": {
+        "deals": "string[]"
+      },
+      "index": "byDeal",
+      "eq": [
+        {
+          "arg": "deals"
+        }
+      ],
+      "limit": 1000
+    },
+    "legacy.adjustmentsOfMember": {
+      "kind": "list",
+      "collection": "adjustments",
+      "args": {
+        "member": "string"
+      },
+      "index": "byMember",
+      "eq": [
+        {
+          "arg": "member"
+        }
+      ],
+      "order": "desc",
+      "limit": 200
+    },
+    "legacy.adjustmentsForPeriod": {
+      "kind": "list",
       "collection": "adjustments",
       "args": {
         "period": "string"
@@ -1097,20 +2003,35 @@
         }
       ],
       "limit": 1000
+    },
+    "legacy.checked": {
+      "kind": "list",
+      "collection": "checkedDeals",
+      "args": {
+        "deals": "string[]"
+      },
+      "index": "byDeal",
+      "eq": [
+        {
+          "arg": "deals"
+        }
+      ],
+      "limit": 1000
     }
   },
   "ops": {
     "adjustments.set": {
       "label": "Adjust call",
       "kind": "create",
-      "collection": "adjustments",
+      "collection": "managerAdjustments",
       "fields": [
         "period",
         "week",
         "member",
         "from",
         "to",
-        "reason"
+        "reason",
+        "currency"
       ],
       "set": {
         "by": {
@@ -1156,7 +2077,7 @@
   },
   "machines": {
     "risk": {
-      "collection": "risks",
+      "collection": "activeRisks",
       "field": "status",
       "states": [
         "open",
@@ -1204,11 +2125,21 @@
           "roles": [],
           "system": true,
           "agent": "allowed"
+        },
+        "restore": {
+          "label": "Preserve dismissal",
+          "from": [
+            "open"
+          ],
+          "to": "dismissed",
+          "roles": [],
+          "system": true,
+          "agent": "allowed"
         }
       }
     },
     "submission": {
-      "collection": "submissions",
+      "collection": "memberCalls",
       "field": "status",
       "states": [
         "due",
@@ -1227,7 +2158,27 @@
             "manager",
             "rep"
           ],
-          "agent": "propose"
+          "agent": "propose",
+          "guards": [
+            {
+              "when": {
+                "ref": {
+                  "collection": "periods",
+                  "key": {
+                    "doc": "period"
+                  }
+                },
+                "where": {
+                  "field": "status",
+                  "in": [
+                    "open",
+                    "closing"
+                  ]
+                }
+              },
+              "message": "This forecast quarter is closed."
+            }
+          ]
         },
         "reopen": {
           "label": "Reopen",
@@ -1253,7 +2204,37 @@
                 "label": "Why"
               }
             }
-          }
+          },
+          "guards": [
+            {
+              "when": {
+                "ref": {
+                  "collection": "periods",
+                  "key": {
+                    "doc": "period"
+                  }
+                },
+                "where": {
+                  "field": "status",
+                  "in": [
+                    "open",
+                    "closing"
+                  ]
+                }
+              },
+              "message": "This forecast quarter is closed."
+            }
+          ]
+        },
+        "restore": {
+          "label": "Restore original call",
+          "from": [
+            "due"
+          ],
+          "to": "submitted",
+          "roles": [],
+          "system": true,
+          "agent": "allowed"
         }
       }
     }
@@ -1266,6 +2247,22 @@
         "deal"
       ],
       "batch": 25
+    },
+    "archive": {
+      "label": "Protect original forecast evidence",
+      "call": "archiveCalls",
+      "key": [
+        "scope"
+      ],
+      "batchBy": 1
+    },
+    "restore": {
+      "label": "Restore earlier manual calls",
+      "call": "restoreCalls",
+      "key": [
+        "member"
+      ],
+      "batchBy": 1
     }
   },
   "watches": [
@@ -1274,6 +2271,7 @@
       "call": "onDeals",
       "fields": [
         "amount",
+        "currency",
         "closeDate",
         "forecastCategory",
         "isClosed",
@@ -1384,10 +2382,29 @@
             }
           },
           "limit": 1000
+        },
+        "legacy": {
+          "view": "legacy.risksForDeals",
+          "args": {
+            "deals": {
+              "arg": "deal"
+            }
+          },
+          "limit": 1000
+        },
+        "checked": {
+          "view": "legacy.checked",
+          "args": {
+            "deals": {
+              "arg": "deal"
+            }
+          },
+          "limit": 1000
         }
       },
       "writes": [
-        "risks"
+        "activeRisks",
+        "checkedDeals"
       ],
       "returns": "none"
     },
@@ -1447,6 +2464,9 @@
             }
           },
           "limit": 5000
+        },
+        "access": {
+          "view": "snapshotAccess.one"
         }
       },
       "writes": [],
@@ -1625,10 +2645,21 @@
             }
           },
           "limit": 5000
+        },
+        "legacyAdjs": {
+          "view": "legacy.adjustmentsForPeriod",
+          "args": {
+            "period": {
+              "read": "period",
+              "field": "period"
+            }
+          },
+          "limit": 1000
         }
       },
       "writes": [
-        "rollups"
+        "snapshotAccess",
+        "snapshots"
       ],
       "returns": "none"
     },
@@ -1639,7 +2670,7 @@
       ],
       "agent": "human",
       "reason": "Closing a period freezes everyone's accuracy for it.",
-      "confirm": "Closing the period records each person's call accuracy against what closed, and can't be undone.",
+      "confirm": "Closing records the workspace-currency subtotal. Accuracy requires a call in that currency and complete win amounts. Closing cannot be undone.",
       "args": {
         "type": "object",
         "value": {
@@ -1708,11 +2739,25 @@
             }
           },
           "limit": 1000
+        },
+        "originals": {
+          "view": "legacy.callsForPeriod",
+          "args": {
+            "period": {
+              "read": "period",
+              "field": "period"
+            }
+          },
+          "limit": 1000
+        },
+        "access": {
+          "view": "snapshotAccess.one"
         }
       },
       "writes": [
-        "accuracy",
-        "periods"
+        "snapshots",
+        "periods",
+        "periodResults"
       ],
       "returns": "value"
     },
@@ -1922,7 +2967,8 @@
         }
       },
       "writes": [
-        "periods"
+        "periods",
+        "snapshotAccess"
       ],
       "returns": "none"
     },
@@ -2017,6 +3063,19 @@
               "field": "start"
             }
           }
+        },
+        "access": {
+          "view": "snapshotAccess.one"
+        },
+        "legacyAdjs": {
+          "view": "legacy.adjustmentsForPeriod",
+          "args": {
+            "period": {
+              "read": "period",
+              "field": "period"
+            }
+          },
+          "limit": 1000
         }
       },
       "writes": [],
@@ -2075,6 +3134,9 @@
             }
           },
           "limit": 200
+        },
+        "access": {
+          "view": "snapshotAccess.one"
         }
       },
       "writes": [],
@@ -2087,9 +3149,107 @@
         "manager",
         "rep"
       ],
+      "agent": "human",
+      "args": {
+        "type": "object",
+        "value": {
+          "period": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": false,
+            "label": "Period"
+          },
+          "call": {
+            "fieldType": {
+              "type": "number"
+            },
+            "optional": false,
+            "label": "My call",
+            "widget": "money"
+          },
+          "upside": {
+            "fieldType": {
+              "type": "number"
+            },
+            "optional": true,
+            "label": "Upside",
+            "widget": "money"
+          },
+          "note": {
+            "fieldType": {
+              "type": "string",
+              "maxLength": 1000
+            },
+            "optional": true,
+            "label": "Note"
+          }
+        }
+      },
+      "reads": {
+        "selected": {
+          "view": "periods.one",
+          "args": {
+            "key": {
+              "arg": "period"
+            }
+          }
+        },
+        "period": {
+          "view": "periods.one",
+          "args": {
+            "key": {
+              "read": "selected",
+              "field": "period"
+            }
+          }
+        },
+        "settings": {
+          "view": "settings.one",
+          "args": {
+            "key": "workspace"
+          }
+        },
+        "deals": {
+          "canon": "deals.forOwner",
+          "args": {
+            "owner": {
+              "caller": "userId"
+            }
+          },
+          "limit": 5000
+        },
+        "subs": {
+          "view": "submissions.mine",
+          "args": {
+            "period": {
+              "read": "period",
+              "field": "period"
+            }
+          },
+          "limit": 200
+        },
+        "access": {
+          "view": "snapshotAccess.one"
+        }
+      },
+      "writes": [
+        "memberCalls",
+        "snapshots"
+      ],
+      "returns": "value",
+      "reason": "Submission snapshots are private. Agents can propose manual figures with draftCall."
+    },
+    "draftCall": {
+      "label": "Propose my call in Patch plans",
+      "roles": [
+        "admin",
+        "manager",
+        "rep"
+      ],
       "agent": "propose",
       "proposal": {
-        "summary": "Submit a call of {$args.call|money} (upside {$args.upside|money}) for the week of {$value.week}: {$args.note}"
+        "summary": "Submit a call of {$value.callText}{$value.upsideText} for the week of {$value.week} without a deal snapshot. {$args.note}"
       },
       "args": {
         "type": "object",
@@ -2128,11 +3288,20 @@
         }
       },
       "reads": {
-        "period": {
+        "selected": {
           "view": "periods.one",
           "args": {
             "key": {
               "arg": "period"
+            }
+          }
+        },
+        "period": {
+          "view": "periods.one",
+          "args": {
+            "key": {
+              "read": "selected",
+              "field": "period"
             }
           }
         },
@@ -2141,15 +3310,6 @@
           "args": {
             "key": "workspace"
           }
-        },
-        "deals": {
-          "canon": "deals.forOwner",
-          "args": {
-            "owner": {
-              "caller": "userId"
-            }
-          },
-          "limit": 5000
         },
         "subs": {
           "view": "submissions.mine",
@@ -2163,8 +3323,171 @@
         }
       },
       "writes": [
-        "submissions"
+        "memberCalls"
       ],
+      "returns": "value"
+    },
+    "history": {
+      "label": "Call history",
+      "roles": [
+        "admin",
+        "manager",
+        "rep"
+      ],
+      "agent": "allowed",
+      "args": {
+        "type": "object",
+        "value": {
+          "member": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": false
+          }
+        }
+      },
+      "reads": {
+        "access": {
+          "view": "snapshotAccess.one"
+        },
+        "subs": {
+          "view": "submissions.ofMember",
+          "args": {
+            "member": {
+              "arg": "member"
+            }
+          },
+          "limit": 5000
+        },
+        "weeks": {
+          "view": "rollups.ofMember",
+          "args": {
+            "member": {
+              "arg": "member"
+            }
+          },
+          "limit": 5000
+        },
+        "adjs": {
+          "view": "adjustments.ofMember",
+          "args": {
+            "member": {
+              "arg": "member"
+            }
+          },
+          "limit": 5000
+        },
+        "atSubmit": {
+          "view": "snapshots.atSubmit",
+          "args": {
+            "member": {
+              "arg": "member"
+            }
+          },
+          "limit": 5000
+        },
+        "legacyAdjs": {
+          "view": "legacy.adjustmentsOfMember",
+          "args": {
+            "member": {
+              "arg": "member"
+            }
+          },
+          "limit": 5000
+        }
+      },
+      "writes": [],
+      "returns": "value"
+    },
+    "accuracyHistory": {
+      "label": "Forecast accuracy",
+      "roles": [
+        "admin",
+        "manager",
+        "rep"
+      ],
+      "agent": "allowed",
+      "reads": {
+        "access": {
+          "view": "snapshotAccess.one"
+        },
+        "accuracy": {
+          "view": "accuracy.all",
+          "limit": 5000
+        }
+      },
+      "writes": [],
+      "returns": "value"
+    },
+    "archiveCalls": {
+      "label": "Protect original forecast evidence",
+      "roles": [],
+      "system": true,
+      "agent": "allowed",
+      "reads": {
+        "periods": {
+          "view": "periods.quarters",
+          "limit": 200
+        },
+        "users": {
+          "canon": "users.all",
+          "limit": 2000
+        }
+      },
+      "writes": [
+        "periods",
+        "periodResults",
+        "snapshotAccess"
+      ],
+      "returns": "none"
+    },
+    "restoreCalls": {
+      "label": "Restore earlier manual calls",
+      "roles": [],
+      "system": true,
+      "agent": "allowed",
+      "reads": {
+        "previous": {
+          "view": "legacy.callsByMember",
+          "args": {
+            "member": {
+              "arg": "member"
+            }
+          },
+          "limit": 5000
+        },
+        "saved": {
+          "view": "submissions.ofMember",
+          "args": {
+            "member": {
+              "arg": "member"
+            }
+          },
+          "limit": 5000
+        }
+      },
+      "writes": [
+        "memberCalls"
+      ],
+      "returns": "none"
+    },
+    "quarterList": {
+      "label": "Quarter results",
+      "roles": [
+        "admin"
+      ],
+      "agent": "allowed",
+      "reads": {
+        "periods": {
+          "view": "periods.quarters",
+          "limit": 200
+        },
+        "results": {
+          "view": "results.all",
+          "limit": 200
+        }
+      },
+      "writes": [],
       "returns": "value"
     }
   },
@@ -2296,13 +3619,20 @@
         {
           "c": "header",
           "title": "Forecast · {$team.period.label}",
-          "subtitle": "Week of {$team.week|date}. Canon's numbers come from the deals closing in the quarter; calls are this week's.",
+          "subtitle": "Week of {$team.week|date}. {$team.root.scope} {$team.root.reportsNote}",
           "actions": [
             {
               "export": "team.csv",
               "label": "Export",
               "args": {
-                "period": "current"
+                "period": {
+                  "query": "period",
+                  "default": "current"
+                },
+                "member": {
+                  "query": "member",
+                  "default": ""
+                }
               },
               "formats": [
                 "csv",
@@ -2382,7 +3712,7 @@
               "value": "{$row.reportsCall|money}",
               "align": "end",
               "sort": "reportsCall",
-              "tooltip": "Before adjustments: {$row.reportsCallUnadjusted|money}"
+              "tooltip": "Before adjustments {$row.reportsCallUnadjusted|money}. {$row.reportsNote}"
             },
             {
               "label": "Closed won",
@@ -2407,6 +3737,12 @@
               "value": "{$row.pipeline|money}",
               "align": "end",
               "sort": "pipeline"
+            },
+            {
+              "label": "Excluded",
+              "value": "{$row.excludedCount}",
+              "align": "end",
+              "tooltip": "{$row.exclusions}"
             },
             {
               "label": "Target",
@@ -2463,14 +3799,17 @@
                   "row": "member"
                 },
                 "from": {
-                  "row": "callValue"
+                  "row": "call"
+                },
+                "currency": {
+                  "row": "currency"
                 }
               },
               "fields": [
                 {
                   "field": "to",
                   "label": "Adjusted call",
-                  "help": "Their call: {$row.callValue|money}"
+                  "help": "Enter the adjusted amount in {$row.currency}."
                 },
                 {
                   "field": "reason",
@@ -2564,7 +3903,7 @@
         {
           "c": "header",
           "title": "My forecast · {$mine.period.label}",
-          "subtitle": "Week of {$mine.week|date}. Your deals closing in the quarter, by forecast category."
+          "subtitle": "Week of {$mine.week|date}. {$mine.scope}"
         },
         {
           "c": "kpis",
@@ -2613,7 +3952,11 @@
                   "current"
                 ]
               },
-              "toast": "Call submitted for the week of {$result.week}."
+              "toast": "{$result.currency} call submitted for the week of {$result.week|date}. {$result.snapshotText}"
+            },
+            {
+              "navigate": "history/{$mine.member}",
+              "label": "Call history"
             }
           ]
         },
@@ -2622,7 +3965,7 @@
           "from": "mine",
           "rows": "deals",
           "id": "md",
-          "empty": "You own no deals closing this quarter.",
+          "empty": "No deals are visible for you this quarter.",
           "group": {
             "by": "category"
           },
@@ -2670,13 +4013,8 @@
             },
             {
               "label": "Amount",
-              "value": "{$row.amount|money}",
-              "align": "end",
-              "sort": "amount",
-              "total": {
-                "sum": "amount",
-                "format": "money"
-              }
+              "value": "{$row.amountText}",
+              "align": "end"
             }
           ]
         }
@@ -2710,14 +4048,14 @@
         {
           "c": "header",
           "title": "Inspect · {$inspect.period.label}",
-          "subtitle": "Open deals closing in the quarter, with what changed in the last {$inspect.days} days and their risks."
+          "subtitle": "Open deals and risks. Amount changes compare the same currency at both ends of the last {$inspect.days} days."
         },
         {
           "c": "table",
           "from": "inspect",
           "rows": "rows",
           "id": "in",
-          "empty": "No open deals close this quarter.",
+          "empty": "No open deals are visible this quarter.",
           "search": [
             "name",
             "companyName"
@@ -2785,9 +4123,8 @@
             },
             {
               "label": "Amount",
-              "value": "{$row.amount|money}",
+              "value": "{$row.amountText}",
               "align": "end",
-              "sort": "amount",
               "tooltip": "{$row.amountWas}",
               "tone": {
                 "by": "amountDown",
@@ -2855,7 +4192,7 @@
           "c": "table",
           "from": "risks",
           "id": "rk",
-          "empty": "No open risks.",
+          "empty": "No open risks are visible.",
           "columns": [
             {
               "label": "Deal",
@@ -2944,7 +4281,7 @@
         {
           "c": "header",
           "title": "What moved · {$moved.period.label}",
-          "subtitle": "How the quarter's amount (open and won deals closing in it) changed between two dates, from Canon's deal history."
+          "subtitle": "{$moved.scope} Both totals exclude a deal if any amount it would contribute is unavailable or in another currency. Category changes show each deal’s own currency."
         },
         {
           "c": "dateRange",
@@ -2990,23 +4327,30 @@
         {
           "c": "chart",
           "kind": "waterfall",
-          "title": "How the amount moved",
+          "title": "Movement in {$moved.currency}",
           "from": "moved",
           "rows": "steps",
           "x": "step",
-          "y": "amount",
-          "start": "start",
-          "end": "end",
+          "y": "units",
+          "start": "startUnits",
+          "end": "endUnits",
           "startLabel": "At the start",
           "endLabel": "At the end",
-          "format": "money"
+          "format": "number",
+          "when": {
+            "bind": "moved",
+            "field": "available",
+            "in": [
+              true
+            ]
+          }
         },
         {
           "c": "table",
           "from": "moved",
           "rows": "steps",
           "id": "st",
-          "empty": "Nothing moved.",
+          "empty": "No movement among comparable deals.",
           "columns": [
             {
               "label": "Step",
@@ -3015,11 +4359,7 @@
             {
               "label": "Amount",
               "value": "{$row.amount|money}",
-              "align": "end",
-              "total": {
-                "sum": "amount",
-                "format": "money"
-              }
+              "align": "end"
             },
             {
               "label": "Deals",
@@ -3038,7 +4378,7 @@
           "from": "moved",
           "rows": "categoryMoves",
           "id": "cm",
-          "empty": "No deal changed category.",
+          "empty": "No visible category changes.",
           "columns": [
             {
               "label": "Deal",
@@ -3054,7 +4394,7 @@
             },
             {
               "label": "Amount",
-              "value": "{$row.amount|money}",
+              "value": "{$row.amountText}",
               "align": "end"
             }
           ]
@@ -3064,7 +4404,7 @@
           "from": "moved",
           "rows": "flows",
           "id": "fl",
-          "empty": "No deals in Commit or Best case at the start.",
+          "empty": "No comparable Commit or Best case deals.",
           "group": {
             "by": "from"
           },
@@ -3089,6 +4429,29 @@
               "empty": "—"
             }
           ]
+        },
+        {
+          "c": "table",
+          "from": "moved",
+          "rows": "excluded",
+          "id": "omitted",
+          "empty": "No excluded deals to show.",
+          "columns": [
+            {
+              "label": "Excluded deal",
+              "value": "{$row.deal}"
+            },
+            {
+              "label": "At the start",
+              "value": "{$row.before}",
+              "align": "end"
+            },
+            {
+              "label": "At the end",
+              "value": "{$row.after}",
+              "align": "end"
+            }
+          ]
         }
       ]
     },
@@ -3101,14 +4464,14 @@
       },
       "bind": {
         "accuracy": {
-          "view": "accuracy.all"
+          "call": "accuracyHistory"
         }
       },
       "body": [
         {
           "c": "header",
           "title": "Forecast accuracy",
-          "subtitle": "Each closed quarter: the call at the accuracy week against what closed, per person (a manager's actual is their part of the tree).",
+          "subtitle": "The call at the accuracy week compared with closed wins in the same currency. Excluded wins withhold accuracy.",
           "actions": [
             {
               "export": "accuracy.csv",
@@ -3119,7 +4482,7 @@
         {
           "c": "table",
           "from": "accuracy",
-          "empty": "No quarter is closed yet. An admin closes one in Settings once it's over.",
+          "empty": "No comparable closed periods are visible. Saved totals require unrestricted CRM reads.",
           "group": {
             "by": "period"
           },
@@ -3136,17 +4499,17 @@
             },
             {
               "label": "Call",
-              "value": "{$row.call|money}",
+              "value": "{$row.callText}",
               "align": "end"
             },
             {
               "label": "Closed won",
-              "value": "{$row.actual|money}",
+              "value": "{$row.actualText}",
               "align": "end"
             },
             {
               "label": "Call minus won",
-              "value": "{$row.error|money}",
+              "value": "{$row.errorText}",
               "align": "end"
             },
             {
@@ -3171,8 +4534,13 @@
                   }
                 ]
               }
+            },
+            {
+              "label": "Comparison",
+              "value": "{$row.exclusions}"
             }
-          ]
+          ],
+          "rows": "rows"
         }
       ]
     },
@@ -3201,7 +4569,7 @@
         {
           "c": "header",
           "title": "Deals · {$deals.period.label}",
-          "subtitle": "The deals behind a person's numbers in the quarter, theirs and their team's, by category."
+          "subtitle": "Deals for this person and their team. {$deals.scope}"
         },
         {
           "c": "callResult",
@@ -3213,7 +4581,7 @@
           "from": "deals",
           "rows": "deals",
           "id": "dd",
-          "empty": "No deals close in this quarter for them.",
+          "empty": "No deals are visible for this team this quarter.",
           "group": {
             "by": "category"
           },
@@ -3271,13 +4639,8 @@
             },
             {
               "label": "Amount",
-              "value": "{$row.amount|money}",
-              "align": "end",
-              "sort": "amount",
-              "total": {
-                "sum": "amount",
-                "format": "money"
-              }
+              "value": "{$row.amountText}",
+              "align": "end"
             }
           ]
         }
@@ -3308,7 +4671,7 @@
         {
           "c": "header",
           "title": "{$insights.deal.name}",
-          "subtitle": "Its activity, the people on it and reached, and its risks."
+          "subtitle": "{$insights.deal.amountText} · Activity, people and risks"
         },
         {
           "c": "callResult",
@@ -3318,7 +4681,7 @@
         {
           "c": "table",
           "from": "risks",
-          "empty": "No risks found.",
+          "empty": "No open risks are visible.",
           "columns": [
             {
               "label": "Risk",
@@ -3418,24 +4781,8 @@
         "rep"
       ],
       "bind": {
-        "subs": {
-          "view": "submissions.ofMember",
-          "args": {
-            "member": {
-              "route": "member"
-            }
-          }
-        },
-        "adjs": {
-          "view": "adjustments.ofMember",
-          "args": {
-            "member": {
-              "route": "member"
-            }
-          }
-        },
-        "rollups": {
-          "view": "rollups.ofMember",
+        "history": {
+          "call": "history",
           "args": {
             "member": {
               "route": "member"
@@ -3447,11 +4794,11 @@
         {
           "c": "header",
           "title": "Call history",
-          "subtitle": "Each week's call with Canon's numbers as they stood when it was submitted."
+          "subtitle": "Amounts keep the currency recorded at the time. Earlier calls with unverified currency stay out of comparisons. The trend shows complete weeks in {$history.currency}."
         },
         {
           "c": "table",
-          "from": "subs",
+          "from": "history",
           "empty": "No calls yet.",
           "columns": [
             {
@@ -3465,23 +4812,23 @@
             },
             {
               "label": "Call",
-              "value": "{$row.call|money}",
+              "value": "{$row.callText}",
               "align": "end"
             },
             {
               "label": "Upside",
-              "value": "{$row.upside|money}",
+              "value": "{$row.upsideText}",
               "align": "end",
               "empty": "—"
             },
             {
               "label": "Commit then",
-              "value": "{$row.system.commit|money}",
+              "value": "{$row.commitText}",
               "align": "end"
             },
             {
               "label": "Best case then",
-              "value": "{$row.system.bestCase|money}",
+              "value": "{$row.bestCaseText}",
               "align": "end"
             },
             {
@@ -3492,28 +4839,42 @@
             {
               "label": "Status",
               "value": "{$row.status}"
+            },
+            {
+              "label": "Snapshot details",
+              "value": "{$row.exclusions}",
+              "empty": "—"
             }
           ],
           "sort": {
             "by": "week",
             "dir": "desc"
-          }
+          },
+          "rows": "submissions"
         },
         {
           "c": "chart",
           "kind": "line",
-          "title": "Commit by week",
-          "from": "rollups",
+          "title": "Commit by week in {$history.currency}",
+          "from": "history",
           "x": "week",
           "y": "commit",
-          "format": "money",
+          "format": "number",
           "order": "label",
-          "dir": "asc"
+          "dir": "asc",
+          "rows": "trend",
+          "when": {
+            "bind": "history",
+            "field": "showTrend",
+            "in": [
+              true
+            ]
+          }
         },
         {
           "c": "table",
-          "from": "rollups",
-          "empty": "No week frozen yet: Canon freezes each week's numbers every morning.",
+          "from": "history",
+          "empty": "No visible weekly snapshots. Saved totals require unrestricted CRM reads.",
           "columns": [
             {
               "label": "Period",
@@ -3525,39 +4886,45 @@
             },
             {
               "label": "Call",
-              "value": "{$row.call|money}",
+              "value": "{$row.callText}",
               "align": "end",
               "empty": "—"
             },
             {
               "label": "Closed won",
-              "value": "{$row.won|money}",
+              "value": "{$row.wonText}",
               "align": "end"
             },
             {
               "label": "Commit",
-              "value": "{$row.commit|money}",
+              "value": "{$row.commitText}",
               "align": "end"
             },
             {
               "label": "Best case",
-              "value": "{$row.bestCase|money}",
+              "value": "{$row.bestCaseText}",
               "align": "end"
             },
             {
               "label": "Target",
-              "value": "{$row.target|money}",
+              "value": "{$row.targetText}",
               "align": "end"
+            },
+            {
+              "label": "Excluded",
+              "value": "{$row.exclusions}",
+              "empty": "—"
             }
           ],
           "sort": {
             "by": "week",
             "dir": "desc"
-          }
+          },
+          "rows": "weeks"
         },
         {
           "c": "table",
-          "from": "adjs",
+          "from": "history",
           "roles": [
             "admin",
             "manager"
@@ -3574,12 +4941,12 @@
             },
             {
               "label": "Their call",
-              "value": "{$row.from|money}",
+              "value": "{$row.fromText}",
               "align": "end"
             },
             {
               "label": "Adjusted to",
-              "value": "{$row.to|money}",
+              "value": "{$row.toText}",
               "align": "end"
             },
             {
@@ -3590,7 +4957,8 @@
               "label": "When",
               "value": "{$row.createdAt|time}"
             }
-          ]
+          ],
+          "rows": "adjustments"
         }
       ]
     },
@@ -3615,13 +4983,14 @@
           }
         },
         "periods": {
-          "view": "periods.quarters"
+          "call": "quarterList"
         }
       },
       "body": [
         {
           "c": "header",
-          "title": "Forecast settings"
+          "title": "Forecast settings",
+          "subtitle": "Final won shows only verified totals. Earlier figures without a recorded currency remain in the admin archive."
         },
         {
           "c": "form",
@@ -3693,7 +5062,7 @@
             },
             {
               "label": "Final won",
-              "value": "{$row.finalWon|money}",
+              "value": "{$row.finalWonText}",
               "empty": "—"
             }
           ],
@@ -3703,7 +5072,7 @@
               "label": "Close",
               "args": {
                 "period": {
-                  "row": "key"
+                  "row": "period"
                 }
               },
               "when": {
@@ -3712,11 +5081,15 @@
                   "open"
                 ]
               },
-              "toast": "Closed {$result.label}: accuracy for {$result.members} people."
+              "toast": "Closed {$result.label}. Final won {$result.finalWonText}."
             }
-          ]
+          ],
+          "rows": "rows"
         }
       ]
     }
-  ]
+  ],
+  "upgrade": {
+    "job": "archive"
+  }
 }

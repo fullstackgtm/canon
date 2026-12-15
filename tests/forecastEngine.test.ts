@@ -7,15 +7,16 @@ import test from "node:test";
 import { accuracyOf, DEFAULT_RISK_SETTINGS, flow, moves, risksOf, rollup, systemNumbers, tree, type Deal, type DealChange, type Version } from "../modules/examples/forecast/engine.ts";
 
 const $ = (dollars: number) => dollars * 100;
+const workspace = { currency: "USD", fiscalYearStartMonth: 1 };
 const Q4 = { start: "2026-10-01", end: "2026-12-31" };
-const A = Date.UTC(2026, 9, 5), B = Date.UTC(2026, 9, 12);
+const B = Date.UTC(2026, 9, 12);
 const day = (iso: string) => Date.parse(`${iso}T00:00:00Z`);
 const members = [
   { id: "dana", name: "Dana", managerId: null }, { id: "mo", name: "Mo", managerId: "dana" }, { id: "lee", name: "Lee", managerId: "dana" },
   { id: "ava", name: "Ava", managerId: "mo" }, { id: "ben", name: "Ben", managerId: "mo" }, { id: "cal", name: "Cal", managerId: "lee" },
 ];
 const deal = (id: string, ownerId: string, amount: number, closeDate: string, forecastCategory: string, extra: Partial<Deal> = {}): Deal =>
-  ({ id, ownerId, amount: $(amount), closeDate, forecastCategory, isClosed: false, isWon: false, nextStep: "Next call", ...extra });
+  ({ id, ownerId, currency: workspace.currency, amount: $(amount), closeDate, forecastCategory, isClosed: false, isWon: false, nextStep: "Next call", ...extra });
 const won = { forecastCategory: "closed_won", isClosed: true, isWon: true };
 const lost = { forecastCategory: "closed_lost", isClosed: true, isWon: false };
 const atA: Record<string, Deal> = {
@@ -34,10 +35,10 @@ const changes: DealChange[] = ids.map((id) => ({ id, before: atA[id] ?? null, af
 const inQ4 = (ds: Record<string, Deal>) => Object.values(ds).filter((d) => d.closeDate! >= Q4.start && d.closeDate! <= Q4.end);
 const parent = tree(members, []);
 const targets = new Map([["ava", $(300_000)], ["ben", $(200_000)], ["cal", $(250_000)]]);
-const pick = (r: { won: number; commit: number; bestCase: number; pipeline: number }) => [r.won, r.commit, r.bestCase, r.pipeline].map((x) => x / 100);
+const pick = (r: { won: number | null; commit: number | null; bestCase: number | null; pipeline: number | null }) => [r.won, r.commit, r.bestCase, r.pipeline].map((x) => x === null ? null : x / 100);
 
 test("G-1 system numbers at B and at A, cumulative, rolled up the manager chain", () => {
-  const at = (ds: Record<string, Deal>) => rollup(parent, systemNumbers(inQ4(ds), members.map((m) => m.id)), [], [], targets);
+  const at = (ds: Record<string, Deal>) => rollup(parent, systemNumbers(inQ4(ds), members.map((m) => m.id), workspace.currency), [], [], targets);
   const b = at(atB), a = at(atA);
   assert.deepEqual(Object.fromEntries(["ava", "ben", "cal", "mo", "lee", "dana"].map((m) => [m, pick(b.get(m)!)])), {
     ava: [60_000, 180_000, 260_000, 0], ben: [0, 0, 50_000, 0], cal: [0, 180_000, 180_000, 40_000],
@@ -50,16 +51,16 @@ test("G-1 system numbers at B and at A, cumulative, rolled up the manager chain"
 
 test("G-2 calls roll up after the manager's adjustment, with gap, coverage and commit share", () => {
   const subs = [["ava", 220_000], ["ben", 40_000], ["cal", 180_000], ["mo", 220_000], ["lee", 180_000], ["dana", 420_000]].map(([member, call]) => ({ member: member as string, call: $(call as number) }));
-  const r = rollup(parent, systemNumbers(inQ4(atB), members.map((m) => m.id)), subs, [{ by: "mo", member: "ben", field: "call", to: 0 }], targets);
+  const r = rollup(parent, systemNumbers(inQ4(atB), members.map((m) => m.id), workspace.currency), subs, [{ by: "mo", member: "ben", field: "call", to: 0 }], targets);
   assert.deepEqual([r.get("ben")!.adjustedCall, r.get("ben")!.call, r.get("ben")!.adjusted], [0, $(40_000), true]);
   assert.deepEqual(["mo", "lee", "dana"].map((m) => r.get(m)!.reportsCall / 100), [220_000, 180_000, 400_000]);
   assert.equal(r.get("mo")!.reportsCallUnadjusted / 100, 260_000);
   const dana = r.get("dana")!;
-  assert.deepEqual([dana.target / 100, dana.gap / 100, dana.coverage, Number(dana.commitShare!.toFixed(4))], [750_000, 690_000, 0.56, 0.8571]);
+  assert.deepEqual([dana.target / 100, dana.gap! / 100, dana.coverage, Number(dana.commitShare!.toFixed(4))], [750_000, 690_000, 0.56, 0.8571]);
 });
 
 test("G-3 what moved A → B adds up from start to end, with its category moves", () => {
-  const m = moves(changes, Q4);
+  const m = moves(changes, Q4, workspace.currency);
   assert.deepEqual([m.start / 100, m.end / 100], [750_000, 530_000]);
   assert.deepEqual(Object.fromEntries(Object.entries(m.buckets).map(([k, b]) => [k, b.amount / 100])), { new: 40_000, moved_in: 0, increased: 0, decreased: -20_000, slipped: -150_000, moved_out: 0, lost: -90_000 });
   assert.deepEqual(m.won.deals, [{ id: "D3", amount: $(60_000) }]);
@@ -67,7 +68,7 @@ test("G-3 what moved A → B adds up from start to end, with its category moves"
 });
 
 test("G-4 the flow of Commit at A, and what came into it", () => {
-  const f = flow(changes, Q4, "commit");
+  const f = flow(moves(changes, Q4, workspace.currency), "commit");
   assert.deepEqual([f.start.amount / 100, f.start.deals], [330_000, 3]);
   assert.deepEqual(Object.fromEntries(Object.entries(f.ends).map(([k, e]) => [k, [e.amount / 100, e.deals.length]])), { won: [60_000, 1], upgraded: [0, 0], downgraded: [0, 0], idle: [120_000, 1], slipped: [150_000, 1], lost: [0, 0] });
   assert.deepEqual(f.into, [{ id: "D6", from: "best_case", amount: $(180_000) }]);
@@ -115,7 +116,7 @@ test("the Team call counts deals no member owns at the top, and offers Adjust on
     users: members, teams: [], subs: [], adjs: [], plan: [],
     deals: [...inQ4(atB), deal("U1", "nobody", 25_000, "2026-11-01", "commit")],
   };
-  const team = (caller: string, member?: string) => calls.team({ now: B, caller: { userId: caller, role: "manager" }, args: member ? { member } : {} }, reads as never) as { value: { root: Record<string, number>; rows: Array<Record<string, unknown>> } };
+  const team = (caller: string, member?: string) => calls.team({ workspace, now: B, caller: { userId: caller, role: "manager" }, args: member ? { member } : {} }, reads as never) as { value: { root: Record<string, number>; rows: Array<Record<string, unknown>> } };
   const top = team("dana").value;
   assert.deepEqual([top.root.commit / 100, top.rows.at(-1)!.name, (top.rows.at(-1)!.commit as number) / 100], [385_000, "Unassigned (no Canon owner)", 25_000]);
   assert.equal(team("mo").value.rows.some((r) => r.member === "unassigned"), false, "a manager lower down doesn't own them");
@@ -149,7 +150,7 @@ test("the risk job opens a flag, reopens a dismissed one whose evidence moved on
 test("the What moved call shapes G-3 into steps that add up, its category moves and the flow of Commit", async () => {
   const { calls } = await import("../modules/examples/forecast/server.ts");
   const period = { key: "current", version: 1, data: { period: "2026-Q4", label: "Q4 2026", start: Q4.start, end: Q4.end }, owner: null, parentKey: null, createdAt: 0, updatedAt: 0 };
-  const v = (calls.moved({ now: B, caller: { userId: "dana", role: "admin" }, args: {} }, { period, changes } as never) as { value: Record<string, any> }).value;
+  const v = (calls.moved({ workspace, now: B, caller: { userId: "dana", role: "admin" }, args: {} }, { period, changes } as never) as { value: Record<string, any> }).value;
   assert.deepEqual([v.start, v.end, v.newAmount, v.down, v.slipped, v.lost].map((x: number) => x / 100), [750_000, 530_000, 40_000, -20_000, -150_000, -90_000]);
   assert.deepEqual(v.flows.filter((f: { from: string }) => f.from === "Commit").map((f: { to: string; amount: number }) => [f.to, f.amount / 100]), [["Won", 60_000], ["Unchanged", 120_000], ["Slipped", 150_000], ["Came in", 180_000]]);
 });
@@ -158,28 +159,87 @@ test("G-6 through Close period: Dana's week-4 call against what her tree won, an
   const { calls } = await import("../modules/examples/forecast/server.ts");
   const doc = (key: string, data: Record<string, unknown>) => ({ key, version: 1, data, owner: null, parentKey: null, createdAt: 0, updatedAt: 0 });
   const weeks = ["2026-07-06", "2026-07-13", "2026-07-20", "2026-07-27", "2026-08-03"];
-  const subs = weeks.map((week, i) => doc(`2026-Q3|${week}|dana`, { period: "2026-Q3", week, member: "dana", call: $(i === 3 ? 500_000 : 600_000), status: "submitted" }));
+  const subs = weeks.map((week, i) => doc(`2026-Q3|${week}|dana`, { period: "2026-Q3", week, member: "dana", currency: workspace.currency, call: $(i === 3 ? 500_000 : 600_000), status: "submitted" }));
   const q3 = [deal("W1", "ava", 300_000, "2026-08-20", "commit", won), deal("W2", "cal", 150_000, "2026-09-10", "commit", won), deal("L1", "ben", 80_000, "2026-09-12", "pipeline", lost)];
   const reads = {
     period: doc("2026-Q3", { period: "2026-Q3", label: "Q3 2026", start: "2026-07-01", end: "2026-09-30", status: "open" }), settings: null,
-    users: members, teams: [], deals: q3, subs, existing: [],
+    users: members, teams: [], deals: q3, subs, existing: [], access: doc("workspace", { since: 1 }),
   } as never;
-  assert.throws(() => calls.closePeriod({ now: Date.parse("2026-09-15"), caller: { userId: "dana", role: "admin" }, args: { period: "2026-Q3" } }, reads), /isn't over/);
-  const out = calls.closePeriod({ now: B, caller: { userId: "dana", role: "admin" }, args: { period: "2026-Q3" } }, reads) as { intents: Array<{ op: string; data: Record<string, number | string> }> };
-  const acc = out.intents.find((i) => i.op === "put")!.data;
+  assert.throws(() => calls.closePeriod({ workspace, now: Date.parse("2026-09-15"), caller: { userId: "dana", role: "admin" }, args: { period: "2026-Q3" } }, reads), /isn't over/);
+  const out = calls.closePeriod({ workspace, now: B, caller: { userId: "dana", role: "admin" }, args: { period: "2026-Q3" } }, reads) as { intents: Array<{ collection: string; data: Record<string, number | string> }> };
+  const acc = out.intents.find((i) => i.collection === "snapshots")!.data;
   assert.deepEqual([acc.week, (acc.call as number) / 100, (acc.actual as number) / 100, (acc.error as number) / 100, Number((acc.accuracy as number).toFixed(4))], ["2026-07-27", 500_000, 450_000, 50_000, 0.8889]);
-  assert.deepEqual(out.intents.at(-1)!.data, { status: "closed", finalWon: $(450_000), closedAt: B });
+  assert.deepEqual(out.intents.find((i) => i.collection === "periodResults")!.data, { period: "2026-Q3", currency: "USD", finalWon: $(450_000), wonExcluded: 0, finalWonText: "USD 450,000.00" });
+  assert.deepEqual(out.intents.find((i) => i.collection === "periods")!.data, { status: "closed", closedAt: B });
 });
 
 test("the weekly freeze keeps each member's numbers and call for the week, and on the cadence day tells whoever hasn't called", async () => {
   const { calls } = await import("../modules/examples/forecast/server.ts");
   const doc = (key: string, data: Record<string, unknown>) => ({ key, version: 1, data, owner: null, parentKey: null, createdAt: 0, updatedAt: 0 });
-  const sub = (member: string, call: number) => doc(`2026-Q4|2026-10-12|${member}`, { period: "2026-Q4", week: "2026-10-12", member, call: $(call), status: "submitted" });
-  const out = calls.freezeWeek({ now: B, caller: { userId: "system", role: "system" }, args: {} }, {
+  const sub = (member: string, call: number) => doc(`2026-Q4|2026-10-12|${member}`, { period: "2026-Q4", week: "2026-10-12", member, currency: workspace.currency, call: $(call), status: "submitted" });
+  const out = calls.freezeWeek({ workspace, now: B, caller: { userId: "system", role: "system" }, args: {} }, {
     period: doc("current", { period: "2026-Q4", label: "Q4 2026", start: Q4.start, end: Q4.end }), settings: null, users: members, teams: [],
     deals: inQ4(atB), subs: [sub("ava", 220_000), sub("dana", 420_000)], adjs: [], plan: [], existing: [],
   } as never) as { intents: Array<Record<string, any>> };
   const ava = out.intents.find((i) => i.key === "2026-Q4|2026-10-12|ava")!.data;
   assert.deepEqual([ava.week, ava.commit / 100, ava.bestCase / 100, ava.call / 100], ["2026-10-12", 180_000, 260_000, 220_000]);
   assert.deepEqual(out.intents.filter((i) => i.op === "notify").flatMap((i) => i.to).sort(), ["ben", "cal", "lee", "mo"], "Monday is the cadence day: everyone who hasn't called");
+});
+
+test("a CAD manager sees the subtotal, zero-valued deals and exclusions from reports and unassigned wins exactly once", async () => {
+  const { calls } = await import("../modules/examples/forecast/server.ts");
+  const cad = { currency: "CAD", fiscalYearStartMonth: 1 };
+  const doc = (key: string, data: Record<string, unknown>) => ({ key, version: 1, data, owner: null, parentKey: null, createdAt: 0, updatedAt: 0 });
+  const period = doc("2026-Q4", { ...Q4, period: "2026-Q4", status: "open" });
+  const input = (currency: string | undefined) => doc("2026-Q4|2026-10-12|dana", { member: "dana", currency, call: 50_000, status: "submitted", week: "2026-10-12" });
+  const local = { ...atB.D3, amount: 48_765, currency: "CAD" };
+  const deals = [
+    local, { ...atB.D2, currency: "CAD", amount: 0 }, { ...atB.D1, amount: 12_300 },
+    { ...atB.D6, ownerId: null, amount: 21_111, ...won }, { ...atB.D8, amount: null },
+  ];
+  const reads = { period, users: members, teams: [], deals, subs: [input("CAD")], adjs: [], existing: [], access: doc("workspace", { since: 1 }) };
+  const ctx = { workspace: cad, now: B, caller: { userId: "dana", role: "admin" }, args: {} } as const;
+  const team = (calls.team(ctx, reads as never) as { value: Record<string, any> }).value;
+  assert.deepEqual([team.root.won, team.root.commit, team.root.pipeline, team.root.gap], [48_765, 48_765, null, null]);
+  assert.deepEqual([team.root.excludedCurrencies, team.root.unavailableCount, team.root.openCount], [{ USD: 2 }, 1, 3]);
+  assert.deepEqual(team.rows.map((r: { member: string; excludedCount: number }) => [r.member, r.excludedCount]), [["dana", 3], ["mo", 1], ["lee", 1], ["unassigned", 1]]);
+  const zero = systemNumbers([deals[1]], ["ava"], "CAD");
+  assert.equal(rollup(new Map([["ava", null]]), zero, [], [], new Map()).get("ava")!.bestCase, 0);
+  const close = (rows: Deal[], unit?: string) => {
+    const { intents, value } = calls.closePeriod({ ...ctx, now: day("2027-01-01") }, { ...reads, deals: rows, subs: [input(unit)] } as never) as {
+      intents: Array<{ collection: string; data: Record<string, unknown> }>; value: Record<string, unknown>;
+    };
+    return { value, score: intents.find((i) => i.collection === "snapshots")!.data };
+  };
+  const partial = close(deals, "CAD");
+  assert.deepEqual([partial.value.finalWon, partial.value.wonExcluded, partial.score.error, partial.score.accuracy], [48_765, 1, null, null]);
+  assert.equal(close([local], "CAD").score.error, 1_235);
+  for (const unit of ["USD", undefined]) assert.equal(close([local], unit).score.error, null);
+});
+
+test("movement and risk compare labelled endpoints, including a change of currency and an unlabelled intermediate peak", async () => {
+  const { calls } = await import("../modules/examples/forecast/server.ts");
+  const prior = { ...atA.D6, amount: 60_000, currency: "CAD" };
+  const now = { ...atB.D6, amount: 48_765, currency: "CAD" };
+  const switched = { ...now, id: "switch", currency: "USD", amount: 12_300 };
+  const window = [
+    { id: now.id, before: prior, after: now },
+    { id: switched.id, before: { ...prior, id: switched.id }, after: switched },
+    { id: "hidden", before: { ...prior, currency: undefined }, after: now },
+  ];
+  const m = moves(window, Q4, "CAD");
+  assert.deepEqual([m.start, m.end, m.buckets.decreased.amount, m.excludedCount], [60_000, 48_765, -11_235, 2]);
+  assert.deepEqual(flow(m, "commit").into, [{ id: now.id, from: "best_case", amount: 48_765 }]);
+  const steady = { ...now, id: "steady" };
+  const unchanged = { id: "steady", before: steady, after: steady, amounts: [48_765, 999_999, 48_765] };
+  const keys = [now.id, switched.id, steady.id];
+  const ctx = { now: B, caller: { userId: "system", role: "system" }, args: { keys } } as const;
+  const flags = (existing: unknown[], legacy: unknown[] = []) => (calls.assess(ctx, {
+    deals: [now, switched, steady], changes: [...window, unchanged], existing, legacy, acts: [],
+  } as never) as { byKey: Record<string, Array<Record<string, any>>> }).byKey;
+  const risks = Object.values(flags([])).flat().filter((x) => x.data?.rule === "amount_down");
+  assert.deepEqual(risks.map((r) => [r.data.deal, r.data.evidence]), [[now.id, "Amount CAD 600.00 → CAD 487.65 (−19%)"]]);
+  const dismissed = { key: "D6|amount_down", version: 1, data: { deal: now.id, status: "dismissed", evidence: "Amount $600 → $488 (−19%)" } };
+  assert.deepEqual(flags([], [dismissed]).D6.filter((i) => i.op === "transition").map((i) => i.name), ["restore"]);
+  assert.equal(flags([dismissed]).D6.some((i) => i.name === "reopen"), true);
 });

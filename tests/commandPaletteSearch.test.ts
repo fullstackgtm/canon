@@ -34,8 +34,9 @@ test("deal search only prices amounts with a visible currency, including zero", 
     { ...deal, id: "hidden", detail: { amount: 12500, stage: "proposal" } },
     { ...deal, id: "zero", detail: { amount: 0, currency: "EUR" } },
     { ...deal, id: "invalid", detail: { amount: 12500, currency: "US dollars" } },
+    { ...deal, id: "precise", detail: { amount: 9000000000000001, currency: "JPY" } },
   ]);
-  assert.deepEqual(group.records.map((r) => r.detail), ["Proposal", "€0.00", null]);
+  assert.deepEqual(group.records.map((r) => r.detail), ["Proposal", "€0.00", null, "¥90,000,000,000,000.01"]);
 });
 
 test("the palette keeps declared module activity links and identities in one Activities group", () => {

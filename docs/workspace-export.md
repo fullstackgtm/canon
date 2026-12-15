@@ -15,19 +15,41 @@ into a new, empty workspace on a self-hosted install. Importing into canoncrm.co
 
    It writes `canon-workspace-<slug>-<timestamp>.tar` to the current directory, or to `--out <path>`. To pass the key
    without a prompt, set `CANON_EXPORT_KEY`. The CLI never takes the key as an argument.
-3. Check the archive:
+3. Check the archive offline without sending an export key.
 
    ```sh
-   canon workspace verify canon-workspace-acme-20261109T120000Z.tar
+   env -u CANON_EXPORT_KEY canon workspace verify canon-workspace-acme-20261109T120000Z.tar
    ```
 
-   Verify checks every part's checksum and row count against the archive's manifest. With `CANON_EXPORT_KEY` set to a
-   live key for the same workspace, it also counts each section on the deployment now and prints both. It exits
-   non-zero on any difference. Records changed after the export show up as differences.
+   Verify checks each part's checksum and row count against the manifest. To compare live counts too, set
+   `CANON_EXPORT_KEY` to a valid key for the same workspace and run the command again with `--url` for that install.
+   The command exits nonzero on a mismatch. Records changed after the export can cause a difference.
 
 Only an admin can create an export key, and only from the app. An agent or a CLI token cannot create one. The key
 names its workspace, so it can't export any other. Every read checks that the admin who created it still holds the
 **Export the whole workspace to an archive** permission.
+
+### Check for duplicate ledger positions
+
+Read the **Ledger positions** result even if the CLI says `Archive verified.` An older workspace can have
+multiple entries at the same sequence number within one shard. The archive can contain all those entries
+even when lists or timelines omit saved activities or their links.
+
+- **Clean** means the CLI found no duplicate positions in the archived ledger. The same sequence number in
+  different shards is normal. The check cannot confirm that live lists and timelines are complete.
+- **Affected** means at least two entries share a position. Three entries at one position count as one
+  duplicate position and three colliding entries. The CLI groups those entries by object type and source.
+  It reports custom or unrecognized names as `other`. The counts cannot tell you which records are missing from a view.
+- **Inconclusive** means the ledger is absent or the CLI could not check it in full. Any counts are partial.
+  Keep the original archive and check a fresh export if you still have access to the source workspace.
+
+The diagnostic reads only the archive. It does not change the exit code, block an import, or repair anything.
+It cannot check live shard heads or which entries a reader has already processed.
+
+If you find duplicates, keep the original archive and back up the source workspace before you make changes.
+Compare the affected lists and timelines with your source records. Avoid replaying the original import as a fix.
+It can match existing records without restoring missing items to a view. A [workspace import](#import-an-archive)
+goes into a new workspace and assigns new deal and activity IDs. It cannot repair the original workspace in place.
 
 ## What an archive holds
 

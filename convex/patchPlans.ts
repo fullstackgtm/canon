@@ -12,16 +12,66 @@ import {
   dispatchBlockReason,
   providerWritebackBlockReason,
   requiredString,
+  sameOperationSubset,
 } from "./lib/patchPlanGuards";
 import type { Doc, Id } from "./_generated/dataModel";
-import { isModuleProposal } from "./lib/modules/proposals";
-import { applyModuleProposal } from "./lib/modules/scope";
+import { isModuleProposal, MODULE_CALL } from "./lib/modules/proposals";
+import { installedModule, isEnabled, manifestOf } from "./lib/modules/packages";
+import { applyModuleProposal, cuttingOver } from "./lib/modules/scope";
 import { feedProposalOutcome } from "./lib/modules/recordProposals";
 import { releasePlan } from "./lib/modules/grants";
 import { MODULE_RECORDS } from "../modules/kernel/proposals.ts";
 
 /** A plan a module made: its proposed module write, or its proposed write to Canon's records. Neither needs a CRM. */
 const isModulePlan = (operation: string) => isModuleProposal(operation) || operation === MODULE_RECORDS;
+
+// Before Forecast 1.7, saveCall copied a private deal snapshot into both replay intents and review rows.
+// The saved call identifies those copies even after an upgrade. New agent drafts use draftCall.
+const legacyForecast = (plan: Doc<"patchPlans">) =>
+  plan.operation === MODULE_CALL && plan.args?.kind === "call" && plan.args.module === "@canon/forecast" && plan.args.call === "saveCall";
+
+// Callers have already resolved the active membership and excluded view-as previews.
+const humanAdmin = async (ctx: QueryCtx, user: Doc<"users">) => user.role === "admin" && (await agentClientOf(ctx)) === null;
+
+async function reviewablePlan(ctx: QueryCtx, user: Doc<"users">, id: Id<"patchPlans">) {
+  const plan = await ctx.db.get(id);
+  if (!plan || plan.orgId !== user.orgId || (legacyForecast(plan) && !(await humanAdmin(ctx, user)))) return null;
+  return plan;
+}
+
+async function requireReviewablePlan(ctx: QueryCtx, user: Doc<"users">, id: Id<"patchPlans">) {
+  const plan = await reviewablePlan(ctx, user, id);
+  if (!plan) throw new ConvexError("Patch plan not found");
+  return plan;
+}
+
+async function forecastBlocker(ctx: QueryCtx, plan: Doc<"patchPlans">, rows?: Doc<"patchOperations">[], selection?: string[]) {
+  const pkg = await installedModule(ctx, plan.orgId, plan.args.module);
+  if (!pkg || !(await isEnabled(ctx, plan.orgId, pkg.moduleId))) return "Forecast is unavailable in this workspace.";
+  if (cuttingOver(pkg)) return "Forecast is being upgraded. Check this proposal again when the upgrade finishes.";
+  if ((pkg.epoch ?? 1) !== (plan.args.epoch ?? 1) || manifestOf(pkg).calls?.saveCall?.agent !== "propose") {
+    return "Forecast has changed. This proposal can no longer be applied. Submit a new call in Forecast if needed.";
+  }
+  const intents = plan.args.intents;
+  const all = Array.isArray(intents) ? intents.map((_, i) => String(i + 1)) : [];
+  const operations = rows ?? await patchOperationsForPlan(ctx, plan._id);
+  if (!all.length || all.length !== plan.totalOperationCount || plan.truncatedOperations ||
+      !sameOperationSubset(operations.map((row) => row.packageOpId ?? ""), all)) {
+    return "The complete Forecast submission is unavailable for review.";
+  }
+  if (selection) return sameOperationSubset(selection, all) ? null : "Approve all writes in this Forecast submission together.";
+  if (plan.status === "approved" && (!sameOperationSubset(plan.approvedOperationIds ?? [], all) ||
+    !plan.approvedBy || (await roleIn(ctx, { _id: plan.approvedBy }, plan.orgId)) !== "admin")) {
+    return "Revoke this approval and have a workspace admin review the entire Forecast submission.";
+  }
+  return null;
+}
+
+async function requireForecastReady(ctx: QueryCtx, plan: Doc<"patchPlans">, rows?: Doc<"patchOperations">[], selection?: string[]) {
+  if (!legacyForecast(plan)) return;
+  const blocker = await forecastBlocker(ctx, plan, rows, selection);
+  if (blocker) throw new ConvexError(blocker);
+}
 
 function publicPlan(plan: Doc<"patchPlans">) {
   const { document: _document, runRecord: _runRecord, applyClaim, ...rest } = plan;
@@ -30,9 +80,21 @@ function publicPlan(plan: Doc<"patchPlans">) {
   return { ...rest, applyClaim: publicClaim };
 }
 
-async function patchOperationsForPlan(ctx: any, patchPlanId: Id<"patchPlans">, cap = 3000) {
+async function historyRows(ctx: QueryCtx, user: Doc<"users">, plans: Doc<"patchPlans">[]) {
+  const restrict = plans.some(legacyForecast) && !(await humanAdmin(ctx, user));
+  return plans.map((plan) => {
+    if (!restrict || !legacyForecast(plan)) return publicPlan(plan);
+    const { _id, _creationTime, status, verb, operation, createdAt, updatedAt, totalOperationCount } = plan;
+    return {
+      _id, _creationTime, status, verb, operation, createdAt, updatedAt, totalOperationCount,
+      source: "hosted" as const, restricted: true, reason: "Only a workspace admin can review this legacy Forecast submission.",
+    };
+  });
+}
+
+async function patchOperationsForPlan(ctx: QueryCtx, patchPlanId: Id<"patchPlans">, cap = 3000) {
   const rows = [];
-  for await (const row of ctx.db.query("patchOperations").withIndex("by_patchPlanId", (q: any) => q.eq("patchPlanId", patchPlanId))) {
+  for await (const row of ctx.db.query("patchOperations").withIndex("by_patchPlanId", (q) => q.eq("patchPlanId", patchPlanId))) {
     rows.push(row);
     if (rows.length >= cap) break;
   }
@@ -62,7 +124,7 @@ export const list = query({
     const user = await unrestrictedUser(ctx);
     if (!user) return [];
     const limit = Math.min(Math.max(args.limit ?? 50, 1), 100);
-    return (await planHistory(ctx, user.orgId, args.status).take(limit)).map(publicPlan);
+    return historyRows(ctx, user, await planHistory(ctx, user.orgId, args.status).take(limit));
   },
 });
 
@@ -79,7 +141,7 @@ export const history = query({
     const result = await planHistory(ctx, user.orgId, status).paginate({
       ...paginationOpts, numItems: Math.min(100, paginationOpts.numItems),
     });
-    return { ...result, page: result.page.map(publicPlan) };
+    return { ...result, page: await historyRows(ctx, user, result.page) };
   },
 });
 
@@ -90,8 +152,8 @@ export const get = query({
     if (!user) return null;
     const patchPlanId = ctx.db.normalizeId("patchPlans", args.patchPlanId);
     if (!patchPlanId) return null;
-    const plan = await ctx.db.get(patchPlanId);
-    if (!plan || plan.orgId !== user.orgId) return null;
+    const plan = await reviewablePlan(ctx, user, patchPlanId);
+    if (!plan) return null;
     const [operations, approvals, audit] = await Promise.all([
       patchOperationsForPlan(ctx, patchPlanId),
       ctx.db.query("approvalRequests").withIndex("by_patchPlanId", (q) => q.eq("patchPlanId", patchPlanId)).take(20),
@@ -103,6 +165,10 @@ export const get = query({
       .take(100);
     const activeCrms = crmRows.filter((row) => row.isActive !== false && (row.provider === "hubspot" || row.provider === "salesforce"));
     const blockers: string[] = [];
+    const forecast = legacyForecast(plan);
+    const forecastIssue = forecast && ["pending_approval", "approved"].includes(plan.status)
+      ? await forecastBlocker(ctx, plan, operations) : null;
+    if (forecastIssue) blockers.push(forecastIssue);
     // A module proposal writes Canon's own module data: no CRM and no package document are involved.
     const crmPlan = !isModulePlan(plan.operation);
     if (crmPlan && (!plan.document || !Array.isArray((plan.document as any)?.operations))) blockers.push("Plan document is not fully synchronized.");
@@ -116,6 +182,7 @@ export const get = query({
       approvals,
       audit,
       execution: {
+        legacyForecast: forecast ? { blocker: forecastIssue } : undefined,
         canApplyHosted: blockers.length === 0,
         blockers,
         provider: activeCrms.length === 1 ? activeCrms[0].provider : undefined,
@@ -133,8 +200,7 @@ export const getApplyContextInternal = internalQuery({
     await requireUnrestricted(ctx, "patch plans over the CRM");
     if (!user) throw new ConvexError("Not authenticated");
     if (!can(user, "cleanup.run")) throw new ConvexError(refusal("cleanup.run"));
-    const plan = await ctx.db.get(args.patchPlanId);
-    if (!plan || plan.orgId !== user.orgId) throw new ConvexError("Patch plan not found");
+    const plan = await requireReviewablePlan(ctx, user, args.patchPlanId);
     if (plan.operation === CANON_PROPOSAL_OP) throw new ConvexError("Proposed facts are reviewed in the fact review queue");
     if (plan.applyClaim) throw new ConvexError(`Apply is already in progress on ${plan.applyClaim.replica}.`);
     const operations = await patchOperationsForPlan(ctx, args.patchPlanId);
@@ -157,8 +223,7 @@ export const approve = mutation({
     const user = await requireUser(ctx);
     await requireUnrestricted(ctx, "patch plans over the CRM");
     if (!can(user, "cleanup.run")) throw new ConvexError(refusal("cleanup.run"));
-    const plan = await ctx.db.get(args.patchPlanId);
-    if (!plan || plan.orgId !== user.orgId) throw new ConvexError("Patch plan not found");
+    const plan = await requireReviewablePlan(ctx, user, args.patchPlanId);
     if (plan.operation === CANON_PROPOSAL_OP) throw new ConvexError("Proposed facts are reviewed in the fact review queue");
     // A module proposal is an agent's write held for a person: an agent can't decide it, its own or another's.
     if (isModulePlan(plan.operation) && (await agentClientOf(ctx))) throw new ConvexError("An agent can't decide a module proposal; a person approves or rejects it on the Patch plans page.");
@@ -183,6 +248,7 @@ export const approve = mutation({
       if (approvedOperationIds.length === 0) throw new ConvexError("Select at least one operation to approve.");
       const unknown = approvedOperationIds.find((id) => !availableOperationIdSet.has(id));
       if (unknown) throw new ConvexError(`Operation ${unknown} is not part of this plan.`);
+      await requireForecastReady(ctx, plan, operationRows, approvedOperationIds);
     }
     if (args.decision === "approved" && plan.document?.operations && Array.isArray(plan.document.operations)) {
       const requiresHumanIds = new Set(
@@ -251,8 +317,7 @@ export const revokeApproval = mutation({
     const user = await requireUser(ctx);
     await requireUnrestricted(ctx, "patch plans over the CRM");
     if (!can(user, "cleanup.run")) throw new ConvexError(refusal("cleanup.run"));
-    const plan = await ctx.db.get(args.patchPlanId);
-    if (!plan || plan.orgId !== user.orgId) throw new ConvexError("Patch plan not found");
+    const plan = await requireReviewablePlan(ctx, user, args.patchPlanId);
     await refuseGranted(ctx, plan);
     if (plan.status !== "approved") {
       throw new ConvexError(
@@ -322,8 +387,7 @@ export const claimHostedApply = internalMutation({
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
     if (!can(user, "cleanup.run")) throw new ConvexError(refusal("cleanup.run"));
-    const plan = await ctx.db.get(args.patchPlanId);
-    if (!plan || plan.orgId !== user.orgId) throw new ConvexError("Patch plan not found");
+    const plan = await requireReviewablePlan(ctx, user, args.patchPlanId);
     // A plan a module's grant approved is applied only under the grant, which is checked when it claims.
     await refuseGranted(ctx, plan);
     const decision = applyDecision(plan);
@@ -331,6 +395,7 @@ export const claimHostedApply = internalMutation({
       return { status: "applied" as const, alreadyApplied: true, claimId: null };
     }
     if (decision.kind === "blocked") throw new ConvexError(decision.reason);
+    await requireForecastReady(ctx, plan);
     const now = Date.now();
     if (plan.applyClaim) {
       throw new ConvexError(`Apply is already in progress on ${plan.applyClaim.replica}.`);
@@ -350,8 +415,7 @@ export const recoverStaleApplyClaim = mutation({
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
     if (!can(user, "patchPlans.recover")) throw new ConvexError(refusal("patchPlans.recover"));
-    const plan = await ctx.db.get(args.patchPlanId);
-    if (!plan || plan.orgId !== user.orgId) throw new ConvexError("Patch plan not found");
+    const plan = await requireReviewablePlan(ctx, user, args.patchPlanId);
     // A plan a module's grant approved whose apply never finished goes back to waiting for a person.
     const granted = plan.status === "approved" && (await ctx.db.query("moduleGrantUses").withIndex("by_patchPlanId", (q) => q.eq("patchPlanId", plan._id)).unique()) !== null;
     if (!plan.applyClaim && !granted) return { patchPlanId: plan._id, recovered: false };
@@ -390,16 +454,18 @@ export const apply = internalMutation({
   handler: async (ctx, args) => {
     const user = await applier(ctx, args.patchPlanId, args.actor);
     if (!can(user, "cleanup.run")) throw new ConvexError(refusal("cleanup.run"));
-    const plan = await ctx.db.get(args.patchPlanId);
-    if (!plan || plan.orgId !== user.orgId) throw new ConvexError("Patch plan not found");
+    const plan = await requireReviewablePlan(ctx, user, args.patchPlanId);
+    if (legacyForecast(plan) && (args.actor || args.alreadyDispatched || plan.applyClaim?.id !== args.claimId)) {
+      throw new ConvexError("This Forecast submission requires a current hosted review.");
+    }
     if (plan.applyClaim && plan.applyClaim.id !== args.claimId) {
       throw new ConvexError("This plan is claimed by another executor.");
     }
     const decision = applyDecision(plan);
     if (decision.kind === "already_applied") return { patchPlanId: args.patchPlanId, status: "applied", alreadyApplied: true };
     if (decision.kind === "blocked") throw new ConvexError(decision.reason);
-
     const operations = await patchOperationsForPlan(ctx, args.patchPlanId);
+    await requireForecastReady(ctx, plan, operations);
     const now = Date.now();
     const providerResult = args.providerResult ?? null;
     try {
@@ -561,13 +627,23 @@ export const recordPatchPlanRun = internalMutation({
 export const recordApplyFailure = internalMutation({
   args: {
     patchPlanId: v.id("patchPlans"),
+    claimId: v.optional(v.string()),
     error: v.string(),
     providerResult: v.optional(v.any()),
     actor: v.optional(v.id("users")),
   },
   handler: async (ctx, args) => {
-    const user = await applier(ctx, args.patchPlanId, args.actor, true);
     const plan = await ctx.db.get(args.patchPlanId);
+    if (plan && legacyForecast(plan)) {
+      // A lost review permission is not a failed write. Release only this attempt's claim.
+      if (!args.claimId || plan.applyClaim?.id !== args.claimId) return null;
+      const reviewer = await unrestrictedUser(ctx);
+      if (!reviewer || reviewer.orgId !== plan.orgId || !(await humanAdmin(ctx, reviewer)) || await forecastBlocker(ctx, plan)) {
+        await ctx.db.patch(plan._id, { applyClaim: undefined });
+        return null;
+      }
+    }
+    const user = await applier(ctx, args.patchPlanId, args.actor, true);
     if (!plan || plan.orgId !== user.orgId) throw new ConvexError("Patch plan not found");
     const operations = await patchOperationsForPlan(ctx, args.patchPlanId);
     const now = Date.now();
