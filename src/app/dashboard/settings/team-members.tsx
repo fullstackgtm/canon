@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { useAction, useMutation } from "convex/react";
+import { useViewerTask } from "@/components/shell/use-viewer-task";
+import type { ViewerClient } from "@/lib/viewer-session";
 import { useClerk, useOrganization } from "@clerk/nextjs";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../../../convex/_generated/api";
@@ -10,7 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { SelectField } from "@/components/ui/select";
 import { DateInput } from "@/components/ui/date-input";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { toast } from "@/lib/toast";
+import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { awaitsLogin } from "../../../../convex/lib/clerkRoles";
 import { parseCsv } from "../../../../convex/lib/objects/csvImport";
@@ -23,46 +24,44 @@ const input = "h-8 w-full border border-input bg-background px-2 text-sm outline
 /** Clerk runs sign-in and invites; a local stack bypasses it (convex-provider.tsx). */
 export const CLERK_ON = !LOCAL_AUTH && !CONVEX_AUTH && !((process.env.NODE_ENV !== "production" && !process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY) || (process.env.NODE_ENV !== "production" && process.env.NEXT_PUBLIC_FSGTM_UI_SMOKE_BYPASS === "true"));
 
-type Invite = (member: { _id: Id<"users">; email: string; role: string }) => Promise<void>;
+type Invite = (client: ViewerClient, userId: Id<"users">) => Promise<string | null>;
 
-/** Send a member Clerk's invite email to the active workspace (users.invite); accepting it signs them in as this member. */
+const sendInvite: Invite = async (client, userId) => {
+  await client.action(api.users.invite, { userId });
+  return null;
+};
+
+const localInvite: Invite = async (client, userId) => {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const token = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const digest = await client.step(() => crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
+  const tokenHash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  await client.mutation(api.localAuth.invite, { userId, tokenHash });
+  return `${window.location.origin}/sign-up?invite=${token}`;
+};
+
 function useClerkInvite(): Invite | null {
   const { organization } = useOrganization();
-  const invite = useAction(api.users.invite);
-  if (!organization) return null;
-  return async (member) => { await invite({ userId: member._id }); };
+  return organization ? sendInvite : null;
 }
-/** Null on a local stack, which has no Clerk to send invites. The choice is fixed at load, so hook order never changes. */
-function useLocalInvite(): Invite {
-  const invite = useMutation(api.localAuth.invite);
-  return async (member) => {
-    const bytes = crypto.getRandomValues(new Uint8Array(32));
-    const token = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
-    const tokenHash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
-    await invite({ userId: member._id, tokenHash });
-    window.dispatchEvent(new CustomEvent("canon-local-invite", { detail: `${window.location.origin}/sign-up?invite=${token}` }));
-  };
+
+export const useInvite: () => Invite | null = CLERK_ON ? useClerkInvite : () => LOCAL_AUTH ? localInvite : CONVEX_AUTH ? sendInvite : null;
+
+function showInvite(link: string | null) {
+  if (link) window.dispatchEvent(new CustomEvent("canon-local-invite", { detail: link }));
 }
-function useConvexInvite(): Invite {
-  const invite = useAction(api.users.invite);
-  return async (member) => { await invite({ userId: member._id }); };
-}
-export const useInvite: () => Invite | null = LOCAL_AUTH ? useLocalInvite : CONVEX_AUTH ? useConvexInvite : CLERK_ON ? useClerkInvite : () => null;
 
 /** Settings > Team, Invite on a row with no login: the same invite Add member sends. */
 export function InviteRowButton({ member }: { member: { _id: Id<"users">; email: string; role: string; invitedAt?: number } }) {
   const invite = useInvite();
-  const [busy, setBusy] = useState(false);
+  const { busy, session, run } = useViewerTask();
   if (!invite) return null;
   return (
     <button type="button" className="text-xs text-primary hover:underline disabled:opacity-50" disabled={busy}
-      onClick={async () => {
-        setBusy(true);
-        try { await invite(member); void toast.success(CONVEX_AUTH ? `Invitation enabled for ${member.email}. Ask them to sign in here with Google or an emailed code.` : LOCAL_AUTH ? "Invitation link ready" : `Invite sent to ${member.email}`); }
-        catch (cause) { void toast.error(getErrorMessage(cause)); }
-        finally { setBusy(false); }
-      }}>
+      onClick={() => void run((client) => invite(client, member._id), (link) => {
+        showInvite(link);
+        void viewerToast(session).success(CONVEX_AUTH ? `Invitation enabled for ${member.email}. Ask them to sign in here with Google or an emailed code.` : LOCAL_AUTH ? "Invitation link ready" : `Invite sent to ${member.email}`);
+      })}>
       {busy ? "Sending…" : member.invitedAt ? "Resend invite" : "Invite"}
     </button>
   );
@@ -93,40 +92,34 @@ export function NewMemberDialog({ roles, managers, onClose }: {
   managers: ReadonlyArray<{ _id: Id<"users">; name: string }>;
   onClose: () => void;
 }) {
-  const create = useMutation(api.users.createMember);
   const invite = useInvite();
   const [form, setForm] = useState({ name: "", email: "", role: "rep", title: "", managerId: "", startDate: "" });
   const [sendInvite, setSendInvite] = useState(true);
-  const [busy, setBusy] = useState(false);
+  const { busy, session, run } = useViewerTask();
   // Adding an admin asks first, as changing a row's role to Admin does; Cancel goes back to the form.
   const [askingAdmin, setAskingAdmin] = useState(false);
   const set = (k: keyof typeof form) => (v: string) => setForm((f) => ({ ...f, [k]: v }));
   const ready = form.name.trim() !== "" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim());
 
   async function save() {
-    setBusy(true);
-    try {
-      const id = await create({
+    await run(async (client) => {
+      const id = await client.mutation(api.users.createMember, {
         name: form.name, email: form.email, role: form.role, ...(form.title.trim() ? { title: form.title } : {}),
         ...(form.managerId ? { managerId: form.managerId as Id<"users"> } : {}), ...(form.startDate ? { startDate: form.startDate } : {}),
       });
-      if (invite && sendInvite) {
-        // The member exists either way; a failed invite says so and can be resent from their row.
-        try {
-          await invite({ _id: id, email: form.email.trim().toLowerCase(), role: form.role });
-          void toast.success(`${form.name.trim()} added and invited`);
-        } catch (cause) {
-          void toast.error(`${form.name.trim()} added, but the invite failed: ${getErrorMessage(cause)}`);
-        }
-      } else {
-        void toast.success(`${form.name.trim()} added`);
+      if (!invite || !sendInvite) return { invited: false, link: null };
+      try {
+        return { invited: true, link: await invite(client, id) };
+      } catch (cause) {
+        return { invited: false, link: null, error: getErrorMessage(cause) };
       }
+    }, (result) => {
+      showInvite(result.link);
+      const toast = viewerToast(session);
+      if ("error" in result) void toast.error(`${form.name.trim()} added, but the invite failed: ${result.error}`);
+      else void toast.success(form.name.trim() + (result.invited ? " added and invited" : " added"));
       onClose();
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   return (
@@ -187,39 +180,33 @@ const STATUS: Record<Line["status"], string> = { set: "Set", cleared: "Cleared",
 
 /** Settings > Team, Import reporting lines: a CSV of email and managerEmail, checked row by row before it is applied. */
 export function ReportingLinesImport({ onClose }: { onClose: () => void }) {
-  const run = useMutation(api.users.importReportingLines);
   const [rows, setRows] = useState<Array<{ email: string; managerEmail: string }> | null>(null);
   const [preview, setPreview] = useState<Line[] | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, session, run } = useViewerTask();
   const changes = (preview ?? []).filter((l) => l.status === "set" || l.status === "cleared").length;
 
-  async function choose(file: File) {
-    const read = readReportingLines(await file.text());
-    if (!read.ok) { void toast.error(read.message); return; }
-    setBusy(true);
-    try {
-      setRows(read.rows);
-      setPreview(await run({ rows: read.rows, apply: false }));
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-    } finally {
-      setBusy(false);
-    }
+  function choose(file: File) {
+    void run(async (client) => {
+      const read = readReportingLines(await client.step(() => file.text()));
+      if (!read.ok) throw new Error(read.message);
+      const preview = await client.mutation(api.users.importReportingLines, { rows: read.rows, apply: false });
+      return { rows: read.rows, preview };
+    }, (result) => {
+      setRows(result.rows);
+      setPreview(result.preview);
+    });
   }
 
-  async function apply() {
+  function apply() {
     if (!rows) return;
-    setBusy(true);
-    try {
-      const done = await run({ rows, apply: true });
-      const n = done.filter((l) => l.status === "set" || l.status === "cleared").length;
-      void toast.success(`${n} reporting ${n === 1 ? "line" : "lines"} set`);
-      onClose();
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-    } finally {
-      setBusy(false);
-    }
+    void run(
+      (client) => client.mutation(api.users.importReportingLines, { rows, apply: true }),
+      (done) => {
+        const n = done.filter((l) => l.status === "set" || l.status === "cleared").length;
+        void viewerToast(session).success(`${n} reporting ${n === 1 ? "line" : "lines"} set`);
+        onClose();
+      },
+    );
   }
 
   const sample = `data:text/csv;charset=utf-8,${encodeURIComponent("email,managerEmail\nrep@yourcompany.com,manager@yourcompany.com\n")}`;

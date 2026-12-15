@@ -2,22 +2,27 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { toast } from "@/lib/toast";
-import { cn, getErrorMessage } from "@/lib/utils";
+import { useViewerTask } from "@/components/shell/use-viewer-task";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import type { ViewerClient } from "@/lib/viewer-session";
+import { cn } from "@/lib/utils";
 
 const btn = "inline-flex items-center gap-1 whitespace-nowrap border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
 
 /**
  * Canon's confirm: a dialog that asks before an action runs (never window.confirm, which blocks the tab). `onConfirm`
- * runs on the confirm button; the dialog closes once it succeeds. A failure shows as a toast and leaves the dialog
+ * runs on the confirm button; the dialog closes once it succeeds. By default, a failure shows as a toast and leaves the dialog
  * open, so the person can try again or cancel. A destructive confirm opens with Cancel focused, so Enter never
  * deletes by accident.
  */
-export function ConfirmDialog({ title, description, confirmLabel, destructive, onConfirm, onClose }: {
+export function ConfirmDialog({ title, description, confirmLabel, destructive, onConfirm, onSuccess, onError, onClose }: {
   title: string; description?: string; confirmLabel?: string; destructive?: boolean;
-  onConfirm: () => Promise<void> | void; onClose: () => void;
+  onConfirm: (client: ViewerClient) => Promise<unknown> | void;
+  onSuccess?: () => void;
+  onError?: (cause: unknown) => undefined;
+  onClose: () => void;
 }) {
-  const [busy, setBusy] = useState(false);
+  const { busy, run } = useViewerTask();
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
       <DialogContent className="rounded-none sm:max-w-md">
@@ -27,13 +32,11 @@ export function ConfirmDialog({ title, description, confirmLabel, destructive, o
           <button type="button" className={btn} autoFocus={destructive} data-autofocus={destructive ? "" : undefined} disabled={busy} onClick={onClose}>Cancel</button>
           <button type="button" autoFocus={!destructive} data-autofocus={!destructive ? "" : undefined} disabled={busy}
             className={cn(btn, destructive ? "border-destructive bg-destructive text-white hover:bg-destructive/90" : "border-foreground bg-foreground text-background hover:bg-foreground/90")}
-            onClick={async () => {
-              if (busy) return;
-              setBusy(true);
-              let ok = false;
-              try { await onConfirm(); ok = true; } catch (e) { void toast.error(getErrorMessage(e)); } finally { setBusy(false); }
-              if (ok) onClose();
-            }}>{confirmLabel ?? title}</button>
+            onClick={() => void run(
+              async (client) => onConfirm(client),
+              () => { onSuccess?.(); onClose(); },
+              onError,
+            )}>{confirmLabel ?? title}</button>
         </div>
       </DialogContent>
     </Dialog>
@@ -47,23 +50,25 @@ export type ConfirmAsk = { title: string; description?: string; confirmLabel?: s
  * `if (!(await confirm({ title }))) return;`. It resolves true on the confirm button, false on Cancel or Escape.
  */
 export function useConfirm(): [ReactNode, (ask: ConfirmAsk) => Promise<boolean>] {
+  const session = useViewerSession();
   const [pending, setPending] = useState<ConfirmAsk | null>(null);
   const resolverRef = useRef<((ok: boolean) => void) | null>(null);
   const settle = useCallback((ok: boolean) => {
     const resolve = resolverRef.current;
     resolverRef.current = null;
     setPending(null);
-    resolve?.(ok);
-  }, []);
+    resolve?.(ok && session.isActive());
+  }, [session]);
   useEffect(() => () => {
     resolverRef.current?.(false);
     resolverRef.current = null;
   }, []);
   const confirm = useCallback((ask: ConfirmAsk) => new Promise<boolean>((resolve) => {
+    if (!session.isActive()) { resolve(false); return; }
     resolverRef.current?.(false);
     resolverRef.current = resolve;
     setPending(ask);
-  }), []);
+  }), [session]);
   const dialog = pending ? (
     <ConfirmDialog title={pending.title} description={pending.description} confirmLabel={pending.confirmLabel} destructive={pending.destructive}
       onConfirm={() => settle(true)} onClose={() => settle(false)} />
@@ -79,7 +84,7 @@ export function ReasonDialog({ title, label, placeholder, confirmLabel, destruct
   title: string; label: string; placeholder?: string; confirmLabel?: string; destructive?: boolean; required?: boolean;
   onSubmit: (reason: string) => Promise<void> | void; onClose: () => void;
 }) {
-  const [busy, setBusy] = useState(false);
+  const { busy, run } = useViewerTask();
   const [reason, setReason] = useState("");
   const missing = required && !reason.trim();
   return (
@@ -87,13 +92,13 @@ export function ReasonDialog({ title, label, placeholder, confirmLabel, destruct
       <DialogContent className="rounded-none sm:max-w-md">
         <DialogTitle className="text-base">{title}</DialogTitle>
         <DialogDescription className="sr-only">{label}</DialogDescription>
-        <form className="space-y-3" onSubmit={async (e) => {
+        <form className="space-y-3" onSubmit={(e) => {
           e.preventDefault();
-          if (busy || missing) return;
-          setBusy(true);
-          let ok = false;
-          try { await onSubmit(reason.trim()); ok = true; } catch (err) { void toast.error(getErrorMessage(err)); } finally { setBusy(false); }
-          if (ok) onClose();
+          if (missing) return;
+          void run(
+            (client) => client.step(async () => onSubmit(reason.trim())),
+            () => { onClose(); },
+          );
         }}>
           <label className="block space-y-1 text-xs">
             <span className="font-medium">{label}</span>

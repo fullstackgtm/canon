@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { useMutation, useQuery } from "convex/react";
+import { useMemo, useState } from "react";
+import { useQuery } from "convex/react";
 import { Eye } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
@@ -9,8 +9,10 @@ import { unhideableFields, type FieldLevel, type ObjectRule, type Visibility } f
 import { ROLE_BASES } from "../../../../convex/lib/roles";
 import { useObjectLabels } from "@/components/records/object-labels";
 import { LoadingRows } from "@/components/dashboard";
-import { toast } from "@/lib/toast";
-import { getErrorMessage } from "@/lib/utils";
+import { useViewerTask } from "@/components/shell/use-viewer-task";
+import { useStartPreview } from "@/components/shell/preview-intent";
+import type { ViewerClient } from "@/lib/viewer-session";
+import { viewerToast } from "@/lib/viewer-toast";
 import { SelectField } from "@/components/ui/select";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 
@@ -79,23 +81,14 @@ type RoleDraft = { key?: string; name: string; base: string; capabilities: strin
 
 /** A workspace role's name, the built-in role it counts as, and what it may do beyond its record rules. */
 function RoleEditor({ draft, grantable, onDone }: { draft: RoleDraft; grantable: readonly Grantable[]; onDone: (key: string | null) => void }) {
-  const define = useMutation(api.permissions.defineWorkspaceRole);
-  const remove = useMutation(api.permissions.removeWorkspaceRole);
+  const { session, busy, run: submit } = useViewerTask();
   const [confirmDialog, ask] = useConfirm();
   const [d, setD] = useState(draft);
-  const [busy, setBusy] = useState(false);
-  const run = async (fn: () => Promise<string | null>, ok: string) => {
-    setBusy(true);
-    try {
-      const key = await fn();
-      toast.success(ok);
+  const run = (work: (client: ViewerClient) => Promise<string | null>, ok: string) =>
+    submit(work, (key) => {
+      void viewerToast(session).success(ok);
       onDone(key);
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   const toggle = (key: string) => setD({ ...d, capabilities: d.capabilities.includes(key) ? d.capabilities.filter((c) => c !== key) : [...d.capabilities, key] });
   return (
     <div className="space-y-3 border border-border bg-muted/20 p-3">
@@ -117,9 +110,9 @@ function RoleEditor({ draft, grantable, onDone }: { draft: RoleDraft; grantable:
         ))}
       </fieldset>
       <div className="flex gap-2">
-        <button type="button" disabled={busy || !d.name.trim()} className={`${btn} border-primary`} onClick={() => void run(() => define({ ...(d.key ? { key: d.key } : {}), name: d.name, base: d.base, capabilities: d.capabilities }), `Saved ${d.name.trim()}`)}>Save role</button>
+        <button type="button" disabled={busy || !d.name.trim()} className={`${btn} border-primary`} onClick={() => void run((client) => client.mutation(api.permissions.defineWorkspaceRole, { ...(d.key ? { key: d.key } : {}), name: d.name, base: d.base, capabilities: d.capabilities }), `Saved ${d.name.trim()}`)}>Save role</button>
         <button type="button" className={btn} onClick={() => onDone(d.key ?? null)}>Cancel</button>
-        {d.key && <button type="button" disabled={busy} className={btn} onClick={() => void ask({ title: `Delete ${d.name}?`, confirmLabel: "Delete role", destructive: true }).then((ok) => { if (ok) void run(async () => { await remove({ key: d.key! }); return null; }, `Deleted ${d.name}`); })}>Delete role</button>}
+        {d.key && <button type="button" disabled={busy} className={btn} onClick={() => void ask({ title: `Delete ${d.name}?`, confirmLabel: "Delete role", destructive: true }).then((ok) => { if (ok) void run(async (client) => { await client.mutation(api.permissions.removeWorkspaceRole, { key: d.key! }); return null; }, `Deleted ${d.name}`); })}>Delete role</button>}
       </div>
     </div>
   );
@@ -133,13 +126,12 @@ function RoleEditor({ draft, grantable, onDone }: { draft: RoleDraft; grantable:
 export function PermissionsTab() {
   const settings = useQuery(api.permissions.settings);
   const customObjects = useQuery(api.customObjects.list);
-  const saveRole = useMutation(api.permissions.saveRole);
-  const startPreview = useMutation(api.permissions.startPreview);
-  const [role, setRole] = useState("rep");
+  const { session, busy, run } = useViewerTask();
+  const startPreview = useStartPreview();
+  const [role, selectRole] = useState("rep");
   const [editing, setEditing] = useState<RoleDraft | null>(null);
   const names = useObjectLabels();
   const [draft, setDraft] = useState<Row[] | null>(null);
-  const [busy, setBusy] = useState(false);
   const [previewId, setPreviewId] = useState("");
   const [openFields, setOpenFields] = useState<string | null>(null);
 
@@ -149,7 +141,10 @@ export function PermissionsTab() {
   ], [customObjects, names]);
   const stored = settings?.roles.find((r) => r.role === role);
   const nameOf = (r: { role: string; custom?: { name: string } }) => r.custom?.name ?? ROLE_LABELS[r.role] ?? r.role;
-  useEffect(() => setDraft(null), [role]);
+  function setRole(next: string) {
+    if (role !== next) setDraft(null);
+    selectRole(next);
+  }
 
   if (settings === undefined) return <LoadingRows count={4} height="h-10" />;
   if (settings === null) return <p className="text-sm text-muted-foreground">Only admins change permissions.</p>;
@@ -159,30 +154,21 @@ export function PermissionsTab() {
   const set = (object: string, patch: Partial<Row>) => setDraft(rows.map((r) => (r.object === object ? { ...r, ...patch } : r)));
   const previewable = settings.members.filter((m) => m.role !== "admin");
 
-  async function save() {
-    setBusy(true);
-    try {
-      // Rules for objects this screen does not list (an archived custom object's) are kept as they were.
-      const listed = new Set(rows.map((r) => r.object));
-      const kept = (stored?.rules ?? []).filter((r) => !listed.has(r.object));
-      await saveRole({ role, rules: [...kept, ...rulesOf(rows)] });
-      setDraft(null);
-      toast.success(`${stored ? nameOf(stored) : role} saved`);
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-    } finally {
-      setBusy(false);
-    }
+  function save() {
+    // Preserve rules for archived objects that this screen doesn't list.
+    const listed = new Set(rows.map((r) => r.object));
+    const kept = (stored?.rules ?? []).filter((r) => !listed.has(r.object));
+    void run(
+      (client) => client.mutation(api.permissions.saveRole, { role, rules: [...kept, ...rulesOf(rows)] }),
+      () => {
+        setDraft(null);
+        void viewerToast(session).success(`${stored ? nameOf(stored) : role} saved`);
+      },
+    );
   }
 
-  async function preview() {
-    if (!previewId) return;
-    try {
-      await startPreview({ asUserId: previewId as Id<"users"> });
-      toast.success("Viewing as that member. Changes are off until you exit.");
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-    }
+  function preview() {
+    if (previewId) void startPreview({ asUserId: previewId as Id<"users">, to: null });
   }
 
   return (
