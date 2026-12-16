@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { RecordLink } from "@/components/records/record-context";
-import { useAction } from "convex/react";
+import { useViewerSession } from "@/components/shell/viewer-session";
 import { api } from "../../../convex/_generated/api";
 import type { CompanyRole } from "../../../convex/dealCommittee";
 import { ROLE_LABEL } from "../../../convex/lib/committee";
@@ -18,13 +18,14 @@ const OUTCOME = { open: "Open", won: "Won", lost: "Lost" } as const;
  * are among the company's contacts today; anyone else has left or moved.
  */
 export function PeopleAcrossDeals({ companyId, domain, stream, currentIds, title = "People across deals" }: { companyId: string; domain: string; stream?: string; currentIds: ReadonlySet<string>; title?: string }) {
-  const read = useAction(api.dealCommittee.forCompany);
+  const session = useViewerSession();
   const [rows, setRows] = useState<CompanyRole[] | undefined>(undefined);
   useEffect(() => {
     let live = true;
-    read({ companyId, domain, ...(stream ? { stream } : {}) }).then((r) => { if (live) setRows(r); }, () => { if (live) setRows([]); });
+    void session.run((client) => client.action(api.dealCommittee.forCompany, { companyId, domain, ...(stream ? { stream } : {}) }),
+      (r) => { if (live) setRows(r); }, () => { if (live) setRows([]); });
     return () => { live = false; };
-  }, [read, companyId, domain, stream]);
+  }, [session, companyId, domain, stream]);
   const [filter, setFilter] = useState<Filter>("current");
   if (rows === undefined) return null;
   const shown = rows.filter((r) => filter === "all" || (filter === "current") === currentIds.has(r.contactId));

@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { useAction } from "convex/react";
+import type { ViewerClient } from "@/lib/viewer-session";
 import { api } from "../../../convex/_generated/api";
 import { ResearchControls, useCompanyResearch } from "./company-research";
 import { CompanyPeople } from "./company-people";
@@ -10,9 +10,10 @@ function Source({ url, children }: { url: string; children: ReactNode }) {
   return <a href={url} target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">{children}</a>;
 }
 
+const cached = (client: ViewerClient, args: { accountId: string }) => client.action(api.companyWebFacts.cachedForAccount, args);
+const research = (client: ViewerClient, args: { accountId: string; expectedDomain: string }) => client.action(api.companyWebFacts.researchForAccount, args);
+
 export function CompanyWebFacts({ accountId, onPeopleAdded }: { accountId: string; onPeopleAdded?: () => void }) {
-  const cached = useAction(api.companyWebFacts.cachedForAccount);
-  const research = useAction(api.companyWebFacts.researchForAccount);
   const lookup = useCompanyResearch(accountId, cached, research);
   const state = lookup.data;
   const facts = state?.facts;

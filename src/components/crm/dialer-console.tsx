@@ -4,15 +4,16 @@ import { IntegrationGate } from "@/components/integration-gate";
 
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
-import { useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { Headphones, Loader2, Mic, MicOff, Phone, PhoneForwarded, PhoneOff, SkipForward } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { OUTCOMES, type Outcome } from "../../../convex/lib/dialer/bridge";
 import { EmptyState, LoadingRows } from "@/components/dashboard";
 import { OUTCOME_LABEL, STATE_LABEL, clock, useTick } from "@/components/crm/call-contact";
 import { useBrowserPhone } from "@/components/crm/browser-phone";
-import { toast } from "@/lib/toast";
-import { getErrorMessage } from "@/lib/utils";
+import { useViewerTask } from "@/components/shell/use-viewer-task";
+import type { ViewerClient } from "@/lib/viewer-session";
+import { viewerToast } from "@/lib/viewer-toast";
 
 const btn = "inline-flex items-center gap-1 border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-50";
 const primary = "inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50";
@@ -34,8 +35,8 @@ function DialerConsoleEnabled({ next, remaining, dialCount, dial, skip, nextActi
   next: NextUp | null;
   remaining: number;
   dialCount?: number;
-  dial: () => Promise<{ callId: string | null }>;
-  skip?: () => Promise<unknown>;
+  dial: (client: ViewerClient) => Promise<{ callId: string | null }>;
+  skip?: (client: ViewerClient) => Promise<unknown>;
   /** Actions beside the next call, drawn by the list's owner (a module page's skip). */
   nextActions?: ReactNode;
   idle: string;
@@ -43,32 +44,18 @@ function DialerConsoleEnabled({ next, remaining, dialCount, dial, skip, nextActi
 }) {
   const overview = useQuery(api.dialer.overview);
   const settings = useQuery(api.dialer.profile);
-  const startSession = useMutation(api.dialer.startSession);
-  const endSession = useMutation(api.dialer.endSession);
-  const hangupCall = useMutation(api.dialer.hangupCall);
-  const setOutcome = useMutation(api.dialer.setOutcome);
-
   const [agentPhone, setAgentPhone] = useState<string | null>(null);
   const [audioChoice, setAudio] = useState<"phone" | "browser" | null>(null);
   const [outcome, setChoice] = useState<Outcome | null>(null);
   const [notes, setNotes] = useState("");
   const [dnc, setDnc] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const { busy: sending, run, session: viewer } = useViewerTask();
   const live = overview?.currentCall ?? null;
   const browserSession = overview?.session?.audio === "browser";
-  const phone = useBrowserPhone(browserSession);
+  const { state: phoneState, error: phoneError, muted, audioRef, prepare, toggleMute } = useBrowserPhone(browserSession);
   const now = useTick(live?.state === "answered");
 
-  async function run(work: () => Promise<unknown>) {
-    setBusy(true);
-    try {
-      await work();
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-    } finally {
-      setBusy(false);
-    }
-  }
+  const busy = sending || phoneState === "connecting";
 
   if (overview === undefined) return <LoadingRows />;
   if (!overview?.configured || overview.numbers.length === 0) {
@@ -89,33 +76,34 @@ function DialerConsoleEnabled({ next, remaining, dialCount, dial, skip, nextActi
   const audio = audioChoice ?? overview.lastAudio;
   // With browser audio, leaving this page hangs up: contact links open in a new tab instead.
   const linkProps = browserSession ? { target: "_blank", rel: "noreferrer" } : {};
-  const start = () => run(async () => {
+  const start = () => {
     if (audio === "browser") {
-      if (await phone.prepare()) await startSession({ audio: "browser" });
-      return;
+      return prepare(() => { void run((client) => client.mutation(api.dialer.startSession, { audio: "browser" })); });
     }
-    await startSession({ agentPhone: phoneValue });
-  });
+    return run((client) => client.mutation(api.dialer.startSession, { agentPhone: phoneValue }));
+  };
   // With parallel lines, the next call dials this many contacts at once.
   const batch = dialCount ?? (settings?.linesPaused ? 1 : Math.min(settings?.parallelLines ?? 1, remaining || 1));
   const nextLabel = batch > 1 ? `the next ${batch}` : next?.name ?? "next";
 
-  const callNext = () => run(async () => {
-    const { callId } = await dial();
-    if (!callId) void toast.success("That's the end of the queue.");
+  const callNext = () => run(dial, ({ callId }) => {
+    if (!callId) void viewerToast(viewer).success("That's the end of the queue.");
   });
 
-  const log = (thenNext: boolean) => run(async () => {
+  const log = (thenNext: boolean) => {
     if (!awaiting || !picked) return;
-    await setOutcome({ callId: awaiting._id, outcome: picked, ...(notes.trim() ? { notes } : {}), ...(dnc ? { doNotCall: true } : {}) });
-    setChoice(null);
-    setNotes("");
-    setDnc(false);
-    if (thenNext && next) {
-      const { callId } = await dial();
-      if (!callId) void toast.success("That's the end of the queue.");
-    }
-  });
+    return run(
+      (client) => client.mutation(api.dialer.setOutcome, {
+        callId: awaiting._id, outcome: picked, ...(notes.trim() ? { notes } : {}), ...(dnc ? { doNotCall: true } : {}),
+      }),
+      () => {
+        setChoice(null);
+        setNotes("");
+        setDnc(false);
+        if (thenNext && next) void callNext();
+      },
+    );
+  };
 
   return (
     <>
@@ -127,7 +115,7 @@ function DialerConsoleEnabled({ next, remaining, dialCount, dial, skip, nextActi
             <div className="flex items-center justify-between gap-2">
               <h2 className={heading}>Session</h2>
               {session && (
-                <button type="button" className="text-xs text-muted-foreground underline" disabled={busy} onClick={() => void run(() => endSession({}))} data-testid="dialer-end-session">
+                <button type="button" className="text-xs text-muted-foreground underline" disabled={busy} onClick={() => void run((client) => client.mutation(api.dialer.endSession, {}))} data-testid="dialer-end-session">
                   End session
                 </button>
               )}
@@ -136,7 +124,7 @@ function DialerConsoleEnabled({ next, remaining, dialCount, dial, skip, nextActi
               <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); void start(); }}>
                 <p className="text-sm text-muted-foreground">Canon rings you once, and every contact you dial is connected onto that one call.</p>
                 {overview.lastError && <p className="text-xs text-red-600 dark:text-red-400">{overview.lastError}</p>}
-                {phone.error && <p className="text-xs text-red-600 dark:text-red-400">{phone.error}</p>}
+                {phoneError && <p className="text-xs text-red-600 dark:text-red-400">{phoneError}</p>}
                 <div className="flex gap-4 text-sm" role="radiogroup" aria-label="Audio">
                   <label className="flex items-center gap-1.5">
                     <input type="radio" name="audio" checked={audio === "phone"} onChange={() => setAudio("phone")} data-testid="dialer-audio-phone" /> <Phone className="h-3.5 w-3.5" /> My phone
@@ -164,18 +152,18 @@ function DialerConsoleEnabled({ next, remaining, dialCount, dial, skip, nextActi
             ) : browserSession ? (
               <div className="flex flex-wrap items-center justify-between gap-2" data-testid="dialer-browser-audio">
                 <p className="text-sm text-muted-foreground">
-                  Connected in this browser{phone.state === "simulated" ? " (simulated)" : ""}. Calling from {session.from}. Keep this tab open.
+                  Connected in this browser{phoneState === "simulated" ? " (simulated)" : ""}. Calling from {session.from}. Keep this tab open.
                 </p>
-                {phone.state === "on_call" && (
-                  <button type="button" className={btn} onClick={phone.toggleMute} data-testid="dialer-mute">
-                    {phone.muted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />} {phone.muted ? "Unmute" : "Mute"}
+                {phoneState === "on_call" && (
+                  <button type="button" className={btn} onClick={toggleMute} data-testid="dialer-mute">
+                    {muted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />} {muted ? "Unmute" : "Mute"}
                   </button>
                 )}
               </div>
             ) : (
               <p className="text-sm text-muted-foreground">Connected. Calling from {session.from}; your phone {session.agentPhone} stays on the line between calls.</p>
             )}
-            <audio ref={phone.audioRef} autoPlay className="hidden" />
+            <audio ref={audioRef} autoPlay className="hidden" />
           </section>
 
           {session?.status === "ready" && (
@@ -190,7 +178,7 @@ function DialerConsoleEnabled({ next, remaining, dialCount, dial, skip, nextActi
                       {live.state === "answered" && live.answeredAt && <span className="ml-2 font-mono">{clock(Math.max(0, Math.round((now - live.answeredAt) / 1000)))}</span>}
                     </div>
                   </div>
-                  <button type="button" className={btn} disabled={busy} onClick={() => void run(() => hangupCall({}))} data-testid="dialer-hangup">
+                  <button type="button" className={btn} disabled={busy} onClick={() => void run((client) => client.mutation(api.dialer.hangupCall, {}))} data-testid="dialer-hangup">
                     <PhoneOff className="h-3.5 w-3.5" /> Hang up
                   </button>
                 </div>
@@ -230,7 +218,7 @@ function DialerConsoleEnabled({ next, remaining, dialCount, dial, skip, nextActi
                       <div key={r._id} className="text-muted-foreground">{r.contactName} · {STATE_LABEL[r.state]} {r.to}</div>
                     ))}
                   </div>
-                  <button type="button" className={btn} disabled={busy} onClick={() => void run(() => hangupCall({}))} data-testid="dialer-hangup-all">
+                  <button type="button" className={btn} disabled={busy} onClick={() => void run((client) => client.mutation(api.dialer.hangupCall, {}))} data-testid="dialer-hangup-all">
                     <PhoneOff className="h-3.5 w-3.5" /> Hang up all
                   </button>
                 </div>
@@ -272,10 +260,9 @@ function DialerConsoleEnabled({ next, remaining, dialCount, dial, skip, nextActi
 /** The rep's voicemail detection and drop (docs/dialer.md). Applies from the next call placed. */
 function VoicemailSettings() {
   const profile = useQuery(api.dialer.profile);
-  const save = useMutation(api.dialer.saveProfile);
   const [detect, setDetect] = useState<boolean | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const { busy: saving, run, session } = useViewerTask();
   if (!profile) return null;
   const on = detect ?? profile.detectVoicemail;
   const text = message ?? profile.voicemailMessage;
@@ -304,15 +291,14 @@ function VoicemailSettings() {
         disabled={saving || !dirty}
         data-testid="dialer-voicemail-save"
         onClick={() => {
-          setSaving(true);
-          save({ detectVoicemail: on, voicemailMessage: text, parallelLines: profile.parallelLines })
-            .then(() => {
+          void run(
+            (client) => client.mutation(api.dialer.saveProfile, { detectVoicemail: on, voicemailMessage: text, parallelLines: profile.parallelLines }),
+            () => {
               setDetect(null);
               setMessage(null);
-              void toast.success("Voicemail settings saved");
-            })
-            .catch((cause) => void toast.error(getErrorMessage(cause)))
-            .finally(() => setSaving(false));
+              void viewerToast(session).success("Voicemail settings saved");
+            },
+          );
         }}
       >
         Save
@@ -328,16 +314,14 @@ function VoicemailSettings() {
  */
 function LinesSetting() {
   const profile = useQuery(api.dialer.profile);
-  const save = useMutation(api.dialer.saveProfile);
-  const [saving, setSaving] = useState(false);
+  const { busy: saving, run } = useViewerTask();
   if (!profile) return null;
   const { calls, reached } = profile.abandoned;
   const rate = reached ? calls / reached : 0;
   const setLines = (parallelLines: number) => {
-    setSaving(true);
-    save({ detectVoicemail: profile.detectVoicemail, voicemailMessage: profile.voicemailMessage, parallelLines })
-      .catch((cause) => void toast.error(getErrorMessage(cause)))
-      .finally(() => setSaving(false));
+    void run((client) => client.mutation(api.dialer.saveProfile, {
+      detectVoicemail: profile.detectVoicemail, voicemailMessage: profile.voicemailMessage, parallelLines,
+    }));
   };
   return (
     <section className={card} data-testid="dialer-lines">

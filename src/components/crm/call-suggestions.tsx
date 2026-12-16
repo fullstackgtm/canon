@@ -3,7 +3,7 @@
 import { IntegrationGate } from "@/components/integration-gate";
 
 import { useMemo, useState } from "react";
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { ChevronDown, ChevronUp, Loader2, Plus, X } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
@@ -11,7 +11,8 @@ import Link from "next/link";
 import { conversationHref } from "./conversations";
 import { ProposalEvidence } from "./deal-gaps";
 import { recordHref } from "@/components/records/record-target";
-import { toast } from "@/lib/toast";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { viewerToast } from "@/lib/viewer-toast";
 import { cn, formatCurrency, getErrorMessage } from "@/lib/utils";
 import { SafeExternalLink } from "@/components/ui/safe-external-link";
 import { safeHttpUrl } from "@/lib/safeUrl";
@@ -77,9 +78,8 @@ const chunks = <T,>(items: T[], size: number) => Array.from({ length: Math.ceil(
  */
 function CallSuggestionsEnabled({ kind: initialKind, className }: { kind?: Kind; className?: string }) {
   const data = useQuery(api.callSuggestions.mine);
-  const create = useAction(api.callSuggestions.create);
-  const dismiss = useMutation(api.callSuggestions.dismiss);
-  const acceptStage = useMutation(api.stageSuggestions.accept);
+  const session = useViewerSession();
+  const toast = viewerToast(session);
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState<Kind | "all">(initialKind ?? "all");
   const [source, setSource] = useState<Source | "all">("all");
@@ -143,48 +143,39 @@ function CallSuggestionsEnabled({ kind: initialKind, className }: { kind?: Kind;
     return deals[g.key] ?? { name: d?.values.name ?? "", amount: d?.values.amount !== undefined ? String(d.values.amount / 100) : "", close: d?.values.closeDate ?? day(g.at + 30 * 86_400_000) };
   };
 
-  async function run(label: string, work: () => Promise<void>) {
-    setBusy(label);
-    try {
-      await work();
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-    } finally {
-      setBusy(null);
-    }
-  }
+  const failedRequest = (cause: unknown): undefined => {
+    setBusy(null);
+    void toast.error(getErrorMessage(cause));
+  };
 
   /** Accept the ticked rows: one create per conversation (create takes one source at a time), the rest go on when one fails. */
-  async function accept(ids: string[]) {
+  function accept(ids: string[]) {
+    if (busy || !session.isActive()) return;
     // A stage change is the deal's own edit, one at a time; everything else is created per conversation below.
     const stageIds = new Set<string>(all.flatMap((g) => g.suggestions.filter((s) => s.kind === "stage" && ids.includes(s.id)).map((s) => s.id)));
     const moved: string[] = [];
     const failed: string[] = [];
-    for (const id of stageIds) {
-      try {
-        const r = await acceptStage({ id: id as Id<"callSuggestions"> });
-        if (r.moved) moved.push(r.stage);
-        else failed.push(`Stage change: ${r.reason}`);
-      } catch (cause) {
-        failed.push(`Stage change: ${getErrorMessage(cause)}`);
-      }
-    }
     const want = new Set<string>(ids.filter((id) => !stageIds.has(id) && (canCreateDeals || !all.some((g) => g.suggestions.some((s) => s.id === id && s.kind === "deal")))));
     const work = all.map((g) => ({ g, ids: g.suggestions.filter((s) => want.has(s.id)).map((s) => s.id) })).filter((w) => w.ids.length);
     const totals = { companies: 0, people: 0, deals: 0 };
     const skipped: string[] = [];
-    let done = 0;
-    for (const { g, ids: groupIds } of work) {
-      setBusy(`Accepting ${++done} of ${work.length} conversations…`);
+    function next(index: number): undefined {
+      if (index >= work.length) {
+        setBusy(null);
+        finish();
+        return;
+      }
+      const { g, ids: groupIds } = work[index];
+      setBusy(`Accepting ${index + 1} of ${work.length} conversations…`);
       const deal = g.suggestions.find((s) => s.kind === "deal" && want.has(s.id));
       const edit = dealEdit(g);
-      try {
+      void session.run(async (client) => {
         const amount = edit.amount.trim() ? Math.round(Number(edit.amount.replace(/[$,]/g, "")) * 100) : undefined;
         if (deal && amount !== undefined && !Number.isFinite(amount)) throw new Error("the deal amount is a number, such as 50000");
         for (const part of packed(g, groupIds)) {
           // A deal brings its conversation's company and people along (server side), so their corrections go too.
           const given = (deal && part.includes(deal.id) ? g.suggestions.map((s) => s.id) : part).filter((id) => websites[id]?.trim()).map((id) => ({ id: id as Id<"callSuggestions">, domain: websites[id]!.trim() }));
-          const r = await create({
+          const r = await client.action(api.callSuggestions.create, {
             ids: part as Id<"callSuggestions">[],
             ...(given.length ? { websites: given } : {}),
             ...(deal && part.includes(deal.id) ? { deal: { name: edit.name, closeDate: edit.close, ...(amount !== undefined ? { amount } : {}) } } : {}),
@@ -194,26 +185,52 @@ function CallSuggestionsEnabled({ kind: initialKind, className }: { kind?: Kind;
           if (r.deal) totals.deals++;
           skipped.push(...r.skipped);
         }
-      } catch (cause) {
+      }, () => next(index + 1), (cause) => {
         failed.push(`${g.title}: ${getErrorMessage(cause)}`);
-      }
+        next(index + 1);
+      });
     }
-    setPicked((p) => new Set([...p].filter((id) => !want.has(id) && !stageIds.has(id))));
-    const parts = [
-      totals.companies && `${totals.companies} ${totals.companies === 1 ? "company" : "companies"}`,
-      totals.people && `${totals.people} ${totals.people === 1 ? "person" : "people"}`,
-      totals.deals && `${totals.deals} ${totals.deals === 1 ? "deal" : "deals"}`,
-    ].filter(Boolean);
-    if (moved.length) void toast.success(moved.length === 1 ? `Moved the deal to ${moved[0]}` : `Moved ${moved.length} deals to their new stage`);
-    if (work.length && (!failed.length || parts.length)) void toast.success(parts.length ? `Added ${parts.join(", ")}` : "Already in the CRM: linked the conversations to them");
-    if (skipped.length) void toast.error(`Not added: ${skipped.slice(0, 5).join(", ")}${skipped.length > 5 ? ` and ${skipped.length - 5} more` : ""}. A person needs a company: give the company's website, find who they are, or dismiss.`);
-    if (failed.length) void toast.error(`${failed.length} ${failed.length === 1 ? "conversation" : "conversations"} not added. ${failed[0]}`);
+    function finish() {
+      setPicked((p) => new Set([...p].filter((id) => !want.has(id) && !stageIds.has(id))));
+      const parts = [
+        totals.companies && `${totals.companies} ${totals.companies === 1 ? "company" : "companies"}`,
+        totals.people && `${totals.people} ${totals.people === 1 ? "person" : "people"}`,
+        totals.deals && `${totals.deals} ${totals.deals === 1 ? "deal" : "deals"}`,
+      ].filter(Boolean);
+      if (moved.length) void toast.success(moved.length === 1 ? `Moved the deal to ${moved[0]}` : `Moved ${moved.length} deals to their new stage`);
+      if (work.length && (!failed.length || parts.length)) void toast.success(parts.length ? `Added ${parts.join(", ")}` : "Already in the CRM: linked the conversations to them");
+      if (skipped.length) void toast.error(`Not added: ${skipped.slice(0, 5).join(", ")}${skipped.length > 5 ? ` and ${skipped.length - 5} more` : ""}. A person needs a company: give the company's website, find who they are, or dismiss.`);
+      if (failed.length) void toast.error(`${failed.length} ${failed.length === 1 ? "conversation" : "conversations"} not added. ${failed[0]}`);
+    }
+
+    if (!stageIds.size) return next(0);
+    setBusy("Accepting…");
+    void session.run(async (client) => {
+      for (const id of stageIds) {
+        try {
+          const r = await client.mutation(api.stageSuggestions.accept, { id: id as Id<"callSuggestions"> });
+          if (r.moved) moved.push(r.stage);
+          else failed.push(`Stage change: ${r.reason}`);
+        } catch (cause) {
+          if (!session.isActive()) throw cause;
+          failed.push(`Stage change: ${getErrorMessage(cause)}`);
+        }
+      }
+    }, () => next(0), failedRequest);
   }
 
-  async function dismissIds(ids: string[]) {
-    for (const part of chunks(ids, DISMISS_CHUNK)) await dismiss({ ids: part as Id<"callSuggestions">[] });
-    setPicked((p) => new Set([...p].filter((id) => !ids.includes(id))));
-    void toast.success(`Dismissed ${ids.length} ${ids.length === 1 ? "suggestion" : "suggestions"}`);
+  function dismissIds(ids: string[]) {
+    if (busy || !session.isActive()) return;
+    setBusy("Dismissing…");
+    void session.run(async (client) => {
+      for (const part of chunks(ids, DISMISS_CHUNK)) {
+        await client.mutation(api.callSuggestions.dismiss, { ids: part as Id<"callSuggestions">[] });
+      }
+    }, () => {
+      setBusy(null);
+      setPicked((p) => new Set([...p].filter((id) => !ids.includes(id))));
+      void toast.success(`Dismissed ${ids.length} ${ids.length === 1 ? "suggestion" : "suggestions"}`);
+    }, failedRequest);
   }
 
   const chip = (active: boolean) => cn("rounded-full border px-2.5 py-0.5 text-xs", active ? "border-primary bg-primary/10 text-foreground" : "border-border text-muted-foreground hover:bg-muted");
@@ -249,11 +266,11 @@ function CallSuggestionsEnabled({ kind: initialKind, className }: { kind?: Kind;
             </label>
             <span className="flex-1" />
             {busy && <span className="flex items-center gap-1 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" /> {busy}</span>}
-            <button type="button" disabled={Boolean(busy) || !selected.length} onClick={() => void run("Accepting…", () => accept(selected))}
+            <button type="button" disabled={Boolean(busy) || !selected.length} onClick={() => accept(selected)}
               className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
               <Plus className="h-4 w-4" /> Accept selected
             </button>
-            <button type="button" disabled={Boolean(busy) || !selected.length} onClick={() => void run("Dismissing…", () => dismissIds(selected))}
+            <button type="button" disabled={Boolean(busy) || !selected.length} onClick={() => dismissIds(selected)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-input px-3 py-1.5 text-sm hover:bg-muted disabled:opacity-50">
               <X className="h-4 w-4" /> Dismiss selected
             </button>
@@ -408,23 +425,24 @@ const hostOf = (url: string) => {
 
 /** A person on personal email with no company yet: research who they are, on the caller's ChatGPT plan. */
 function PersonResearch({ id, notFound, onFound, linkedin = false }: { id: string; notFound: boolean; onFound: () => void; linkedin?: boolean }) {
-  const identify = useAction(api.callSuggestionActions.identify);
+  const session = useViewerSession();
+  const toast = viewerToast(session);
   const [busy, setBusy] = useState(false);
   return (
     <p className="mt-1 text-xs text-muted-foreground">
       {notFound ? (linkedin ? "Couldn't place their company from public sources. " : "Couldn't tell who this is from public sources. ") : linkedin ? "" : "Personal email, no company yet. "}
       <button type="button" disabled={busy} className="underline underline-offset-2 disabled:opacity-50"
         onClick={() => {
+          if (!session.isActive()) return;
           setBusy(true);
-          void identify({ id: id as Id<"callSuggestions"> })
-            .then((r) => {
+          void session.run((client) => client.action(api.callSuggestionActions.identify, { id: id as Id<"callSuggestions"> }),
+            (r) => {
+              setBusy(false);
               if (r.found) {
                 onFound();
                 void toast.success(`Found them at ${r.companyName}`);
               } else void toast.error(linkedin ? "Couldn't place their company from public sources" : "Couldn't tell who this is from public sources");
-            })
-            .catch((cause) => void toast.error(getErrorMessage(cause)))
-            .finally(() => setBusy(false));
+            }, (cause) => { setBusy(false); void toast.error(getErrorMessage(cause)); });
         }}>
         {busy ? "Searching…" : notFound ? "Try again" : linkedin ? "Find their company" : "Find who this is"}
       </button>

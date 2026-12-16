@@ -1,12 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import { useAction, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { Check, Loader2, X } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Market, Persona } from "../../../convex/lib/addRecords";
 import { cn, getErrorMessage } from "@/lib/utils";
-import { toast } from "@/lib/toast";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { viewerToast } from "@/lib/viewer-toast";
 
 const label = "text-xs font-medium text-muted-foreground";
 const credits = (n: number) => `${Math.floor(n).toLocaleString("en-US")} ${Math.floor(n) === 1 ? "credit" : "credits"}`;
@@ -57,7 +58,7 @@ function TestResult({ test }: { test: Test }) {
 function RunPanel({ provider, test, market, persona, balance, enabled, onStarted }: {
   provider: Catalog["providers"][number]; test: Test; market: Market; persona: Persona; balance: number; enabled: boolean; onStarted?: () => void;
 }) {
-  const start = useAction(api.paidRuns.start);
+  const session = useViewerSession();
   const good = test.returned ? (test.acceptable ?? 0) / test.returned : 0;
   // Only kept rows are charged, so the whole market costs its matches times the share that met the bar.
   const all = test.available !== undefined ? Math.ceil(test.available * good * provider.creditsPerRecord) : null;
@@ -65,18 +66,17 @@ function RunPanel({ provider, test, market, persona, balance, enabled, onStarted
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  async function go() {
+  function go() {
+    if (!session.isActive() || busy) return;
     setBusy(true);
     setError("");
-    try {
-      await start({ provider: provider.id, market, persona, capCredits: cap });
-      void toast.success(`${provider.label} is searching your market. Progress shows in the jobs tray; results wait for your review.`);
-      onStarted?.();
-    } catch (e) {
-      setError(getErrorMessage(e));
-    } finally {
+    void session.run((client) => client.action(api.paidRuns.start, {
+      provider: provider.id, market, persona, capCredits: cap,
+    }), () => {
       setBusy(false);
-    }
+      void viewerToast(session).success(`${provider.label} is searching your market. Progress shows in the jobs tray; results wait for your review.`);
+      onStarted?.();
+    }, (cause) => { setError(getErrorMessage(cause)); setBusy(false); });
   }
 
   return (
@@ -115,7 +115,7 @@ function RunPanel({ provider, test, market, persona, balance, enabled, onStarted
 export function PaidSourcesTab({ market, persona, onStarted }: { market: Market; persona: Persona; onStarted?: () => void }) {
   const catalog = useQuery(api.providerTests.catalog);
   const wallet = useQuery(api.credits.summary);
-  const run = useAction(api.providerTests.run);
+  const session = useViewerSession();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
   if (!catalog) return <Loader2 className="size-4 animate-spin text-muted-foreground" />;
@@ -123,16 +123,12 @@ export function PaidSourcesTab({ market, persona, onStarted }: { market: Market;
   const left = Math.max(0, catalog.allowance.limitUsd - catalog.allowance.usedUsd);
   const running = catalog.tests.some((t) => t.status === "running");
 
-  async function test(provider: string) {
+  function test(provider: string) {
+    if (!session.isActive() || busy) return;
     setBusy(provider);
     setError("");
-    try {
-      await run({ provider, market, persona });
-    } catch (e) {
-      setError(getErrorMessage(e));
-    } finally {
-      setBusy(null);
-    }
+    void session.run((client) => client.action(api.providerTests.run, { provider, market, persona }),
+      () => { setBusy(null); }, (cause) => { setError(getErrorMessage(cause)); setBusy(null); });
   }
 
   return (

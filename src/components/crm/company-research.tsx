@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import type { ViewerClient } from "@/lib/viewer-session";
+import { useViewerSession } from "@/components/shell/viewer-session";
 import { useDeadlinePassed } from "@/lib/use-deadline";
 
 type Evidence = { domain: string; canResearch: boolean; reading?: boolean; retryAt?: number; limitReached?: boolean };
@@ -10,9 +12,10 @@ type Result<T> =
 
 export function useCompanyResearch<T extends Evidence>(
   accountId: string,
-  cached: (args: { accountId: string }) => Promise<T | null>,
-  research: (args: { accountId: string; expectedDomain: string }) => Promise<T | null>,
+  cached: (client: ViewerClient, args: { accountId: string }) => Promise<T | null>,
+  research: (client: ViewerClient, args: { accountId: string; expectedDomain: string }) => Promise<T | null>,
 ) {
+  const session = useViewerSession();
   const [result, setResult] = useState<Result<T>>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
   const requesting = useRef(false);
@@ -21,19 +24,16 @@ export function useCompanyResearch<T extends Evidence>(
   useEffect(() => {
     let current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    async function load() {
-      try {
-        const data = await cached({ accountId });
+    function load() {
+      void session.run((client) => cached(client, { accountId }), (data) => {
         if (!current) return;
         setResult({ status: "ready", data });
         if (data?.reading) timer = setTimeout(() => void load(), 2_000);
-      } catch {
-        if (current) setResult({ status: "loadFailed" });
-      }
+      }, () => { if (current) setResult({ status: "loadFailed" }); });
     }
     void load();
     return () => { current = false; clearTimeout(timer); };
-  }, [cached, accountId, attempt]);
+  }, [session, cached, accountId, attempt]);
 
   function reload() {
     setResult({ status: "loading" });
@@ -43,19 +43,18 @@ export function useCompanyResearch<T extends Evidence>(
   const { status, data } = result;
   const busy = status === "requesting" || Boolean(data?.reading);
   const allowed = data?.canResearch || retryDue;
-  async function start() {
-    if (!data || !allowed || busy || requesting.current) return;
+  function start() {
+    if (!session.isActive() || !data || !allowed || busy || requesting.current) return;
     requesting.current = true;
     setResult({ status: "requesting", data });
-    try {
-      const next = await research({ accountId, expectedDomain: data.domain });
+    void session.run((client) => research(client, { accountId, expectedDomain: data.domain }), (next) => {
+      requesting.current = false;
       setResult({ status: "ready", data: next });
       if (next?.reading) setAttempt((n) => n + 1);
-    } catch {
-      setResult({ status: "requestFailed" });
-    } finally {
+    }, () => {
       requesting.current = false;
-    }
+      setResult({ status: "requestFailed" });
+    });
   }
   return { status, data, busy, allowed, start, reload };
 }

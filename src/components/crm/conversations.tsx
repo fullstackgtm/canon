@@ -2,11 +2,12 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { useAction } from "convex/react";
+import { useViewerSession } from "@/components/shell/viewer-session";
 import { CalendarDays, ChevronDown, ChevronRight, Linkedin, Mail, Phone } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Activity } from "../../../convex/lib/activities";
 import { conversationRows, type ConversationRow } from "../../../convex/lib/conversations/view";
+import type { FunctionReturnType } from "convex/server";
 import type { Thread } from "../../../convex/conversationView";
 import { RecordLink } from "@/components/records/record-context";
 import { Button } from "@/components/ui/button";
@@ -41,15 +42,16 @@ function RowIcon({ row }: { row: ConversationRow }) {
 export function RecordConversations({ object, id, activities, userName }: {
   object: "contact" | "account" | "deal"; id: string; activities: readonly Activity[] | undefined; userName: (id: string) => string;
 }) {
-  const load = useAction(api.conversationView.forRecord);
-  const [threads, setThreads] = useState<Awaited<ReturnType<typeof load>> | undefined>(undefined);
+  const session = useViewerSession();
+  const [threads, setThreads] = useState<FunctionReturnType<typeof api.conversationView.forRecord>>();
   const [limit, setLimit] = useState(PAGE);
   const [open, setOpen] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    load({ object, id }).then((r) => { if (live) setThreads(r); }, () => { if (live) setThreads([]); });
+    void session.run((client) => client.action(api.conversationView.forRecord, { object, id }),
+      (r) => { if (live) setThreads(r); }, () => { if (live) setThreads([]); });
     return () => { live = false; };
-  }, [load, object, id]);
+  }, [session, object, id]);
   const rows = useMemo(() => conversationRows(threads ?? [], activities ?? [], LIST_MAX), [threads, activities]);
   const owners = useMemo(() => new Map((threads ?? []).map((t) => [t.ownerUserId, t.ownerName])), [threads]);
   const loaded = threads !== undefined && activities !== undefined;

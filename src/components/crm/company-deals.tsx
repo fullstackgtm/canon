@@ -7,7 +7,8 @@ import { useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import { offered, type Context, type PageAction } from "../../../recipes";
 import { DealCreateDialog } from "@/components/records/deal-create";
-import { toast } from "@/lib/toast";
+import { viewerToast } from "@/lib/viewer-toast";
+import { useViewerSession } from "@/components/shell/viewer-session";
 import { useScopedQuery } from "@/lib/use-scoped-query";
 import { dealStageText } from "@/lib/deal-filter";
 import { formatDealAmount } from "@/lib/deal-money";
@@ -19,6 +20,7 @@ export function CompanyDeals({ companyId, name, domain, stream, title, actions, 
   companyId: string; name: string; domain: string; stream?: string; title?: string; actions: readonly PageAction[]; ctx: Context;
 }) {
   const names = useObjectLabels();
+  const session = useViewerSession();
   const related = useScopedQuery(api.deals.forCompany, api.deals.forCompanyScoped, { companyId, domain, ...(stream ? { stream } : {}) });
   const deals = related?.some((d) => !d.closeDate)
     ? [...related].sort((a, b) => a.name.localeCompare(b.name) || a.dealId.localeCompare(b.dealId))
@@ -69,7 +71,7 @@ export function CompanyDeals({ companyId, name, domain, stream, title, actions, 
           onClose={() => setCreating(false)}
           onCreated={() => {
             setCreating(false);
-            void toast.success("Created deal");
+            void viewerToast(session).success("Created deal");
           }}
         />
       )}

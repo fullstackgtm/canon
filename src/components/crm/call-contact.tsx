@@ -2,15 +2,15 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { Loader2, Phone, PhoneOff, Save } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { OUTCOMES, type Outcome } from "../../../convex/lib/dialer/bridge";
 import { callingHoursProblem } from "../../../convex/lib/dialer/hours";
 import { toE164 } from "../../../convex/lib/dialer/telnyx";
-import { toast } from "@/lib/toast";
-import { getErrorMessage } from "@/lib/utils";
+import { useViewerTask } from "@/components/shell/use-viewer-task";
+import { viewerToast } from "@/lib/viewer-toast";
 import { useScopedQuery } from "@/lib/use-scoped-query";
 import { offered, type Context, type PageAction } from "../../../recipes";
 
@@ -24,13 +24,13 @@ export const STATE_LABEL = { dialing: "Dialing…", ringing: "Ringing…", answe
 
 export const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 
-export function useTick(active: boolean) {
+export function useTick(active: boolean, checkHours = false) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!active) return;
-    const t = setInterval(() => setNow(Date.now()), 1000);
+    if (!active && !checkHours) return;
+    const t = setInterval(() => setNow(Date.now()), active ? 1000 : 60_000);
     return () => clearInterval(t);
-  }, [active]);
+  }, [active, checkHours]);
   return now;
 }
 
@@ -45,34 +45,19 @@ export function CallContact({ contactId, phone, actions, ctx, title = "Calls", e
   // A role that sees only some people reads the calls through the action twin, again whenever the live call changes (CP14).
   const calls = useScopedQuery(api.dialer.contactCalls, api.dialer.contactCallsScoped, { contactId }, JSON.stringify(overview?.currentCall ?? null));
   const status = useQuery(api.dialer.numberStatus, phone ? { phone } : "skip");
-  const startSession = useMutation(api.dialer.startSession);
-  const endSession = useMutation(api.dialer.endSession);
-  const callContact = useAction(api.dialerActions.callContact);
-  const hangupCall = useMutation(api.dialer.hangupCall);
   const [agentPhone, setAgentPhone] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, run } = useViewerTask();
   const live = overview?.currentCall ?? null;
-  const now = useTick(live?.state === "answered");
+  const now = useTick(live?.state === "answered", Boolean(overview?.configured && phone));
 
   if (!overview?.configured || (!phone && !calls?.length)) return null;
-
-  async function run(work: () => Promise<unknown>) {
-    setBusy(true);
-    try {
-      await work();
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-    } finally {
-      setBusy(false);
-    }
-  }
 
   const session = overview.session;
   const phoneValue = agentPhone ?? overview.lastAgentPhone ?? "";
   const here = live?.contactId === contactId ? live : null;
   const e164 = toE164(phone);
   // Why Call is off right now: the do-not-call list, or the contact's calling hours (checked again on the server).
-  const blocked = status?.doNotCall ? "This number is on your workspace's do-not-call list." : e164 ? callingHoursProblem(e164, Date.now()) : null;
+  const blocked = status?.doNotCall ? "This number is on your workspace's do-not-call list." : e164 ? callingHoursProblem(e164, now) : null;
   const latest = calls?.[0];
   const pending = latest && latest.mine && latest.state === "ended" && !latest.confirmed ? latest : null;
   const offer = (runs: "kernel.callContact" | "kernel.hangup" | "kernel.setCallOutcome") =>
@@ -85,7 +70,7 @@ export function CallContact({ contactId, phone, actions, ctx, title = "Calls", e
       <div className="mb-2 flex items-center justify-between gap-2">
         {!embedded && <h2 className="text-xs font-medium text-muted-foreground">{title}</h2>}
         {session && (
-          <button type="button" className="text-xs text-muted-foreground underline" disabled={busy} onClick={() => void run(() => endSession({}))} data-testid="dialer-end-session">
+          <button type="button" className="text-xs text-muted-foreground underline" disabled={busy} onClick={() => void run((client) => client.mutation(api.dialer.endSession, {}))} data-testid="dialer-end-session">
             End session
           </button>
         )}
@@ -97,7 +82,7 @@ export function CallContact({ contactId, phone, actions, ctx, title = "Calls", e
           Your workspace has no dialer numbers yet. <Link href="/dashboard/integrations/dialer" className="underline">Integrations → Dialer</Link>
         </p>
       ) : !session ? (
-        <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); void run(() => startSession({ agentPhone: phoneValue })); }}>
+        <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); void run((client) => client.mutation(api.dialer.startSession, { agentPhone: phoneValue })); }}>
           <p className="text-sm text-muted-foreground">Canon rings your phone first, then connects {phone} onto that call. Keep the call open to dial more contacts.</p>
           {overview.lastError && <p className="text-xs text-red-600 dark:text-red-400">{overview.lastError}</p>}
           <div className="flex gap-2">
@@ -118,7 +103,7 @@ export function CallContact({ contactId, phone, actions, ctx, title = "Calls", e
             {here.state === "answered" && here.answeredAt && <div className="font-mono text-xs text-muted-foreground">{clock(Math.max(0, Math.round((now - here.answeredAt) / 1000)))}</div>}
           </div>
           {hangup && (
-            <button type="button" className={btn} disabled={busy || hangup.disabled} onClick={() => void run(() => hangupCall({}))} data-testid="dialer-hangup">
+            <button type="button" className={btn} disabled={busy || hangup.disabled} onClick={() => void run((client) => client.mutation(api.dialer.hangupCall, {}))} data-testid="dialer-hangup">
               <PhoneOff className="h-3.5 w-3.5" /> {hangup.label}
             </button>
           )}
@@ -132,7 +117,7 @@ export function CallContact({ contactId, phone, actions, ctx, title = "Calls", e
           <span className="text-xs text-muted-foreground">
             From {session.from} · {session.audio === "browser" ? <>audio in your <Link href="/dashboard/m/dialer" className="underline">Dialer</Link> tab</> : <>your phone {session.agentPhone}</>}
           </span>
-          <button type="button" className={btn} disabled={busy || call.disabled} title={blocked ?? undefined} onClick={() => void run(() => callContact({ contactId }))} data-testid="dialer-call">
+          <button type="button" className={btn} disabled={busy || call.disabled} title={blocked ?? undefined} onClick={() => void run((client) => client.action(api.dialerActions.callContact, { contactId }))} data-testid="dialer-call">
             {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Phone className="h-3.5 w-3.5" />} {call.label}
           </button>
         </div>
@@ -182,11 +167,10 @@ export function CallContact({ contactId, phone, actions, ctx, title = "Calls", e
 }
 
 function OutcomeForm({ callId, initial, label, disabled }: { callId: Id<"dialerCalls">; initial: Outcome | null; label: string; disabled: boolean }) {
-  const setOutcome = useMutation(api.dialer.setOutcome);
+  const { busy: saving, run, session } = useViewerTask();
   const [outcome, setChoice] = useState<Outcome | "">(initial ?? "");
   const [notes, setNotes] = useState("");
   const [dnc, setDnc] = useState(false);
-  const [saving, setSaving] = useState(false);
   return (
     <form
       className="mt-3 space-y-2 border-t border-border pt-3"
@@ -194,11 +178,10 @@ function OutcomeForm({ callId, initial, label, disabled }: { callId: Id<"dialerC
       onSubmit={(e) => {
         e.preventDefault();
         if (!outcome) return;
-        setSaving(true);
-        setOutcome({ callId, outcome, ...(notes.trim() ? { notes } : {}), ...(dnc ? { doNotCall: true } : {}) })
-          .then(() => void toast.success("Call logged"))
-          .catch((cause) => void toast.error(getErrorMessage(cause)))
-          .finally(() => setSaving(false));
+        void run(
+          (client) => client.mutation(api.dialer.setOutcome, { callId, outcome, ...(notes.trim() ? { notes } : {}), ...(dnc ? { doNotCall: true } : {}) }),
+          () => { void viewerToast(session).success("Call logged"); },
+        );
       }}
     >
       <div className="text-xs text-muted-foreground">How did it go?</div>

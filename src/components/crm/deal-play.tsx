@@ -14,7 +14,7 @@ import { DealChat, DealChatButton } from "./deal-chat";
 import { useObjectLabels } from "@/components/records/object-labels";
 import { Fragment, useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import Link from "next/link";
-import { useAction, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { ArrowRight, Check, ExternalLink, Loader2, Plus, Send, Sparkles, X } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { ControlPlane, PlayPerson, PlayRow, PlayStep } from "../../../convex/dealPlays";
@@ -31,7 +31,10 @@ import { FlowCanvas, FlowRows, FlowSwitch, type FlowNode } from "@/components/fl
 import { SelectField } from "@/components/ui/select";
 import { AiCell, quoteAndSource, useContactAiFields, useContactAnswers } from "@/components/research/ai-cell";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { toast } from "@/lib/toast";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+import { viewerToast } from "@/lib/viewer-toast";
+import type { ViewerClient } from "@/lib/viewer-session";
 import { copyText } from "@/lib/clipboard";
 import { safeHttpUrl } from "@/lib/safeUrl";
 import { SafeExternalLink } from "@/components/ui/safe-external-link";
@@ -51,11 +54,10 @@ const label = "text-xs font-medium text-muted-foreground";
 const btn = "inline-flex items-center gap-1 border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
 const field = "border border-border bg-background px-2 py-1 text-xs";
 const primaryBtn = "inline-flex items-center gap-1 bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50";
-/** The deal page's ICP filter, the same on every deal: saved ICP ids, or null before the person has picked. */
-const ICP_FILTER_KEY = "canon.deal.icpFilter";
 const noSubscribe = () => () => {};
-function readIcpFilterRaw(): string | null {
-  try { return typeof localStorage === "undefined" ? null : localStorage.getItem(ICP_FILTER_KEY); } catch { return null; }
+/** The person’s saved ICPs apply to all of their deals in this workspace. */
+function readIcpFilterRaw(key: string | null): string | null {
+  try { return !key || typeof localStorage === "undefined" ? null : localStorage.getItem(key); } catch { return null; }
 }
 function parseIcpFilter(raw: string | null): string[] | null {
   try {
@@ -65,8 +67,8 @@ function parseIcpFilter(raw: string | null): string[] | null {
     return null;
   }
 }
-function writeIcpFilter(ids: string[]) {
-  try { if (typeof localStorage !== "undefined") localStorage.setItem(ICP_FILTER_KEY, JSON.stringify(ids)); } catch { /* storage off: the pick lasts this visit */ }
+function writeIcpFilter(key: string, ids: string[]) {
+  try { if (typeof localStorage !== "undefined") localStorage.setItem(key, JSON.stringify(ids)); } catch { /* storage off: the pick lasts this visit */ }
 }
 
 /** The deal's people list: pick, person, the three research columns, researched, contacted, their first touch. */
@@ -74,7 +76,7 @@ const PEOPLE_GRID = "grid grid-cols-[24px_minmax(0,1.1fr)_minmax(0,1fr)_minmax(0
 const linkBtn = "text-xs text-muted-foreground underline hover:text-foreground disabled:opacity-50";
 
 type Team = ReadonlyArray<{ _id: string; name?: string }>;
-type Run = (change: () => Promise<unknown>, done?: string) => Promise<void>;
+type Run = <T>(change: (client: ViewerClient) => Promise<T>, done?: string, publish?: (value: T) => undefined) => Promise<void>;
 
 function Panel({ title, action, children, className, collapsed = false }: { title: ReactNode; action?: ReactNode; children: ReactNode; className?: string; collapsed?: boolean }) {
   if (collapsed) return (
@@ -138,36 +140,43 @@ export type RecordRenderers = Pick<Renderers, Extract<RecordComponent | import("
 
 /** `page` is the workspace recipe's `deal.page` slot. Every section, the play's and the record's, shows in its order. */
 export function DealPlay({ streamId, amount, currency, team, page, record }: { streamId: string; amount: number | null; currency: string | null; team: Team | undefined; page: PageSpec; record: RecordRenderers }) {
-  const read = useAction(api.dealPlays.get);
+  const session = useViewerSession();
   const [data, setData] = useState<ControlPlane | null | undefined>(undefined);
   const [failed, setFailed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const load = useCallback(() => read({ streamId }), [read, streamId]);
+  const load = useCallback((client: ViewerClient) => client.action(api.dealPlays.get, { streamId }), [streamId]);
   useEffect(() => {
     let live = true;
-    setFailed(null);
-    load().then((r) => { if (live) setData(r); }, (cause) => { if (live) { setData(null); setFailed(getErrorMessage(cause)); } });
+    void session.run(load,
+      (r) => { if (live) { setFailed(null); setData(r); } },
+      (cause) => { if (live) { setData(null); setFailed(getErrorMessage(cause)); } },
+    );
     return () => { live = false; };
-  }, [load]);
+  }, [load, session]);
   const running = data?.research?.status === "running" || data?.peopleResearch?.status === "running" || data?.stateRun?.status === "running";
   useEffect(() => {
     if (!running) return;
-    const t = setInterval(() => void load().then(setData, () => {}), 4000);
-    return () => clearInterval(t);
-  }, [running, load]);
-  const run: Run = useCallback(async (change, done) => {
+    let live = true;
+    const t = setInterval(() => void session.run(load, (next) => { if (live) setData(next); }, () => {}), 4000);
+    return () => { live = false; clearInterval(t); };
+  }, [running, load, session]);
+  const run = useCallback<Run>(async (change, done, publish) => {
+    if (!session.isActive()) return;
     setBusy(true);
-    try {
-      await change();
-      setData(await load());
-      if (done) void toast.success(done);
-    } catch (cause) {
-      await load().then(setData, () => {});
-      void toast.error(getErrorMessage(cause));
-    } finally {
+    await session.run(async (client) => {
+      const result = await change(client);
+      return { result, updated: await load(client) };
+    }, ({ result, updated }) => {
       setBusy(false);
-    }
-  }, [load]);
+      setData(updated);
+      publish?.(result);
+      if (done) void viewerToast(session).success(done);
+    }, (cause) => {
+      setBusy(false);
+      void session.run(load, (next) => { setData(next); }, () => {});
+      void viewerToast(session).error(getErrorMessage(cause));
+    });
+  }, [load, session]);
 
   // While the play loads, the page's header still says which deal this is.
   if (data === undefined) return <><PageSections object="deal" page={page.filter((s) => s.component === "header")} stage={null} renderers={{ ...NO_PLAY, ...record }} /><div className="my-4 border border-border bg-card p-4 text-sm text-muted-foreground">Loading the play…</div></>;
@@ -201,9 +210,8 @@ const playRenderers = (p: SectionProps): Pick<Renderers, PlayComponent | "stageR
 });
 
 function Plane({ data, busy, run, team, page, record }: { data: ControlPlane; busy: boolean; run: Run; team: Team | undefined; page: PageSpec; record: RecordRenderers }) {
-  const saveStep = useAction(api.dealPlays.saveStep);
   const { streamId } = data;
-  const propose = (p: Proposal) => run(() => saveStep({ streamId, title: p.title, channel: p.channel, ...(p.contactId ? { contactId: p.contactId } : {}), ...(p.role ? { role: p.role } : {}) }), "Added to the plan");
+  const propose = (p: Proposal) => run((client) => client.action(api.dealPlays.saveStep, { streamId, title: p.title, channel: p.channel, ...(p.contactId ? { contactId: p.contactId } : {}), ...(p.role ? { role: p.role } : {}) }), "Added to the plan");
   return <div className="mb-6"><PageSections object="deal" page={page} stage={data.stage} renderers={{ ...record, ...playRenderers({ data, busy, run, team, page, propose }) }} /><DealChat key={streamId} streamId={streamId} team={team} /></div>;
 }
 
@@ -221,15 +229,13 @@ function StateSources({ sources }: { sources: NonNullable<ControlPlane["state"]>
 }
 
 function DealStateSectionEnabled({ data, busy, run }: { data: ControlPlane; busy: boolean; run: Run }) {
-  const regenerate = useAction(api.dealStateActions.regenerate);
-  const dismiss = useAction(api.dealPlays.dismissConcern);
   const chatgpt = useQuery(api.chatgptAuth.status);
   const state = data.state;
   const running = data.stateRun?.status === "running";
   const connected = chatgpt?.status === "connected";
   const termsAtRisk = state?.concerns.filter((c) => c.kind === "risk" && c.key.startsWith("term:") && !c.resolved && !c.dismissed) ?? [];
   const groups = [...new Set(state?.qualification.map((line) => line.group) ?? [])];
-  return <Panel title="Deal state" className="mb-4" action={data.canEdit && !data.stateHidden && <button type="button" aria-label={running ? "Reading deal state" : "Regenerate"} className={btn} disabled={busy || running || !connected} onClick={() => void run(() => regenerate({ streamId: data.streamId }))}>
+  return <Panel title="Deal state" className="mb-4" action={data.canEdit && !data.stateHidden && <button type="button" aria-label={running ? "Reading deal state" : "Regenerate"} className={btn} disabled={busy || running || !connected} onClick={() => void run((client) => client.action(api.dealStateActions.regenerate, { streamId: data.streamId }))}>
     {running && <Loader2 className="h-3 w-3 animate-spin" />}{running ? "Reading activities…" : "Regenerate"}
   </button>}>
     {chatgpt && !connected && <div className="mb-3 border border-border bg-muted/30 p-3 text-sm">Deal state runs on a ChatGPT plan. <Link href="/dashboard/integrations/chatgpt" className="text-primary underline">Connect ChatGPT</Link> to regenerate. The keeper uses the deal owner&apos;s plan.</div>}
@@ -246,7 +252,7 @@ function DealStateSectionEnabled({ data, busy, run }: { data: ControlPlane; busy
         </table>
       </div>
       <div><p className={head}>Objections and risks</p><div className="mt-2 space-y-3">{state.concerns.filter((risk) => !risk.dismissed).map((risk) => <div key={risk.key} className="border-t border-border pt-2 text-sm">
-        <div className="flex items-start justify-between gap-3"><p className="font-medium">{risk.title} <span className="text-xs font-normal text-muted-foreground">{risk.kind}{risk.resolved ? " · Resolved" : ""}</span></p>{data.canEdit && <button type="button" className={linkBtn} disabled={busy} onClick={() => void run(() => dismiss({ streamId: data.streamId, key: risk.key }))}>Dismiss</button>}</div>
+        <div className="flex items-start justify-between gap-3"><p className="font-medium">{risk.title} <span className="text-xs font-normal text-muted-foreground">{risk.kind}{risk.resolved ? " · Resolved" : ""}</span></p>{data.canEdit && <button type="button" className={linkBtn} disabled={busy} onClick={() => void run((client) => client.action(api.dealPlays.dismissConcern, { streamId: data.streamId, key: risk.key }))}>Dismiss</button>}</div>
         <DealChatButton streamId={data.streamId} text={`${risk.kind}: ${risk.title}. ${risk.text}`} /><p>{risk.text}</p><p className="mt-1 text-xs text-muted-foreground">Raised by {risk.raisedBy} · First {day(risk.firstObservedAt)} · Last {day(risk.lastObservedAt)} · Observed <span className="tabular-nums">{risk.count}</span> time{risk.count === 1 ? "" : "s"}</p><StateSources sources={risk.sources} />
       </div>)}{!state.concerns.some((risk) => !risk.dismissed) && <p className="text-sm text-muted-foreground">No cited objections or risks in the activities read.</p>}</div></div>
       <p className="text-xs text-muted-foreground">Read <span className="tabular-nums">{state.coverage.read} of {state.coverage.total}</span> activities{state.coverage.inventoryLimited ? " found within the search limits" : ""}.{state.coverage.partial ? ` Partial read; ${state.coverage.omitted} activities left out, and some text may be truncated or unavailable.` : ""} Last run {new Date(state.generatedAt).toLocaleString()}.</p>
@@ -340,7 +346,6 @@ function againLabel(at: number, now = Date.now()): string {
 
 /** The deal's health, money, close date and owner, with the account research run. */
 function Summary({ data, busy, run, section }: PlaySection<"summary">) {
-  const research = useAction(api.dealPlayActions.research);
   const credits = useCreditConfirm();
   const { streamId } = data;
   const r = data.research;
@@ -365,7 +370,7 @@ function Summary({ data, busy, run, section }: PlaySection<"summary">) {
             <button type="button" className={btn} disabled={busy || o.disabled}
               onClick={() => credits.ask(`Research ${data.deal.companyName ?? "the account"}?`,
                 (onPlan) => (onPlan ? "At most 1 credit: the company's profile (headcount, revenue, tech stack, founding year…)." : "At most 2 credits: the company's profile (headcount, revenue, tech stack, founding year…) and the research."),
-                () => void run(() => research({ streamId }), "Research started. It takes a minute or two."))}>
+                () => void run((client) => client.action(api.dealPlayActions.research, { streamId }), "Research started. It takes a minute or two."))}>
               <Sparkles className="h-3 w-3" /> {o.label}
             </button>
           ),
@@ -389,13 +394,14 @@ function queueReason(row: PlayRow): string {
  * order (at risk and closing soon first), or every open deal when they own none, with the next one a click away.
  */
 function DealQueue({ streamId, actions, ctx }: { streamId: string; actions: readonly PageAction[]; ctx: Context }) {
-  const list = useAction(api.dealPlays.list);
+  const session = useViewerSession();
   const [rows, setRows] = useState<PlayRow[] | null>(null);
   useEffect(() => {
     let live = true;
-    list({}).then((r) => { if (live) setRows(r); }, () => { if (live) setRows([]); });
+    void session.run((client) => client.action(api.dealPlays.list, {}),
+      (r) => { if (live) setRows(r); }, () => { if (live) setRows([]); });
     return () => { live = false; };
-  }, [list]);
+  }, [session]);
   if (!rows) return null;
   const open = rows.filter((r) => !r.isClosed);
   const queue = open.some((r) => r.mine) ? open.filter((r) => r.mine) : open;
@@ -467,20 +473,17 @@ function Prep({ data }: { data: ControlPlane }) {
 }
 
 /** A person a page named: make the contact at the deal's company, put them on the deal, and close the gap. */
-function useAddNamedPerson(data: ControlPlane, run: Run) {
-  const upsert = useAction(api.records.upsert);
-  const setRole = useAction(api.dealCommittee.setRole);
-  const dismiss = useAction(api.dealPlays.dismissItem);
-  return (item: ControlPlane["items"][number]) => run(async () => {
+function addNamedPerson(data: ControlPlane, run: Run) {
+  return (item: ControlPlane["items"][number]) => run(async (client) => {
     const person = item.person!;
-    const out = await upsert({
+    const out = await client.action(api.records.upsert, {
       object: "contact", idempotencyKey: `play:${item.id}`,
       contacts: [{ fullName: person.name, ...(person.title ? { title: person.title } : {}), ...(data.deal.domain ? { accountDomain: data.deal.domain } : data.deal.companyId ? { accountId: data.deal.companyId } : {}) }],
     });
     const contactId = out.ids[0];
     if (!contactId) throw new Error(out.rejected?.[0]?.reason ?? "Canon couldn't add this person");
-    await setRole({ streamId: data.streamId, contactId, role: person.role ?? "involved", reason: item.sourceUrl ? `Named on ${hostOf(item.sourceUrl)}` : "Named by account research" });
-    await dismiss({ streamId: data.streamId, itemId: item.id });
+    await client.action(api.dealCommittee.setRole, { streamId: data.streamId, contactId, role: person.role ?? "involved", reason: item.sourceUrl ? `Named on ${hostOf(item.sourceUrl)}` : "Named by account research" });
+    await client.action(api.dealPlays.dismissItem, { streamId: data.streamId, itemId: item.id });
   }, `${item.person!.name} added to the deal`);
 }
 
@@ -509,34 +512,39 @@ function StageRail({ data }: { data: ControlPlane }) {
  * who; picking someone and drafting puts them on the deal with a first-touch step and a draft to review and send.
  */
 function FanOut({ data, busy, run, section, page }: PlaySection<"fanOut">) {
-  const rank = useAction(api.dealPlays.rankProspects);
-  const firstTouches = useAction(api.dealPlayKeeper.firstTouches);
+  const session = useViewerSession();
+  const { me, mine } = useViewerSnapshot();
   const { useClaude } = useClickPlan();
-  const researchPeople = useAction(api.dealPlayActions.researchPeople);
-  const addPerson = useAddNamedPerson(data, run);
+  const addPerson = addNamedPerson(data, run);
   const people = data.prospects;
   const [picked, setPicked] = useState<string[]>(people.filter((p) => p.buyer && p.suggested && p.contactId).map((p) => p.contactId!));
   const [search, setSearch] = useState("");
   // Saved ICP ids: a contact shows when it matches any one's buyer; none shows everyone. Until the person picks, every
-  // active ICP. Their pick is remembered in this browser for every deal (ICP_FILTER_KEY); an ICP deleted since drops out.
-  const stored = useSyncExternalStore(noSubscribe, readIcpFilterRaw, () => null);
+  // active ICP. Their pick is remembered in this browser for every deal; an ICP deleted since drops out.
+  const preference = mine.preview ? null : `canon.deal.icpFilter:${me.orgId}:${me._id}`;
+  const stored = useSyncExternalStore(noSubscribe, () => readIcpFilterRaw(preference), () => null);
   const [icpPick, setIcpPick] = useState<string[] | null>(null);
   const chosen = icpPick ?? parseIcpFilter(stored);
   const icpView = useQuery(api.icpsInterface.list);
   const icpList = icpView?.icps;
   const savedIcps = icpList ?? [];
   const icpFilter = icpList ? (chosen ?? icpList.filter((icp) => icp.active).map((icp) => icp.key)).filter((id) => icpList.some((icp) => icp.key === id)) : chosen ?? [];
-  const setIcpFilter = (next: string[]) => { setIcpPick(next); writeIcpFilter(next); };
+  const setIcpFilter = (next: string[]) => {
+    if (!session.isActive()) return;
+    setIcpPick(next);
+    if (preference) writeIcpFilter(preference, next);
+  };
   const buyers = savedIcps.filter((icp) => icpFilter.includes(icp.key)).map((icp) => specBuyer(icp.spec, icpView?.buyerLevels ?? []));
   const [ranking, setRanking] = useState<{ input: string; keys: string[]; note: string | null } | null>(null);
   const input = rankingInput(people, [data.brief.context, data.pointOfView?.text].filter(Boolean).join("\n") || null);
   useEffect(() => {
     let live = true;
-    rank({ streamId: data.streamId }).then((result) => { if (live) setRanking(result); }, () => {
+    void session.run((client) => client.action(api.dealPlays.rankProspects, { streamId: data.streamId }),
+      (result) => { if (live) setRanking(result); }, () => {
       if (live) setRanking({ input, keys: [], note: "Jev ranking unavailable. Showing role and research order." });
     });
     return () => { live = false; };
-  }, [rank, data.streamId, input]);
+  }, [session, data.streamId, input]);
   const currentRanking = ranking?.input === input ? ranking : null;
   const positions = new Map(currentRanking?.keys.map((key, i) => [key, i]));
   const visible = visibleProspects(people, search, false)
@@ -585,18 +593,17 @@ function FanOut({ data, busy, run, section, page }: PlaySection<"fanOut">) {
                       ? `At most ${profiles}.`
                       : `At most ${profiles}, plus 1 per answer: ${(n * researchFields.length).toLocaleString()} at most (${n} × ${researchFields.length} questions).`;
                   },
-                  () => void run(async () => {
-                    const out = await researchPeople({ streamId: data.streamId, contactIds: researchIds });
-                    if (out.note) void toast.info(out.note);
-                  }, `Researching ${researchIds.length} ${researchIds.length === 1 ? "person" : "people"}. Answers fill in as they land.`))}>
+                  () => void run((client) => client.action(api.dealPlayActions.researchPeople, { streamId: data.streamId, contactIds: researchIds }),
+                    `Researching ${researchIds.length} ${researchIds.length === 1 ? "person" : "people"}. Answers fill in as they land.`,
+                    (out) => { if (out.note) void viewerToast(session).info(out.note); }))}>
                 <Sparkles className="h-3 w-3" /> {o.label}
               </button>
             ) },
             "kernel.firstTouches": { ctx: { "picked.count": picked.length, "shown.count": visible.length }, values: { n: picked.length }, render: (o) => (
               <button type="button" disabled={busy || o.disabled} className={btn}
                 title={useClaude ? "Uses your Claude plan via Claude Code." : "Drafts one message per person. You review and send each draft."}
-                onClick={() => void run(async () => {
-                  await draftSelected(picked, (contactIds) => firstTouches({ streamId: data.streamId, contactIds, useClaude: useClaude ? true : undefined }));
+                onClick={() => void run(async (client) => {
+                  await draftSelected(picked, (contactIds) => client.action(api.dealPlayKeeper.firstTouches, { streamId: data.streamId, contactIds, useClaude: useClaude ? true : undefined }));
                 }, "First touches drafted. Open each from its row.")}>
                 <Sparkles className="h-3 w-3" /> {o.label}{useClaude && " with Claude Code"}
               </button>
@@ -665,8 +672,8 @@ function FanOut({ data, busy, run, section, page }: PlaySection<"fanOut">) {
                   <span className="text-xs text-muted-foreground">{p.reached ?? "Never"}</span>
                   <span>{p.contactId && <RowDraft data={data} contactId={p.contactId} name={p.name} busy={busy} run={run} page={page} actions={slot(actions, "fanOut", { ...ctx, ...rowContext(data, p) }, {
                     "kernel.firstTouch": (o) => (
-                      <button type="button" disabled={busy || o.disabled} className={linkBtn} onClick={() => void run(async () => {
-                        const out = await firstTouches({ streamId: data.streamId, contactIds: [p.contactId!], useClaude: useClaude ? true : undefined });
+                      <button type="button" disabled={busy || o.disabled} className={linkBtn} onClick={() => void run(async (client) => {
+                        const out = await client.action(api.dealPlayKeeper.firstTouches, { streamId: data.streamId, contactIds: [p.contactId!], useClaude: useClaude ? true : undefined });
                         if (out.error) throw new Error(out.error);
                       }, `First touch to ${p.name} drafted`)}>{o.label}{useClaude && " with Claude Code"}</button>
                     ),
@@ -696,7 +703,7 @@ function Window({ data, title, disabled, onSave }: { data: ControlPlane; title: 
 }
 
 function Keeper({ data, busy, run, propose, section }: PlaySection<"keeper">) {
-  const checkNow = useAction(api.dealPlayKeeper.checkNow);
+  const session = useViewerSession();
   const flags: Flag[] = data.keeper.flags;
   const last = data.keeperCheck;
   const actions = sectionActions(section);
@@ -708,10 +715,9 @@ function Keeper({ data, busy, run, propose, section }: PlaySection<"keeper">) {
       </span>
       {slot(actions, "keeper", ctx, {
         "kernel.checkNow": (o) => (
-          <button type="button" disabled={busy || o.disabled} className={btn} onClick={() => void run(async () => {
-            const out = await checkNow({ streamId: data.streamId });
-            if (out.error) void toast.warning(out.error);
-          }, "Keeper checked the deal")}>{o.label}</button>
+          <button type="button" disabled={busy || o.disabled} className={btn} onClick={() => void run(
+            (client) => client.action(api.dealPlayKeeper.checkNow, { streamId: data.streamId }),
+            "Keeper checked the deal", (out) => { if (out.error) void viewerToast(session).warning(out.error); })}>{o.label}</button>
         ),
       })}
     </span>
@@ -743,12 +749,10 @@ const hostOf = (url: string) => { try { return new URL(url).hostname.replace(/^w
 const EVIDENCE_NOTE = { verified: "Quote checked against the page", unverified: "Canon couldn't find this quote in the page", none: "No source" } as const;
 
 function Brief({ data, busy, run, section }: PlaySection<"brief">) {
-  const setBrief = useAction(api.dealPlays.setBrief);
-  const dismiss = useAction(api.dealPlays.dismissItem);
-  const addItems = useAction(api.dealPlayActions.addItems);
+  const session = useViewerSession();
   const { streamId, brief } = data;
-  const addPerson = useAddNamedPerson(data, run);
-  const save = (patch: Record<string, string>) => run(() => setBrief({ streamId, ...patch }));
+  const addPerson = addNamedPerson(data, run);
+  const save = (patch: Record<string, string>) => run((client) => client.action(api.dealPlays.setBrief, { streamId, ...patch }));
   const [kind, setKind] = useState<ItemKind>("signal");
   const [text, setText] = useState("");
   const [url, setUrl] = useState("");
@@ -768,7 +772,7 @@ function Brief({ data, busy, run, section }: PlaySection<"brief">) {
   return (
     <Panel collapsed={Boolean(section.collapsed)} title={`${section.title ?? "Brief & evidence"} · ${data.items.length}`}>
       <div className="mb-4">
-        <Window data={data} title={editWindow?.label ?? "Window"} disabled={!editWindow || editWindow.disabled || busy} onSave={(patch) => run(() => setBrief({ streamId, ...patch }))} />
+        <Window data={data} title={editWindow?.label ?? "Window"} disabled={!editWindow || editWindow.disabled || busy} onSave={(patch) => run((client) => client.action(api.dealPlays.setBrief, { streamId, ...patch }))} />
       </div>
       <dl className="space-y-3 text-sm">
         <div>
@@ -795,7 +799,7 @@ function Brief({ data, busy, run, section }: PlaySection<"brief">) {
                 <span className="mt-0.5 shrink-0 border border-border px-1 text-xs font-medium text-muted-foreground">{ITEM_LABEL[i.kind]}</span>
                 <span className="flex-1">{i.occurredOn && <span className="font-mono text-xs text-muted-foreground">{i.occurredOn} · </span>}{i.text}</span>
                 {itemActions(i, {
-                  "kernel.dismissItem": (o) => <button type="button" aria-label={o.label} disabled={busy || o.disabled} onClick={() => void run(() => dismiss({ streamId, itemId: i.id }))} className="p-0.5 text-muted-foreground opacity-0 hover:text-foreground group-hover:opacity-100"><X className="h-3 w-3" /></button>,
+                  "kernel.dismissItem": (o) => <button type="button" aria-label={o.label} disabled={busy || o.disabled} onClick={() => void run((client) => client.action(api.dealPlays.dismissItem, { streamId, itemId: i.id }))} className="p-0.5 text-muted-foreground opacity-0 hover:text-foreground group-hover:opacity-100"><X className="h-3 w-3" /></button>,
                 })}
               </div>
               {(i.quote || i.sourceUrl) && (
@@ -828,7 +832,7 @@ function Brief({ data, busy, run, section }: PlaySection<"brief">) {
                         <Plus className="h-3 w-3" /> {o.label}
                       </button>
                     ),
-                    "kernel.dismissItem": (o) => <button type="button" aria-label={o.label} disabled={busy || o.disabled} onClick={() => void run(() => dismiss({ streamId, itemId: i.id }))} className="ml-1 align-middle text-muted-foreground opacity-0 hover:text-foreground group-hover:opacity-100"><X className="inline h-3 w-3" /></button>,
+                    "kernel.dismissItem": (o) => <button type="button" aria-label={o.label} disabled={busy || o.disabled} onClick={() => void run((client) => client.action(api.dealPlays.dismissItem, { streamId, itemId: i.id }))} className="ml-1 align-middle text-muted-foreground opacity-0 hover:text-foreground group-hover:opacity-100"><X className="inline h-3 w-3" /></button>,
                   })}
                 </li>
               ))}
@@ -843,10 +847,9 @@ function Brief({ data, busy, run, section }: PlaySection<"brief">) {
           onSubmit={(e) => {
             e.preventDefault();
             if (!text.trim()) return;
-            void run(async () => {
-              const out = await addItems({ streamId, items: [{ kind, text, ...(url.trim() ? { sourceUrl: url.trim() } : {}), ...(quote.trim() ? { quote: quote.trim() } : {}) }] });
+            void run((client) => client.action(api.dealPlayActions.addItems, { streamId, items: [{ kind, text, ...(url.trim() ? { sourceUrl: url.trim() } : {}), ...(quote.trim() ? { quote: quote.trim() } : {}) }] }), undefined, (out) => {
               setText(""); setUrl(""); setQuote("");
-              if (out.unverified) void toast.warning("Saved, but Canon couldn't find that quote on the page.");
+              if (out.unverified) void viewerToast(session).warning("Saved, but Canon couldn't find that quote on the page.");
             });
           }}
         >
@@ -908,8 +911,6 @@ function planNodes(data: ControlPlane, edit: { busy: boolean; resave: (s: PlaySt
 }
 
 function Plan({ data, busy, run, team, section, page }: PlaySection<"plan">) {
-  const saveStep = useAction(api.dealPlays.saveStep);
-  const removeStep = useAction(api.dealPlays.removeStep);
   const { streamId, canEdit } = data;
   const actions = sectionActions(section);
   const ctx = pageContext(data);
@@ -918,7 +919,7 @@ function Plan({ data, busy, run, team, section, page }: PlaySection<"plan">) {
   const [channel, setChannel] = useState<Channel>("linkedin");
   const [target, setTarget] = useState("");
   const [dueOn, setDueOn] = useState("");
-  const resave = (s: PlayStep, patch: Partial<{ state: PlayStep["state"]; dueOn: string; ownerUserId: string }>) => run(() => saveStep({
+  const resave = (s: PlayStep, patch: Partial<{ state: PlayStep["state"]; dueOn: string; ownerUserId: string }>) => run((client) => client.action(api.dealPlays.saveStep, {
     streamId, stepId: s.id, title: s.title, channel: s.channel,
     ...(s.contactId ? { contactId: s.contactId } : {}), ...(s.role ? { role: s.role } : {}),
     ...(s.ownerUserId ? { ownerUserId: s.ownerUserId } : {}), ...(s.dueOn ? { dueOn: s.dueOn } : {}),
@@ -981,7 +982,7 @@ function Plan({ data, busy, run, team, section, page }: PlaySection<"plan">) {
                     </td>
                     <td className="w-6 py-2 text-right">
                       {slot(actions, "plan", at, {
-                        "kernel.removeStep": (o) => <button type="button" aria-label={o.label} disabled={busy || o.disabled} onClick={() => void run(() => removeStep({ streamId, stepId: s.id }))} className="p-0.5 text-muted-foreground opacity-0 hover:text-foreground group-hover:opacity-100"><X className="h-3 w-3" /></button>,
+                        "kernel.removeStep": (o) => <button type="button" aria-label={o.label} disabled={busy || o.disabled} onClick={() => void run((client) => client.action(api.dealPlays.removeStep, { streamId, stepId: s.id }))} className="p-0.5 text-muted-foreground opacity-0 hover:text-foreground group-hover:opacity-100"><X className="h-3 w-3" /></button>,
                       })}
                     </td>
                   </tr>
@@ -1005,8 +1006,7 @@ function Plan({ data, busy, run, team, section, page }: PlaySection<"plan">) {
             e.preventDefault();
             if (!title.trim()) return;
             const [kind, id] = target.split(":");
-            void run(async () => {
-              await saveStep({ streamId, title, channel, ...(kind === "c" ? { contactId: id } : kind === "r" ? { role: id as DealRole } : {}), ...(dueOn ? { dueOn } : {}) });
+            void run((client) => client.action(api.dealPlays.saveStep, { streamId, title, channel, ...(kind === "c" ? { contactId: id } : kind === "r" ? { role: id as DealRole } : {}), ...(dueOn ? { dueOn } : {}) }), undefined, () => {
               setTitle(""); setDueOn("");
             });
           }}
@@ -1029,15 +1029,13 @@ function Plan({ data, busy, run, team, section, page }: PlaySection<"plan">) {
 
 function AccountMap({ data, busy, run, section }: PlaySection<"accountMap">) {
   const names = useObjectLabels();
-  const setPerson = useAction(api.dealPlays.setPerson);
-  const setRole = useAction(api.dealCommittee.setRole);
   const { streamId } = data;
   const actions = sectionActions(section);
   const ctx = pageContext(data);
   const edit = offer(actions, "accountMap", "kernel.setPerson", ctx);
   const addOther = offer(actions, "accountMap", "kernel.setRole", ctx);
   const disabled = !edit || edit.disabled || busy;
-  const save = (p: PlayPerson, patch: Record<string, string>) => run(() => setPerson({ streamId, contactId: p.contactId, ...patch }));
+  const save = (p: PlayPerson, patch: Record<string, string>) => run((client) => client.action(api.dealPlays.setPerson, { streamId, contactId: p.contactId, ...patch }));
   const order = (r: DealRole) => DEAL_ROLES.indexOf(r);
   const people = [...data.people].sort((a, b) => order(a.role) - order(b.role));
   const [addId, setAddId] = useState("");
@@ -1113,7 +1111,7 @@ function AccountMap({ data, busy, run, section }: PlaySection<"accountMap">) {
                   {s.angle && <div className="text-xs text-muted-foreground">{s.angle}</div>}
                 </div>
                 {slot(actions, "accountMap", ctx, {
-                  "kernel.addSuggested": (o) => <button type="button" disabled={busy || o.disabled} className={btn} onClick={() => void run(() => setRole({ streamId, contactId: s.contactId, role: s.role, reason: "Suggested by account research" }))}>{o.label}</button>,
+                  "kernel.addSuggested": (o) => <button type="button" disabled={busy || o.disabled} className={btn} onClick={() => void run((client) => client.action(api.dealCommittee.setRole, { streamId, contactId: s.contactId, role: s.role, reason: "Suggested by account research" }))}>{o.label}</button>,
                 })}
               </li>
             ))}
@@ -1127,7 +1125,7 @@ function AccountMap({ data, busy, run, section }: PlaySection<"accountMap">) {
             ...data.others.map((o) => ({ value: o.id, label: `${o.name}${o.title ? ` · ${o.title}` : ""}` })),
           ]} />
           <SelectField aria-label="Role" value={addRole} onValueChange={(v) => setAddRole(v as DealRole)} options={DEAL_ROLES.map((r) => ({ value: r, label: ROLE_LABEL[r] }))} />
-          <button type="button" disabled={busy || addOther.disabled || !addId} className={btn} onClick={() => void run(async () => { await setRole({ streamId, contactId: addId, role: addRole }); setAddId(""); })}><Plus className="h-3 w-3" /> {addOther.label}</button>
+          <button type="button" disabled={busy || addOther.disabled || !addId} className={btn} onClick={() => void run((client) => client.action(api.dealCommittee.setRole, { streamId, contactId: addId, role: addRole }), undefined, () => { setAddId(""); })}><Plus className="h-3 w-3" /> {addOther.label}</button>
         </div>
       )}
       {edit && !edit.disabled && <CrmRoleNotes roles={data.crmRoles} roleLabel={(r) => ROLE_LABEL[r as DealRole]} onUsed={() => void run(async () => undefined)}
@@ -1251,14 +1249,10 @@ function StepDraft(props: { data: ControlPlane; step: PlayStep; busy: boolean; r
  * profile; the touch completes it once it lands.
  */
 function StepDraftContent({ data, step, busy, run, page }: { data: ControlPlane; step: PlayStep; busy: boolean; run: Run; page: PageSpec }) {
-  const setDraft = useAction(api.dealPlays.setDraft);
-  const draftStep = useAction(api.dealPlayKeeper.draftStep);
+  const session = useViewerSession();
   const { useClaude } = useClickPlan();
-  const send = useAction(api.emailActions.sendToContact);
-  const saveDraft = useAction(api.emailActions.draftToContact);
   const mail = useQuery(api.emailAccounts.mine);
   const linkedin = useQuery(api.linkedin.mine);
-  const queue = useAction(api.dealPlays.queueLinkedin);
   const [editing, setEditing] = useState(false);
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
@@ -1270,14 +1264,21 @@ function StepDraftContent({ data, step, busy, run, page }: { data: ControlPlane;
   // An email reads, copies and sends as paragraphs, so a draft saved before the keeper wrote them does too.
   const draftBody = d ? (step.channel === "email" ? emailParagraphs(d.body) : d.body) : "";
   const edit = () => { setSubject(d?.subject ?? ""); setBody(draftBody); setEditing(true); };
-  const save = () => void run(async () => { await setDraft({ streamId: data.streamId, stepId: step.id, contactId: person.contactId, subject, body }); setEditing(false); });
-  const copy = () => void copyText(d!.subject ? `${d!.subject}\n\n${draftBody}` : draftBody);
+  const save = () => void run((client) => client.action(api.dealPlays.setDraft, { streamId: data.streamId, stepId: step.id, contactId: person.contactId, subject, body }), undefined, () => { setEditing(false); });
+  const copy = () => void session.run(
+    (client) => client.step(() => copyText(d!.subject ? `${d!.subject}\n\n${draftBody}` : draftBody, { success: null, failure: null })),
+    (copied) => {
+      if (copied) void viewerToast(session).success("Copied");
+      else void viewerToast(session).error("Couldn't copy. Select the text and copy it by hand.");
+    },
+    (cause) => { void viewerToast(session).error(getErrorMessage(cause)); },
+  );
   const byLine = d && <span className="text-muted-foreground">{d.by === "keeper" ? `Drafted by the keeper ${formatRelativeTime(d.at)}` : "Your draft"}</span>;
   const actions = panelActions(page, "draftPanel");
   const ctx = { ...pageContext(data), ...stepContext(data, step), "gmail.linked": Boolean(sender), "linkedin.sender": Boolean(liSender) };
   const footer = slot(actions, "draftPanel", ctx, {
     "kernel.editDraft": (o) => <button type="button" disabled={busy || o.disabled} className={linkBtn} onClick={edit}>{o.label}</button>,
-    "kernel.redraftStep": (o) => <button type="button" disabled={busy || o.disabled} className={linkBtn} onClick={() => void run(() => draftStep({ streamId: data.streamId, stepId: step.id, useClaude: useClaude ? true : undefined }), "Redrafted")}>{o.label}{useClaude && " with Claude Code"}</button>,
+    "kernel.redraftStep": (o) => <button type="button" disabled={busy || o.disabled} className={linkBtn} onClick={() => void run((client) => client.action(api.dealPlayKeeper.draftStep, { streamId: data.streamId, stepId: step.id, useClaude: useClaude ? true : undefined }), "Redrafted")}>{o.label}{useClaude && " with Claude Code"}</button>,
   });
   const scheduleNote = d && offered(actions, "draftPanel", ["kernel.saveGmailDraft"], ctx).length > 0;
 
@@ -1285,7 +1286,7 @@ function StepDraftContent({ data, step, busy, run, page }: { data: ControlPlane;
     return (
       <div className="mt-2 flex gap-2">
         {slot(actions, "draftPanel", ctx, {
-          "kernel.draftStep": (o) => <button type="button" disabled={busy || o.disabled} className={btn} onClick={() => void run(() => draftStep({ streamId: data.streamId, stepId: step.id, useClaude: useClaude ? true : undefined }), "Drafted")}><Sparkles className="h-3 w-3" /> {o.label}{useClaude && " with Claude Code"}</button>,
+          "kernel.draftStep": (o) => <button type="button" disabled={busy || o.disabled} className={btn} onClick={() => void run((client) => client.action(api.dealPlayKeeper.draftStep, { streamId: data.streamId, stepId: step.id, useClaude: useClaude ? true : undefined }), "Drafted")}><Sparkles className="h-3 w-3" /> {o.label}{useClaude && " with Claude Code"}</button>,
           "kernel.writeDraft": (o) => <button type="button" disabled={busy || o.disabled} className={linkBtn} onClick={edit}>{o.label}</button>,
         })}
       </div>
@@ -1330,13 +1331,13 @@ function StepDraftContent({ data, step, busy, run, page }: { data: ControlPlane;
                 {slot(actions, "draftPanel", ctx, {
                   "kernel.sendEmail": (o) => (
                     <button type="button" disabled={busy || o.disabled} className={primaryBtn} title={d!.subject ? `From ${sender!.address} to ${person.email}` : "Add a subject first"}
-                      onClick={() => void run(() => send({ accountId: sender!._id, contactId: person.contactId, subject: d!.subject ?? "", body: draftBody }), `Sent to ${person.email}`)}>
+                      onClick={() => void run((client) => client.action(api.emailActions.sendToContact, { accountId: sender!._id, contactId: person.contactId, subject: d!.subject ?? "", body: draftBody }), `Sent to ${person.email}`)}>
                       <Send className="h-3 w-3" /> {o.label}
                     </button>
                   ),
                   "kernel.saveGmailDraft": (o) => (
                     <button type="button" disabled={busy || o.disabled} className={linkBtn} title={d!.subject ? `Saves it in ${sender!.address} drafts to finish, or schedule, from Gmail` : "Add a subject first"}
-                      onClick={() => void run(() => saveDraft({ accountId: sender!._id, contactId: person.contactId, subject: d!.subject ?? "", body: draftBody }), `Saved to ${sender!.address} drafts`)}>
+                      onClick={() => void run((client) => client.action(api.emailActions.draftToContact, { accountId: sender!._id, contactId: person.contactId, subject: d!.subject ?? "", body: draftBody }), `Saved to ${sender!.address} drafts`)}>
                       {o.label}
                     </button>
                   ),
@@ -1382,7 +1383,7 @@ function StepDraftContent({ data, step, busy, run, page }: { data: ControlPlane;
           "nav.linkedinProfile": (o) => <NavLink o={o} href={person.linkedinUrl ?? ""} external className={linkBtn}>{o.label}</NavLink>,
           "kernel.queueLinkedin": (o) => (
             <button type="button" disabled={busy || o.disabled} className={btn} title={`Sends from ${liSender!.profileName ?? "your LinkedIn"} within its daily limits and window: an invite, then this message (straight away if you're already connected)`}
-              onClick={() => void run(() => queue({ streamId: data.streamId, stepId: step.id, senderAccountId: liSender!._id }), "Queued on LinkedIn")}>
+              onClick={() => void run((client) => client.action(api.dealPlays.queueLinkedin, { streamId: data.streamId, stepId: step.id, senderAccountId: liSender!._id }), "Queued on LinkedIn")}>
               <Send className="h-3 w-3" /> {o.label}
             </button>
           ),

@@ -4,10 +4,10 @@ import { RecordActionControl } from "@/components/ui/record-action-control";
 import { IntegrationGate } from "@/components/integration-gate";
 
 import { useState } from "react";
-import { useAction } from "convex/react";
+import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { api } from "../../../convex/_generated/api";
-import { toast } from "@/lib/toast";
-import { cn, getErrorMessage } from "@/lib/utils";
+import { viewerToast } from "@/lib/viewer-toast";
+import { cn } from "@/lib/utils";
 
 const btn = "border border-border px-2 py-0.5 text-xs font-medium hover:bg-muted disabled:opacity-50";
 
@@ -28,25 +28,23 @@ function FindContactInfoEnabled({ kind, accountId, contactId, name, onFound, cla
   onFound: () => unknown;
   className?: string;
 }) {
-  const findEmail = useAction(api.records.findEmail);
-  const findPhone = useAction(api.records.findPhone);
-  const [busy, setBusy] = useState(false);
+  const { busy, run, session } = useViewerTask();
   const [missed, setMissed] = useState(false);
 
-  async function find() {
-    setBusy(true);
-    try {
-      const r = kind === "email" ? await findEmail({ accountId, contactId }) : await findPhone({ accountId, contactId });
-      if (r.status === "limit_reached") toast.error(r.message);
+  function find() {
+    void run(async (client) => {
+      const r = kind === "email"
+        ? await client.action(api.records.findEmail, { accountId, contactId })
+        : await client.action(api.records.findPhone, { accountId, contactId });
+      if (r.status !== "limit_reached" && r.status !== "not_found") await client.step(async () => onFound());
+      return r;
+    }, (r) => {
+      if (r.status === "limit_reached") void viewerToast(session).error(r.message);
       else if (r.status === "not_found") {
         setMissed(true);
-        toast.error(`No ${kind === "email" ? "work email" : "phone number"} found for ${name}.`);
-      } else await onFound();
-    } catch (cause) {
-      toast.error(getErrorMessage(cause));
-    } finally {
-      setBusy(false);
-    }
+        void viewerToast(session).error(`No ${kind === "email" ? "work email" : "phone number"} found for ${name}.`);
+      }
+    });
   }
 
   if (missed) return <span className={cn("text-xs text-muted-foreground", className)}>{kind} not found</span>;
