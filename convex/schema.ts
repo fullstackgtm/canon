@@ -5128,6 +5128,7 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index("by_orgId_projectionId", ["orgId", "projectionId"])
+    .index("by_orgId_entityType", ["orgId", "entityType"])
     .index("by_orgId", ["orgId"]),
 
   // Provider ids for an entity (a table, not an array, so lookups are indexed).

@@ -80,7 +80,7 @@ export type RecordClient = {
   get(ws: string, id: string): Promise<GetResponse | null>;
   getContact(ws: string, id: string): Promise<ContactRow | null>;
   /** System import only. Count all parsed data rows before filtering. Acceptance says nothing about the current company. */
-  csvCompanyContacts(ws: string, importId: string, fileRows: number): Promise<string[]>;
+  csvCompanyContacts(ws: string, importId: string, fileRows: number, provision?: "ifMissing" | "never"): Promise<string[]>;
   upsertAccounts(ws: string, body: UpsertAccountsRequest): Promise<UpsertResponse>;
   upsertContacts(ws: string, body: UpsertContactsRequest): Promise<UpsertResponse>;
   edit(ws: string, body: EditRequest): Promise<EditResponse>;
@@ -917,10 +917,10 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
       return r && { ...r, account: toUnit(r.account) };
     },
     getContact: async (ws, id) => (await call<GetContactResponse>(`${w(ws)}/contacts/get`, ws, { id }, true))?.contact ?? null,
-    async csvCompanyContacts(ws, importId, fileRows) {
+    async csvCompanyContacts(ws, importId, fileRows, provision = "never") {
       const body = CsvCompanyLookup.parse({ csvCompanyImport: importId, fileRows });
       if (!atLeastVersion(await contractVersion(true), "1.60.0")) throw new Error("CSV Company imports need a healthy record service 1.60.0 or newer.");
-      const reply = CsvCompanyReply.safeParse(await call<unknown>(`${w(ws)}/contacts/get`, ws, body, false, undefined, "never"));
+      const reply = CsvCompanyReply.safeParse(await call<unknown>(`${w(ws)}/contacts/get`, ws, body, false, undefined, provision));
       if (!reply.success || reply.data.workspaceId !== ws || reply.data.csvCompanyImport !== importId || reply.data.fileRows !== fileRows) {
         throw new Error("Invalid CSV Company lookup response.");
       }
