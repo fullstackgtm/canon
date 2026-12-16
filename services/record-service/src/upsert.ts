@@ -470,6 +470,7 @@ export async function upsertContacts(ws: Workspace, body: UpsertContactsBody): P
       for (const o of others) for (const e of (o.additionalEmails as string[] | null) ?? []) if (!idx.find("email", e)) idx.keys.get("email")!.set(e.toLowerCase(), String(o.id));
     }
     const preexisting = new Set(idx.rows.keys());
+    const confirmed = new Set<string>();
     const touched = new Map<string, Set<string>>();
     const history: HistoryRow[] = [];
     const rejected: Rejected[] = [];
@@ -541,7 +542,15 @@ export async function upsertContacts(ws: Workspace, body: UpsertContactsBody): P
         }
         set(target, "sfId", rec.sfId);
         // Fill-only never moves an existing contact to another account.
-        if (!keep(body.fill, preexisting.has(target.id), target.accountId)) set(target, "accountId", accountId);
+        if (!keep(body.fill, preexisting.has(target.id), target.accountId)) {
+          // Domain inference does not stamp accountId. An explicit assignment
+          // confirms it even when the company itself does not change.
+          if (target.accountId === accountId && !target.accountLedger && target.fieldUpdatedAt.accountId === undefined) {
+            target.fieldUpdatedAt.accountId = now;
+            confirmed.add(target.id);
+          }
+          set(target, "accountId", accountId);
+        }
       } else {
         for (const [k, v] of [["sfId", rec.sfId], ["email", rec.email], ["linkedinUrl", rec.linkedinUrl]] as const) {
           const holder = v ? idx.find(k, v) : undefined;
@@ -572,6 +581,13 @@ export async function upsertContacts(ws: Workspace, body: UpsertContactsBody): P
     const updRows: Row[] = [];
     for (const id of touched.keys()) (preexisting.has(id) ? updRows : newRows).push(idx.rows.get(id)!);
     const stage = (rows: Row[]) => JSON.stringify(rows.map((r) => ({ ...r, fieldUpdatedAt: JSON.stringify(r.fieldUpdatedAt) })));
+    // Changed rows already carry the stamp. A confirmation alone is metadata:
+    // keep the version, field history and change feed untouched.
+    const stamps = [...confirmed].filter(id => !touched.has(id));
+    if (stamps.length) {
+      await c.run(`UPDATE contacts SET fieldUpdatedAt = json_merge_patch(coalesce(fieldUpdatedAt, '{}'::JSON), json_object('accountId', $now))
+        WHERE id IN (${inList(stamps)})`, { now });
+    }
     if (updRows.length) {
       await c.run(`CREATE OR REPLACE TEMP TABLE stage_contacts AS SELECT * FROM (SELECT unnest(from_json($j, '[${CONTACT_SHAPE}]'), recursive := true))`, { j: stage(updRows) });
       await c.run(`UPDATE contacts SET sfId = s.sfId, accountId = s.accountId, fullName = s.fullName, title = s.title, email = s.email,

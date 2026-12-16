@@ -551,6 +551,31 @@ describe("one register of accounts and contacts", () => {
     assert.deepEqual(history.map((h) => [h.field, h.newValue, h.source]), [["accountId", acme, "link:domain"], ["accountId", later, "link:domain"]].sort((a, b) => String(a[1]).localeCompare(String(b[1]))));
   });
 
+  it("records an explicit confirmation of a domain match exactly once without emitting a move", async () => {
+    const w = "confirmed-domain";
+    const [accountId] = (await upsert(w, [{ domain: "north.test", name: "North" }], "north")).json.ids;
+    const person = { fullName: "Lee", email: "lee@north.test" };
+    ledger.set(w, "contact", "lee", person, 1000);
+    assert.equal((await nudge(w)).status, 200);
+    const [row] = (await ws(w).post("register/contact/list", { limit: 1 })).json.rows;
+    assert.equal(row.accountId, accountId);
+    const read = async () => (await ws(w).post("contacts/get", { id: row.id })).json.contact.fieldUpdatedAt.accountId;
+    const assign = async (idempotencyKey: string, fill: "all" | "missing") => {
+      const result = await ws(w).post("contacts/upsert", { records: [{ ...person, accountId }], source: "csv", idempotencyKey, fill });
+      assert.deepEqual(result.json.ids, [row.id]);
+    };
+    const before = await changes(w);
+    assert.equal(await read(), undefined);
+    await assign("fill", "missing");
+    assert.equal(await read(), undefined);
+    await assign("confirm", "all");
+    const confirmed = await read();
+    assert.equal(typeof confirmed, "number");
+    await assign("repeat", "all");
+    assert.equal(await read(), confirmed);
+    assert.deepEqual(await changes(w), before);
+  });
+
   it("applies primary company edges before domain guesses regardless of projection order, including rebuilds", async () => {
     const streamAt = (prefix: string, shard: number) => {
       for (let i = 0; ; i++) if (shardOf(`${prefix}${i}`) === shard) return `${prefix}${i}`;
