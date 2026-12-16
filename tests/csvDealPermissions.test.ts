@@ -159,7 +159,7 @@ test("deal import ownership is checked before automatic companies, deal creation
     assert.equal(plan.counts.create, 1);
     const invoke = ctx.runMutation;
     ctx.runMutation = async (ref, args) => {
-      if (String(ref).endsWith(auto ? ".writeDealCompanies" : ".writeDeals")) {
+      if (String(ref).endsWith(auto ? ".writeAutoCompanies" : ".writeDeals")) {
         await db.insert("canonFieldOwnership", { orgId: "org", sourceKind: "import", attribute, allowed: false });
       }
       return invoke(ref, args);

@@ -43,7 +43,7 @@ export type DealMatch = { dealId: string; companyId: string | null; crmAccount: 
 /** A row's Company cell against the register: a company found by domain or exact name, one this import creates, or a row error. */
 export type CompanyLink = { kind: "linked"; companyId: string } | { kind: "created"; cell: string };
 export type CompanyMiss = { kind: "unmatched"; cell: string } | { kind: "ambiguous"; cell: string; count: number };
-export type CompanyMatch = CompanyLink | CompanyMiss;
+export type CompanyMatch = CompanyLink | CompanyMiss | { kind: "displaced" };
 
 /** A person on a deal's Contacts cell: an email and a role (`email:role`, `involved` when none is given). */
 export type DealPerson = { email: string; role: DealRole };
@@ -73,7 +73,7 @@ export type DealOutcome = RowOutcome<DealMatch>;
 
 /** A row read and typed, before dedupe. `company` is its Company cell, `companies` the cells of its Companies column, `people` its Contacts column. */
 export type ReadRow =
-  | { kind: "read"; row: number; key: string | null; values: PartyValues; company: string | null; companies?: string[]; people?: DealPerson[]; owner?: string; columns?: DealColumns }
+  | { kind: "read"; row: number; identityError?: string; key: string | null; values: PartyValues; company: string | null; companies?: string[]; people?: DealPerson[]; owner?: string; columns?: DealColumns }
   | { kind: "skip"; row: number; reason: string }
   | { kind: "error"; row: number; errors: readonly CoerceError[] };
 
@@ -478,6 +478,10 @@ function companyOf(row: Read, companies: ReadonlyMap<string, CompanyMatch>): { o
   const match = row.company ? companies.get(row.company) : undefined;
   if (!match) return { ok: true, link: null };
   if (match.kind === "linked" || match.kind === "created") return { ok: true, link: match };
+  if (match.kind === "displaced") {
+    const message = "The original company is missing or a different company now matches. Wait for the list to refresh. If it was merged or replaced, review the company and upload a corrected file.";
+    return { ok: false, outcome: { kind: "error", row: row.row, errors: [{ field: "company", message }] } };
+  }
   const message = match.kind === "ambiguous" ? `${match.count} companies are named ${match.cell}` : `No company matches ${match.cell}`;
   return { ok: false, outcome: { kind: "error", row: row.row, errors: [{ field: "company", message }], company: match } };
 }
@@ -488,7 +492,9 @@ function linksOf(row: Read, companies: ReadonlyMap<string, CompanyMatch>): { ok:
   for (const cell of row.companies ?? []) {
     const one = companyOf({ ...row, company: cell }, companies);
     if (!one.ok) return one;
-    if (one.link) links.set(one.link.kind === "linked" ? one.link.companyId : `new:${one.link.cell}`, one.link);
+    if (!one.link) continue;
+    const key = one.link.kind === "linked" ? one.link.companyId : `new:${cellDomain(one.link.cell) ?? one.link.cell}`;
+    if (!links.has(key)) links.set(key, one.link);
   }
   return { ok: true, links: [...links.values()] };
 }
@@ -515,6 +521,7 @@ export function classify(
     if (r.kind !== "read") return r;
     if (r.key && seen.has(r.key)) return { kind: "skip", row: r.row, reason: `Same ${keyName} as row ${seen.get(r.key)}` };
     if (r.key) seen.set(r.key, r.row);
+    if (r.identityError) return { kind: "error", row: r.row, errors: [{ field: keyName, message: r.identityError }] };
     const company = companyOf(r, companies);
     if (!company.ok) return company.outcome;
     const extra = linksOf(r, companies);
@@ -562,7 +569,7 @@ export function classifyDeals(
     if (!company.ok) return company.outcome;
     if (!r.key) return { kind: "error", row: r.row, errors: [{ field: "name", message: "Deal name is required" }] };
     const link = company.link;
-    const companyKey = !link ? "" : link.kind === "linked" ? link.companyId : `new:${link.cell}`;
+    const companyKey = !link ? "" : link.kind === "linked" ? link.companyId : `new:${cellDomain(link.cell) ?? link.cell}`;
     const dedupe = `${r.key}\u0000${byCompany ? companyKey : ""}`;
     if (seen.has(dedupe)) return { kind: "skip", row: r.row, reason: `Same deal as row ${seen.get(dedupe)}` };
     seen.set(dedupe, r.row);

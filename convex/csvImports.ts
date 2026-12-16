@@ -229,6 +229,43 @@ export const rowsSeen = internalQuery({
   },
 });
 
+/** The party writer records each automatic company under its own provider and row zero. */
+export const companyClaims = internalQuery({
+  args: { orgId: v.id("organizations"), importId: v.string(), keys: v.array(v.string()) },
+  handler: async (ctx, { orgId, importId, keys }): Promise<Array<{ key: string; stream: string | null }>> => {
+    const matches = await Promise.all(keys.map(key => ctx.db.query("canonExternalIds").withIndex("by_orgId_provider_externalId",
+      q => q.eq("orgId", orgId).eq("provider", `csv:${importId}.company.${key}`).eq("externalId", "0")).first()));
+    return Promise.all(matches.flatMap((m, i) => m ? [liveCompanyClaim(ctx, orgId, keys[i], m.entityId)] : []));
+  },
+});
+
+async function liveCompanyClaim(ctx: QueryCtx, orgId: Id<"organizations">, key: string, stream: string) {
+  const unavailable = await unavailableParty(ctx, orgId, "account", [stream]);
+  return { key, stream: unavailable ? null : stream };
+}
+
+/** Old writes recorded the first source row, not the cell. The original label identifies its company. */
+export const legacyCompanyClaims = internalQuery({
+  args: { orgId: v.id("organizations"), importId: v.string(), after: v.string() },
+  handler: async (ctx, { orgId, importId, after }) => {
+    const claims = await ctx.db.query("canonExternalIds").withIndex("by_orgId_provider_externalId",
+      q => q.eq("orgId", orgId).eq("provider", `csv:${importId}.company`).gt("externalId", after)).take(SEEN_BATCH);
+    const rows = await Promise.all(claims.map(async claim => {
+      const entity = await ctx.db.get(claim.entityId);
+      // A rename can change the entity label. The import's original name is the literal CSV cell.
+      const sourceRef = `csv:${importId}.company:${claim.externalId}:name`;
+      const original = await ctx.db.query("facts").withIndex("by_orgId_sourceRef_observedAt",
+        q => q.eq("orgId", orgId).eq("sourceRef", sourceRef)).first();
+      const label = original?.entityId === claim.entityId && typeof original.value === "string" ? original.value : entity?.label;
+      if (!entity || entity.orgId !== orgId || entity.entityType !== "account" || !label) {
+        throw new ConvexError("Could not verify the earlier company. Review the companies and upload a corrected file.");
+      }
+      return liveCompanyClaim(ctx, orgId, companyKey(label), claim.entityId);
+    }));
+    return { rows, next: claims.length === SEEN_BATCH ? claims[claims.length - 1].externalId : null };
+  },
+});
+
 const partyKey = v.object({
   row: v.number(), key: v.union(v.string(), v.null()), aliases: v.array(v.string()),
   recordId: v.optional(v.string()), stream: v.optional(v.string()),
@@ -471,7 +508,7 @@ async function lookupSeen(ctx: ActionCtx, orgId: Id<"organizations">, provider: 
 type PlanBase = { columns: Column[]; header: string[]; mapping: ImportMapping; importId: string };
 type Plan = PlanBase & (
   | { object: PartyObject; def: ResolvedObjectDef; outcomes: RowOutcome[]; companyStreams: Map<string, string> }
-  | { object: "deal"; def: ResolvedObjectDef; outcomes: DealOutcome[]; unavailable: string[]; pipelines: readonly Pipeline[]; invitations: Map<string, OwnerRequest> }
+  | { object: "deal"; companyStreams: Map<string, string>; def: ResolvedObjectDef; outcomes: DealOutcome[]; unavailable: string[]; pipelines: readonly Pipeline[]; invitations: Map<string, OwnerRequest> }
   | { object: "records"; name: string; outcomes: RecordOutcome[] }
 );
 type PlanArgs = {
@@ -572,7 +609,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs): Promise<Plan> {
     }
     if (conflicts.size || shared.size) read = read.map(r => {
       const message = shared.has(r.row) ? sharedAddress : conflicts.has(r.row) ? changedParty : null;
-      return message ? { kind: "error", row: r.row, errors: [{ field: contact ? "email" : "domain", message }] } : r;
+      return message && r.kind === "read" ? { ...r, identityError: message } : r;
     });
   }
   if (ambiguous.size) read = read.map(r => r.kind === "read" && r.key && ambiguous.has(r.key)
@@ -580,7 +617,32 @@ async function planFile(ctx: ActionCtx, a: PlanArgs): Promise<Plan> {
   const cells = companyCells(read);
   const accounts = cells.length ? await lookupCompanies(client, a.orgId, cells) : [];
   const companies = matchCompanies(cells, accounts, a.createCompanies ?? false);
-  const base = { columns, header, mapping, importId, def };
+  if (cells.length) {
+    const streams = new Map(accounts.map(c => [c.id, c.stream]));
+    const claimed = new Map<string, string | null>();
+    const remember = (key: string, stream: string | null) => {
+      claimed.set(key, claimed.has(key) && claimed.get(key) !== stream ? null : stream);
+    };
+    let after: string | null = "";
+    do {
+      const page: { rows: Array<{ key: string; stream: string | null }>; next: string | null } = await ctx.runQuery(internal.csvImports.legacyCompanyClaims, { orgId: a.orgId, importId, after });
+      for (const { key, stream } of page.rows) remember(key, stream);
+      after = page.next;
+    } while (after !== null);
+    for (let i = 0; i < cells.length; i += SEEN_BATCH) {
+      const keys = cells.slice(i, i + SEEN_BATCH).map(companyKey);
+      for (const { key, stream } of await ctx.runQuery(internal.csvImports.companyClaims, { orgId: a.orgId, importId, keys })) remember(key, stream);
+    }
+    // Keep the row intact so classification reserves the first occurrence of each contact email.
+    for (const [cell, match] of companies) {
+      const stream = claimed.get(companyKey(cell));
+      if (stream !== undefined && (!stream || match.kind !== "linked" || stream !== streams.get(match.companyId))) {
+        companies.set(cell, { kind: "displaced" });
+      }
+    }
+  }
+  const companyStreams = new Map(accounts.flatMap(c => c.stream ? [[c.id, c.stream] as const] : []));
+  const base = { columns, header, mapping, importId, def, companyStreams };
   if (target.kind === "deal") {
     const refs = ownerCells(read);
     const [deals, people, owners] = await Promise.all([
@@ -589,8 +651,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs): Promise<Plan> {
     ]);
     return { ...base, object: "deal", pipelines, invitations: new Map(), unavailable: owners.unavailable, outcomes: classifyDeals(read, deals, companies, pipelines, mapping.includes("company"), def, people, new Map(owners.matches.map((o) => [o.ref, o.userId])), a.skipUnknownOwners ?? false) };
   }
-  const companyStreams = new Map(accounts.flatMap(c => c.stream ? [[c.id, c.stream] as const] : []));
-  return { ...base, object: target.object, companyStreams, outcomes: classify(target.object, def, read, matches, companies, again) };
+  return { ...base, object: target.object, outcomes: classify(target.object, def, read, matches, companies, again) };
 }
 
 /** A register row can outlive its ledger record until projection. Check the named ID and any known stream. */
@@ -630,7 +691,7 @@ function partyWriteError(rights: ImportRights, object: PartyObject, row: Extract
   const denied = linkError(rights);
   if (denied) return denied;
   const targets = partyCompanies(row);
-  const keys = targets.map(t => t.kind === "linked" ? t.companyId : cellDomain(t.cell) ?? t.cell);
+  const keys = targets.map(t => t.kind === "linked" ? t.companyId : companyKey(t.cell));
   if (new Set(keys).size > EDGES_PER_RECORD_MAX) return `A contact can have at most ${EDGES_PER_RECORD_MAX} companies`;
   for (const link of targets) {
     if (link.kind !== "created") continue;
@@ -762,8 +823,8 @@ const dealColumns = v.optional(v.object({
   revenueType: v.optional(v.union(v.literal("one_time"), v.literal("recurring"))), contractLengthMonths: v.optional(v.number()), products: v.optional(v.array(v.string())),
 }));
 const dealRow = v.union(
-  v.object({ kind: v.literal("create"), row: v.number(), values: dealValues, companyId: companyArg, ownerId: v.optional(v.string()), columns: dealColumns, hasMembers: v.optional(v.boolean()) }),
-  v.object({ kind: v.literal("update"), row: v.number(), values: dealValues, companyId: companyArg, dealId: v.string(), ownerId: v.optional(v.string()), columns: dealColumns }),
+  v.object({ kind: v.literal("create"), row: v.number(), values: dealValues, companyId: companyArg, companyStream: v.optional(v.string()), ownerId: v.optional(v.string()), columns: dealColumns, hasMembers: v.optional(v.boolean()) }),
+  v.object({ kind: v.literal("update"), row: v.number(), values: dealValues, companyId: companyArg, companyStream: v.optional(v.string()), dealId: v.string(), ownerId: v.optional(v.string()), columns: dealColumns }),
 );
 type DealRow = typeof dealRow.type;
 type Tally = { created: number; updated: number; unchanged: number; failed: Array<{ row: number; message: string }> };
@@ -886,50 +947,65 @@ function* batchesByCost<T>(rows: T[], cost: (row: T) => number, limit = WRITE_BA
   if (batch.length) yield batch;
 }
 
-const contactCompany = v.object({
-  cell: v.string(), input: writeRow, targets: v.array(v.string()), needsDomain: v.boolean(),
+const autoCompany = v.object({
+  cell: v.string(),
+  origin: v.union(
+    v.object({ object: v.literal("contact"), input: writeRow, targets: v.array(v.string()), needsDomain: v.boolean() }),
+    v.object({ object: v.literal("deal"), input: dealRow }),
+  ),
 });
 
+const companyKey = (cell: string) => importIdOf("company", cellDomain(cell) ?? cell);
+
+/** A source row can name multiple companies. Each cell gets a stable identity across retries. */
 export const writeAutoCompanies = internalMutation({
-  args: { ...importScope.fields, importId: v.string(), cells: v.array(contactCompany) },
-  handler: async (ctx, a) => {
-    const rights = await importRights(ctx, "contact", a);
+  args: { ...importScope.fields, importId: v.string(), cells: v.array(autoCompany) },
+  handler: async (ctx, a): Promise<PartyTally> => {
+    const deals = a.cells.some(request => request.origin.object === "deal");
+    const rights = await importRights(ctx, deals ? "deal" : "account", a);
+    const pipelines = deals ? await orgPipelines(ctx, a.orgId) : [];
     const rows: PartyBatch["rows"] = [];
-    const failed: Tally["failed"] = [];
-    for (const { cell, input, targets, needsDomain } of a.cells) {
-      const match = input.kind === "update" ? input.match : undefined;
-      const { stream, conflict } = await partyIdentity(ctx, a.orgId, "contact", a.importId, partyKeyOf("contact", input, match));
-      const fields = Object.keys(input.values);
-      let denied = autoError(rights, cell)
-        ?? importWriteError(rights.access, "contact", match || stream ? "edit" : "create", fields)
-        ?? ownershipError(rights, "contact", fields) ?? linkError(rights);
-      if (needsDomain) denied ??= importWriteError(rights.access, "account", "create", ["domain"]) ?? ownershipError(rights, "account", ["domain"]);
-      if (conflict) denied ??= changedParty;
-      denied ??= await unavailableParty(ctx, a.orgId, "contact", [...(match ? [match.recordId] : []), ...(stream ? [stream] : [])]);
-      denied ??= await unavailableParty(ctx, a.orgId, "account", targets);
-      if (denied) failed.push({ row: input.row, message: denied });
-      else rows.push(companyRow(cell, input.row));
+    const failed: PartyTally["failed"] = [];
+    for (const [row, { cell, origin }] of a.cells.entries()) {
+      const { access } = rights;
+      let denied = autoError(rights, cell);
+      if (origin.object === "deal") {
+        denied ??= dealWriteError(rights, pipelines, origin.input, cell);
+        if (origin.input.ownerId && !await dealOwner(ctx, a.orgId, origin.input.ownerId)) denied ??= departedOwner;
+      } else {
+        const input = origin.input;
+        const match = input.kind === "update" ? input.match : undefined;
+        const { stream, conflict } = await partyIdentity(ctx, a.orgId, "contact", a.importId, partyKeyOf("contact", input, match));
+        const fields = Object.keys(input.values);
+        denied ??= importWriteError(access, "contact", match || stream ? "edit" : "create", fields)
+          ?? ownershipError(rights, "contact", fields) ?? linkError(rights);
+        if (origin.needsDomain) denied ??= importWriteError(access, "account", "create", ["domain"]) ?? ownershipError(rights, "account", ["domain"]);
+        if (conflict) denied ??= changedParty;
+        denied ??= await unavailableParty(ctx, a.orgId, "contact", [...(match ? [match.recordId] : []), ...(stream ? [stream] : [])]);
+        denied ??= await unavailableParty(ctx, a.orgId, "account", origin.targets);
+      }
+      if (denied) {
+        failed.push({ row, message: denied });
+        continue;
+      }
+      const domain = cellDomain(cell);
+      rows.push({ kind: "create", row, key: domain, createOnce: companyKey(cell), values: domain ? { name: cell, domain } : { name: cell } });
     }
     const out = await writePartyBatch(ctx, { orgId: a.orgId, userId: a.userId, object: "account", importId: `${a.importId}.company`, rows }, rights.access);
-    return { failed: [...failed, ...out.failed], unprocessed: out.unprocessed };
+    out.failed.push(...failed);
+    return out;
   },
 });
 
-/**
- * Create the companies Company cells name and the register lacks, through the
- * ledger as a company import's rows are (source `csv:<importId>.company:<row>`),
- * then wait for the register to list them. Returns each cell's company id.
- */
-async function createCompanies(ctx: ActionCtx, client: RecordClient, a: { orgId: Id<"organizations">; userId: Id<"users"> }, plan: Plan, failures: Map<string, string>): Promise<Map<string, string>> {
-  const firstRow = new Map<string, number>();
-  const contacts = new Map<string, typeof contactCompany.type>();
-  const origins = new Map<number, DealRow>();
-  if (plan.object === "records") return new Map();
+async function createCompanies(ctx: ActionCtx, client: RecordClient, a: ImportScope, plan: Plan, failures: Map<string, string>): Promise<Map<string, string>> {
+  const ids = new Map<string, string>();
+  if (plan.object === "records") return ids;
+  const requested = new Map<string, typeof autoCompany.type>();
   if (plan.object === "deal") {
     for (const o of plan.outcomes) {
-      if ((o.kind === "create" || o.kind === "update") && o.company?.kind === "created" && !firstRow.has(o.company.cell)) {
-        firstRow.set(o.company.cell, o.row);
-        origins.set(o.row, dealWire(o, null));
+      if ((o.kind === "create" || o.kind === "update") && o.company?.kind === "created" && !requested.has(o.company.cell)) {
+        const { cell } = o.company;
+        requested.set(cell, { cell, origin: { object: "deal", input: dealWire(o, null) } });
       }
     }
   } else {
@@ -938,41 +1014,44 @@ async function createCompanies(ctx: ActionCtx, client: RecordClient, a: { orgId:
       const all = partyCompanies(o);
       const targets = all.flatMap(t => t.kind === "linked" ? [t.companyId, ...accountStreams(plan, [t.companyId])] : []);
       const needsDomain = all.some(t => t.kind === "created" && !!cellDomain(t.cell));
-      for (const link of all) if (link.kind === "created" && !firstRow.has(link.cell)) {
-        firstRow.set(link.cell, o.row);
-        contacts.set(link.cell, { cell: link.cell, input: wire(o), targets, needsDomain });
+      for (const link of all) if (link.kind === "created" && !requested.has(link.cell)) {
+        requested.set(link.cell, { cell: link.cell, origin: { object: "contact", input: wire(o), targets, needsDomain } });
       }
     }
   }
-  if (!firstRow.size) return new Map();
-  const rows = [...firstRow].map(([cell, row]) => ({ cell, row }));
-  for (const chunk of batchesByCost(rows, r => contacts.get(r.cell)?.targets.length ?? 1)) {
+  if (!requested.size) return ids;
+  const cells = [...requested.keys()];
+  const first = new Map<string, string>();
+  for (const cell of cells) {
+    const key = companyKey(cell);
+    if (!first.has(key)) first.set(key, cell);
+  }
+  const unique = [...first.values()];
+  const accepted = new Map<string, string>();
+  for (const chunk of batchesByCost(unique, cell => {
+    const { origin } = requested.get(cell)!;
+    return origin.object === "contact" ? origin.targets.length : 1;
+  })) {
     await resubmitUnprocessed(chunk, async batch => {
-      if (plan.object === "deal") {
-        const out = await ctx.runMutation(internal.csvImports.writeDealCompanies, {
-          orgId: a.orgId, userId: a.userId, importId: `${plan.importId}.company`,
-          rows: batch.map(({ cell, row }) => ({ cell, input: origins.get(row)! })),
-        });
-        for (const f of out.failed) failures.set(f.cell, f.message);
-        return batch.filter(r => out.unprocessed.includes(r.row));
-      }
       const out = await ctx.runMutation(internal.csvImports.writeAutoCompanies, {
-        orgId: a.orgId, userId: a.userId, importId: plan.importId, cells: batch.map(({ cell }) => contacts.get(cell)!),
+        orgId: a.orgId, userId: a.userId, importId: plan.importId, cells: batch.map(cell => requested.get(cell)!),
       });
-      for (const { cell, row } of batch) {
-        const failure = out.failed.find(f => f.row === row);
-        if (failure) failures.set(cell, failure.message);
-      }
-      return batch.filter(r => out.unprocessed.includes(r.row));
+      for (const { row, message } of out.failed) failures.set(companyKey(batch[row]), message);
+      for (const { row, streamId } of out.streams) accepted.set(companyKey(batch[row]), streamId);
+      return out.unprocessed.map(row => batch[row]);
     });
   }
   await settle(ctx, client, a.orgId);
-  const cells = [...firstRow.keys()];
-  const found = matchCompanies(cells, await lookupCompanies(client, a.orgId, cells), false);
-  return new Map(cells.flatMap((cell) => {
-    const m = found.get(cell);
-    return m?.kind === "linked" ? [[cell, m.companyId] as const] : [];
-  }));
+  const accounts = await lookupCompanies(client, a.orgId, cells);
+  const streams = new Map(accounts.map(c => [c.id, c.stream]));
+  for (const [cell, match] of matchCompanies(cells, accounts, false)) {
+    const stream = accepted.get(companyKey(cell));
+    if (match.kind === "linked" && stream && streams.get(match.companyId) === stream) {
+      ids.set(cell, match.companyId);
+      plan.companyStreams.set(match.companyId, stream);
+    }
+  }
+  return ids;
 }
 
 /** Ask the projector to catch up and check its reply against the same snapshot, even if other writes arrive. */
@@ -1095,13 +1174,15 @@ export const run = internalAction({
         for (const o of plan.outcomes) {
           if (o.kind !== "create" && o.kind !== "update") continue;
           const companyId = companyIdOf(o.company);
-          const denied = o.company?.kind === "created" && companyFailures.get(o.company.cell);
+          const denied = o.company?.kind === "created" && companyFailures.get(companyKey(o.company.cell));
           if (denied || companyId === undefined) {
             fail(o.row, denied || "The new company is not in the register yet");
             done++;
             continue;
           }
-          rows.push(dealWire(o, companyId));
+          const row = dealWire(o, companyId);
+          if (companyId) row.companyStream = plan.companyStreams.get(companyId);
+          rows.push(row);
         }
         const membersOf = new Map(plan.outcomes.flatMap((o) => ((o.kind === "create" || o.kind === "update") && o.members ? [[o.row, o.members] as const] : [])));
         for (let i = 0; i < rows.length; i += WRITE_BATCH) {
@@ -1137,7 +1218,7 @@ export const run = internalAction({
         const failedRows = new Set<number>();
         for (const o of writes) {
           const links = partyCompanies(o);
-          const denied = links.flatMap(link => link.kind === "created" ? companyFailures.get(link.cell) ?? [] : [])[0];
+          const denied = links.flatMap(link => link.kind === "created" ? companyFailures.get(companyKey(link.cell)) ?? [] : [])[0];
           if (denied || links.some(link => companyIdOf(link) === undefined)) {
             failedRows.add(o.row);
             fail(o.row, denied ?? "The new company is not in the register yet");
@@ -1319,32 +1400,6 @@ export const writeBatch = internalMutation({
   },
 });
 
-function companyRow(cell: string, row: number): Extract<PartyRow, { kind: "create" }> {
-  const domain = cellDomain(cell);
-  return { kind: "create", row, key: domain, values: domain ? { name: cell, domain } : { name: cell } };
-}
-
-export const writeDealCompanies = internalMutation({
-  args: { ...importScope.fields, importId: v.string(), rows: v.array(v.object({ cell: v.string(), input: dealRow })) },
-  handler: async (ctx, a) => {
-    const rights = await importRights(ctx, "deal", a);
-    const pipelines = await orgPipelines(ctx, a.orgId);
-    const rows: PartyBatch["rows"] = [];
-    const failed = [];
-    for (const { cell, input } of a.rows) {
-      let denied = dealWriteError(rights, pipelines, input, cell);
-      if (input.ownerId && !await dealOwner(ctx, a.orgId, input.ownerId)) denied ??= departedOwner;
-      if (denied) {
-        failed.push({ cell, message: denied });
-        continue;
-      }
-      rows.push(companyRow(cell, input.row));
-    }
-    const { unprocessed } = await persistPartyBatch(ctx, { ...a, object: "account", rows }, null);
-    return { failed, unprocessed };
-  },
-});
-
 /**
  * Write up to WRITE_BATCH planned deal rows as their importer, through the
  * deal save path: a new deal as deals.create makes one (owned by the
@@ -1357,7 +1412,9 @@ export const writeDeals = internalMutation({
     const out: Tally & { streams: Array<{ row: number; streamId: string }> } = { created: 0, updated: 0, unchanged: 0, failed: [], streams: [] };
     const pipelines = await orgPipelines(ctx, a.orgId);
     for (const row of a.rows) {
-      const message = dealWriteError(rights, pipelines, row);
+      const message = dealWriteError(rights, pipelines, row)
+        ?? (row.companyStream ? await unavailableParty(ctx, a.orgId, "account", [row.companyStream]) : null)
+        ?? (row.companyId && await mergedAwayEntity(ctx, a.orgId, "account", row.companyId) ? mergedAwayMessage(row.companyId) : null);
       if (message) {
         out.failed.push({ row: row.row, message });
         continue;
