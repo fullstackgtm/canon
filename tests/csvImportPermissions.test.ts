@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { importIdOf } from "../convex/lib/objects/csvImport.ts";
 import type { ObjectRule } from "../convex/lib/access.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
@@ -318,4 +319,181 @@ test("an archived contact awaiting projection cannot create a company or claim a
   assert.match(String((await run("contact", ["email", "company"]))?.detail), /1 failed/);
   assert.deepEqual(db.rows("canonEntities").map(row => row.entityType), ["contact"]);
   for (const table of ["canonExternalIds", "facts", "ledgerEntries", "associations"]) assert.deepEqual(db.rows(table), []);
+});
+
+test("a deal retry accepts the original company stream and refuses a replacement by name or domain", async () => {
+  for (const cell of ["north.test", "North"]) {
+    const { db, register, preview, run } = workspace([], "Deal name,Stage,Close date,Amount,Company\nExpansion,Proposal,2026-12-15,200," + cell);
+    register.account = [prior];
+    const { mapping } = await preview("deal");
+    // The company commits but is not visible in the register yet.
+    assert.match(String((await run("deal", mapping))?.detail), /1 failed/);
+    const original = db.rows("canonEntities").find(r => r.entityType === "account");
+    assert.ok(original);
+    register.account = [prior, { ...company, stream: "another" }];
+    const retry = await preview("deal");
+    assert.equal(retry.counts.error, 1);
+    assert.match(retry.problems[0].message, /different company/);
+    assert.match(String((await run("deal", mapping))?.detail), /1 failed/);
+    assert.deepEqual(db.rows("deals"), []);
+    register.account = [prior, { ...company, stream: original._id }];
+    assert.match(String((await run("deal", mapping))?.detail), /0 failed/);
+    assert.deepEqual(db.rows("deals").map(d => d.companyId), [company.id]);
+  }
+});
+
+test("a contact waits for the created company even when a replacement has the same domain", async () => {
+  const { db, ctx, register, run } = workspace([], "Email,Company\nlee@north.test,north.test");
+  register.account = [prior];
+  ctx.client.nudgeProjector = async (_org, heads) => {
+    if (db.rows("canonEntities").some(r => r.entityType === "account")) register.account = [prior, { ...company, stream: "another" }];
+    return heads;
+  };
+  const mapping = ["email", "company"];
+  assert.match(String((await run("contact", mapping))?.detail), /1 failed/);
+  assert.match(String((await run("contact", mapping))?.detail), /1 failed/);
+  assert.deepEqual(db.rows("canonEntities").map(e => e.entityType), ["account"]);
+  assert.deepEqual(db.rows("associations"), []);
+});
+
+test("pre-upgrade company receipts prevent replacement or duplication after a partial file", async () => {
+  for (const object of ["deal", "contact"]) for (const cell of ["north.test", "North"]) {
+    const file = (object === "deal" ? "Deal name,Stage,Close date,Company\nExpansion,Proposal,2026-12-15," : "Email,Company\nlee@north.test,") + cell;
+    const { ctx, db, register, preview, run } = workspace([], file);
+    const domain = cell === "north.test" ? cell : null;
+    const saved = await csv.writeBatch.handler(ctx, {
+      ...scope, object: "account", importId: importIdOf(object, file) + ".company",
+      rows: [{ kind: "create", row: 2, key: domain, values: { name: cell, ...(domain ? { domain } : {}) } }],
+    });
+    assert.equal(saved.created, 1);
+    const original = db.rows("canonEntities")[0]._id;
+    await db.patch(original, { label: "Renamed" });
+    register.account = [prior, { ...company, stream: "different" }];
+    const plan = await preview(object);
+    assert.equal(plan.counts.error, 1);
+    assert.match(String((await run(object, plan.mapping))?.detail), /1 failed/);
+    register.account = [prior];
+    assert.match(String((await run(object, plan.mapping))?.detail), /1 failed/);
+    assert.equal(db.rows("canonEntities").length, 1);
+    assert.deepEqual(db.rows("deals"), []);
+    register.account.push({ ...company, stream: original });
+    assert.equal((await preview(object)).counts.error, 0);
+  }
+});
+
+test("a displaced first company still reserves its contact's email on retry", async () => {
+  for (const column of ["Company", "Companies"]) {
+    const { db, register, preview, run } = workspace([], `Email,Title,${column}\nlee@north.test,First,North\nLEE@north.test,Second,South`);
+    register.account = [prior];
+    const { mapping } = await preview("contact");
+    assert.match(String((await run("contact", mapping))?.detail), /1 failed/);
+    register.account.push({ ...company, stream: "replacement" });
+    const retry = await preview("contact");
+    assert.equal(retry.counts.error, 1);
+    assert.equal(retry.counts.skip, 1);
+    assert.match(retry.problems[1].message, /Same email as row 2/);
+    assert.match(String((await run("contact", mapping))?.detail), /1 failed/);
+    assert.deepEqual(db.rows("canonEntities").map(e => e.entityType), ["account"]);
+    assert.deepEqual(db.rows("associations"), []);
+  }
+});
+
+test("two companies created from one row keep independent identities through projection", async () => {
+  const { db, register, preview, run } = workspace([], "Email,Companies\nlee@north.test,North;South");
+  register.account = [];
+  const { mapping } = await preview("contact");
+  assert.match(String((await run("contact", mapping))?.detail), /1 failed/);
+  const accounts = db.rows("canonEntities").filter(e => e.entityType === "account");
+  assert.equal(accounts.length, 2);
+  const north = accounts.find(e => e.label === "North")!;
+  const south = accounts.find(e => e.label === "South")!;
+  register.account = [{ ...company, stream: south._id }, { ...prior, stream: north._id }];
+  assert.equal((await preview("contact")).counts.error, 1);
+  register.account = [{ ...company, stream: north._id }, { ...prior, stream: south._id }];
+  assert.match(String((await run("contact", mapping))?.detail), /0 failed/);
+  assert.deepEqual(db.rows("associations").map(e => e.toId).sort(), [company.id, prior.id]);
+});
+
+test("a mixed company batch checks each originating row before creating its account", async () => {
+  const { db, ctx } = workspace([lock("contact", "title"), lock("deal", "amount")]);
+  const contact = (row: number, cell: string, values: Record<string, string>) => ({
+    cell, origin: { object: "contact", targets: [], needsDomain: false,
+      input: { kind: "create", row, key: values.email, values } },
+  });
+  const deal = (row: number, cell: string, amount?: number) => ({
+    cell, origin: { object: "deal", input: { kind: "create", row, companyId: null, hasMembers: false,
+      values: { name: cell, stage: "proposal", closeDate: "2026-12-15", ...(amount ? { amount } : {}) } } },
+  });
+  const result = await csv.writeAutoCompanies.handler(ctx, { ...scope, importId: "mixed", cells: [
+    contact(2, "First", { email: "first@example.test", title: "VP" }),
+    deal(3, "Second"),
+    deal(4, "Third", 100),
+    contact(5, "Fourth", { email: "fourth@example.test" }),
+  ] });
+  assert.deepEqual([...result.failed].map(f => f.row), [0, 2]);
+  assert.deepEqual([...result.streams].map(s => s.row), [1, 3]);
+  assert.deepEqual(db.rows("canonEntities").map(e => e.label), ["Second", "Fourth"]);
+});
+
+test("domain variants identify one new company and one deal per name, using the first spelling", async () => {
+  const { db, ctx, register, preview, run } = workspace([], [
+    "Deal name,Stage,Close date,Company",
+    "Expansion,Proposal,2026-12-15,North.TEST",
+    "Expansion,Proposal,2026-12-15,https://www.north.test/",
+    "Renewal,Proposal,2026-12-15,north.test",
+  ].join("\n"));
+  register.account = [];
+  ctx.client.nudgeProjector = async (_org, heads) => {
+    const account = db.rows("canonEntities").find(e => e.entityType === "account");
+    if (account) register.account = [{ ...company, stream: account._id }];
+    return heads;
+  };
+  const plan = await preview("deal");
+  assert.equal(plan.counts.create, 2);
+  assert.equal(plan.counts.skip, 1);
+  assert.match(plan.problems[0].message, /Same deal as row 2/);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.match(String((await run("deal", plan.mapping))?.detail), /1 skipped.*0 failed/);
+    assert.deepEqual(db.rows("canonEntities").filter(e => e.entityType === "account").map(e => e.label), ["North.TEST"]);
+    assert.deepEqual(db.rows("deals").map(d => [d.name, d.companyId]), [["Expansion", company.id], ["Renewal", company.id]]);
+  }
+});
+
+test("a stale register cannot revive an automatic company during planning or deal commit", async () => {
+  for (const change of ["merge", "archive"]) {
+    const { db, ctx, register, preview, run } = workspace([], "Deal name,Stage,Close date,Company\nExpansion,Proposal,2026-12-15,north.test");
+    register.account = [];
+    const { mapping } = await preview("deal");
+    assert.match(String((await run("deal", mapping))?.detail), /1 failed/);
+    const original = db.rows("canonEntities").find(e => e.entityType === "account");
+    assert.ok(original);
+    register.account = [{ ...company, stream: original._id }];
+    assert.equal((await preview("deal")).counts.create, 1);
+    const invoke = ctx.runMutation;
+    ctx.runMutation = async (ref, args) => {
+      if (String(ref).endsWith(".writeDeals")) {
+        if (change === "merge") await db.patch(original._id, { mergedInto: "survivor" });
+        else {
+          const record = db.rows("recordRows").find(row => row.streamId === original._id);
+          assert.ok(record);
+          await db.patch(record._id, { lifecycle: { status: "deleted" } });
+        }
+      }
+      return invoke(ref, args);
+    };
+    const job = await run("deal", mapping);
+    assert.match(String(job?.detail), /1 failed/, change + ": " + job?.detail);
+    assert.deepEqual(db.rows("deals"), []);
+    assert.equal((await preview("deal")).counts.error, 1);
+  }
+});
+
+test("an alias conflict on the first contact cannot release its email to a duplicate", async () => {
+  const { db, register, preview, run } = workspace([], "Email,Additional Emails,Title\nlee@north.test,other@north.test,First\nLEE@north.test,,Second");
+  register.contact.push({ ...person, id: "con_other", values: { email: "other@north.test" } });
+  const plan = await preview("contact");
+  assert.equal(plan.counts.error, 1);
+  assert.equal(plan.counts.skip, 1);
+  assert.match(String((await run("contact", plan.mapping))?.detail), /1 failed/);
+  assert.deepEqual(db.rows("canonEntities"), []);
 });
