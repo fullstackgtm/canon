@@ -4,13 +4,13 @@ import { IntegrationGate } from "@/components/integration-gate";
 
 import { useState } from "react";
 import Link from "next/link";
-import { useAction, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { FileText, Loader2, Mail, Send } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { BODY_MAX, SUBJECT_MAX } from "../../../convex/lib/email/compose";
-import { toast } from "@/lib/toast";
-import { getErrorMessage } from "@/lib/utils";
+import { viewerToast } from "@/lib/viewer-toast";
+import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { SelectField } from "@/components/ui/select";
 import { offered, type Context, type PageAction } from "../../../recipes";
 
@@ -24,13 +24,11 @@ const input = "w-full border border-input bg-background px-2 py-1.5 text-sm";
  */
 function ComposeEmailEnabled({ contactId, email, actions, ctx, title = "Email" }: { contactId: string; email: string | null; actions: readonly PageAction[]; ctx: Context; title?: string }) {
   const mine = useQuery(api.emailAccounts.mine);
-  const send = useAction(api.emailActions.sendToContact);
-  const saveDraft = useAction(api.emailActions.draftToContact);
+  const { busy: sending, run, session } = useViewerTask();
   const [open, setOpen] = useState(false);
   const [from, setFrom] = useState<Id<"emailAccounts"> | "">("");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
-  const [sending, setSending] = useState(false);
 
   if (!mine?.configured || !email) return null;
   const accounts = mine.accounts.filter((a) => a.status === "ok");
@@ -49,21 +47,17 @@ function ComposeEmailEnabled({ contactId, email, actions, ctx, title = "Email" }
     );
   }
 
-  async function submit(asDraft = false) {
+  function submit(asDraft = false) {
     if (!sender) return;
-    setSending(true);
-    try {
-      if (asDraft) await saveDraft({ accountId: sender._id, contactId, subject, body });
-      else await send({ accountId: sender._id, contactId, subject, body });
-      void toast.success(asDraft ? `Saved to ${sender.address} drafts. Send it from ${sender.provider === "microsoft" ? "Outlook" : "Gmail"}.` : `Sent to ${email} from ${sender.address}`);
+    const args = { accountId: sender._id, contactId, subject, body };
+    void run((client) => asDraft
+      ? client.action(api.emailActions.draftToContact, args)
+      : client.action(api.emailActions.sendToContact, args), () => {
+      void viewerToast(session).success(asDraft ? `Saved to ${sender.address} drafts. Send it from ${sender.provider === "microsoft" ? "Outlook" : "Gmail"}.` : `Sent to ${email} from ${sender.address}`);
       setSubject("");
       setBody("");
       setOpen(false);
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-    } finally {
-      setSending(false);
-    }
+    });
   }
 
   return (

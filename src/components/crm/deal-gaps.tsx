@@ -3,12 +3,14 @@
 import { IntegrationGate } from "@/components/integration-gate";
 
 import { useState } from "react";
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { Loader2, Plus, RefreshCw, Search, X } from "lucide-react";
 import Link from "next/link";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
-import { toast } from "@/lib/toast";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import type { ViewerClient } from "@/lib/viewer-session";
+import { viewerToast } from "@/lib/viewer-toast";
 import { getErrorMessage } from "@/lib/utils";
 
 type Data = NonNullable<ReturnType<typeof useQuery<typeof api.dealGaps.forDeal>>>;
@@ -38,11 +40,8 @@ export function ProposalEvidence({ via, evidence, link }: { via: string | null |
  */
 export function DealGaps({ streamId, onChanged }: { streamId: string; onChanged: () => void }) {
   const data = useQuery(api.dealGaps.forDeal, { streamId });
-  const create = useAction(api.callSuggestions.create);
-  const dismiss = useMutation(api.callSuggestions.dismiss);
-  const acceptStage = useMutation(api.stageSuggestions.accept);
-  const checkNow = useAction(api.dealGapActions.checkNow);
-  const search = useAction(api.dealGapActions.search);
+  const session = useViewerSession();
+  const toast = viewerToast(session);
   const [busy, setBusy] = useState<string | null>(null);
   const [websites, setWebsites] = useState<Record<string, string>>({});
   if (!data) return null;
@@ -51,26 +50,28 @@ export function DealGaps({ streamId, onChanged }: { streamId: string; onChanged:
   const stage = data.stage;
   if (data.hasCompany && data.hasPeople && !people.length && !stage) return null;
 
-  async function run(label: string, work: () => Promise<void>) {
+  function run<T>(label: string, work: (client: ViewerClient) => Promise<T>, publish?: (result: T) => undefined) {
+    if (busy || !session.isActive()) return;
     setBusy(label);
-    try {
-      await work();
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-    } finally {
+    void session.run(work, (result) => {
       setBusy(null);
-    }
+      publish?.(result);
+    }, (cause) => { setBusy(null); void toast.error(getErrorMessage(cause)); });
   }
-  const accept = (s: Proposal) => run(s.id, async () => {
+  const accept = (s: Proposal) => {
     const website = websites[s.id]?.trim();
-    await create({ ids: [s.id as Id<"callSuggestions">], ...(website ? { websites: [{ id: s.id as Id<"callSuggestions">, domain: website }] } : {}) });
-    void toast.success(`${s.values.name ?? s.values.email ?? "It"} ${s.existing ? "linked to" : "added to the CRM and linked to"} this deal`);
-    onChanged();
-  });
-  const find = (kind: "account" | "contact") => run(`search:${kind}`, async () => {
-    const r = await search({ streamId, kind });
-    void (r.added ? toast.success(r.message) : toast.error(r.message));
-  });
+    const id = s.id as Id<"callSuggestions">;
+    run(s.id, (client) => client.action(api.callSuggestions.create, {
+      ids: [id], ...(website ? { websites: [{ id, domain: website }] } : {}),
+    }), () => {
+      void toast.success(`${s.values.name ?? s.values.email ?? "It"} ${s.existing ? "linked to" : "added to the CRM and linked to"} this deal`);
+      onChanged();
+    });
+  };
+  const find = (kind: "account" | "contact") => run(`search:${kind}`,
+    (client) => client.action(api.dealGapActions.search, { streamId, kind }),
+    (r) => { void (r.added ? toast.success(r.message) : toast.error(r.message)); });
+  const dismiss = (id: string) => run(id, (client) => client.mutation(api.callSuggestions.dismiss, { ids: [id as Id<"callSuggestions">] }));
 
   const row = (s: Proposal) => (
     <li key={s.id} className="flex items-start justify-between gap-3 py-2" data-testid="deal-gap-proposal">
@@ -94,7 +95,7 @@ export function DealGaps({ streamId, onChanged }: { streamId: string; onChanged:
             className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
             {busy === s.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />} {s.existing ? "Link" : "Add"}
           </button>
-          <button type="button" aria-label="Dismiss" disabled={Boolean(busy)} onClick={() => void run(s.id, async () => { await dismiss({ ids: [s.id as Id<"callSuggestions">] }); })}
+          <button type="button" aria-label="Dismiss" disabled={Boolean(busy)} onClick={() => dismiss(s.id)}
             className="rounded-md border border-input p-1 text-muted-foreground hover:bg-muted disabled:opacity-50"><X className="h-3.5 w-3.5" /></button>
         </span>
       )}
@@ -112,7 +113,8 @@ export function DealGaps({ streamId, onChanged }: { streamId: string; onChanged:
         <span className="flex items-center gap-3">
           <IntegrationGate feature="treg">{searchButton(kind, searchLabel)}</IntegrationGate>
           {data.canEdit && (
-            <button type="button" disabled={Boolean(busy)} onClick={() => void run("check", async () => { const n = await checkNow({ streamId }); void (n ? toast.success(`Found ${n} to review`) : toast.success("Nothing new in your CRM or conversations")); })}
+            <button type="button" disabled={Boolean(busy)} onClick={() => run("check", (client) => client.action(api.dealGapActions.checkNow, { streamId }),
+              (n) => { void toast.success(n ? `Found ${n} to review` : "Nothing new in your CRM or conversations"); })}
               className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:underline disabled:opacity-50">
               {busy === "check" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />} Check again
             </button>
@@ -132,11 +134,15 @@ export function DealGaps({ streamId, onChanged }: { streamId: string; onChanged:
         {data.canEdit && (
           <span className="flex shrink-0 items-center gap-1">
             <button type="button" disabled={Boolean(busy) || !data.canEditStage} title={data.canEditStage ? undefined : "Only admins and managers change a deal's stage"}
-              onClick={() => void run(stage.id, async () => { const r = await acceptStage({ id: stage.id as Id<"callSuggestions"> }); if (r.moved) void toast.success(`Moved to ${r.stage}`); else void toast.error(r.reason); onChanged(); })}
+              onClick={() => run(stage.id, (client) => client.mutation(api.stageSuggestions.accept, { id: stage.id as Id<"callSuggestions"> }), (r) => {
+                if (r.moved) void toast.success(`Moved to ${r.stage}`);
+                else void toast.error(r.reason);
+                onChanged();
+              })}
               className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
               {busy === stage.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null} Move to {stage.label}
             </button>
-            <button type="button" aria-label="Dismiss" disabled={Boolean(busy)} onClick={() => void run(stage.id, async () => { await dismiss({ ids: [stage.id as Id<"callSuggestions">] }); })}
+            <button type="button" aria-label="Dismiss" disabled={Boolean(busy)} onClick={() => dismiss(stage.id)}
               className="rounded-md border border-input p-1 text-muted-foreground hover:bg-muted disabled:opacity-50"><X className="h-3.5 w-3.5" /></button>
           </span>
         )}
@@ -154,16 +160,17 @@ export function DealGaps({ streamId, onChanged }: { streamId: string; onChanged:
 
 /** "Find missing companies and people": check every open deal of yours with a gap; progress shows in the background tray. */
 export function DealGapScan() {
-  const scan = useAction(api.dealGapActions.scanMine);
+  const session = useViewerSession();
   const [busy, setBusy] = useState(false);
   return (
     <button type="button" disabled={busy} data-testid="deal-gap-scan" title="Find missing companies and people on my deals"
       onClick={() => {
+        if (!session.isActive()) return;
         setBusy(true);
-        void scan({})
-          .then((r) => void toast.success(r.proposals ? `Found ${r.proposals} to review across ${r.deals} deals` : `Checked ${r.deals} deals: nothing new`))
-          .catch((cause) => void toast.error(getErrorMessage(cause)))
-          .finally(() => setBusy(false));
+        void session.run((client) => client.action(api.dealGapActions.scanMine, {}), (r) => {
+          setBusy(false);
+          void viewerToast(session).success(r.proposals ? `Found ${r.proposals} to review across ${r.deals} deals` : `Checked ${r.deals} deals: nothing new`);
+        }, (cause) => { setBusy(false); void viewerToast(session).error(getErrorMessage(cause)); });
       }}
       className="inline-flex items-center gap-1.5 border border-border bg-background px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50">
       {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />} Find missing records

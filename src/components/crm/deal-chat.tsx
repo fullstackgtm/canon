@@ -4,10 +4,12 @@ import { useClickPlan } from "@/lib/use-click-plan";
 import { IntegrationGate } from "@/components/integration-gate";
 
 import { useEffect, useRef, useState } from "react";
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { toast } from "sonner";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+import { viewerToast } from "@/lib/viewer-toast";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import type { AskSource } from "@/lib/ask-canon-threads";
@@ -19,17 +21,15 @@ const button = "text-xs font-medium text-primary underline underline-offset-2 di
 type Seed = { streamId: string; text: string };
 
 function DealChatButtonEnabled({ streamId, text }: Seed) {
-  return <button type="button" className={button} onClick={() => window.dispatchEvent(new CustomEvent<Seed>(OPEN, { detail: { streamId, text } }))}>Chat</button>;
+  const session = useViewerSession();
+  return <button type="button" className={button} onClick={() => session.isActive() && window.dispatchEvent(new CustomEvent<Seed>(OPEN, { detail: { streamId, text } }))}>Chat</button>;
 }
 
 function DealChatEnabled({ streamId, team }: { streamId: string; team?: ReadonlyArray<{ _id: string; name?: string }> }) {
   const chats = useQuery(api.dealChats.list, { streamId });
   const [chatId, setChatId] = useState<Id<"dealChats"> | null>(null);
   const chat = useQuery(api.dealChats.get, chatId ? { chatId } : "skip");
-  const create = useMutation(api.dealChats.create);
-  const remove = useMutation(api.dealChats.remove);
-  const share = useMutation(api.dealChats.share);
-  const send = useAction(api.askCanon.send);
+  const session = useViewerSession();
   const { chatgpt, useClaude, loading } = useClickPlan();
   const connected = chatgpt?.status === "connected" || useClaude;
   const [question, setQuestion] = useState("");
@@ -43,7 +43,7 @@ function DealChatEnabled({ streamId, team }: { streamId: string; team?: Readonly
   useEffect(() => {
     const open = (event: Event) => {
       const detail = (event as CustomEvent<Seed>).detail;
-      if (detail.streamId !== streamId || busy) return;
+      if (!session.isActive() || detail.streamId !== streamId || busy) return;
       setChatId(null);
       setQuestion(`Help me with this: ${detail.text}`.slice(0, 2000));
       setAnswer(null);
@@ -57,42 +57,45 @@ function DealChatEnabled({ streamId, team }: { streamId: string; team?: Readonly
       open(new CustomEvent<Seed>(OPEN, { detail: { streamId, text: seed } }));
     }
     return () => window.removeEventListener(OPEN, open);
-  }, [streamId, seed, busy]);
+  }, [session, streamId, seed, busy]);
 
-  const ask = async () => {
-    if (busy || loading || !connected || !question.trim() || (chatId && !chat?.owned)) return;
+  const ask = () => {
+    if (!session.isActive() || busy || loading || !connected || !question.trim() || (chatId && !chat?.owned)) return;
     setBusy(true);
     setError("");
-    try {
-      const id = chatId ?? (chats?.available ? await create({ streamId, title: question }) : null);
+    const fail = (cause: unknown): undefined => { setBusy(false); setError(getErrorMessage(cause)); };
+    function send(id: Id<"dealChats"> | null): undefined {
       if (id) setChatId(id);
-      const reply = await send({
+      void session.run((client) => client.action(api.askCanon.send, {
         question, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         useClaude: useClaude ? true : undefined, ...(id ? { chatId: id } : { streamId }),
-      });
-      if (reply.status === "not_connected") setError("Connect a plan to ask about this deal.");
-      else if (reply.status === "error") setError(reply.message);
-      else {
-        if (!id) setAnswer({ text: reply.answer, sources: reply.sources });
-        setQuestion("");
-      }
-    } catch (cause) { setError(getErrorMessage(cause)); }
-    finally { setBusy(false); }
+      }), (reply) => {
+        setBusy(false);
+        if (reply.status === "not_connected") setError("Connect a plan to ask about this deal.");
+        else if (reply.status === "error") setError(reply.message);
+        else {
+          if (!id) setAnswer({ text: reply.answer, sources: reply.sources });
+          setQuestion("");
+        }
+      }, fail);
+    }
+    if (chatId || !chats?.available) send(chatId);
+    else void session.run((client) => client.mutation(api.dealChats.create, { streamId, title: question }), send, fail);
   };
-  const changeSharing = async (userId: Id<"users">, checked: boolean) => {
+  const reportError = (cause: unknown): undefined => { void viewerToast(session).error(getErrorMessage(cause)); };
+  const changeSharing = (userId: Id<"users">, checked: boolean) => {
     if (!chatId || !chat?.owned) return;
-    try {
-      await share({ chatId, userIds: checked ? [...chat.sharedWith, userId] : chat.sharedWith.filter((id) => id !== userId) });
-    } catch (cause) { toast.error(getErrorMessage(cause)); }
+    void session.run((client) => client.mutation(api.dealChats.share, {
+      chatId, userIds: checked ? [...chat.sharedWith, userId] : chat.sharedWith.filter((id) => id !== userId),
+    }), () => {}, reportError);
   };
-  const erase = async () => {
+  const erase = () => {
     if (!chatId) return;
-    try {
-      await remove({ chatId });
+    void session.run((client) => client.mutation(api.dealChats.remove, { chatId }), () => {
       setChatId(null);
       setQuestion("");
       setError("");
-    } catch (cause) { toast.error(getErrorMessage(cause)); }
+    }, reportError);
   };
   return <section ref={panel} aria-label="Deal chat" className="my-6 border border-border bg-card p-4">
     <div className="flex items-center justify-between gap-3"><h2 className="font-semibold">Deal chat</h2><button type="button" disabled={busy} className={button} onClick={() => { setChatId(null); setQuestion(""); setAnswer(null); setError(""); }}>New chat</button></div>
@@ -125,7 +128,7 @@ export function DealChatButton(props: React.ComponentProps<typeof DealChatButton
 }
 
 export function DealChat(props: React.ComponentProps<typeof DealChatEnabled>) {
-  const view = useQuery(api.permissions.mine);
+  const { mine: view } = useViewerSnapshot();
   return <IntegrationGate feature={["chatgpt", "claude"]}>
     {view?.scope && <DealChatEnabled key={view.scope} {...props} />}
   </IntegrationGate>;

@@ -4,8 +4,11 @@ import { IntegrationGate } from "@/components/integration-gate";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { RecordLink } from "@/components/records/record-context";
+import { waitForList } from "@/components/records/list-operations";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { viewerToast } from "@/lib/viewer-toast";
 import Link from "next/link";
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { Loader2 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Activity, ActivityObject } from "../../../convex/lib/activities";
@@ -22,7 +25,6 @@ import { Button } from "@/components/ui/button";
 import { formatRelativeTime } from "@/lib/background-activity";
 import { useDeadlinePassed } from "@/lib/use-deadline";
 import { useScopedQuery } from "@/lib/use-scoped-query";
-import { toast } from "@/lib/toast";
 import { cn, formatCurrency, getErrorMessage } from "@/lib/utils";
 import { SafeExternalLink } from "@/components/ui/safe-external-link";
 import { safeInternalPath } from "@/lib/safeUrl";
@@ -235,25 +237,25 @@ const CATCH_UP_MS = 10_000;
 
 /** A record's activities. After a save, re-read until the projection shows it, or show what there is after CATCH_UP_MS. */
 export function useActivities({ object, id }: { object: string; id: string }) {
-  const load = useAction(api.activityTargets.forRecord);
+  const session = useViewerSession();
   const [activities, setActivities] = useState<Activity[] | undefined>(undefined);
   const [moduleActivityUnavailable, setModuleActivityUnavailable] = useState(false);
   const refresh = useCallback(async (save?: Save) => {
-    const started = Date.now();
-    try {
+    await session.run(async (client) => {
+      const started = Date.now();
       for (;;) {
-        const page = await load({ object, id });
-        if (!save || projectedPast(page.projectedThrough, [save]) || Date.now() - started > CATCH_UP_MS) {
-          setModuleActivityUnavailable(page.moduleActivityUnavailable ?? false);
-          return setActivities(page.activities);
-        }
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        const page = await client.action(api.activityTargets.forRecord, { object, id });
+        if (!save || projectedPast(page.projectedThrough, [save]) || Date.now() - started > CATCH_UP_MS) return page;
+        await waitForList(client, 500);
       }
-    } catch (cause) {
+    }, (page) => {
+      setModuleActivityUnavailable(page.moduleActivityUnavailable ?? false);
+      setActivities(page.activities);
+    }, (cause) => {
       setActivities([]);
-      toast.error(getErrorMessage(cause));
-    }
-  }, [load, object, id]);
+      void viewerToast(session).error(getErrorMessage(cause));
+    });
+  }, [session, object, id]);
   useEffect(() => {
     void refresh();
   }, [refresh]);
@@ -353,16 +355,16 @@ export function LeadTimeline({ leadId, userName }: { leadId: string; userName: (
 
 /** The people on a company, for choosing who an activity was with. */
 export function useCompanyPeople(companyId: string | null | undefined) {
-  const related = useAction(api.associations.related);
+  const session = useViewerSession();
   const [people, setPeople] = useState<Array<{ id: string; fullName: string }>>([]);
   useEffect(() => {
     if (!companyId) return;
     let live = true;
-    related({ object: "account", id: companyId })
-      .then((r) => { if (live && r?.object === "account") setPeople(r.people.map((p) => ({ id: p.id, fullName: p.name }))); })
-      .catch(() => {});
+    void session.run((client) => client.action(api.associations.related, { object: "account", id: companyId }), (r) => {
+      if (live && r?.object === "account") setPeople(r.people.map((p) => ({ id: p.id, fullName: p.name })));
+    }, () => undefined);
     return () => { live = false; };
-  }, [related, companyId]);
+  }, [session, companyId]);
   return people;
 }
 
@@ -495,14 +497,13 @@ export function TopSignals({ domain, title = "Top signals", children }: { domain
  */
 function SignalsStatusEnabled({ actions, ctx }: { actions: readonly PageAction[]; ctx: Context }) {
   const status = useQuery(api.signals.status);
-  const checkNow = useMutation(api.signals.checkNow);
-  const setEnabled = useMutation(api.signals.setEnabled);
+  const session = useViewerSession();
   // A run that stops reporting is shown as stalled once stallMs passes, even on a page left open.
   const stalled = useDeadlinePassed(status?.run?.status === "running" ? status.run.updatedAt + status.stallMs : null);
   if (!status) return null;
   const run = status.run && stalled ? { ...status.run, status: "failed" as const, error: "The check stopped reporting." } : status.run;
   const running = run?.status === "running";
-  const act = (fn: () => Promise<unknown>) => fn().catch((cause) => toast.error(getErrorMessage(cause)));
+  const fail = (cause: unknown): undefined => { void viewerToast(session).error(getErrorMessage(cause)); };
   const here = { ...ctx, "signals.canManage": status.canManage, "signals.enabled": status.enabled, "signals.running": running };
   const offers = offered(actions, "topSignals", ["kernel.checkSignals", "kernel.toggleSignals"], here, {}, "account");
   return (
@@ -520,9 +521,14 @@ function SignalsStatusEnabled({ actions, ctx }: { actions: readonly PageAction[]
       {offers.length > 0 && (
         <span className="ml-auto flex gap-2">
           {offers.map((o) => o.action.runs === "kernel.checkSignals" ? (
-            <Button key={o.action.id} size="xs" variant="outline" disabled={o.disabled} onClick={() => act(async () => { if (!(await checkNow({}))) toast.error("A check is already running."); })}>{o.label}</Button>
+            <Button key={o.action.id} size="xs" variant="outline" disabled={o.disabled} onClick={() => void session.run(
+              (client) => client.mutation(api.signals.checkNow, {}),
+              (started) => { if (!started) void viewerToast(session).error("A check is already running."); }, fail,
+            )}>{o.label}</Button>
           ) : (
-            <Button key={o.action.id} size="xs" variant="ghost" disabled={o.disabled} onClick={() => act(() => setEnabled({ enabled: !status.enabled }))}>{o.label}</Button>
+            <Button key={o.action.id} size="xs" variant="ghost" disabled={o.disabled} onClick={() => void session.run(
+              (client) => client.mutation(api.signals.setEnabled, { enabled: !status.enabled }), () => {}, fail,
+            )}>{o.label}</Button>
           ))}
         </span>
       )}

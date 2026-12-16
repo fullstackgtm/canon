@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
+import { createViewerSession, type ViewerTransport } from "../src/lib/viewer-session.ts";
 import { SAFE_STUBS } from "./support/safeStubs.ts";
 
 type Props = {
@@ -36,6 +37,11 @@ function harness() {
   ];
   const empty = () => null;
   const dismissed: string[][] = [];
+  const unexpected = async (): Promise<never> => assert.fail("Unexpected request");
+  const { session } = createViewerSession({
+    action: unexpected, query: unexpected,
+    mutation: (async (_ref: unknown, { ids }: { ids: string[] }) => { dismissed.push(Array.from(ids)); }) as ViewerTransport["mutation"],
+  });
   const modules: Record<string, unknown> = {
     ...SAFE_STUBS,
     react: {
@@ -48,15 +54,15 @@ function harness() {
     },
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "convex/react": {
-      useQuery: () => ({ groups }), useAction: empty,
-      useMutation: () => async ({ ids }: { ids: string[] }) => { dismissed.push(Array.from(ids)); },
+      useQuery: () => ({ groups }),
     },
     "../../../convex/_generated/api": { api: { callSuggestions: {}, stageSuggestions: {} } },
     "@/components/integration-gate": { IntegrationGate: empty },
     "next/link": { default: empty },
     "./conversations": {}, "./deal-gaps": { ProposalEvidence: empty },
     "@/components/records/record-target": { recordHref: empty },
-    "@/lib/toast": { toast: { success: empty } }, "@/lib/utils": { cn: empty },
+    "@/components/shell/viewer-session": { useViewerSession: () => session },
+    "@/lib/viewer-toast": { viewerToast: () => ({ success: empty, error: assert.fail }) }, "@/lib/utils": { cn: empty },
     "lucide-react": new Proxy({}, { get: () => empty }),
   };
   const exports = {} as { CallSuggestions: (props: { kind: string }) => unknown };

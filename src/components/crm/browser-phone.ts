@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useAction } from "convex/react";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import type { TelnyxRTC } from "@telnyx/webrtc";
 import { api } from "../../../convex/_generated/api";
 
@@ -18,7 +19,8 @@ type SdkCall = { state: string; answer: (opts?: { remoteElement?: HTMLMediaEleme
  * hangs up the rep's leg, which ends the session.
  */
 export function useBrowserPhone(active: boolean) {
-  const browserToken = useAction(api.dialerActions.browserToken);
+  const viewer = useViewerSession();
+  const { signal } = useViewerSnapshot();
   const [state, setState] = useState<BrowserPhoneState>("off");
   const [error, setError] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
@@ -36,68 +38,72 @@ export function useBrowserPhone(active: boolean) {
     setMuted(false);
   }, []);
 
-  /** Ask for the microphone and sign in, before the session rings this tab. True when it's ready. */
-  const prepare = useCallback(async (): Promise<boolean> => {
+  const prepare = useCallback((ready: () => void) => {
+    if (!viewer.isActive()) return;
     const mine = ++generation.current;
-    const stale = () => generation.current !== mine;
+    disconnect();
+    const stale = () => !viewer.isActive() || generation.current !== mine;
     setError(null);
     setState("connecting");
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      stream.getTracks().forEach((t) => t.stop());
-      if (stale()) return false;
-    } catch {
-      setState("error");
-      setError("Canon needs your microphone for browser audio. Allow it for this site in your browser's site settings (the icon left of the address), then try again, or use your phone.");
-      return false;
-    }
-    try {
-      const { token, simulated } = await browserToken({});
-      if (stale()) return false;
-      if (simulated || !token) {
-        setState("simulated");
-        return true;
-      }
-      disconnect();
-      const { TelnyxRTC } = await import("@telnyx/webrtc");
-      if (stale()) return false;
-      const client = new TelnyxRTC({ login_token: token });
-      clientRef.current = client;
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("Telnyx didn't answer in time.")), 15_000);
-        client.on("telnyx.ready", () => { clearTimeout(timer); resolve(); });
-        client.on("telnyx.error", () => { clearTimeout(timer); reject(new Error("Telnyx refused the sign-in.")); });
-        client.on("telnyx.notification", (notification: { type?: string; call?: SdkCall }) => {
-          const call = notification.call;
-          if (notification.type !== "callUpdate" || !call) return;
-          // The only call this credential gets is the session's, placed by Canon: answer it.
-          if (call.state === "ringing") call.answer(audioRef.current ? { remoteElement: audioRef.current } : undefined);
-          if (call.state === "active") { callRef.current = call; setState("on_call"); }
-          if (call.state === "hangup" || call.state === "destroy") { callRef.current = null; setMuted(false); setState("ready"); }
+    return viewer.run(
+      async (transport) => {
+        await transport.step(async () => {
+          try {
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            stream.getTracks().forEach((track) => track.stop());
+          } catch {
+            throw new Error("Canon needs your microphone for browser audio. Allow it for this site in your browser's site settings (the icon left of the address), then try again, or use your phone.");
+          }
         });
-        client.connect();
-      });
-      if (stale()) {
-        client.disconnect();
-        return false;
-      }
-      setState("ready");
-      return true;
-    } catch (cause) {
-      disconnect();
-      setState("error");
-      setError(cause instanceof Error ? cause.message : "Browser audio didn't start. Use your phone instead.");
-      return false;
-    }
-  }, [browserToken, disconnect]);
+        if (stale()) return null;
+        const { token, simulated } = await transport.action(api.dialerActions.browserToken, {});
+        if (stale()) return null;
+        if (simulated || !token) return "simulated" as const;
+        const { TelnyxRTC } = await transport.step(() => import("@telnyx/webrtc"));
+        if (stale()) return null;
+        const client = new TelnyxRTC({ login_token: token });
+        clientRef.current = client;
+        await transport.step((abort) => new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error("Telnyx didn't answer in time.")), 15_000);
+          abort.addEventListener("abort", () => clearTimeout(timer), { once: true });
+          client.on("telnyx.ready", () => { clearTimeout(timer); resolve(); });
+          client.on("telnyx.error", () => { clearTimeout(timer); reject(new Error("Telnyx refused the sign-in.")); });
+          client.on("telnyx.notification", (notification: { type?: string; call?: SdkCall }) => {
+            const call = notification.call;
+            if (stale() || clientRef.current !== client || notification.type !== "callUpdate" || !call) return;
+            if (call.state === "ringing") call.answer(audioRef.current ? { remoteElement: audioRef.current } : undefined);
+            if (call.state === "active") { callRef.current = call; setState("on_call"); }
+            if (call.state === "hangup" || call.state === "destroy") { callRef.current = null; setMuted(false); setState("ready"); }
+          });
+          client.connect();
+        }));
+        if (stale()) {
+          client.disconnect();
+          return null;
+        }
+        return "ready" as const;
+      },
+      (state) => {
+        if (!state || stale()) return;
+        setState(state);
+        ready();
+      },
+      (cause) => {
+        if (stale()) return;
+        disconnect();
+        setState("error");
+        setError(cause instanceof Error ? cause.message : "Browser audio didn't start. Use your phone instead.");
+      },
+    );
+  }, [viewer, disconnect]);
 
   const toggleMute = useCallback(() => {
     const call = callRef.current;
-    if (!call) return;
+    if (!viewer.isActive() || !call) return;
     if (muted) call.unmuteAudio();
     else call.muteAudio();
     setMuted(!muted);
-  }, [muted]);
+  }, [muted, viewer]);
 
   // The session ended (live, then not): sign out. Not before it starts: prepare() runs first.
   const wasActive = useRef(false);
@@ -109,10 +115,17 @@ export function useBrowserPhone(active: boolean) {
     wasActive.current = active;
   }, [active, disconnect]);
   // Leaving the page signs out too, which hangs up the rep's leg, and cancels a prepare() still in flight.
-  useEffect(() => () => {
-    generation.current++;
-    disconnect();
-  }, [disconnect]);
+  useEffect(() => {
+    const stop = () => {
+      generation.current++;
+      disconnect();
+    };
+    signal.addEventListener("abort", stop, { once: true });
+    return () => {
+      signal.removeEventListener("abort", stop);
+      stop();
+    };
+  }, [disconnect, signal]);
 
   return { state, error, muted, audioRef, prepare, toggleMute };
 }

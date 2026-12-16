@@ -1,6 +1,6 @@
 "use client";
 
-import { useAction } from "convex/react";
+import type { ViewerClient } from "@/lib/viewer-session";
 import { api } from "../../../convex/_generated/api";
 import { ResearchControls, useCompanyResearch } from "./company-research";
 
@@ -16,9 +16,10 @@ const KIND: Record<string, string> = {
   hubspot_site_cname: "Website hosted on HubSpot",
 };
 
+const cached = (client: ViewerClient, args: { accountId: string }) => client.action(api.companySystems.cachedForAccount, args);
+const research = (client: ViewerClient, args: { accountId: string; expectedDomain: string }) => client.action(api.companySystems.researchForAccount, args);
+
 export function CompanySystems({ accountId }: { accountId: string }) {
-  const cached = useAction(api.companySystems.cachedForAccount);
-  const research = useAction(api.companySystems.researchForAccount);
   const lookup = useCompanyResearch(accountId, cached, research);
   const systems = lookup.data?.systems;
   return (

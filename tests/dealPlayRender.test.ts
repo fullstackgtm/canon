@@ -22,6 +22,7 @@ import * as pipelines from "../convex/lib/pipelines.ts";
 import * as dealStagePath from "../src/components/records/deal-stage-path.ts";
 import * as dealMoney from "../src/lib/deal-money.ts";
 import * as utils from "../src/lib/utils.ts";
+import { createViewerSession, type ViewerSession, type ViewerTransport } from "../src/lib/viewer-session.ts";
 import { SAFE_STUBS } from "./support/safeStubs.ts";
 
 const savedIcps = [
@@ -123,6 +124,23 @@ function harness(plan = steps, canEdit = true, extra: Record<string, unknown> = 
     }
     return factory(type, props, key);
   };
+  const calls: string[] = [];
+  const request = Promise.withResolvers<{ ids: string[] }>();
+  const unexpected = async (): Promise<never> => assert.fail("Unexpected request");
+  const { session, revoke } = createViewerSession({
+    query: unexpected, mutation: unexpected,
+    action: (async (ref: unknown) => {
+      calls.push(String(ref));
+      if (ref === "upsert") return request.promise;
+      if (ref === "get") return data;
+    }) as ViewerTransport["action"],
+  });
+  const pending: Promise<unknown>[] = [];
+  const viewer: ViewerSession = { ...session, run(...args) {
+    const result = session.run(...args);
+    pending.push(result);
+    return result;
+  } };
   const stubs: Record<string, unknown> = {
     ...SAFE_STUBS,
     "@/components/integration-gate": {
@@ -152,8 +170,8 @@ function harness(plan = steps, canEdit = true, extra: Record<string, unknown> = 
     },
     "next/link": { default: ({ children }: { children: ReactNode }) => children },
     // The viewer has ChatGPT connected, so research starts without the credit confirmation.
-    "convex/react": { useAction: () => empty, useQuery: (query: unknown) => query === "icpsInterface.list" ? { icps: savedIcps } : query === "chatgptAuth.status" ? { status: "connected" } : { accounts: [{ _id: "mail", status: "ok", address: "sender@example.com" }] } },
-    "../../../convex/_generated/api": { api: { icpsInterface: { list: "icpsInterface.list" }, chatgptAuth: { status: "chatgptAuth.status" }, credits: { summary: "credits.summary" }, dealStateActions: {}, dealPlays: {}, dealPlayActions: {}, dealPlayKeeper: {}, records: {}, dealCommittee: {}, emailActions: {}, emailAccounts: {}, linkedin: {} } },
+    "convex/react": { useQuery: (query: unknown) => query === "icpsInterface.list" ? { icps: savedIcps } : query === "chatgptAuth.status" ? { status: "connected" } : { accounts: [{ _id: "mail", status: "ok", address: "sender@example.com" }] } },
+    "../../../convex/_generated/api": { api: { icpsInterface: { list: "icpsInterface.list" }, chatgptAuth: { status: "chatgptAuth.status" }, credits: { summary: "credits.summary" }, dealStateActions: {}, dealPlays: { get: "get", dismissItem: "dismiss" }, dealPlayActions: {}, dealPlayKeeper: {}, records: { upsert: "upsert" }, dealCommittee: { setRole: "role" }, emailActions: {}, emailAccounts: {}, linkedin: {} } },
     "../../../convex/lib/committee": committee,
     "../../../convex/lib/plays/model": model,
     "../../../recipes": recipes,
@@ -181,7 +199,9 @@ function harness(plan = steps, canEdit = true, extra: Record<string, unknown> = 
       createElement("button", { type: "button", role: "combobox", "aria-label": label, disabled }, options.find((o) => o.value === value)?.label) },
     "@/components/ui/multi-select": { MultiSelect: ({ label, options, value, onChange }: { label: string; options: { value: string; label: string }[]; value: string[]; onChange: (next: string[]) => void }) =>
       wrap(runtime.jsx)("button", { "aria-label": label, "data-value": value.join(","), onChange: (e: { target: { value: string[] } }) => onChange(e.target.value), children: options.map((o) => o.label).join("|") }, undefined) },
-    "@/lib/toast": {},
+    "@/components/shell/viewer-session": { useViewerSession: () => viewer },
+    "@/components/shell/viewer-snapshot": { useViewerSnapshot: () => ({ me: { _id: "ada", orgId: "crm" }, mine: { preview: null } }) },
+    "@/lib/viewer-toast": { viewerToast: () => ({ success: empty, error: assert.fail }) },
     "@/lib/deal-money": dealMoney,
     "@/lib/utils": utils,
     "@/lib/background-activity": { formatRelativeTime: () => "recently" },
@@ -211,10 +231,27 @@ function harness(plan = steps, canEdit = true, extra: Record<string, unknown> = 
     toggle: () => { assert.ok(toggle); toggle(); },
     control: (name: string) => { const props = controls.get(name); assert.ok(props, name); return props; },
     change: (name: string, value: string | boolean | string[]) => { const props = controls.get(name); assert.ok(props, name); (props.onChange as (e: unknown) => void)({ target: { value, checked: value } }); },
-    stored,
+    stored, calls, request, revoke, pending,
     click: (name: string) => { const props = controls.get(name); assert.ok(props, name); assert.ok(!props.disabled); (props.onClick as () => void)(); },
   };
 }
+
+test("adding a researched person stops at the contact write if the viewer changes before it returns", async () => {
+  for (const change of [false, true]) {
+    const page = harness(steps, true, {
+      stage: "in",
+      prospects: [{ key: "i:x", contactId: null, itemId: "x", name: "Sam Ortiz", title: "VP Revenue", source: "research", buyer: true }],
+      items: [{ id: "x", kind: "gap", person: { name: "Sam Ortiz" } }],
+    });
+    page.render();
+    page.click("Add to Canon");
+    assert.deepEqual(page.calls, ["upsert"]);
+    page.request.resolve({ ids: ["contact"] });
+    if (change) page.revoke();
+    await Promise.all(page.pending);
+    assert.deepEqual(page.calls, change ? ["upsert"] : ["upsert", "role", "dismiss", "get"]);
+  }
+});
 
 test("deal focuses the earliest pending step, with context and drafts closed but accessible", () => {
   const page = harness();
@@ -343,7 +380,7 @@ test("saved ICP dropdown includes inactive ICPs and filters buyers without losin
   assert.doesNotMatch(html, /Candidate 2/);
   page.change("ICP buyer filter", []);
   assert.match(page.render(), /Candidate 2/);
-  assert.equal(page.stored.get("canon.deal.icpFilter"), "[]", "the pick is remembered for the next deal");
+  assert.equal(page.stored.get("canon.deal.icpFilter:crm:ada"), "[]", "the pick is remembered for the next deal");
 });
 
 test("a deal nobody has replied to opens on choosing contacts and first touches", () => {

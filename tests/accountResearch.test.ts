@@ -6,6 +6,7 @@ import { runInNewContext } from "node:vm";
 import { anyApi, getFunctionName, type FunctionReference } from "convex/server";
 import { parseHTML } from "linkedom";
 import ts from "typescript";
+import { createViewerSession, type ViewerTransport } from "../src/lib/viewer-session.ts";
 
 const { window, document } = parseHTML("<!doctype html><html><body></body></html>");
 Object.assign(globalThis, { window, document, IS_REACT_ACT_ENVIRONMENT: true });
@@ -31,13 +32,18 @@ test("account panels use only cache actions on mount, after a failed load and wh
     research.push(["systems", structuredClone(args)]);
     throw new Error("Request interrupted");
   };
-  const useAction = (ref: FunctionReference<"action">) => {
+  const resolveAction = (ref: FunctionReference<"action">) => {
     const name = getFunctionName(ref);
     if (name.endsWith(":cachedForAccount")) return cache;
     if (name === "companyWebFacts:researchForAccount") return readWebsite;
     if (name === "companySystems:researchForAccount") return checkSystems;
     return async () => { research.push(name); throw new Error("Legacy action starts research"); };
   };
+  const unexpected = async (): Promise<never> => assert.fail("Unexpected request");
+  const { session } = createViewerSession({
+    query: unexpected, mutation: unexpected,
+    action: ((ref, args) => resolveAction(ref)(args)) as ViewerTransport["action"],
+  });
   const timers = new Set<() => void>();
   function load(file: string) {
     const path = new URL(`../src/components/crm/${file}`, import.meta.url);
@@ -46,7 +52,7 @@ test("account panels use only cache actions on mount, after a failed load and wh
     const exports: Record<string, React.ComponentType<{ accountId: string }>> = {};
     runInNewContext(outputText, { exports, URL, setTimeout: (fn: () => void) => { timers.add(fn); return fn; }, clearTimeout: (fn: () => void) => timers.delete(fn), require: (id: string) => {
       if (id === "react" || id === "react/jsx-runtime") return require(id);
-      if (id === "convex/react") return { useAction };
+      if (id === "@/components/shell/viewer-session") return { useViewerSession: () => session };
       if (id === "@/lib/use-deadline") return deadline;
       if (id === "../../../convex/_generated/api") return { api: anyApi };
       if (id === "./company-people") return { CompanyPeople: () => null };
