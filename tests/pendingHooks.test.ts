@@ -7,11 +7,13 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import { parseHTML } from "linkedom";
+import { recordTransport } from "./helpers/record-viewer.ts";
 
 const { window, document } = parseHTML("<!doctype html><html><body></body></html>");
 Object.assign(globalThis, { window, document, IS_REACT_ACT_ENVIRONMENT: true });
 const React = await import("react");
 const { createRoot } = await import("react-dom/client");
+const { ViewerSessionProvider } = await import("../src/components/shell/viewer-session.ts");
 const { useDueReads } = await import("../src/components/records/use-due-reads.ts");
 const { useHeldRemovals, useRelatedChanges } = await import("../src/components/records/use-related-changes.ts");
 const { useSettledRead } = await import("../src/components/records/use-settled-read.ts");
@@ -42,7 +44,11 @@ function deferred<T>() {
 }
 function mount(element: React.ReactElement) {
   const root = createRoot(document.createElement("div") as never);
-  const render = (next: React.ReactElement) => act(async () => { root.render(h(StrictMode, null, next)); });
+  const client = recordTransport();
+  const signal = new AbortController().signal;
+  const render = (next: React.ReactElement) => act(async () => {
+    root.render(h(StrictMode, null, h(ViewerSessionProvider, { viewerKey: "test", client, signal, children: next })));
+  });
   return { render: async () => render(element), rerender: render, unmount: () => act(async () => { root.unmount(); }) };
 }
 

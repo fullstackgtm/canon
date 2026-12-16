@@ -1,12 +1,15 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+
 import { useEffect, useState } from "react";
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { Loader2, Plus, Sparkles } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import type { AudienceSuggestion } from "../../../convex/lib/outbound/audienceSuggestions";
-import { toast } from "@/lib/toast";
+import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 
 type Preview = { total: number; withEmail: number; limit: number; sample: Array<{ id: string; fullName: string; title: string | null; company: string | null }> };
@@ -15,9 +18,9 @@ type Preview = { total: number; withEmail: number; limit: number; sample: Array<
 export function SuggestedAudiences({ onSaved, className }: { onSaved?: (id: Id<"audiences">) => void; className?: string }) {
   const suggestions = useQuery(api.audiences.suggestions);
   // Whose eyes the counts are for: an admin's "view as" preview changes them, so cards recount when it starts or ends.
-  const viewer = useQuery(api.permissions.mine);
-  const viewKey = viewer === undefined ? null : viewer?.preview?.asUserId ?? "self";
-  if (!suggestions?.length || viewKey === null) return null;
+  const { mine } = useViewerSnapshot();
+  const viewKey = mine.preview?.asUserId ?? "self";
+  if (!suggestions?.length) return null;
   return (
     <section className={className} data-testid="suggested-audiences">
       <h2 className="flex items-center gap-2 text-sm font-semibold"><Sparkles className="size-4 text-primary" /> Suggested audiences</h2>
@@ -30,8 +33,7 @@ export function SuggestedAudiences({ onSaved, className }: { onSaved?: (id: Id<"
 }
 
 function SuggestionCard({ suggestion, onSaved }: { suggestion: AudienceSuggestion; onSaved?: (id: Id<"audiences">) => void }) {
-  const preview = useAction(api.audienceActions.previewDefinition);
-  const create = useMutation(api.audiences.create);
+  const session = useViewerSession();
   const [result, setResult] = useState<Preview | null>(null);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -39,9 +41,11 @@ function SuggestionCard({ suggestion, onSaved }: { suggestion: AudienceSuggestio
 
   useEffect(() => {
     let live = true;
-    preview({ filter: JSON.parse(filterJson) }).then((r) => live && setResult(r), (cause) => live && setError(getErrorMessage(cause)));
+    void session.run((client) => client.action(api.audienceActions.previewDefinition, { filter: JSON.parse(filterJson) }),
+      (r) => { if (live) setResult(r); },
+      (cause) => { if (live) setError(getErrorMessage(cause)); });
     return () => { live = false; };
-  }, [preview, filterJson]);
+  }, [session, filterJson]);
 
   const empty = result !== null && result.total === 0;
   return (
@@ -64,17 +68,17 @@ function SuggestionCard({ suggestion, onSaved }: { suggestion: AudienceSuggestio
           type="button"
           disabled={saving || empty}
           className="inline-flex items-center gap-1 border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50"
-          onClick={async () => {
+          onClick={() => {
+            if (!session.isActive()) return;
             setSaving(true);
-            try {
-              const id = await create({ name: suggestion.name, filter: suggestion.filter });
-              void toast.success(`Saved ${suggestion.name}`);
-              onSaved?.(id);
-            } catch (cause) {
-              void toast.error(getErrorMessage(cause));
-            } finally {
+            void session.run((client) => client.mutation(api.audiences.create, { name: suggestion.name, filter: suggestion.filter }), (id) => {
               setSaving(false);
-            }
+              void viewerToast(session).success(`Saved ${suggestion.name}`);
+              onSaved?.(id);
+            }, (cause) => {
+              setSaving(false);
+              void viewerToast(session).error(getErrorMessage(cause));
+            });
           }}
         >
           <Plus className="size-3" /> Save audience

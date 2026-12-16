@@ -1,7 +1,9 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+
 import { useState } from "react";
-import { useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import type { RelatedCondition } from "../../../convex/lib/objects/validators";
@@ -9,7 +11,7 @@ import { indexObjectDef, type ObjectDef } from "../../../convex/lib/objects/regi
 import { listColumns } from "../../../convex/lib/objects/listSpec";
 import { FilterBar, isComplete } from "./filter-bar";
 import { SelectField } from "@/components/ui/select";
-import { toast } from "@/lib/toast";
+import { viewerToast } from "@/lib/viewer-toast";
 import { getErrorMessage } from "@/lib/utils";
 
 const btn = "inline-flex items-center gap-1 border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
@@ -25,7 +27,7 @@ function Condition({ value, onChange }: { value: RelatedCondition; onChange: (ne
 }
 
 export function AudienceRelated({ id, related, canEdit }: { id: Id<"audiences">; related: RelatedCondition[]; canEdit: boolean }) {
-  const update = useMutation(api.audiences.update);
+  const session = useViewerSession();
   const [draft, setDraft] = useState<RelatedCondition[] | null>(null);
   const [busy, setBusy] = useState(false);
   return <div className="mt-5 border-t border-border pt-4">
@@ -38,9 +40,16 @@ export function AudienceRelated({ id, related, canEdit }: { id: Id<"audiences">;
       {draft.map((c, i) => <div key={i} className="border border-border p-2"><Condition value={c} onChange={(next) => setDraft(draft.map((v, j) => j === i ? next : v))} /><button className="mt-2 text-xs text-muted-foreground" onClick={() => setDraft(draft.filter((_, j) => i !== j))}>Remove condition</button></div>)}
       <div className="flex gap-2">
         <button className={btn} disabled={draft.length >= 3 || busy} onClick={() => setDraft([...draft, { path: "company", filter: [] }])}>Add condition</button>
-        <button className={btn} disabled={busy || draft.some((c) => c.filter.some((f) => !isComplete(f)))} onClick={async () => {
+        <button className={btn} disabled={busy || draft.some((c) => c.filter.some((f) => !isComplete(f)))} onClick={() => {
+          if (!session.isActive()) return;
           setBusy(true);
-          try { await update({ audienceId: id, related: draft }); setDraft(null); } catch (cause) { void toast.error(getErrorMessage(cause)); } finally { setBusy(false); }
+          void session.run((client) => client.mutation(api.audiences.update, { audienceId: id, related: draft }), () => {
+            setBusy(false);
+            setDraft(null);
+          }, (cause) => {
+            setBusy(false);
+            void viewerToast(session).error(getErrorMessage(cause));
+          });
         }}>Save conditions</button>
         <button className={btn} disabled={busy} onClick={() => setDraft(null)}>Cancel</button>
       </div>

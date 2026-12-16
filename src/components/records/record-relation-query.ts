@@ -1,7 +1,10 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+import type { ViewerClient } from "@/lib/viewer-session";
+
 import { useEffect, useState } from "react";
-import { useConvex, useQuery, type ConvexReactClient } from "convex/react";
+import { useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import { indexObjectDef, type ObjectDef } from "../../../convex/lib/objects/registry";
 import { IN_VALUES_MAX, listRowsInMemory, type ListResponse, type RegisterListRow } from "../../../convex/lib/objects/listSpec";
@@ -12,23 +15,23 @@ import type { RecordProps } from "../../../recipes/blocks";
 import type { ObjectDescription } from "./fields";
 
 export type RelationSource = { object: string; id: string; companyId?: string; version?: number };
-type Client = Pick<ConvexReactClient, "action" | "query">;
+type Client = ViewerClient;
 
 export function useReadableRecordObjects(enabled: boolean) {
-  const client = useConvex();
+  const session = useViewerSession();
   const catalog = useQuery(api.dataModel.objects, enabled ? {} : "skip");
   const [state, setState] = useState<{ key: string; defs: ObjectDescription[] }>();
   const key = catalog ? JSON.stringify(catalog.filter((o) => !o.archived).map((o) => o.apiName)) : "";
   useEffect(() => {
     if (!key || !catalog) return;
     let live = true;
-    void Promise.all(catalog.filter((o) => !o.archived).map((o) =>
+    void session.run((client) => Promise.all(catalog.filter((o) => !o.archived).map((o) =>
       client.query(api.objects.describe, { object: o.apiName }).catch(() => null),
-    )).then((defs) => {
+    )), (defs) => {
       if (live) setState({ key, defs: defs.filter((def): def is ObjectDescription => Boolean(def?.readable)) });
-    });
+    }, () => { if (live) setState({ key, defs: [] }); });
     return () => { live = false; };
-  }, [client, catalog, key]);
+  }, [session, catalog, key]);
   return enabled && state?.key === key ? state.defs : undefined;
 }
 

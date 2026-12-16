@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { recordViewer } from "./helpers/record-viewer.ts";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
@@ -12,6 +13,7 @@ const require = createRequire(import.meta.url);
 const tag = (name: string) => function Tag({ children, ...props }: { children?: ReactNode }) { return createElement(name, props, children); };
 const exports: { DataResult?: ComponentType<Record<string, unknown>> } = {};
 const stubs: Record<string, unknown> = {
+  "@/components/shell/viewer-session": recordViewer(), "./list-operations": {},
   "@/lib/utils": { cn: (...classes: unknown[]) => classes.filter(Boolean).join(" ") },
   "../../../convex/lib/objects/views": {}, "./data-write-section": {}, "convex/react": {}, "../../../convex/_generated/api": {}, "../../../recipes/data": {}, "../../../recipes/relationData": {}, "../../../convex/lib/objects/registry": {},
   "@/components/ui/table": Object.fromEntries(Object.entries({ Table: "table", TableHeader: "thead", TableHead: "th", TableBody: "tbody", TableRow: "tr", TableCell: "td" }).map(([k, v]) => [k, tag(v)])),

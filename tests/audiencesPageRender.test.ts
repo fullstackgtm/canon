@@ -7,6 +7,7 @@ import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import * as sequencers from "../convex/lib/outbound/sequencers.ts";
+import { moduleViewer } from "./support/moduleViewer.ts";
 
 const require = createRequire(import.meta.url);
 const empty = () => null;
@@ -33,6 +34,8 @@ function render(summary?: { total: number; withEmail: number; customVariables: s
     "@/components/records/suggested-audiences": { SuggestedAudiences: empty },
     "@/components/records/audience-actions": { downloadCsv: empty },
     "@/lib/toast": { toast: { error: empty } },
+    "@/components/shell/viewer-session": moduleViewer(),
+    "@/lib/viewer-toast": { viewerToast: () => ({ success: assert.fail }) },
     "@/lib/url-state": { useUrlState: () => [{ audience: "" }, empty] },
     "@/lib/utils": { cn: (...values: string[]) => values.join(" "), getErrorMessage: String },
     "@/components/ui/confirm-dialog": { ConfirmDialog: empty },

@@ -1,25 +1,29 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { changeSelection, moveBoardCard, refreshSelection as refreshRecords } from "./list-operations";
+import { rememberSaved } from "./remembered-saves";
+import type { Patch } from "./party-edit";
+
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { PEOPLE_FILTER_PARAM, MODULE_RETURN_PARAM, jsonQueryValue, moduleFilterHref, resolveAllowedFilterForm, parsePeopleFilter, peopleFilterContext } from "@/lib/people-list";
 import type { ViewFilter } from "../../../modules/kernel/reportValidators";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { Archive, ArrowDown, ArrowUp, CalendarDays, Columns3, GitMerge, KanbanSquare, RefreshCw, Rows3, Undo2, UserCheck } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { indexObjectDef, type ObjectDef } from "../../../convex/lib/objects/registry";
 import { FILTERS_MAX, listColumns, type ListRow, type ListSort, type Scalar } from "../../../convex/lib/objects/listSpec";
-import { BOARD_FIELD_TYPES, BULK_MAX, collapseDayFilters, dayColumnsOf, expandDayFilters, omitUnavailableFilters, runBulk, viewGroupOf, type ViewGroup } from "../../../convex/lib/objects/views";
-import { REFRESH_SELECTION_MAX } from "../../../convex/lib/apiSources/pool";
+import { BOARD_FIELD_TYPES, collapseDayFilters, dayColumnsOf, expandDayFilters, omitUnavailableFilters, viewGroupOf, type ViewGroup } from "../../../convex/lib/objects/views";
 import { PEOPLE_FILTER_RELATIONS, relatedPeopleField, type PeopleFilterDefs } from "../../../convex/lib/objects/peopleFilters";
 import { groupKeyKind } from "../../../convex/lib/objects/reportSpec";
 import { REPORT_BUCKETS } from "../../../modules/kernel/reportLanguage";
 import { EmptyState, LoadingRows, ViewFrame, ReadFailure, SelectionBar } from "@/components/dashboard";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useUrlState } from "@/lib/url-state";
-import { toast } from "@/lib/toast";
+import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { contactLinks, linkedinLink, FieldInput, formatValue, isEditable, isLongText, optionChips, type CellValue, type FieldDescription, type ObjectDescription, type TeamMember } from "./fields";
 import { FilterBar, isComplete } from "./filter-bar";
@@ -27,7 +31,7 @@ import { BoardView, type BoardSaves } from "./board-view";
 import { CalendarView } from "./calendar-view";
 import { calendarKind, calendarZone } from "../../../convex/lib/objects/calendar";
 import { localTime } from "../../../convex/lib/timeZone";
-import { moveRecord, saveOf, saveProblem } from "./board-move";
+import { saveOf, saveProblem } from "./board-move";
 export { saveOf, saveProblem } from "./board-move";
 import { GroupedRows, type RowContext } from "./grouped-list";
 import { AiCell, useContactAiFields, useContactAnswers } from "@/components/research/ai-cell";
@@ -39,7 +43,7 @@ import { useObjectList, type ListedObject, type Save } from "./use-object-list";
 import { DealCreateDialog } from "./deal-create";
 import { useLookupTitles } from "./lookup-field";
 import { dealAmountText, useWorkspaceMoney, type Money } from "./money";
-import { RecordLink, RecordQuickView, rememberSaved, useRecordInspection, useRecordsSaved } from "./record-context";
+import { RecordLink, RecordQuickView, useRecordInspection, useRecordsSaved } from "./record-context";
 import { recordHref } from "./record-target";
 export { recordHref } from "./record-target";
 import { ConvertLeadDialog } from "./convert-lead";
@@ -78,7 +82,7 @@ function CreateDialog({ desc, team, open, onClose, onCreated }: {
   onClose: () => void;
   onCreated: (streamId: string, save: Save[]) => void;
 }) {
-  const write = useAction(api.objects.writeScoped);
+  const session = useViewerSession();
   const [values, setValues] = useState<Record<string, CellValue>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
@@ -86,9 +90,9 @@ function CreateDialog({ desc, team, open, onClose, onCreated }: {
 
   async function submit() {
     setBusy(true);
-    try {
-      const sent = Object.fromEntries(Object.entries(values).filter(([, v]) => v !== null && v !== ""));
-      const r = await write({ object: desc.apiName as WritableObject, values: sent as never });
+    const sent = Object.fromEntries(Object.entries(values).filter(([, v]) => v !== null && v !== ""));
+    await session.run((client) => client.action(api.objects.writeScoped, { object: desc.apiName as WritableObject, values: sent as never }), (r) => {
+      setBusy(false);
       if (r.status === "invalid") {
         setErrors(Object.fromEntries(r.errors.map((e) => [e.field, e.message])));
         return;
@@ -96,11 +100,10 @@ function CreateDialog({ desc, team, open, onClose, onCreated }: {
       setValues({});
       setErrors({});
       onCreated(r.streamId, saveOf(r));
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-    } finally {
+    }, (cause) => {
       setBusy(false);
-    }
+      void viewerToast(session).error(getErrorMessage(cause));
+    });
   }
 
   return (
@@ -209,13 +212,7 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
   }, [def, desc.register]);
   const team = useQuery(api.users.list) as TeamMember[] | undefined;
   const views = useQuery(api.savedViews.list, { object });
-  const createView = useMutation(api.savedViews.create);
-  const updateView = useMutation(api.savedViews.update);
-  const removeView = useMutation(api.savedViews.remove);
-  const bulk = useAction(api.objects.bulkScoped);
-  const write = useAction(api.objects.writeScoped);
-  // Accounts and contacts (the register) are keyed by record id: their bulk changes and edits go through these actions.
-  const bulkRegister = useAction(api.records.bulkRegister);
+  const session = useViewerSession();
   const [url, setUrl] = useUrlState({ view: "", bin: "", layout: "", pipeline: "", audience: "", filter: "", returnTo: "", month: "", new: "" });
   const org = useQuery(api.organizations.current);
   const zone = calendarZone(org?.timezone);
@@ -327,11 +324,11 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
   const deleting = useRef<string | null>(null);
   // The selected view was deleted or unshared (here or elsewhere): fall back to the default list, and say so.
   useEffect(() => {
-    if (views && url.view && !activeView) {
-      if (url.view !== deleting.current) void toast.info("That saved view is no longer available");
+    if (session.isActive() && views && url.view && !activeView) {
+      if (url.view !== deleting.current) void viewerToast(session).info("That saved view is no longer available");
       setUrl({ view: "" });
     }
-  }, [views, url.view, activeView, setUrl]);
+  }, [session, views, url.view, activeView, setUrl]);
 
   const edit = (patch: Partial<Spec>) => {
     // A key patched to undefined leaves the spec (no grouping), so a saved view never carries it.
@@ -400,8 +397,9 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
   }, [filter, spec.sort, columns, object, board, grouped]);
   const { rows, total, hasMore, loadMore, loadingMore, reload, error, hide } = useObjectList(listQuery, { watch });
   const onCreated = (saves: Save[]) => {
+    if (!session.isActive()) return;
     setCreating(false);
-    void toast.success(`Created ${desc.label.toLowerCase()}`);
+    void viewerToast(session).success(`Created ${desc.label.toLowerCase()}`);
     if (board || grouped || calendar) setBoardSaves((cur) => ({ n: cur.n + 1, saves }));
     else void reload(saves);
   };
@@ -464,12 +462,11 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
     const ids = [...selected].filter((id) => onScreen.has(id));
     if (!ids.length) return;
     setBusy(true);
-    try {
-      // One key per action, so a retried batch replays its edits instead of repeating them.
-      const batchKey = crypto.randomUUID();
-      const out = desc.register
-        ? await runBulk(ids, BULK_MAX, (batch) => bulkRegister({ object: object as "account" | "contact", op, ids: batch, batchKey, ...(values ? { values: values as Record<string, string | number | null> } : {}) }))
-        : await runBulk(ids, BULK_MAX, (batch) => bulk({ object: desc.apiName as WritableObject, op, streamIds: batch as Id<"canonEntities">[], ...(values ? { values: values as never } : {}) }));
+    const change = desc.register
+      ? { register: true as const, object: object as "account" | "contact", op, values: values as Patch | undefined }
+      : { register: false as const, object: desc.apiName, op, values };
+    let refresh: Promise<unknown> | undefined;
+    await changeSelection(session, ids, change, (out) => {
       const saves: Save[] = [];
       const problems: string[] = [];
       for (const r of out.results.values()) {
@@ -480,19 +477,17 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
       const failed = out.failed.size + problems.length;
       const ok = ids.length - failed;
       const verb = op === "update" ? "Updated" : op === "delete" ? "Archived" : "Restored";
-      if (failed) void toast.error(`${verb} ${ok} of ${ids.length}. ${[...new Set([...problems, ...out.failed.values()])].slice(0, 3).join(" ")}`);
-      else void toast.success(`${verb} ${ok} ${ok === 1 ? desc.label.toLowerCase() : desc.pluralLabel.toLowerCase()}`);
+      if (failed) void viewerToast(session).error(`${verb} ${ok} of ${ids.length}. ${[...new Set([...problems, ...out.failed.values()])].slice(0, 3).join(" ")}`);
+      else void viewerToast(session).success(`${verb} ${ok} ${ok === 1 ? desc.label.toLowerCase() : desc.pluralLabel.toLowerCase()}`);
       // Keep the ones that failed selected, so a retry is one click.
       setSelected(new Set([...out.failed.keys(), ...[...out.results].filter(([, r]) => saveProblem(r)).map(([id]) => id)]));
-      await reload(saves);
-    } finally {
-      setBusy(false);
-    }
-  }, [selected, rows, bulk, bulkRegister, object, desc, reload]);
+      refresh = reload(saves);
+    }, (cause) => { void viewerToast(session).error(getErrorMessage(cause)); });
+    try { await refresh; } finally { if (session.isActive()) setBusy(false); }
+  }, [session, selected, rows, object, desc, reload]);
 
   // An API source's method (convex/apiSources.ts) on the selected companies or people: objects.callScoped with their
   // ids, the method a record page's button runs, as the member, a few records at a time on the server.
-  const callScoped = useAction(api.objects.callScoped);
   const apiMethods = desc.register && (object === "account" || object === "contact") ? desc.methods.filter((m) => m.source === "api" && m.allowed) : [];
   const refreshSelection = useCallback(async (method: { name: string; label: string }) => {
     if (object !== "account" && object !== "contact") return;
@@ -500,60 +495,48 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
     const ids = [...selected].filter((id) => onScreen.has(id));
     if (!ids.length) return;
     setBusy(true);
-    try {
-      const out = { records: 0, applied: 0, skipped: 0, failed: 0, error: undefined as string | undefined, failedIds: [] as string[] };
-      for (let i = 0; i < ids.length; i += REFRESH_SELECTION_MAX) {
-        const result = await callScoped({ object, method: method.name, ids: ids.slice(i, i + REFRESH_SELECTION_MAX) });
-        if (result.status !== "done") throw new Error(result.status === "invalid" || result.status === "conflict" ? result.errors.map((e) => e.message).join("; ") : `Refresh answered ${result.status}`);
-        const part = result.value as typeof out;
-        out.records += part.records; out.applied += part.applied; out.skipped += part.skipped; out.failed += part.failed;
-        out.error ??= part.error;
-        out.failedIds.push(...part.failedIds);
-      }
+    let refresh: Promise<unknown> | undefined;
+    await refreshRecords(session, object, method.name, ids, (out) => {
       const noun = out.records === 1 ? desc.label.toLowerCase() : desc.pluralLabel.toLowerCase();
       const skipped = out.skipped ? `, ${out.skipped} skipped (missing what the request needs)` : "";
-      if (out.failed) void toast.error(`${method.label}: ${out.records - out.failed} of ${out.records} ${noun} done, ${out.applied} updated${skipped}. ${out.error ?? ""}`);
-      else void toast.success(`${method.label}: ${out.records} ${noun} done, ${out.applied} updated${skipped}`);
+      if (out.failed) void viewerToast(session).error(`${method.label}: ${out.records - out.failed} of ${out.records} ${noun} done, ${out.applied} updated${skipped}. ${out.error ?? ""}`);
+      else void viewerToast(session).success(`${method.label}: ${out.records} ${noun} done, ${out.applied} updated${skipped}`);
       setSelected(new Set(out.failedIds));
-      await reload();
-    } catch (cause) {
-      void toast.error(`${method.label}: ${getErrorMessage(cause)}`);
-    } finally {
-      setBusy(false);
-    }
-  }, [selected, rows, callScoped, object, desc, reload]);
+      refresh = reload();
+    }, (cause) => { void viewerToast(session).error(`${method.label}: ${getErrorMessage(cause)}`); });
+    try { await refresh; } finally { if (session.isActive()) setBusy(false); }
+  }, [session, selected, rows, object, desc, reload]);
 
   // A card moves through the record page's own edit (board-move.ts): the same validation, permissions and history.
   async function moveCard(field: string, row: ListRow, key: Scalar | null) {
-    const out = await moveRecord({ write: (args) => write(args as never) }, { object: desc.apiName, register: desc.register, field }, row, key, crypto.randomUUID());
-    if (out.problem) void toast.error(`Couldn't move ${row.title || "this record"}. ${out.problem}`);
-    setBoardSaves((cur) => ({ n: cur.n + 1, saves: out.saves }));
-    return out;
+    return moveBoardCard(session, { object: desc.apiName, register: desc.register, field }, row, key, (out) => {
+      if (out.problem) void viewerToast(session).error(`Couldn't move ${row.title || "this record"}. ${out.problem}`);
+      setBoardSaves((cur) => ({ n: cur.n + 1, saves: out.saves }));
+    });
   }
 
   async function saveView(asNew: boolean) {
-    if (contextWaiting) { void toast.error("Wait for a valid filter before saving a view."); return; }
+    if (contextWaiting) { void viewerToast(session).error("Wait for a valid filter before saving a view."); return; }
     // A board or calendar opened from a link (?layout=board) shows its first field without naming it: the view saves the one shown.
     const saved = { ...spec, filter, ...(board && groupBy ? { group: { field: groupBy.apiName } } : {}), ...(calendar && calendarField ? { calendar: { field: calendarField.apiName } } : {}) };
-    try {
-      if (activeView && !asNew) {
-        await updateView({ viewId: activeView._id, spec: saved });
+    const failed = (cause: unknown): undefined => { void viewerToast(session).error(getErrorMessage(cause)); };
+    if (activeView && !asNew) {
+      await session.run((client) => client.mutation(api.savedViews.update, { viewId: activeView._id, spec: saved }), () => {
         setDirty(false);
-        void toast.success(`Saved ${activeView.name}`);
-        return;
-      }
-      const name = naming?.name.trim();
-      if (!name) return;
-      const id = await createView({ object, name, shared: naming!.shared, spec: saved });
+        void viewerToast(session).success(`Saved ${activeView.name}`);
+      }, failed);
+      return;
+    }
+    const name = naming?.name.trim();
+    if (!name) return;
+    await session.run((client) => client.mutation(api.savedViews.create, { object, name, shared: naming!.shared, spec: saved }), (id) => {
       setNaming(null);
       setUrl({ view: id, ...(context.kind === "filter" && !returnPresent ? { filter: "" } : {}) });
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-    }
+    }, failed);
   }
 
   async function deleteView() {
-    if (!activeView) return;
+    if (!session.isActive() || !activeView) return;
     if (confirming !== "view") {
       setConfirming("view");
       return;
@@ -563,11 +546,9 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
     const viewId = activeView._id;
     deleting.current = viewId;
     setUrl({ view: "" });
-    try {
-      await removeView({ viewId });
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-    }
+    await session.run((client) => client.mutation(api.savedViews.remove, { viewId }), () => undefined, (cause) => {
+      void viewerToast(session).error(getErrorMessage(cause));
+    });
   }
 
   const allSelected = rows !== null && rows.length > 0 && rows.every((r) => selected.has(r.id));
@@ -925,7 +906,7 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
             // The losers leave the list at once; the read that follows can still list them until the record service has the merge.
             hide(merged.loserIds);
             // The survivor's page, opened next, shows the values it took until its reads have them.
-            rememberSaved([{ object, id: survivorId, values: merged.values, version: merged.version, tag: "merge" }]);
+            rememberSaved(session, [{ object, id: survivorId, values: merged.values, version: merged.version, tag: "merge" }]);
             void reload([]);
             inspection?.open({ object, id: survivorId });
           }}

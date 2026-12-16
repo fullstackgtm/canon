@@ -1,22 +1,22 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { applyCsvStages, chooseCsvFile } from "./csv-operations";
+
 import { useRef, useState } from "react";
-import { useAction, useMutation, useQuery } from "convex/react";
-import type { FunctionReturnType } from "convex/server";
+import { useQuery } from "convex/react";
+import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import { Check, CircleAlert, FileText, Upload } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { toast } from "@/lib/toast";
+import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { SelectField } from "@/components/ui/select";
-import { parseCsv } from "../../../convex/lib/objects/csvImport";
 import { announceRecordsSaved } from "./record-context";
 
 const btn = "inline-flex items-center gap-1 border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
 const n = (x: number) => x.toLocaleString("en-US");
-/** The rows whose values the mapping step shows beside each column. */
-const SAMPLE_ROWS = 5;
 
 type Preview = FunctionReturnType<typeof api.csvImports.preview>;
 
@@ -52,10 +52,7 @@ const ADD_STAGE = "__add_stage__";
  */
 export function CsvImport({ object, label, kind, className = btn }: { object: string; label: string; kind?: string; className?: string }) {
   const permissions = useQuery(api.csvImports.permissions, { object });
-  const upload = useMutation(api.csvImports.generateUploadUrl);
-  const claim = useMutation(api.csvImports.claimUpload);
-  const preview = useAction(api.csvImports.preview);
-  const start = useAction(api.csvImports.start);
+  const session = useViewerSession();
   // Once started, the dialog follows the import to its end and says what it did.
   const [jobId, setJobId] = useState<Id<"backgroundJobs"> | null>(null);
   const [open, setOpen] = useState(false);
@@ -77,7 +74,6 @@ export function CsvImport({ object, label, kind, className = btn }: { object: st
   const at = jobId ? 4 : !file || !result ? 1 : step === "map" ? 2 : 3;
   // Deal stages no pipeline has: the review step maps each to a stage (stageMap, by lower-cased cell) or adds it.
   const pipelines = useQuery(api.pipelines.list, object === "deal" ? {} : "skip");
-  const savePipeline = useMutation(api.pipelines.save);
   const [stageMap, setStageMap] = useState<Record<string, string>>({});
   const [stageChoice, setStageChoice] = useState<Record<string, string>>({});
   const stale = result !== null && (mapping.some((m, i) => m !== result.mapping[i]) || createCompanies !== previewed.create || allowUntargeted !== previewed.untargeted || skipUnknownOwners !== previewed.skip);
@@ -87,35 +83,30 @@ export function CsvImport({ object, label, kind, className = btn }: { object: st
   const isActivity = object === "activity";
   const companyMapped = !isActivity && (mapping.includes("company") || mapping.includes("companies"));
 
-  async function run(work: () => Promise<void>) {
-    setBusy(true);
-    try {
-      await work();
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-    } finally {
-      setBusy(false);
-    }
+  const options = { object, createCompanies, allowUntargeted, skipUnknownOwners, ...(kind ? { kind } : {}) };
+  function failed(cause: unknown): undefined {
+    setBusy(false);
+    void viewerToast(session).error(getErrorMessage(cause));
   }
-
-  const choose = (picked: File) => run(async () => {
-    const res = await fetch(await upload(), { method: "POST", headers: { "Content-Type": picked.type || "text/csv" }, body: picked });
-    if (!res.ok) throw new Error(`The upload failed (${res.status}). Try again.`);
-    const { storageId } = (await res.json()) as { storageId: Id<"_storage"> };
-    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await picked.arrayBuffer()));
-    await claim({ storageId, sha256: btoa(String.fromCharCode(...digest)) });
-    const next = await preview({ object, storageId, createCompanies, allowUntargeted, skipUnknownOwners, ...(kind ? { kind } : {}) });
-    // The head of the file is enough for its first rows; a cut last line is never one of them.
-    setSamples(parseCsv((await picked.slice(0, 65536).text())).slice(1, 1 + SAMPLE_ROWS));
-    setFile({ name: picked.name, storageId });
+  function showPreview(next: Preview) {
+    setBusy(false);
     setResult(next);
     setPreviewed({ create: createCompanies, untargeted: allowUntargeted, skip: skipUnknownOwners });
-    setMapping([...next.mapping]);
-    setStep("map");
-  });
+  }
+  const choose = (picked: File) => {
+    if (!session.isActive()) return;
+    setBusy(true);
+    return chooseCsvFile(session, picked, options, ({ file, preview, samples }) => {
+      setSamples(samples);
+      setFile(file);
+      showPreview(preview);
+      setMapping([...preview.mapping]);
+      setStep("map");
+    }, failed);
+  };
 
   const close = () => {
-    if (job?.status === "completed") announceRecordsSaved([]);
+    if (job?.status === "completed") announceRecordsSaved(session, []);
     setOpen(false);
     setFile(null);
     setResult(null);
@@ -141,17 +132,23 @@ export function CsvImport({ object, label, kind, className = btn }: { object: st
     setStageChoice({});
   };
 
-  const refresh = async (stages: Record<string, string> = stageMap) => {
-    if (!file) return;
-    const next = await preview({ object, storageId: file.storageId, mapping, createCompanies, allowUntargeted, skipUnknownOwners, stageMap: stages, ...(kind ? { kind } : {}) });
-    setResult(next);
-    setPreviewed({ create: createCompanies, untargeted: allowUntargeted, skip: skipUnknownOwners });
+  const review = (retry = false) => {
+    if (!file || !session.isActive()) return;
+    if (!retry && !stale) { setStep("review"); return; }
+    setBusy(true);
+    return session.run((client) => client.action(api.csvImports.preview, { ...options, storageId: file.storageId, mapping, stageMap }), (next) => {
+      showPreview(next);
+      if (retry) setJobId(null);
+      setStep("review");
+    }, failed);
   };
 
   // The pipeline new stages go into: the default one, as a deal with no Pipeline cell imports into it.
   const target = pipelines?.find((p) => p.isDefault) ?? pipelines?.[0];
   const stageOptions = (target?.stages ?? []).filter((st) => st.active).map((st) => ({ value: st.label, label: st.label }));
-  const applyStages = () => void run(async () => {
+  const applyStages = () => {
+    if (!file || !session.isActive()) return;
+    let pipeline: FunctionArgs<typeof api.pipelines.save> | null = null;
     const chosen = Object.entries(stageChoice).filter(([, v]) => v);
     const added = chosen.filter(([, v]) => v === ADD_STAGE).map(([k]) => k);
     if (added.length && target) {
@@ -161,18 +158,21 @@ export function CsvImport({ object, label, kind, className = btn }: { object: st
       const at = closedAt < 0 ? stages.length : closedAt;
       const probability = at > 0 ? stages[at - 1].probability : 10;
       stages.splice(at, 0, ...added.map((label) => ({ value: null, label, probability, forecastCategory: "pipeline" as const })));
-      try {
-        await savePipeline({ pipelineId: target.id === null ? "default" : (target.id as Id<"dealPipelines">), name: target.name, stages });
-      } catch (cause) {
-        throw new Error(`${getErrorMessage(cause)}. Map the stage to one you have instead.`);
-      }
-      void toast.success(`Added ${added.join(", ")} to ${target.name}`);
+      pipeline = { pipelineId: target.id === null ? "default" : (target.id as Id<"dealPipelines">), name: target.name, stages };
     }
     const next = { ...stageMap, ...Object.fromEntries(chosen.filter(([, v]) => v !== ADD_STAGE).map(([k, v]) => [k.toLowerCase(), v])) };
-    setStageMap(next);
-    setStageChoice({});
-    await refresh(next);
-  });
+    setBusy(true);
+    void applyCsvStages(session, pipeline, { ...options, storageId: file.storageId, mapping, stageMap: next }, {
+      saved: () => {
+        if (pipeline) void viewerToast(session).success(`Added ${added.join(", ")} to ${pipeline.name}`);
+        setStageMap(next);
+        setStageChoice({});
+      },
+      refreshed: (preview) => { showPreview(preview); },
+      saveFailed: (cause) => { failed(new Error(`${getErrorMessage(cause)}. Map the stage to one you have instead.`)); },
+      refreshFailed: failed,
+    });
+  };
   const rows = result ? result.counts.create + result.counts.update + result.counts.skip + result.counts.error : 0;
   const additions = new Set(unknownOwners === "add" && permissions?.canAddMembers ? result?.newOwners : []);
   const ownerWarning = (message: string) => {
@@ -384,11 +384,7 @@ export function CsvImport({ object, label, kind, className = btn }: { object: st
             {at === 4 ? (
               <>
                 {object === "deal" && job?.status === "failed" && (
-                  <button type="button" disabled={busy} className={btn} onClick={() => void run(async () => {
-                    await refresh();
-                    setJobId(null);
-                    setStep("review");
-                  })}>Review and retry</button>
+                  <button type="button" disabled={busy} className={btn} onClick={() => void review(true)}>Review and retry</button>
                 )}
                 <button type="button" onClick={close} className={btn}>{done ? "Done" : "Close"}</button>
               </>
@@ -400,10 +396,7 @@ export function CsvImport({ object, label, kind, className = btn }: { object: st
                     type="button"
                     disabled={busy}
                     className={cn(btn, "bg-primary text-primary-foreground hover:bg-primary/85")}
-                    onClick={() => void run(async () => {
-                      if (stale) await refresh();
-                      setStep("review");
-                    })}
+                    onClick={() => void review()}
                   >
                     {busy ? "Checking rows…" : "Next: review"}
                   </button>
@@ -413,13 +406,16 @@ export function CsvImport({ object, label, kind, className = btn }: { object: st
                     type="button"
                     disabled={busy || result.counts.create + result.counts.update === 0}
                     className={cn(btn, "bg-primary text-primary-foreground hover:bg-primary/85")}
-                    onClick={() => void run(async () => {
-                      const started = await start({
-                        object, storageId: file!.storageId, mapping, createCompanies, allowUntargeted, skipUnknownOwners, stageMap,
-                        ...(additions.size ? { addOwners: [...additions] } : {}), ...(kind ? { kind } : {}),
-                      });
-                      setJobId(started.jobId);
-                    })}
+                    onClick={() => {
+                      if (!file || !session.isActive()) return;
+                      setBusy(true);
+                      void session.run((client) => client.action(api.csvImports.start, {
+                        ...options, storageId: file.storageId, mapping, stageMap, ...(additions.size ? { addOwners: [...additions] } : {}),
+                      }), (started) => {
+                        setBusy(false);
+                        setJobId(started.jobId);
+                      }, failed);
+                    }}
                   >
                     {busy ? "Working…" : `Import ${n(result.counts.create + result.counts.update)} ${result.counts.create + result.counts.update === 1 ? "row" : "rows"}`}
                   </button>
@@ -454,12 +450,13 @@ export function Steps({ at, labels = STEPS }: { at: number; labels?: readonly st
 
 /** The file step: drop a CSV on it or click (or press Enter) to browse. Anything that isn't a CSV is refused here. */
 export function DropZone({ busy, onFile }: { busy: boolean; onFile: (file: File) => void }) {
+  const session = useViewerSession();
   const [over, setOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const take = (picked: File | null | undefined) => {
     if (!picked) return;
     if (!/\.csv$/i.test(picked.name) && picked.type !== "text/csv") {
-      void toast.error(`${picked.name} isn't a CSV file. Save it as .csv and try again.`);
+      void viewerToast(session).error(`${picked.name} isn't a CSV file. Save it as .csv and try again.`);
       return;
     }
     onFile(picked);

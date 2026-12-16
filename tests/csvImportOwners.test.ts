@@ -13,9 +13,13 @@ const { "csvImports.ts": csv, "backgroundJobs.ts": jobs } = handlers;
 const scope = { orgId: "org", userId: "ada" };
 const emails = ["lee.park@co.test", "kim@co.test"];
 
+const requests = (list: string[]) => list.map((email, row) => ({
+  email, input: { kind: "create", row: row + 2, companyId: null, values: { name: "Deal", stage: "proposal", closeDate: "2026-12-01" } },
+}));
+
 test("interrupt after the first owner, then retry twice without duplicating members or granting login", async () => {
   const db = memoryDb({ backgroundJobs: [{ _id: "job" }], users: [actor, { ...actor, _id: "foreign", orgId: "other", email: emails[1] }] });
-  const resolve = (list: string[]) => csv.resolveOwners.handler({ db }, { ...scope, emails: list, jobId: "job", offset: 0, total: 2, previouslyAdded: 0 });
+  const resolve = (list: string[]) => csv.resolveOwners.handler({ db }, { ...scope, requests: requests(list), jobId: "job", offset: 0, total: 2, previouslyAdded: 0 });
   const [first] = await resolve([" Lee.Park@CO.test "]);
   assert.match(String((await db.get("job"))?.detail), /1 of 2/);
   const retry = await resolve(emails);
@@ -81,7 +85,7 @@ test("deal preview is read-only, double submit schedules once and losing member 
   await db.insert("users", { email: emails[1], orgId: "org", isActive: false, name: "Kim" });
   assert.deepEqual([...(await csv.preview.handler(ctx, input)).newOwners], [emails[0]]);
   await db.delete(db.rows("users")[1]._id);
-  await csv.resolveOwners.handler(ctx, { ...scope, jobId, offset: 0, previouslyAdded: 0, total: 2, emails: emails.slice(0, 1) });
+  await csv.resolveOwners.handler(ctx, { ...scope, jobId, offset: 0, previouslyAdded: 0, total: 2, requests: requests(emails.slice(0, 1)) });
   interrupt = true;
   const retry = await csv.enqueue.handler(ctx, args);
   await csv.run.handler(ctx, scheduled.at(-1));
@@ -134,7 +138,7 @@ test("a deal import waits for its writes and stays completed if the list is stil
 });
 
 for (const source of ["CSV", "HubSpot"]) test(`${source} activities and their targets reach the ledger feed even when they share a shard`, async () => {
-  const db = memoryDb({ organizations: [{ _id: "org" }] });
+  const db = memoryDb({ organizations: [{ _id: "org" }], users: [actor] });
   // All four stream IDs hash to shard 0.
   const ids = ["task17", "link9", "task48", "link18"];
   let next = 0;
@@ -145,7 +149,7 @@ for (const source of ["CSV", "HubSpot"]) test(`${source} activities and their ta
     object: "task", ...(source === "CSV" ? { row } : { hubspotId: String(row) }),
     values: { subject: `Task ${row}`, accountId: "acc_acme" }, createdAt: null, targets: ["acc_acme"],
   }));
-  const write = () => source === "CSV" ? csv.writeRecords.handler(ctx, { ...scope, importId: "tasks", rows })
+  const write = () => source === "CSV" ? csv.writeRecords.handler(ctx, { ...scope, importId: "tasks", admitted: { acc_acme: null }, rows })
     : handlers["hubspotImport.ts"].writeActivities.handler(ctx, { ...scope, rows });
   assert.equal((await write()).created, 2);
   const page = await handlers["ledgerFeed.ts"].tail.handler(ctx, { org: "org", shard: 0, after: 0, limit: 10 });

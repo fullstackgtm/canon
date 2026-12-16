@@ -2,7 +2,6 @@
 
 import { MessageSquare, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { askThreads } from "@/lib/ask-canon-threads";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { trayLauncherClassName, useHoverTray } from "@/components/floating-tray-dock";
 import { ThreadStatus, threadDetail, useAskSession } from "./ask-canon";
@@ -10,7 +9,7 @@ import { ThreadStatus, threadDetail, useAskSession } from "./ask-canon";
 /** Ask Canon threads in the lower-right dock: a closed panel's threads keep running here. Hidden until there is a thread. */
 export function AskCanonTray() {
   const { open, setOpen, triggerProps, contentProps } = useHoverTray();
-  const { state: { threads }, viewerMatches } = useAskSession();
+  const { askThreads, state: { threads }, viewerMatches } = useAskSession();
   if (!viewerMatches) return null;
   const started = threads.filter((t) => t.turns.length > 0).sort((a, b) => b.updatedAt - a.updatedAt);
   if (started.length === 0) return null;

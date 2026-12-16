@@ -6,10 +6,12 @@ import { runInNewContext } from "node:vm";
 import { createElement, type ComponentType, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import { moduleViewer } from "./support/moduleViewer.ts";
+import { createViewerSession, type ViewerSession, type ViewerTransport } from "../src/lib/viewer-session.ts";
 
 const require = createRequire(import.meta.url);
 
-test("Ask Canon waits for a click to connect and opens palette questions as editable drafts", () => {
+test("Ask Canon waits for a click to connect and opens palette questions as editable drafts", async () => {
   let starts = 0;
   let connected = false;
   let submitted = 0;
@@ -23,19 +25,37 @@ test("Ask Canon waits for a click to connect and opens palette questions as edit
   };
   const passthrough = ({ children }: { children: ReactNode }) => children;
   const noop = () => {};
+  const lifetime = new AbortController();
+  const started = Promise.withResolvers<{ userCode: string }>();
+  const pending: Promise<unknown>[] = [];
+  let copies = 0;
+  const unexpected = async (): Promise<never> => { throw new Error("Unexpected request"); };
+  const { session } = createViewerSession({
+    query: unexpected,
+    mutation: unexpected,
+    action: ((ref: unknown) => { assert.equal(ref, "start"); starts++; return started.promise; }) as ViewerTransport["action"],
+  }, lifetime.signal);
+  const viewer: ViewerSession = {
+    ...session,
+    run(...args) {
+      const operation = session.run(...args);
+      pending.push(operation);
+      return operation;
+    },
+  };
   const stubs: Record<string, unknown> = {
     react: { ...require("react"), useEffect: (effect: () => void) => effects.push(effect) },
     "react/jsx-runtime": { ...runtime, jsx: capture(runtime.jsx), jsxs: capture(runtime.jsxs) },
     "next/navigation": { usePathname: () => "/dashboard/accounts" },
     "convex/react": {
-      useAction: (ref: string) => ref === "start" ? async () => { starts++; return { userCode: "TEST" }; } : noop,
-      useMutation: () => noop,
-      useQuery: (ref: string) => ref === "status" ? { status: connected ? "connected" : "signed-out" } : ref === "view" ? { orgId: "org", scope: "viewer", preview: null } : null,
+      useQuery: (ref: string) => ref === "status" ? { status: connected ? "connected" : "signed-out" } : null,
     },
+    "./viewer-session": { useViewerSession: () => viewer },
+    "./viewer-snapshot": { useViewerSnapshot: () => ({ signal: lifetime.signal, mine: { orgId: "org", scope: "viewer", preview: null } }) },
+    "@/lib/viewer-toast": { viewerToast: () => ({ error: assert.fail }) },
     "@/lib/utils": { cn: require("clsx").clsx },
     "@/lib/use-click-plan": { useClickPlan: () => ({ chatgpt: { status: "signed-out" }, loading: false, useClaude: false }) },
-    "@/lib/toast": {},
-    "@/lib/clipboard": { copyText: noop },
+    "@/lib/clipboard": { copyText: async () => { copies++; return true; } },
     "@/components/dashboard": { LoadingRows: noop },
     "@/components/integration-gate": { IntegrationGate: passthrough },
     "@/components/ui/sheet": Object.fromEntries(
@@ -50,7 +70,11 @@ test("Ask Canon waits for a click to connect and opens palette questions as edit
     });
     runInNewContext(outputText, {
       exports,
-      window: { addEventListener: listeners.set.bind(listeners), removeEventListener: noop, setTimeout: noop },
+      CustomEvent,
+      window: {
+        addEventListener: listeners.set.bind(listeners), removeEventListener: noop, setTimeout: noop,
+        dispatchEvent: (event: Event) => listeners.get(event.type)?.(event),
+      },
       fetch: () => { submitted++; },
       require: (id: string) => id.endsWith("/_generated/api") ? { api } : stubs[id] ?? require(id),
     });
@@ -62,6 +86,7 @@ test("Ask Canon waits for a click to connect and opens palette questions as edit
   stubs["../../convex/lib/ask/askLoop.ts"] = require("../convex/lib/ask/askLoop.ts");
   stubs["@/lib/ask-canon-threads"] = load("../src/lib/ask-canon-threads.ts");
   stubs["@/lib/open-ask-canon"] = load("../src/lib/open-ask-canon.ts");
+  stubs["@/components/shell/use-viewer-task"] = load("../src/components/shell/use-viewer-task.ts");
   stubs["@/app/dashboard/integrations/chatgpt-card"] = load("../src/app/dashboard/integrations/chatgpt-card.tsx");
   const { AskCanon } = load("../src/components/shell/ask-canon.tsx");
   renderToStaticMarkup(createElement(AskCanon));
@@ -75,10 +100,15 @@ test("Ask Canon waits for a click to connect and opens palette questions as edit
   effects.length = 0;
   renderToStaticMarkup(createElement(AskCanon));
   const cleanups = effects.map(effect => effect());
-  listeners.get("fsgtm:open-ask-canon")!({ detail: { question: "Archive this deal" } });
-  const { askThreads } = stubs["@/lib/ask-canon-threads"] as typeof import("../src/lib/ask-canon-threads.ts");
+  const { openAskCanon, openRecordBrief } = stubs["@/lib/open-ask-canon"] as typeof import("../src/lib/open-ask-canon.ts");
+  openAskCanon(viewer, { question: "Archive this deal" });
+  const other = moduleViewer();
+  openRecordBrief(other.session, { object: "deal", id: "other", title: "Private" });
+  const { askThreadsFor } = stubs["@/lib/ask-canon-threads"] as typeof import("../src/lib/ask-canon-threads.ts");
+  const askThreads = askThreadsFor(viewer);
   const state = askThreads.get();
   assert.equal(state.open, true);
+  assert.equal(state.threads.length, 1);
   const active = state.threads.find(thread => thread.id === state.activeId)!;
   assert.equal(active.mode, "read");
   assert.equal(active.draft, "Archive this deal");
@@ -86,6 +116,15 @@ test("Ask Canon waits for a click to connect and opens palette questions as edit
   assert.equal(submitted, 0);
   askThreads.setDraft(active.id, "Keep this deal");
   assert.equal(askThreads.get().threads[0].draft, "Keep this deal");
+  lifetime.abort();
+  assert.equal(askThreads.get().threads.length, 0);
+  const replacement = askThreadsFor({ isActive: () => true });
+  replacement.scope({ orgId: "org", scope: "viewer" });
+  askThreads.create({ draft: active.draft, focus: active.focus });
+  assert.deepEqual([askThreads.get().threads.length, replacement.get().threads.length], [0, 0]);
+  started.resolve({ userCode: "TEST" });
+  await Promise.all(pending);
+  assert.equal(copies, 0);
   for (const cleanup of cleanups) cleanup?.();
   assert.equal(askThreads.get().session, null);
   assert.equal(askThreads.get().threads.length, 0);
@@ -113,6 +152,7 @@ test("Home distinguishes same-name deals without querying or exposing a restrict
       return companies;
     } },
     "@/lib/open-ask-canon": {},
+    "@/components/shell/viewer-session": moduleViewer(),
     "@/lib/deal-money": require("../src/lib/deal-money.ts"),
   };
   const { outputText } = ts.transpileModule(readFileSync(new URL("../src/app/dashboard/home/pipeline.tsx", import.meta.url), "utf8"), {

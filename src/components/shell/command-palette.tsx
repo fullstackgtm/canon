@@ -1,8 +1,10 @@
 "use client";
 
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
-import { useAction, useConvex, useQuery } from "convex/react";
+import { useConvex, useQuery } from "convex/react";
+import { useViewerSession } from "./viewer-session";
+import { useViewerSnapshot } from "./viewer-snapshot";
 import { Command, defaultFilter } from "cmdk";
 import { CornerDownLeft, FileText, MessageSquare, Search } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
@@ -13,7 +15,7 @@ import type { ModuleActivitySearchResult } from "../../../modules/kernel/activit
 import { RecordDraftContext, useRecordInspection } from "@/components/records/record-context";
 import { getErrorMessage } from "@/lib/utils";
 import { useIntegrationAvailable } from "@/components/integration-gate";
-import { OPEN_ASK_EVENT } from "./ask-canon";
+import { openAskCanon } from "@/lib/open-ask-canon";
 
 const SEARCH_DEBOUNCE_MS = 150;
 
@@ -22,7 +24,7 @@ export const OPEN_PALETTE_EVENT = "fsgtm:open-command-palette";
 type SearchState = { kind: "loading" } | { kind: "ready"; groups: PaletteRecordGroup[] } | { kind: "failed"; message: string };
 
 function useRecordSearch(query: string, orgId: string | undefined, onAnswer: (groups: PaletteRecordGroup[]) => void, labels: Readonly<Record<string, string>>) {
-  const search = useAction(api.objects.search);
+  const session = useViewerSession();
   const [answer, setAnswer] = useState<{ q: string; orgId?: string; attempt: number; state: SearchState }>({ q: "", attempt: 0, state: { kind: "ready", groups: [] } });
   const [attempt, setAttempt] = useState(0);
   const latest = useRef(0);
@@ -31,7 +33,7 @@ function useRecordSearch(query: string, orgId: string | undefined, onAnswer: (gr
     const seq = ++latest.current;
     if (!q || !orgId) return;
     const timer = setTimeout(() => {
-      search({ q, limit: 30, perObject: 5 }).then((result) => {
+      void session.run((client) => client.action(api.objects.search, { q, limit: 30, perObject: 5 }), (result) => {
         if (seq !== latest.current) return;
         const groups = groupSearchHits(result.hits, labels);
         setAnswer({ q, orgId, attempt, state: { kind: "ready", groups } });
@@ -41,7 +43,7 @@ function useRecordSearch(query: string, orgId: string | undefined, onAnswer: (gr
       });
     }, SEARCH_DEBOUNCE_MS);
     return () => { clearTimeout(timer); if (latest.current === seq) latest.current = seq + 1; };
-  }, [q, orgId, search, onAnswer, labels, attempt]);
+  }, [q, orgId, session, onAnswer, labels, attempt]);
   const state: SearchState = !q ? { kind: "ready", groups: [] } : answer.q === q && answer.orgId === orgId && answer.attempt === attempt ? answer.state : { kind: "loading" };
   return { state, retry: () => setAttempt((value) => value + 1) };
 }
@@ -50,6 +52,7 @@ type ActivitySearchState = ModuleActivitySearchResult | { kind: "loading" } | { 
 
 function useActivitySearch(query: string, orgId: string | undefined) {
   const convex = useConvex();
+  const session = useViewerSession();
   const q = query.trim();
   const [attempt, setAttempt] = useState(0);
   const request = useMemo(() => ({ q, orgId, attempt }), [q, orgId, attempt]);
@@ -59,9 +62,10 @@ function useActivitySearch(query: string, orgId: string | undefined) {
     let active = true;
     let unsubscribe: (() => void) | undefined;
     const timer = setTimeout(() => {
+      if (!session.isActive()) return;
       const watch = convex.watchQuery(api.moduleActivities.search, { q: request.q, limit: 30 });
       const update = () => {
-        if (!active) return;
+        if (!active || !session.isActive()) return;
         let state: ActivitySearchState;
         try { state = watch.localQueryResult() ?? { kind: "loading" }; }
         catch { state = { kind: "failed" }; }
@@ -71,7 +75,7 @@ function useActivitySearch(query: string, orgId: string | undefined) {
       update();
     }, SEARCH_DEBOUNCE_MS);
     return () => { active = false; clearTimeout(timer); unsubscribe?.(); };
-  }, [request, convex]);
+  }, [request, convex, session]);
   const state: ActivitySearchState = !q ? { kind: "ready", hits: [] } : answer?.request === request ? answer.state : { kind: "loading" };
   return { state, retry: () => setAttempt((value) => value + 1) };
 }
@@ -88,62 +92,80 @@ export type PaletteCommand = {
   disabled?: boolean;
 } & ({ run: () => void; href?: never } | { href: string; run?: never });
 
-// Module-level registry so any page can contribute commands while mounted.
-let registered: PaletteCommand[] = [];
-const listeners = new Set<() => void>();
-const emit = () => listeners.forEach((l) => l());
-
-/** Add commands to the palette. Returns an unregister function. */
-export function registerCommands(cmds: PaletteCommand[]): () => void {
-  registered = [...registered, ...cmds];
-  emit();
-  return () => {
-    const ids = new Set(cmds);
-    registered = registered.filter((c) => !ids.has(c));
-    emit();
+function commandRegistry() {
+  let registered: PaletteCommand[] = [];
+  const listeners = new Set<() => void>();
+  const emit = () => listeners.forEach((listener) => listener());
+  return {
+    getSnapshot: () => registered,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    register(commands: PaletteCommand[]) {
+      registered = [...registered, ...commands];
+      emit();
+      return () => {
+        const old = new Set(commands);
+        registered = registered.filter((command) => !old.has(command));
+        emit();
+      };
+    },
   };
 }
 
+const Commands = createContext<ReturnType<typeof commandRegistry> | null>(null);
+
+export function CommandScope({ children }: { children: ReactNode }) {
+  const [registry] = useState(commandRegistry);
+  return <Commands.Provider value={registry}>{children}</Commands.Provider>;
+}
+
+function useCommandRegistry() {
+  const registry = useContext(Commands);
+  if (!registry) throw new Error("Page commands require a dashboard command scope");
+  return registry;
+}
+
 export function useCommands(commands: PaletteCommand[], scope: "page" | "record" = "page") {
+  const registry = useCommandRegistry();
+  const session = useViewerSession();
   const inspection = useRecordInspection();
   const latest = useRef(commands);
   useLayoutEffect(() => { latest.current = commands; }, [commands]);
   const inInspection = useContext(RecordDraftContext) !== null;
   const active = !inspection?.target || (scope === "record" && inInspection);
   const activeRef = useRef(active);
-  useLayoutEffect(() => { activeRef.current = active; }, [active]);
+  useLayoutEffect(() => {
+    activeRef.current = active;
+    return () => { activeRef.current = false; };
+  }, [active]);
   const shape = JSON.stringify(commands.map(({ id, label, group, disabled, href }) => ({ id, label, group, disabled, href })));
   useEffect(() => {
     if (!active) return;
-    return registerCommands(latest.current.map((command): PaletteCommand => {
+    return registry.register(latest.current.map((command): PaletteCommand => {
       if (!command.run) return command;
       return { ...command, run: () => {
         const current = latest.current.find((item) => item.id === command.id);
-        if (activeRef.current && !current?.disabled) current?.run?.();
+        if (session.isActive() && activeRef.current && !current?.disabled) current?.run?.();
       } };
     }));
-  }, [shape, active]);
+  }, [shape, active, registry, session]);
 }
-
-function subscribe(cb: () => void) {
-  listeners.add(cb);
-  return () => listeners.delete(cb);
-}
-const getSnapshot = () => registered;
-const EMPTY: PaletteCommand[] = [];
-const getServerSnapshot = () => EMPTY;
 
 /** Global Cmd/Ctrl+K palette over every dashboard page plus registered commands. */
 export function CommandPalette() {
-  const viewer = useQuery(api.permissions.mine);
-  return <ViewerPalette key={viewer?.scope} orgId={viewer?.orgId} />;
+  const { mine } = useViewerSnapshot();
+  return <ViewerPalette key={mine.scope} orgId={mine.orgId} />;
 }
 
 function ViewerPalette({ orgId }: { orgId?: string }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const router = useRouter();
-  const extra = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  const session = useViewerSession();
+  const { subscribe, getSnapshot } = useCommandRegistry();
+  const extra = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const [selected, setSelected] = useState("");
   const manualSelection = useRef(false);
   const changeQuery = (value: string) => {
@@ -192,11 +214,11 @@ function ViewerPalette({ orgId }: { orgId?: string }) {
   const commandOwnsFocus = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const execute = (cmd: PaletteCommand) => {
-    if (cmd.disabled) return;
+    if (!session.isActive() || cmd.disabled) return;
     commandOwnsFocus.current = true;
     setOpen(false);
     changeQuery("");
-    if (cmd.run) window.setTimeout(cmd.run, 0);
+    if (cmd.run) window.setTimeout(() => { if (session.isActive()) cmd.run(); }, 0);
     else if (cmd.href) router.push(cmd.href);
   };
 
@@ -308,7 +330,7 @@ function ViewerPalette({ orgId }: { orgId?: string }) {
           <button type="button" className="flex min-h-11 items-center gap-2 border-t border-border px-3 text-sm hover:bg-accent focus-visible:bg-accent"
             onClick={() => {
               const draft = query.trim();
-              execute({ id: "ask-canon", label: "Ask Canon", run: () => window.dispatchEvent(new CustomEvent(OPEN_ASK_EVENT, { detail: { draft } })) });
+              execute({ id: "ask-canon", label: "Ask Canon", run: () => openAskCanon(session, { draft }) });
             }}>
             <MessageSquare className="size-4 shrink-0 text-muted-foreground" />
             {query.trim() ? "Open as a draft in Ask Canon" : "Ask Canon a question"}

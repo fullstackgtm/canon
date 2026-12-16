@@ -1,13 +1,15 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { lineMoneyText, parseLineMoney, MAX_DEAL_LINES } from "../../../convex/lib/objects/lineItems";
 import { formatCurrency, getErrorMessage } from "@/lib/utils";
-import { toast } from "@/lib/toast";
+import { viewerToast } from "@/lib/viewer-toast";
 import { saveProblem } from "./list-view";
 import { btn } from "./record-parts";
 
@@ -16,9 +18,7 @@ type Product = { id: string; title: string };
 
 export function DealProducts({ deal, version, amount, currency, active, canEditAmount, title = "Products" }: { deal: Id<"canonEntities">; version: number; amount: number | null; currency: string; active: boolean; canEditAmount: boolean; title?: string }) {
   const data = useQuery(api.dealLineItems.forDeal, active ? { deal } : "skip");
-  const replace = useMutation(api.dealLineItems.replace);
-  const applyAmount = useMutation(api.dealLineItems.useAsAmount);
-  const list = useAction(api.objects.list);
+  const session = useViewerSession();
   const [draft, setDraft] = useState<Draft[] | null>(null);
   const [expected, setExpected] = useState<Array<{ id: Id<"canonEntities">; version: number }>>([]);
   const [products, setProducts] = useState<Product[]>([]);
@@ -30,11 +30,11 @@ export function DealProducts({ deal, version, amount, currency, active, canEditA
   useEffect(() => {
     if (!editing) return;
     let current = true;
-    void list({ object: "product", limit: 200, filter: [{ field: "active", op: "eq", value: true }] }).then((page) => {
+    void session.run((client) => client.action(api.objects.list, { object: "product", limit: 200, filter: [{ field: "active", op: "eq", value: true }] }), (page) => {
       if (current) setProducts(page.rows.map((p) => ({ id: p.id, title: p.title })));
-    }).catch((cause) => { void toast.error(getErrorMessage(cause)); });
+    }, (cause) => { if (current) void viewerToast(session).error(getErrorMessage(cause)); });
     return () => { current = false; };
-  }, [editing, list]);
+  }, [editing, session]);
 
   if (!data) return null;
   const lines = data.lines;
@@ -43,24 +43,35 @@ export function DealProducts({ deal, version, amount, currency, active, canEditA
     setDraft(lines.map((l) => ({ key: l.id, id: l.id, version: l.version, productId: String(l.productId ?? ""), quantity: String(l.quantity ?? 1), unitPrice: typeof l.unitPrice === "number" ? lineMoneyText(l.unitPrice, decimals) : "", totalPrice: typeof l.totalPrice === "number" ? lineMoneyText(l.totalPrice, decimals) : "" })));
   }
   const update = (index: number, change: Partial<Draft>) => setDraft((rows) => rows!.map((row, i) => i === index ? { ...row, ...change } : row));
-  async function save() {
-    setBusy(true);
-    try {
-      await replace({ deal, expected, lines: draft!.map((l) => ({ ...(l.id ? { id: l.id, version: l.version } : {}), productId: l.productId as Id<"canonEntities">, quantity: Number(l.quantity), unitPrice: l.unitPrice ? parseLineMoney(l.unitPrice, decimals) : null, totalPrice: parseLineMoney(l.totalPrice, decimals) })) });
-      setDraft(null);
-      void toast.success("Products saved");
-    } catch (cause) { void toast.error(getErrorMessage(cause)); }
-    finally { setBusy(false); }
+  function fail(cause: unknown): undefined {
+    setBusy(false);
+    void viewerToast(session).error(getErrorMessage(cause));
   }
-  async function setAmount() {
+  function save() {
+    if (!draft || !session.isActive()) return;
     setBusy(true);
-    try {
-      const result = await applyAmount({ deal, expectedVersion: version, expected: lines.map((l) => ({ id: l.id, version: l.version })) });
+    void session.run((client) => client.mutation(api.dealLineItems.replace, {
+      deal, expected, lines: draft.map((l) => ({
+        ...(l.id ? { id: l.id, version: l.version } : {}), productId: l.productId as Id<"canonEntities">, quantity: Number(l.quantity),
+        unitPrice: l.unitPrice ? parseLineMoney(l.unitPrice, decimals) : null, totalPrice: parseLineMoney(l.totalPrice, decimals),
+      })),
+    }), () => {
+      setBusy(false);
+      setDraft(null);
+      void viewerToast(session).success("Products saved");
+    }, fail);
+  }
+  function setAmount() {
+    if (!session.isActive()) return;
+    setBusy(true);
+    void session.run((client) => client.mutation(api.dealLineItems.useAsAmount, {
+      deal, expectedVersion: version, expected: lines.map((l) => ({ id: l.id, version: l.version })),
+    }), (result) => {
+      setBusy(false);
       const problem = saveProblem(result);
-      if (problem) void toast.error(problem);
-      else void toast.success("Amount updated");
-    } catch (cause) { void toast.error(getErrorMessage(cause)); }
-    finally { setBusy(false); }
+      if (problem) void viewerToast(session).error(problem);
+      else void viewerToast(session).success("Amount updated");
+    }, fail);
   }
   return <section className="record-panel record-panel-pad" aria-label={title}>
     <div className="record-panel-actions mb-3"><h2 className="record-block-heading record-section-title">{title}</h2>{active && data.editable && !draft && <button type="button" className={btn} onClick={begin}>Edit products</button>}</div>

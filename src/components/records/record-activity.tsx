@@ -1,8 +1,11 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+
 import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { useAction, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import { BODY_MAX, SUBJECT_MAX } from "../../../convex/lib/email/compose";
 import { recordTimeline } from "../../../convex/lib/timeline";
@@ -12,7 +15,7 @@ import { ACTIVITY_LABELS, activityComposerOffers, activityKind, activityOwner, a
 import { LogActivity, optionLabel } from "@/components/crm/log-activity";
 import { useActivities, useCompanyPeople } from "@/components/crm/signals-ui";
 import { useScopedQuery } from "@/lib/use-scoped-query";
-import { toast } from "@/lib/toast";
+import { viewerToast } from "@/lib/viewer-toast";
 import { getErrorMessage } from "@/lib/utils";
 import { SelectField } from "@/components/ui/select";
 import { RecordLink, useRecordDraft } from "./record-context";
@@ -29,27 +32,26 @@ const ranges = [{ value: "all", label: "All activity" }, { value: "upcoming", la
 function EmailDraft({ id, email, accounts, disabled, label, draftKey }: {
   id: string; email: string; accounts: readonly Mailbox[]; disabled: boolean; label: string; draftKey: string;
 }) {
-  const draft = useAction(api.emailActions.draftToContact);
+  const session = useViewerSession();
   const [from, setFrom] = useRecordDraft(`${draftKey}-email-from`, "");
   const [subject, setSubject] = useRecordDraft(`${draftKey}-email-subject`, "");
   const [body, setBody] = useRecordDraft(`${draftKey}-email-body`, "");
   const [saving, setSaving] = useState(false);
   const sender = accounts.find((account) => account._id === from) ?? accounts[0];
   const canSave = sender && !disabled && !saving && subject.trim() && body.trim();
-  async function submit(event: FormEvent) {
+  function submit(event: FormEvent) {
     event.preventDefault();
-    if (!canSave) return;
+    if (!canSave || !session.isActive()) return;
     setSaving(true);
-    try {
-      const result = await draft({ accountId: sender._id, contactId: id, subject, body });
+    void session.run((client) => client.action(api.emailActions.draftToContact, { accountId: sender._id, contactId: id, subject, body }), (result) => {
+      setSaving(false);
       setSubject("");
       setBody("");
-      toast.success(`Saved to ${result.address} drafts`);
-    } catch (cause) {
-      toast.error(getErrorMessage(cause));
-    } finally {
+      void viewerToast(session).success(`Saved to ${result.address} drafts`);
+    }, (cause) => {
       setSaving(false);
-    }
+      void viewerToast(session).error(getErrorMessage(cause));
+    });
   }
   return <form onSubmit={submit} className="grid min-w-0 record-field-grid border border-border record-panel-pad">
     <p className="break-words record-value"><span className="record-label">To</span> {email}</p>
@@ -93,8 +95,7 @@ export function RecordActivity({ object, id, companyId, email, team, section, co
     const timer = window.setInterval(() => setNow(Date.now()), 60_000);
     return () => window.clearInterval(timer);
   }, []);
-  const me = useQuery(api.users.me);
-  const permissions = useQuery(api.permissions.mine);
+  const { me, mine: permissions } = useViewerSnapshot();
   const canEdit = context.canEdit === true && Boolean(permissions && !permissions.preview);
   const mail = useMailboxes(object === "contact" && canEdit && Boolean(email) && (composer?.includes("email") ?? true));
   const accounts = mail?.configured ? mail.accounts.filter((account) => account.status === "ok") : [];

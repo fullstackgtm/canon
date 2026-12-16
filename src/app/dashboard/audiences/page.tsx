@@ -15,6 +15,8 @@ import { SuggestedAudiences } from "@/components/records/suggested-audiences";
 import { SuggestedIcp } from "@/components/icps/suggested-icp";
 import { AudienceRelated } from "@/components/records/audience-related";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { viewerToast } from "@/lib/viewer-toast";
 import { SelectField } from "@/components/ui/select";
 
 const btn = "inline-flex items-center gap-1 border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
@@ -101,7 +103,7 @@ function AudienceDetail({ audience }: { audience: Listed }) {
   const loadCampaigns = useAction(api.audienceActions.campaigns);
   const push = useAction(api.audienceActions.push);
   const update = useMutation(api.audiences.update);
-  const remove = useMutation(api.audiences.remove);
+  const session = useViewerSession();
   const uses = useQuery(api.audiences.usedIn, { audienceId: id });
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
@@ -226,10 +228,9 @@ function AudienceDetail({ audience }: { audience: Listed }) {
         description="This permanently removes the audience, its filter and hand-added membership; it cannot be undone. Contacts remain, but this audience’s send and export log will no longer be viewable in Canon. Past calls remain on contact pages, and sequence runs remain on their sequence’s page, subject to your access. Deleting does not stop sequences or other modules already working from their own copies."
         confirmLabel="Delete audience" destructive
         onClose={() => setDeleting(false)}
-        onConfirm={async () => {
-          try { await remove({ audienceId: id }); void toast.success(`Deleted ${name}`); }
-          catch (cause) { setDeleteError(getErrorMessage(cause)); }
-        }}
+        onConfirm={(client) => client.mutation(api.audiences.remove, { audienceId: id })}
+        onSuccess={() => { void viewerToast(session).success(`Deleted ${name}`); }}
+        onError={(cause) => { setDeleteError(getErrorMessage(cause)); setDeleting(false); }}
       />}
       {deleteError && <p role="alert" className="mt-4 text-sm text-destructive">{deleteError}</p>}
       <h3 className="mt-6 text-xs font-medium text-muted-foreground">Used in</h3>

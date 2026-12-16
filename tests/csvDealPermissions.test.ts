@@ -32,15 +32,16 @@ function workspace(file: string, rule: Omit<ObjectRule, "object"> = {}) {
     return handlers[module + ".ts"][name].handler(ctx, args);
   };
   const ctx = {
-    db, auth: { getUserIdentity: async () => background ? null : { subject: "caller", tokenIdentifier: "caller" } },
+    db: { ...db, system: { get: async () => null } }, auth: { getUserIdentity: async () => background ? null : { subject: "caller", tokenIdentifier: "caller" } },
     storage: { get: async () => new Blob([file]), delete: async () => {} },
     scheduler: { runAfter: async (_delay: number, _ref: unknown, args: unknown) => { scheduled = args; return "job"; } },
     runQuery: invoke, runMutation: invoke,
   };
-  const run = async (mapping: (string | null)[], createCompanies = false) => {
-    const { jobId } = await csv.start.handler(ctx, { ...input, mapping, createCompanies });
+  const run = async (mapping: (string | null)[], createCompanies = false, addOwners?: string[]) => {
+    const { jobId } = await csv.start.handler(ctx, { ...input, mapping, createCompanies, addOwners });
     background = true;
     await csv.run.handler(ctx, scheduled);
+    background = false;
     return db.get(jobId);
   };
   const write = (rows: unknown[]) => csv.writeDeals.handler({ db, scheduler: ctx.scheduler }, { ...scope, importId: "test", rows });
@@ -149,4 +150,65 @@ test("deal imports use the current workspace role and stop on lost access or vie
   await db.patch("membership", { isActive: false });
   await assert.rejects(write([create]), /import/i);
   assert.deepEqual([db.rows("deals").length, db.rows("backgroundJobs").length], [0, 0]);
+});
+
+test("deal import ownership is checked before automatic companies, deal creation and stage outcomes", async () => {
+  for (const auto of [true, false]) for (const attribute of ["amount", "ownerId", "probability"]) {
+    const { db, ctx, run } = workspace("Deal name,Stage,Close date,Amount,Company\nNorth,Proposal,2026-12-15,200," + (auto ? "Newco" : ""));
+    const plan = await csv.preview.handler(ctx, { ...input, createCompanies: true });
+    assert.equal(plan.counts.create, 1);
+    const invoke = ctx.runMutation;
+    ctx.runMutation = async (ref, args) => {
+      if (String(ref).endsWith(auto ? ".writeDealCompanies" : ".writeDeals")) {
+        await db.insert("canonFieldOwnership", { orgId: "org", sourceKind: "import", attribute, allowed: false });
+      }
+      return invoke(ref, args);
+    };
+    assert.match(String((await run(plan.mapping, true))?.detail), new RegExp("1 failed.*" + attribute));
+    await db.insert("csvUploads", { orgId: "org", storageId: "file" });
+    assert.equal((await csv.preview.handler(ctx, { ...input, createCompanies: true })).counts.error, 1);
+    for (const table of ["deals", "canonEntities", "canonExternalIds", "facts", "ledgerEntries", "recordRows", "orgOnboardingSteps"]) assert.deepEqual(db.rows(table), []);
+  }
+});
+
+test("an approved unknown owner needs a permitted deal assignment before adding a member", async () => {
+  const { db, ctx, run } = workspace("Deal name,Amount,Owner\nNorth,200,unlisted@north.test");
+  await db.patch("manager", { role: "admin" });
+  await csv.writeDeals.handler(ctx, { ...scope, importId: "prior", rows: [
+    { kind: "create", row: 2, companyId: null, values: { name: "North", stage: "proposal", closeDate: "2026-12-15" } },
+  ] });
+  const plan = await csv.preview.handler(ctx, { ...input, createCompanies: true });
+  assert.equal(plan.counts.update, 1);
+  assert.deepEqual([...plan.newOwners], ["unlisted@north.test"]);
+  const before = structuredClone(db.rows("users"));
+  const invoke = ctx.runMutation;
+  ctx.runMutation = async (ref, args) => {
+    if (String(ref).endsWith(".resolveOwners")) {
+      await db.insert("canonFieldOwnership", { orgId: "org", sourceKind: "import", attribute: "ownerId", allowed: false });
+    }
+    return invoke(ref, args);
+  };
+  const denied = await run(plan.mapping, false, [...plan.newOwners]);
+  assert.match(String(denied?.error ?? denied?.detail), /ownerId/);
+  assert.deepEqual(db.rows("users"), before);
+  assert.equal(db.rows("deals")[0].amount, undefined);
+  const fallback = await csv.preview.handler(ctx, { ...input, createCompanies: true });
+  assert.deepEqual([...fallback.newOwners], []);
+  assert.equal(fallback.counts.update, 1);
+  assert.match(String((await run(plan.mapping, true))?.detail), /0 failed/);
+  assert.equal(db.rows("deals")[0].amount, 20000);
+  assert.equal(db.rows("deals")[0].primaryRepId, scope.userId);
+});
+
+test("a derived outcome denial keeps a matched deal's fields and products unchanged", async () => {
+  const { db, write } = workspace("");
+  await write([create]);
+  const dealId = db.rows("deals")[0]._id;
+  await db.insert("canonFieldOwnership", { orgId: "org", sourceKind: "import", attribute: "isWon", allowed: false });
+  const before = db.checkpoint();
+  const result = await write([{
+    kind: "update", row: 2, dealId, companyId: null, values: { name: "A", forecastCategory: "closed_won" }, columns: { products: ["Widget"] },
+  }]);
+  assert.match(result.failed[0].message, /isWon/);
+  assert.deepEqual(db.checkpoint(), before);
 });

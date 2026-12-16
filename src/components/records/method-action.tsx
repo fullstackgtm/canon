@@ -1,11 +1,12 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+
 import { useState, type ReactNode } from "react";
-import { useConvex } from "convex/react";
 import { Clock3, Zap } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { methodNeedsConfirmation, methodResultMessage, requiredMethodArgs, type ActionMethod, type MethodArgField } from "../../../recipes/methodActions";
-import { toast } from "@/lib/toast";
+import { viewerToast } from "@/lib/viewer-toast";
 import { RecordActionControl } from "@/components/ui/record-action-control";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { cn, getErrorMessage } from "@/lib/utils";
@@ -41,7 +42,7 @@ function argValues(fields: MethodArgField[], raw: Record<string, string>): Recor
 export function MethodAction({ record, method, menu, refresh, trigger, className }: {
   record: MethodRecord; method: ActionMethod; menu?: boolean; refresh?: () => unknown; trigger?: ReactNode; className?: string;
 }) {
-  const client = useConvex();
+  const session = useViewerSession();
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
   const fields = requiredMethodArgs(method.args) ?? [];
@@ -49,19 +50,26 @@ export function MethodAction({ record, method, menu, refresh, trigger, className
   const [problem, setProblem] = useState("");
   async function run(args?: Record<string, unknown>) {
     setBusy(true);
-    try {
-      const result = await client.action(api.objects.callScoped, { object: record.object, id: record.id, method: method.name, ...(args && Object.keys(args).length ? { args } : {}) });
+    const failed = (cause: unknown): undefined => {
+      setBusy(false);
+      void viewerToast(session).error(getErrorMessage(cause));
+    };
+    const finish = (): undefined => { setBusy(false); setOpen(false); };
+    let pending: Promise<unknown> | undefined;
+    await session.run((client) => client.action(api.objects.callScoped, {
+      object: record.object, id: record.id, method: method.name, ...(args && Object.keys(args).length ? { args } : {}),
+    }), (result) => {
       const { ok, message, saved } = methodResultMessage(method.label, result);
-      if (!ok) { void toast.error(message); return false; }
-      // A manual rule's run lands on the Automations page, as the old Run a rule menu said.
-      void toast.success(method.source === "rule" && result.status === "started" ? `${method.label} is running. Its run is on the Automations page.` : message);
-      if (saved) announceRecordsSaved([], [record.object]);
-      await refresh?.();
-      return true;
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-      return false;
-    } finally { setBusy(false); }
+      if (!ok) { setBusy(false); void viewerToast(session).error(message); return; }
+      void viewerToast(session).success(method.source === "rule" && result.status === "started" ? `${method.label} is running. Its run is on the Automations page.` : message);
+      if (saved) announceRecordsSaved(session, [], [record.object]);
+      if (!refresh) { finish(); return; }
+      try {
+        const read = Promise.resolve(refresh());
+        pending = session.run((client) => client.step(() => read), finish, failed);
+      } catch (cause) { failed(cause); }
+    }, failed);
+    await pending;
   }
   function start() {
     if (!methodNeedsConfirmation(method)) { void run(); return; }
@@ -73,7 +81,7 @@ export function MethodAction({ record, method, menu, refresh, trigger, className
     event.preventDefault();
     const args = argValues(fields, raw);
     if (typeof args === "string") { setProblem(args); return; }
-    if (await run(args)) setOpen(false);
+    await run(args);
   }
   const cue = method.source === "rule" ? "From an automation rule" : method.latency === "job" ? "Runs in the background" : undefined;
   const Cue = method.source === "rule" ? Zap : Clock3;

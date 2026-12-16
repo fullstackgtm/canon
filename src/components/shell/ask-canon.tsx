@@ -6,27 +6,32 @@ import { IntegrationGate } from "@/components/integration-gate";
 import { Fragment, useCallback, useEffect, useRef, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
+import { useViewerSession } from "./viewer-session";
+import { useViewerSnapshot } from "./viewer-snapshot";
+import type { ViewerClient, ViewerSession } from "@/lib/viewer-session";
 import { Check, CheckCheck, List, Loader2, MessageSquare, Plus, SendHorizontal, ShieldAlert, Trash2, X } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { formatRelativeTime } from "@/lib/background-activity";
 import {
-  askThreads, changeText, decisionOf, readAskReply, undecided, useAskThreads,
+  askThreadsFor, changeText, decisionOf, readAskReply, undecided, useAskThreads,
   type AskDecide, type AskReply, type AskSend, type AskSource, type AskThread, type AskTurn, type Decided, type PendingCall,
 } from "@/lib/ask-canon-threads";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { ChatgptConnect } from "@/app/dashboard/integrations/chatgpt-card";
 
-import { OPEN_ASK_EVENT, SELLER_PROMPTS, type OpenAskDetail } from "@/lib/open-ask-canon";
+import { currentAsk, OPEN_ASK_EVENT, SELLER_PROMPTS } from "@/lib/open-ask-canon";
 
-/** Opens the panel from anywhere: openAskCanon() in lib/open-ask-canon.ts. */
-export { OPEN_ASK_EVENT };
 
-async function post(body: Record<string, unknown>): Promise<AskReply> {
-  const response = await fetch("/api/ask", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  return readAskReply(response);
+/** The thread store waits for a reply or an error. A lost reply to a write must stay an error. */
+function askRequest<T>(session: ViewerSession, work: (client: ViewerClient) => Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    void session.run(work, (value) => { resolve(value); }, (cause) => { reject(cause); }).then((outcome) => {
+      if (outcome === "cancelled") reject(new Error("The viewer changed."));
+    }, reject);
+  });
 }
 
 const callButton = "inline-flex items-center gap-1 border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50";
@@ -182,6 +187,7 @@ function ConnectPrompt({ expired }: { expired: boolean }) {
 }
 
 function ThreadList({ threads, activeId }: { threads: readonly AskThread[]; activeId: string | null }) {
+  const askThreads = askThreadsFor(useViewerSession());
   const sorted = [...threads].sort((a, b) => b.updatedAt - a.updatedAt);
   return (
     <div className="flex-1 overflow-y-auto p-2 text-sm">
@@ -220,19 +226,20 @@ export function threadDetail(thread: AskThread): string {
 }
 
 export function useAskSession() {
-  const view = useQuery(api.permissions.mine);
-  const state = useAskThreads();
+  const { mine: view, signal } = useViewerSnapshot();
+  const askThreads = askThreadsFor(useViewerSession());
+  const state = useAskThreads(askThreads);
   const orgId = view?.orgId;
   const scope = view?.scope;
   useEffect(() => {
-    askThreads.scope(orgId && scope ? { orgId, scope } : null);
-  }, [orgId, scope]);
+    if (!signal.aborted) askThreads.scope(orgId && scope ? { orgId, scope } : null);
+  }, [askThreads, orgId, scope, signal]);
   const viewerMatches = !!scope && (!state.session || (state.session.scope === scope && state.session.orgId === orgId));
-  return { state, viewerMatches, preview: !!view?.preview };
+  return { askThreads, state, viewerMatches, preview: !!view?.preview };
 }
 
 function AskCanonEnabled() {
-  const { state, viewerMatches, preview } = useAskSession();
+  const { askThreads, state, viewerMatches, preview } = useAskSession();
   const { threads, activeId, open, listing, lostPlan } = state;
   const thread = threads.find((t) => t.id === activeId) ?? null;
   const turns = thread?.turns ?? [];
@@ -240,19 +247,22 @@ function AskCanonEnabled() {
   const running = threads.filter((t) => t.busy).length;
   const draft = thread?.draft ?? "";
   const setDraft = (text: string) => askThreads.setDraft(activeId ?? askThreads.create(), text);
-  const approval = useMutation(api.mcpApprovals.decide);
+  const session = useViewerSession();
   const status = useQuery(api.chatgptAuth.status);
-  const send = useCallback<AskSend>(
-    body => post({ ...body, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
-    [],
-  );
-  const decide = useCallback<AskDecide>(async (callId, approve) => {
+  const send = useCallback<AskSend>((body) => askRequest<AskReply>(session, async (client) => {
+    const response = await client.step((signal) => fetch("/api/ask", {
+      method: "POST", signal, headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...body, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+    }));
+    return client.step(() => readAskReply(response));
+  }), [session]);
+  const decide = useCallback<AskDecide>((callId, approve) => askRequest(session, async (client) => {
     try {
-      await approval({ id: callId as Id<"pendingActions">, approve });
+      await client.mutation(api.mcpApprovals.decide, { id: callId as Id<"pendingActions">, approve });
     } catch (cause) {
       throw new Error(getErrorMessage(cause));
     }
-  }, [approval]);
+  }), [session]);
   const endRef = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const pathname = usePathname();
@@ -260,24 +270,26 @@ function AskCanonEnabled() {
   // Following a cited record hides the panel; its threads keep running for the next open.
   useEffect(() => {
     askThreads.setOpen(false);
-  }, [pathname]);
+  }, [askThreads, pathname]);
 
   useEffect(() => {
     if (!viewerMatches) return;
     const onKey = (e: KeyboardEvent) => {
+      if (!session.isActive()) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j") {
         e.preventDefault();
         askThreads.setOpen(!askThreads.get().open);
       }
     };
     const onOpen = (e: Event) => {
-      const detail = (e as CustomEvent<OpenAskDetail | undefined>).detail;
-      const draft = detail?.question?.trim() || detail?.draft;
-      if (draft?.trim() || detail?.focus) {
-        const mode = !preview && detail?.mode === "act" ? "act" : "read";
-        askThreads.select(askThreads.create({ mode, draft, focus: detail?.focus }));
+      const detail = currentAsk(session, e);
+      if (!detail) return;
+      const draft = detail.question?.trim() || detail.draft;
+      if (draft?.trim() || detail.focus) {
+        const mode = !preview && detail.mode === "act" ? "act" : "read";
+        askThreads.select(askThreads.create({ mode, draft, focus: detail.focus }));
       } else askThreads.setOpen(true);
-      window.setTimeout(() => promptRef.current?.focus(), 0);
+      window.setTimeout(() => { if (session.isActive()) promptRef.current?.focus(); }, 0);
     };
     window.addEventListener("keydown", onKey);
     window.addEventListener(OPEN_ASK_EVENT, onOpen);
@@ -285,7 +297,7 @@ function AskCanonEnabled() {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener(OPEN_ASK_EVENT, onOpen);
     };
-  }, [viewerMatches, preview]);
+  }, [askThreads, viewerMatches, preview, session]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
@@ -298,9 +310,10 @@ function AskCanonEnabled() {
   }, [open, connected, listing, activeId]);
   useEffect(() => {
     if (status?.status === "connected") askThreads.setLostPlan(false);
-  }, [status?.status]);
+  }, [askThreads, status?.status]);
 
   function submit(text: string) {
+    if (!session.isActive()) return;
     const id = activeId ?? askThreads.create();
     if (!text.trim() || askThreads.get().threads.find((t) => t.id === id)?.busy) return;
     void askThreads.ask(id, text, send);
@@ -475,6 +488,15 @@ function AskCanonEnabled() {
 }
 
 export function AskCanon() {
-  useEffect(() => () => askThreads.scope(null), []);
+  const askThreads = askThreadsFor(useViewerSession());
+  const { signal } = useViewerSnapshot();
+  useEffect(() => {
+    const clear = () => askThreads.scope(null);
+    signal.addEventListener("abort", clear, { once: true });
+    return () => {
+      signal.removeEventListener("abort", clear);
+      clear();
+    };
+  }, [askThreads, signal]);
   return <IntegrationGate feature="chatgpt"><AskCanonEnabled /></IntegrationGate>;
 }

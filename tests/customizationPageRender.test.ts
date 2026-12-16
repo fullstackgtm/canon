@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { moduleViewer } from "./support/moduleViewer.ts";
+import * as moduleOperations from "../src/lib/module-operations.ts";
+import { useCurrentVisit } from "../src/lib/use-current-visit.ts";
+import { moduleViewerState } from "../src/lib/module-viewer-state.ts";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
@@ -62,14 +66,16 @@ test("Your workspace stacks its layers and lets a rep open, edit and delete thei
   const versions = [standaloneVersion];
   const stubs: Record<string, unknown> = {
     "next/link": { default: ({ children, href }: { children: ReactNode; href: string }) => createElement("a", { href }, children) },
-    "next/navigation": { useRouter: () => ({ push: empty }) },
+    "next/navigation": { useRouter: () => ({ push: empty }), usePathname: () => "/dashboard/customization", useSearchParams: () => new URLSearchParams("tab=applied") },
     "convex/react": { useQuery: (q: string, args?: { all: boolean }) => q === "recipes.forOrg" ? view : q === "versions" && args?.all === false ? versions : q === "modules.installed" ? { canEdit: true, modules: [{ moduleId: "@canon/work", enabled: true, nav: null, pages: 0 }, { moduleId: "@fixture/visits", enabled: false, nav: { href: "/dashboard/m/visits", label: "Visits" }, pages: 1 }] } : undefined, useMutation: () => empty, useAction: () => empty },
     "../../../../convex/_generated/api": { api: { recipes: { forOrg: "recipes.forOrg" }, modules: { installed: "modules.installed" }, workspaceRecipes: { personalVersions: "versions" }, pipelines: {}, dataModel: {} } },
     "@/components/dashboard": { ViewFrame: ({ title, children }: { title: string; children: ReactNode }) => createElement("div", null, createElement("h1", null, title), children), LoadingRows: empty },
     "@/components/ui/dropdown-menu": { DropdownMenu: empty, DropdownMenuContent: empty, DropdownMenuItem: empty, DropdownMenuTrigger: empty },
     "@/components/ui/confirm-dialog": { ConfirmDialog: empty },
     "@/components/ui/sheet": { Sheet: empty, SheetContent: empty, SheetDescription: empty, SheetTitle: empty },
-    "@/lib/toast": { toast: {} },
+    "@/components/shell/viewer-session": moduleViewer(),
+    "@/lib/use-current-visit": { useCurrentVisit },
+    "@/lib/viewer-toast": { viewerToast: () => ({}) },
     "@/lib/utils": { cn: (...values: unknown[]) => values.filter(Boolean).join(" "), getErrorMessage: String },
     "./page-map": { pageRows, personalPageRows, standaloneHref },
     "./built-in-pages": { AddablePages: empty, AddedPages: empty },
@@ -115,10 +121,14 @@ test("module rows and install previews render responses from before Canon import
   const stubs: Record<string, unknown> = {
     react: { ...require("react"), useState: (initial: unknown) => [sheet && state++ === 2 ? preview : initial, empty] },
     "next/link": { default: children },
-    "convex/react": { useQuery: (q: string) => queries[q] ?? null, useMutation: () => empty, useAction: () => empty },
+    "convex/react": { useQuery: (q: string) => queries[q] ?? null },
+    "@/components/shell/viewer-session": moduleViewer(),
+    "@/components/shell/viewer-snapshot": { useViewerSnapshot: () => ({ me: queries.me, mine: {} }) },
+    "@/lib/viewer-toast": { viewerToast: () => ({}) },
+    "@/lib/module-operations": moduleOperations,
+    "@/lib/module-viewer-state": { moduleViewerState },
     "../../../../convex/_generated/api": { api: { modules: { installed: "installed", examples: "examples" }, moduleGrants: {}, users: { me: "me" } } },
     "@/components/ui/sheet": { Sheet: children, SheetContent: children, SheetDescription: children, SheetTitle: children },
-    "@/lib/toast": { toast: {} },
     "@/lib/utils": { cn: (...values: unknown[]) => values.filter(Boolean).join(" "), getErrorMessage: String },
   };
   const { outputText } = ts.transpileModule(readFileSync(new URL("../src/app/dashboard/customization/recipe-modules.tsx", import.meta.url), "utf8"), { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS } });

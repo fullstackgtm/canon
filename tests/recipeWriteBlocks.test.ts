@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { recordViewer } from "./helpers/record-viewer.ts";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
@@ -34,13 +35,14 @@ test("form renders selected fields, conditions control writes, and board moves c
   let move: ((row: { id: string; version: number }, value: string) => Promise<void>) | undefined;
   let reloads = 0;
   const { DataForm, DataWriteResult } = load("src/components/records/data-write-section.tsx", {
-    "convex/react": { useConvex: () => ({ action: async (...args: unknown[]) => { calls.push(args); return { status: "conflict" }; } }), useQuery: () => undefined }, "../../../convex/_generated/api": { api: { users: { list: "team" }, objects: { writeScoped: "writeScoped" } } }, "../../../recipes/actions": { offered }, "../../../recipes/data": {},
+    "@/components/shell/viewer-session": recordViewer(async (...args) => { calls.push(args); return { status: "conflict" }; }),
+    "convex/react": { useQuery: () => undefined }, "../../../convex/_generated/api": { api: { users: { list: "team" }, objects: { writeScoped: "writeScoped" } } }, "../../../recipes/actions": { offered }, "../../../recipes/data": {},
     "./fields": { FieldInput: ({ field, disabled }: { field: { label: string }; disabled: boolean }) => createElement("input", { "aria-label": field.label, disabled }) },
     "./board-view": { BoardView: ({ writable, groupBy, onMove }: { writable: boolean; groupBy: { label: string }; onMove: typeof move }) => { move = onMove; return createElement("div", { role: "group", "aria-label": groupBy.label, "data-writable": writable }); } },
     "./board-move": { saveOf, saveProblem }, "./data-create": {}, "./record-context": {}, "./record-target": {}, "./lookup-field": {}, "@/lib/utils": {}, "./hot-overlay": {}, "./party-edit": {},
   }) as unknown as typeof import("../src/components/records/data-write-section.tsx");
   const form = validateDataQuery("form", { object: "deal", fields: ["name"] }, "account") as Extract<ReturnType<typeof validateDataQuery>, { fields: unknown }>;
-  const html = renderToStaticMarkup(createElement(DataForm, { query: form, desc, initial: {}, buttons: [{ id: "create", label: "Create deal", disabled: false }], onSubmit: async () => {} }));
+  const html = renderToStaticMarkup(createElement(DataForm, { query: form, desc, initial: {}, buttons: [{ id: "create", label: "Create deal", disabled: false }], onSubmit: async () => [], onSaved: () => assert.fail("no submission") }));
   assert.match(html, /aria-label="Name"/); assert.match(html, /Create deal/); assert.doesNotMatch(html, /aria-label="Stage"/);
   const query = validateDataQuery("board", { object: "deal", groupBy: { field: "stage" } }, "account");
   const props = { section: { component: "board" as const, title: "Deals", query, actions: [{ id: "edit", label: "Move", runs: "kernel.editField" as const, enabled: "canDelete" }] }, query, desc, pageObject: "account" as const, context: { canEdit: true, canDelete: false, deleted: false }, record: { id: "acc", values: {} }, pageFields: [], reload: () => { reloads++; } };

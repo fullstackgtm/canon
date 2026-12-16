@@ -1,7 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useAction, useQuery } from "convex/react";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+
+import { useState } from "react";
+import { useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
@@ -32,16 +35,17 @@ export function DealCreateDialog({ desc, open, company: prefill, onClose, onCrea
   onCreated: (created: DealCreated) => void;
 }) {
   const [company, setCompany] = useState<PickedRecord | null>(prefill ?? null);
-  const prefillId = prefill?.id;
-  const prefillTitle = prefill?.title ?? "";
-  useEffect(() => {
-    if (open) setCompany(prefillId ? { id: prefillId, title: prefillTitle } : null);
-  }, [open, prefillId, prefillTitle]);
+  const source = open ? JSON.stringify([prefill?.id, prefill?.title]) : null;
+  const [lastSource, setLastSource] = useState(source);
+  if (source !== lastSource) {
+    setLastSource(source);
+    if (open) setCompany(prefill ?? null);
+  }
   // Through the action, which admits the company for a role that sees only some (CP14).
-  const create = useAction(api.deals.createScoped);
+  const session = useViewerSession();
   const pipelines = useQuery(api.pipelines.list, open ? {} : "skip") ?? undefined;
   const team = useQuery(api.users.list, open ? {} : "skip") as TeamMember[] | undefined;
-  const me = useQuery(api.users.me, open ? {} : "skip");
+  const { me, mine } = useViewerSnapshot();
   const [values, setValues] = useState<Record<string, CellValue>>({ currency: "USD", dealType: "new_business" });
   const [pipeline, setPipeline] = useState(0);
   const [stage, setStage] = useState<string | null>(null);
@@ -54,7 +58,7 @@ export function DealCreateDialog({ desc, open, company: prefill, onClose, onCrea
 
   async function submit() {
     const chosen = pipelines?.[pipeline];
-    if (!chosen) return;
+    if (!chosen || !session.isActive() || mine.preview) return;
     // An amount the field could not read as a number is refused rather than dropped, so a deal never loses it silently.
     const amount = values.amount;
     if (amount !== undefined && amount !== null && amount !== "" && typeof amount !== "number") {
@@ -62,29 +66,28 @@ export function DealCreateDialog({ desc, open, company: prefill, onClose, onCrea
       return;
     }
     setBusy(true);
-    try {
-      const created = await create({
-        name: text(values.name) ?? "",
-        ...(typeof values.amount === "number" ? { amount: values.amount } : {}),
-        currency: text(values.currency),
-        closeDate: text(values.closeDate) ?? "",
-        dealType: text(values.dealType),
-        // Left blank, the deal is the caller's.
-        ...(text(values.ownerId) ? { primaryRepId: text(values.ownerId) as Id<"users"> } : {}),
-        pipelineId: chosen.id,
-        stage: chosenStage,
-        ...(company ? { companyId: company.id } : {}),
-        ...(requiredCustom.length ? { custom: Object.fromEntries(requiredCustom.map((f) => [f.apiName, scalar(values[f.apiName])])) } : {}),
-      });
+    await session.run((client) => client.action(api.deals.createScoped, {
+      name: text(values.name) ?? "",
+      ...(typeof values.amount === "number" ? { amount: values.amount } : {}),
+      currency: text(values.currency),
+      closeDate: text(values.closeDate) ?? "",
+      dealType: text(values.dealType),
+      // Left blank, the deal is the caller's.
+      ...(text(values.ownerId) ? { primaryRepId: text(values.ownerId) as Id<"users"> } : {}),
+      pipelineId: chosen.id,
+      stage: chosenStage,
+      ...(company ? { companyId: company.id } : {}),
+      ...(requiredCustom.length ? { custom: Object.fromEntries(requiredCustom.map((f) => [f.apiName, scalar(values[f.apiName])])) } : {}),
+    }), (created) => {
+      setBusy(false);
       setValues({ currency: "USD", dealType: "new_business" });
       setStage(null);
       setError(null);
       onCreated(created);
-    } catch (cause) {
-      setError(getErrorMessage(cause));
-    } finally {
+    }, (cause) => {
       setBusy(false);
-    }
+      setError(getErrorMessage(cause));
+    });
   }
 
   return (
@@ -98,7 +101,7 @@ export function DealCreateDialog({ desc, open, company: prefill, onClose, onCrea
           {fields.map((f) => (
             <label key={f.fieldId} className="flex flex-col gap-1">
               <span className={label}>{f.label}{REQUIRED.has(f.apiName) || f.required ? " *" : ""}</span>
-              <FieldInput field={f} value={values[f.apiName] ?? (f.apiName === "ownerId" ? me?._id ?? null : null)} team={team} onChange={(next) => setValues((cur) => ({ ...cur, [f.apiName]: next }))} />
+              <FieldInput field={f} value={values[f.apiName] ?? (f.apiName === "ownerId" ? me._id : null)} team={team} onChange={(next) => setValues((cur) => ({ ...cur, [f.apiName]: next }))} />
             </label>
           ))}
           <div className="flex flex-col gap-1">

@@ -8,12 +8,13 @@
  */
 import { useCallback, useMemo, useState } from "react";
 import { addRereads, afterReread, nextExpiry, type Reread } from "./pending-edits.ts";
+import type { ViewerClient } from "@/lib/viewer-session";
 import { useDueReads } from "./use-due-reads.ts";
 
 /** A read of the record's row: its version, and the register's own while the register trails it. */
 export type SettledRow = { version: number; registerVersion?: number };
 
-export function useSettledRead<R extends { row: SettledRow | null }>(key: string, read: () => Promise<R>, show: (read: R) => void) {
+export function useSettledRead<R extends { row: SettledRow | null }>(key: string, read: (client: ViewerClient) => Promise<R>, show: (read: R) => void) {
   const [held, setHeld] = useState<{ key: string; rereads: Reread[] }>({ key, rereads: [] });
   const rereads = useMemo(() => (held.key === key ? held.rereads : []), [held, key]);
   const settle = useCallback((forKey: string, next: (r: Reread[]) => Reread[]) =>

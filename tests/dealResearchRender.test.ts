@@ -6,6 +6,7 @@ import { runInNewContext } from "node:vm";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import { recordViewer } from "./helpers/record-viewer.ts";
 
 const require = createRequire(import.meta.url);
 const empty = () => null;
@@ -20,11 +21,12 @@ function render() {
   const stubs: Record<string, unknown> = {
     react: { ...require("react"), useState: (initial: unknown) => [state++ === 0 ? { ...data, members } : initial, empty] },
     "next/link": { default: ({ children }: { children: ReactNode }) => createElement("a", null, children) },
-    "convex/react": { useAction: () => empty, useQuery: () => undefined },
+    "convex/react": { useQuery: () => undefined },
+    "@/components/shell/viewer-session": recordViewer(),
     "../../../convex/_generated/api": { api: { dealCommittee: {}, customObjects: {} } },
     "../../../convex/lib/committee": { DEAL_ROLES: ["champion"], ROLE_LABEL: { champion: "Champion" } },
     "@/components/crm/deal-committee": { DealCommittee: empty },
-    "@/lib/toast": { toast: { error: empty } },
+    "@/lib/viewer-toast": { viewerToast: () => ({ error: assert.fail }) },
     "@/lib/utils": { getErrorMessage: String },
     "@/components/ui/select": { SelectField: ({ options, value, disabled, "aria-label": label }: { options: { value: string; label: ReactNode }[]; value: string; disabled?: boolean; "aria-label"?: string }) => createElement("button", { type: "button", role: "combobox", "aria-label": label, disabled }, options.find((o) => o.value === value)?.label) },
     "./lookup-field": { RecordPicker: empty, recordHref: (_: string, id: string) => `/contact/${id}` },

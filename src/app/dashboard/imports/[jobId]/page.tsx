@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useAction, useMutation, useQuery } from "convex/react";
 import { Inbox, Loader2 } from "lucide-react";
 import { api } from "../../../../../convex/_generated/api";
@@ -17,6 +17,9 @@ import { toast } from "@/lib/toast";
 import { getErrorMessage } from "@/lib/utils";
 import { SafeExternalLink } from "@/components/ui/safe-external-link";
 import { useConfirm } from "@/components/ui/confirm-dialog";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { useCurrentVisit } from "@/lib/use-current-visit";
+import { viewerToast } from "@/lib/viewer-toast";
 
 const FACETS: Array<{ dim: FacetDim; label: string; of: "contacts" | "accounts" }> = [
   { dim: "seniority", label: "Seniority", of: "contacts" },
@@ -47,7 +50,8 @@ export default function StagedRunPage() {
   const [busy, setBusy] = useState(false);
   const [view, setView] = useState<"contact" | "account">("contact");
   const approve = useMutation(api.staging.approve);
-  const discard = useMutation(api.staging.discard);
+  const session = useViewerSession();
+  const current = useCurrentVisit(session, usePathname(), useSearchParams().toString());
   const [confirmDialog, ask] = useConfirm();
   const router = useRouter();
   // Keywords and "only companies with a kept contact" aren't in the run's cells: count them over the records, and use those cells instead.
@@ -121,14 +125,19 @@ export default function StagedRunPage() {
   }
   async function onDiscard() {
     if (!(await ask({ title: "Discard this run?", description: "Nothing from it will be added.", confirmLabel: "Discard run", destructive: true }))) return;
+    if (!current()) return;
     setBusy(true);
-    try {
-      await discard({ jobId: jobId as Id<"backgroundJobs"> });
-      router.push("/dashboard/contacts");
-    } catch (cause) {
-      toast.error(getErrorMessage(cause));
-      setBusy(false);
-    }
+    await session.run(
+      (client) => client.mutation(api.staging.discard, { jobId: jobId as Id<"backgroundJobs"> }),
+      () => {
+        if (current()) router.push("/dashboard/contacts");
+        else setBusy(false);
+      },
+      (cause) => {
+        setBusy(false);
+        void viewerToast(session).error(getErrorMessage(cause));
+      },
+    );
   }
 
   const reviewable = run.state === "ready" || run.state === "collecting";

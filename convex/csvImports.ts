@@ -21,17 +21,19 @@ import { autoCompanyError, importWriteError, requireImportAccess } from "./lib/c
 import { accessFor } from "./permissions";
 import { markOnboardingStep } from "./onboarding";
 import { clientFor } from "./records";
-import { partyStores, partySyncHasBudget } from "./canon";
+import { partyStores, partySyncHasBudget, survivorOf } from "./canon";
 import { insertDeal, saveDealEdit } from "./deals";
 import { setDealRoles } from "./dealCommittee";
 import { edgeStore } from "./associations";
 import { loadDef } from "./objects";
 import { orgPipelines } from "./pipelines";
-import { planDealCreate } from "./lib/pipelines";
+import { planDealCreate, withStageOutcome, type Pipeline } from "./lib/pipelines";
+import { mayWrite, type OwnershipOverride } from "./lib/canon/gate";
 import type { ScalarFactValue as FactValue } from "./lib/canon/policy";
-import { normalizeDomain, normalizeEmail } from "./lib/canon/identity";
+import { ID, normalizeDomain, normalizeEmail } from "./lib/canon/identity";
 import { findEntity } from "./lib/canon/ledger";
-import { mergedAwayEntity } from "./lib/mergedAway";
+import { referenceErrors } from "./lib/recordReferences";
+import { mergedAwayEntity, mergedAwayMessage } from "./lib/mergedAway";
 import { resubmitUnprocessed, syncPartyBatch, type PartyObject, type PartyValues, type RecordAccountSnapshot, type RecordContactSnapshot } from "./lib/canon/partyLedger";
 import {
   autoMap, cellDomain, classify, classifyDeals, companyCells, dealCreateInput, importColumns, importIdOf, importKeys, IMPORT_ROWS_MAX, matchCompanies,
@@ -43,8 +45,8 @@ import {
   ACTIVITY, autoMapRecord, classifyRecords, isActivityObject, isRecordObject, readRecordRows, recordColumns, recordKeys,
   type Column, type DealRef, type RecordDefs, type RecordOutcome,
 } from "./lib/objects/csvRecords";
-import { ACTIVITY_OBJECTS } from "./lib/activities";
-import { applyEdgeCommand } from "./lib/objects/associations";
+import { ACTIVITY_OBJECTS, targetObjectOf } from "./lib/activities";
+import { applyEdgeCommand, EDGES_PER_RECORD_MAX } from "./lib/objects/associations";
 import { save, type SaveCommand, type SaveContext } from "./lib/objects/write";
 import type { RegisterListRow } from "./lib/objects/listSpec";
 import { allValuesOf, resolveObjectDef, STANDARD_OBJECTS, type DealRole, type OrgObjectExtension, type ResolvedObjectDef, type StandardObjectName } from "./lib/objects/registry";
@@ -91,7 +93,7 @@ function canImportDeals(actor: { role: string; capabilities?: readonly string[] 
   return can(actor, "deals.write") && (may(access, "deal", "create") || may(access, "deal", "edit"));
 }
 
-async function requireImporter(ctx: QueryCtx, object: string, scope?: ImportScope) {
+async function requireImporter(ctx: QueryCtx, object: string | undefined, scope?: ImportScope) {
   if (!scope) {
     const user = await requireUser(ctx);
     scope = { orgId: user.orgId, userId: user._id };
@@ -113,12 +115,26 @@ export const permissions = query({
   },
 });
 
+type ImportRights = { access: Access; ownership: readonly OwnershipOverride[] };
+
+async function importRights(ctx: QueryCtx, object: string, scope?: ImportScope): Promise<ImportScope & ImportRights> {
+  const { actor, access } = await requireImporter(ctx, object, scope);
+  const ownership = object === "contact" || object === "account" || object === "deal" ? await importOwnership(ctx, actor.orgId) : [];
+  return { orgId: actor.orgId, userId: actor._id, access, ownership };
+}
+
+async function importOwnership(ctx: QueryCtx, orgId: Id<"organizations">): Promise<OwnershipOverride[]> {
+  // Reserve the rest of the transaction for matching and saving the batch. Never authorize from a truncated result.
+  const limit = 2000;
+  const rules = await ctx.db.query("canonFieldOwnership").withIndex("by_orgId", q => q.eq("orgId", orgId)).take(limit + 1);
+  if (rules.length > limit) throw new ConvexError("Too many field ownership rules to verify this import.");
+  return rules.filter(r => r.sourceKind === "import").map(({ sourceKind, attribute, allowed, entityType }) =>
+    ({ sourceKind, attribute, allowed, entityType: entityType ?? "opportunity" }));
+}
+
 export const importer = internalQuery({
   args: { object: objectArg, scope: v.optional(importScope) },
-  handler: async (ctx, { object, scope }): Promise<ImportScope & { access: Access }> => {
-    const { actor, access } = await requireImporter(ctx, object, scope);
-    return { orgId: actor.orgId, userId: actor._id, access };
-  },
+  handler: (ctx, { object, scope }) => importRights(ctx, object, scope),
 });
 
 /** The org's extension of the object (custom fields, its own picklist options). */
@@ -213,6 +229,79 @@ export const rowsSeen = internalQuery({
   },
 });
 
+const partyKey = v.object({
+  row: v.number(), key: v.union(v.string(), v.null()), aliases: v.array(v.string()),
+  recordId: v.optional(v.string()), stream: v.optional(v.string()),
+});
+type PartyKey = typeof partyKey.type;
+const changedParty = "The register and ledger identify different records. Wait for the record list to update and retry.";
+const sharedAddress = "Different people in this file use the same email. Check Email and Additional Emails.";
+
+function partyKeyOf(object: PartyObject, row: { row: number; key: string | null; values: PartyValues }, match?: Pick<ImportMatch, "recordId" | "stream">): PartyKey {
+  const aliases = object === "contact" ? allValuesOf(null, row.values.additionalEmails).map(normalizeEmail) : [];
+  return { row: row.row, key: row.key, aliases, ...(match && { recordId: match.recordId }), ...(match?.stream && { stream: match.stream }) };
+}
+
+/** One row must not claim an email that a later row would then use to select a different person. */
+function competingEmails(rows: readonly PartyKey[]) {
+  const holders = new Map<string, PartyKey>();
+  const conflicts = new Set<number>();
+  for (const row of rows) {
+    for (const email of [row.key, ...row.aliases]) {
+      if (!email) continue;
+      const previous = holders.get(email);
+      if (!previous) holders.set(email, row);
+      else if (previous.row !== row.row && (!row.key || previous.key !== row.key) && (!row.recordId || previous.recordId !== row.recordId)) {
+        conflicts.add(previous.row);
+        conflicts.add(row.row);
+      }
+    }
+  }
+  return conflicts;
+}
+
+/** Confirm that the register row and the submitted addresses all agree with the writer's live identity. */
+async function partyIdentity(ctx: QueryCtx, orgId: Id<"organizations">, object: PartyObject, importId: string, row: PartyKey) {
+  const lookup = {
+    async findEntityByExternalId(_org: string, provider: string, id: string) {
+      const found = await ctx.db.query("canonExternalIds").withIndex("by_orgId_provider_externalId", q =>
+        q.eq("orgId", orgId).eq("provider", provider).eq("externalId", id)).first();
+      return found ? survivorOf(ctx, found.entityId) : null;
+    },
+    async findEntityByProjection(_org: string, id: string) {
+      const found = await ctx.db.query("canonEntities").withIndex("by_orgId_projectionId", q =>
+        q.eq("orgId", orgId).eq("projectionId", id)).first();
+      return found ? survivorOf(ctx, found._id) : null;
+    },
+  };
+  const holder = row.stream && row.key
+    ? await lookup.findEntityByExternalId(orgId, object === "contact" ? ID.email : ID.domain, row.key)
+    : await findEntity(lookup, { orgId, ...importRowIdentity(object, importId, { ...row, kind: "create", values: {} }) });
+  let stream: string | null = row.stream ?? holder;
+  if (row.recordId && !row.stream) {
+    const provider = object === "contact" ? ID.recordContact : ID.recordAccount;
+    stream = await lookup.findEntityByExternalId(orgId, provider, row.recordId)
+      ?? await lookup.findEntityByProjection(orgId, row.recordId);
+  }
+  if (holder && holder !== stream) return { stream, conflict: true };
+  for (const alias of row.aliases) {
+    const other = await lookup.findEntityByExternalId(orgId, ID.email, alias);
+    if (other && other !== stream) return { stream, conflict: true };
+  }
+  return { stream, conflict: false };
+}
+
+export const existingParties = internalQuery({
+  args: { orgId: v.id("organizations"), object: partyArg, importId: v.string(), rows: v.array(partyKey) },
+  handler: async (ctx, { orgId, object, importId, rows }): Promise<{ edits: number[]; conflicts: number[] }> => {
+    const matches = await Promise.all(rows.map(row => partyIdentity(ctx, orgId, object, importId, row)));
+    return {
+      edits: rows.filter((row, i) => !row.recordId && matches[i].stream).map(row => row.row),
+      conflicts: rows.filter((_, i) => matches[i].conflict).map(row => row.row),
+    };
+  },
+});
+
 /** An import's progress and, once it ends, what it did: the job `start` returned, in the caller's workspace. */
 export const job = query({
   args: { jobId: v.id("backgroundJobs"), storageId: v.optional(v.id("_storage")) },
@@ -286,17 +375,55 @@ function snapshotOf(object: PartyObject, r: RegisterListRow): RecordAccountSnaps
   };
 }
 
+/** One value can match several rows. Don't miss a conflicting alias or a company name on the next page. */
+async function matchingRows(client: RecordClient, ws: string, object: PartyObject, field: string, value: readonly string[]) {
+  const rows: RegisterListRow[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await client.listRegister(ws, object, { filter: [{ field, op: "in", value }], limit: 200, cursor });
+    rows.push(...page.rows);
+    cursor = page.nextCursor ?? undefined;
+  } while (cursor);
+  return rows;
+}
+
+/** Resolve both IDs. A ledger-created party can merge before the register stops listing its old ID. */
+async function registerTargets(client: RecordClient, ws: string, ids: string[]) {
+  const visible = new Map<string, string | null>();
+  const distinct = [...new Set(ids)];
+  for (const object of ["account", "contact"] as const) {
+    const targets = distinct.filter(id => targetObjectOf(id) === object);
+    for (let i = 0; i < targets.length; i += LOOKUP_BATCH) {
+      const value = targets.slice(i, i + LOOKUP_BATCH);
+      const page = await client.listRegister(ws, object, { filter: [{ field: "id", op: "in", value }], limit: value.length });
+      for (const row of page.rows) visible.set(row.id, row.stream);
+    }
+  }
+  return visible;
+}
+
 /** The register rows the keys name: accounts by domain, contacts by email. */
-async function lookupMatches(client: RecordClient, ws: string, object: PartyObject, keys: readonly string[]): Promise<Map<string, ImportMatch>> {
+async function lookupMatches(client: RecordClient, ws: string, object: PartyObject, keys: readonly string[], ambiguous?: Set<string>): Promise<Map<string, ImportMatch>> {
   const field = object === "account" ? "domain" : "email";
   const out = new Map<string, ImportMatch>();
   for (let i = 0; i < keys.length; i += LOOKUP_BATCH) {
-    const page = await client.listRegister(ws, object, { filter: [{ field, op: "in", value: keys.slice(i, i + LOOKUP_BATCH) }], limit: 200 });
-    for (const r of page.rows) {
+    const rows = await matchingRows(client, ws, object, field, keys.slice(i, i + LOOKUP_BATCH));
+    for (const r of rows) {
       const raw = String(r.values[field] ?? "");
       // A person is found by any of their emails (record service 1.28.0): each one names them.
       const keys = object === "account" ? [normalizeDomain(raw)] : allValuesOf(raw, r.values.additionalEmails).map(normalizeEmail);
-      for (const key of keys) if (key && !out.has(key)) out.set(key, { recordId: r.id, stream: r.stream, snapshot: snapshotOf(object, r) });
+      for (const key of keys) {
+        if (!key) continue;
+        const previous = out.get(key);
+        if (previous && previous.recordId !== r.id && ambiguous) {
+          const exact = key === normalizeEmail(raw);
+          const wasExact = "email" in previous.snapshot && key === normalizeEmail(previous.snapshot.email ?? "");
+          if (exact === wasExact) ambiguous.add(key);
+          if (!exact || wasExact) continue;
+          ambiguous.delete(key);
+        } else if (previous) continue;
+        out.set(key, { recordId: r.id, stream: r.stream, snapshot: snapshotOf(object, r) });
+      }
     }
   }
   return out;
@@ -308,8 +435,8 @@ export async function lookupCompanies(client: RecordClient, ws: string, cells: r
   const domains = [...new Set(cells.flatMap((c) => cellDomain(c) ?? []))];
   for (const [field, values] of [["domain", domains], ["name", cells]] as const) {
     for (let i = 0; i < values.length; i += COMPANY_LOOKUP_BATCH) {
-      const page = await client.listRegister(ws, "account", { filter: [{ field, op: "in", value: values.slice(i, i + COMPANY_LOOKUP_BATCH) }], limit: 200 });
-      for (const r of page.rows) out.set(r.id, { id: r.id, name: String(r.values.name ?? r.title ?? ""), domain: String(r.values.domain ?? "") });
+      const rows = await matchingRows(client, ws, "account", field, values.slice(i, i + COMPANY_LOOKUP_BATCH));
+      for (const r of rows) out.set(r.id, { id: r.id, stream: r.stream, name: String(r.values.name ?? r.title ?? ""), domain: String(r.values.domain ?? "") });
     }
   }
   return [...out.values()];
@@ -328,7 +455,9 @@ async function lookupDeals(ctx: ActionCtx, orgId: Id<"organizations">, names: re
 
 /** The register contacts the (lowercased) emails name, by email. */
 async function lookupPeople(client: RecordClient, ws: string, emails: readonly string[]): Promise<Map<string, string>> {
-  const found = emails.length ? await lookupMatches(client, ws, "contact", emails) : new Map<string, ImportMatch>();
+  const ambiguous = new Set<string>();
+  const found = await lookupMatches(client, ws, "contact", emails, ambiguous);
+  for (const email of ambiguous) found.delete(email);
   return new Map([...found].map(([email, m]) => [email, m.recordId]));
 }
 
@@ -341,8 +470,8 @@ async function lookupSeen(ctx: ActionCtx, orgId: Id<"organizations">, provider: 
 
 type PlanBase = { columns: Column[]; header: string[]; mapping: ImportMapping; importId: string };
 type Plan = PlanBase & (
-  | { object: PartyObject; def: ResolvedObjectDef; outcomes: RowOutcome[] }
-  | { object: "deal"; def: ResolvedObjectDef; outcomes: DealOutcome[]; unavailable: string[] }
+  | { object: PartyObject; def: ResolvedObjectDef; outcomes: RowOutcome[]; companyStreams: Map<string, string> }
+  | { object: "deal"; def: ResolvedObjectDef; outcomes: DealOutcome[]; unavailable: string[]; pipelines: readonly Pipeline[]; invitations: Map<string, OwnerRequest> }
   | { object: "records"; name: string; outcomes: RecordOutcome[] }
 );
 type PlanArgs = {
@@ -353,6 +482,7 @@ type PlanArgs = {
   allowUntargeted?: boolean;
   /** Skip a deal row whose Owner cell names no member (else the importer owns it). */
   skipUnknownOwners?: boolean;
+  addOwners?: string[];
   /** A deal Stage cell (lower-cased) to the stage it imports as: a stage no pipeline has, mapped in the review step. */
   stageMap?: Record<string, string>;
 };
@@ -416,9 +546,40 @@ async function planFile(ctx: ActionCtx, a: PlanArgs): Promise<Plan> {
   const mapping = a.mapping ?? autoMap(target.kind === "deal" ? "deal" : target.object, def, header);
   fit(columns, mapping);
   const pipelines = target.kind === "deal" ? await ctx.runQuery(internal.csvImports.pipelinesOf, { orgId: a.orgId }) : [];
-  const read = readRows(target.kind === "deal" ? "deal" : target.object, def, mapping, records, pipelines, a.stageMap);
+  let read = readRows(target.kind === "deal" ? "deal" : target.object, def, mapping, records, pipelines, a.stageMap);
+  const contact = target.kind === "party" && target.object === "contact";
+  const ambiguous = new Set<string>();
+  let matches = new Map<string, ImportMatch>();
+  const again = new Set<number>();
+  if (target.kind === "party") {
+    const keys = read.flatMap(r => r.kind === "read" ? [partyKeyOf(target.object, r)] : []);
+    const names = new Set(keys.flatMap(r => r.key ? [r.key, ...r.aliases] : r.aliases));
+    matches = await lookupMatches(client, a.orgId, target.object, [...names], contact ? ambiguous : undefined);
+    const conflicts = new Set<number>();
+    for (const row of keys) {
+      const match = row.key && matches.get(row.key);
+      if (match) {
+        row.recordId = match.recordId;
+        if (match.stream) row.stream = match.stream;
+      }
+      if (row.aliases.some(email => ambiguous.has(email) || (matches.has(email) && matches.get(email)?.recordId !== row.recordId))) conflicts.add(row.row);
+    }
+    const shared = contact ? competingEmails(keys) : new Set<number>();
+    for (const rows of batchesByCost(keys, row => 1 + row.aliases.length, SEEN_BATCH)) {
+      const found = await ctx.runQuery(internal.csvImports.existingParties, { orgId: a.orgId, object: target.object, importId, rows });
+      for (const row of found.edits) again.add(row);
+      for (const row of found.conflicts) conflicts.add(row);
+    }
+    if (conflicts.size || shared.size) read = read.map(r => {
+      const message = shared.has(r.row) ? sharedAddress : conflicts.has(r.row) ? changedParty : null;
+      return message ? { kind: "error", row: r.row, errors: [{ field: contact ? "email" : "domain", message }] } : r;
+    });
+  }
+  if (ambiguous.size) read = read.map(r => r.kind === "read" && r.key && ambiguous.has(r.key)
+    ? { kind: "error", row: r.row, errors: [{ field: "email", message: "More than one person has this email" }] } : r);
   const cells = companyCells(read);
-  const companies = matchCompanies(cells, cells.length ? await lookupCompanies(client, a.orgId, cells) : [], a.createCompanies ?? false);
+  const accounts = cells.length ? await lookupCompanies(client, a.orgId, cells) : [];
+  const companies = matchCompanies(cells, accounts, a.createCompanies ?? false);
   const base = { columns, header, mapping, importId, def };
   if (target.kind === "deal") {
     const refs = ownerCells(read);
@@ -426,36 +587,103 @@ async function planFile(ctx: ActionCtx, a: PlanArgs): Promise<Plan> {
       lookupDeals(ctx, a.orgId, importKeys(read)), lookupPeople(client, a.orgId, personEmails(read)),
       refs.length ? ctx.runQuery(internal.csvImports.membersByRef, { orgId: a.orgId, refs }) : { matches: [], unavailable: [] },
     ]);
-    return { ...base, object: "deal", unavailable: owners.unavailable, outcomes: classifyDeals(read, deals, companies, pipelines, mapping.includes("company"), def, people, new Map(owners.matches.map((o) => [o.ref, o.userId])), a.skipUnknownOwners ?? false) };
+    return { ...base, object: "deal", pipelines, invitations: new Map(), unavailable: owners.unavailable, outcomes: classifyDeals(read, deals, companies, pipelines, mapping.includes("company"), def, people, new Map(owners.matches.map((o) => [o.ref, o.userId])), a.skipUnknownOwners ?? false) };
   }
-  const matches = await lookupMatches(client, a.orgId, target.object, importKeys(read));
-  // A row with no key is found again by its file row: an earlier run of this file already wrote it.
-  const keyless = read.flatMap((r) => (r.kind === "read" && !r.key ? [r.row] : []));
-  const again = new Set(keyless.length ? await lookupSeen(ctx, a.orgId, `csv:${importId}`, keyless) : []);
-  return { ...base, object: target.object, outcomes: classify(target.object, def, read, matches, companies, again) };
+  const companyStreams = new Map(accounts.flatMap(c => c.stream ? [[c.id, c.stream] as const] : []));
+  return { ...base, object: target.object, companyStreams, outcomes: classify(target.object, def, read, matches, companies, again) };
+}
+
+/** A register row can outlive its ledger record until projection. Check the named ID and any known stream. */
+async function unavailableParty(ctx: QueryCtx, orgId: Id<"organizations">, object: PartyObject, ids: readonly string[]): Promise<string | null> {
+  for (const id of new Set(ids)) {
+    const streamId = ctx.db.normalizeId("canonEntities", id);
+    if (!streamId) {
+      if (!id.startsWith(object === "account" ? "acc_" : "con_")) return "The matched record is no longer available";
+      if (await mergedAwayEntity(ctx, orgId, object, id)) return mergedAwayMessage(id);
+      continue;
+    }
+    const entity = await ctx.db.get(streamId);
+    if (!entity || entity.orgId !== orgId || entity.entityType !== object) return "The matched record is no longer available";
+    if (entity.mergedInto) return mergedAwayMessage(id);
+    const row = await ctx.db.query("recordRows").withIndex("by_orgId_streamId", q => q.eq("orgId", orgId).eq("streamId", streamId)).unique();
+    if (row && row.lifecycle.status !== "active") return "The matched record is no longer active";
+  }
+  return null;
+}
+
+// The ledger can accept a subset of a source's values. Refuse a denied CSV row before claiming any IDs.
+function ownershipError(rights: ImportRights, object: PartyObject | "opportunity", fields: string[]): string | null {
+  const denied = fields.find(field => !mayWrite("import", field, rights.ownership, object));
+  return denied ? `This workspace does not allow imports to write ${object}.${denied}` : null;
+}
+
+const linkError = (rights: ImportRights) => importWriteError(rights.access, "contact", "edit", ["accountId"])
+  ?? ownershipError(rights, "contact", ["accountId"]);
+const autoError = (rights: ImportRights, cell: string) => autoCompanyError(rights.access, cell)
+  ?? ownershipError(rights, "account", cellDomain(cell) ? ["name", "domain"] : ["name"]);
+
+function partyWriteError(rights: ImportRights, object: PartyObject, row: Extract<RowOutcome, { kind: "create" | "update" }>) {
+  const fields = Object.keys(row.values);
+  const message = importWriteError(rights.access, object, row.kind === "update" || row.again ? "edit" : "create", fields)
+    ?? ownershipError(rights, object, fields);
+  if (message || (!row.company && !row.links?.length)) return message;
+  const denied = linkError(rights);
+  if (denied) return denied;
+  const targets = partyCompanies(row);
+  const keys = targets.map(t => t.kind === "linked" ? t.companyId : cellDomain(t.cell) ?? t.cell);
+  if (new Set(keys).size > EDGES_PER_RECORD_MAX) return `A contact can have at most ${EDGES_PER_RECORD_MAX} companies`;
+  for (const link of targets) {
+    if (link.kind !== "created") continue;
+    const error = autoError(rights, link.cell);
+    if (error) return error;
+  }
+  return null;
+}
+
+function recordWriteError(access: Access, row: { object: string; values: object; createdAt: number | null }, edit: boolean) {
+  const fields = Object.keys(row.values);
+  if (!edit && row.createdAt !== null) fields.push("createdAt");
+  return importWriteError(access, row.object, edit ? "edit" : "create", fields);
 }
 
 async function planImport(ctx: ActionCtx, args: Omit<PlanArgs, "orgId">, scope?: ImportScope): Promise<Plan> {
-  const { orgId, access } = await ctx.runQuery(internal.csvImports.importer, { object: args.object, scope });
-  // Matching reads the whole register through clientFor, even for a preview.
-  refuseNarrowed(access, "a CSV import, which matches every record");
-  const plan = await planFile(ctx, { ...args, orgId });
+  const actor = { object: args.object, scope };
+  // Matching reads the entire register, even for a preview. Recheck access after the potentially long read.
+  const initial = await ctx.runQuery(internal.csvImports.importer, actor);
+  refuseNarrowed(initial.access, "a CSV import, which matches every record");
+  const plan = await planFile(ctx, { ...args, orgId: initial.orgId });
+  const rights = await ctx.runQuery(internal.csvImports.importer, actor);
+  const { orgId, userId, access } = rights;
+  if (orgId !== initial.orgId || userId !== initial.userId) throw new ConvexError("The importing member changed. Review the file again.");
+  const checked = <T extends { row: number }>(row: T, message: string | null) =>
+    message ? { kind: "error" as const, row: row.row, errors: [{ field: "permission", message }] } : row;
   if (plan.object === "deal") {
+    const { pipelines } = plan;
+    const unavailable = new Set(plan.unavailable);
+    const approved = new Set(args.addOwners);
     plan.outcomes = plan.outcomes.map(row => {
       if (row.kind !== "create" && row.kind !== "update") return row;
-      const message = dealWriteError(access, row);
-      return message ? { kind: "error", row: row.row, errors: [{ field: "permission", message }] } : row;
+      const email = row.ownerMiss && MEMBER_EMAIL.test(row.ownerMiss) ? normalizeEmail(row.ownerMiss) : null;
+      const create = row.company?.kind === "created" ? row.company.cell : undefined;
+      const input = dealWire(row, row.company?.kind === "linked" ? row.company.companyId : null);
+      const denied = dealWriteError(rights, pipelines, input, create);
+      if (denied || !email || unavailable.has(email)) return checked(row, denied);
+      const assignment = dealWriteError(rights, pipelines, input, create, true);
+      if (!assignment) plan.invitations.set(email, { email, input, ...(create ? { create } : {}) });
+      return checked(row, approved.has(email) ? assignment : null);
     });
+  } else if (plan.object === "records") {
+    plan.outcomes = plan.outcomes.map(row => row.kind === "create" ? checked(row, recordWriteError(access, row, !!row.again)) : row);
+  } else {
+    const object = plan.object;
+    plan.outcomes = plan.outcomes.map(row => row.kind === "create" || row.kind === "update" ? checked(row, partyWriteError(rights, object, row)) : row);
   }
   return plan;
 }
 
 function newOwnerEmails(plan: Plan): string[] {
   if (plan.object !== "deal") return [];
-  const unavailable = new Set(plan.unavailable);
-  return [...new Set(plan.outcomes.flatMap((o) =>
-    (o.kind === "create" || o.kind === "update") && o.ownerMiss && MEMBER_EMAIL.test(o.ownerMiss) && !unavailable.has(normalizeEmail(o.ownerMiss))
-      ? [normalizeEmail(o.ownerMiss)] : []))];
+  return [...plan.invitations.keys()];
 }
 
 /** The file's columns, their mapping (auto-matched when none is given), and what the import would do. Nothing is written. */
@@ -519,15 +747,44 @@ export const enqueue = internalMutation({
   },
 });
 
+const matchArg = v.object({ recordId: v.string(), stream: v.union(v.string(), v.null()), snapshot: v.record(v.string(), v.union(v.string(), v.number())) });
+const values = v.record(v.string(), fieldValue);
+const linkCheck = v.optional(v.object({ targets: v.array(v.string()), streams: v.array(v.string()) }));
+const writeRow = v.union(
+  v.object({ kind: v.literal("create"), row: v.number(), key: v.union(v.string(), v.null()), values, link: linkCheck }),
+  v.object({ kind: v.literal("update"), row: v.number(), key: v.string(), values, match: matchArg, link: linkCheck }),
+);
+const dealValues = v.record(v.string(), v.union(v.string(), v.number(), v.boolean(), v.null()));
+const companyArg = v.union(v.string(), v.null());
+// `ownerId`: the member the row's Owner cell names (a new deal is the importer's without one). `columns`: values the
+// deals row holds and the ledger doesn't (DealColumns), written on the row.
+const dealColumns = v.optional(v.object({
+  revenueType: v.optional(v.union(v.literal("one_time"), v.literal("recurring"))), contractLengthMonths: v.optional(v.number()), products: v.optional(v.array(v.string())),
+}));
+const dealRow = v.union(
+  v.object({ kind: v.literal("create"), row: v.number(), values: dealValues, companyId: companyArg, ownerId: v.optional(v.string()), columns: dealColumns, hasMembers: v.optional(v.boolean()) }),
+  v.object({ kind: v.literal("update"), row: v.number(), values: dealValues, companyId: companyArg, dealId: v.string(), ownerId: v.optional(v.string()), columns: dealColumns }),
+);
+type DealRow = typeof dealRow.type;
+type Tally = { created: number; updated: number; unchanged: number; failed: Array<{ row: number; message: string }> };
+
+const ownerRequest = v.object({ email: v.string(), input: dealRow, create: v.optional(v.string()) });
+type OwnerRequest = typeof ownerRequest.type;
+
 export const resolveOwners = internalMutation({
-  args: { orgId: v.id("organizations"), userId: v.id("users"), emails: v.array(v.string()),
+  args: { orgId: v.id("organizations"), userId: v.id("users"), requests: v.array(ownerRequest),
     jobId: v.id("backgroundJobs"), offset: v.number(), total: v.number(), previouslyAdded: v.number(),
   },
   handler: async (ctx, a) => {
-    const { actor } = await requireImporter(ctx, "deal", a);
+    const { actor, access } = await requireImporter(ctx, "deal", a);
     if (!can(actor, "members.manage")) throw new ConvexError(refusal("members.manage"));
+    const rights = { access, ownership: await importOwnership(ctx, a.orgId) };
+    const pipelines = await orgPipelines(ctx, a.orgId);
     const resolved = [];
-    for (const email of new Set(a.emails.map(normalizeEmail))) {
+    for (const request of a.requests) {
+      const message = dealWriteError(rights, pipelines, request.input, request.create, true);
+      if (message) throw new ConvexError(message);
+      const email = normalizeEmail(request.email);
       const existing = await ctx.db.query("users").withIndex("by_orgId_email", q => q.eq("orgId", a.orgId).eq("email", email)).take(2);
       if (existing.length) {
         if (existing.length !== 1 || !await userBelongsToOrg(ctx, existing[0], a.orgId)) {
@@ -549,73 +806,164 @@ export const resolveOwners = internalMutation({
   },
 });
 
-const matchArg = v.object({ recordId: v.string(), stream: v.union(v.string(), v.null()), snapshot: v.record(v.string(), v.union(v.string(), v.number())) });
-const values = v.record(v.string(), fieldValue);
-const writeRow = v.union(
-  v.object({ kind: v.literal("create"), row: v.number(), key: v.union(v.string(), v.null()), values }),
-  v.object({ kind: v.literal("update"), row: v.number(), key: v.string(), values, match: matchArg }),
-);
-const dealValues = v.record(v.string(), v.union(v.string(), v.number(), v.boolean(), v.null()));
-const companyArg = v.union(v.string(), v.null());
-// `ownerId`: the member the row's Owner cell names (a new deal is the importer's without one). `columns`: values the
-// deals row holds and the ledger doesn't (DealColumns), written on the row.
-const dealColumns = v.optional(v.object({
-  revenueType: v.optional(v.union(v.literal("one_time"), v.literal("recurring"))), contractLengthMonths: v.optional(v.number()), products: v.optional(v.array(v.string())),
-}));
-const dealRow = v.union(
-  v.object({ kind: v.literal("create"), row: v.number(), values: dealValues, companyId: companyArg, ownerId: v.optional(v.string()), columns: dealColumns, hasMembers: v.optional(v.boolean()) }),
-  v.object({ kind: v.literal("update"), row: v.number(), values: dealValues, companyId: companyArg, dealId: v.string(), ownerId: v.optional(v.string()), columns: dealColumns }),
-);
-type DealRow = typeof dealRow.type;
-type Tally = { created: number; updated: number; unchanged: number; failed: Array<{ row: number; message: string }> };
-
-function dealWriteError(access: Access, row: DealRow | Extract<DealOutcome, { kind: "create" | "update" }>): string | null {
-  // Name and company identify a match. The writer verifies them against the live deal and never writes them back.
-  const fields = Object.keys(row.values).filter(key => row.kind === "create" || key !== "name");
+function dealWriteError(rights: ImportRights, pipelines: readonly Pipeline[], row: DealRow, createCompany?: string, assignOwner = false): string | null {
+  const { access } = rights;
+  // Name and company are match keys, never edited. Roles govern explicit inputs. Ownership also governs defaults.
+  const fields = Object.keys(row.values).filter(key => row.kind === "create" || (key !== "name" && key !== "companyId"));
   fields.push(...Object.keys(row.columns ?? {}));
-  if (row.ownerId) fields.push("ownerId");
+  if (row.ownerId || assignOwner) fields.push("ownerId");
   if (row.kind === "create") {
-    if ("company" in row ? row.company : row.companyId) fields.push("companyId");
-    const linksPeople = "company" in row ? row.members?.length : row.hasMembers;
-    if (linksPeople && !may(access, "deal", "edit")) return "Your role cannot add people to deals";
+    if (createCompany || row.companyId) fields.push("companyId");
+    if (row.hasMembers && !may(access, "deal", "edit")) return "Your role cannot add people to deals";
   }
-  const error = importWriteError(access, "deal", row.kind === "create" ? "create" : "edit", fields);
-  if (error) return error;
-  return "company" in row && row.company?.kind === "created" ? autoCompanyError(access, row.company.cell) : null;
+  const denied = importWriteError(access, "deal", row.kind === "create" ? "create" : "edit", fields)
+    ?? (createCompany ? autoError(rights, createCompany) : null);
+  if (denied) return denied;
+  if (row.kind === "create") {
+    const plan = planDealCreate(pipelines, dealCreateInput(row.values, row.columns));
+    if (!plan.ok) return plan.error;
+    fields.push(...Object.keys(plan.deal), "ownerId", "revenueType");
+  } else {
+    const edited = { ...row.values };
+    delete edited.name;
+    delete edited.companyId;
+    fields.push(...Object.keys(withStageOutcome(pipelines, edited)));
+  }
+  return ownershipError(rights, "opportunity", fields);
 }
+
+async function dealOwner(ctx: QueryCtx, orgId: Id<"organizations">, id: string) {
+  const ownerId = ctx.db.normalizeId("users", id);
+  const owner = ownerId && await ctx.db.get(ownerId);
+  return owner && await userBelongsToOrg(ctx, owner, orgId) ? owner : null;
+}
+
+const departedOwner = "The deal's owner is no longer a member of this workspace";
 
 /** A deal row's values as the deal ledger takes them (no deal import field holds a list). */
 const factValues = (values: PartyValues): Record<string, FactValue> =>
   Object.fromEntries(Object.entries(values).flatMap(([k, val]) => (typeof val === "object" && val !== null ? [] : [[k, val]])));
 
-/** A company or person row as writeBatch takes it: list values copied out of their frozen arrays. */
-function wire(w: ImportWrite): typeof writeRow.type {
-  const values = toStored(w.values);
-  return w.kind === "create" ? { ...w, values } : { ...w, values, match: { ...w.match, snapshot: { ...w.match.snapshot } } };
+function dealWire(o: Extract<DealOutcome, { kind: "create" | "update" }>, companyId: string | null): DealRow {
+  const common = {
+    row: o.row, values: factValues(o.values), companyId, ...(o.ownerId ? { ownerId: o.ownerId } : {}), ...(o.columns ? { columns: o.columns } : {}),
+  };
+  return o.kind === "create" ? { ...common, kind: "create", hasMembers: !!o.members?.length } : { ...common, kind: "update", dealId: o.match.dealId };
 }
+
+/** A company or person row as writeBatch takes it: list values copied out of their frozen arrays. */
+type PlannedParty = Extract<RowOutcome, { kind: "create" | "update" }>;
+
+function wire(row: PlannedParty): typeof writeRow.type {
+  const values = toStored(row.values);
+  return row.kind === "create"
+    ? { kind: "create", row: row.row, key: row.key, values }
+    : { kind: "update", row: row.row, key: row.key, values, match: { ...row.match, snapshot: { ...row.match.snapshot } } };
+}
+
+function accountStreams(plan: Extract<Plan, { object: PartyObject }>, ids: string[]) {
+  return ids.flatMap(id => plan.companyStreams.get(id) ?? []);
+}
+
+function partyCompanies(row: PlannedParty) {
+  return [...(row.company ? [row.company] : []), ...(row.links ?? [])];
+}
+
+/** Keep each row atomic. A long list of companies can occupy a batch on its own. */
+function* batchesByCost<T>(rows: T[], cost: (row: T) => number, limit = WRITE_BATCH) {
+  let batch: T[] = [];
+  let used = 0;
+  for (const row of rows) {
+    const size = Math.max(1, cost(row));
+    if (batch.length && used + size > limit) {
+      yield batch;
+      batch = [];
+      used = 0;
+    }
+    batch.push(row);
+    used += size;
+  }
+  if (batch.length) yield batch;
+}
+
+const contactCompany = v.object({
+  cell: v.string(), input: writeRow, targets: v.array(v.string()), needsDomain: v.boolean(),
+});
+
+export const writeAutoCompanies = internalMutation({
+  args: { ...importScope.fields, importId: v.string(), cells: v.array(contactCompany) },
+  handler: async (ctx, a) => {
+    const rights = await importRights(ctx, "contact", a);
+    const rows: PartyBatch["rows"] = [];
+    const failed: Tally["failed"] = [];
+    for (const { cell, input, targets, needsDomain } of a.cells) {
+      const match = input.kind === "update" ? input.match : undefined;
+      const { stream, conflict } = await partyIdentity(ctx, a.orgId, "contact", a.importId, partyKeyOf("contact", input, match));
+      const fields = Object.keys(input.values);
+      let denied = autoError(rights, cell)
+        ?? importWriteError(rights.access, "contact", match || stream ? "edit" : "create", fields)
+        ?? ownershipError(rights, "contact", fields) ?? linkError(rights);
+      if (needsDomain) denied ??= importWriteError(rights.access, "account", "create", ["domain"]) ?? ownershipError(rights, "account", ["domain"]);
+      if (conflict) denied ??= changedParty;
+      denied ??= await unavailableParty(ctx, a.orgId, "contact", [...(match ? [match.recordId] : []), ...(stream ? [stream] : [])]);
+      denied ??= await unavailableParty(ctx, a.orgId, "account", targets);
+      if (denied) failed.push({ row: input.row, message: denied });
+      else rows.push(companyRow(cell, input.row));
+    }
+    const out = await writePartyBatch(ctx, { orgId: a.orgId, userId: a.userId, object: "account", importId: `${a.importId}.company`, rows }, rights.access);
+    return { failed: [...failed, ...out.failed], unprocessed: out.unprocessed };
+  },
+});
 
 /**
  * Create the companies Company cells name and the register lacks, through the
  * ledger as a company import's rows are (source `csv:<importId>.company:<row>`),
  * then wait for the register to list them. Returns each cell's company id.
  */
-async function createCompanies(ctx: ActionCtx, client: RecordClient, a: { orgId: Id<"organizations">; userId: Id<"users"> }, plan: Plan): Promise<Map<string, string>> {
+async function createCompanies(ctx: ActionCtx, client: RecordClient, a: { orgId: Id<"organizations">; userId: Id<"users"> }, plan: Plan, failures: Map<string, string>): Promise<Map<string, string>> {
   const firstRow = new Map<string, number>();
+  const contacts = new Map<string, typeof contactCompany.type>();
+  const origins = new Map<number, DealRow>();
   if (plan.object === "records") return new Map();
-  for (const o of plan.outcomes) {
-    if (o.kind !== "create" && o.kind !== "update") continue;
-    for (const link of [o.company, ...(o.links ?? [])]) if (link?.kind === "created" && !firstRow.has(link.cell)) firstRow.set(link.cell, o.row);
+  if (plan.object === "deal") {
+    for (const o of plan.outcomes) {
+      if ((o.kind === "create" || o.kind === "update") && o.company?.kind === "created" && !firstRow.has(o.company.cell)) {
+        firstRow.set(o.company.cell, o.row);
+        origins.set(o.row, dealWire(o, null));
+      }
+    }
+  } else {
+    for (const o of plan.outcomes) {
+      if (o.kind !== "create" && o.kind !== "update") continue;
+      const all = partyCompanies(o);
+      const targets = all.flatMap(t => t.kind === "linked" ? [t.companyId, ...accountStreams(plan, [t.companyId])] : []);
+      const needsDomain = all.some(t => t.kind === "created" && !!cellDomain(t.cell));
+      for (const link of all) if (link.kind === "created" && !firstRow.has(link.cell)) {
+        firstRow.set(link.cell, o.row);
+        contacts.set(link.cell, { cell: link.cell, input: wire(o), targets, needsDomain });
+      }
+    }
   }
   if (!firstRow.size) return new Map();
-  const rows: ImportWrite[] = [...firstRow].map(([cell, row]) => {
-    const domain = cellDomain(cell);
-    const values: PartyValues = domain ? { name: cell, domain } : { name: cell };
-    return { kind: "create", row, key: domain, values };
-  });
-  for (let i = 0; i < rows.length; i += WRITE_BATCH) {
-    await resubmitUnprocessed(rows.slice(i, i + WRITE_BATCH), async (batch) => {
-      const out = await ctx.runMutation(internal.csvImports.writeBatch, { orgId: a.orgId, userId: a.userId, object: "account", importId: `${plan.importId}.company`, rows: batch.map(wire) });
-      return batch.filter((r) => out.unprocessed.includes(r.row));
+  const rows = [...firstRow].map(([cell, row]) => ({ cell, row }));
+  for (const chunk of batchesByCost(rows, r => contacts.get(r.cell)?.targets.length ?? 1)) {
+    await resubmitUnprocessed(chunk, async batch => {
+      if (plan.object === "deal") {
+        const out = await ctx.runMutation(internal.csvImports.writeDealCompanies, {
+          orgId: a.orgId, userId: a.userId, importId: `${plan.importId}.company`,
+          rows: batch.map(({ cell, row }) => ({ cell, input: origins.get(row)! })),
+        });
+        for (const f of out.failed) failures.set(f.cell, f.message);
+        return batch.filter(r => out.unprocessed.includes(r.row));
+      }
+      const out = await ctx.runMutation(internal.csvImports.writeAutoCompanies, {
+        orgId: a.orgId, userId: a.userId, importId: plan.importId, cells: batch.map(({ cell }) => contacts.get(cell)!),
+      });
+      for (const { cell, row } of batch) {
+        const failure = out.failed.find(f => f.row === row);
+        if (failure) failures.set(cell, failure.message);
+      }
+      return batch.filter(r => out.unprocessed.includes(r.row));
     });
   }
   await settle(ctx, client, a.orgId);
@@ -699,7 +1047,7 @@ export const run = internalAction({
         const ids = new Map<string, string>();
         for (let i = 0; i < emails.length || i === 0; i += WRITE_BATCH) {
           const batch = await ctx.runMutation(internal.csvImports.resolveOwners, {
-            orgId: a.orgId, userId: a.userId, emails: emails.slice(i, i + WRITE_BATCH),
+            orgId: a.orgId, userId: a.userId, requests: emails.slice(i, i + WRITE_BATCH).map(email => plan.invitations.get(email)!),
             jobId: a.jobId, offset: i, total: emails.length, previouslyAdded: added,
           });
           for (const owner of batch) {
@@ -735,7 +1083,8 @@ export const run = internalAction({
       const detail = () => `${t.created.toLocaleString("en-US")} created · ${t.updated.toLocaleString("en-US")} updated · ${t.unchanged.toLocaleString("en-US")} unchanged · ${t.skipped} skipped · ${t.failed} failed`;
       const started = Date.now();
 
-      const newCompanies = await createCompanies(ctx, client, a, plan);
+      const companyFailures = new Map<string, string>();
+      const newCompanies = await createCompanies(ctx, client, a, plan, companyFailures);
       // A row's company id: null when it names none, undefined when the company it creates did not reach the register.
       const companyIdOf = (link: CompanyLink | null) => (!link ? null : link.kind === "linked" ? link.companyId : newCompanies.get(link.cell));
       let done = plan.outcomes.filter((o) => o.kind === "skip" || o.kind === "error").length;
@@ -746,14 +1095,13 @@ export const run = internalAction({
         for (const o of plan.outcomes) {
           if (o.kind !== "create" && o.kind !== "update") continue;
           const companyId = companyIdOf(o.company);
-          if (companyId === undefined) {
-            fail(o.row, "The new company is not in the register yet");
+          const denied = o.company?.kind === "created" && companyFailures.get(o.company.cell);
+          if (denied || companyId === undefined) {
+            fail(o.row, denied || "The new company is not in the register yet");
             done++;
             continue;
           }
-          const vals = factValues(o.values);
-          const owner = { ...(o.ownerId ? { ownerId: o.ownerId } : {}), ...(o.columns ? { columns: o.columns } : {}) };
-          rows.push(o.kind === "create" ? { kind: "create", row: o.row, values: vals, companyId, ...owner, hasMembers: !!o.members?.length } : { kind: "update", row: o.row, values: vals, companyId, dealId: o.match.dealId, ...owner });
+          rows.push(dealWire(o, companyId));
         }
         const membersOf = new Map(plan.outcomes.flatMap((o) => ((o.kind === "create" || o.kind === "update") && o.members ? [[o.row, o.members] as const] : [])));
         for (let i = 0; i < rows.length; i += WRITE_BATCH) {
@@ -771,8 +1119,9 @@ export const run = internalAction({
         const creates = plan.outcomes.filter((o): o is Extract<RecordOutcome, { kind: "create" }> => o.kind === "create");
         for (let i = 0; i < creates.length; i += RECORD_BATCH) {
           const batch = creates.slice(i, i + RECORD_BATCH);
+          const admitted = Object.fromEntries(await registerTargets(client, a.orgId, batch.flatMap(o => o.targets)));
           tally(await ctx.runMutation(internal.csvImports.writeRecords, {
-            orgId: a.orgId, userId: a.userId, importId: plan.importId,
+            orgId: a.orgId, userId: a.userId, importId: plan.importId, admitted,
             rows: batch.map((o) => ({
               row: o.row, object: o.object, createdAt: o.createdAt, targets: o.targets,
               values: Object.fromEntries(Object.entries(o.values).map(([k, x]) => [k, typeof x === "object" && x !== null ? [...x] : x])),
@@ -786,17 +1135,35 @@ export const run = internalAction({
         const object = plan.object;
         const writes = plan.outcomes.filter((o): o is Extract<RowOutcome, { kind: "create" | "update" }> => o.kind === "create" || o.kind === "update");
         const failedRows = new Set<number>();
+        for (const o of writes) {
+          const links = partyCompanies(o);
+          const denied = links.flatMap(link => link.kind === "created" ? companyFailures.get(link.cell) ?? [] : [])[0];
+          if (denied || links.some(link => companyIdOf(link) === undefined)) {
+            failedRows.add(o.row);
+            fail(o.row, denied ?? "The new company is not in the register yet");
+            done++;
+          }
+        }
         for (let i = 0; i < writes.length; i += WRITE_BATCH) {
-          const chunk = writes.slice(i, i + WRITE_BATCH);
+          const chunk = writes.slice(i, i + WRITE_BATCH).filter(o => !failedRows.has(o.row));
           const failed = failedRows;
-          await resubmitUnprocessed(chunk.map((o): ImportWrite => (o.kind === "create" ? { kind: "create", row: o.row, key: o.key, values: o.values } : { kind: "update", row: o.row, key: o.key, values: o.values, match: o.match })), async (rows) => {
-            const out = await ctx.runMutation(internal.csvImports.writeBatch, { orgId: a.orgId, userId: a.userId, object, importId: plan.importId, rows: rows.map(wire) });
-            tally(out);
-            for (const f of out.failed) failed.add(f.row);
-            const left = new Set(out.unprocessed);
-            done += rows.length - left.size;
-            return rows.filter((r) => left.has(r.row));
+          const inputs = chunk.map(o => {
+            const row = wire(o);
+            const targets = partyCompanies(o).flatMap(link => companyIdOf(link) ?? []);
+            if (targets.length) row.link = { targets, streams: accountStreams(plan, targets) };
+            return row;
           });
+          // Keep register batches stable while bounding the target checks in each ledger transaction.
+          for (const batch of batchesByCost(inputs, row => row.link?.targets.length ?? 1)) {
+            await resubmitUnprocessed(batch, async rows => {
+              const out = await ctx.runMutation(internal.csvImports.writeBatch, { orgId: a.orgId, userId: a.userId, object, importId: plan.importId, rows });
+              tally(out);
+              for (const f of out.failed) failed.add(f.row);
+              const left = new Set(out.unprocessed);
+              done += rows.length - left.size;
+              return rows.filter((r) => left.has(r.row));
+            });
+          }
           written += chunk.length;
           // The register links a person to a company with its accountId, found by email (contacts/upsert never touches ledger-owned fields).
           // A row with a Companies column links through edges instead, once its person is in the register (below).
@@ -925,8 +1292,56 @@ async function persistPartyBatch(ctx: MutationCtx, a: PartyBatch, access: Access
 export const writeBatch = internalMutation({
   args: { orgId: v.id("organizations"), userId: v.id("users"), object: partyArg, importId: v.string(), rows: v.array(writeRow) },
   handler: async (ctx, a) => {
-    const { created, updated, unchanged, failed, unprocessed } = await persistPartyBatch(ctx, a, null);
-    return { created, updated, unchanged, failed, unprocessed };
+    const rights = await importRights(ctx, a.object, a);
+    const rows: (typeof writeRow.type)[] = [];
+    const failed: Tally["failed"] = [];
+    const keys = a.rows.map(row => partyKeyOf(a.object, row, row.kind === "update" ? row.match : undefined));
+    const conflicts = a.object === "contact" ? competingEmails(keys) : new Set<number>();
+    for (const [index, row] of a.rows.entries()) {
+      const key = keys[index];
+      let denied = ownershipError(rights, a.object, Object.keys(row.values));
+      if (conflicts.has(row.row)) denied ??= sharedAddress;
+      if (!denied && (row.kind === "update" || key.aliases.length)) {
+        const result = await partyIdentity(ctx, a.orgId, a.object, a.importId, key);
+        if (result.conflict) denied = changedParty;
+      }
+      if (row.link) {
+        denied ??= linkError(rights);
+        const { targets } = row.link;
+        denied ??= await unavailableParty(ctx, a.orgId, "account", [...targets, ...row.link.streams]);
+        if (a.object !== "contact" || !row.key || targets.some(id => !id.startsWith("acc_"))) denied ??= "Invalid company link";
+      }
+      if (denied) failed.push({ row: row.row, message: denied });
+      else rows.push(row);
+    }
+    const out = await writePartyBatch(ctx, { ...a, rows }, rights.access);
+    return { ...out, failed: [...failed, ...out.failed] };
+  },
+});
+
+function companyRow(cell: string, row: number): Extract<PartyRow, { kind: "create" }> {
+  const domain = cellDomain(cell);
+  return { kind: "create", row, key: domain, values: domain ? { name: cell, domain } : { name: cell } };
+}
+
+export const writeDealCompanies = internalMutation({
+  args: { ...importScope.fields, importId: v.string(), rows: v.array(v.object({ cell: v.string(), input: dealRow })) },
+  handler: async (ctx, a) => {
+    const rights = await importRights(ctx, "deal", a);
+    const pipelines = await orgPipelines(ctx, a.orgId);
+    const rows: PartyBatch["rows"] = [];
+    const failed = [];
+    for (const { cell, input } of a.rows) {
+      let denied = dealWriteError(rights, pipelines, input, cell);
+      if (input.ownerId && !await dealOwner(ctx, a.orgId, input.ownerId)) denied ??= departedOwner;
+      if (denied) {
+        failed.push({ cell, message: denied });
+        continue;
+      }
+      rows.push(companyRow(cell, input.row));
+    }
+    const { unprocessed } = await persistPartyBatch(ctx, { ...a, object: "account", rows }, null);
+    return { failed, unprocessed };
   },
 });
 
@@ -938,21 +1353,20 @@ export const writeBatch = internalMutation({
 export const writeDeals = internalMutation({
   args: { orgId: v.id("organizations"), userId: v.id("users"), importId: v.string(), rows: v.array(dealRow) },
   handler: async (ctx, a): Promise<Tally & { streams: Array<{ row: number; streamId: string }> }> => {
-    const { access } = await requireImporter(ctx, "deal", a);
+    const rights = await importRights(ctx, "deal", a);
     const out: Tally & { streams: Array<{ row: number; streamId: string }> } = { created: 0, updated: 0, unchanged: 0, failed: [], streams: [] };
     const pipelines = await orgPipelines(ctx, a.orgId);
     for (const row of a.rows) {
-      const message = dealWriteError(access, row);
+      const message = dealWriteError(rights, pipelines, row);
       if (message) {
         out.failed.push({ row: row.row, message });
         continue;
       }
       const source = { kind: "csv", ref: `csv:${a.importId}:${row.row}`, actorId: a.userId } as const;
       // The Owner cell's member, checked again here: still in this workspace.
-      const ownerId = row.ownerId ? ctx.db.normalizeId("users", row.ownerId) : null;
-      const owner = ownerId ? await ctx.db.get(ownerId) : null;
-      if (row.ownerId && (!owner || !await userBelongsToOrg(ctx, owner, a.orgId))) {
-        out.failed.push({ row: row.row, message: "The deal's owner is no longer a member of this workspace" });
+      const owner = row.ownerId ? await dealOwner(ctx, a.orgId, row.ownerId) : null;
+      if (row.ownerId && !owner) {
+        out.failed.push({ row: row.row, message: departedOwner });
         continue;
       }
       const vals: Record<string, FactValue> = { ...row.values, ...(row.companyId ? { companyId: row.companyId } : {}), ...(owner ? { ownerId: owner._id } : {}) };
@@ -1026,10 +1440,18 @@ export const writeCompanyLinks = internalMutation({
   },
   handler: async (ctx, a) => {
     const store = edgeStore(ctx);
+    const rights = await importRights(ctx, "contact", a);
     // The person's own edit: it ranks as the user's, so an import never loses a primary flag to an older value.
     const edgeCtx = { orgId: a.orgId, source: { kind: "user" as const, ref: `user:${a.userId}` }, actor: { kind: "user" as const, id: a.userId }, now: Date.now() };
     const failed: Array<{ row: number; message: string }> = [];
     for (const r of a.rows) {
+      const denied = linkError(rights)
+        ?? await unavailableParty(ctx, a.orgId, "contact", [r.contactId])
+        ?? await unavailableParty(ctx, a.orgId, "account", [...r.companyIds, ...(r.seed ? [r.seed] : [])]);
+      if (denied) {
+        failed.push({ row: r.row, message: denied });
+        continue;
+      }
       for (const toId of r.companyIds) {
         const res = await applyEdgeCommand(store, edgeCtx, { op: "link", fromId: r.contactId, toId }, r.seed);
         if (res.status === "invalid") {
@@ -1050,10 +1472,12 @@ export const writeCompanyLinks = internalMutation({
  */
 export const writeRecords = internalMutation({
   args: {
-    orgId: v.id("organizations"), userId: v.id("users"), importId: v.string(),
+    orgId: v.id("organizations"), userId: v.id("users"), importId: v.string(), admitted: v.record(v.string(), v.union(v.string(), v.null())),
     rows: v.array(v.object({ row: v.number(), object: v.string(), values, createdAt: v.union(v.number(), v.null()), targets: v.array(v.string()) })),
   },
   handler: async (ctx, a): Promise<Tally> => {
+    const { access } = await requireImporter(ctx, undefined, a);
+    const admitted = new Set(Object.keys(a.admitted));
     const out: Tally = { created: 0, updated: 0, unchanged: 0, failed: [] };
     // Records and their links must allocate ledger positions from the same shard-head cache.
     const store = edgeStore(ctx);
@@ -1066,6 +1490,10 @@ export const writeRecords = internalMutation({
       }
       let def = defs.get(r.object);
       if (!def) defs.set(r.object, def = await loadDef(ctx, a.orgId, r.object as StandardObjectName));
+      if (def.fields.some(f => f.required && f.type === "lookup" && f.archivedAt === undefined)) {
+        fail(r.row, `${r.object} cannot be imported because it requires a linked record`);
+        continue;
+      }
       const now = Date.now();
       const provider = `csv:${a.importId}:${r.object}`;
       const saveCtx: SaveContext = {
@@ -1073,6 +1501,31 @@ export const writeRecords = internalMutation({
         alwaysKeepHotRow: def.residency === "all",
       };
       const found = await store.findByExternalId(a.orgId, provider, String(r.row));
+      const message = recordWriteError(access, r, !!found);
+      if (message) {
+        fail(r.row, message);
+        continue;
+      }
+      const missingTarget = isActivityObject(r.object) && ["accountId", "contactId", "dealId"].some(key => {
+        const id = r.values[key];
+        return typeof id === "string" && id && !r.targets.includes(id);
+      });
+      if (missingTarget || r.targets.some(id => !isActivityObject(r.object) || !id || r.values[`${targetObjectOf(id)}Id`] !== id
+        || (targetObjectOf(id) !== "deal" && !admitted.has(id)))) {
+        fail(r.row, "Invalid activity target");
+        continue;
+      }
+      const errors = await referenceErrors(ctx, { orgId: a.orgId, access, admitted }, def, r.values);
+      for (const id of r.targets) {
+        const object = targetObjectOf(id);
+        const stream = a.admitted[id];
+        const problem = stream && object !== "deal" && await unavailableParty(ctx, a.orgId, object, [stream]);
+        if (problem) errors.push({ field: `${object}Id`, message: problem });
+      }
+      if (errors.length) {
+        fail(r.row, errors.map(e => e.message).join("; "));
+        continue;
+      }
       const cmd: SaveCommand = found
         ? { op: "update", streamId: found, values: r.values }
         : { op: "create", values: r.values, externalId: { provider, externalId: String(r.row) }, ...(r.createdAt !== null ? { createdAt: r.createdAt } : {}) };
@@ -1089,10 +1542,7 @@ export const writeRecords = internalMutation({
       if (r.targets.length) {
         const edgeCtx = { orgId: a.orgId, source: { kind: "user" as const, ref: `user:${a.userId}` }, actor: { kind: "user" as const, id: a.userId }, now };
         const edge = await applyEdgeCommand(store, edgeCtx, { op: "target", activityId: res.streamId, toIds: r.targets });
-        if (edge.status === "invalid") {
-          fail(r.row, edge.message);
-          continue;
-        }
+        if (edge.status === "invalid") throw new ConvexError(edge.message);
         changed ||= edge.status === "applied";
       }
       if (!changed) out.unchanged++;

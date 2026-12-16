@@ -1,3 +1,4 @@
+import type { ViewerSession } from "./viewer-session.ts";
 import type { BriefFocus } from "../../convex/lib/ask/askLoop.ts";
 
 /** Both event fields open editable drafts. Only the person submits the prompt. */
@@ -12,12 +13,22 @@ export const SELLER_PROMPTS = [
   { label: "Draft a follow-up", draft: "Find my most recent customer meeting. Summarize what we agreed, who owns each step and any deadlines. Cite the meeting and draft a short follow-up email. Leave unconfirmed commitments out." },
 ];
 
-export function openAskCanon(detail: OpenAskDetail = {}) {
-  window.dispatchEvent(new CustomEvent<OpenAskDetail>(OPEN_ASK_EVENT, { detail }));
+const openedBy = new WeakMap<Event, ViewerSession>();
+
+export function openAskCanon(session: ViewerSession, detail: OpenAskDetail = {}) {
+  if (!session.isActive()) return;
+  const event = new CustomEvent<OpenAskDetail>(OPEN_ASK_EVENT, { detail });
+  openedBy.set(event, session);
+  window.dispatchEvent(event);
 }
 
-export function openRecordBrief(focus: AskSubject) {
-  openAskCanon({
+export function currentAsk(session: ViewerSession, event: Event) {
+  if (!session.isActive() || openedBy.get(event) !== session) return;
+  return (event as CustomEvent<OpenAskDetail>).detail;
+}
+
+export function openRecordBrief(session: ViewerSession, focus: AskSubject) {
+  openAskCanon(session, {
     focus,
     draft: "Brief me on this " + focus.object + ". What changed since the last conversation? Check recent meetings and messages, cite dated evidence for open commitments and risks, and recommend one next step. Flag anything you cannot verify.",
   });

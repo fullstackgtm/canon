@@ -25,7 +25,6 @@ const stubs: Record<string, unknown> = {
   "@/components/integration-gate": { CapabilityGate: ({ children }: { children: ReactNode }) => children },
   "next/link": { default: empty },
   "convex/react": {
-    useAction: () => async () => undefined,
     // As Convex's: a skipped query (the live rows of a list with no worked people) answers nothing.
     useQuery: (ref: unknown, args?: unknown) => args === "skip" ? undefined : ref === "describe" ? { canCreate: false } : { contactsSampled: 25, contactsNote: legacyNote },
   },
@@ -43,7 +42,9 @@ const stubs: Record<string, unknown> = {
     useListFilters: (_list: string, _member: string | undefined, defaults: unknown) => [defaults, empty],
     useDebouncedFilter: (value: string) => value,
   },
-  "@/lib/toast": { toast: { error: empty } },
+  "@/components/shell/viewer-session": { useViewerSession: () => ({ isActive: () => true, run: assert.fail }) },
+  "@/components/shell/viewer-snapshot": { useViewerSnapshot: () => ({ me: { _id: "member" } }) },
+  "@/lib/viewer-toast": {},
   "@/lib/utils": { getErrorMessage: String },
   "@/components/records/list-page-blocks": listPageBlocks,
   "@/components/research/ai-cell": { AiCell: empty, useContactAiFields: () => [], useContactAnswers: () => ({}) },

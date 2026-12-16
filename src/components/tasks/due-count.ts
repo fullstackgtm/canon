@@ -1,5 +1,10 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+import { isCurrentSave } from "@/components/records/record-context";
+import { taskListFor } from "./task-list";
+
 import { useEffect } from "react";
 import { useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
@@ -8,26 +13,22 @@ import { useLocalDay } from "@/components/tasks/use-local-day";
 
 export const TASKS_CHANGED = "canon:tasks-changed";
 
-/** How many of the signed-in user's open tasks are overdue or due today; null until known. */
+/** How many of the current viewer's open tasks are overdue or due today; null until known. */
 export function useDueTaskCount(): number | null {
-  const me = useQuery(api.users.me);
+  const session = useViewerSession();
+  const viewer = useViewerSnapshot();
+  const desc = useQuery(api.objects.describe, { object: "task" });
   const today = useLocalDay();
-  const { total, rows, reload } = useObjectList(
-    me ? {
-      object: "task",
-      filter: [
-        { field: "ownerId", op: "eq", value: me._id },
-        { field: "status", op: "neq", value: "completed" },
-        { field: "dueDate", op: "lte", value: today },
-      ],
-      limit: 1,
-    } : null,
-    { watch: ["status", "dueDate", "ownerId"] },
-  );
+  const request = taskListFor(viewer, desc, { dueBy: today });
+  const ready = request.state === "ready";
+  const { total, rows, reload } = useObjectList(request.query, { watch: ["status", "dueDate", "ownerId"] });
   useEffect(() => {
-    const onChange = (e: Event) => void reload([(e as CustomEvent<Save>).detail]);
+    if (!ready) return;
+    const onChange = (e: Event) => {
+      if (isCurrentSave(session, e)) void reload([(e as CustomEvent<Save>).detail]);
+    };
     window.addEventListener(TASKS_CHANGED, onChange);
     return () => window.removeEventListener(TASKS_CHANGED, onChange);
-  }, [reload]);
-  return rows === null ? null : total;
+  }, [session, ready, reload]);
+  return ready && rows !== null ? total : null;
 }

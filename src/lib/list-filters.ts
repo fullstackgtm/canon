@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { useSearchParams } from "next/navigation";
 import { serializeUrlState } from "./url-state-core";
 
@@ -45,6 +47,14 @@ function visible<T extends Fields>(params: Pick<URLSearchParams, "has" | "get">,
 
 export function useListFilters<T extends Fields>(list: List, memberId: string | undefined, defaults: T, options: Preferences<T> = {}): [T, (patch: Partial<T>) => void] {
   const params = useSearchParams();
+  const session = useViewerSession();
+  const { mine } = useViewerSnapshot();
+  const remember = !mine.preview;
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   // A Canon member ID is specific to one user in one workspace.
   const key = memberId ? `canon.listFilters:${list}:${memberId}` : undefined;
   const current = useRef<{
@@ -56,25 +66,26 @@ export function useListFilters<T extends Fields>(list: List, memberId: string | 
   const [snapshot, setSnapshot] = useState<typeof current.current>(null);
   const previousKey = options.previousKey;
   useEffect(() => {
-    if (!key || current.current?.key === key) return;
+    if (!session.isActive() || !key || current.current?.key === key) return;
     const patch = pending.current;
     pending.current = {};
-    const saved = readSaved(key, defaults, previousKey);
+    const saved = remember ? readSaved(key, defaults, previousKey) : defaults;
     const value = { ...saved, ...patch };
-    if (Object.keys(patch).length) save(key, value);
+    if (remember && Object.keys(patch).length) save(key, value);
     current.current = { key, value };
     setSnapshot(current.current);
-  }, [key, defaults, previousKey]);
+  }, [key, defaults, previousKey, remember, session]);
 
   const active = snapshot?.key === key ? snapshot : null;
   const navigation = active?.navigation;
   // Next publishes search params in a transition. Keep controlled inputs current until then.
   const visibleParams = navigation?.before === params && navigation ? new URLSearchParams(navigation.after) : params;
   return [visible(visibleParams, defaults, active?.value ?? defaults, options), (patch) => {
+    if (!session.isActive() || !mounted.current) return;
     const location = window.location;
     const query = new URLSearchParams(location.search);
     const previous = current.current;
-    const base = previous && previous.key === key ? previous.value : key ? readSaved(key, defaults, previousKey) : defaults;
+    const base = previous && previous.key === key ? previous.value : key && remember ? readSaved(key, defaults, previousKey) : defaults;
     const next = { ...visible(query, defaults, base, options), ...patch };
     const urlPatch: Partial<T> = {};
     const editsFilters = Object.keys(patch).some((name) => !options.urlOnly?.includes(name));
@@ -92,7 +103,7 @@ export function useListFilters<T extends Fields>(list: List, memberId: string | 
     }
     const search = serializeUrlState<T>(query.toString(), defaults, urlPatch);
     if (editsFilters) {
-      if (key) save(key, value);
+      if (key && remember) save(key, value);
       current.current = { key, value, navigation: { before: params, after: search } };
       setSnapshot(current.current);
     }

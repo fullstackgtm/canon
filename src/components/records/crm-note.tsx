@@ -1,9 +1,11 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+import type { ViewerClient } from "@/lib/viewer-session";
+
 import { useState, type ReactNode } from "react";
-import { useAction, useMutation } from "convex/react";
 import { api } from "../../../convex/_generated/api";
-import { toast } from "@/lib/toast";
+import { viewerToast } from "@/lib/viewer-toast";
 import { getErrorMessage } from "@/lib/utils";
 import type { FunctionReturnType } from "convex/server";
 import { LookupLink } from "./lookup-field";
@@ -21,23 +23,23 @@ export function CrmNote({ children, action, take, done, onUsed }: {
   children: ReactNode;
   /** The button: "Use HubSpot's parent". */
   action: string;
-  take: () => Promise<unknown>;
+  take: (client: ViewerClient) => Promise<unknown>;
   /** The toast once taken. */
   done: string;
   onUsed?: () => void;
 }) {
+  const session = useViewerSession();
   const [busy, setBusy] = useState(false);
   async function run() {
     setBusy(true);
-    try {
-      await take();
-      toast.success(done);
-      onUsed?.();
-    } catch (error) {
-      toast.error(getErrorMessage(error));
-    } finally {
+    await session.run(take, () => {
       setBusy(false);
-    }
+      void viewerToast(session).success(done);
+      onUsed?.();
+    }, (error) => {
+      setBusy(false);
+      void viewerToast(session).error(getErrorMessage(error));
+    });
   }
   return (
     <p className="mt-1 whitespace-normal text-xs text-muted-foreground">
@@ -59,10 +61,9 @@ export function CrmParentNote({ accountId, provider, crmRef, parent, canonHasPar
   canonHasParent: boolean;
   onUsed?: () => void;
 }) {
-  const take = useAction(api.associations.useCrmParent);
   const crm = CRM_NAME[provider];
   return (
-    <CrmNote action={`Use ${crm}'s parent`} take={() => take({ accountId, crmRef })} done={`The parent now follows ${crm}`} {...(onUsed ? { onUsed } : {})}>
+    <CrmNote action={`Use ${crm}'s parent`} take={(client) => client.action(api.associations.useCrmParent, { accountId, crmRef })} done={`The parent now follows ${crm}`} {...(onUsed ? { onUsed } : {})}>
       {parent ? <>{crm} has this company under {parent}. </> : <>{crm} has no parent for this company. </>}
       {canonHasParent ? "Canon keeps the parent a person set here." : "Canon keeps it without a parent, as a person left it."}
     </CrmNote>
@@ -76,11 +77,10 @@ export function CrmRoleNotes({ roles, roleLabel, personLink, onUsed }: {
   personLink: (contactId: string, name: string) => ReactNode;
   onUsed?: () => void;
 }) {
-  const take = useAction(api.dealCommittee.useCrmRole);
   return roles.map((c) => {
     const crm = CRM_NAME[c.provider];
     return (
-      <CrmNote key={c.id} action={`Use ${crm}'s role`} take={() => take({ id: c.id })} done={`${c.name}'s role now follows ${crm}`} {...(onUsed ? { onUsed } : {})}>
+      <CrmNote key={c.id} action={`Use ${crm}'s role`} take={(client) => client.action(api.dealCommittee.useCrmRole, { id: c.id })} done={`${c.name}'s role now follows ${crm}`} {...(onUsed ? { onUsed } : {})}>
         {crm} has {personLink(c.contactId, c.name)} on this deal as {roleLabel(c.role)}.{" "}
         {c.onDeal ? "Canon keeps the role a person gave here." : "Canon keeps them off it, as a person left it."}
       </CrmNote>
@@ -108,9 +108,6 @@ export function CrmFieldNote({ claim, canTake, fields, team, money, noun: record
   noun?: string;
   onUsed?: () => void;
 }) {
-  const takeDeal = useMutation(api.fieldClaims.useCrmValue);
-  const takeRecord = useAction(api.fieldClaims.useCrmRecordValue);
-  const take = recordNoun === "deal" ? takeDeal : takeRecord;
   const crm = CRM_NAME[claim.provider];
   const fieldOf = (id: string) => fields.find((f) => f.fieldId === id);
   const noun = FIELD_NOUN[claim.field] ?? fieldOf(claim.field)?.label.toLowerCase() ?? claim.field;
@@ -137,7 +134,7 @@ export function CrmFieldNote({ claim, canTake, fields, team, money, noun: record
   const says = value !== null ? <>{crm} says the {noun} is {value}{also}.</> : <>{crm} has no {noun} for this {recordNoun}{also}.</>;
   if (!canTake) return <p className="mt-1 whitespace-normal text-xs text-muted-foreground">{says}</p>;
   return (
-    <CrmNote action={`Use ${crm}'s ${noun}`} take={() => take({ id: claim.id })} done={`The ${noun} now follows ${crm}`} {...(onUsed ? { onUsed } : {})}>
+    <CrmNote action={`Use ${crm}'s ${noun}`} take={(client) => recordNoun === "deal" ? client.mutation(api.fieldClaims.useCrmValue, { id: claim.id }) : client.action(api.fieldClaims.useCrmRecordValue, { id: claim.id })} done={`The ${noun} now follows ${crm}`} {...(onUsed ? { onUsed } : {})}>
       {says}
     </CrmNote>
   );

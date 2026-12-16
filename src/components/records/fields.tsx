@@ -1,5 +1,7 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+
 import { useRef, useState } from "react";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../../convex/_generated/api";
@@ -442,6 +444,7 @@ export function InlineField({
   onSave: (next: CellValue, expectedVersion: number) => Promise<boolean>;
   picklistChoices?: readonly PicklistChoice[];
 }) {
+  const session = useViewerSession();
   const [editDraft, setEditDraft] = useRecordDraft<{ value: CellValue | undefined; version: number }>(`field:${field.fieldId}`, { value: undefined, version });
   const draft = editDraft.value;
   // A dropdown commits as it closes, in the same event that set the draft, so commit reads this ref.
@@ -459,7 +462,7 @@ export function InlineField({
 
   async function commit() {
     const draft = draftRef.current;
-    if (draft === undefined || inFlight.current) return;
+    if (!session.isActive() || draft === undefined || inFlight.current) return;
     const same = JSON.stringify(draft ?? null) === JSON.stringify(value ?? null) || (draft === "" && (value ?? null) === null);
     if (same) {
       setDraft(undefined);
@@ -469,9 +472,9 @@ export function InlineField({
     setSaving(true);
     const ok = await onSave(draft === "" ? null : draft, startedAt.current).finally(() => {
       inFlight.current = false;
-      setSaving(false);
+      if (session.isActive()) setSaving(false);
     });
-    if (ok) setDraft(undefined);
+    if (ok && session.isActive()) setDraft(undefined);
   }
 
   const profileLink = linkedinLink(field, value, "Open LinkedIn");

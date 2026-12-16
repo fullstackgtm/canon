@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { recordViewer } from "./helpers/record-viewer.ts";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
@@ -22,6 +23,7 @@ function load(file: string, stubs: Record<string, unknown>) {
   const exports: Record<string, unknown> = {};
   runInNewContext(outputText, { exports, require: (id: string) => {
     if (Object.hasOwn(stubs, id)) return stubs[id];
+    if (id === "@/components/shell/viewer-session") return recordViewer();
     assert.equal(id, "react/jsx-runtime");
     return require(id);
   } });

@@ -67,20 +67,21 @@ export type RevealReport = {
  * `allowance`: any in-flight call might turn out to be a paid hit, so the run
  * can never spend more than the allowance, and it slows to one call at a time
  * as it nears it. Once a call reports a limit, or the allowance is spent, the
- * rest are skipped.
+ * rest are skipped. A lookup cancelled by a viewer change returns null and stops the run.
  */
 export async function runReveal(
   targets: RevealTarget[],
-  opts: { allowance: number; concurrency: number; find: (target: RevealTarget) => Promise<RevealOutcome>; onProgress?: (done: number, total: number) => void },
+  opts: { allowance: number; concurrency: number; find: (target: RevealTarget) => Promise<RevealOutcome | null>; onProgress?: (done: number, total: number) => void },
 ): Promise<RevealReport> {
   const report: RevealReport = { found: 0, notFound: 0, skipped: 0, failed: 0, paidHits: 0, stoppedBy: null };
+  let cancelled = false;
   let next = 0;
   let inFlight = 0;
   let done = 0;
   const tick = () => opts.onProgress?.(++done, targets.length);
 
   async function worker() {
-    while (next < targets.length && report.stoppedBy === null) {
+    while (!cancelled && next < targets.length && report.stoppedBy === null) {
       if (report.paidHits + inFlight >= opts.allowance) {
         if (inFlight === 0) {
           report.stoppedBy = "allowance";
@@ -93,6 +94,7 @@ export async function runReveal(
       inFlight += 1;
       try {
         const outcome = await opts.find(target);
+        if (outcome === null) { cancelled = true; report.skipped += 1; return; }
         if (outcome.status === "found") report.found += 1;
         else if (outcome.status === "not_found") report.notFound += 1;
         else report.skipped += 1;

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { ArrowDown, ArrowUp, Archive, Eye, EyeOff, Pencil, Undo2 } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
@@ -13,8 +13,10 @@ import { RULES_BY_TYPE, type FieldRule } from "../../../../convex/lib/objects/ru
 import { LoadingRows } from "@/components/dashboard";
 import { OPTION_CHIP } from "@/components/records/fields";
 import { OBJECT_ICON_COMPONENTS, objectIcon } from "@/components/records/object-icons";
-import { toast } from "@/lib/toast";
-import { cn, getErrorMessage } from "@/lib/utils";
+import { viewerToast } from "@/lib/viewer-toast";
+import type { ViewerClient } from "@/lib/viewer-session";
+import { useViewerTask } from "@/components/shell/use-viewer-task";
+import { cn } from "@/lib/utils";
 import { SelectField } from "@/components/ui/select";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import { ApiSources } from "./api-sources";
@@ -125,7 +127,6 @@ function IconPicker({ value, onChange }: { value: ObjectIcon; onChange: (next: O
 
 /** Create an object of the org's own: its names, an icon, and its primary name field. Fields come after, from the same page. */
 function NewObject({ onCreated }: { onCreated: (apiName: string) => void }) {
-  const create = useMutation(api.customObjects.create);
   const { busy, run } = useRun();
   const [label, setLabel] = useState("");
   const [pluralLabel, setPluralLabel] = useState("");
@@ -144,11 +145,11 @@ function NewObject({ onCreated }: { onCreated: (apiName: string) => void }) {
         className="grid max-w-xl gap-3 border border-border bg-card p-4"
         onSubmit={(e) => {
           e.preventDefault();
-          void (async () => {
-            let made: { apiName: string } | undefined;
-            const ok = await run(async () => { made = await create({ label, pluralLabel: plurals, icon, titleLabel }); }, `Created ${label.trim()}`);
-            if (ok && made) onCreated(made.apiName);
-          })();
+          void run(
+            (client) => client.mutation(api.customObjects.create, { label, pluralLabel: plurals, icon, titleLabel }),
+            `Created ${label.trim()}`,
+            (made) => { onCreated(made.apiName); },
+          );
         }}
       >
         <label className="grid gap-1 text-xs">
@@ -180,11 +181,8 @@ function NewObject({ onCreated }: { onCreated: (apiName: string) => void }) {
  * be renamed, and goes back to Canon's names.
  */
 function ObjectSettings({ object, label, pluralLabel, icon, archived }: { object: Modeled; label: string; pluralLabel: string; icon: string | null; archived: boolean }) {
-  const edit = useMutation(api.customObjects.edit);
-  const relabel = useMutation(api.dataModel.relabel);
   const standard = Object.hasOwn(STANDARD_OBJECTS, object) ? STANDARD_OBJECTS[object as keyof typeof STANDARD_OBJECTS] : null;
   const renamed = standard !== null && (standard.label !== label || standard.pluralLabel !== pluralLabel);
-  const setArchived = useMutation(api.customObjects.setArchived);
   const [confirmDialog, confirmAsk] = useConfirm();
   const { busy, run } = useRun();
   const [draft, setDraft] = useState<{ label: string; pluralLabel: string; icon: ObjectIcon } | null>(null);
@@ -194,8 +192,10 @@ function ObjectSettings({ object, label, pluralLabel, icon, archived }: { object
         className="mb-4 grid max-w-xl gap-3 border border-border bg-card p-4"
         onSubmit={(e) => {
           e.preventDefault();
-          const save = standard ? relabel({ object, label: draft.label, pluralLabel: draft.pluralLabel }) : edit({ apiName: object, ...draft });
-          void run(() => save, "Saved").then((ok) => ok && setDraft(null));
+          void run((client) => standard
+            ? client.mutation(api.dataModel.relabel, { object, label: draft.label, pluralLabel: draft.pluralLabel })
+            : client.mutation(api.customObjects.edit, { apiName: object, ...draft }),
+          "Saved", () => { setDraft(null); });
         }}
       >
         <label className="grid gap-1 text-xs">Name (singular)<input aria-label="Object name" autoFocus required value={draft.label} onChange={(e) => setDraft({ ...draft, label: e.target.value })} className={input} /></label>
@@ -214,14 +214,14 @@ function ObjectSettings({ object, label, pluralLabel, icon, archived }: { object
       <span className="text-muted-foreground">Id <span className="font-mono text-foreground">{object}</span>. A rename changes labels only.</span>
       {!archived && <button type="button" disabled={busy} onClick={() => setDraft({ label, pluralLabel, icon: (OBJECT_ICONS as readonly string[]).includes(icon ?? "") ? (icon as ObjectIcon) : "folder" })} className={btn}><Pencil className="h-3 w-3" /> Rename</button>}
       {standard ? (
-        renamed && <button type="button" disabled={busy} onClick={() => void run(() => relabel({ object, label: "", pluralLabel: "" }), `Back to ${standard.pluralLabel}`)} className={btn}><Undo2 className="h-3 w-3" /> Use Canon&apos;s names</button>
+        renamed && <button type="button" disabled={busy} onClick={() => void run((client) => client.mutation(api.dataModel.relabel, { object, label: "", pluralLabel: "" }), `Back to ${standard.pluralLabel}`)} className={btn}><Undo2 className="h-3 w-3" /> Use Canon&apos;s names</button>
       ) : archived ? (
-        <button type="button" disabled={busy} onClick={() => void run(() => setArchived({ apiName: object, archived: false }), "Restored")} className={btn}><Undo2 className="h-3 w-3" /> Restore object</button>
+        <button type="button" disabled={busy} onClick={() => void run((client) => client.mutation(api.customObjects.setArchived, { apiName: object, archived: false }), "Restored")} className={btn}><Undo2 className="h-3 w-3" /> Restore object</button>
       ) : (
         <button
           type="button"
           disabled={busy}
-          onClick={() => void confirmAsk({ title: `Archive ${pluralLabel}?`, description: "It leaves the nav, search and the API; its records are kept.", confirmLabel: "Archive", destructive: true }).then((ok) => { if (ok) void run(() => setArchived({ apiName: object, archived: true }), "Archived"); })}
+          onClick={() => void confirmAsk({ title: `Archive ${pluralLabel}?`, description: "It leaves the nav, search and the API; its records are kept.", confirmLabel: "Archive", destructive: true }).then((ok) => { if (ok) void run((client) => client.mutation(api.customObjects.setArchived, { apiName: object, archived: true }), "Archived"); })}
           className={btn}
         >
           <Archive className="h-3 w-3" /> Archive object
@@ -309,26 +309,17 @@ function ObjectFields({ object }: { object: Modeled }) {
 }
 
 function useRun() {
-  const [busy, setBusy] = useState(false);
-  const run = async (fn: () => Promise<unknown>, ok?: string) => {
-    setBusy(true);
-    try {
-      await fn();
-      if (ok) void toast.success(ok);
-      return true;
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  };
-  return { busy, run };
+  const { busy, run, session } = useViewerTask();
+  function save<T>(work: (client: ViewerClient) => Promise<T>, message: string, publish?: (result: T) => undefined) {
+    return run(work, (result) => {
+      void viewerToast(session).success(message);
+      publish?.(result);
+    });
+  }
+  return { busy, run: save };
 }
 
 function FieldLine({ object, field, canEdit, fields, sources }: { object: Modeled; field: FieldRow; canEdit: boolean; fields: readonly FieldRow[]; sources: readonly RollupSource[] }) {
-  const update = useMutation(api.dataModel.updateFieldDef);
-  const setArchived = useMutation(api.dataModel.setArchived);
   const [confirmDialog, confirmAsk] = useConfirm();
   const { busy, run } = useRun();
   const [label, setLabel] = useState<string | null>(null);
@@ -352,7 +343,7 @@ function FieldLine({ object, field, canEdit, fields, sources }: { object: Modele
     const ask = on
       ? { title: `Make ${field.label} unique?`, description: `Canon checks every record for a value two of them share first; with none, no two records can take one value again.${unworked}`, confirmLabel: "Make unique" }
       : { title: `Stop holding ${field.label} unique?`, description: "Records may then share a value.", confirmLabel: "Stop holding unique" };
-    void confirmAsk(ask).then((ok) => ok && run(() => update({ object, fieldId: field.fieldId, unique: on }), on ? "Checking for duplicates. Progress is in the activity tray." : "No longer unique"));
+    void confirmAsk(ask).then((ok) => { if (ok) void run((client) => client.mutation(api.dataModel.updateFieldDef, { object, fieldId: field.fieldId, unique: on }), on ? "Checking for duplicates. Progress is in the activity tray." : "No longer unique"); });
   };
 
   return (
@@ -365,7 +356,7 @@ function FieldLine({ object, field, canEdit, fields, sources }: { object: Modele
               className="flex gap-1"
               onSubmit={(e) => {
                 e.preventDefault();
-                void run(() => update({ object, fieldId: field.fieldId, label }), "Renamed").then((ok) => ok && setLabel(null));
+                void run((client) => client.mutation(api.dataModel.updateFieldDef, { object, fieldId: field.fieldId, label }), "Renamed", () => { setLabel(null); });
               }}
             >
               <input aria-label="Field name" autoFocus value={label} onChange={(e) => setLabel(e.target.value)} className={input} />
@@ -410,7 +401,7 @@ function FieldLine({ object, field, canEdit, fields, sources }: { object: Modele
           {custom && canEdit && (
             <div className="flex flex-wrap justify-end gap-1">
               {archived ? (
-                <button type="button" disabled={busy} onClick={() => void run(() => setArchived({ object, fieldId: field.fieldId, archived: false }), "Restored")} className={btn}><Undo2 className="h-3 w-3" /> Restore</button>
+                <button type="button" disabled={busy} onClick={() => void run((client) => client.mutation(api.dataModel.setArchived, { object, fieldId: field.fieldId, archived: false }), "Restored")} className={btn}><Undo2 className="h-3 w-3" /> Restore</button>
               ) : (
                 <>
                   <button type="button" disabled={busy} onClick={() => setLabel(field.label)} className={btn}><Pencil className="h-3 w-3" /> Rename</button>
@@ -422,17 +413,17 @@ function FieldLine({ object, field, canEdit, fields, sources }: { object: Modele
                     <button type="button" disabled={busy} onClick={() => setChecks(true)} className={btn}>{takesRules(field.type) ? "Required and rules" : "Required"}</button>
                   )}
                   {hasOptions(field.type) && <button type="button" disabled={busy} onClick={() => setOptions(opts.map((o) => ({ ...o })))} className={btn}>Options</button>}
-                  {field.type === "text" && custom && <button type="button" disabled={busy} onClick={() => void run(() => update({ object, fieldId: field.fieldId, multiline: !field.multiline }), field.multiline ? "One line" : "Long text")} className={btn}>{field.multiline ? "One line" : "Long text"}</button>}
+                  {field.type === "text" && custom && <button type="button" disabled={busy} onClick={() => void run((client) => client.mutation(api.dataModel.updateFieldDef, { object, fieldId: field.fieldId, multiline: !field.multiline }), field.multiline ? "One line" : "Long text")} className={btn}>{field.multiline ? "One line" : "Long text"}</button>}
                   {uniqueAble && <button type="button" disabled={busy} onClick={() => setUnique(!(field.unique || claiming))} className={btn}>{field.unique || claiming ? "Not unique" : "Make unique"}</button>}
                   {!field.isName && (
                     <>
-                      <button type="button" disabled={busy} onClick={() => void run(() => update({ object, fieldId: field.fieldId, hidden: !field.hidden }), field.hidden ? "Shown" : "Hidden")} className={btn}>
+                      <button type="button" disabled={busy} onClick={() => void run((client) => client.mutation(api.dataModel.updateFieldDef, { object, fieldId: field.fieldId, hidden: !field.hidden }), field.hidden ? "Shown" : "Hidden")} className={btn}>
                         {field.hidden ? <><Eye className="h-3 w-3" /> Show</> : <><EyeOff className="h-3 w-3" /> Hide</>}
                       </button>
                       <button
                         type="button"
                         disabled={busy}
-                        onClick={() => void confirmAsk({ title: `Archive ${field.label}?`, description: "It leaves views and forms; its values stay in history.", confirmLabel: "Archive", destructive: true }).then((ok) => { if (ok) void run(() => setArchived({ object, fieldId: field.fieldId, archived: true }), "Archived"); })}
+                        onClick={() => void confirmAsk({ title: `Archive ${field.label}?`, description: "It leaves views and forms; its values stay in history.", confirmLabel: "Archive", destructive: true }).then((ok) => { if (ok) void run((client) => client.mutation(api.dataModel.setArchived, { object, fieldId: field.fieldId, archived: true }), "Archived"); })}
                         className={btn}
                       >
                         <Archive className="h-3 w-3" /> Archive
@@ -452,7 +443,7 @@ function FieldLine({ object, field, canEdit, fields, sources }: { object: Modele
               field={field}
               busy={busy}
               onCancel={() => setChecks(false)}
-              onSave={(required, rules) => void run(() => update({ object, fieldId: field.fieldId, required, rules }), "Saved").then((ok) => ok && setChecks(false))}
+              onSave={(required, rules) => void run((client) => client.mutation(api.dataModel.updateFieldDef, { object, fieldId: field.fieldId, required, rules }), "Saved", () => { setChecks(false); })}
             />
           </td>
         </tr>
@@ -462,7 +453,7 @@ function FieldLine({ object, field, canEdit, fields, sources }: { object: Modele
           <td colSpan={4} className="px-3 py-3">
             <ComputeEditor rollup={computed?.rollup !== undefined} value={compute} onChange={setCompute} fields={fields} sources={sources} />
             <div className="mt-2 flex gap-1">
-              <button type="button" disabled={busy} onClick={() => void run(() => update({ object, fieldId: field.fieldId, compute }), "Saved").then((ok) => ok && setCompute(null))} className={btn}>Save</button>
+              <button type="button" disabled={busy} onClick={() => void run((client) => client.mutation(api.dataModel.updateFieldDef, { object, fieldId: field.fieldId, compute }), "Saved", () => { setCompute(null); })} className={btn}>Save</button>
               <button type="button" onClick={() => setCompute(null)} className={btn}>Cancel</button>
             </div>
           </td>
@@ -476,7 +467,7 @@ function FieldLine({ object, field, canEdit, fields, sources }: { object: Modele
               onChange={setOptions}
               busy={busy}
               onCancel={() => setOptions(null)}
-              onSave={() => void run(() => update({ object, fieldId: field.fieldId, options }), "Options saved").then((ok) => ok && setOptions(null))}
+              onSave={() => void run((client) => client.mutation(api.dataModel.updateFieldDef, { object, fieldId: field.fieldId, options }), "Options saved", () => { setOptions(null); })}
             />
           </td>
         </tr>
@@ -673,7 +664,6 @@ function ComputeEditor({ rollup, value, onChange, fields, sources }: {
 }
 
 function NewField({ object, fields, sources, onDone }: { object: Modeled; fields: readonly FieldRow[]; sources: readonly RollupSource[]; onDone: () => void }) {
-  const create = useMutation(api.dataModel.createField);
   const { busy, run } = useRun();
   const [label, setLabel] = useState("");
   const [type, setType] = useState<BuilderType>("text");
@@ -688,13 +678,13 @@ function NewField({ object, fields, sources, onDone }: { object: Modeled; fields
       className="mb-4 grid gap-3 border border-border bg-card p-4"
       onSubmit={(e) => {
         e.preventDefault();
-        void run(() => create({
+        void run((client) => client.mutation(api.dataModel.createField, {
           object, label, type,
           ...(hasOptions(type) ? { options: options.filter((o) => o.label.trim()).map(({ label: l, color }) => ({ label: l, ...(color ? { color } : {}) })) } : {}),
           ...(type === "lookup" ? { lookupTo } : {}),
           ...(type === "text" && multiline ? { multiline: true } : {}),
           ...(type === "formula" ? { compute: { formula: compute.formula, returns: compute.returns } } : type === "rollup" ? { compute: { formula: compute.formula, rollup: compute.rollup } } : {}),
-        }), `Added ${label.trim()}`).then((ok) => ok && onDone());
+        }), `Added ${label.trim()}`, () => { onDone(); });
       }}
     >
       <div className="flex flex-wrap gap-3">

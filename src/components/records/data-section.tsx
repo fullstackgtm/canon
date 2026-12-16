@@ -1,10 +1,13 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+import type { ViewerClient } from "@/lib/viewer-session";
+import { waitForList } from "./list-operations";
+
 import { cn } from "@/lib/utils";
 import { companyDealsData } from "../../../recipes/relationData";
 import type { PageKind } from "../../../recipes/blocks";
 import { useEffect, useState } from "react";
-import { useConvex } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import { resolveQuery, validateQueryFields, type DataComponent, type DataQuery } from "../../../recipes/data";
 import { indexObjectDef, type ObjectDef } from "../../../convex/lib/objects/registry";
@@ -27,7 +30,7 @@ type DataRecord = { id: string; values: Record<string, unknown>; company?: { dom
 type Fields = readonly { apiName: string; fieldId: string; label?: string; hidden?: boolean; type?: string; options?: readonly { value: string; label: string }[] }[];
 type Answer = { desc: ObjectDescription; query: DataQuery; rows?: ListResponse; fields: Fields } | { rows: ListResponse; fields: Fields; unlinked?: string[] } | { aggregate: AggregateResponse; fields: Fields };
 export function DataSection({ section, record, fields, pageObject = "deal", context = {} }: { pageObject?: PageKind; context?: Context; section: Extract<PageSection, { component: DataComponent }>; record: DataRecord; fields: Fields }) {
-  const client = useConvex();
+  const session = useViewerSession();
   const [state, setState] = useState<{ key: string; answer?: Answer; error?: string }>();
   const [generation, setGeneration] = useState(0);
   const [saved, setSaved] = useState<BoardSaves>({ n: 0, saves: [] });
@@ -39,7 +42,7 @@ export function DataSection({ section, record, fields, pageObject = "deal", cont
   const key = JSON.stringify([section.query, record, fields, generation]);
   useEffect(() => {
     let live = true;
-    async function load(): Promise<Answer> {
+    async function load(client: ViewerClient): Promise<Answer> {
       let q = resolveQuery(section.query, record, fields);
       if ("record" in q && q.record) q = { ...q, filter: resolveQuery({ ...q, filter: [{ field: "id", op: "eq", value: { record: q.record } }] }, record, fields).filter };
       const desc = await client.query(api.objects.describe, { object: q.object });
@@ -66,24 +69,24 @@ export function DataSection({ section, record, fields, pageObject = "deal", cont
       }
       return { rows: await client.action(api.objects.list, { object: q.object, filter: q.filter, ...(q.sort ? { sort: q.sort } : {}), limit: q.limit }), fields: desc.fields };
     }
-    async function caughtUp() {
+    async function caughtUp(client: ViewerClient) {
       const started = Date.now();
-      let answer = await load();
+      let answer = await load(client);
       const cursor = () => "aggregate" in answer ? answer.aggregate.projectedThrough : "rows" in answer ? answer.rows?.projectedThrough : undefined;
       // Ask again until the read has caught up with the saves, waiting longer each time (150ms, 300ms, 600ms ...),
       // for at most 4 seconds.
       for (let wait = 150; live && cursor() && !projectedPast(cursor()!, saved.saves) && Date.now() - started < 4000; wait = Math.min(wait * 2, 1200)) {
-        await new Promise((resolve) => setTimeout(resolve, wait));
+        await waitForList(client, wait);
         if (!live) return answer;
-        answer = await load();
+        answer = await load(client);
       }
       return answer;
     }
-    void caughtUp().then((answer) => { if (live) setState({ key, answer }); }, (e: unknown) => { if (live) setState({ key, error: e instanceof Error ? e.message : "This query is unavailable" }); });
+    void session.run(caughtUp, (answer) => { if (live) setState({ key, answer }); }, (e: unknown) => { if (live) setState({ key, error: e instanceof Error ? e.message : "This query is unavailable" }); });
     return () => { live = false; };
     // The serialized inputs make a new record/query invalidate an outstanding read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, key]);
+  }, [session, key]);
   const current = state?.key === key ? state : undefined;
   return <section aria-label={section.title} className="record-panel record-panel-pad overflow-hidden">
     <h2 className="record-block-heading record-section-title mb-3">{section.title}</h2>

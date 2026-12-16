@@ -10,7 +10,8 @@ import { sectionKey, type LayoutTree } from "../../../../recipes/layout";
  * No confirmation: a job that worked is kept, and Undo steps back. The draft lasts for this session only.
  */
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
+import { useViewerSession } from "@/components/shell/viewer-session";
 import { api } from "../../../../convex/_generated/api";
 import type { DealStage } from "../../../../convex/lib/plays/model";
 import type { PageSection, PageSpec } from "../../../../recipes";
@@ -53,9 +54,7 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
   const customize = useCustomizeMode();
   const personal = useQuery(api.workspaceRecipes.personal, recipeId ? { object, recipeId } : "skip");
   const [scope, setScope] = useState<PageVersion>("personal");
-  const resetPersonal = useMutation(api.workspaceRecipes.resetPersonal);
-  const setPersonalActive = useMutation(api.workspaceRecipes.setPersonalActive);
-  const promote = useAction(api.pageCustomize.promote);
+  const session = useViewerSession();
   const [drafts, setDrafts] = useState<string[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
   // The person's version set aside: the page shows the workspace's, and an edit in their own scope starts from theirs
@@ -64,8 +63,6 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
   const editingShelved = shelved && scope === "personal" && (drafts.length > 0 || jobs.length > 0);
   const effectiveMarkdown = scope === "workspace" ? personal?.workspaceMarkdown ?? markdown
     : editingShelved ? personal?.personalMarkdown ?? markdown : personal?.markdown ?? markdown;
-  const run = useAction(api.pageCustomize.edit);
-  const saveDraft = useAction(api.pageCustomize.save);
   const [saved, setSaved] = useState<CustomizeAdapter["saved"]>(null);
   // The revision the draft was made from, so a teammate's save in between is refused rather than overwritten.
   const draftBase = useRef<number | null>(null);
@@ -99,11 +96,10 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
     const dest = targetScope ?? (acceptFailingEvals ? blockedSave.current?.scope : undefined) ?? scope;
     const into = dest === "workspace" ? blockedSave.current?.into : undefined;
     setSaved({ state: "saving" });
-    try {
-      const r = await saveDraft({
+    await session.run((client) => client.action(api.pageCustomize.save, {
         object, recipeId, markdown: draft, scope: dest, layerRevision: personalBase.current?.revision ?? personal?.layerRevision ?? 0, baseMarkdown: personalBase.current?.markdown ?? personal?.workspaceMarkdown ?? markdown ?? draft, acceptFailingEvals, ...(draftBase.current !== null ? { baseRevision: draftBase.current } : {}), ...(into ? { into } : {}),
         note: jobs.filter((j) => j.status === "done").map((j) => `${j.where}: ${j.request}`).join("; ").slice(0, 400),
-      });
+    }), (r) => {
       if (r.blocked) {
         blockedSave.current = { scope: dest, into: r.copied ? r.recipeId : undefined };
         setSaved({ state: "blocked", message: `Evals failing: ${r.failing.join(", ")}.` });
@@ -115,9 +111,7 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
       blockedSave.current = null;
       draftBase.current = null;
       setSaved({ state: "saved", message: `${dest === "personal" ? "Saved just for you. " : "Saved for the workspace. "}Saved as revision ${r.revision}${r.copied ? ` of a workspace copy (${r.recipeId}), now the ${object} page for everyone` : ""}${r.evalsNotRun ? `. Evals not run: ${r.evalsNotRun}` : ""}.` });
-    } catch (e) {
-      setSaved({ state: "failed", message: getErrorMessage(e) });
-    }
+    }, (e) => { setSaved({ state: "failed", message: getErrorMessage(e) }); });
   }
   function rememberBase() {
     if (drafts.length || !draft) return;
@@ -137,7 +131,7 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
     // The section may have moved since the comment: find it again by its title.
     const i = next.target ? page.findIndex((s, k) => s.component === next.target!.component && (s.title ?? lens[k]?.title ?? s.component) === next.target!.title) : -1;
     const target = i >= 0 ? refOf(page, i) : next.target ? { component: next.target.component as SectionRef["component"], nth: next.target.nth } : undefined;
-    void run({ object, recipeId: recipeId!, markdown: draft, request: next.request, pointed: next.pointed, ...(next.images ? { images: next.images } : {}), ...(target ? { target } : {}) }).then((r) => {
+    void session.run((client) => client.action(api.pageCustomize.edit, { object, recipeId: recipeId!, markdown: draft, request: next.request, pointed: next.pointed, ...(next.images ? { images: next.images } : {}), ...(target ? { target } : {}) }), (r) => {
       if (r.markdown !== draft) {
         const before = new Set(pageOf(parseRecipe(draft).recipe, object).map((s) => JSON.stringify(s)));
         lastFresh.current = new Set(pageOf(parseRecipe(r.markdown).recipe, object).map((s) => JSON.stringify(s)).filter((k) => !before.has(k)));
@@ -146,11 +140,11 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
         setSaved(null);
       }
       setJobs((js) => js.map((j) => (j.id === next.id ? { ...j, status: r.markdown !== draft ? "done" : "failed", summary: r.summary, by: r.by, ms: Date.now() - started, route: r.route, diff: r.diff, kind: r.kind } : j)));
-    }).catch((e: unknown) => {
+    }, (e) => {
       setJobs((js) => js.map((j) => (j.id === next.id ? { ...j, status: "failed", summary: getErrorMessage(e), ms: Date.now() - started } : j)));
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [working, next?.id, draft, saved?.state]);
+  }, [working, next?.id, draft, saved?.state, session]);
 
   const sectionOf = (el: HTMLElement | null) => {
     const i = Number(el?.closest<HTMLElement>("[data-shape-section]")?.dataset.shapeSection ?? NaN);
@@ -203,19 +197,26 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
           clearSession();
           setScope(v === "workspace" && personal.canDecide ? "workspace" : "personal");
           if (personal.personalActive !== (v === "personal")) {
-            void setPersonalActive({ object, layerId, active: v === "personal" }).catch((e) => setSaved({ state: "failed", message: getErrorMessage(e) }));
+            void session.run(
+              (client) => client.mutation(api.workspaceRecipes.setPersonalActive, { object, layerId, active: v === "personal" }),
+              () => {},
+              (e) => { setSaved({ state: "failed", message: getErrorMessage(e) }); },
+            );
           }
         }
       },
       deletePersonal: personal.hasPersonal && personal.layerId ? () => {
-        void resetPersonal({ object, layerId: personal.layerId! }).then(() => { clearSession(); setScope("personal"); })
-          .catch((e) => setSaved({ state: "failed", message: getErrorMessage(e) }));
+        void session.run(
+          (client) => client.mutation(api.workspaceRecipes.resetPersonal, { object, layerId: personal.layerId! }),
+          () => { clearSession(); setScope("personal"); },
+          (e) => { setSaved({ state: "failed", message: getErrorMessage(e) }); },
+        );
       } : undefined,
       promote: personal.canDecide && personal.hasPersonal && personal.layerId ? () => {
-        void promote({ layerId: personal.layerId! }).then((r) => {
+        void session.run((client) => client.action(api.pageCustomize.promote, { layerId: personal.layerId! }), (r) => {
           if (r.conflict) { setScope("workspace"); setDrafts([]); draftBase.current = personal.revision; setSaved({ state: "failed", message: "Resolve the workspace conflict markers in Customization before promoting." }); }
           else setSaved({ state: r.blocked ? "blocked" : "saved", message: r.blocked ? "Workspace evals failed. Review in Customization." : "Promoted to workspace." });
-        }).catch((e) => setSaved({ state: "failed", message: getErrorMessage(e) }));
+        }, (e) => { setSaved({ state: "failed", message: getErrorMessage(e) }); });
       } : undefined,
     } : undefined,
     describe: (el) => {

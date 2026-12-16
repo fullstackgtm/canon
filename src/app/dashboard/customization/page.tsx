@@ -2,8 +2,8 @@
 
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useAction, useMutation, usePaginatedQuery, useQuery } from "convex/react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { usePaginatedQuery, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { ChevronRight, Copy, FilePenLine, Github, MoreHorizontal, RefreshCw, SlidersHorizontal, Trash2 } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
@@ -11,7 +11,10 @@ import { LoadingRows, ViewFrame } from "@/components/dashboard";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
-import { toast } from "@/lib/toast";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import type { ViewerClient } from "@/lib/viewer-session";
+import { useCurrentVisit } from "@/lib/use-current-visit";
+import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { AddablePageTiles, AddedPages } from "./built-in-pages";
 import { pageRows, personalPageRows, standaloneHref, type PageRow } from "./page-map";
@@ -29,6 +32,10 @@ type PointView = View["points"][number];
 type Version = FunctionReturnType<typeof api.workspaceRecipes.personalVersions>[number];
 type PersonalPage = ReturnType<typeof personalPageRows<Version>>["own"][number];
 type Tab = "applied" | "browse";
+type Confirmation = {
+  title: string; description: string; label: string; done: string;
+  change: (client: ViewerClient) => Promise<unknown>;
+};
 
 const btn = "inline-flex items-center gap-1 border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
 const primary = cn(btn, "border-primary bg-primary text-primary-foreground hover:bg-primary/90");
@@ -44,9 +51,10 @@ const editHref = (id: string) => `/dashboard/customization/${encodeURIComponent(
  * editor back here, a checklist's "turn it on"). Read once on mount: everything that depends on it waits for the
  * workspace's data, which the server never renders, so hydration can't disagree.
  */
-function useTab(): [Tab, (t: Tab) => void] {
+function useTab(current: () => boolean): [Tab, (t: Tab) => void] {
   const [tab, setTab] = useState<Tab>(() => (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("tab") === "applied" ? "applied" : "browse"));
   return [tab, (t) => {
+    if (!current()) return;
     setTab(t);
     const url = new URL(window.location.href);
     if (t === "applied") url.searchParams.set("tab", "applied"); else url.searchParams.delete("tab");
@@ -63,14 +71,10 @@ export default function CustomizationPage() {
   const view = useQuery(api.recipes.forOrg, { includePencilAttribution: true });
   const modules = useQuery(api.modules.installed);
   const personalVersions = useQuery(api.workspaceRecipes.personalVersions, view ? { all: view.canEdit } : "skip");
-  const enable = useMutation(api.recipes.enableContribution);
-  const disable = useMutation(api.recipes.disableContribution);
-  const resetPersonal = useMutation(api.workspaceRecipes.resetPersonal);
-  const setPersonalActive = useMutation(api.workspaceRecipes.setPersonalActive);
-  const uninstall = useMutation(api.recipes.uninstall);
-  const customize = useAction(api.workspaceRecipes.customize);
   const router = useRouter();
-  const [tab, setTab] = useTab();
+  const session = useViewerSession();
+  const current = useCurrentVisit(session, usePathname(), useSearchParams().toString());
+  const [tab, setTab] = useTab(current);
   const [busy, setBusy] = useState(false);
   const [page, setPage] = useState<{ label: string; ids: string[] } | null>(null);
   const [installing, setInstalling] = useState(false);
@@ -78,18 +82,19 @@ export default function CustomizationPage() {
   const [developing, setDeveloping] = useState(false);
   const [updating, setUpdating] = useState<{ id: string; title: string } | null>(null);
   const [editing, setEditing] = useState<{ id: string; title: string } | null>(null);
-  const [confirm, setConfirm] = useState<{ title: string; description: string; label: string; done: string; change: () => Promise<unknown> } | null>(null);
+  const [confirm, setConfirm] = useState<Confirmation | null>(null);
 
-  async function run(change: () => Promise<unknown>, done: string) {
+  async function run<T>(change: (client: ViewerClient) => Promise<T>, done: string, publish?: (value: T) => undefined) {
+    if (busy || !session.isActive()) return;
     setBusy(true);
-    try {
-      await change();
-      toast.success(done);
-    } catch (error) {
-      toast.error(getErrorMessage(error));
-    } finally {
+    await session.run(change, (value) => {
       setBusy(false);
-    }
+      void viewerToast(session).success(done);
+      publish?.(value);
+    }, (error) => {
+      setBusy(false);
+      void viewerToast(session).error(getErrorMessage(error));
+    });
   }
 
   const frame = {
@@ -111,7 +116,8 @@ export default function CustomizationPage() {
   const inForce = (id: string) => point(id)?.contributions.find((c) => c.enabled)?.recipeTitle ?? "Canon's default";
   const usedAt = (r: Recipe) => view.points.flatMap((p) => (p.contributions.some((c) => c.recipeId === r.id && c.enabled) ? [p.title] : []));
   const onCustomize = (r: { id: string; title: string }) =>
-    void run(async () => router.push(editHref((await customize({ recipeId: r.id })).recipeId)), `Made a copy of ${r.title} for this workspace`);
+    void run((client) => client.action(api.workspaceRecipes.customize, { recipeId: r.id }),
+      `Made a copy of ${r.title} for this workspace`, ({ recipeId }) => { if (current()) router.push(editHref(recipeId)); });
 
   function resetButton(p: PersonalPage) {
     const label = p.standalone ? "Delete" : "Reset to workspace";
@@ -121,7 +127,7 @@ export default function CustomizationPage() {
       title: p.standalone ? `Delete ${p.title}?` : `Reset your version of the ${p.title}?`,
       description: otherPages.length ? `${description} It also deletes ${otherPages.map((page) => page.title).join(", ")}.` : description,
       label, done: p.standalone ? "Personal page deleted" : "Personal page reset",
-      change: () => resetPersonal({ object: p.object, layerId: p.version._id }),
+      change: (client) => client.mutation(api.workspaceRecipes.resetPersonal, { object: p.object, layerId: p.version._id }),
     })}>{label}</button>;
   }
 
@@ -149,7 +155,7 @@ export default function CustomizationPage() {
                     const inactive = p.version.active === false;
                     const actions = <>
                       {inactive && p.primary && <button type="button" className={btn} disabled={busy}
-                        onClick={() => void run(() => setPersonalActive({ object: p.object, layerId: p.version._id, active: true }), "Using your version again")}>Use my version</button>}
+                        onClick={() => void run((client) => client.mutation(api.workspaceRecipes.setPersonalActive, { object: p.object, layerId: p.version._id, active: true }), "Using your version again")}>Use my version</button>}
                       <PageLinks href={p.href} />
                       {resetButton(p)}
                     </>;
@@ -235,7 +241,7 @@ export default function CustomizationPage() {
                           title: `Remove ${p.title} from the workspace?`,
                           description: "You can turn it back on from Pages, under Workspace changes.",
                           label: "Remove", done: "Workspace page turned off",
-                          change: () => disable({ point: "workspace.pages", recipeId: p.recipeId, key: p.key }),
+                          change: (client) => client.mutation(api.recipes.disableContribution, { point: "workspace.pages", recipeId: p.recipeId, key: p.key }),
                         })}>Remove</button>}
                       </div>
                     </li>
@@ -271,7 +277,7 @@ export default function CustomizationPage() {
                       <PackageRow key={r.id} r={r} usedAt={usedAt(r)} canEdit={view.canEdit} busy={busy}
                         onSettings={() => setEditing({ id: r.id, title: r.title })}
                         onUpdates={() => setUpdating({ id: r.id, title: r.title })}
-                        onUninstall={() => void run(() => uninstall({ recipeId: r.id }), `${r.title} uninstalled`)}
+                        onUninstall={() => void run((client) => client.mutation(api.recipes.uninstall, { recipeId: r.id }), `${r.title} uninstalled`)}
                         onCustomize={() => onCustomize(r)} />
                     ))}
                   </ul>
@@ -309,22 +315,21 @@ export default function CustomizationPage() {
         onOpenChange={(open) => { if (!open) setPage(null); }}
         onSettings={(c) => setEditing({ id: c.recipeId, title: c.recipeTitle })}
         onCustomize={onCustomize}
-        onEnable={(p, c) => run(() => enable({ point: p.id, recipeId: c.recipeId, key: c.key }), p.cardinality === "exclusive" ? `${p.title} now runs ${c.recipeTitle}` : c.install?.state === "none" ? `${c.title} installed` : `${c.title} turned on`)}
-        onDisable={(p, c) => run(() => disable({ point: p.id, recipeId: c.recipeId, key: c.key }), p.cardinality === "exclusive" ? `${c.recipeTitle} turned off` : `${c.title} turned off`)} />
+        onEnable={(p, c) => run((client) => client.mutation(api.recipes.enableContribution, { point: p.id, recipeId: c.recipeId, key: c.key }), p.cardinality === "exclusive" ? `${p.title} now runs ${c.recipeTitle}` : c.install?.state === "none" ? `${c.title} installed` : `${c.title} turned on`)}
+        onDisable={(p, c) => run((client) => client.mutation(api.recipes.disableContribution, { point: p.id, recipeId: c.recipeId, key: c.key }), p.cardinality === "exclusive" ? `${c.recipeTitle} turned off` : `${c.title} turned off`)} />
       <RecipeSettingsSheet recipe={editing} onOpenChange={(open) => { if (!open) setEditing(null); }} />
       <InstallSheet open={installing} onOpenChange={setInstalling} canEdit={view.canEdit} />
       <UpgradeSheet recipe={updating} onOpenChange={(open) => { if (!open) setUpdating(null); }} canEdit={view.canEdit} />
       {installingModule !== null && <InstallModuleSheet initial={installingModule} onClose={() => setInstallingModule(null)} />}
       {developing && <InstallModuleSheet initial="" development onClose={() => setDeveloping(false)} />}
       {confirm && <ConfirmDialog title={confirm.title} description={confirm.description} confirmLabel={confirm.label} destructive={confirm.label !== "Remove"}
-        onConfirm={async () => { await confirm.change(); toast.success(confirm.done); }} onClose={() => setConfirm(null)} />}
+        onConfirm={confirm.change} onSuccess={() => { void viewerToast(session).success(confirm.done); }} onClose={() => setConfirm(null)} />}
     </ViewFrame>
   );
 }
 
-function RoleVersions({ onConfirm }: { onConfirm: (value: { title: string; description: string; label: string; done: string; change: () => Promise<unknown> }) => void }) {
+function RoleVersions({ onConfirm }: { onConfirm: (value: Confirmation) => void }) {
   const { results, status, loadMore } = usePaginatedQuery(api.workspaceRecipes.roleVersions, {}, { initialNumItems: 10 });
-  const reset = useMutation(api.workspaceRecipes.resetRole);
   if (!results.length) return null;
   return <Layer tone="border-l-chart-2" title="Role pages" who="Members of each role">
     <ul className={list}>
@@ -338,7 +343,7 @@ function RoleVersions({ onConfirm }: { onConfirm: (value: { title: string; descr
             title: `Reset the ${version.object} page for ${version.roleName}?`,
             description: "Members of this role will use the workspace page with any personal changes applied.",
             label: "Reset role page", done: "Role page reset",
-            change: () => reset({ layerId: version._id, revision: version.revision }),
+            change: (client) => client.mutation(api.workspaceRecipes.resetRole, { layerId: version._id, revision: version.revision }),
           })}>Reset role page</button>
         </li>
       ))}

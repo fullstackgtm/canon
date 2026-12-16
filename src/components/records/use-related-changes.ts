@@ -11,6 +11,8 @@ import {
   type RelatedChange, type RelatedItem,
 } from "./pending-edits.ts";
 import { useDueReads, useMounted } from "./use-due-reads.ts";
+import type { ViewerClient, ViewerOutcome } from "@/lib/viewer-session";
+import { useViewerSession } from "../shell/viewer-session.ts";
 
 /** A change as a page starts it: which list, and what it adds, removes or makes primary (RelatedChange, without its timing). */
 export type ChangeOf<I extends RelatedItem> = Omit<RelatedChange<I>, "at" | "due" | "inFlight" | "key">;
@@ -27,7 +29,8 @@ export type RelatedLists<V, I extends RelatedItem> = {
  * `load` reads the lists. `onError` and `onDone` tell the person (a toast). `run(action, change, done)` starts `change`
  * in flight, runs `action`, confirms or withdraws the change by its answer, then reads the lists again.
  */
-export function useRelatedChanges<V, I extends RelatedItem>(key: string, load: () => Promise<V | null>, rules: RelatedLists<V, I>, notify: { onError: (cause: unknown) => void; onDone: (message: string) => void }) {
+export function useRelatedChanges<V, I extends RelatedItem>(key: string, load: (client: ViewerClient) => Promise<V | null>, rules: RelatedLists<V, I>, notify: { onError: (cause: unknown) => void; onDone: (message: string) => void }) {
+  const session = useViewerSession();
   const [read, setRead] = useState<{ key: string; value: V | null } | null>(null);
   const [held, setHeld] = useState<{ key: string; changes: RelatedChange<I>[] }>({ key, changes: [] });
   const changes = useMemo(() => (held.key === key ? held.changes : []), [held, key]);
@@ -49,9 +52,9 @@ export function useRelatedChanges<V, I extends RelatedItem>(key: string, load: (
 
   useEffect(() => {
     let live = true;
-    load().then((value) => { if (live) setRead({ key, value }); }, () => { if (live) setRead({ key, value: null }); });
+    void session.run(load, (value) => { if (live) setRead({ key, value }); }, () => { if (live) setRead({ key, value: null }); });
     return () => { live = false; };
-  }, [load, key]);
+  }, [session, load, key]);
 
   const value = read?.key === key ? read.value : undefined;
   // A change retires once the lists as read show it: decided on the changes held when it applies, so a change started
@@ -71,32 +74,34 @@ export function useRelatedChanges<V, I extends RelatedItem>(key: string, load: (
 
   const shown = useMemo(() => (value === undefined || value === null ? value : rules.overlay(value, changes)), [value, changes, rules]);
 
-  const run = useCallback(async (action: () => Promise<unknown>, started?: ChangeOf<I>, done?: string) => {
+  const run = useCallback(async (action: (client: ViewerClient) => Promise<unknown>, started?: ChangeOf<I>, done?: string) => {
+    if (!session.isActive()) return;
     const forKey = keyRef.current;
     const k = globalThis.crypto.randomUUID();
     if (started) change(forKey, (c) => startChange(c, { ...started, key: k }, performance.now()));
     count(forKey, 1);
+    let reread: Promise<ViewerOutcome> | undefined;
+    const complete = () => { if (done && mounted.current) notify.onDone(done); };
     try {
-      try {
-        await action();
-      } catch (cause) {
+      await session.run(action, () => {
+        if (started) change(forKey, (c) => confirmChange(c, k, performance.now()));
+        reread = session.run(load, (next) => {
+          if (mounted.current && keyRef.current === forKey) setRead({ key: forKey, value: next });
+          complete();
+        }, (cause) => {
+          // The change committed. A failed read leaves it in place for the next scheduled read.
+          if (mounted.current) notify.onError(cause);
+          complete();
+        });
+      }, (cause) => {
         if (started) change(forKey, (c) => withdrawChange(c, k));
         if (mounted.current) notify.onError(cause);
-        return;
-      }
-      if (started) change(forKey, (c) => confirmChange(c, k, performance.now()));
-      try {
-        const next = await load();
-        if (mounted.current && keyRef.current === forKey) setRead({ key: forKey, value: next });
-      } catch (cause) {
-        // The change is committed: it holds, and the lists are read again when it is due.
-        if (mounted.current) notify.onError(cause);
-      }
-      if (done && mounted.current) notify.onDone(done);
+      });
+      await reread;
     } finally {
-      if (mounted.current) count(forKey, -1);
+      if (session.isActive() && mounted.current) count(forKey, -1);
     }
-  }, [change, count, load, mounted, notify]);
+  }, [session, change, count, load, mounted, notify]);
 
   return { related: shown, busy: (running[key] ?? 0) > 0 || anyInFlight(changes), changes, run };
 }

@@ -3,7 +3,7 @@
 import { useObjectLabels } from "@/components/records/object-labels";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useAction, usePaginatedQuery, useQuery } from "convex/react";
+import { usePaginatedQuery, useQuery } from "convex/react";
 import { Archive, ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, Download, ExternalLink, KanbanSquare, List, TrendingUp } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import { EmptyState, LoadingRows, ViewFrame } from "@/components/dashboard";
@@ -16,7 +16,9 @@ import { RecordLink, RecordQuickView } from "@/components/records/record-context
 import { UniverseChart, type UniverseRing } from "@/components/records/universe-chart";
 import { DEAL_FILTER_DEFAULTS, DEAL_STATUSES, dealStageText, isDefaultDealFilter, matchesDealStatus } from "@/lib/deal-filter";
 import { dealMoney, dealTotal, formatWholeDealAmount } from "@/lib/deal-money";
-import { toast } from "@/lib/toast";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+import { viewerToast } from "@/lib/viewer-toast";
 import { useListFilters } from "@/lib/list-filters";
 import { cn, formatCurrency } from "@/lib/utils";
 import { SelectField } from "@/components/ui/select";
@@ -85,41 +87,42 @@ function saveFile(bytes: Uint8Array | string, type: string, filename: string) {
 }
 
 function useDealRows() {
+  const viewer = useViewerSession();
+  const { mine: permission } = useViewerSnapshot();
   const { results, status, loadMore } = usePaginatedQuery(api.deals.page, {}, { initialNumItems: 150 });
   useEffect(() => {
-    if (status === "CanLoadMore") loadMore(150);
-  }, [status, loadMore]);
-
-  const list = useAction(api.objects.list);
-  const me = useQuery(api.users.me);
-  const permission = useQuery(api.permissions.mine);
+    if (viewer.isActive() && status === "CanLoadMore") loadMore(150);
+  }, [status, loadMore, viewer]);
   const complete = status === "Exhausted";
   const ids = useMemo(() => complete && permission?.objects.account?.read
     ? [...new Set(results.flatMap((d) => d.company.kind === "stored" ? [d.company.companyId] : []))].sort()
     : [], [complete, permission, results]);
-  const key = ids.length && me && permission ? JSON.stringify({ ids, org: me.orgId, user: me._id, permission }) : "";
+  const key = ids.length ? JSON.stringify(ids) : "";
   const [lookup, setLookup] = useState<{ key: string; names: Map<string, string> | null }>();
   useEffect(() => {
     if (!key) return;
     let live = true;
-    async function resolve() {
+    void viewer.run(async client => {
       const names = new Map<string, string>();
-      const requested: string[] = JSON.parse(key).ids;
+      const requested: string[] = JSON.parse(key);
       for (let i = 0; i < requested.length; i += 150) {
         const value = requested.slice(i, i + 150);
         let cursor: string | undefined;
         do {
-          const page = await list({ object: "account", filter: [{ field: "id", op: "in", value }], limit: value.length, cursor });
-          if (!live) return;
+          const page = await client.action(api.objects.list, { object: "account", filter: [{ field: "id", op: "in", value }], limit: value.length, cursor });
+          if (!live) return null;
           for (const row of page.rows) names.set(row.id, row.title);
           cursor = page.nextCursor ?? undefined;
         } while (cursor);
       }
-      setLookup({ key, names });
-    }
-    void resolve().catch(() => { if (live) setLookup({ key, names: null }); });
+      return names;
+    }, names => {
+      if (live) setLookup({ key, names });
+    }, () => {
+      if (live) setLookup({ key, names: null });
+    });
     return () => { live = false; };
-  }, [key, list]);
+  }, [key, viewer]);
   const names = key && lookup?.key === key ? lookup.names : undefined;
   if (names === null) throw new Error("Could not load deal accounts. Try again to load the complete list.");
   return { deals: complete && permission !== undefined && (!ids.length || names) ? results : undefined, companyNames: names, count: results.length, complete };
@@ -166,7 +169,8 @@ export default function DealsPage() {
 function DealsView() {
   const listBlocks = useListPageBlocks("deals", "Search deal or account");
   const plural = useObjectLabels()("deal")!.pluralLabel;
-  const me = useQuery(api.users.me);
+  const viewer = useViewerSession();
+  const { me, mine } = useViewerSnapshot();
   const [state, setState] = useListFilters("deals", me?._id, LIST_DEFAULTS, {
     urlOnly: ["split"], previousKey: me?._id ? rangeKey(me._id) : undefined,
   });
@@ -226,28 +230,28 @@ function DealsView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- stageLabel follows desc, which stageStyles already tracks.
   }, [stageStyles, pipelines]);
   // The last touch a deal's play recorded, by the deal's stream; deals without a play show as having none.
-  const listPlays = useAction(api.dealPlays.list);
   const [touches, setTouches] = useState<Map<string, number>>();
   useEffect(() => {
     let on = true;
-    listPlays({}).then((plays) => {
+    void viewer.run(client => client.action(api.dealPlays.list, {}), plays => {
       if (on) setTouches(new Map(plays.flatMap((p) => (p.lastTouch ? [[p.streamId, p.lastTouch.at] as const] : []))));
-    }).catch(() => { if (on) setTouches(new Map()); });
+    }, () => { if (on) setTouches(new Map()); });
     return () => { on = false; };
-  }, [listPlays]);
+  }, [viewer]);
   const pipelineOf = (d: NonNullable<typeof deals>[number]) => (pipelines && d.stage ? stageOf(pipelines, d.stage)?.pipeline.name : undefined) ?? "No pipeline";
   const owners = useMemo(() => [...new Map((deals ?? []).map((d) => [d.primaryRepId ?? "", d.primaryRepName])).entries()].sort((a, b) => a[1].localeCompare(b[1])), [deals]);
   // Split by persists per person too: no `split` in the URL reads the one they last picked, else stage.
   const [savedSplit, setSavedSplit] = useState<string | null>(null);
   useEffect(() => {
-    if (!me?._id) return;
+    if (mine.preview) return;
     try { setSavedSplit(window.localStorage.getItem(splitKey(me._id))); } catch { setSavedSplit(null); }
-  }, [me?._id]);
+  }, [me._id, mine.preview]);
   const split = SPLITS.some((x) => x.value === state.split) ? state.split : SPLITS.some((x) => x.value === savedSplit) ? savedSplit! : DEFAULT_SPLIT;
   const pickSplit = (value: string) => {
+    if (!viewer.isActive()) return;
     setState({ split: value });
     setSavedSplit(value);
-    if (me?._id) try { window.localStorage.setItem(splitKey(me._id), value); } catch { /* a full or blocked storage keeps nothing */ }
+    if (!mine.preview) try { window.localStorage.setItem(splitKey(me._id), value); } catch { /* a full or blocked storage keeps nothing */ }
   };
   // Split by stage, the chart takes the Stage column's swatches in pipeline order.
   const stageStyle = useMemo((): SeriesStyle | undefined => (split === "stage" ? (key) => stageStyles.get(String(key)) : undefined), [split, stageStyles]);
@@ -381,7 +385,7 @@ function DealsView() {
   }, [split, chart, stageStyles]);
   /** The listed deals, as filtered and sorted, as a file: CSV or an Excel workbook. */
   const exportRows = (format: "csv" | "xlsx") => {
-    if (!ordered?.length) return;
+    if (!viewer.isActive() || !ordered?.length) return;
     try {
       const header = ["Deal", "Account", "Amount", "Currency", "Stage", "Close date", "Owner", "Deal type"];
       const body = ordered.map((d) => [
@@ -392,9 +396,9 @@ function DealsView() {
       // serializeCsvRows neutralizes a cell that would run as a spreadsheet formula (`=`, `+`, `-`, `@`, tab, CR).
       if (format === "csv") saveFile(serializeCsvRows([header, ...body]), "text/csv", `${name}.csv`);
       else saveFile(xlsx(plural, header, body, ["text", "text", "money", "text", "text", "date", "text", "text"]), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", `${name}.xlsx`);
-      toast.success(`Exported ${body.length} ${body.length === 1 ? "deal" : plural.toLowerCase()}`);
+      void viewerToast(viewer).success(`Exported ${body.length} ${body.length === 1 ? "deal" : plural.toLowerCase()}`);
     } catch {
-      toast.error("Could not create the complete export. Try again or narrow the filters.");
+      void viewerToast(viewer).error("Could not create the complete export. Try again or narrow the filters.");
     }
   };
   // Grouped, each group pages on its own: its first rows, then more on a click on its own "Show more".
@@ -692,7 +696,7 @@ function DealsView() {
           onClose={() => setCreating(false)}
           onCreated={() => {
             setCreating(false);
-            void toast.success("Created deal");
+            void viewerToast(viewer).success("Created deal");
           }}
         />
       )}

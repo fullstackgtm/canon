@@ -6,14 +6,16 @@
  * approves or rejects it. After an approval each item says whether it applied, was skipped or failed, and why.
  */
 import { useState } from "react";
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { Loader2 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { toast } from "@/lib/toast";
-import { cn, getErrorMessage } from "@/lib/utils";
+import { useViewerTask } from "@/components/shell/use-viewer-task";
+import type { ViewerClient } from "@/lib/viewer-session";
+import { viewerToast } from "@/lib/viewer-toast";
+import { cn } from "@/lib/utils";
 
 type ChangeSet = NonNullable<FunctionReturnType<typeof api.workspaceProposals.get>>;
 type Item = ChangeSet["items"][number];
@@ -54,26 +56,15 @@ export function ChangeSetDrawer({ id, onClose }: { id: Id<"workspaceProposals"> 
 
 function ChangeSetBody({ id, onClose }: { id: Id<"workspaceProposals">; onClose: () => void }) {
   const set = useQuery(api.workspaceProposals.get, { id });
-  const toggle = useMutation(api.workspaceProposals.toggleItem);
-  const submit = useMutation(api.workspaceProposals.submit);
-  const discard = useMutation(api.workspaceProposals.discard);
-  const reject = useMutation(api.workspaceProposals.reject);
-  const approve = useAction(api.workspaceProposals.approve);
-  const [busy, setBusy] = useState(false);
+  const { session, busy, run } = useViewerTask();
   const [note, setNote] = useState("");
   const [rejecting, setRejecting] = useState(false);
 
-  async function run(change: () => Promise<unknown>, done: string, close = false) {
-    setBusy(true);
-    try {
-      await change();
-      toast.success(done);
+  function decide(change: (client: ViewerClient) => Promise<unknown>, done: string, close = false) {
+    void run(change, () => {
+      void viewerToast(session).success(done);
       if (close) onClose();
-    } catch (error) {
-      toast.error(getErrorMessage(error));
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   if (set === undefined) return <div className="flex flex-1 items-center justify-center p-8"><Loader2 className="size-5 animate-spin text-muted-foreground" /></div>;
@@ -109,7 +100,7 @@ function ChangeSetBody({ id, onClose }: { id: Id<"workspaceProposals">; onClose:
       <ul className="divide-y divide-border" aria-label="Changes">
         {set.items.map((item) => (
           <ItemRow key={item.id} item={item} editable={viewer.mayEdit && item.status === "pending" && !busy}
-            onToggle={(selected) => void run(() => toggle({ id, itemId: item.id, selected }), selected ? "Included" : "Left out")} />
+            onToggle={(selected) => decide((client) => client.mutation(api.workspaceProposals.toggleItem, { id, itemId: item.id, selected }), selected ? "Included" : "Left out")} />
         ))}
       </ul>
 
@@ -120,32 +111,32 @@ function ChangeSetBody({ id, onClose }: { id: Id<"workspaceProposals">; onClose:
               <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} maxLength={500} placeholder="Why (optional, the requester sees it)"
                 aria-label="Why you reject it" className="w-full resize-none border border-input bg-background px-2 py-1 text-sm" />
               <div className="flex flex-wrap gap-2">
-                <button type="button" disabled={busy} className={btn} onClick={() => void run(() => reject({ id, ...(note.trim() ? { note } : {}) }), "Change set rejected", true)}>Reject</button>
+                <button type="button" disabled={busy} className={btn} onClick={() => decide((client) => client.mutation(api.workspaceProposals.reject, { id, ...(note.trim() ? { note } : {}) }), "Change set rejected", true)}>Reject</button>
                 <button type="button" disabled={busy} className={btn} onClick={() => setRejecting(false)}>Back</button>
               </div>
             </div>
           ) : (
             <div className="flex flex-wrap gap-2">
               <button type="button" disabled={busy || chosen === 0} className={primary}
-                onClick={() => void run(async () => {
-                  const result = await approve({ id });
+                onClick={() => decide(async (client) => {
+                  const result = await client.action(api.workspaceProposals.approve, { id });
                   if (result.status === "submitted") throw new Error("Nothing applied: each item says why.");
                 }, chosen === 1 ? "Applied 1 change" : `Applied ${chosen} changes`)}>
                 {busy && <Loader2 className="size-3.5 animate-spin" />} Approve &amp; apply {chosen} {chosen === 1 ? "item" : "items"}
               </button>
               {viewer.mayDecide && <button type="button" disabled={busy} className={btn} onClick={() => setRejecting(true)}>Reject</button>}
-              {viewer.isCreator && <button type="button" disabled={busy} className={btn} onClick={() => void run(() => discard({ id }), "Change set discarded", true)}>Discard</button>}
+              {viewer.isCreator && <button type="button" disabled={busy} className={btn} onClick={() => decide((client) => client.mutation(api.workspaceProposals.discard, { id }), "Change set discarded", true)}>Discard</button>}
             </div>
           )
         ) : viewer.isCreator && set.status === "draft" ? (
           <div className="flex flex-wrap gap-2">
-            <button type="button" disabled={busy || chosen === 0} className={primary} onClick={() => void run(() => submit({ id }), "Sent to your admins")}>Send to admin</button>
-            <button type="button" disabled={busy} className={btn} onClick={() => void run(() => discard({ id }), "Change set discarded", true)}>Discard</button>
+            <button type="button" disabled={busy || chosen === 0} className={primary} onClick={() => decide((client) => client.mutation(api.workspaceProposals.submit, { id }), "Sent to your admins")}>Send to admin</button>
+            <button type="button" disabled={busy} className={btn} onClick={() => decide((client) => client.mutation(api.workspaceProposals.discard, { id }), "Change set discarded", true)}>Discard</button>
           </div>
         ) : viewer.isCreator && set.status === "submitted" ? (
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs text-muted-foreground">Pending admin review</span>
-            <button type="button" disabled={busy} className={btn} onClick={() => void run(() => discard({ id }), "Change set discarded", true)}>Discard</button>
+            <button type="button" disabled={busy} className={btn} onClick={() => decide((client) => client.mutation(api.workspaceProposals.discard, { id }), "Change set discarded", true)}>Discard</button>
           </div>
         ) : null}
       </div>

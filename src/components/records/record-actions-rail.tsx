@@ -1,5 +1,6 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
 import { useState } from "react";
 import { useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
@@ -36,6 +37,7 @@ function ruleNames(ws: Workspace, object: string): RuleNames {
  * neither. It also names the record to the pencil, whose "This record" tier acts on it.
  */
 export function RecordActionsRail({ object, id, title, deleted, companyId }: { object: string; id: string; title?: string; deleted?: boolean; companyId?: string | null }) {
+  const session = useViewerSession();
   const desc = useQuery(api.objects.describe, { object });
   const rules = useQuery(api.automations.list);
   const available = useIntegrationAvailable("chatgpt");
@@ -48,7 +50,7 @@ export function RecordActionsRail({ object, id, title, deleted, companyId }: { o
   const ws = useQuery(api.automations.workspace, open && (rail.automatic?.length ?? 0) > 0 ? {} : "skip");
   if (!desc || deleted || !railHasContent(rail)) return null;
   const label = desc.label;
-  const ask = (kind: "action" | "automation") => { setOpen(false); openAskCanon({ mode: "act", draft: newRulePrompt(kind, label) }); };
+  const ask = (kind: "action" | "automation") => { setOpen(false); openAskCanon(session, { mode: "act", draft: newRulePrompt(kind, label) }); };
   return <>
     <button type="button" className={btn} onClick={() => setOpen(true)} data-testid="record-actions-rail"><Zap className="h-3 w-3" /> Actions &amp; rules</button>
     <Sheet open={open} onOpenChange={setOpen}>

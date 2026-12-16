@@ -1,8 +1,10 @@
 "use client";
 
-import { useAction, useQuery } from "convex/react";
-import type { FunctionArgs, FunctionReference, FunctionReturnType } from "convex/server";
-import { useEffect, useState } from "react";
+import { useQuery } from "convex/react";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { getFunctionName, type FunctionArgs, type FunctionReference, type FunctionReturnType } from "convex/server";
+import type { ViewerClient } from "@/lib/viewer-session";
+import { useEffect, useEffectEvent, useState } from "react";
 
 /**
  * A read a narrowed role cannot be judged by in a query (CP14): the live query
@@ -20,17 +22,20 @@ export function useScopedQuery<Q extends FunctionReference<"query">, A extends F
   refresh: unknown = 0,
 ): FunctionReturnType<Q> | FunctionReturnType<A> | undefined {
   const live = useQuery(query, args);
-  const read = useAction(action);
-  const key = args === "skip" ? null : JSON.stringify(args);
+  const session = useViewerSession();
+  const key = args === "skip" ? null : JSON.stringify([getFunctionName(action), args]);
+  const load = useEffectEvent((client: ViewerClient, request: FunctionArgs<A>) => client.action(action, request));
   const [scoped, setScoped] = useState<{ key: string; refresh: unknown; value: FunctionReturnType<A> }>();
   useEffect(() => {
     if (live !== null || key === null) return;
     let on = true;
-    read(JSON.parse(key) as FunctionArgs<A>)
-      .then((value) => { if (on) setScoped({ key, refresh, value }); })
-      .catch((error: unknown) => console.warn("Scoped read:", error));
+    void session.run(
+      (client) => load(client, JSON.parse(key)[1] as FunctionArgs<A>),
+      (value) => { if (on) setScoped({ key, refresh, value }); },
+      (error) => { if (on) console.warn("Scoped read:", error); },
+    );
     return () => { on = false; };
-  }, [live, key, refresh, read]);
+  }, [live, key, refresh, session]);
   if (live !== null) return live;
   return scoped?.key === key ? scoped.value : undefined;
 }

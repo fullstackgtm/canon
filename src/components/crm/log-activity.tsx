@@ -1,16 +1,18 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+
 import { useState, type FormEvent, type ReactNode } from "react";
-import { useAction, useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import { ACTIVITY_OBJECTS, type ActivityComposerKind, type ActivityObject } from "../../../convex/lib/activities";
 import { ACTIVITY_LABELS } from "../../../recipes/recordActivity";
 import { STANDARD_OBJECTS, type PicklistOption } from "../../../convex/lib/objects/registry";
 import { Button } from "@/components/ui/button";
-import { toast } from "@/lib/toast";
+import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { btn } from "@/components/records/record-parts";
-import { RECORDS_SAVED, useRecordDraft } from "@/components/records/record-context";
+import { announceRecordsSaved, dispatchSaveEvent, useRecordDraft } from "@/components/records/record-context";
 import { useCommands } from "@/components/shell/command-palette";
 import { TASKS_CHANGED } from "@/components/tasks/due-count";
 import { SelectField } from "@/components/ui/select";
@@ -48,9 +50,8 @@ export function LogActivity({ targets, contacts = [], onLogged, label = (kind) =
   };
 }) {
   // Through the action, which admits the companies and people for a role that sees only some (CP14).
-  const log = useAction(api.activityTargets.logScoped);
-  const me = useQuery(api.users.me);
-  const permissions = useQuery(api.permissions.mine);
+  const session = useViewerSession();
+  const { me, mine: permissions } = useViewerSnapshot();
   const available = ACTIVITY_OBJECTS.filter((object) => !permissions?.preview && permissions?.objects[object]?.create);
   const prefix = composer?.draftKey ?? "activity";
   const [kind, setKind] = useRecordDraft<ActivityComposerKind | null>(`${prefix}-kind`, null);
@@ -68,8 +69,9 @@ export function LogActivity({ targets, contacts = [], onLogged, label = (kind) =
   const fieldClass = composer ? "w-full min-w-0 max-w-full border border-border bg-background px-2 record-field-row record-value" : input;
 
   async function open(next: ActivityComposerKind) {
-    if (saving || !enabled(next)) return;
+    if (!session.isActive() || saving || !enabled(next)) return;
     if (next !== kind && text.trim() && !(await ask({ title: "Discard the activity draft?", description: "The draft is lost and another activity starts.", confirmLabel: "Discard draft", destructive: true }))) return;
+    if (!session.isActive()) return;
     setKind(next === kind ? null : next);
     if (next !== kind) {
       setText(""); setDate(""); setWhen(nowLocal()); setOutcome("");
@@ -90,33 +92,32 @@ export function LogActivity({ targets, contacts = [], onLogged, label = (kind) =
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!kind || kind === "email" || !enabled(kind) || saving) return;
+    if (!session.isActive() || !kind || kind === "email" || !enabled(kind) || saving) return;
     setSaving(true);
-    try {
-      const values = { ...valuesFor(kind), ownerId: me?._id ?? null };
-      const about = contactId && (!composer || contacts.some((contact) => contact.id === contactId))
-        ? [...targets, { object: "contact" as const, id: contactId }]
-        : [...targets];
-      const r = await log({ object: kind, values, targets: about });
+    const values = { ...valuesFor(kind), ownerId: me._id };
+    const about = contactId && (!composer || contacts.some((contact) => contact.id === contactId))
+      ? [...targets, { object: "contact" as const, id: contactId }]
+      : [...targets];
+    await session.run((client) => client.action(api.activityTargets.logScoped, { object: kind, values, targets: about }), (r) => {
+      setSaving(false);
       if (r.status === "applied" || r.status === "proposed") {
         setKind(null);
         setText("");
         const save = { shard: r.shard, seq: r.seq };
-        if (r.status === "proposed") toast.success(`${KIND_LABEL[kind]} proposed for review`);
+        if (r.status === "proposed") void viewerToast(session).success(`${KIND_LABEL[kind]} proposed for review`);
         else {
-          toast.success(`${KIND_LABEL[kind]} saved`);
-          window.dispatchEvent(new CustomEvent(RECORDS_SAVED, { detail: [save] }));
-          if (kind === "task") window.dispatchEvent(new CustomEvent(TASKS_CHANGED, { detail: save }));
+          void viewerToast(session).success(`${KIND_LABEL[kind]} saved`);
+          announceRecordsSaved(session, [save]);
+          if (kind === "task") dispatchSaveEvent(session, new CustomEvent(TASKS_CHANGED, { detail: save }));
         }
         onLogged(save);
       } else if (r.status === "invalid") {
-        toast.error(r.errors.map((e) => e.message).join("; "));
+        void viewerToast(session).error(r.errors.map((e) => e.message).join("; "));
       }
-    } catch (cause) {
-      toast.error(getErrorMessage(cause));
-    } finally {
+    }, (cause) => {
       setSaving(false);
-    }
+      void viewerToast(session).error(getErrorMessage(cause));
+    });
   }
 
   return (

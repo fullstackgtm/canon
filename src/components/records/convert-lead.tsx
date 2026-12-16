@@ -1,9 +1,12 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+
 import { useObjectLabels } from "@/components/records/object-labels";
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useAction, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../../convex/_generated/api";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -35,12 +38,11 @@ export function ConvertLeadDialog({ leadId, open, onClose, onConverted }: {
   onConverted: (done: Converted) => void;
 }) {
   const names = useObjectLabels();
-  const preview = useAction(api.leadConversion.preview);
-  const convert = useAction(api.leadConversion.convert);
-  const me = useQuery(api.users.me, open ? {} : "skip");
+  const session = useViewerSession();
+  const { me, mine } = useViewerSnapshot();
   const dealDesc = useQuery(api.objects.describe, open ? { object: "deal" } : "skip");
   const pipelines = useQuery(api.pipelines.list, open ? {} : "skip") ?? undefined;
-  const mayDeal = me?.role === "admin" || me?.role === "manager";
+  const mayDeal = !mine.preview && (me.role === "admin" || me.role === "manager");
 
   const [domain, setDomain] = useState<string | null>(null);
   const [companyName, setCompanyName] = useState<string | null>(null);
@@ -57,18 +59,16 @@ export function ConvertLeadDialog({ leadId, open, onClose, onConverted }: {
     if (!open) return;
     let live = true;
     const timer = setTimeout(() => {
-      preview({ leadId, ...(domain !== null ? { domain } : {}), createsDeal: withDeal })
-        .then((p) => {
+      void session.run((client) => client.action(api.leadConversion.preview, { leadId, ...(domain !== null ? { domain } : {}), createsDeal: withDeal }), (p) => {
           if (!live) return;
           setPlan(p);
           setDomain((cur) => cur ?? p.company.domain ?? "");
           setCompanyName((cur) => cur ?? p.company.name);
           setDeal((cur) => (typeof cur.name === "string" && cur.name ? cur : { ...cur, name: `${p.company.name || "Deal"} - ${p.person.fullName}` }));
-        })
-        .catch((cause) => { if (live) setError(getErrorMessage(cause)); });
+      }, (cause) => { if (live) setError(getErrorMessage(cause)); });
     }, plan ? DEBOUNCE_MS : 0);
     return () => { live = false; clearTimeout(timer); };
-  }, [open, leadId, domain, withDeal, preview]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, leadId, domain, withDeal, session]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const chosen = pipelines?.[pipeline];
   const chosenStage = stage ?? chosen?.stages.find((s) => s.active)?.value ?? "";
@@ -80,8 +80,7 @@ export function ConvertLeadDialog({ leadId, open, onClose, onConverted }: {
     const amount = deal.amount;
     if (withDeal && amount !== undefined && amount !== null && amount !== "" && typeof amount !== "number") return setError("Amount must be a number, for example 42000");
     setBusy(true);
-    try {
-      const out = await convert({
+    await session.run((client) => client.action(api.leadConversion.convert, {
         leadId,
         domain: domain ?? "",
         ...(companyName ? { companyName } : {}),
@@ -91,14 +90,14 @@ export function ConvertLeadDialog({ leadId, open, onClose, onConverted }: {
             closeDate: String(deal.closeDate ?? ""), dealType: String(deal.dealType ?? "new_business"), pipelineId: chosen.id, stage: chosenStage,
           },
         } : {}),
-      });
+    }), (out) => {
+      setBusy(false);
       setDone(out);
       onConverted(out);
-    } catch (cause) {
-      setError(getErrorMessage(cause));
-    } finally {
+    }, (cause) => {
       setBusy(false);
-    }
+      setError(getErrorMessage(cause));
+    });
   }
 
   function close() {

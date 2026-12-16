@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { useViewerSession } from "@/components/shell/viewer-session";
 import { Loader2 } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { previewReveal, runReveal, type RevealOutcome, type RevealReport, type RevealTarget } from "@/lib/bulkReveal";
@@ -23,14 +24,16 @@ export function BulkRevealDialog({
   targets: RevealTarget[];
   allowance: { used: number; allowance: number; remaining: number; resetsAt: number } | null | undefined;
   onClose: () => void;
-  find: (target: RevealTarget) => Promise<RevealOutcome>;
+  find: (target: RevealTarget) => Promise<RevealOutcome | null>;
 }) {
+  const viewer = useViewerSession();
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [report, setReport] = useState<(RevealReport & { priorSkipped: number }) | null>(null);
   const preview = useMemo(() => previewReveal(targets, allowance?.remaining ?? 0), [targets, allowance?.remaining]);
   const running = progress !== null && report === null;
 
   async function start() {
+    if (!viewer.isActive()) return;
     // Snapshot now: each finished lookup updates the parent's rows, which would shift the live preview counts.
     const priorSkipped = preview.alreadyHaveEmail + preview.recentlyLookedUp;
     setProgress({ done: 0, total: preview.lookups.length });
@@ -38,9 +41,9 @@ export function BulkRevealDialog({
       allowance: allowance?.remaining ?? 0,
       concurrency: CONCURRENCY,
       find,
-      onProgress: (done, total) => setProgress({ done, total }),
+      onProgress: (done, total) => { if (viewer.isActive()) setProgress({ done, total }); },
     });
-    setReport({ ...result, priorSkipped });
+    if (viewer.isActive()) setReport({ ...result, priorSkipped });
   }
 
   return (

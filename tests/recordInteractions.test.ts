@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { recordViewer } from "./helpers/record-viewer.ts";
+import { readRegisterRow } from "../src/components/records/list-operations.ts";
+import * as remembered from "../src/components/records/remembered-saves.ts";
+import { getFunctionName } from "convex/server";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -29,15 +33,14 @@ function load(file: string, stubs: Record<string, unknown>) {
   return exports;
 }
 
-test("inspection preserves its first draft while identity loads and clears it on sign-out or workspace change", () => {
-  let me: { _id: string; orgId: string } | null | undefined;
+test("inspection preserves drafts in the same lifetime and clears them on a workspace switch and return", () => {
+  let viewer = recordViewer();
   let owner: unknown;
   const children = React.createElement("main");
   const { RecordInspection } = load("record-inspection", {
     react: { ...React, useCallback: (fn: unknown) => fn, useMemo: (fn: () => unknown) => fn(), useRef: () => ({ current: null }), useEffect: noop,
       useState: (initial: () => unknown) => [owner ??= initial(), (next: unknown) => { owner = next; }] },
-    "convex/react": { useQuery: () => me },
-    "../../../convex/_generated/api": { api: { users: { me: "me" } } },
+    "@/components/shell/viewer-session": { useViewerSession: () => viewer.session },
     "next/navigation": { usePathname: () => "/dashboard/accounts", useSearchParams: () => new URLSearchParams("peekObject=account&peekId=acc_1"), useRouter: () => ({}) },
     "./record-target": { inspectionHref, inspectionTarget },
     "./record-page": { RecordDialog: "dialog" },
@@ -51,20 +54,22 @@ test("inspection preserves its first draft while identity loads and clears it on
   }
   const loading = render();
   loading.drafts.set("note", "unsaved");
-  me = { _id: "u1", orgId: "o1" };
   const loaded = render();
   assert.equal(loaded.drafts, loading.drafts);
   assert.equal(loaded.key, loading.key);
-  me = { _id: "u1", orgId: "o2" };
+  viewer.revoke();
+  viewer = recordViewer();
   const moved = render();
   assert.notEqual(moved.drafts, loaded.drafts);
   moved.drafts.set("note", "another draft");
-  me = null;
+  viewer.revoke();
+  viewer = recordViewer();
   const signedOut = render();
   assert.notEqual(signedOut.drafts, moved.drafts);
   assert.equal(signedOut.drafts.size, 0);
   assert.notEqual(signedOut.key, moved.key);
-  me = { _id: "u1", orgId: "o2" };
+  viewer.revoke();
+  viewer = recordViewer();
   assert.notEqual(render().drafts, signedOut.drafts);
 });
 
@@ -79,18 +84,17 @@ test("company and person field saves send the version they started from, and a s
       "../../../convex/_generated/api": { api: { objects: { describe: "describe", list: "list", writeScoped: "writeScoped", hotRows: "hotRows" }, records: { edit: "edit" }, recipes: { recordPage: "page" }, workspaceRecipes: { markdown: "markdown" }, users: { list: "team" }, permissions: { mine: "perms" }, fieldClaims: { forRecord: "claims" }, crmDisagreements: { follows: "follows" } } },
       "convex/react": {
         useQuery: (name: string) => ({ describe: { fields: [], writable: true }, page: { sections: [] }, team: [], perms: { objects: { [object]: { visibility: "all" } } } } as Record<string, unknown>)[name],
-        useAction: (name: string) => ({
-          list: async () => ({ rows: [{ ...row, version: current }] }),
-          writeScoped: async (args: { expectedVersion?: number }) => stale(args)
-            ? { status: "conflict", id: row.id, streamId: "s", version: current, expectedVersion: args.expectedVersion }
-            : (writes++, { status: "applied", id: row.id, streamId: "s", version: current + 1, shard: 0, seq: 1 }),
-          edit: async (args: { expectedVersion?: number }) => {
-            if (stale(args)) throw Object.assign(new Error("conflict"), { data: { code: "version_conflict", currentVersion: current, expectedVersion: args.expectedVersion } });
-            writes++;
-            return { version: current + 1 };
-          },
-        } as Record<string, unknown>)[name],
       },
+      "@/components/shell/viewer-session": recordViewer(async (ref, args: { expectedVersion?: number }) => {
+        if (ref === "writeScoped") return stale(args)
+          ? { status: "conflict", id: row.id, streamId: "s", version: current, expectedVersion: args.expectedVersion }
+          : (writes++, { status: "applied", id: row.id, streamId: "s", version: current + 1, shard: 0, seq: 1 });
+        assert.equal(getFunctionName(ref as Parameters<typeof getFunctionName>[0]), "objects:list");
+        return { rows: [{ ...row, version: current }] };
+      }),
+      "@/components/shell/viewer-snapshot": { useViewerSnapshot: () => ({ mine: { objects: { [object]: { visibility: "all" } } } }) },
+      "./list-operations": { readRegisterRow },
+      "./remembered-saves": remembered,
       "./record-parts": { Frame: "main" },
       "./shape/shape-mode": { useShapeMode: ({ base }: { base: unknown }) => ({ page: base, provider: (children: React.ReactNode) => children }) },
       "./record-target": { recordHref, recordListOf },
@@ -101,7 +105,7 @@ test("company and person field saves send the version they started from, and a s
       "./use-settled-read": { useSettledRead: () => ({ applyRead: noop, settling: false }) },
       "./party-edit": { editParty },
       "./fields": { fieldPatch: (_: string, field: { apiName: string }, value: unknown) => ({ [field.apiName]: value }) },
-      "@/lib/toast": { toast: { error: (message: string) => { errors.push(message); } } },
+      "@/lib/viewer-toast": { viewerToast: () => ({ error: (message: string) => { errors.push(message); } }) },
       "@/lib/utils": { getErrorMessage: String },
     });
     const tree = RegisterRecordPage({ object, id: row.id } as never);
@@ -131,7 +135,7 @@ test("a lookup never links a previous answer and Enter picks the active same-nam
     return { hits: ids.map((id) => ({ id, object: objects[0], title: q + " Street", detail: { domain: id + ".test" } })) };
   };
   const { RecordPicker } = load("lookup-field", {
-    react: React, "convex/react": { useAction: () => search }, "../../../convex/_generated/api": { api: { objects: { search } } },
+    react: React, "@/components/shell/viewer-session": recordViewer((_ref, args: Parameters<typeof search>[0]) => search(args)), "../../../convex/_generated/api": { api: { objects: { search } } },
     "../shell/record-search": recordSearch,
   }) as { RecordPicker: typeof Picker };
   const picked: PickedRecord[] = [];

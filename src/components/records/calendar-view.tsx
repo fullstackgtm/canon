@@ -1,8 +1,10 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { waitForList } from "./list-operations";
+
 import type { ViewFilter } from "../../../modules/kernel/reportValidators";
-import { useEffect, useRef, useState, type DragEvent } from "react";
-import { useAction } from "convex/react";
+import { useEffect, useState, type DragEvent } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { LIST_LIMIT_MAX, type ListRow, type ProjectedThrough, type Scalar } from "../../../convex/lib/objects/listSpec";
@@ -25,36 +27,36 @@ type MonthQuery = { object: ListedObject; filter: ViewFilter[]; sort: { field: s
 
 /** A month's records: the view's filters plus the month's range, read in pages of 200 up to CALENDAR_MONTH_MAX, again after each batch of saves. */
 function useMonth(query: MonthQuery, saves: { n: number; saves: Save[] }) {
-  const list = useAction(api.objects.list);
+  const session = useViewerSession();
   const [state, setState] = useState<{ key: string; rows: ListRow[] | null; total: number; error: string }>({ key: "", rows: null, total: 0, error: "" });
   const [tick, setTick] = useState(0);
   const key = JSON.stringify(query);
-  const generation = useRef(0);
   useEffect(() => {
-    const mine = ++generation.current;
+    let live = true;
     const q = JSON.parse(key) as MonthQuery;
-    void (async () => {
+    void session.run(async (client) => {
       const started = Date.now();
-      try {
-        let first = await list({ ...q, limit: LIST_LIMIT_MAX });
-        while (!projectedPast(first.projectedThrough as ProjectedThrough, saves.saves) && Date.now() - started < CATCH_UP_MS) {
-          await new Promise((resolve) => setTimeout(resolve, CATCH_UP_POLL_MS));
-          if (mine !== generation.current) return;
-          first = await list({ ...q, limit: LIST_LIMIT_MAX });
-        }
-        const rows = [...first.rows];
-        for (let cursor = first.nextCursor; cursor && rows.length < CALENDAR_MONTH_MAX; ) {
-          const page = await list({ ...q, limit: LIST_LIMIT_MAX, cursor });
-          if (mine !== generation.current) return;
-          rows.push(...page.rows);
-          cursor = page.nextCursor;
-        }
-        if (mine === generation.current) setState({ key, rows: rows.slice(0, CALENDAR_MONTH_MAX), total: first.total, error: "" });
-      } catch (cause) {
-        if (mine === generation.current) setState((cur) => ({ ...cur, key, error: getErrorMessage(cause) }));
+      let first = await client.action(api.objects.list, { ...q, limit: LIST_LIMIT_MAX });
+      while (!projectedPast(first.projectedThrough as ProjectedThrough, saves.saves) && Date.now() - started < CATCH_UP_MS) {
+        await waitForList(client, CATCH_UP_POLL_MS);
+        if (!live) return;
+        first = await client.action(api.objects.list, { ...q, limit: LIST_LIMIT_MAX });
       }
-    })();
-  }, [key, saves, tick, list]);
+      const rows = [...first.rows];
+      for (let cursor = first.nextCursor; cursor && rows.length < CALENDAR_MONTH_MAX; ) {
+        if (!live) return;
+        const page = await client.action(api.objects.list, { ...q, limit: LIST_LIMIT_MAX, cursor });
+        rows.push(...page.rows);
+        cursor = page.nextCursor;
+      }
+      return { key, rows: rows.slice(0, CALENDAR_MONTH_MAX), total: first.total, error: "" };
+    }, (result) => {
+      if (result && live) setState(result);
+    }, (cause) => {
+      if (live) setState((cur) => ({ ...cur, key, error: getErrorMessage(cause) }));
+    });
+    return () => { live = false; };
+  }, [key, saves, tick, session]);
   const current = state.key === key;
   return { rows: current ? state.rows : null, total: current ? state.total : 0, error: current ? state.error : "", reload: () => setTick((n) => n + 1) };
 }

@@ -1,7 +1,11 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+import type { ViewerClient } from "@/lib/viewer-session";
+import { waitForList } from "./list-operations";
+
 import { createElement, useEffect, useId, useState, type ReactNode } from "react";
-import { useConvex, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import Link from "next/link";
 import { api } from "../../../convex/_generated/api";
 import { dealStagePath } from "./deal-stage-path";
@@ -167,7 +171,7 @@ function RecordFieldSection({ data, section, context, save }: { data: RecordBloc
 }
 
 function RelatedRecord({ data, relation, section }: { data: RecordBlockData; relation: ParentRecordRelation; section: SectionOf<"relatedRecord"> }) {
-  const client = useConvex();
+  const session = useViewerSession();
   const desc = useQuery(api.objects.describe, { object: relation.object });
   const [refresh, setRefresh] = useState(0);
   const [state, setState] = useState<{ key: string; result: Awaited<ReturnType<typeof loadParentRecord>> }>();
@@ -178,12 +182,12 @@ function RelatedRecord({ data, relation, section }: { data: RecordBlockData; rel
     if (key === null) return;
     const [object, id, , parent, value] = JSON.parse(key) as [string, string, number, ParentRecordRelation, unknown];
     let live = true;
-    void loadParentRecord(client, { object, id }, parent, value).then(
+    void session.run((client) => loadParentRecord(client, { object, id }, parent, value),
       (result) => { if (live) setState({ key, result }); },
       () => { if (live) setState({ key, result: null }); },
     );
     return () => { live = false; };
-  }, [client, key]);
+  }, [session, key]);
   const result = desc === null || desc?.readable === false ? null : state?.key === key ? state.result : undefined;
   const workspaceMoney = useWorkspaceMoney();
   const currency = result?.values.currency;
@@ -227,6 +231,7 @@ function RecordActionBar({ section, controls: render }: { section: SectionOf<"ac
 }
 
 function RecordPath({ section, data, context, save }: { section: SectionOf<"path">; data: RecordBlockData; context: Context; save?: SaveField }) {
+  const session = useViewerSession();
   const [saving, setSaving] = useState(false);
   const name = section.props.field ?? (data.object === "deal" ? "stage" : undefined);
   const visible = data.desc.fields.filter((field) => !field.hidden && field.type === "picklist");
@@ -252,9 +257,9 @@ function RecordPath({ section, data, context, save }: { section: SectionOf<"path
       </li>)}
     </ol> : <p className="record-value text-muted-foreground">No picklist stages available.</p>}
     {section.props.change && offer && <SelectField aria-label={offer.label} disabled={disabled} value="" className="mt-3 w-fit" onValueChange={async (next) => {
-      if (disabled || !save || !field || !choices.some((step) => step.value === next)) return;
+      if (!session.isActive() || disabled || !save || !field || !choices.some((step) => step.value === next)) return;
       setSaving(true);
-      try { await save(field, next, data.version); } finally { setSaving(false); }
+      try { await save(field, next, data.version); } finally { if (session.isActive()) setSaving(false); }
     }} options={[{ value: "", label: offer.label }, ...choices.map(({ value, label }) => ({ value, label }))]} />}
   </>;
   return section.collapsed
@@ -263,31 +268,31 @@ function RecordPath({ section, data, context, save }: { section: SectionOf<"path
 }
 
 function useRelatedRows(source: RelationSource, relation: RecordRelation, props: Partial<SectionOf<"relatedList">["props"]>, cursor?: string) {
-  const client = useConvex();
+  const session = useViewerSession();
   const [saved, setSaved] = useState<BoardSaves>({ n: 0, saves: [] });
   const key = JSON.stringify([source.object, source.id, source.companyId, source.version, relation, props, cursor, saved.n]);
   const [state, setState] = useState<{ key: string; data?: Awaited<ReturnType<typeof loadRecordRelation>>; error?: string }>();
   useRecordsSaved((saves) => setSaved((prev) => ({ n: prev.n + 1, saves })));
   useEffect(() => {
     let live = true;
-    async function load() {
+    async function load(client: ViewerClient) {
       const started = Date.now();
       let result = await loadRecordRelation(client, source, relation, props, cursor);
       while (live && Object.keys(result.rows.projectedThrough).length && !projectedPast(result.rows.projectedThrough, saved.saves) && Date.now() - started < 4000) {
-        await new Promise((resolve) => setTimeout(resolve, 150));
+        await waitForList(client, 150);
         if (!live) break;
         result = await loadRecordRelation(client, source, relation, props, cursor);
       }
       return result;
     }
-    void load().then(
+    void session.run(load,
       (data) => { if (live) setState({ key, data }); },
       (e: unknown) => { if (live) setState({ key, error: getErrorMessage(e) }); },
     );
     return () => { live = false; };
     // The key includes every input to this read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, key]);
+  }, [session, key]);
   return state?.key === key ? state : undefined;
 }
 
@@ -318,7 +323,7 @@ function QuickLinks({ section, source, relations, jump }: { section: SectionOf<"
 function RelatedCreate({ source, relation, desc, context, actions }: {
   source: RelationSource; relation: RecordRelation; desc: ObjectDescription; context: Context; actions: SectionOf<"relatedList">["actions"];
 }) {
-  const client = useConvex();
+  const session = useViewerSession();
   const [open, setOpen] = useState(false);
   const team = useQuery(api.users.list, open ? {} : "skip");
   const link = relation.kind === "lookup" ? { field: relation.field, id: source.id }
@@ -336,11 +341,12 @@ function RelatedCreate({ source, relation, desc, context, actions }: {
     {open && link && enabled && <Dialog open onOpenChange={setOpen}>
       <DialogContent>
         <DialogTitle>New {desc.label.toLowerCase()}</DialogTitle>
-        <DataForm query={DATA_QUERIES.form.parse({ object: desc.apiName, fields: fields.map((f) => f.apiName) })} desc={desc} initial={{}} team={team} buttons={[{ id: offer.action.id, label: "Create", disabled: false }]} onSubmit={async (values) => {
-          const saves = await createDataRecord(client, desc, { ...values, [link.field]: link.id }, crypto.randomUUID());
-          announceRecordsSaved(saves, [desc.apiName]);
-          setOpen(false);
-        }} />
+        <DataForm query={DATA_QUERIES.form.parse({ object: desc.apiName, fields: fields.map((f) => f.apiName) })} desc={desc} initial={{}} team={team} buttons={[{ id: offer.action.id, label: "Create", disabled: false }]}
+          onSubmit={(client, values) => createDataRecord(client, desc, { ...values, [link.field]: link.id }, crypto.randomUUID())}
+          onSaved={(saves) => {
+            announceRecordsSaved(session, saves, [desc.apiName]);
+            setOpen(false);
+          }} />
       </DialogContent>
     </Dialog>}
   </>;
@@ -468,14 +474,14 @@ export function RecordBlocks({ children, ...options }: Parameters<typeof useReco
 }
 
 export function RelatedRecordsPage({ sourceObject, sourceId, object, relationship }: { sourceObject: string; sourceId: string; object: string; relationship: string }) {
-  const client = useConvex();
+  const session = useViewerSession();
   const objects = useReadableRecordObjects(true);
   const relations = objects && recordRelations(sourceObject, objects);
   const relation = relations?.find((r) => r.id === relationship && r.object === object);
   const [source, setSource] = useState<RelationSource | null>();
   useEffect(() => {
     let live = true;
-    void client.action(api.objects.list, { object: sourceObject, filter: [{ field: "id", op: "eq", value: sourceId }], limit: 1 }).then(
+    void session.run((client) => client.action(api.objects.list, { object: sourceObject, filter: [{ field: "id", op: "eq", value: sourceId }], limit: 1 }),
       ({ rows: [row] }) => {
         if (live) setSource(row ? {
           object: sourceObject, id: sourceId,
@@ -484,7 +490,7 @@ export function RelatedRecordsPage({ sourceObject, sourceId, object, relationshi
       }, () => { if (live) setSource(null); },
     );
     return () => { live = false; };
-  }, [client, sourceObject, sourceId]);
+  }, [session, sourceObject, sourceId]);
   return <div className="space-y-4 p-4 sm:p-8">
     <div className="flex gap-4">
       <Link href={`/dashboard/records/${encodeURIComponent(sourceObject)}/${encodeURIComponent(sourceId)}`} className="record-value underline">Back to record</Link>

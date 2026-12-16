@@ -1,5 +1,6 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
 import Link from "next/link";
 import { ArrowRight, MessageSquare, RefreshCw } from "lucide-react";
 import { useQuery } from "convex/react";
@@ -14,13 +15,14 @@ import { formatExactDealAmount } from "@/lib/deal-money";
 import { openAskCanon, openRecordBrief, SELLER_PROMPTS } from "@/lib/open-ask-canon";
 
 export function DailyBriefs() {
+  const session = useViewerSession();
   return <IntegrationGate feature="chatgpt">
     <section aria-label="Ask Canon" className="border border-border p-4">
       <h2 className="flex items-center gap-2 text-sm font-medium"><MessageSquare className="size-4" /> Ask Canon</h2>
       <p className="mt-1 text-xs text-muted-foreground">Edit a question before sending. These briefs are read-only.</p>
       <div className="mt-3 flex flex-wrap gap-2">
         {SELLER_PROMPTS.map(({ label, draft }) => (
-          <button key={label} type="button" className="view-action" onClick={() => openAskCanon({ draft })}>{label}</button>
+          <button key={label} type="button" className="view-action" onClick={() => openAskCanon(session, { draft })}>{label}</button>
         ))}
       </div>
     </section>
@@ -37,6 +39,7 @@ export function Pipeline({ href }: { href: string }) {
 }
 
 function OpenDeals({ href, showCompanies }: { href: string; showCompanies: boolean }) {
+  const session = useViewerSession();
   const description = useQuery(api.objects.describe, { object: "deal" });
   const field = (name: string) => description?.fields.find(f => f.apiName === name);
   const stage = field("stage");
@@ -101,7 +104,7 @@ function OpenDeals({ href, showCompanies }: { href: string; showCompanies: boole
                   </div>
                   <IntegrationGate feature="chatgpt">
                     <button type="button" aria-label={`Brief me on ${label}`} className="view-action shrink-0"
-                      onClick={() => openRecordBrief({ object: "deal", id, title: label })}>Brief me</button>
+                      onClick={() => openRecordBrief(session, { object: "deal", id, title: label })}>Brief me</button>
                   </IntegrationGate>
                 </li>
               );
