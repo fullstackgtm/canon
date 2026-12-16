@@ -72,7 +72,7 @@ test("association columns: a person's Companies (first primary, repeats once), a
   const rows = readRows("contact", contact, autoMap("contact", contact, people[0]), people);
   const outcomes = classify("contact", contact, rows, new Map(), matchCompanies(["acme.com", "Globex", "ACME.com", "Nowhere"], COMPANIES, false), new Set([3]));
   assert.deepEqual(outcomes.map((o) => (o.kind === "create" ? [o.row, o.links, o.again ?? false] : [o.row, o.kind])), [
-    [2, [{ kind: "linked", companyId: "acc_acme" }, { kind: "linked", companyId: "acc_globex" }], false],
+    [2, [{ field: "companies", op: "add", targets: [{ kind: "linked", companyId: "acc_acme" }, { kind: "linked", companyId: "acc_globex" }] }], false],
     [3, undefined, true],
     [4, "error"],
   ]);

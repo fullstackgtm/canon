@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { applyEdgeCommand, type EdgeStore } from "../convex/lib/objects/associations.ts";
 import { importIdOf } from "../convex/lib/objects/csvImport.ts";
+import { createHttpRecordClient } from "../convex/lib/recordClient.ts";
 import type { ObjectRule } from "../convex/lib/access.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
@@ -10,6 +11,7 @@ const handlers = loadConvex(["csvImports.ts", "backgroundJobs.ts", "ledgerFeed.t
 }, { process: { env: {} } });
 const csv = handlers["csvImports.ts"];
 const scope = { orgId: "org", userId: "ada" };
+const sources = { company: "single", companies: "list" };
 const history = { importId: "demo", emailColumn: 0, companyColumn: 1, composite: [], lists: [] };
 const company = { id: "acc_north", values: { name: "North", domain: "north.test" }, stream: null, updatedAt: 1 };
 const prior = { id: "acc_south", values: { name: "South", domain: "south.test" }, stream: null, updatedAt: 1 };
@@ -196,8 +198,10 @@ test("import ownership is checked before claiming an identity, including at auto
 test("a revoked link permission or merged target refuses every edge, including the contact's seed", async () => {
   const { db, ctx } = workspace([lock("contact", "accountId")]);
   await db.insert("canonEntities", { _id: "lee", orgId: "org", entityType: "contact" });
-  const write = (primary: boolean) => csv.writeCompanyLinks.handler(ctx, { ...scope, history, provider: "csv:demo:links", rows: [
-    { row: 2, populated: "11", primary, contactId: person.id, contactStream: "lee", companyStreams: [], seed: prior.id, companyIds: primary ? ["acc_old"] : [company.id, "acc_old"] },
+  const write = (primary: boolean) => csv.writeCompanyLinks.handler(ctx, { ...scope, sources, history, rows: [
+    { row: 2, populated: "11", contactId: person.id, streamId: "lee", accountStreams: {}, seed: prior.id, links: primary
+      ? [{ field: "company", op: "promote", targets: ["acc_old"] }]
+      : [{ field: "companies", op: "add", targets: [company.id, "acc_old"] }] },
   ] });
   for (const primary of [true, false]) assert.match((await write(primary)).failed[0].message, /accountId/);
   await db.patch("policy", { rules: [] });
@@ -254,8 +258,8 @@ test("each scheduled CSV writer refuses lost workspace membership, hidden fields
   const { db, ctx } = workspace();
   const writes = {
     writeBatch: { ...scope, importId: "demo", object: "account", rows: [{ kind: "create", row: 2, key: null, values: { name: "North" } }] },
-    writeAutoCompanies: { ...scope, importId: "demo", cells: [] },
-    writeCompanyLinks: { ...scope, history, provider: "csv:demo:links", rows: [{ row: 2, populated: "11", primary: true, contactId: person.id, contactStream: "lee", companyStreams: [], companyIds: [company.id] }] },
+    writeAutoCompanies: { ...scope, importId: "demo", rows: [] },
+    writeCompanyLinks: { ...scope, sources, history, rows: [{ row: 2, populated: "11", contactId: person.id, accountStreams: {}, streamId: "lee", links: [{ field: "company", op: "promote", targets: [company.id] }] }] },
     writeRecords: { ...scope, importId: "demo", admitted: {}, rows: [{ object: "product", row: 2, values: { name: "Gadget" }, targets: [], createdAt: null }] },
   };
   // The deal writers have their own capability and fixtures in csvDealPermissions.test.ts.
@@ -511,22 +515,308 @@ test("two companies created from one row keep independent identities through pro
 test("a mixed company batch checks each originating row before creating its account", async () => {
   const { db, ctx } = workspace([lock("contact", "title"), lock("deal", "amount")]);
   const contact = (row: number, cell: string, values: Record<string, string>) => ({
-    cell, origin: { object: "contact", targets: [], needsDomain: false,
+    cell, origin: { object: "contact", field: "company", fields: [{ field: "company", provider: sources.company, targets: [], streams: [], create: [cell] }],
       input: { kind: "create", row, key: values.email, values } },
   });
   const deal = (row: number, cell: string, amount?: number) => ({
     cell, origin: { object: "deal", input: { kind: "create", row, companyId: null, hasMembers: false,
       values: { name: cell, stage: "proposal", closeDate: "2026-12-15", ...(amount ? { amount } : {}) } } },
   });
-  const result = await csv.writeAutoCompanies.handler(ctx, { ...scope, importId: "mixed", cells: [
+  const result = await csv.writeAutoCompanies.handler(ctx, { ...scope, importId: "mixed", rows: [
     contact(2, "First", { email: "first@example.test", title: "VP" }),
     deal(3, "Second"),
     deal(4, "Third", 100),
     contact(5, "Fourth", { email: "fourth@example.test" }),
-  ] });
+  ].map((request, row) => ({ ...request, row })) });
   assert.deepEqual([...result.failed].map(f => f.row), [0, 2]);
   assert.deepEqual([...result.streams].map(s => s.row), [1, 3]);
   assert.deepEqual(db.rows("canonEntities").map(e => e.label), ["Second", "Fourth"]);
+});
+
+test("an edit-only import links the existing contact once and preserves the name and later primary changes", async () => {
+  const { db, ctx, register, preview, run } = workspace([
+    { ...lock("contact", "fullName"), create: false }, { object: "account", edit: false, create: false },
+  ], "Email,Title,Company,Alternate\nlee@north.test,CEO,north.test,east.test");
+  register.account.push({ ...company, id: "acc_east", values: { name: "East", domain: "east.test" } });
+  const plan = await preview("contact");
+  assert.equal(plan.counts.update, 1);
+  assert.equal((await run("contact", plan.mapping))?.status, "completed");
+  assert.deepEqual(db.rows("associations").map(r => [r.fromId, r.toId, r.primary]), [[person.id, prior.id, false], [person.id, company.id, true]]);
+  assert.equal(db.rows("canonFieldState").find(r => r.attribute === "fullName")?.value, "Lee");
+  const ledger = db.rows("ledgerEntries").length;
+  await run("contact", plan.mapping);
+  assert.equal(db.rows("ledgerEntries").length, ledger);
+  await handlers["associations.ts"].apply.handler(ctx, { ...scope, command: { op: "makePrimary", fromId: person.id, toId: prior.id } });
+  const afterManualEdit = db.rows("ledgerEntries").length;
+  assert.equal((await run("contact", plan.mapping))?.status, "completed");
+  assert.deepEqual(db.rows("associations").map(r => [r.toId, r.primary]), [[prior.id, true], [company.id, false]]);
+  assert.equal(db.rows("ledgerEntries").length, afterManualEdit);
+  await run("contact", ["email", "title", null, "company"]);
+  assert.deepEqual(db.rows("associations").filter(r => r.primary).map(r => r.toId), ["acc_east"]);
+});
+
+test("a legacy Company receipt preserves the manual primary without creating a replacement or suppressing an unfinished row", async () => {
+  const { db, ctx, register, preview, run } = workspace([],
+    "Email,Title,Company,Alternate\nlee@north.test,VP,former.test,north.test\nada@north.test,Co-founder,north.test,north.test");
+  register.contact.push({ ...person, id: "con_ada", values: { fullName: "Ada", email: "ada@north.test" } });
+  await handlers["associations.ts"].apply.handler(ctx, { ...scope, seed: company.id, command: { op: "link", fromId: person.id, toId: prior.id, primary: true } });
+  ctx.client.csvCompanyContacts = async (org, file, fileRows) => {
+    assert.equal(fileRows, 2);
+    assert.equal(org, scope.orgId);
+    assert.match(file, /^contact-[0-9a-f]{16}$/);
+    return [person.id];
+  };
+  const { mapping } = await preview("contact");
+  const primaries = () => db.rows("associations").filter(r => r.active && r.primary).map(r => [r.fromId, r.toId]);
+  for (const columns of [mapping, ["email", "title", null, "company"]]) {
+    const result = await run("contact", columns);
+    assert.equal(result?.status, "completed");
+    assert.match(String(result?.detail), /0 failed/);
+    assert.deepEqual(primaries(), [[person.id, prior.id], ["con_ada", company.id]]);
+    assert.equal(db.rows("canonEntities").some(r => r.entityType === "account"), false);
+  }
+});
+
+test("legacy mixed columns keep an existing choice, while a fresh singular Company promotes the exact matched contact's alternate", async () => {
+  const { db, ctx, register, preview, run } = workspace([], "Email,Title,Company,Companies\nlee@north.test,VP,north.test,south.test");
+  await handlers["associations.ts"].apply.handler(ctx, { ...scope, seed: company.id, command: { op: "link", fromId: person.id, toId: prior.id, primary: true } });
+  register.contact.push({ ...person, id: "con_duplicate", values: { email: "other@north.test" }, additionalEmails: [person.values.email] });
+  const selected = () => db.rows("associations").filter(r => r.active && r.primary).map(r => [r.fromId, r.toId]);
+  const full = (await preview("contact")).mapping;
+  const secondary = ["email", "title", null, "companies"];
+  for (const mapping of [secondary, secondary, full, full]) {
+    assert.match(String((await run("contact", mapping))?.detail), /0 failed/);
+    assert.deepEqual(selected(), [[person.id, prior.id]]);
+  }
+  assert.equal(db.rows("canonExternalIds").filter(r => String(r.provider).includes(":links:")).length, 2);
+  ctx.storage.get = async () => new Blob(["Email,Title,Company\nlee@north.test,VP,north.test"]);
+  const result = await run("contact", ["email", "title", "company"]);
+  assert.match(String(result?.detail), /0 failed/);
+  assert.deepEqual(selected(), [[person.id, company.id]]);
+});
+
+test("a missing workspace fails the history check before a register read can provision an empty one", async () => {
+  const { db, ctx, preview, run } = workspace([], "Email,Company\nlee@north.test,north.test");
+  await db.insert("canonEntities", { orgId: scope.orgId, entityType: "contact" });
+  let provisioned = false;
+  Object.assign(ctx.client, createHttpRecordClient({
+    baseUrl: "https://records.test", token: "test",
+    fetchImpl: async url => {
+      if (String(url).endsWith("/healthz")) return Response.json({ ok: true, version: "1.60.0" });
+      if (String(url).endsWith("/provision")) provisioned = true;
+      return new Response("workspace not provisioned", { status: 404 });
+    },
+  }));
+  await assert.rejects(preview("contact"), /retry/);
+  assert.equal((await run("contact", ["email", "company"]))?.status, "failed");
+  assert.equal(provisioned, false);
+  assert.equal(db.rows("canonEntities").length, 1);
+});
+
+test("pending Company writes stop before side effects on a version mismatch and retry after service upgrade", async () => {
+  const { db, ctx, preview, run } = workspace([], "Email,Title,Company\nlee@north.test,VP,north.test");
+  const { mapping } = await preview("contact");
+  const ready = ctx.client.csvCompanyContacts;
+  let calls = 0;
+  ctx.client.csvCompanyContacts = async () => { calls++; throw new Error("old service"); };
+  await db.patch("policy", { rules: [{ object: "contact", visibility: "own" }] });
+  await assert.rejects(preview("contact"), /role/);
+  assert.equal(calls, 0);
+  await db.patch("policy", { rules: [] });
+  await assert.rejects(preview("contact"), /1\.60\.0.*retry/);
+  const job = await run("contact", mapping);
+  assert.equal(job?.status, "failed");
+  assert.match(String(job?.error), /1\.60\.0.*retry/);
+  assert.deepEqual(db.rows("canonEntities"), []);
+  assert.deepEqual(db.rows("ledgerEntries"), []);
+  assert.deepEqual(db.rows("associations"), []);
+  ctx.client.csvCompanyContacts = ready;
+  assert.equal((await run("contact", mapping))?.status, "completed");
+  assert.deepEqual(db.rows("associations").filter(r => r.primary).map(r => r.toId), [company.id]);
+});
+
+test("a mixed row preserves the existing primary and remapping only Companies can add a new alternate", async () => {
+  const { db, register, preview, run } = workspace([],
+    "Email,Title,Company,Companies,Alternate\nlee@north.test,VP,north.test,east.test,west.test");
+  const east = { ...company, id: "acc_east", values: { name: "East", domain: "east.test" } };
+  register.account.push(east, { ...company, id: "acc_west", values: { name: "West", domain: "west.test" } });
+  const { mapping } = await preview("contact");
+  const links = () => db.rows("associations").map(r => [r.toId, r.primary]);
+  await run("contact", mapping);
+  assert.deepEqual(links(), [[prior.id, true], [company.id, false], [east.id, false]]);
+  register.account[2] = { ...east, values: { name: "Former", domain: "former.test" } };
+  register.account.push({ ...east, id: "acc_replacement" });
+  assert.equal((await run("contact", mapping))?.status, "completed");
+  assert.deepEqual(links(), [[prior.id, true], [company.id, false], [east.id, false]]);
+  await run("contact", ["email", "title", "company", null, "companies"]);
+  assert.deepEqual(links(), [[prior.id, true], [company.id, false], [east.id, false], ["acc_west", false]]);
+});
+
+test("dropping an unresolved Companies column cannot turn the same Company into a promotion", async () => {
+  const { db, ctx, run } = workspace([], "Email,Company,Companies\nlee@north.test,north.test,Missing");
+  await handlers["associations.ts"].apply.handler(ctx, { ...scope, seed: company.id, command: { op: "link", fromId: person.id, toId: prior.id, primary: true } });
+  const before = structuredClone(db.rows("associations"));
+  assert.match(String((await run("contact", ["email", "company", "companies"], false))?.detail), /1 failed/);
+  assert.equal(db.rows("canonExternalIds").some(r => String(r.provider).includes(":links:")), false);
+  assert.match(String((await run("contact", ["email", "company", null], false))?.detail), /0 failed/);
+  assert.deepEqual(db.rows("associations"), before);
+});
+
+test("a legacy mixed file still respects a removal when only Company is mapped on the first replay", async () => {
+  const { db, ctx, run } = workspace([], "Email,Title,Company,Companies\nlee@north.test,VP,north.test,south.test");
+  await handlers["associations.ts"].apply.handler(ctx, { ...scope, seed: company.id, command: { op: "link", fromId: person.id, toId: prior.id, primary: true } });
+  await handlers["associations.ts"].apply.handler(ctx, { ...scope, command: { op: "unlink", fromId: person.id, toId: company.id } });
+  const before = structuredClone(db.rows("associations"));
+  for (const column of [null, "companies"]) {
+    assert.match(String((await run("contact", ["email", "title", "company", column]))?.detail), /0 failed/);
+    assert.deepEqual(db.rows("associations"), before);
+  }
+});
+
+test("an accepted custom list protects a seller's removal when the same file next maps only Company", async () => {
+  const { db, ctx, run } = workspace([], "Email,Title,Company,Offices\nlee@north.test,VP,north.test,south.test");
+  const change = handlers["associations.ts"].apply;
+  await change.handler(ctx, { ...scope, seed: company.id, command: { op: "link", fromId: person.id, toId: prior.id, primary: true } });
+  await change.handler(ctx, { ...scope, command: { op: "unlink", fromId: person.id, toId: company.id } });
+  const before = structuredClone(db.rows("associations"));
+  for (const [single, list] of [[null, "companies"], ["company", null], ["company", "companies"]]) {
+    assert.match(String((await run("contact", ["email", "title", single, list]))?.detail), /0 failed/);
+    assert.deepEqual(db.rows("associations"), before);
+  }
+  assert.equal(db.rows("canonExternalIds").filter(r => String(r.provider).includes(":links:")).length, 2);
+});
+
+test("a successful list receipt protects a removal even after that column goes back to Title", async () => {
+  const file = "Email,Company,Title\nlee@north.test,north.test,south.test";
+  const { db, ctx, run } = workspace([], file);
+  const change = handlers["associations.ts"].apply;
+  await change.handler(ctx, { ...scope, seed: company.id, command: { op: "link", fromId: person.id, toId: prior.id, primary: true } });
+  await change.handler(ctx, { ...scope, command: { op: "unlink", fromId: person.id, toId: company.id } });
+  const before = structuredClone(db.rows("associations"));
+  for (const mapping of [["email", null, "companies"], ["email", "company", "title"], ["email", "company", "companies"]]) {
+    assert.match(String((await run("contact", mapping, false))?.detail), /0 failed/);
+    assert.deepEqual(db.rows("associations"), before);
+  }
+  const fresh = workspace([], file);
+  assert.match(String((await fresh.run("contact", ["email", "company", "title"]))?.detail), /0 failed/);
+  assert.deepEqual(fresh.db.rows("associations").filter(e => e.primary).map(e => e.toId), [company.id]);
+});
+
+test("a previous multi-column list receipt still protects the primary, even with one blank column", async () => {
+  const { db, ctx, run } = workspace([], "Email,Company,Title,Notes\nlee@north.test,north.test,south.test,");
+  await handlers["associations.ts"].apply.handler(ctx, { ...scope, seed: company.id, command: { op: "link", fromId: person.id, toId: prior.id, primary: true } });
+  const before = structuredClone(db.rows("associations"));
+  const edge = before.find(e => e.toId === prior.id)!;
+  // The old key included both columns mapped to Companies even though only Title had a value.
+  await db.insert("canonExternalIds", { orgId: scope.orgId, provider: "csv:contact-0fa2cc5ac24a5f78:links:companies-e46b69be6e0e738c", externalId: "2", entityId: edge.streamId });
+  await run("contact", ["email", "company", "title", null], false);
+  assert.deepEqual(db.rows("associations"), before);
+});
+
+test("a legacy singular acceptance follows a merged contact to its survivor without changing the primary", async () => {
+  const { db, ctx, register, preview, run } = workspace([], "Email,Company\nlee@north.test,north.test");
+  const saved = await csv.writeBatch.handler(ctx, { ...scope, importId: "prior", object: "contact", rows: [
+    { kind: "create", row: 2, key: person.values.email, values: person.values },
+  ] });
+  const stream = saved.streams[0].streamId;
+  register.contact = [{ ...person, stream }];
+  const loser = await db.insert("canonEntities", { orgId: "org", entityType: "contact", mergedInto: stream });
+  await db.insert("canonExternalIds", { orgId: "org", provider: "record:contact", externalId: "con_old", entityId: loser });
+  ctx.client.csvCompanyContacts = async () => ["con_old"];
+  await handlers["associations.ts"].apply.handler(ctx, { ...scope, seed: company.id, command: { op: "link", fromId: person.id, toId: prior.id, primary: true } });
+  const before = structuredClone(db.rows("associations"));
+  const plan = await preview("contact");
+  assert.match(String((await run("contact", plan.mapping))?.detail), /0 failed/);
+  assert.deepEqual(db.rows("associations"), before);
+  assert.equal(db.rows("canonExternalIds").some(r => String(r.provider).includes(":links:")), false);
+});
+
+test("a new person links to two new companies from one row even when the register projects the person late", async () => {
+  const { db, ctx, register, preview, run } = workspace([{ object: "account", edit: false }],
+    "Email,Full name,Companies\nlee@north.test,Lee,north.test;south.test");
+  register.contact = register.account = [];
+  let pendingCompany = true;
+  let pendingContact = true;
+  ctx.client.nudgeProjector = async (_org, heads) => {
+    const records = db.rows("canonEntities");
+    if (pendingCompany) {
+      pendingCompany = false;
+      return {};
+    }
+    if (records.filter(r => r.entityType === "account").length === 2) register.account = [company, prior].map(row => ({
+      ...row, stream: records.find(r => r.label === row.values.domain)!._id,
+    }));
+    const stream = records.find(r => r.entityType === "contact")?._id;
+    if (stream && pendingContact) {
+      pendingContact = false;
+      return {};
+    }
+    if (stream) register.contact = [{ ...person, accountId: "", stream }];
+    return heads;
+  };
+  const plan = await preview("contact");
+  const job = await run("contact", plan.mapping);
+  assert.equal(job?.status, "completed");
+  assert.deepEqual(db.rows("associations").map(r => [r.toId, r.primary]), [[company.id, true], [prior.id, false]]);
+  assert.deepEqual(db.rows("orgOnboardingSteps").map(r => r.stepId), ["add_records"]);
+});
+
+test("additive imports preserve a seller removal even without receipts and when the targets coincide", async () => {
+  const { db, ctx, run } = workspace([], "Email,Company,Companies\nlee@north.test,north.test,North;north.test");
+  const change = (op: string) => handlers["associations.ts"].apply.handler(ctx, {
+    ...scope, seed: prior.id, command: { op, fromId: person.id, toId: company.id },
+  });
+  await change("link");
+  await change("unlink");
+  const edges = structuredClone(db.rows("associations"));
+  assert.match(String((await run("contact", ["email", "company", "companies"]))?.detail), /0 failed/);
+  assert.deepEqual(db.rows("associations"), edges);
+  assert.equal(db.rows("canonExternalIds").filter(r => String(r.provider).includes(":links:")).length, 2);
+  ctx.storage.get = async () => new Blob(["Email,Company\nlee@north.test,north.test"]);
+  await run("contact", ["email", "company"]);
+  assert.deepEqual(db.rows("associations").filter(r => r.active).map(r => [r.toId, r.primary]), [[prior.id, false], [company.id, true]]);
+});
+
+test("a primary behind 200 removed edges cannot be shadowed by another primary", async () => {
+  const { db, ctx } = workspace();
+  await db.insert("canonEntities", { _id: "lee", orgId: "org", entityType: "contact" });
+  for (let i = 0; i <= 200; i++) {
+    await db.insert("associations", {
+      orgId: scope.orgId, association: "contact_account", fromId: person.id, toId: i < 200 ? "acc_" + i : prior.id,
+      active: i === 200, primary: i === 200, streamId: "edge" + i, createdAt: i,
+    });
+  }
+  const before = db.checkpoint();
+  const result = await csv.writeCompanyLinks.handler(ctx, { ...scope, sources, history, rows: [
+    { row: 2, populated: "11", contactId: person.id, accountStreams: {}, streamId: "lee", links: [{ field: "companies", op: "add", targets: [company.id] }] },
+  ] });
+  assert.match(result.failed[0]?.message, /Too many/);
+  assert.deepEqual(db.checkpoint(), before);
+});
+
+test("a concurrent list receipt cannot promote Company, including after a failed attempt and a retry", async () => {
+  const { db, ctx } = workspace();
+  const streamId = await db.insert("canonEntities", { orgId: "org", entityType: "contact" });
+  const east = await db.insert("canonEntities", { orgId: "org", entityType: "account" });
+  const row = { row: 2, populated: "11", contactId: person.id, accountStreams: { acc_east: east }, streamId, seed: prior.id };
+  const single = { field: "company", op: "add", targets: [company.id] };
+  const list = { field: "companies", op: "add", targets: ["acc_east"] };
+  const write = (links: (typeof list)[]) => csv.writeCompanyLinks.handler(ctx, { ...scope, sources, history, rows: [{ ...row, links }] });
+  const receipts = () => db.rows("canonExternalIds").filter(r => r.externalId === "2").map(r => r.provider);
+  await write([list]);
+  assert.deepEqual(receipts(), [sources.companies]);
+  await db.patch(east, { mergedInto: "survivor" });
+  await db.patch("policy", { rules: [lock("contact", "accountId")] });
+  const before = db.checkpoint();
+  assert.equal((await write([single, list])).failed.length, 1);
+  assert.deepEqual(db.checkpoint(), before);
+  await db.patch("policy", { rules: [] });
+  assert.equal((await write([single, list])).failed.length, 0);
+  assert.deepEqual(db.rows("associations").map(r => [r.toId, r.primary]), [[prior.id, true], ["acc_east", false], [company.id, false]]);
+  assert.deepEqual(receipts(), [sources.companies, sources.company]);
+  const after = db.checkpoint();
+  await write([single, list]);
+  assert.deepEqual(db.checkpoint(), after);
 });
 
 test("domain variants identify one new company and one deal per name, using the first spelling", async () => {
@@ -607,11 +897,12 @@ test("a company list preflights capacity and can replay 200 links with a bounded
     return query(table);
   };
   const write = (companyIds: string[]) => csv.writeCompanyLinks.handler(ctx, {
-    ...scope, history, provider: "list", rows: [{ row: 2, populated: "11", contactId: person.id, contactStream, companyIds, companyStreams: [], primary: false }],
+    ...scope, sources, history, rows: [{ row: 2, populated: "11", contactId: person.id, streamId: contactStream, accountStreams: {}, links: [{ field: "companies", op: "add", targets: companyIds }] }],
   });
-  const before = db.checkpoint();
   assert.equal((await write(ids)).failed.length, 0);
   assert.ok(reads <= 2, String(reads));
+  await db.delete(db.rows("canonExternalIds").find(r => r.provider === sources.companies)!._id);
+  const before = db.checkpoint();
   assert.match((await write(["acc_new"])).failed[0].message, /Too many/);
   assert.deepEqual(db.checkpoint(), before);
 });
@@ -632,6 +923,42 @@ test("previews do not remember a list and a blank historical list permits a prim
   assert.equal((await csv.listColumns.handler({ db }, { orgId: "other", importId: db.rows("csvCompanyLists")[0].importId, emailColumn: 0 })).length, 0);
   assert.match(String((await run("contact", ["email", "company", null]))?.detail), /0 failed/);
   assert.deepEqual(db.rows("associations").filter(e => e.primary).map(e => e.toId), [company.id]);
+});
+
+test("a legacy link follows a merged contact before the survivor stream reaches the register", async () => {
+  const { db, ctx, register, run } = workspace([], "Email,Company\nlee@north.test,Missing");
+  const saved = await csv.writeBatch.handler(ctx, { ...scope, importId: "prior", object: "contact", rows: [
+    { kind: "create", row: 2, key: person.values.email, values: person.values },
+  ] });
+  const stream = saved.streams[0].streamId;
+  const loser = await db.insert("canonEntities", { orgId: "org", entityType: "contact", mergedInto: stream });
+  for (const [externalId, entityId] of [["con_old", loser], [person.id, stream]]) {
+    await db.insert("canonExternalIds", { orgId: "org", provider: "record:contact", externalId, entityId });
+  }
+  register.contact = [{ ...person, stream: null }];
+  ctx.client.csvCompanyContacts = async () => ["con_old"];
+  for (const create of [false, true]) {
+    assert.match(String((await run("contact", ["email", "company"], create))?.detail), /0 failed/);
+    assert.deepEqual(db.rows("canonEntities").filter(row => row.entityType === "account"), []);
+    assert.deepEqual(db.rows("associations"), []);
+  }
+});
+
+test("an additive Company receipt cannot turn a remapped alternate into the primary", async () => {
+  const { db, register, run } = workspace([], "Email,Employer,Offices,Parent\nlee@north.test,north.test,east.test,east.test");
+  register.account.push({ ...company, id: "acc_east", values: { name: "East", domain: "east.test" } });
+  for (const mapping of [["email", "company", "companies", null], ["email", null, null, "company"]]) {
+    assert.match(String((await run("contact", mapping))?.detail), /0 failed/);
+    assert.deepEqual(db.rows("associations").filter(e => e.primary).map(e => e.toId), [prior.id]);
+  }
+});
+
+test("a populated custom list protects a failed row when the retry drops its column", async () => {
+  const { db, register, run } = workspace([], "Email,Employer,Offices\nother@north.test,north.test,south.test\nlee@north.test,north.test,Missing");
+  register.contact.push({ ...person, id: "con_other", values: { email: "other@north.test" } });
+  assert.match(String((await run("contact", ["email", "company", "companies"], false))?.detail), /1 failed/);
+  assert.match(String((await run("contact", ["email", "company", null], false))?.detail), /0 failed/);
+  assert.deepEqual(db.rows("associations").filter(e => e.fromId === person.id && e.primary).map(e => e.toId), [prior.id]);
 });
 
 test("a missing or deleted previous company is not seeded when importing a different primary", async () => {
@@ -865,7 +1192,7 @@ test("a merged register company matters only when seeding or explicitly requeste
   await db.insert("canonEntities", { orgId: "org", entityType: "account", projectionId: prior.id, mergedInto: "survivor" });
   const contactStream = await db.insert("canonEntities", { orgId: "org", entityType: "contact" });
   const write = (target: string) => csv.writeCompanyLinks.handler(ctx, {
-    ...scope, history, provider: "list", rows: [{ row: 2, populated: "11", contactId: person.id, contactStream, companyStreams: [], primary: false, seed: prior.id, companyIds: [target] }],
+    ...scope, sources, history, rows: [{ row: 2, populated: "11", contactId: person.id, streamId: contactStream, accountStreams: {}, seed: prior.id, links: [{ field: "companies", op: "add", targets: [target] }] }],
   });
   assert.match((await write(company.id)).failed[0].message, /merged/);
   await db.insert("associations", { orgId: scope.orgId, association: "contact_account", fromId: person.id,
@@ -913,59 +1240,10 @@ test("Companies preserves an explicit register assignment made after planning in
   }
 });
 
-test("a legacy singular acceptance follows a merged contact to its survivor without changing the primary", async () => {
-  const { db, ctx, register, preview, run } = workspace([], "Email,Company\nlee@north.test,north.test");
-  const saved = await csv.writeBatch.handler(ctx, { ...scope, importId: "prior", object: "contact", rows: [
-    { kind: "create", row: 2, key: person.values.email, values: person.values },
-  ] });
-  const stream = saved.streams[0].streamId;
-  register.contact = [{ ...person, stream }];
-  const loser = await db.insert("canonEntities", { orgId: "org", entityType: "contact", mergedInto: stream });
-  await db.insert("canonExternalIds", { orgId: "org", provider: "record:contact", externalId: "con_old", entityId: loser });
-  ctx.client.csvCompanyContacts = async () => ["con_old"];
-  await handlers["associations.ts"].apply.handler(ctx, { ...scope, seed: company.id, command: { op: "link", fromId: person.id, toId: prior.id, primary: true } });
-  const before = structuredClone(db.rows("associations"));
-  const plan = await preview("contact");
-  assert.match(String((await run("contact", plan.mapping))?.detail), /0 failed/);
-  assert.deepEqual(db.rows("associations"), before);
-  assert.equal(db.rows("canonExternalIds").some(r => String(r.provider).includes(":links:")), false);
-});
-
-test("a legacy link follows a merged contact before the survivor stream reaches the register", async () => {
-  const { db, ctx, register, run } = workspace([], "Email,Company\nlee@north.test,Missing");
-  const saved = await csv.writeBatch.handler(ctx, { ...scope, importId: "prior", object: "contact", rows: [
-    { kind: "create", row: 2, key: person.values.email, values: person.values },
-  ] });
-  const stream = saved.streams[0].streamId;
-  const loser = await db.insert("canonEntities", { orgId: "org", entityType: "contact", mergedInto: stream });
-  for (const [externalId, entityId] of [["con_old", loser], [person.id, stream]]) {
-    await db.insert("canonExternalIds", { orgId: "org", provider: "record:contact", externalId, entityId });
-  }
-  register.contact = [{ ...person, stream: null }];
-  ctx.client.csvCompanyContacts = async () => ["con_old"];
-  for (const create of [false, true]) {
-    assert.match(String((await run("contact", ["email", "company"], create))?.detail), /0 failed/);
-    assert.deepEqual(db.rows("canonEntities").filter(row => row.entityType === "account"), []);
-    assert.deepEqual(db.rows("associations"), []);
-  }
-});
-
-test("a previous multi-column list receipt still protects the primary, even with one blank column", async () => {
-  const { db, ctx, run } = workspace([], "Email,Company,Title,Notes\nlee@north.test,north.test,south.test,");
-  await handlers["associations.ts"].apply.handler(ctx, { ...scope, seed: company.id, command: { op: "link", fromId: person.id, toId: prior.id, primary: true } });
-  const before = structuredClone(db.rows("associations"));
-  const edge = before.find(e => e.toId === prior.id)!;
-  // The old key included both columns mapped to Companies even though only Title had a value.
-  await db.insert("canonExternalIds", { orgId: scope.orgId, provider: "csv:contact-0fa2cc5ac24a5f78:links:companies-e46b69be6e0e738c", externalId: "2", entityId: edge.streamId });
-  await run("contact", ["email", "company", "title", null], false);
-  assert.deepEqual(db.rows("associations"), before);
-});
-
 test("a list remembered after planning protects populated cells even without a link receipt", async () => {
   for (const list of ["Missing", ""]) {
     const file = "Email,Employer,Offices\nlee@north.test,north.test," + list;
-    const { db, ctx, run, register } = workspace([], file);
-    register.contact = [{ ...person, stream: null }];
+    const { db, ctx, run } = workspace([], file);
     const invoke = ctx.runMutation;
     ctx.runMutation = async (ref, args) => {
       if (String(ref).endsWith(".writeCompanyLinks")) {
@@ -981,9 +1259,7 @@ test("a list remembered after planning protects populated cells even without a l
 });
 
 test("a concurrent list completion on the same column still allows an explicit Company promotion", async () => {
-  const file = "Email,Employer\nlee@north.test,north.test";
-  const { db, ctx, run, register } = workspace([], file);
-    register.contact = [{ ...person, stream: null }];
+  const { db, ctx, run } = workspace([], "Email,Employer\nlee@north.test,north.test");
   const invoke = ctx.runMutation;
   let resume: (() => Promise<unknown>) | undefined;
   ctx.runMutation = async (ref, args) => {
@@ -999,10 +1275,6 @@ test("a concurrent list completion on the same column still allows an explicit C
   assert.match(String((await run("contact", ["email", "companies"], false))?.detail), /0 failed/);
   const primary = () => db.rows("associations").filter(e => e.primary).map(e => e.toId);
   assert.deepEqual(primary(), [prior.id]);
-  // Replay a completed list receipt from the concurrent import before resuming the singular write.
-  const edge = db.rows("associations").find(e => e.fromId === person.id && e.toId === company.id)!;
-  const provider = `csv:${importIdOf("contact", file)}:links:${importIdOf("companies", JSON.stringify(["email", "companies"]))}`;
-  await db.insert("canonExternalIds", { orgId: scope.orgId, provider, externalId: "2", entityId: edge.streamId });
   assert.deepEqual(structuredClone(await resume()), { failed: [] });
   assert.deepEqual(primary(), [company.id]);
   assert.match(String((await run("contact", ["email", "company"], false))?.detail), /0 failed/);
@@ -1010,8 +1282,7 @@ test("a concurrent list completion on the same column still allows an explicit C
 });
 
 test("a late list receipt for another email column cannot veto this contact's Company", async () => {
-  const file = "Email,Other,Employer,Offices\nlee@north.test,sam@north.test,north.test,north.test";
-  const { db, ctx, register, run } = workspace([], file);
+  const { db, ctx, register, run } = workspace([], "Email,Other,Employer,Offices\nlee@north.test,sam@north.test,north.test,north.test");
   const other = { ...person, id: "con_sam", values: { fullName: "Sam", email: "sam@north.test" } };
   register.contact = [{ ...person }, other];
   for (const row of register.contact) {
@@ -1033,14 +1304,38 @@ test("a late list receipt for another email column cannot veto this contact's Co
   assert.match(String((await run("contact", [null, "email", null, "companies"], false))?.detail), /0 failed/);
   const primary = (id: string) => db.rows("associations").filter(e => e.fromId === id && e.primary).map(e => e.toId);
   assert.deepEqual(primary(other.id), [prior.id]);
-  // Replay a completed list receipt from the concurrent import before resuming the singular write.
-  const edge = db.rows("associations").find(e => e.fromId === other.id && e.toId === company.id)!;
-  const provider = `csv:${importIdOf("contact", file)}:links:${importIdOf("companies", JSON.stringify([null, "email", null, "companies"]))}`;
-  await db.insert("canonExternalIds", { orgId: scope.orgId, provider, externalId: "2", entityId: edge.streamId });
   assert.deepEqual(structuredClone(await resume()), { failed: [] });
   assert.match(String((await run("contact", mapping, false))?.detail), /0 failed/);
   assert.deepEqual(primary(other.id), [prior.id]);
   assert.deepEqual(primary(person.id), [company.id]);
+});
+
+test("concurrent Company completion during creation leaves the contact edits and Companies pending", async () => {
+  for (const deferred of [false, true]) {
+    const file = "Email,Title,Company,Companies\nlee@north.test,VP,Missing,north.test";
+    const { ctx, db, run } = workspace([], file);
+    if (deferred) ctx.client.csvCompanyContacts = async () => ["con_other"];
+    await handlers["associations.ts"].apply.handler(ctx, { ...scope, seed: prior.id,
+      command: { op: "link", fromId: person.id, toId: "acc_race", primary: false } });
+    const edge = db.rows("associations").find(e => e.toId === "acc_race")!;
+    const invoke = ctx.runMutation;
+    let paused = false;
+    ctx.runMutation = async (ref, args) => {
+      if (!paused && String(ref).endsWith(".writeAutoCompanies")) {
+        paused = true;
+        assert.equal(db.rows("canonEntities").some(e => e.entityType === "contact"), deferred);
+        const provider = `csv:${importIdOf("contact", file)}:links:${importIdOf("company", JSON.stringify(["email", null, "company", null]))}`;
+        await db.insert("canonExternalIds", { orgId: scope.orgId, provider, externalId: "2", entityId: edge.streamId });
+      }
+      return invoke(ref, args);
+    };
+    const job = await run("contact", ["email", "title", "company", "companies"]);
+    assert.ok(paused);
+    assert.match(String(job?.detail), /0 failed/);
+    assert.ok(db.rows("associations").some(e => e.active && e.toId === company.id));
+    assert.ok(db.rows("canonEntities").some(e => e.entityType === "contact"));
+    assert.ok(!db.rows("canonEntities").some(e => e.entityType === "account"));
+  }
 });
 
 test("an existing list receipt from another contact on the same row cannot veto Company", async () => {
@@ -1084,5 +1379,40 @@ test("choosing a former list as Company takes precedence over other list history
     }
     assert.match(String((await run("contact", ["email", "company", null], false))?.detail), /0 failed/);
     assert.deepEqual(db.rows("associations").filter(e => e.primary).map(e => e.toId), [company.id]);
+  }
+});
+
+test("an archived target from a completed Company does not block creating an unfinished Companies target", async () => {
+  for (const boundary of [".writeAutoCompanies", ".writeBatch"]) {
+    const file = "Email,Title,Company,Companies\nlee@north.test,VP,north.test,east.test";
+    const { db, ctx, run, register } = workspace([], file);
+    const streamId = await db.insert("canonEntities", { orgId: "org", entityType: "account", projectionId: company.id });
+    register.account = [{ ...company, stream: streamId }, prior];
+    await handlers["associations.ts"].apply.handler(ctx, { ...scope, seed: prior.id,
+      command: { op: "link", fromId: person.id, toId: company.id, primary: false } });
+    const edge = db.rows("associations").find(e => e.toId === company.id)!;
+    ctx.client.nudgeProjector = async (_org, heads) => {
+      const east = db.rows("canonEntities").find(e => e.label === "east.test");
+      if (east && !register.account.some(r => r.id === "acc_east")) {
+        register.account.push({ ...company, id: "acc_east", values: { name: "East", domain: "east.test" }, stream: east._id });
+      }
+      return heads;
+    };
+    const invoke = ctx.runMutation;
+    let paused = false;
+    ctx.runMutation = async (ref, args) => {
+      if (!paused && String(ref).endsWith(boundary)) {
+        paused = true;
+        const provider = `csv:${importIdOf("contact", file)}:links:${importIdOf("company", JSON.stringify(["email", null, "company", null]))}`;
+        await db.insert("canonExternalIds", { orgId: scope.orgId, provider, externalId: "2", entityId: edge.streamId });
+        await db.insert("recordRows", { orgId: "org", object: "account", streamId, lifecycle: { status: "archived" } });
+        register.account = register.account.filter(r => r.id !== company.id);
+      }
+      return invoke(ref, args);
+    };
+    const job = await run("contact", ["email", "title", "company", "companies"]);
+    assert.ok(paused);
+    assert.match(String(job?.detail), /0 failed/, boundary + " " + job?.detail);
+    assert.ok(db.rows("associations").some(e => e.active && e.toId === "acc_east"));
   }
 });

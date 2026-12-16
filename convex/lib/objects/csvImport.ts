@@ -51,12 +51,23 @@ export type DealPerson = { email: string; role: DealRole };
 /** A deal's person as the preview resolved them: the register's id for the email. */
 export type DealMember = { contactId: string; role: DealRole };
 
-/**
- * What a row carries beyond its Company cell: a person's other companies (the list preserves an existing
- * primary, otherwise Company or the first item becomes primary), a deal's people with roles, and what the row could not link (it still imports).
- * `again` marks a row with an existing ledger identity outside the register. The preview counts it as an update.
- */
-export type RowLinks = { links?: CompanyLink[]; members?: DealMember[]; warnings?: string[]; again?: true; ownerId?: string; ownerMiss?: string; columns?: DealColumns };
+/** The original operation survives matching, deduplication and completion of the other cell. */
+export type CompanyInstruction<T> = Readonly<
+  | { field: "company"; op: "promote"; targets: readonly T[] }
+  | { field: "company" | "companies"; op: "add"; targets: readonly T[] }
+>;
+
+function companyInstructions(company: string | undefined, companies: string[], omittedList: boolean): CompanyInstruction<string>[] {
+  const links: CompanyInstruction<string>[] = [];
+  if (company) links.push(omittedList || companies.length
+    ? { field: "company", op: "add", targets: [company] }
+    : { field: "company", op: "promote", targets: [company] });
+  if (companies.length) links.push({ field: "companies", op: "add", targets: companies });
+  return links;
+}
+
+/** A person's pending links or a deal's people. `again` marks an existing stream the register did not match. */
+export type RowLinks = { links?: readonly CompanyInstruction<CompanyLink>[]; members?: DealMember[]; warnings?: string[]; again?: true; ownerId?: string; ownerMiss?: string; columns?: DealColumns };
 
 /**
  * A deal's values the deals row holds and its ledger doesn't, as a CRM sync sets them: its revenue type, contract
@@ -72,9 +83,9 @@ export type RowOutcome<M = ImportMatch> =
   | { kind: "error"; row: number; errors: readonly CoerceError[]; company?: CompanyMiss };
 export type DealOutcome = RowOutcome<DealMatch>;
 
-/** A row read and typed, before dedupe. `company` is its Company cell, `companies` the cells of its Companies column, `people` its Contacts column. */
+/** A typed row before deduplication. Deals have a Company and Contacts, people carry ordered instructions. */
 export type ReadRow =
-  | { kind: "read"; row: number; identityError?: string; key: string | null; values: PartyValues; company: string | null; companies?: string[]; people?: DealPerson[]; owner?: string; columns?: DealColumns }
+  | { kind: "read"; row: number; identityError?: string; key: string | null; values: PartyValues; company: string | null; links?: readonly CompanyInstruction<string>[]; people?: DealPerson[]; owner?: string; columns?: DealColumns }
   | { kind: "skip"; row: number; reason: string }
   | { kind: "error"; row: number; errors: readonly CoerceError[] };
 
@@ -152,7 +163,7 @@ export function importableFields(object: ImportObject, def: ResolvedObjectDef): 
  */
 const IMPORT_COLUMNS: Readonly<Record<ImportObject, ReadonlyArray<{ apiName: string; label: string }>>> = {
   account: [],
-  contact: [{ apiName: "company", label: "Company" }, { apiName: "companies", label: "Companies (separated by ;, the first is primary)" }],
+  contact: [{ apiName: "company", label: "Company" }, { apiName: "companies", label: "Companies (separate with semicolons, keep existing primary)" }],
   deal: [
     { apiName: "company", label: "Company" }, { apiName: "pipeline", label: "Pipeline" },
     { apiName: "contacts", label: "Contacts (email:role, separated by ;)" },
@@ -180,6 +191,7 @@ const SYNONYMS: Readonly<Record<ImportObject, Readonly<Record<string, string>>>>
     phonenumber: "phone", mobile: "phone", linkedin: "linkedinUrl", stage: "lifecycleStage", lifecycle: "lifecycleStage",
     companyname: "company", account: "company", accountname: "company", organization: "company", employer: "company", companydomain: "company",
     associatedcompanies: "companies", othercompanies: "companies",
+    [norm("Companies (separated by ;, the first is primary)")]: "companies",
   },
   deal: {
     deal: "name", dealname: "name", opportunity: "name", opportunityname: "name", value: "amount", dealvalue: "amount", dealamount: "amount", dealstage: "stage",
@@ -194,13 +206,19 @@ const SYNONYMS: Readonly<Record<ImportObject, Readonly<Record<string, string>>>>
 /** Columns that may share one field: their cells are joined with a space (a first and a last name). */
 const JOINED = new Set(["fullName"]);
 
-/** Each header's field, matched by apiName, label or a common synonym. A field takes one column unless it joins them. */
-export function autoMap(object: ImportObject, def: ResolvedObjectDef, header: readonly string[]): ImportMapping {
+/** Match a header by apiName, label or a common synonym, independently of other columns. */
+function headerField(object: ImportObject, def: ResolvedObjectDef) {
   const byKey = new Map<string, string>();
   for (const f of importColumns(object, def)) byKey.set(norm(f.apiName), f.apiName).set(norm(f.label), f.apiName);
+  return (h: string) => byKey.get(norm(h)) ?? SYNONYMS[object][norm(h)] ?? null;
+}
+
+/** A field takes one column unless it joins them. */
+export function autoMap(object: ImportObject, def: ResolvedObjectDef, header: readonly string[]): ImportMapping {
+  const field = headerField(object, def);
   const taken = new Set<string>();
   return header.map((h) => {
-    const apiName = byKey.get(norm(h)) ?? SYNONYMS[object][norm(h)] ?? null;
+    const apiName = field(h);
     if (!apiName || (taken.has(apiName) && !JOINED.has(apiName))) return null;
     taken.add(apiName);
     return apiName;
@@ -336,6 +354,14 @@ export function readRows(object: ImportObject, def: ResolvedObjectDef, mapping: 
   for (const field of unique) {
     if (mapping.indexOf(field) !== mapping.lastIndexOf(field)) throw new ConvexError(`Map only one column to ${field}`);
   }
+  // A populated standard list is evidence even if an earlier upload failed, or a custom field now shares its name.
+  const omittedLists = object === "contact" ? (records[0] ?? []).flatMap((label, col) => {
+    if (mapping[col] === "company" || mapping[col] === "companies") return [];
+    const key = norm(label);
+    const list = key === "companies" || SYNONYMS.contact[key] === "companies"
+      || IMPORT_COLUMNS.contact.some(c => c.apiName === "companies" && norm(c.label) === key);
+    return list ? [col] : [];
+  }) : [];
   // Each date column reads as one convention, day first or month first, decided from all of its cells.
   const dayFirst = new Set(mapping.flatMap((apiName, col) => (apiName && def.byApiName.get(apiName)?.type === "date" && dayFirstColumn(records.slice(1).map((r) => r[col] ?? "")) ? [col] : [])));
   return records.slice(1).map((cells, i): ReadRow => {
@@ -362,15 +388,16 @@ export function readRows(object: ImportObject, def: ResolvedObjectDef, mapping: 
     const coerced = coerce(def, input, { mode: "update" });
     if (!coerced.ok) return { kind: "error", row, errors: coerced.errors };
     const values: PartyValues = Object.fromEntries(coerced.values.map((c) => [def.byFieldId.get(c.fieldId)!.apiName, c.value]));
-    const companies = splitList(extra.companies);
+    const omittedList = omittedLists.some(col => splitList(cells[col]).length > 0);
+    const links = object === "contact" ? companyInstructions(extra.company, splitList(extra.companies), omittedList) : [];
     const people = parseDealPeople(extra.contacts);
     if (!people.ok) return { kind: "error", row, errors: [{ field: "contacts", message: people.message }] };
     const owner = extra.owner;
     const columns = dealColumnsOf(extra);
     if (!columns.ok) return { kind: "error", row, errors: [columns.error] };
     return {
-      kind: "read", row, key: keyOf(object, values), values, company: extra.company ?? null,
-      ...(companies.length ? { companies } : {}), ...(people.people.length ? { people: people.people } : {}), ...(owner ? { owner } : {}),
+      kind: "read", row, key: keyOf(object, values), values, company: object === "deal" ? extra.company ?? null : null,
+      ...(links.length ? { links } : {}), ...(people.people.length ? { people: people.people } : {}), ...(owner ? { owner } : {}),
       ...(Object.keys(columns.columns).length ? { columns: columns.columns } : {}),
     };
   });
@@ -423,8 +450,13 @@ const DEAL_ROLE_LABELS: Readonly<Record<DealRole, string>> = {
 /** The dedupe keys to look up: register domains or emails, or deal names. */
 export const importKeys = (rows: readonly ReadRow[]) => [...new Set(rows.flatMap((r) => (r.kind === "read" && r.key ? [r.key] : [])))];
 
-/** The Company cells to look up in the register. */
-export const companyCells = (rows: readonly ReadRow[]) => [...new Set(rows.flatMap((r) => (r.kind === "read" ? [...(r.company ? [r.company] : []), ...(r.companies ?? [])] : [])))];
+/** Matching and retry checks must use the same company cells for every import type. */
+export function rowCompanyCells(row: ReadRow): string[] {
+  if (row.kind !== "read") return [];
+  return [...(row.company ? [row.company] : []), ...(row.links?.flatMap(link => link.targets) ?? [])];
+}
+
+export const companyCells = (rows: readonly ReadRow[]) => [...new Set(rows.flatMap(rowCompanyCells))];
 
 /** The Owner cells: members, looked up by email or name (memberNamed). */
 export const ownerCells = (rows: readonly ReadRow[]) => [...new Set(rows.flatMap((r) => (r.kind === "read" && r.owner ? [r.owner] : [])))];
@@ -456,7 +488,7 @@ export function cellDomain(cell: string): string | null {
 }
 
 /** A register company as the matcher reads it. */
-export type RegisterCompany = { id: string; stream?: string | null; name: string; domain: string };
+export type RegisterCompany = { id: string; name: string; domain: string; stream?: string | null };
 
 /**
  * Each Company cell's company: the one with its domain, else the one with
@@ -464,11 +496,20 @@ export type RegisterCompany = { id: string; stream?: string | null; name: string
  * `create` is set and is unmatched otherwise.
  */
 export function matchCompanies(cells: readonly string[], companies: readonly RegisterCompany[], create: boolean): Map<string, CompanyMatch> {
+  const domains = new Map<string, string>();
+  const names = new Map<string, Set<string>>();
+  for (const company of companies) {
+    const domain = normalizeDomain(company.domain);
+    if (domain && !domains.has(domain)) domains.set(domain, company.id);
+    let ids = names.get(company.name);
+    if (!ids) names.set(company.name, ids = new Set());
+    ids.add(company.id);
+  }
   return new Map(cells.map((cell): [string, CompanyMatch] => {
     const domain = cellDomain(cell);
-    const byDomain = domain ? companies.find((c) => normalizeDomain(c.domain) === domain) : undefined;
-    if (byDomain) return [cell, { kind: "linked", companyId: byDomain.id }];
-    const named = [...new Set(companies.filter((c) => c.name === cell).map((c) => c.id))];
+    const companyId = domain && domains.get(domain);
+    if (companyId) return [cell, { kind: "linked", companyId }];
+    const named = [...(names.get(cell) ?? [])];
     if (named.length === 1) return [cell, { kind: "linked", companyId: named[0] }];
     if (named.length > 1) return [cell, { kind: "ambiguous", cell, count: named.length }];
     return [cell, create ? { kind: "created", cell } : { kind: "unmatched", cell }];
@@ -491,17 +532,21 @@ function companyOf(row: Read, companies: ReadonlyMap<string, CompanyMatch>): { o
   return { ok: false, outcome: { kind: "error", row: row.row, errors: [{ field: "company", message }], company: match } };
 }
 
-/** The companies of a row's Companies column, each as `companyOf` reads a Company cell; the same company twice is once. */
-function linksOf(row: Read, companies: ReadonlyMap<string, CompanyMatch>): { ok: true; links: CompanyLink[] } | { ok: false; outcome: RowError } {
-  const links = new Map<string, CompanyLink>();
-  for (const cell of row.companies ?? []) {
-    const one = companyOf({ ...row, company: cell }, companies);
-    if (!one.ok) return one;
-    if (!one.link) continue;
-    const key = one.link.kind === "linked" ? one.link.companyId : `new:${cellDomain(one.link.cell) ?? one.link.cell}`;
-    if (!links.has(key)) links.set(key, one.link);
+function linksOf(row: Read, companies: ReadonlyMap<string, CompanyMatch>): { ok: true; links: CompanyInstruction<CompanyLink>[] } | { ok: false; outcome: RowError } {
+  const links: CompanyInstruction<CompanyLink>[] = [];
+  for (const instruction of row.links ?? []) {
+    const targets = new Map<string, CompanyLink>();
+    for (const cell of instruction.targets) {
+      const match = companyOf({ ...row, company: cell }, companies);
+      if (!match.ok) return match;
+      const link = match.link;
+      if (!link) return { ok: false, outcome: { kind: "error", row: row.row, errors: [{ field: instruction.field, message: `No company matches ${cell}` }] } };
+      const key = link.kind === "linked" ? link.companyId : `new:${cellDomain(link.cell) ?? link.cell}`;
+      if (!targets.has(key)) targets.set(key, link);
+    }
+    links.push({ ...instruction, targets: [...targets.values()] });
   }
-  return { ok: true, links: [...links.values()] };
+  return { ok: true, links };
 }
 
 /** The required fields a new record's values leave empty, as row errors. */
@@ -514,7 +559,7 @@ export function missingRequired(def: ResolvedObjectDef, values: PartyValues): Co
 /**
  * What each company or person row will do: update the register row its key
  * matches, create a record, skip a repeat of an earlier row's key, or fail
- * with the reasons. `again` holds rows with an existing identity outside the register.
+ * with the reasons. `again` holds the rows with an existing identity outside the register.
  */
 export function classify(
   object: PartyObject, def: ResolvedObjectDef, rows: readonly ReadRow[], matches: ReadonlyMap<string, ImportMatch>,
@@ -527,19 +572,16 @@ export function classify(
     if (r.key && seen.has(r.key)) return { kind: "skip", row: r.row, reason: `Same ${keyName} as row ${seen.get(r.key)}` };
     if (r.key) seen.set(r.key, r.row);
     if (r.identityError) return { kind: "error", row: r.row, errors: [{ field: keyName, message: r.identityError }] };
-    const company = companyOf(r, companies);
-    if (!company.ok) return company.outcome;
     const extra = linksOf(r, companies);
     if (!extra.ok) return extra.outcome;
     const links = extra.links.length ? { links: extra.links } : {};
-    // Linking looks up the projected contact by email and verifies its stream.
-    if ((company.link || extra.links.length) && !r.key) return { kind: "error", row: r.row, errors: [{ field: "company", message: "Add an email to link this person to a company" }] };
+    if (extra.links.length && !r.key) return { kind: "error", row: r.row, errors: [{ field: "company", message: "Add an email to link this person to a company" }] };
     const match = r.key ? matches.get(r.key) : undefined;
-    if (match && r.key) return { kind: "update", row: r.row, key: r.key, values: r.values, match, company: company.link, ...links };
+    if (match && r.key) return { kind: "update", row: r.row, key: r.key, values: r.values, match, company: null, ...links };
     const missing = again.has(r.row) ? [] : missingRequired(def, r.values);
     if (missing.length) return { kind: "error", row: r.row, errors: missing };
     if (object === "contact" && r.values.fullName == null && !r.key) return { kind: "error", row: r.row, errors: [{ field: "fullName", message: "A person needs a name or an email" }] };
-    return { kind: "create", row: r.row, key: r.key, values: r.values, company: company.link, ...links, ...(again.has(r.row) ? { again: true as const } : {}) };
+    return { kind: "create", row: r.row, key: r.key, values: r.values, company: null, ...links, ...(again.has(r.row) ? { again: true as const } : {}) };
   });
 }
 
@@ -629,7 +671,7 @@ export type Summarizable = {
   reason?: string;
   errors?: readonly CoerceError[];
   company?: CompanyLink | CompanyMiss | null;
-  links?: readonly CompanyLink[];
+  links?: readonly CompanyInstruction<CompanyLink>[];
   again?: true;
   warnings?: readonly string[];
   /** An activity's targets that matched, and the cells that did not. */
@@ -648,7 +690,8 @@ export function summarize(outcomes: readonly Summarizable[]): ImportPreview {
   const stages = new Map<string, { value: string; rows: number }>();
   for (const o of outcomes) {
     counts[o.kind === "create" && o.again ? "update" : o.kind]++;
-    for (const company of [o.company, ...(o.links ?? [])]) if (company) companies[company.kind]++;
+    if (o.company) companies[o.company.kind]++;
+    for (const instruction of o.links ?? []) for (const target of instruction.targets) companies[target.kind]++;
     targets.matched += o.targets?.length ?? 0;
     targets.unmatched += o.misses?.length ?? 0;
     if (o.ownerId) owners.matched++;
