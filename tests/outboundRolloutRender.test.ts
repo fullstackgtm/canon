@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { moduleViewer } from "./support/moduleViewer.ts";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
@@ -13,6 +14,7 @@ const require = createRequire(import.meta.url);
 const childrenOnly = ({ children }: { children?: ReactNode }) => children;
 
 function render(available: boolean, mailboxGrants = false, role = "admin", emailPolicy = false) {
+  const viewer = moduleViewer();
   const settings = { modules: [{ moduleId: "visits", title: "Visit log", channels: [{ channel: "slack", on: true, names: ["visits"] }] }], local: true, slack: [], webhooks: [], rows: [] };
   const stubs: Record<string, unknown> = {
     ...SAFE_STUBS,
@@ -54,6 +56,10 @@ function render(available: boolean, mailboxGrants = false, role = "admin", email
     "@/components/ui/popover": { Popover: childrenOnly, PopoverContent: childrenOnly, PopoverTrigger: childrenOnly },
     "@/lib/utils": { cn: require("clsx").clsx, getErrorMessage: String },
     "@/lib/toast": { toast: {} },
+    "@/components/shell/viewer-session": viewer,
+    "./viewer-session": viewer,
+    "./viewer-snapshot": { useViewerSnapshot: () => ({ mine: { role, preview: null, orgId: "org", scope: role } }) },
+    "@/lib/viewer-toast": { viewerToast: () => ({}) },
     "@/components/dashboard": { ViewFrame: childrenOnly, LoadingRows: () => "Loading" },
     "./catalog": {},
     "./suppressions-section": { SuppressionsSection: () => null },

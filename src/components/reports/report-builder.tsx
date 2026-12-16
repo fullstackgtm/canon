@@ -2,9 +2,12 @@
 
 import { useObjectLabels } from "@/components/records/object-labels";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
-import { toast } from "sonner";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+import type { ViewerClient } from "@/lib/viewer-session";
+import { viewerToast } from "@/lib/viewer-toast";
 import { Plus, Save, Share2, Trash2, X } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
@@ -66,7 +69,8 @@ export function ReportBuilder() {
   const reports = useQuery(api.reports.list);
   const customObjects = useQuery(api.customObjects.list);
   const team = useQuery(api.users.list) as TeamMember[] | undefined;
-  const me = useQuery(api.users.me);
+  const { me } = useViewerSnapshot();
+  const session = useViewerSession();
   const active = reports?.find((r) => r._id === url.report) ?? null;
   const [spec, setSpec] = useState<ReportSpec>(() => defaultSpec("deal", null));
   const [dirty, setDirty] = useState(false);
@@ -87,11 +91,11 @@ export function ReportBuilder() {
     setFilterLoads((n) => n + 1);
   }
   useEffect(() => {
-    if (reports && url.report && !active) {
-      void toast.info("That report is no longer available");
+    if (session.isActive() && reports && url.report && !active) {
+      void viewerToast(session).info("That report is no longer available");
       setUrl({ report: "" });
     }
-  }, [reports, url.report, active, setUrl]);
+  }, [reports, url.report, active, setUrl, session]);
 
   const columns = useMemo(() => {
     const all = new Map(def ? listColumns(def) : []);
@@ -111,7 +115,6 @@ export function ReportBuilder() {
     edit({ filter: expandDayFilters(next.filter((f) => isComplete(f) && columns.has(f.field)), dayColumns) });
   };
 
-  const run = useAction(api.reports.run);
   /** The last answer, and the spec it answers; while the spec differs, the previous answer stays on screen, dimmed. */
   const [answer, setAnswer] = useState<{ key: string; result?: RunResult; error?: string }>({ key: "" });
   const generation = useRef(0);
@@ -120,12 +123,14 @@ export function ReportBuilder() {
     if (!def || def.apiName !== spec.object) return;
     const g = ++generation.current;
     const t = setTimeout(() => {
-      run({ spec })
-        .then((result) => { if (g === generation.current) setAnswer({ key: specKey, result }); })
-        .catch((e) => { if (g === generation.current) setAnswer((cur) => ({ key: specKey, result: cur.result, error: getErrorMessage(e) })); });
+      void session.run(
+        (client) => client.action(api.reports.run, { spec }),
+        (result) => { if (g === generation.current) setAnswer({ key: specKey, result }); },
+        (e) => { if (g === generation.current) setAnswer((cur) => ({ key: specKey, result: cur.result, error: getErrorMessage(e) })); },
+      );
     }, 250);
     return () => clearTimeout(t);
-  }, [specKey, def]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [specKey, def, session]); // eslint-disable-line react-hooks/exhaustive-deps
   const result = answer.result ?? null;
   const error = answer.key === specKey ? answer.error ?? "" : "";
   const loading = answer.key !== specKey;
@@ -226,39 +231,33 @@ function SavedList({ reports, activeId, stages, onStages, onOpen }: {
 
 /** The report's page actions (save, rename, share, delete), its pin control, and the naming form they open under the header. */
 function useReportHeader({ spec, active, dirty, canChange, onSaved }: { spec: ReportSpec; active: SavedReport | null; dirty: boolean; canChange: boolean; onSaved: (id?: string) => void }) {
-  const create = useMutation(api.reports.create);
-  const update = useMutation(api.reports.update);
-  const remove = useMutation(api.reports.remove);
+  const session = useViewerSession();
   const [naming, setNaming] = useState<{ name: string; shared: boolean } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
-  // Resolves whether it worked, never rejects: the failure is the toast, and the caller's next step runs only on success.
-  const act = async (fn: () => Promise<unknown>, done: string): Promise<boolean> => {
-    try {
-      await fn();
-      void toast.success(done);
-      return true;
-    } catch (e) {
-      void toast.error(getErrorMessage(e));
-      return false;
-    }
-  };
+  function act<T>(work: (client: ViewerClient) => Promise<T>, done: string, publish?: (result: T) => void) {
+    return session.run(
+      work,
+      (result) => { publish?.(result); void viewerToast(session).success(done); },
+      (cause) => { void viewerToast(session).error(getErrorMessage(cause)); },
+    );
+  }
   const id = active?._id as Id<"reports"> | undefined;
   const saveAsNew = () => { setRenaming(null); setNaming({ name: active ? `${active.name} (copy)` : "", shared: false }); };
   const actions: ViewAction[] = active && id ? [
     ...(canChange ? [
       { id: "report-rename", label: "Rename", onClick: () => { setNaming(null); setRenaming(active.name); } },
-      { id: "report-share", label: active.shared ? "Make private" : "Share", onClick: () => void act(() => update({ reportId: id, shared: !active.shared }), active.shared ? "Now private" : "Shared with the workspace") },
+      { id: "report-share", label: active.shared ? "Make private" : "Share", onClick: () => void act((client) => client.mutation(api.reports.update, { reportId: id, shared: !active.shared }), active.shared ? "Now private" : "Shared with the workspace") },
       confirming
-        ? { id: "report-delete", label: "Delete for good", icon: <Trash2 className="size-3.5" />, onClick: () => void act(() => remove({ reportId: id }), "Report deleted").then((ok) => { if (ok) { setConfirming(false); onSaved(""); } }) }
+        ? { id: "report-delete", label: "Delete for good", icon: <Trash2 className="size-3.5" />, onClick: () => void act((client) => client.mutation(api.reports.remove, { reportId: id }), "Report deleted", () => { setConfirming(false); onSaved(""); }) }
         : { id: "report-delete", label: "Delete", icon: <Trash2 className="size-3.5" />, onClick: () => setConfirming(true) },
     ] : []),
     { id: "report-save-as", label: "Save as new", primary: !canChange, icon: <Save className="size-3.5" />, onClick: saveAsNew },
-    ...(canChange ? [{ id: "report-save", label: "Save", primary: true, icon: <Save className="size-3.5" />, disabled: !dirty, onClick: () => void act(() => update({ reportId: id, spec }), "Saved").then((ok) => { if (ok) onSaved(); }) }] : []),
+    ...(canChange ? [{ id: "report-save", label: "Save", primary: true, icon: <Save className="size-3.5" />, disabled: !dirty, onClick: () => void act((client) => client.mutation(api.reports.update, { reportId: id, spec }), "Saved", () => onSaved()) }] : []),
   ] : [{ id: "report-save-new", label: "Save report", primary: true, icon: <Save className="size-3.5" />, onClick: saveAsNew }];
 
   const form = renaming !== null && id ? (
-    <form className="flex flex-wrap items-center gap-2 text-xs" onSubmit={(e) => { e.preventDefault(); void act(() => update({ reportId: id, name: renaming }), "Renamed").then((ok) => { if (ok) setRenaming(null); }); }}>
+    <form className="flex flex-wrap items-center gap-2 text-xs" onSubmit={(e) => { e.preventDefault(); void act((client) => client.mutation(api.reports.update, { reportId: id, name: renaming }), "Renamed", () => setRenaming(null)); }}>
       <input aria-label="Report name" autoFocus className={cn(control, "text-sm")} value={renaming} onChange={(e) => setRenaming(e.target.value)} />
       <button type="submit" className="border border-primary px-2 py-1">Rename</button>
       <button type="button" onClick={() => setRenaming(null)} className="text-muted-foreground">Cancel</button>
@@ -266,7 +265,11 @@ function useReportHeader({ spec, active, dirty, canChange, onSaved }: { spec: Re
   ) : naming ? (
     <form className="flex flex-wrap items-center gap-2 text-xs" onSubmit={(e) => {
       e.preventDefault();
-      void act(async () => onSaved(await create({ name: naming.name, shared: naming.shared, spec })), "Report saved").then((ok) => { if (ok) setNaming(null); });
+      void act(
+        (client) => client.mutation(api.reports.create, { name: naming.name, shared: naming.shared, spec }),
+        "Report saved",
+        (id) => { onSaved(id); setNaming(null); },
+      );
     }}>
       <input aria-label="New report name" autoFocus placeholder="Report name" className={cn(control, "text-sm")} value={naming.name} onChange={(e) => setNaming({ ...naming, name: e.target.value })} />
       <label className="inline-flex items-center gap-1"><input type="checkbox" checked={naming.shared} onChange={(e) => setNaming({ ...naming, shared: e.target.checked })} /> Share with workspace</label>
@@ -355,15 +358,20 @@ function MeasureEditor({ spec, desc, def, onChange }: { spec: ReportSpec; desc: 
 function PinControl({ reportId }: { reportId: Id<"reports"> }) {
   const router = useRouter();
   const dashboards = useQuery(api.dashboards.list);
-  const pin = useMutation(api.dashboards.pin);
+  const session = useViewerSession();
+  const fail = (cause: unknown) => void viewerToast(session).error(getErrorMessage(cause));
   const [naming, setNaming] = useState<string | null>(null);
   const mine = (dashboards ?? []).filter((d) => d.mine);
-  const done = (id: string, name: string) => toast.success(`Pinned to ${name}`, { action: { label: "Open", onClick: () => router.push(`/dashboard/dashboards?d=${id}`) } });
+  const done = (id: string, name: string) => viewerToast(session).success(`Pinned to ${name}`, { action: { label: "Open", onClick: () => router.push(`/dashboard/dashboards?d=${id}`) } });
   if (naming !== null) {
     return (
       <form className="flex items-center gap-1" onSubmit={(e) => {
         e.preventDefault();
-        pin({ reportId, name: naming }).then((id) => { setNaming(null); done(id, naming); }).catch((err) => void toast.error(getErrorMessage(err)));
+        void session.run(
+          (client) => client.mutation(api.dashboards.pin, { reportId, name: naming }),
+          (id) => { setNaming(null); void done(id, naming); },
+          fail,
+        );
       }}>
         <input aria-label="New dashboard name" autoFocus placeholder="Dashboard name" className={control} value={naming} onChange={(e) => setNaming(e.target.value)} />
         <button type="submit" className="border border-primary px-2 py-1">Pin</button>
@@ -375,7 +383,11 @@ function PinControl({ reportId }: { reportId: Id<"reports"> }) {
     <SelectField aria-label="Pin to dashboard" value="" onValueChange={(v) => {
       if (v === "new") return setNaming("");
       const d = mine.find((x) => x._id === v);
-      if (d) pin({ reportId, dashboardId: d._id }).then(() => done(d._id, d.name)).catch((err) => void toast.error(getErrorMessage(err)));
+      if (d) void session.run(
+        (client) => client.mutation(api.dashboards.pin, { reportId, dashboardId: d._id }),
+        () => { void done(d._id, d.name); },
+        fail,
+      );
     }}
       options={[
         { value: "", label: "Pin…" },

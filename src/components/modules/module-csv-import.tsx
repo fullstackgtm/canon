@@ -1,12 +1,14 @@
 "use client";
 
-import { useState } from "react";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { useRef, useState } from "react";
 import { FileText } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { SelectField } from "@/components/ui/select";
 import { DropZone, Steps } from "@/components/records/csv-import";
 import { getErrorMessage } from "@/lib/utils";
-import { matchCsvColumns, readCsvFile, readCsvRows, unmatchedRequired, type CsvFile, type CsvMapping } from "@/lib/moduleCsvImport";
+import { createModuleImport, readModuleCsv, type ModuleImportProgress } from "@/lib/module-operations";
+import { readCsvRows, unmatchedRequired, type CsvFile, type CsvMapping } from "@/lib/moduleCsvImport";
 import type { CsvImportShape } from "../../../modules/kernel/csvImport";
 
 const btn = "inline-flex items-center gap-1 border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
@@ -14,56 +16,47 @@ const n = (x: number) => x.toLocaleString("en-US");
 /** The problems the review step lists before "and N more". */
 const PROBLEMS_SHOWN = 50;
 
-type Progress = { done: number; total: number; error?: string; finished?: boolean };
-
-/**
- * A module's CSV import (docs/modules.md, "CSV imports"): Canon's Upload → Match columns → Review → Import, the rows
- * sent to the import's call `batch` at a time. `run` runs the call with one batch of rows; each batch writes all or
- * nothing, and a batch that fails stops the import there.
- */
-export function ModuleCsvImport({ shape, run, onClose, onImported }: {
+export function ModuleCsvImport({ shape, module, onClose, onImported }: {
   shape: CsvImportShape;
-  run: (rows: Record<string, unknown>[]) => Promise<void>;
+  module: string;
   onClose: () => void;
   onImported: (rows: number) => void;
 }) {
+  const session = useViewerSession();
+  const selection = useRef(0);
+  const started = useRef(false);
   const [name, setName] = useState<string | null>(null);
   const [file, setFile] = useState<CsvFile | null>(null);
   const [mapping, setMapping] = useState<CsvMapping>({});
   const [reviewing, setReviewing] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState<Progress | null>(null);
+  const [progress, setProgress] = useState<ModuleImportProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const at = progress ? 4 : reviewing ? 3 : file ? 2 : 1;
   const missing = file ? unmatchedRequired(shape, mapping) : [];
   const read = file && reviewing ? readCsvRows(shape, file, mapping) : null;
 
   const take = (picked: File) => {
+    const request = ++selection.current;
     setBusy(true); setError(null);
-    picked.text().then((text) => {
-      const got = readCsvFile(text);
-      setName(picked.name); setFile(got); setMapping(matchCsvColumns(shape, got.header));
-    }).catch((e) => setError(getErrorMessage(e))).finally(() => setBusy(false));
+    void readModuleCsv(session, shape, picked, (got) => {
+      if (selection.current !== request) return;
+      setName(got.name); setFile(got.file); setMapping(got.mapping);
+    }, (e) => {
+      if (selection.current === request) setError(getErrorMessage(e));
+    }).finally(() => { if (selection.current === request) setBusy(false); });
   };
-  /** Imports from the row `from` on: 0 to start, or the first row of the batch that failed, to retry. */
-  const start = async (from = 0) => {
-    if (!read) return;
-    const total = read.rows.length;
-    setProgress({ done: from, total });
-    for (let i = from; i < total; i += shape.batch) {
-      try {
-        await run(read.rows.slice(i, i + shape.batch));
-      } catch (e) {
-        setProgress({ done: i, total, error: `Rows from line ${read.lines[i]} weren't imported: ${getErrorMessage(e)}` });
-        if (i > from) onImported(i - from);
-        return;
-      }
-      setProgress({ done: Math.min(i + shape.batch, total), total });
-    }
-    setProgress({ done: total, total, finished: true });
-    onImported(total - from);
+  const start = () => {
+    if (!read || !read.rows.length || started.current || !session.isActive()) return;
+    started.current = true;
+    setProgress({ kind: "progress", done: 0, total: read.rows.length });
+    void createModuleImport(session, { module, call: shape.call, batch: shape.batch, rows: read.rows, lines: read.lines }, (event) => {
+      setProgress(event);
+      if (event.kind !== "progress" && event.imported) onImported(event.imported);
+    })();
   };
-  const running = !!progress && !progress.finished && !progress.error;
+  const running = progress?.kind === "progress";
+  const failure = progress?.kind === "refused" || progress?.kind === "unconfirmed" ? progress : null;
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !running) onClose(); }}>
@@ -129,9 +122,13 @@ export function ModuleCsvImport({ shape, run, onClose, onImported }: {
 
           {at === 4 && progress && (
             <div className="grid gap-2" aria-live="polite">
-              <p>{progress.finished ? `Imported ${n(progress.total)} ${progress.total === 1 ? "row" : "rows"}.` : progress.error ? `Imported ${n(progress.done)} of ${n(progress.total)} rows.` : `Importing… ${n(progress.done)} of ${n(progress.total)} rows`}</p>
+              <p>{progress.kind === "complete" ? `Imported ${n(progress.total)} ${progress.total === 1 ? "row" : "rows"}.` : failure ? `Imported ${n(progress.done)} of ${n(progress.total)} rows.` : `Importing… ${n(progress.done)} of ${n(progress.total)} rows`}</p>
               <div className="h-1.5 w-full bg-muted"><div className="h-full bg-primary transition-[width]" style={{ width: `${progress.total ? (progress.done / progress.total) * 100 : 100}%` }} /></div>
-              {progress.error && <p role="alert" className="text-xs text-destructive">{progress.error}</p>}
+              {failure && <p role="alert" className="text-xs text-destructive">
+                {failure.kind === "refused"
+                  ? `Rows from line ${failure.line} weren't imported. ${getErrorMessage(failure.cause)}`
+                  : `The batch starting at line ${failure.line} may have been imported. Check your records before importing again. ${getErrorMessage(failure.cause)}`}
+              </p>}
             </div>
           )}
         </div>
@@ -139,7 +136,11 @@ export function ModuleCsvImport({ shape, run, onClose, onImported }: {
           {at === 2 && <button type="button" className={btn} disabled={missing.length > 0} onClick={() => setReviewing(true)}>Review</button>}
           {at === 3 && <button type="button" className={btn} onClick={() => setReviewing(false)}>Back</button>}
           {at === 3 && read && <button type="button" className={btn} disabled={!read.rows.length} onClick={() => void start()}>Import {n(read.rows.length)} {read.rows.length === 1 ? "row" : "rows"}</button>}
-          {progress?.error && read && <button type="button" className={btn} onClick={() => void start(progress.done)}>Retry from line {read.lines[progress.done]}</button>}
+          {failure?.kind === "refused" && <button type="button" className={btn} onClick={() => {
+            if (!session.isActive()) return;
+            setProgress({ kind: "progress", done: failure.done, total: failure.total });
+            void failure.retry();
+          }}>Retry from line {failure.line}</button>}
           {!running && <button type="button" className={btn} onClick={onClose}>{progress ? "Done" : "Cancel"}</button>}
         </DialogFooter>
       </DialogContent>

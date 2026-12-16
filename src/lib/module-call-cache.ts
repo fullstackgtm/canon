@@ -38,5 +38,3 @@ export class ModuleCallCache<T> {
     this.pending.clear();
   }
 }
-
-export const moduleCallCache = new ModuleCallCache<unknown>();

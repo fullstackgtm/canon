@@ -24,6 +24,7 @@ export function moduleViewerState(session: ViewerSession) {
 
 function createModuleState(session: ViewerSession) {
   const calls = new ModuleCallCache<unknown>();
+  const restoredPages = new Set<string>();
   const listeners = new Set<() => void>();
   let waits = empty;
   let readiness: { key: string; at: number; modules: Readiness } | undefined;
@@ -36,6 +37,7 @@ function createModuleState(session: ViewerSession) {
   }
 
   return {
+    restoredPages,
     cachedCall: (key: string) => session.isActive() ? calls.get(key) : undefined,
     invalidateCalls: () => { if (session.isActive()) calls.invalidate(); },
     loadCall(

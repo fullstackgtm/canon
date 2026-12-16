@@ -1,5 +1,7 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+import type { ViewerClient } from "@/lib/viewer-session";
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, GripVertical, Layers, Star, Target, Users } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -10,7 +12,7 @@ import type { Node } from "../../../modules/kernel/manifest";
 
 export type EditorAccess = {
   allowed: (ref: EditorCall) => boolean;
-  invoke: (ref: EditorCall, row: Doc, inputs: Record<string, unknown>) => Promise<unknown>;
+  invoke: (client: ViewerClient, ref: EditorCall, row: Doc, inputs: Record<string, unknown>) => Promise<unknown>;
 };
 const input = "w-full min-w-0 border border-border bg-background px-2 py-1 text-sm outline-none focus:border-primary disabled:opacity-60";
 const errorText = (e: unknown) => e instanceof Error ? e.message : String(e);
@@ -19,6 +21,7 @@ export function ModuleInlineInput({ edit, row, access, label, multiline = 0, pla
   edit: InlineEdit; row: Doc; access: EditorAccess; label: string; multiline?: number; placeholder?: string; disabled?: boolean; initialValue?: string;
 }) {
   const value = initialValue ?? String(valueAt(row, edit.field) ?? ""), version = Number(valueAt(row, edit.version));
+  const session = useViewerSession();
   const [draft] = useState(() => new InlineDraft(value, version));
   const [, redraw] = useState(0);
   const refresh = () => redraw((v) => v + 1);
@@ -26,17 +29,21 @@ export function ModuleInlineInput({ edit, row, access, label, multiline = 0, pla
   const latest = useRef({ edit, row, access });
   useEffect(() => { latest.current = { edit, row, access }; }, [edit, row, access]);
   const dirty = draft.value !== draft.original;
-  const check = async (text: string): Promise<{ text: string; error?: string }> => {
+  const check = (client: ViewerClient) => async (text: string): Promise<{ text: string; error?: string }> => {
     const { edit: current, row: record, access: actions } = latest.current;
     if (current.nonempty && !text.trim()) return { text, error: "Give a nonempty value." };
     if (text.length > current.maxLength) return { text, error: `Keep this within ${current.maxLength} characters.` };
     if (!current.validate) return { text: current.nonempty ? text.trim() : text };
-    const out = await actions.invoke(current.validate, record, { [current.arg]: text, [current.versionArg]: draft.version });
+    const out = await actions.invoke(client, current.validate, record, { [current.arg]: text, [current.versionArg]: draft.version });
     if (out === null || typeof out !== "object" || typeof (out as { text?: unknown }).text !== "string" || ((out as { error?: unknown }).error !== undefined && typeof (out as { error?: unknown }).error !== "string")) throw new Error("Invalid inline validation result.");
     return out as { text: string; error?: string };
   };
-  const validateDraft = useRef(() => Promise.resolve());
-  useEffect(() => { validateDraft.current = () => draft.validate(check).then(refresh); });
+  const validateDraft = useRef<() => void>(() => {});
+  useEffect(() => {
+    validateDraft.current = () => {
+      void session.run((client) => draft.validate(check(client)), () => { refresh(); }, () => { refresh(); });
+    };
+  });
   const validateCall = edit.validate?.call;
   useEffect(() => {
     if (!dirty || !validateCall) return;
@@ -44,11 +51,12 @@ export function ModuleInlineInput({ edit, row, access, label, multiline = 0, pla
     return () => clearTimeout(timer);
   }, [draft.value, dirty, validateCall]);
   const commit = () => {
+    if (!session.isActive()) return;
     if (edit.nonempty && !draft.value.trim()) { draft.escape(value, version); refresh(); return; }
-    void draft.commit(check, async (text, originalVersion) => {
+    void session.run((client) => draft.commit(check(client), async (text, originalVersion) => {
       const current = latest.current;
-      await current.access.invoke(current.edit, current.row, { [current.edit.arg]: text, [current.edit.versionArg]: originalVersion });
-    }).then(refresh);
+      await current.access.invoke(client, current.edit, current.row, { [current.edit.arg]: text, [current.edit.versionArg]: originalVersion });
+    }), () => { refresh(); }, () => { refresh(); });
     refresh();
   };
   const editable = access.allowed(edit) && !disabled;
@@ -113,14 +121,20 @@ export function ModuleRecordEditor({ n, row, title, options: rawOptions, access 
 }
 function RecordEditor({ n, row, model, options, title, access }: { title?: string; options: EditorOptions; n: Extract<Node, { c: "recordEditor" }>; row: Doc; model: RecordEditorValue; access: EditorAccess }) {
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const session = useViewerSession();
   const sending = useRef(false);
   const [choice, setChoice] = useState<string | null>(null), [adding, setAdding] = useState(false);
   const editable = access.allowed(n.change);
   const save = async (change: TokenChange) => {
-    if (sending.current) return;
+    if (sending.current || !session.isActive()) return;
     sending.current = true; setBusy(true); setError("");
-    try { await access.invoke(n.change, row, { [n.change.arg]: change }); setAdding(false); setChoice(null); }
-    catch (e) { setError(errorText(e)); }
+    try {
+      await session.run(
+        (client) => access.invoke(client, n.change, row, { [n.change.arg]: change }),
+        () => { setAdding(false); setChoice(null); },
+        (e) => { setError(errorText(e)); },
+      );
+    }
     finally { sending.current = false; setBusy(false); }
   };
   const selected = model.conditions.find((c) => c.id === choice);
@@ -167,14 +181,19 @@ export function rowChoices(row: Doc, path: string): Array<{ value: string; label
 
 export function HierarchyAdd({ h, row, access, select }: { h: EditableHierarchy; row: Doc; access: EditorAccess; select: (key: string) => void }) {
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const session = useViewerSession();
   const pending = useRef(false);
   if (!h.add || !access.allowed(h.add)) return null;
   const add = h.add;
   return <div className="flex flex-wrap gap-3 py-1" style={{ paddingLeft: `${(Number(valueAt(row, h.depth)) + 1) * 18}px` }}>
     {rowChoices(row, add.choices).map((o) => <button type="button" key={o.value} disabled={busy} aria-label={`${o.label.replace(/^\+ /, "")} under ${String(row.data.name ?? row.key)}`} className="border-b border-dashed border-border text-xs text-muted-foreground hover:text-foreground disabled:opacity-50" onClick={() => {
-      if (pending.current) return;
+      if (pending.current || !session.isActive()) return;
       pending.current = true; setBusy(true); setError("");
-      void access.invoke(add, row, { [add.arg]: o.value }).then((value) => { if (value && typeof value === "object" && typeof (value as { key?: unknown }).key === "string") select((value as { key: string }).key); }, (e) => setError(errorText(e))).finally(() => { pending.current = false; setBusy(false); });
+      void session.run(
+        (client) => access.invoke(client, add, row, { [add.arg]: o.value }),
+        (value) => { if (value && typeof value === "object" && "key" in value && typeof value.key === "string") select(value.key); },
+        (e) => { setError(errorText(e)); },
+      ).finally(() => { pending.current = false; setBusy(false); });
     }}>{o.label}</button>)}
     {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
   </div>;

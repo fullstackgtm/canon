@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useAction } from "convex/react";
+import { useViewerSession } from "@/components/shell/viewer-session";
 import { api } from "../../../convex/_generated/api";
 import type { ListRow } from "../../../convex/lib/objects/listSpec";
 import type { ReportSpec } from "../../../modules/kernel/reportValidators";
@@ -45,7 +45,7 @@ const money = (cents: number) => new Intl.NumberFormat("en-US", { style: "curren
 export function ReportRecords({ spec, pick, fieldOf, onClose }: {
   spec: ReportSpec; pick: RecordsPick | null; fieldOf: (name: string) => FieldInfo | undefined; onClose: () => void;
 }) {
-  const list = useAction(api.objects.list);
+  const session = useViewerSession();
   const measured = spec.measures.find((m) => m.fn !== "count" && m.field)?.field;
   const mf = measured ? fieldOf(measured) : undefined;
   const key = pick ? JSON.stringify([spec.object, pick.filter, measured]) : "";
@@ -53,11 +53,13 @@ export function ReportRecords({ spec, pick, fieldOf, onClose }: {
   useEffect(() => {
     if (!pick) return;
     let live = true;
-    list({ object: spec.object, filter: pick.filter, limit: LIMIT, ...(measured ? { sort: { field: measured, dir: "desc" as const } } : {}) })
-      .then((r) => live && setAnswer({ key, rows: r.rows, total: r.total }))
-      .catch((e) => live && setAnswer({ key, error: getErrorMessage(e) }));
+    void session.run(
+      (client) => client.action(api.objects.list, { object: spec.object, filter: pick.filter, limit: LIMIT, ...(measured ? { sort: { field: measured, dir: "desc" as const } } : {}) }),
+      (r) => { if (live) setAnswer({ key, rows: r.rows, total: r.total }); },
+      (e) => { if (live) setAnswer({ key, error: getErrorMessage(e) }); },
+    );
     return () => { live = false; };
-  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [key, session]); // eslint-disable-line react-hooks/exhaustive-deps
   const ready = answer.key === key ? answer : null;
   const show = (v: unknown) => (typeof v === "number" && (mf?.type === "currency" || mf?.returns === "currency") ? money(v) : v == null || v === "" ? "—" : String(v));
   return (

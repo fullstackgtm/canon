@@ -1,7 +1,9 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { uploadModuleFile } from "@/lib/module-files";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { ArrowDown, ArrowUp, GripVertical, Paperclip, Plus, X } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { FILE_DEFAULT_BYTES, caseOf, choiceDescriptions, choiceLabels, choicesFor, coreOf, fileFits, inheritInto, literalChoices, widgetOf, type FieldSpec, type FileValidator, type ObjectValidator, type RefValidator, type ValidatorJSON, type Widget } from "../../../modules/kernel/schema";
@@ -435,7 +437,7 @@ const size = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1048576 ?
  */
 function FilePicker({ id, spec, value, onChange, label }: { id: string; spec: FileValidator; value: string; onChange: (d: Draft) => void; label: string }) {
   const env = useContext(Env);
-  const uploadUrl = useMutation(api.modules.uploadUrl);
+  const session = useViewerSession();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [mine, setMine] = useState<Record<string, { name: string; bytes: number }>>({});
@@ -446,28 +448,27 @@ function FilePicker({ id, spec, value, onChange, label }: { id: string; spec: Fi
     if (why) return setError(`${file.name} ${why}.`);
     setBusy(true);
     try {
-      const { url } = await uploadUrl({ module: env.module });
-      // Send ticket credentials in headers rather than query params so they stay out of URLs and proxy logs.
-      const target = new URL(url, window.location.href);
-      const ticket = target.searchParams.get("ticket");
-      const secret = target.searchParams.get("secret");
-      if (ticket && secret) {
-        target.searchParams.delete("ticket");
-        target.searchParams.delete("secret");
-      }
-      target.searchParams.set("name", file.name);
-      const headers: Record<string, string> = { "Content-Type": file.type || "application/octet-stream" };
-      if (ticket && secret) {
-        headers["X-Canon-Ticket"] = ticket;
-        headers["X-Canon-Secret"] = secret;
-      }
-      // The upload route stores the file and records it as this person's in one step (convex/lib/modules/uploadRoute.ts).
-      const res = await fetch(target.toString(), { method: "POST", headers, body: file });
-      const added = (await res.json().catch(() => ({ error: `The upload failed (${res.status}).` }))) as { id: string; name: string; bytes: number; error?: string };
-      if (!res.ok || added.error) throw new Error(added.error ?? `The upload failed (${res.status}).`);
-      setMine((m) => ({ ...m, [added.id]: added }));
-      onChange(added.id);
-    } catch (e) { setError(getErrorMessage(e)); } finally { setBusy(false); }
+      await uploadModuleFile(session, env.module, (url, signal) => {
+        // Send ticket credentials in headers rather than query params so they stay out of URLs and proxy logs.
+        const target = new URL(url, window.location.href);
+        const ticket = target.searchParams.get("ticket");
+        const secret = target.searchParams.get("secret");
+        if (ticket && secret) {
+          target.searchParams.delete("ticket");
+          target.searchParams.delete("secret");
+        }
+        target.searchParams.set("name", file.name);
+        const headers: Record<string, string> = { "Content-Type": file.type || "application/octet-stream" };
+        if (ticket && secret) {
+          headers["X-Canon-Ticket"] = ticket;
+          headers["X-Canon-Secret"] = secret;
+        }
+        return fetch(target.toString(), { method: "POST", headers, body: file, signal });
+      }, (added) => {
+        setMine((m) => ({ ...m, [added.id]: added }));
+        onChange(added.id);
+      }, (e) => { setError(getErrorMessage(e)); });
+    } finally { setBusy(false); }
   }
   const max = spec.maxBytes ?? FILE_DEFAULT_BYTES;
   return (
@@ -578,17 +579,22 @@ function CallPicker({ id, value, onChange, required, label }: { id: string; valu
  * ones they see; a company's people when `company` names one. Undefined while it reads.
  */
 function useRecordPicks(on: boolean, module: string, to: "companies" | "people", search: string, company: string | undefined) {
-  const read = useAction(api.modules.records);
+  const session = useViewerSession();
   const [got, setGot] = useState<{ key: string; rows: Array<{ id: string; label: string; doNotContact?: boolean }> } | null>(null);
-  const key = `${to}|${company ?? ""}|${search}`;
+  const key = JSON.stringify([module, to, company, search]);
   useEffect(() => {
     if (!on) return;
     let live = true;
     const wait = setTimeout(() => {
-      read({ module, to, search, ...(company ? { company } : {}) }).then((rows) => { if (live) setGot({ key, rows }); }, () => { if (live) setGot({ key, rows: [] }); });
+      if (!live) return;
+      void session.run(
+        (client) => client.action(api.modules.records, { module, to, search, ...(company ? { company } : {}) }),
+        (rows) => { if (live) setGot({ key, rows }); },
+        () => { if (live) setGot({ key, rows: [] }); },
+      );
     }, 200);
     return () => { live = false; clearTimeout(wait); };
-  }, [on, key, module, read]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [on, key, module, to, company, search, session]);
   return on && got?.key === key ? got.rows : undefined;
 }
 

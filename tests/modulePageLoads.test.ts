@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
+import { createViewerSession, type ViewerTransport } from "../src/lib/viewer-session.ts";
+import { moduleViewerState } from "../src/lib/module-viewer-state.ts";
 import type { usePageCallLoads } from "../src/components/modules/page-call-loads.ts";
 
 type Args = Parameters<typeof usePageCallLoads>;
@@ -15,7 +17,7 @@ function browser() {
   let active: Instance;
   let now = 0, nextTimer = 0;
   const timers = new Map<number, { at: number; run: () => void }>();
-  const requests: Array<{ args: Parameters<Args[3]>[0]; resolve: (out: { value: unknown }) => void; reject: (error: Error) => void }> = [];
+  const requests: Array<{ args: unknown; resolve: (out: { value: unknown }) => void; reject: (error: Error) => void }> = [];
   const slot = () => active.slots[active.cursor++] ??= {};
   function memoValue<T>(fn: () => T, deps: readonly unknown[]): T {
     const s = slot();
@@ -37,8 +39,6 @@ function browser() {
     },
   };
   const exports: { usePageCallLoads?: typeof usePageCallLoads } = {};
-  const cache: { moduleCallCache?: { invalidate(): void } } = {};
-  runInNewContext(ts.transpileModule(readFileSync("src/lib/module-call-cache.ts", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2017 } }).outputText, { exports: cache });
   const source = readFileSync("src/components/modules/page-call-loads.ts", "utf8");
   runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2017 } }).outputText, {
     exports, Date: class extends Date { static now() { return now; } },
@@ -47,12 +47,14 @@ function browser() {
     require: (id: string) => {
       if (id === "react") return hooks;
       if (id === "@/lib/utils") return { getErrorMessage: String };
-      if (id === "@/lib/module-call-cache") return cache;
+      if (id === "@/lib/module-viewer-state") return { moduleViewerState };
       throw new Error(`Unexpected import: ${id}`);
     },
   });
-  const runCall: Args[3] = (args) => new Promise((resolve, reject) => requests.push({ args, resolve, reject }));
-  const mount = (principal = "org:rep", fresh = false): Instance => ({ args: [principal, "audiences", { count: { call: "count", args: { audience: "a" }, refreshMinutes: 15 } }, runCall, fresh], slots: [], cursor: 0, effects: [] });
+  const unexpected = () => assert.fail("Unexpected page write");
+  const read = (_ref: unknown, args?: unknown) => new Promise<{ value: unknown }>((resolve, reject) => requests.push({ args, resolve, reject }));
+  const { session, revoke } = createViewerSession({ action: read as ViewerTransport["action"], mutation: unexpected, query: unexpected });
+  const mount = (principal = "org:rep", fresh = false): Instance => ({ args: [principal, "audiences", { count: { call: "count", args: { audience: "a" }, refreshMinutes: 15 } }, session, fresh], slots: [], cursor: 0, effects: [] });
   const draw = (i: Instance): Result => {
     active = i; i.cursor = 0;
     const result = exports.usePageCallLoads!(...i.args);
@@ -63,7 +65,7 @@ function browser() {
   const fail = async (request: number) => { requests[request].reject(new Error("Read unavailable")); await new Promise<void>((done) => setImmediate(done)); };
   const tick = (ms: number) => { now += ms; for (const [id, timer] of [...timers]) if (timer.at <= now) { timers.delete(id); timer.run(); } };
   const unmount = (i: Instance) => { for (const s of i.slots) s.cleanup?.(); };
-  return { mount, draw, settle, fail, tick, unmount, requests, timers, invalidate: () => cache.moduleCallCache!.invalidate() };
+  return { mount, draw, settle, fail, tick, unmount, requests, timers, revoke, invalidate: () => moduleViewerState(session).invalidateCalls() };
 }
 
 test("page loads coalesce and expire while fallback mounts force fresh values and discard superseded replies", async () => {
@@ -158,4 +160,17 @@ test("a changed readable binding reloads a cached call while unchanged revisions
   await b.settle(1, 4);
   assert.equal(b.draw(page).loaded.count.value, 4);
   b.unmount(page);
+});
+
+test("a revoked page cannot load from a timer, publish an outstanding answer or refresh from a retained callback", async () => {
+  const b = browser();
+  const page = b.mount();
+  const { runLoad } = b.draw(page);
+  b.revoke();
+  await b.settle(0, "old rows");
+  b.tick(15 * 60_000 + 26);
+  assert.equal(await runLoad("count", true), false);
+  assert.equal(b.requests.length, 1);
+  assert.equal(b.draw(page).loaded.count.value, undefined);
+  assert.equal(b.timers.size, 0);
 });

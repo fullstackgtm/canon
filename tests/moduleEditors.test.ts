@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { moduleViewer } from "./support/moduleViewer.ts";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
@@ -11,6 +12,7 @@ import * as text from "../modules/kernel/text.ts";
 import { accountFields, editorOptions, editorValue } from "../modules/examples/icps/editor.ts";
 
 const require = createRequire(import.meta.url);
+const viewerFixture = moduleViewer();
 const childrenOnly = ({ children }: { children?: ReactNode }) => children;
 const exports: typeof import("../src/components/modules/module-editors") = {} as typeof import("../src/components/modules/module-editors");
 const { outputText } = ts.transpileModule(readFileSync("src/components/modules/module-editors.tsx", "utf8"), {
@@ -18,6 +20,7 @@ const { outputText } = ts.transpileModule(readFileSync("src/components/modules/m
 });
 runInNewContext(outputText, { exports, setTimeout, clearTimeout, require: (id: string) => {
   if (["react", "react/jsx-runtime", "lucide-react"].includes(id)) return require(id);
+  if (id === "@/components/shell/viewer-session") return viewerFixture;
   if (id === "../../../modules/kernel/editor") return editor;
   if (id === "../../../modules/kernel/text") return text;
   if (id === "@/lib/utils") return { cn: (...values: unknown[]) => values.filter(Boolean).join(" ") };

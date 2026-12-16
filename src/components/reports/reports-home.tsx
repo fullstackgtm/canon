@@ -3,8 +3,10 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMutation, useQuery } from "convex/react";
-import { toast } from "sonner";
+import { useQuery } from "convex/react";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+import { viewerToast } from "@/lib/viewer-toast";
 import { ArrowLeft, ChevronDown, Plus, Share2, Target } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { LoadingRows, ViewFrame } from "@/components/dashboard";
@@ -33,20 +35,24 @@ export function ReportsHome() {
   const router = useRouter();
   const current = useQuery(api.targets.get, {});
   const previous = useQuery(api.targets.get, current ? { year: current.year - 1 } : "skip");
-  const me = useQuery(api.users.me);
+  const { me } = useViewerSnapshot();
   const dashboards = useQuery(api.dashboards.list);
-  const ensureDefaults = useMutation(api.templates.ensureDefaults);
+  const session = useViewerSession();
   const seeding = useRef(false);
   // Canon's reports and dashboards are default-on recipe templates, installed the first time anyone opens Reports.
   // The installer checks each template, so one dashboard already installed from Recipes doesn't hold back the rest.
   useEffect(() => {
-    if (url.view === "targets") router.replace(TARGETS_HREF);
-  }, [url.view, router]);
+    if (session.isActive() && url.view === "targets") router.replace(TARGETS_HREF);
+  }, [url.view, router, session]);
   useEffect(() => {
     if (seeding.current || dashboards === undefined) return;
     seeding.current = true;
-    ensureDefaults({}).catch((e) => void toast.error(getErrorMessage(e)));
-  }, [dashboards, ensureDefaults]);
+    void session.run(
+      (client) => client.mutation(api.templates.ensureDefaults, {}),
+      () => {},
+      (cause) => { void viewerToast(session).error(getErrorMessage(cause)); },
+    );
+  }, [dashboards, session]);
 
   const back = { id: "reports-back", label: "Reports", icon: <ArrowLeft className="size-3.5" />, onClick: () => setUrl({ d: "" }) };
   const allReports = <AllReports dashboards={dashboards ?? []} onOpen={(d) => setUrl({ d })} />;
@@ -86,7 +92,7 @@ function AllReports({ dashboards, onOpen }: { dashboards: readonly DashboardRow[
   const [open, setOpen] = useState(false);
   const [naming, setNaming] = useState<string | null>(null);
   const reports = useQuery(api.reports.list, open ? {} : "skip");
-  const create = useMutation(api.dashboards.create);
+  const session = useViewerSession();
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -114,7 +120,11 @@ function AllReports({ dashboards, onOpen }: { dashboards: readonly DashboardRow[
           ) : (
             <form className="flex gap-1 px-2 py-1" onSubmit={(e) => {
               e.preventDefault();
-              create({ name: naming, shared: false }).then((id) => { setNaming(null); go(id); }).catch((err) => void toast.error(getErrorMessage(err)));
+              void session.run(
+                (client) => client.mutation(api.dashboards.create, { name: naming, shared: false }),
+                (id) => { setNaming(null); go(id); },
+                (cause) => { void viewerToast(session).error(getErrorMessage(cause)); },
+              );
             }}>
               <input aria-label="New dashboard name" autoFocus placeholder="Dashboard name" className="min-w-0 flex-1 border border-border bg-background px-2 py-1 text-xs" value={naming} onChange={(e) => setNaming(e.target.value)} />
               <button type="submit" className="border border-primary px-2 text-xs">Add</button>

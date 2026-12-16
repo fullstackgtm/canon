@@ -1,13 +1,14 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
 import { useState } from "react";
-import { useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { useOutboundAvailable } from "@/hooks/use-outbound-available";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../../convex/_generated/api";
 import type { OutboxAction, OutboxState } from "../../../modules/kernel/outbound";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { toast } from "@/lib/toast";
+import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 
 export type OutboxRowView = NonNullable<FunctionReturnType<typeof api.outbound.outbox>>[number];
@@ -30,13 +31,18 @@ const ACTION_WORDS: Record<OutboxAction, string> = { approve: "Approve", cancel:
  * actions `actions` offers that the reader may take on each.
  */
 export function OutboxTable({ rows, actions, empty, showModule }: { rows: readonly OutboxRowView[]; actions: readonly OutboxAction[]; empty?: string; showModule?: (moduleId: string | null) => string }) {
-  const act = useMutation(api.outbound.act);
+  const session = useViewerSession();
   const [busy, setBusy] = useState<string | null>(null);
   const [review, setReview] = useState<OwnerReviewSnapshot | null>(null);
   const run = async (id: OutboxRowView["id"], action: OutboxAction, expectedBindingHash?: string) => {
     setBusy(`${id}:${action}`);
-    try { await act({ id, action, ...(expectedBindingHash ? { expectedBindingHash } : {}) }); setReview(null); toast.success(`${ACTION_WORDS[action]}: done`); }
-    catch (e) { toast.error(getErrorMessage(e)); }
+    try {
+      await session.run(
+        (client) => client.mutation(api.outbound.act, { id, action, ...(expectedBindingHash ? { expectedBindingHash } : {}) }),
+        () => { setReview(null); void viewerToast(session).success(`${ACTION_WORDS[action]}: done`); },
+        (e) => { void viewerToast(session).error(getErrorMessage(e)); },
+      );
+    }
     finally { setBusy(null); }
   };
   return (
