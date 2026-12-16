@@ -520,3 +520,48 @@ test("a company list preflights capacity and can replay 200 links with a bounded
   assert.match((await write(["acc_new"])).failed[0].message, /Too many/);
   assert.deepEqual(db.checkpoint(), before);
 });
+
+test("even a wholly failed list import protects a primary on remapping", async () => {
+  const { db, run } = workspace([], "Email,Employer,Offices\nlee@north.test,north.test,Missing");
+  assert.match(String((await run("contact", ["email", "company", "companies"], false))?.detail), /1 failed/);
+  assert.match(String((await run("contact", ["email", "company", null], false))?.detail), /0 failed/);
+  assert.deepEqual(db.rows("associations").filter(e => e.primary).map(e => e.toId), [prior.id]);
+});
+
+test("previews do not remember a list and a blank historical list permits a primary", async () => {
+  const { db, ctx, run, preview } = workspace([], "Email,Company,Companies\nlee@north.test,north.test,");
+  const requested: string[] = [];
+  Object.assign(ctx.client, { upsertContacts: async (_org: string, batch: { records: { accountId: string }[] }) => {
+    requested.push(...batch.records.map(row => row.accountId));
+  } });
+  await preview("contact");
+  assert.equal(db.rows("csvCompanyLists").length, 0);
+  await run("contact", ["email", "company", "companies"]);
+  assert.equal(db.rows("csvCompanyLists").length, 1);
+  assert.equal((await csv.listColumns.handler({ db }, { orgId: "other", importId: db.rows("csvCompanyLists")[0].importId, emailColumn: 0 })).length, 0);
+  assert.match(String((await run("contact", ["email", "company", null]))?.detail), /0 failed/);
+  assert.deepEqual(requested, [company.id, company.id]);
+});
+
+test("explicitly choosing a former list as Company overrides other historical lists", async () => {
+  const { ctx, run } = workspace([], "Email,Employer,Offices\nlee@north.test,north.test,south.test");
+  const requested: string[] = [];
+  Object.assign(ctx.client, { upsertContacts: async (_org: string, batch: { records: { accountId: string }[] }) => {
+    requested.push(...batch.records.map(row => row.accountId));
+  } });
+  for (const mapping of [["email", "companies", null], ["email", null, "companies"], ["email", "company", "companies"], ["email", "company", null]]) {
+    assert.match(String((await run("contact", mapping, false))?.detail), /0 failed/);
+  }
+  assert.deepEqual(requested, [company.id]);
+});
+
+test("a refused company link cannot set list history for later imports", async () => {
+  for (const rule of [{ object: "contact", edit: false }, lock("contact", "accountId"), null]) {
+    const { db, run } = workspace(rule ? [rule] : [], "Email,Employer,Offices\nlee@north.test,north.test,south.test");
+    if (!rule) await db.insert("canonFieldOwnership", {
+      orgId: "org", sourceKind: "import", entityType: "contact", attribute: "accountId", allowed: false,
+    });
+    assert.match(String((await run("contact", ["email", "company", "companies"], false))?.detail), /1 failed/);
+    assert.equal(db.rows("csvCompanyLists").length, 0);
+  }
+});

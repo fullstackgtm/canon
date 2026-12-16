@@ -37,7 +37,7 @@ import { mergedAwayEntity, mergedAwayMessage } from "./lib/mergedAway";
 import { resubmitUnprocessed, syncPartyBatch, type PartyObject, type PartyValues, type RecordAccountSnapshot, type RecordContactSnapshot } from "./lib/canon/partyLedger";
 import {
   autoMap, cellDomain, classify, classifyDeals, companyCells, dealCreateInput, importColumns, importIdOf, importKeys, IMPORT_ROWS_MAX, matchCompanies,
-  importRowIdentity, memberNamed, ownerCells, parseCsv, personEmails, readRows, summarize, writeImportRow,
+  importRowIdentity, memberNamed, ownerCells, parseCsv, personEmails, readRows, splitList, summarize, writeImportRow,
   type CompanyLink, type DealMatch, type DealOutcome, type ImportMapping, type ImportMatch, type ImportPreview,
   type ImportWrite, type RegisterCompany, type RowOutcome,
 } from "./lib/objects/csvImport";
@@ -529,8 +529,32 @@ const defOf = async (ctx: ActionCtx, orgId: Id<"organizations">, object: string)
   return resolveObjectDef(STANDARD_OBJECTS[object as StandardObjectName], ext ?? undefined);
 };
 
+const listKey = { orgId: v.id("organizations"), importId: v.string(), emailColumn: v.number() };
+
+function companyListHistory(ctx: QueryCtx, key: { orgId: Id<"organizations">; importId: string; emailColumn: number }) {
+  return ctx.db.query("csvCompanyLists").withIndex("by_orgId_importId_emailColumn", q =>
+    q.eq("orgId", key.orgId).eq("importId", key.importId).eq("emailColumn", key.emailColumn)).unique();
+}
+
+export const listColumns = internalQuery({
+  args: listKey,
+  handler: async (ctx, key): Promise<number[]> => (await companyListHistory(ctx, key))?.columns ?? [],
+});
+
+export const rememberList = internalMutation({
+  args: { ...listKey, userId: v.id("users"), column: v.number() },
+  handler: async (ctx, { userId, column, ...key }): Promise<void> => {
+    const rights = await importRights(ctx, "contact", { orgId: key.orgId, userId });
+    refuseNarrowed(rights.access, "a CSV import, which matches every record");
+    if (linkError(rights)) return;
+    const prior = await companyListHistory(ctx, key);
+    if (!prior) await ctx.db.insert("csvCompanyLists", { ...key, columns: [column] });
+    else if (!prior.columns.includes(column)) await ctx.db.patch(prior._id, { columns: [...prior.columns, column] });
+  },
+});
+
 /** Read the uploaded file and decide what every row does, as the job will. */
-async function planFile(ctx: ActionCtx, a: PlanArgs): Promise<Plan> {
+async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): Promise<Plan> {
   const target = targetOf(a.object);
   const owner = await ctx.runQuery(internal.csvImports.uploadOwner, { storageId: a.storageId });
   const blob = owner === a.orgId ? await ctx.storage.get(a.storageId) : null;
@@ -585,6 +609,21 @@ async function planFile(ctx: ActionCtx, a: PlanArgs): Promise<Plan> {
   const pipelines = target.kind === "deal" ? await ctx.runQuery(internal.csvImports.pipelinesOf, { orgId: a.orgId }) : [];
   let read = readRows(target.kind === "deal" ? "deal" : target.object, def, mapping, records, pipelines, a.stageMap);
   const contact = target.kind === "party" && target.object === "contact";
+  if (contact && mapping.includes("email")) {
+    const key = { orgId: a.orgId, importId, emailColumn: mapping.indexOf("email") };
+    const list = mapping.indexOf("companies");
+    const single = mapping.indexOf("company");
+    if (executing && list >= 0) await ctx.runMutation(internal.csvImports.rememberList, { ...key, userId: executing.userId, column: list });
+    if (single >= 0) {
+      const columns: number[] = await ctx.runQuery(internal.csvImports.listColumns, key);
+      read = read.map(r => {
+        if (r.kind !== "read" || !r.company || r.companies?.length) return r;
+        // Choosing a former list itself as Company is an explicit remap.
+        if (columns.includes(single) || !columns.some(i => splitList(records[r.row - 1][i]).length)) return r;
+        return { ...r, companies: [r.company], company: null };
+      });
+    }
+  }
   const ambiguous = new Set<string>();
   let matches = new Map<string, ImportMatch>();
   const again = new Set<number>();
@@ -712,7 +751,7 @@ async function planImport(ctx: ActionCtx, args: Omit<PlanArgs, "orgId">, scope?:
   // Matching reads the entire register, even for a preview. Recheck access after the potentially long read.
   const initial = await ctx.runQuery(internal.csvImports.importer, actor);
   refuseNarrowed(initial.access, "a CSV import, which matches every record");
-  const plan = await planFile(ctx, { ...args, orgId: initial.orgId });
+  const plan = await planFile(ctx, { ...args, orgId: initial.orgId }, scope);
   const rights = await ctx.runQuery(internal.csvImports.importer, actor);
   const { orgId, userId, access } = rights;
   if (orgId !== initial.orgId || userId !== initial.userId) throw new ConvexError("The importing member changed. Review the file again.");

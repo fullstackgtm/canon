@@ -370,6 +370,7 @@ export const ARCHIVE_TABLES = {
   dialerProfiles: child("users", "userId", "by_userId_and_orgId", true),
   dialerQueueItems: local(),
   backgroundJobs: local(),
+  csvCompanyLists: data("by_orgId_importId_emailColumn"),
   csvUploads: local(),
   emailLookups: local(),
   providerCallMonthlyUsage: local("monthly totals of deployment-local provider receipts"),

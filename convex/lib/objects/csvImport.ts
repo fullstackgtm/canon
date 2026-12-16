@@ -16,6 +16,7 @@
  * Pure apart from writeImportRow, which runs against PartyStores. No Node-only
  * imports: Convex actions, mutations and the browser share it.
  */
+import { ConvexError } from "convex/values";
 import { fnv1a, fnv1a32 } from "../../../engine/src/portable/hash.ts";
 import { ensureEntity } from "../canon/ledger.ts";
 import { accountExternalIds, contactExternalIds, normalizeDomain, normalizeEmail } from "../canon/identity.ts";
@@ -331,6 +332,10 @@ function dealStage(pipelines: readonly Pipeline[], stage: string, pipelineCell: 
  * review step maps a stage no pipeline has onto one that it does.
  */
 export function readRows(object: ImportObject, def: ResolvedObjectDef, mapping: ImportMapping, records: readonly string[][], pipelines: readonly Pipeline[] = [], stageMap: Readonly<Record<string, string>> = {}): ReadRow[] {
+  const unique = object === "contact" ? ["company", "companies", "email"] : object === "deal" ? ["company"] : [];
+  for (const field of unique) {
+    if (mapping.indexOf(field) !== mapping.lastIndexOf(field)) throw new ConvexError(`Map only one column to ${field}`);
+  }
   // Each date column reads as one convention, day first or month first, decided from all of its cells.
   const dayFirst = new Set(mapping.flatMap((apiName, col) => (apiName && def.byApiName.get(apiName)?.type === "date" && dayFirstColumn(records.slice(1).map((r) => r[col] ?? "")) ? [col] : [])));
   return records.slice(1).map((cells, i): ReadRow => {
