@@ -531,9 +531,75 @@ async function lookupSeen(ctx: ActionCtx, orgId: Id<"organizations">, provider: 
   return [...(await lookupClaims(ctx, orgId, provider, rows.map(String))).keys()].map(Number);
 }
 
-function companySource(importId: string, mapping: ImportMapping) {
-  const columns = mapping.map(name => name === "email" || name === "company" ? name : null);
-  return `csv:${importId}:links:${importIdOf("company", JSON.stringify(columns))}`;
+// A link is an instruction in the file. Only remapping its source or the person's email makes it a new instruction.
+function linkSources(importId: string, mapping: ImportMapping) {
+  const source = (field: "company" | "companies") => {
+    const columns = mapping.map(name => name === "email" || name === field ? name : null);
+    return `csv:${importId}:links:${importIdOf(field, JSON.stringify(columns))}`;
+  };
+  return { company: source("company"), companies: source("companies") };
+}
+
+// Walk distinct file mappings in index order. A batch checks each provider once, then at most once per row.
+async function linkProviders(ctx: QueryCtx, orgId: Id<"organizations">, prefix: string) {
+  const providers: string[] = [];
+  const listPrefix = prefix + "companies-";
+  let after = listPrefix;
+  for (;;) {
+    const receipt = await ctx.db.query("canonExternalIds").withIndex("by_orgId_provider_externalId", q =>
+      q.eq("orgId", orgId).gt("provider", after).lt("provider", listPrefix + "~")).first();
+    if (!receipt) return providers;
+    after = receipt.provider;
+    providers.push(after);
+    if (providers.length * (WRITE_BATCH + 1) > SEEN_BATCH) throw new ConvexError("Too many prior column mappings. Review these companies in a new file.");
+  }
+}
+
+export const priorLinkProviders = internalQuery({
+  args: { orgId: v.id("organizations"), importId: v.string() },
+  handler: (ctx, { orgId, importId }) => linkProviders(ctx, orgId, `csv:${importId}:links:`),
+});
+
+const linkHistory = v.object({
+  importId: v.string(), emailColumn: v.number(), companyColumn: v.number(),
+  composite: v.array(v.string()), lists: v.array(v.number()),
+});
+type LinkHistory = typeof linkHistory.type;
+
+// Decode only providers that actually exist and do it once per file. Older composite mappings are not reversible.
+function classifySources(importId: string, mapping: ImportMapping, records: string[][], providers: string[]): LinkHistory {
+  const history: LinkHistory = { importId, emailColumn: mapping.indexOf("email"), companyColumn: mapping.indexOf("company"), composite: [], lists: [] };
+  const prefix = `csv:${importId}:links:`;
+  const unknown = new Set(providers);
+  if (!unknown.size) return history;
+  const { emailColumn: email } = history;
+  const columns = Array<string | null>(mapping.length).fill(null);
+  // Bound legacy hash reconstruction to about 25 MB of position vectors, including alternate email mappings.
+  let remaining = 5_000_000;
+  const listSource = (address: number, column: number) => {
+    remaining -= columns.length;
+    if (remaining < 0) throw new ConvexError("Too many possible prior company columns. Review the links in a narrower file.");
+    columns[address] = "email";
+    columns[column] = "companies";
+    const provider = prefix + importIdOf("companies", JSON.stringify(columns));
+    columns[column] = columns[address] = null;
+    return provider;
+  };
+  for (let i = 0; i < mapping.length; i++) {
+    if (i === email) continue;
+    const list = listSource(email, i);
+    if (unknown.delete(list)) history.lists.push(i);
+  }
+  for (let address = 0; unknown.size && address < mapping.length; address++) {
+    if (address === email || !records.some(row => row[address]?.includes("@"))) continue;
+    for (let i = 0; i < mapping.length; i++) {
+      if (i === address) continue;
+      const provider = listSource(address, i);
+      unknown.delete(provider);
+    }
+  }
+  history.composite = [...unknown];
+  return history;
 }
 
 // The old importer wrote contacts to the ledger before submitting any legacy Company batch.
@@ -558,7 +624,7 @@ async function companyHistory(ctx: ActionCtx, client: RecordClient, ws: Id<"orga
 
 type PlanBase = { columns: Column[]; header: string[]; mapping: ImportMapping; importId: string };
 type Plan = PlanBase & (
-  | { object: PartyObject; def: ResolvedObjectDef; legacy: Set<string>; outcomes: RowOutcome[]; companyStreams: Map<string, string> }
+  | { object: PartyObject; def: ResolvedObjectDef; legacy: Set<string>; history: LinkHistory; populated: Map<number, string>; outcomes: RowOutcome[]; companyStreams: Map<string, string> }
   | { object: "deal"; contactStreams: Map<string, string>; companyStreams: Map<string, string>; def: ResolvedObjectDef; outcomes: DealOutcome[]; unavailable: string[]; pipelines: readonly Pipeline[]; invitations: Map<string, OwnerRequest> }
   | { object: "records"; name: string; outcomes: RecordOutcome[] }
 );
@@ -585,6 +651,13 @@ const listKey = { orgId: v.id("organizations"), importId: v.string(), emailColum
 function companyListHistory(ctx: QueryCtx, key: { orgId: Id<"organizations">; importId: string; emailColumn: number }) {
   return ctx.db.query("csvCompanyLists").withIndex("by_orgId_importId_emailColumn", q =>
     q.eq("orgId", key.orgId).eq("importId", key.importId).eq("emailColumn", key.emailColumn)).unique();
+}
+
+// A deliberate switch from Companies to Company outranks list receipts, even if
+// the other run completed between planning and the link transaction.
+function companyIntent(columns: number[], single: number, populated: (column: number) => boolean) {
+  if (columns.includes(single)) return "promote";
+  return columns.some(populated) ? "add" : "checkReceipts";
 }
 
 export const listColumns = internalQuery({
@@ -660,23 +733,31 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
   const pipelines = target.kind === "deal" ? await ctx.runQuery(internal.csvImports.pipelinesOf, { orgId: a.orgId }) : [];
   let read = readRows(target.kind === "deal" ? "deal" : target.object, def, mapping, records, pipelines, a.stageMap);
   const contact = target.kind === "party" && target.object === "contact";
+  const providers = contact && read.some(r => r.kind === "read" && r.company && !r.companies?.length)
+    ? await ctx.runQuery(internal.csvImports.priorLinkProviders, { orgId: a.orgId, importId }) : [];
+  const history = classifySources(importId, mapping, records, providers);
   if (contact && mapping.includes("email")) {
     const key = { orgId: a.orgId, importId, emailColumn: mapping.indexOf("email") };
     const list = mapping.indexOf("companies");
     const single = mapping.indexOf("company");
     if (executing && list >= 0) await ctx.runMutation(internal.csvImports.rememberList, { ...key, userId: executing.userId, column: list });
     if (single >= 0) {
-      const columns: number[] = await ctx.runQuery(internal.csvImports.listColumns, key);
+      const columns = history.lists.concat(await ctx.runQuery(internal.csvImports.listColumns, key));
       read = read.map(r => {
         if (r.kind !== "read" || !r.company || r.companies?.length) return r;
         // Choosing a former list itself as Company is an explicit remap.
-        if (columns.includes(single) || !columns.some(i => splitList(records[r.row - 1][i]).length)) return r;
+        if (companyIntent(columns, single, i => splitList(records[r.row - 1][i]).length > 0) !== "add") return r;
         return { ...r, companies: [r.company], company: null };
       });
     }
   }
   const singular = contact ? read.flatMap(r => r.kind === "read" && r.company && !r.companies?.length ? [r.row] : []) : [];
-  const done = new Set(await lookupSeen(ctx, a.orgId, companySource(importId, mapping), singular));
+  const done = new Set(await lookupSeen(ctx, a.orgId, linkSources(importId, mapping).company, singular));
+  const pending = singular.filter(row => !done.has(row));
+  const populated = new Map<number, string>();
+  for (const row of pending) {
+    populated.set(row, records[row - 1].map(cell => splitList(cell).length ? "1" : "0").join(""));
+  }
   const legacy = singular.some(row => !done.has(row)) ? await companyHistory(ctx, client, a.orgId, importId, records.length - 1) : new Set<string>();
   if (legacy.size) {
     const contacts = [...legacy];
@@ -757,7 +838,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
     ]);
     return { ...base, object: "deal", contactStreams: people.streams, pipelines, invitations: new Map(), unavailable: owners.unavailable, outcomes: classifyDeals(read, deals, companies, pipelines, mapping.includes("company"), def, people.ids, new Map(owners.matches.map((o) => [o.ref, o.userId])), a.skipUnknownOwners ?? false) };
   }
-  return { ...base, object: target.object, legacy, outcomes: classify(target.object, def, read, matches, companies, again) };
+  return { ...base, object: target.object, legacy, history, populated, outcomes: classify(target.object, def, read, matches, companies, again) };
 }
 
 /** Check the named records themselves. Following a merge here would validate the survivor instead. */
@@ -1270,15 +1351,15 @@ async function linkCompanies(
     const seedStream = seed && seeds.get(seed);
     const companyStreams = accountStreams(plan, r.companyIds);
     return [{
-      row: r.row, contactId: person.id, contactStream: r.streamId, verifyAssignment, ...(seed ? { seed, seedVisible: seeds.has(seed) } : {}), ...(seedStream ? { seedStream } : {}),
+      row: r.row, populated: plan.populated.get(r.row) ?? "", contactId: person.id, contactStream: r.streamId, verifyAssignment, ...(seed ? { seed, seedVisible: seeds.has(seed) } : {}), ...(seedStream ? { seedStream } : {}),
       companyIds: r.companyIds, companyStreams, primary: r.primary,
     }];
   });
-  const provider = companySource(plan.importId, plan.mapping);
+  const provider = linkSources(plan.importId, plan.mapping).company;
   for (const group of batchesByCost(linkable, r => r.companyIds.length)) {
     const batch = await verifySeeds(client, a.orgId, group, automatic, fail);
     if (!batch.length) continue;
-    const out = await ctx.runMutation(internal.csvImports.writeCompanyLinks, { orgId: a.orgId, userId: a.userId, provider, rows: batch });
+    const out = await ctx.runMutation(internal.csvImports.writeCompanyLinks, { orgId: a.orgId, userId: a.userId, provider, history: plan.history, rows: batch });
     for (const f of out.failed) fail(f.row, f.message);
   }
 }
@@ -1690,9 +1771,9 @@ export const writeDealMembers = internalMutation({
 /** Link people to their companies with `contact_account` edges, as the person's page does (see `linkCompanies`). */
 export const writeCompanyLinks = internalMutation({
   args: {
-    orgId: v.id("organizations"), userId: v.id("users"), provider: v.string(),
+    orgId: v.id("organizations"), userId: v.id("users"), provider: v.string(), history: linkHistory,
     rows: v.array(v.object({
-      row: v.number(), primary: v.boolean(), contactId: v.string(), contactStream: v.string(),
+      row: v.number(), primary: v.boolean(), populated: v.string(), contactId: v.string(), contactStream: v.string(),
       inferred: v.optional(v.boolean()),
       seed: v.optional(v.string()), seedVisible: v.optional(v.boolean()), seedStream: v.optional(v.string()), companyIds: v.array(v.string()), companyStreams: v.array(v.string()),
     })),
@@ -1700,6 +1781,21 @@ export const writeCompanyLinks = internalMutation({
   handler: async (ctx, a) => {
     const store = edgeStore(ctx);
     const rights = await importRights(ctx, "contact", a);
+    // Every current list run remembers its column before writing links. Read that
+    // email-scoped history here. Only the planner decodes older file-wide receipts.
+    const promotes = a.rows.some(r => r.primary);
+    const { importId, emailColumn, companyColumn } = a.history;
+    const columns = promotes ? (await companyListHistory(ctx, { orgId: a.orgId, importId, emailColumn }))?.columns ?? [] : [];
+    const mayPromote = async (row: string, populated: string, edges: readonly { streamId: string }[]) => {
+      const intent = companyIntent(a.history.lists.concat(columns), companyColumn, i => populated[i] === "1");
+      if (intent !== "checkReceipts") return intent === "promote";
+      for (const provider of a.history.composite) {
+        // Composite receipts cannot identify the email column. Their edge must belong to this contact.
+        const stream = await store.findByExternalId(a.orgId, provider, row);
+        if (stream && edges.some(edge => edge.streamId === stream)) return false;
+      }
+      return true;
+    };
     // The person's own edit: it ranks as the user's, so an import never loses a primary flag to an older value.
     const edgeCtx = { orgId: a.orgId, source: { kind: "user" as const, ref: `user:${a.userId}` }, actor: { kind: "user" as const, id: a.userId }, now: Date.now() };
     const failed: Array<{ row: number; message: string }> = [];
@@ -1747,13 +1843,16 @@ export const writeCompanyLinks = internalMutation({
           if (orgId === a.orgId && edge.association === "contact_account" && edge.fromId === r.contactId) byTarget.set(edge.toId, edge);
         },
       };
+      const primary = r.primary && await mayPromote(row, r.populated, all);
       for (const toId of r.companyIds) {
-        const res = await applyEdgeCommand(current, edgeCtx, { op: "link", fromId: r.contactId, toId, primary: r.primary }, seed);
+        // An additive import respects prior removals. Only a promotion completes the singular request.
+        if (!primary && byTarget.has(toId)) continue;
+        const res = await applyEdgeCommand(current, edgeCtx, { op: "link", fromId: r.contactId, toId, primary }, seed);
         if (res.status === "invalid") {
           failed.push({ row: r.row, message: res.message });
           break;
         }
-        if (r.primary) {
+        if (primary) {
           const edge = await store.findEdge(a.orgId, "contact_account", r.contactId, toId);
           if (!edge?.active || !edge.primary) throw new ConvexError("Could not verify the saved Company link.");
           await store.addExternalId(a.orgId, edge.streamId, a.provider, row);
