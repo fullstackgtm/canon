@@ -271,8 +271,7 @@ class EdgeWriter {
   private async write(cmd: SaveCommand, source: Pick<SaveContext, "source" | "actor"> = this.ctx): Promise<EdgeRow> {
     const saveCtx: SaveContext = { orgId: this.ctx.orgId, def: this.def, source: source.source, actor: source.actor, now: this.ctx.now };
     if (this.touched && cmd.op !== "create" && !this.touched.has(cmd.streamId)) this.touched.set(cmd.streamId, await this.stateOf(cmd.streamId));
-    // An edge's flag or label is written only when it differs from what the edge shows, so it is always a new fact, even
-    // when this source said the same before (a person putting back their primary after a CRM moved it).
+    // Confirming a register or CRM primary is a new user decision even when the value stays the same.
     const dated = cmd.op === "create" && this.ctx.createdAt !== undefined ? { ...cmd, createdAt: this.ctx.createdAt } : cmd.op === "update" ? { ...cmd, reassert: true as const } : cmd;
     const r = await save(this.store, saveCtx, dated);
     if (this.touched && cmd.op === "create" && "streamId" in r && !this.touched.has(r.streamId)) this.touched.set(r.streamId, null);
@@ -421,7 +420,7 @@ class EdgeWriter {
     all ??= await this.store.edgesFrom(this.ctx.orgId, CONTACT_ACCOUNT, contactId, EDGES_PER_RECORD_MAX);
     const edges = this.active(all);
     const current = edges.find((e) => e.toId === accountId);
-    if (current) return primary && !current.primary ? this.makePrimary(contactId, accountId) : this.result();
+    if (current) return primary ? this.choosePrimary(edges, current) : this.result();
     if (edges.length >= EDGES_PER_RECORD_MAX) return { status: "invalid", message: `A contact can have at most ${EDGES_PER_RECORD_MAX} companies` };
     const makePrimary = primary || !edges.some((e) => e.primary);
     // Demote first, so the contact never shows two primaries, even inside the transaction.
@@ -449,6 +448,16 @@ class EdgeWriter {
     const edges = this.active(await this.store.edgesFrom(this.ctx.orgId, CONTACT_ACCOUNT, contactId, EDGES_PER_RECORD_MAX));
     const target = edges.find((e) => e.toId === accountId);
     if (!target) return { status: "invalid", message: "That company is not linked to this contact" };
+    return this.choosePrimary(edges, target);
+  }
+
+  private async choosePrimary(edges: readonly EdgeRow[], target: EdgeRow): Promise<EdgeResult> {
+    if (target.primary) {
+      if (this.ctx.actor.kind === "user" && (await this.fieldOwner(target, "primary"))?.by !== "canon") {
+        await this.write({ op: "update", streamId: target.streamId, values: { primary: true } });
+      }
+      return this.result();
+    }
     for (const e of edges) if (e !== target) await this.setPrimaryFlag(e, false);
     await this.setPrimaryFlag(target, true);
     return this.result();

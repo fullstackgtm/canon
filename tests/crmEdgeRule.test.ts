@@ -67,6 +67,20 @@ test("HubSpot moves a primary company it chose, keeps one a person chose, and sa
   assert.deepEqual(w.claims(), []);
 });
 
+test("confirming the existing primary once keeps a later CRM change as a disagreement", async () => {
+  for (const origin of ["register", "hubspot"]) for (const op of ["link", "makePrimary"]) {
+    const w = world();
+    if (origin === "hubspot") await w.hubspotCompanies(["acc_a"]);
+    const command = { op, fromId: "con_1", toId: "acc_a", ...(op === "link" ? { primary: true } : {}) };
+    const confirm = () => assoc.apply.handler(w.ctx(), { orgId: "org", userId: "admin", command, seed: "acc_a" });
+    assert.equal((await confirm()).status, "applied");
+    assert.equal((await confirm()).status, "unchanged");
+    await w.hubspotCompanies(["acc_b", "acc_a"]);
+    assert.deepEqual(await w.companies(), ["acc_a*", "acc_b"]);
+    assert.deepEqual(w.claims(), ["acc_b*"]);
+  }
+});
+
 test("using HubSpot's primary company writes it and hands the primary back to HubSpot", async () => {
   const w = world();
   await w.person({ op: "link", fromId: "con_1", toId: "acc_a" });
