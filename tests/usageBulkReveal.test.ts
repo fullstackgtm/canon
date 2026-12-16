@@ -40,6 +40,23 @@ test("a bulk run never spends more paid hits than the allowance, even with concu
   assert.ok(peak > 1 && peak <= 4);
 });
 
+test("a cancelled lookup stops new email requests across all workers", async () => {
+  const calls: string[] = [];
+  const targets = Array.from({ length: 7 }, (_, i) => contact(String(i)));
+  const report = await runReveal(targets, {
+    allowance: 8,
+    concurrency: 3,
+    find: async target => {
+      calls.push(target.id);
+      return target.id === "0" ? null : { status: "found", paid: false };
+    },
+  });
+  assert.deepEqual(calls, ["0", "1", "2"]);
+  assert.equal(report.found, 2);
+  assert.equal(report.skipped, 5);
+  assert.equal(report.failed, 0);
+});
+
 test("free hits do not use the allowance, and a server limit stops the run", async () => {
   const targets = Array.from({ length: 6 }, (_, i) => contact(String(i)));
   const report = await runReveal(targets, {

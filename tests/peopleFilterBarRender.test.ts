@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { recordViewer } from "./helpers/record-viewer.ts";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
@@ -51,7 +52,8 @@ const stubs: Record<string, unknown> = {
   },
   "@/lib/people-list": peopleList,
   "@/lib/url-state": { useUrlState: (defaults: Record<string, string>) => [{ ...defaults, ...Object.fromEntries(search) }, empty] },
-  "@/lib/toast": { toast: {} },
+  "@/components/shell/viewer-session": recordViewer(),
+  "@/lib/viewer-toast": {}, "./list-operations": {}, "./remembered-saves": {},
   "@/lib/utils": { cn: (...values: unknown[]) => values.filter(Boolean).join(" "), getErrorMessage: String },
   "@/components/dashboard": { ViewFrame: ({ controls, children }: { controls: ReactNode; children: ReactNode }) => createElement("main", null, controls, children), EmptyState: empty, LoadingRows: empty, ReadFailure: empty, SelectionBar: empty },
   "@/components/ui/dialog": { Dialog: empty, DialogContent: empty, DialogDescription: empty, DialogFooter: empty, DialogHeader: empty, DialogTitle: empty },

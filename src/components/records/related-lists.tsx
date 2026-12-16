@@ -1,13 +1,16 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+import type { ViewerClient, ViewerOutcome } from "@/lib/viewer-session";
+
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { RecordLink } from "./record-context";
-import { useAction, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import type { Related, RelatedCompany, RelatedPerson } from "../../../convex/associations";
 import { DEAL_ROLES, ROLE_LABEL, seniorityLabel, type DealRole } from "../../../convex/lib/committee";
 import { DealCommittee } from "@/components/crm/deal-committee";
-import { toast } from "@/lib/toast";
+import { viewerToast } from "@/lib/viewer-toast";
 import { getErrorMessage } from "@/lib/utils";
 import { RecordPicker, type PickedRecord } from "./lookup-field";
 import { withChanges, type RelatedChange } from "./pending-edits";
@@ -23,39 +26,42 @@ import { offered, type ActionId, type Context, type Offer, type PageAction } fro
 const linkBtn = "py-1 text-xs text-muted-foreground underline hover:text-foreground disabled:opacity-50 sm:py-0";
 
 /** Data a panel loads, reread after every change it makes. */
-function useLoaded<T>(load: () => Promise<T>) {
+function useLoaded<T>(load: (client: ViewerClient) => Promise<T>) {
+  const session = useViewerSession();
   const [value, setValue] = useState<T | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     let live = true;
-    load().then((r) => { if (live) setValue(r); }, () => { if (live) setValue(null); });
+    void session.run(load, (r) => { if (live) setValue(r); }, () => { if (live) setValue(null); });
     return () => { live = false; };
-  }, [load]);
-  /** Run one change, then reread. The change returns once the register shows it. */
-  const run = useCallback(async (change: () => Promise<unknown>, done?: string) => {
+  }, [session, load]);
+  const run = useCallback(async (change: (client: ViewerClient) => Promise<unknown>, done?: string) => {
+    if (!session.isActive()) return;
     setBusy(true);
-    try {
-      await change();
-      try {
-        setValue(await load());
-      } catch (cause) {
-        void toast.error(getErrorMessage(cause));
-        setValue(null);
-      }
-      if (done) void toast.success(done);
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-    } finally {
+    let reread: Promise<ViewerOutcome> | undefined;
+    const complete = () => {
+      if (done) void viewerToast(session).success(done);
       setBusy(false);
-    }
-  }, [load]);
+    };
+    await session.run(change, () => {
+      reread = session.run(load, (value) => { setValue(value); complete(); }, (cause) => {
+        void viewerToast(session).error(getErrorMessage(cause));
+        setValue(null);
+        complete();
+      });
+    }, (cause) => {
+      setBusy(false);
+      void viewerToast(session).error(getErrorMessage(cause));
+    });
+    await reread;
+  }, [session, load]);
   return { value, busy, run };
 }
 
 /** An item of a related list as the page draws it: a company or a person, `pending` while only a change of the person's shows it. */
 type Shown = { id: string; primary: boolean; name: string; pending?: true } & Partial<Omit<RelatedCompany, "id" | "primary" | "name">> & Partial<Omit<RelatedPerson, "id" | "primary" | "name">>;
 /** Run one action, with the change it makes to the lists shown from the click on, then read the lists again. */
-type Run = (action: () => Promise<unknown>, change?: ChangeOf<Shown>, done?: string) => Promise<void>;
+type Run = (action: (client: ViewerClient) => Promise<unknown>, change?: ChangeOf<Shown>, done?: string) => Promise<void>;
 
 /** As associations.related orders a company's people: those whose primary company it is first, then by name. */
 const byPrimaryThenName = <P extends { primary: boolean; name: string }>(people: P[]) => [...people].sort((a, b) => Number(b.primary) - Number(a.primary) || a.name.localeCompare(b.name));
@@ -76,7 +82,6 @@ const RELATED_RULES: RelatedLists<Related, Shown> = {
     };
   },
 };
-const NOTIFY = { onError: (cause: unknown) => void toast.error(getErrorMessage(cause)), onDone: (message: string) => void toast.success(message) };
 /** A company the person picked, drawn until a read brings its own row. */
 const pickedCompany = (p: PickedRecord): Shown => ({ id: p.id, name: p.title || p.id, domain: null, primary: false });
 
@@ -87,9 +92,12 @@ const offerIn = (object: "account" | "contact", { actions, ctx }: Placed, runs: 
   offered(actions, "related", [runs], { ...ctx, ...here }, {}, object)[0] ?? null;
 
 function useRelated(object: "account" | "contact", id: string) {
-  const read = useAction(api.associations.related);
-  const load = useCallback(() => read({ object, id }), [read, object, id]);
-  const { related, busy, run } = useRelatedChanges(`${object}:${id}`, load, RELATED_RULES, NOTIFY);
+  const session = useViewerSession();
+  const load = useCallback((client: ViewerClient) => client.action(api.associations.related, { object, id }), [object, id]);
+  const { related, busy, run } = useRelatedChanges(`${object}:${id}`, load, RELATED_RULES, {
+    onError: (cause) => void viewerToast(session).error(getErrorMessage(cause)),
+    onDone: (message) => void viewerToast(session).success(message),
+  });
   return { related, busy, run: run as Run };
 }
 
@@ -132,15 +140,15 @@ export function CustomObjectLists({ target, id }: { target: "account" | "contact
 }
 
 function LookupPanel({ object, lookup, id }: { object: { apiName: string; pluralLabel: string }; lookup: { apiName: string; label: string }; id: string }) {
-  const list = useAction(api.objects.list);
+  const session = useViewerSession();
   const [rows, setRows] = useState<{ id: string; title: string }[] | null>(null);
   const [total, setTotal] = useState(0);
   useEffect(() => {
     let live = true;
-    list({ object: object.apiName, filter: [{ field: lookup.apiName, op: "eq", value: id }], sort: { field: "updatedAt", dir: "desc" }, limit: 10 })
-      .then((page) => { if (live) { setRows(page.rows.map((r) => ({ id: r.id, title: r.title }))); setTotal(page.total); } }, () => { if (live) setRows([]); });
+    void session.run((client) => client.action(api.objects.list, { object: object.apiName, filter: [{ field: lookup.apiName, op: "eq", value: id }], sort: { field: "updatedAt", dir: "desc" }, limit: 10 }),
+      (page) => { if (live) { setRows(page.rows.map((r) => ({ id: r.id, title: r.title }))); setTotal(page.total); } }, () => { if (live) setRows([]); });
     return () => { live = false; };
-  }, [list, object.apiName, lookup.apiName, id]);
+  }, [session, object.apiName, lookup.apiName, id]);
   return (
     <Panel title={`${object.pluralLabel} (${total}) · ${lookup.label}`}>
       {rows === null ? <p className="text-sm text-muted-foreground">Loading…</p> : rows.length === 0 ? (
@@ -187,10 +195,6 @@ export function ContactRelations({ contactId, placed }: { contactId: string; pla
 
 /** A contact's companies: the primary marked, and the page's add, remove and make primary. */
 function ContactCompanies({ contactId, related, busy, run, placed }: { contactId: string; related: Related | null | undefined; busy: boolean; run: Run; placed: Placed }) {
-  const link = useAction(api.associations.link);
-  const unlink = useAction(api.associations.unlink);
-  const makePrimary = useAction(api.associations.makePrimary);
-  const takeCrmCompany = useAction(api.associations.useCrmCompany);
   const companies = related?.object === "contact" ? related.companies : [];
   const linkOffer = offerIn("contact", placed, "kernel.link");
   return (
@@ -198,7 +202,7 @@ function ContactCompanies({ contactId, related, busy, run, placed }: { contactId
       title={`Companies (${companies.length})`}
       // Whether it becomes their primary is the server's to say (a company this person is at that the caller cannot see,
       // or one deleted, still counts there): shown without a mark until a read has it.
-      action={<AddRecord object="account" offer={linkOffer} disabled={busy} onPick={(p) => void run(() => link({ contactId, accountId: p.id }),
+      action={<AddRecord object="account" offer={linkOffer} disabled={busy} onPick={(p) => void run((client) => client.action(api.associations.link, { contactId, accountId: p.id }),
         { list: "companies", add: { ...pickedCompany(p), pending: true } })} />}
     >
       {related === undefined ? <p className="text-sm text-muted-foreground">Loading…</p> : companies.length === 0 ? (
@@ -216,10 +220,10 @@ function ContactCompanies({ contactId, related, busy, run, placed }: { contactId
                   {c.primary && <PrimaryBadge />}
                 </span>
                 <span className="flex items-center gap-3">
-                  {primary && <button type="button" disabled={busy || primary.disabled} onClick={() => void run(() => makePrimary({ contactId, accountId: c.id }), { list: "companies", primary: c.id }, `${c.name} is now the primary company`)} className={linkBtn}>{primary.label}</button>}
+                  {primary && <button type="button" disabled={busy || primary.disabled} onClick={() => void run((client) => client.action(api.associations.makePrimary, { contactId, accountId: c.id }), { list: "companies", primary: c.id }, `${c.name} is now the primary company`)} className={linkBtn}>{primary.label}</button>}
                   {/* Removing the primary makes the oldest remaining company primary, which may be one the caller cannot see:
                       the new primary is the read's to show. */}
-                  {remove && <button type="button" disabled={busy || remove.disabled} onClick={() => void run(() => unlink({ contactId, accountId: c.id }), { list: "companies", remove: c.id })} className={linkBtn}>{remove.label}</button>}
+                  {remove && <button type="button" disabled={busy || remove.disabled} onClick={() => void run((client) => client.action(api.associations.unlink, { contactId, accountId: c.id }), { list: "companies", remove: c.id })} className={linkBtn}>{remove.label}</button>}
                 </span>
               </li>
             );
@@ -230,7 +234,7 @@ function ContactCompanies({ contactId, related, busy, run, placed }: { contactId
         const crm = CRM_NAME[c.provider];
         const company = <RecordLink object="account" id={c.company.id} className="underline">{c.company.name}</RecordLink>;
         return (
-          <CrmNote key={c.id} action={c.primary ? `Use ${crm}'s primary company` : `Add ${crm}'s company`} take={() => takeCrmCompany({ id: c.id })}
+          <CrmNote key={c.id} action={c.primary ? `Use ${crm}'s primary company` : `Add ${crm}'s company`} take={(client) => client.action(api.associations.useCrmCompany, { id: c.id })}
             done={`${c.company.name} now follows ${crm}`} onUsed={() => void run(async () => undefined)}>
             {c.primary
               ? <>{crm} has {company} as this person&apos;s primary company. Canon keeps the primary a person chose here.</>
@@ -254,9 +258,6 @@ function CompanyLink({ company }: { company: RelatedCompany }) {
 /** A company's people (each marked by whether this is their primary company) and its parent and child companies, with the page's actions. */
 export function CompanyRelations({ accountId, placed }: { accountId: string; placed: Placed }) {
   const { related, busy, run } = useRelated("account", accountId);
-  const link = useAction(api.associations.link);
-  const unlink = useAction(api.associations.unlink);
-  const setParent = useAction(api.associations.setParent);
   const account = related?.object === "account" ? related : null;
   const people = account?.people ?? [];
   const offer = (runs: ActionId, here?: Context) => offerIn("account", placed, runs, here);
@@ -266,7 +267,7 @@ export function CompanyRelations({ accountId, placed }: { accountId: string; pla
     <div className="grid grid-cols-[minmax(0,1fr)] content-start gap-6">
       <Panel
         title={`People (${people.length})`}
-        action={<AddRecord object="contact" offer={offer("kernel.link")} disabled={busy} onPick={(p) => void run(() => link({ contactId: p.id, accountId }),
+        action={<AddRecord object="contact" offer={offer("kernel.link")} disabled={busy} onPick={(p) => void run((client) => client.action(api.associations.link, { contactId: p.id, accountId }),
           // Whether this becomes their primary company is the read's to say: shown without a mark until then.
           { list: "people", add: { id: p.id, name: p.title || p.id, title: null, email: null, phone: null, linkedinUrl: null, primary: false, pending: true } })} />}
       >
@@ -299,7 +300,7 @@ export function CompanyRelations({ accountId, placed }: { accountId: string; pla
                   })}
                   <td className="py-2">{p.linkedinUrl ? <a href={p.linkedinUrl} target="_blank" rel="noreferrer" className="underline">profile</a> : "—"}</td>
                   <td className="py-2">{p.pending ? null : p.primary ? <PrimaryBadge /> : <span className="text-xs text-muted-foreground">Also here</span>}</td>
-                  <td className="py-2 text-right">{remove && <button type="button" disabled={busy || remove.disabled} onClick={() => void run(() => unlink({ contactId: p.id, accountId }), { list: "people", remove: p.id })} className={linkBtn}>{remove.label}</button>}</td>
+                  <td className="py-2 text-right">{remove && <button type="button" disabled={busy || remove.disabled} onClick={() => void run((client) => client.action(api.associations.unlink, { contactId: p.id, accountId }), { list: "people", remove: p.id })} className={linkBtn}>{remove.label}</button>}</td>
                 </tr>
                 );
               })}
@@ -309,12 +310,12 @@ export function CompanyRelations({ accountId, placed }: { accountId: string; pla
       </Panel>
       <Panel
         title="Parent company"
-        action={<AddRecord object="account" offer={setParentOffer} disabled={busy} onPick={(p) => void run(() => setParent({ accountId, parentId: p.id }), { list: "parent", replace: true, add: pickedCompany(p) })} />}
+        action={<AddRecord object="account" offer={setParentOffer} disabled={busy} onPick={(p) => void run((client) => client.action(api.associations.setParent, { accountId, parentId: p.id }), { list: "parent", replace: true, add: pickedCompany(p) })} />}
       >
         {account?.parent ? (
           <div className="flex items-center justify-between gap-2 text-sm">
             <CompanyLink company={account.parent} />
-            {removeParent && <button type="button" disabled={busy || removeParent.disabled} onClick={() => void run(() => setParent({ accountId, parentId: null }), { list: "parent", replace: true })} className={linkBtn}>{removeParent.label}</button>}
+            {removeParent && <button type="button" disabled={busy || removeParent.disabled} onClick={() => void run((client) => client.action(api.associations.setParent, { accountId, parentId: null }), { list: "parent", replace: true })} className={linkBtn}>{removeParent.label}</button>}
           </div>
         ) : <p className="text-sm text-muted-foreground">No parent company.</p>}
         {setParentOffer && account?.crmParents.map((c) => (
@@ -331,14 +332,14 @@ export function CompanyRelations({ accountId, placed }: { accountId: string; pla
       </Panel>
       <Panel
         title={`Child companies (${account?.children.length ?? 0})`}
-        action={<AddRecord object="account" offer={offer("kernel.addChild")} disabled={busy} onPick={(p) => void run(() => setParent({ accountId: p.id, parentId: accountId }), { list: "children", add: pickedCompany(p) })} />}
+        action={<AddRecord object="account" offer={offer("kernel.addChild")} disabled={busy} onPick={(p) => void run((client) => client.action(api.associations.setParent, { accountId: p.id, parentId: accountId }), { list: "children", add: pickedCompany(p) })} />}
       >
         {account?.children.length ? (
           <ul className="divide-y divide-border text-sm">
             {account.children.map((c) => (
               <li key={c.id} className="flex items-center justify-between gap-2 py-2">
                 <CompanyLink company={c} />
-                {removeChild && <button type="button" disabled={busy || removeChild.disabled} onClick={() => void run(() => setParent({ accountId: c.id, parentId: null }), { list: "children", remove: c.id })} className={linkBtn}>{removeChild.label}</button>}
+                {removeChild && <button type="button" disabled={busy || removeChild.disabled} onClick={() => void run((client) => client.action(api.associations.setParent, { accountId: c.id, parentId: null }), { list: "children", remove: c.id })} className={linkBtn}>{removeChild.label}</button>}
               </li>
             ))}
           </ul>
@@ -354,18 +355,15 @@ export function CompanyRelations({ accountId, placed }: { accountId: string; pla
  * everyone on the deal with their role, including people with no slot.
  */
 export function DealRelations({ streamId }: { streamId: string }) {
-  const read = useAction(api.dealCommittee.forDeal);
-  const setRole = useAction(api.dealCommittee.setRole);
-  const removeFromDeal = useAction(api.dealCommittee.removeFromDeal);
-  const load = useCallback(() => read({ streamId }), [read, streamId]);
+  const load = useCallback((client: ViewerClient) => client.action(api.dealCommittee.forDeal, { streamId }), [streamId]);
   const { value: data, busy, run } = useLoaded(load);
   const [fieldOpen, setFieldOpen] = useState(false);
   const fields = useContactAiFields();
   const contactIds = data?.members.map((m) => m.contactId) ?? [];
   const answers = useContactAnswers(contactIds, fields);
   if (!data) return null;
-  const onSet = (role: DealRole, contactId: string, reason?: string) => run(() => setRole({ streamId, contactId, role, ...(reason ? { reason } : {}) }));
-  const onRemove = (contactId: string) => run(() => removeFromDeal({ streamId, contactId }));
+  const onSet = (role: DealRole, contactId: string, reason?: string) => run((client) => client.action(api.dealCommittee.setRole, { streamId, contactId, role, ...(reason ? { reason } : {}) }));
+  const onRemove = (contactId: string) => run((client) => client.action(api.dealCommittee.removeFromDeal, { streamId, contactId }));
   return (
     <div className="mt-6 grid gap-6">
       <DealCommittee data={data} busy={busy} onSet={onSet} onRemove={onRemove} />

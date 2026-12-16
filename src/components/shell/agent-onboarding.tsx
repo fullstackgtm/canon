@@ -9,6 +9,8 @@ import { Button } from "@/components/ui/button";
 import { agentClients, starterPrompt } from "@/lib/agentOnboarding";
 import { api } from "../../../convex/_generated/api";
 import { copyText } from "@/lib/clipboard";
+import { viewerToast } from "@/lib/viewer-toast";
+import { useViewerSession } from "./viewer-session";
 
 // Off until we've tried the agent flow on dev; set NEXT_PUBLIC_AGENT_GATE=true at build to lock again.
 const AGENT_GATE_ENABLED = process.env.NEXT_PUBLIC_AGENT_GATE === "true";
@@ -22,15 +24,18 @@ const UNGATED_PREFIXES = ["/dashboard/cli-auth", "/dashboard/settings/approvals"
  * agent could never connect there, so the gate would never lift.
  */
 export function useAgentGate(pathname: string): { locked: boolean; domain: string | null } {
+  const session = useViewerSession();
   const agent = useQuery(api.agentConnections.mine, {});
   const [mcpLive, setMcpLive] = useState(false);
   useEffect(() => {
     if (!AGENT_GATE_ENABLED) return;
     // The protected-resource metadata is a 404 exactly when /mcp is.
-    fetch("/.well-known/oauth-protected-resource/mcp")
-      .then((res) => setMcpLive(res.ok))
-      .catch(() => setMcpLive(false));
-  }, []);
+    void session.run(
+      (client) => client.step((signal) => fetch("/.well-known/oauth-protected-resource/mcp", { signal })),
+      (res) => { setMcpLive(res.ok); },
+      () => { setMcpLive(false); },
+    );
+  }, [session]);
   const ungated = UNGATED_PREFIXES.some((prefix) => pathname.startsWith(prefix));
   return { locked: mcpLive && agent?.connected === false && !ungated, domain: agent?.domain ?? null };
 }
@@ -46,6 +51,7 @@ export function useOrigin(): string {
 
 function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {
   const [copied, setCopied] = useState(false);
+  const session = useViewerSession();
   return (
     <Button
       type="button"
@@ -53,11 +59,15 @@ function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) 
       size="sm"
       className="h-7 gap-1.5 px-2 text-xs"
       onClick={() =>
-        void copyText(text, { success: null }).then((ok) => {
-          if (!ok) return;
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1500);
-        })
+        void session.run(
+          (client) => client.step(() => copyText(text, { success: null, failure: null })),
+          (ok) => {
+            if (!ok) { void viewerToast(session).error("Couldn't copy. Select the text and copy it by hand."); return; }
+            setCopied(true);
+            setTimeout(() => { if (session.isActive()) setCopied(false); }, 1500);
+          },
+          () => { void viewerToast(session).error("Couldn't copy the prompt."); },
+        )
       }
     >
       {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}

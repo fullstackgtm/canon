@@ -1,14 +1,18 @@
 "use client";
 
 import type { ViewFilter } from "../../../modules/kernel/reportValidators";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useAction, useQueries, useQuery } from "convex/react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useQueries, useQuery } from "convex/react";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+import type { ViewerClient } from "@/lib/viewer-session";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import type { ListRow, ListSort, ProjectedThrough } from "../../../convex/lib/objects/listSpec";
 import { projectedPast } from "../../../convex/lib/objects/views";
 import { useRecordsSaved } from "./record-context";
+import { waitForList } from "./list-operations";
 import { overlaid, streamOf, type HotRow } from "./hot-overlay";
 import { useHeldRemovals } from "./use-related-changes";
 import { getErrorMessage } from "@/lib/utils";
@@ -166,9 +170,9 @@ export function useObjectList(
     pastSaves?: readonly Save[];
   } = {},
 ) {
-  const list = useAction(api.objects.list);
+  const session = useViewerSession();
+  const { mine: viewer } = useViewerSnapshot();
   const isDealList = query?.object === "deal";
-  const viewer = useQuery(api.permissions.mine, isDealList ? {} : "skip");
   const scope = isDealList && viewer?.objects.deal?.read ? viewer.scope : null;
   const key = query && (!isDealList || scope) ? JSON.stringify([scope, query]) : null;
   const [listing, setListing] = useState(() => emptyList(key));
@@ -179,16 +183,23 @@ export function useObjectList(
   const generation = useRef(0);
   const appending = useRef<symbol | null>(null);
   const latest = useRef({ key, query, pages });
-  latest.current = { key, query, pages };
+  const pastSaves = useRef(opts.pastSaves);
+  const onStale = useRef(opts.onStale);
+  useLayoutEffect(() => {
+    latest.current = { key, query, pages };
+    pastSaves.current = opts.pastSaves;
+    onStale.current = opts.onStale;
+    return () => { latest.current = { key: null, query: null, pages: null }; };
+  });
 
-  const fetchPage = useCallback(async (q: ListQuery, cursor?: string) => {
+  const fetchPage = useCallback(async (client: ViewerClient, q: ListQuery, cursor?: string) => {
     const { object, filter, sort, deleted, limit, related } = q;
-    return list({ object, filter, ...(related?.length ? { related } : {}), ...(sort ? { sort } : {}), ...(deleted ? { deleted } : {}), ...(cursor ? { cursor, limit: PAGE } : { limit: limit ?? PAGE }) });
-  }, [list]);
+    return client.action(api.objects.list, { object, filter, ...(related?.length ? { related } : {}), ...(sort ? { sort } : {}), ...(deleted ? { deleted } : {}), ...(cursor ? { cursor, limit: PAGE } : { limit: limit ?? PAGE }) });
+  }, []);
 
   const reload = useCallback(async (saves: readonly Save[] = []) => {
     const { key: k, query: q } = latest.current;
-    if (!k || !q) return;
+    if (!k || !q || !session.isActive()) return;
     const mine = ++generation.current;
     const refresh = Symbol();
     const beginRefresh = () => {
@@ -201,56 +212,61 @@ export function useObjectList(
     beginRefresh();
     const started = Date.now();
     let at = performance.now();
-    const fetch = (cursor?: string) => {
+    const valid = () => session.isActive() && mine === generation.current && latest.current.key === k;
+    const fetch = (client: ViewerClient, cursor?: string) => {
       if (!cursor) at = performance.now();
-      return fetchPage(q, cursor);
-    };
-    const show = async (first: ListPage) => {
-      const depth = q.object === "deal" ? latest.current.pages?.length ?? 1 : 1;
-      const next = depth > 1 ? await refreshDealPages(first, depth, fetch, () => mine === generation.current)
-        : { head: first, pages: [first.rows], cursor: first.nextCursor };
-      if (!next || mine !== generation.current) return;
-      const { head, pages, cursor } = next;
-      appending.current = null;
-      setListing(s => s.key !== k ? s : {
-        key: k, pages, total: head.total, cursor,
-        read: { at, through: head.projectedThrough }, error: "", fetchingMore: false,
-      });
-      return head;
+      return fetchPage(client, q, cursor);
     };
     const caughtUp = (page: ListPage) => projectedPast(page.projectedThrough, saves);
-    try {
-      let page = await fetch();
-      while (!caughtUp(page) && Date.now() - started < CATCH_UP_MS) {
-        await new Promise((resolve) => setTimeout(resolve, CATCH_UP_POLL_MS));
-        if (mine !== generation.current) return;
-        page = await fetch();
-      }
-      if (mine !== generation.current) return;
-      const shown = await show(page);
-      if (!shown || mine !== generation.current) return;
-      page = shown;
-      // Still behind: show what there is, and replace it once the projector passes the saves.
-      while (!caughtUp(page) && Date.now() - started < LATE_POLL_UNTIL_MS) {
-        await new Promise((resolve) => setTimeout(resolve, LATE_POLL_MS));
-        if (mine !== generation.current) return;
-        page = await fetch();
-        if (mine !== generation.current) return;
-        if (caughtUp(page)) {
-          beginRefresh();
-          await show(page);
-        }
-      }
-    } catch (cause) {
-      if (mine !== generation.current) return;
+    const fail = (cause: unknown): undefined => {
+      if (!valid()) return;
       if (appending.current === refresh) appending.current = null;
       const fetchingMore = appending.current !== null;
       setListing(s => s.key === k ? { ...s, error: getErrorMessage(cause), fetchingMore } : s);
+    };
+    const readHead = async (late: boolean): Promise<ListPage | null> => {
+      let first: ListPage | null = null;
+      await session.run(async client => {
+        const limit = late ? LATE_POLL_UNTIL_MS : CATCH_UP_MS;
+        const delay = late ? LATE_POLL_MS : CATCH_UP_POLL_MS;
+        let page: ListPage | undefined;
+        do {
+          if (late || page) await waitForList(client, delay);
+          if (!valid()) return null;
+          page = await fetch(client);
+        } while (!caughtUp(page) && Date.now() - started < limit);
+        return late && !caughtUp(page) ? null : page;
+      }, page => {
+        if (!page || !valid()) return;
+        if (late) beginRefresh();
+        first = page;
+      }, fail);
+      return first;
+    };
+    let late = false;
+    while (valid()) {
+      const first = await readHead(late);
+      if (!first || !valid()) return;
+      const depth = q.object === "deal" ? latest.current.pages?.length ?? 1 : 1;
+      let behind = false;
+      await session.run(async client => depth > 1
+        ? refreshDealPages(first, depth, cursor => fetch(client, cursor), valid)
+        : { head: first, pages: [first.rows], cursor: first.nextCursor }, next => {
+        if (!next || !valid()) return;
+        const { head, pages, cursor } = next;
+        appending.current = null;
+        setListing(s => s.key !== k ? s : {
+          key: k, pages, total: head.total, cursor,
+          read: { at, through: head.projectedThrough }, error: "", fetchingMore: false,
+        });
+        behind = !caughtUp(head);
+      }, fail);
+      // Still behind: show what there is, and replace it once the projector passes the saves.
+      if (!behind || Date.now() - started >= LATE_POLL_UNTIL_MS) return;
+      late = true;
     }
-  }, [fetchPage]);
+  }, [session, fetchPage]);
 
-  const pastSaves = useRef(opts.pastSaves);
-  pastSaves.current = opts.pastSaves;
   useEffect(() => {
     void reload(pastSaves.current ?? []);
     // Unmounting, or moving to another query, abandons any reload still polling.
@@ -265,22 +281,22 @@ export function useObjectList(
   const loadingMore = fetchingMore || checks.pending;
   const loadMore = useCallback(async () => {
     const { query: q } = latest.current;
-    if (!q || !cursor || !pages || latest.current.pages !== pages || loadingMore || checks.error || appending.current) return;
+    if (!session.isActive() || !q || !cursor || !pages || latest.current.pages !== pages || loadingMore || checks.error || appending.current) return;
     const request = Symbol();
     appending.current = request;
     setListing(s => ({ ...s, fetchingMore: true }));
-    try {
-      const page = await fetchPage(q, cursor);
+    await session.run(client => fetchPage(client, q, cursor), page => {
       if (appending.current !== request) return;
+      appending.current = null;
       const seen = q.object === "deal" ? new Set(pages.flatMap(p => p.map(row => row.id))) : null;
       const added = seen ? newDeals(page.rows, seen) : page.rows;
       setListing(s => s.pages === pages ? { ...s, pages: [...pages, added], cursor: page.nextCursor, error: "", fetchingMore: false } : s);
-    } catch (cause) {
-      if (appending.current === request) setListing(s => s.pages === pages ? { ...s, error: getErrorMessage(cause), fetchingMore: false } : s);
-    } finally {
-      if (appending.current === request) appending.current = null;
-    }
-  }, [pages, cursor, loadingMore, checks.error, fetchPage]);
+    }, cause => {
+      if (appending.current !== request) return;
+      appending.current = null;
+      setListing(s => s.pages === pages ? { ...s, error: getErrorMessage(cause), fetchingMore: false } : s);
+    });
+  }, [pages, cursor, loadingMore, checks.error, fetchPage, session]);
 
   const overlayIds = useMemo(() => isDealList ? [] : [...new Set((rows ?? []).slice(0, OVERLAY_MAX).flatMap(r => streamOf(r) ?? []))] as Id<"canonEntities">[], [isDealList, rows]);
   const live = useQuery(api.objects.hotRows, overlayIds.length ? { streamIds: overlayIds } : "skip");
@@ -341,20 +357,19 @@ export function useObjectList(
     });
     return changed.join(",");
   }, [rows, isDealList, live, byStream, watchKey, firstPageOnly]);
-  const onStale = useRef(opts.onStale);
-  onStale.current = opts.onStale;
   // Refetch until the page reflects the edit: a reload before the projector applies it returns the same stale rows.
   const [attempt, setAttempt] = useState({ stale: "", n: 0 });
   const tries = attempt.stale === stale ? attempt.n : 0;
   useEffect(() => {
     if (!stale || pagingDeals || tries >= STALE_RETRIES) return;
     const timer = setTimeout(() => {
+      if (!session.isActive()) return;
       if (onStale.current) onStale.current();
       else void reload();
       setAttempt({ stale, n: tries + 1 });
     }, Math.min(STALE_RELOAD_MS * 2 ** tries, 15_000));
     return () => clearTimeout(timer);
-  }, [stale, tries, pagingDeals, reload]);
+  }, [stale, tries, pagingDeals, reload, session]);
 
   return { rows: visible.rows, total: shownTotal, hasMore: cursor !== null && !checks.error, loadMore, loadingMore, reload, error: checks.error || error, read, hide };
 }

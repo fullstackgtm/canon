@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { makeFunctionReference } from "convex/server";
 import { parseHTML } from "linkedom";
 import { act, createElement as h, StrictMode, useLayoutEffect, useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
 import { FULL_PERMISSION } from "../convex/lib/access.ts";
 import { useViewerSession, ViewerSessionProvider } from "../src/components/shell/viewer-session.ts";
 import { classifyViewer } from "../src/lib/viewer-identity.ts";
@@ -17,6 +20,80 @@ const mine = { ...legacy, orgId: "crm", scope: "team-a" };
 const current = { _id: "crm", clerkOrgId: "workspace" };
 const auth = { mode: "clerk", userId: "ada", organizationId: "workspace", current } as const;
 const source = { me, mine, auth };
+
+test("dashboard operations cannot import a raw Convex dispatcher or send a notice to the global toaster", () => {
+  const root = join(import.meta.dirname, "../src");
+  const files = ["crm", "modules", "records", "reports", "shell", "tasks"].flatMap(area => {
+    const path = "components/" + area;
+    return readdirSync(join(root, path), { recursive: true, encoding: "utf8" })
+      .filter(file => /\.tsx?$/.test(file)).map(file => path + "/" + file);
+  });
+  files.push(
+    "components/customize/workflow-tray.tsx", "components/proposals/change-set-drawer.tsx",
+    "components/ui/confirm-dialog.tsx", "components/field-standards/detail-page.tsx", "components/research/ai-cell.tsx",
+  );
+  files.push(...[
+    "home/pipeline", "accounts/page", "contacts/page", "contacts/bulk-reveal-dialog", "deals/page", "tasks/page",
+    "customization/page", "customization/data-model-editor", "customization/recipe-modules", "integrations/chatgpt-card", "settings/team-members", "settings/team-tab",
+    "settings/permissions-tab", "dashboard-shell",
+  ].map(file => "app/dashboard/" + file + ".tsx"));
+  const imports: string[] = [];
+  for (const file of files) {
+    const tree = ts.createSourceFile(file, readFileSync(join(root, file), "utf8"), ts.ScriptTarget.Latest);
+    if (tree.text.includes("clipboard")) {
+      // Copy helpers can publish their own global notices even inside a viewer step.
+      const check = (node: ts.Node, inStep = false) => {
+        if (ts.isCallExpression(node)) {
+          const name = node.expression.getText(tree);
+          if (name === "copyText" || name.endsWith(".clipboard.writeText")) {
+            assert.ok(inStep, file + " must start clipboard work inside a viewer step");
+            if (name === "copyText") {
+              const options = node.arguments[1];
+              assert.ok(options && ts.isObjectLiteralExpression(options), file);
+              for (const key of ["success", "failure"]) {
+                assert.ok(options.properties.some(p => ts.isPropertyAssignment(p) &&
+                  p.name.getText(tree) === key && p.initializer.kind === ts.SyntaxKind.NullKeyword), file + " " + key);
+              }
+            }
+          }
+          if (name.endsWith(".step")) inStep = true;
+        }
+        ts.forEachChild(node, child => check(child, inStep));
+      };
+      check(tree);
+    }
+    for (const node of tree.statements) {
+      if (!ts.isImportDeclaration(node) || node.importClause?.isTypeOnly || !ts.isStringLiteral(node.moduleSpecifier)) continue;
+      const from = node.moduleSpecifier.text;
+      if (from === "sonner" || from.endsWith("/lib/toast")) imports.push(file + " " + from);
+      if (from !== "convex/react") continue;
+      const bindings = node.importClause?.namedBindings;
+      if (!bindings || ts.isNamespaceImport(bindings)) imports.push(file + " " + from);
+      else for (const binding of bindings.elements) {
+        const name = (binding.propertyName ?? binding.name).text;
+        if (["useAction", "useMutation", "useConvex", "ConvexReactClient"].includes(name) && !binding.isTypeOnly) imports.push(file + " " + name);
+      }
+    }
+  }
+  // These pages only use the viewer client for the destructive confirmation.
+  for (const [page, operation] of [["audiences", "api.audiences.remove"], ["imports/[jobId]", "api.staging.discard"]]) {
+    const file = `app/dashboard/${page}/page.tsx`;
+    const tree = ts.createSourceFile(file, readFileSync(join(root, file), "utf8"), ts.ScriptTarget.Latest, true);
+    const check = (node: ts.Node) => {
+      if (ts.isPropertyAccessExpression(node) && node.getText(tree) === operation) {
+        const call = node.parent;
+        assert.ok(ts.isCallExpression(call) && call.arguments[0] === node && call.expression.getText(tree) === "client.mutation", file);
+      }
+      ts.forEachChild(node, check);
+    };
+    check(tree);
+  }
+  assert.deepEqual(imports.sort(), [
+    "components/shell/command-palette.tsx useConvex",
+    "components/shell/viewer-gate.tsx useConvex",
+    "components/shell/viewer-toaster.tsx sonner",
+  ]);
+});
 
 test("caller identity survives access changes but a viewer needs a matching user, workspace and grants", () => {
   const original = classifyViewer(source);

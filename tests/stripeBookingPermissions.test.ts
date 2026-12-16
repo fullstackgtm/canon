@@ -10,6 +10,8 @@ const handlers = loadConvex(["csvImports.ts", "stripeBookings.ts", "permissions.
 }, { process: { env: {} } });
 const stripe = handlers["stripeBookings.ts"];
 const scope = { orgId: "sales" as Id<"organizations">, userId: "ada" as Id<"users"> };
+const writePartyBatch = handlers["csvImports.ts"].writePartyBatch as unknown as typeof import("../convex/csvImports.ts").writePartyBatch;
+const fixtureAccess = accessOf({ userId: scope.userId, role: "billing", rules: [{ object: "account", create: true, edit: true }] });
 const company = { id: "acc_north", values: { name: "North", domain: "north.test" } as Record<string, string>, stream: null };
 const paid = {
   _id: "contract", orgId: "sales", stripeSubscriptionId: "sub", customerName: "North", customerDomain: "north.test",
@@ -106,13 +108,13 @@ for (const change of ["register domain", "ledger domain", "ledger name"]) {
       const byName = change === "ledger name";
       if (byName) await db.patch("contract", { customerDomain: undefined });
       beforeWrite(async () => {
-        const moved = await handlers["csvImports.ts"].writeBatch.handler(ctx, {
+        const moved = await writePartyBatch(ctx as unknown as MutationCtx, {
           ...scope, object: "account", importId: "changed",
           rows: [{
             kind: "update", row: 1, key: "north.test", values: byName ? { name: "Renamed" } : { domain: "moved.test" },
             match: { recordId: company.id, stream: null, snapshot: { id: company.id, ...company.values, updatedAt: 1 } },
-          }, ...(byName ? [] : [{ kind: "create", row: 2, key: "north.test", values: { name: "Other", domain: "north.test" } }])],
-        });
+          }, ...(byName ? [] : [{ kind: "create" as const, row: 2, key: "north.test", values: { name: "Other", domain: "north.test" } }])],
+        }, fixtureAccess);
         assert.equal(moved.failed.length, 0);
         assert.equal(db.rows("canonEntities").length, byName ? 1 : 2);
       });
@@ -211,14 +213,12 @@ test("a rejected ledger insert rolls back before the other subscriptions book an
   assert.equal(new Set(db.rows("revenueContracts").map(r => r.dealId)).size, 2);
 });
 
-const writePartyBatch = handlers["csvImports.ts"].writePartyBatch as unknown as typeof import("../convex/csvImports.ts").writePartyBatch;
-
 test("a late domain match cannot turn Stripe company creation into an edit, even for an editor", async () => {
   const { db, ctx, approve } = workspace(false);
-  await handlers["csvImports.ts"].writeBatch.handler(ctx, {
+  await writePartyBatch(ctx as unknown as MutationCtx, {
     ...scope, object: "account", importId: "earlier",
     rows: [{ kind: "create", row: 1, key: "north.test", values: { name: "Original", domain: "north.test" } }],
-  });
+  }, fixtureAccess);
   const before = db.checkpoint();
   await assert.rejects(approve(), /different record/);
   assert.deepEqual(db.checkpoint(), before);

@@ -1,5 +1,7 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+
 import type { ViewFilter } from "../../../modules/kernel/reportValidators";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueries } from "convex/react";
@@ -226,7 +228,7 @@ export function BoardView({
   readOnly?: string;
   hrefOf: (row: ListRow) => string;
   /** Set the field at `row.version`; resolves once the edit is answered (the caller reports a refusal). */
-  onMove: (row: ListRow, key: Scalar | null) => Promise<MoveOutcome>;
+  onMove: (row: ListRow, key: Scalar | null) => Promise<MoveOutcome | null>;
   saves: BoardSaves;
 }) {
   const [dragging, setDragging] = useState<ListRow | null>(null);
@@ -242,9 +244,9 @@ export function BoardView({
   const nextMove = useRef(0);
   const sending = useRef(new Set<number>());
   // Saves in flight, so a board that leaves the screen can send each card's later moves after them.
-  const flying = useRef(new Map<number, Promise<SaveOutcome>>());
-  const onMoveNow = useRef(onMove);
-  useEffect(() => { onMoveNow.current = onMove; }, [onMove]);
+  const session = useViewerSession();
+  const flying = useRef(new Map<number, Promise<SaveOutcome | null>>());
+  const queued = useRef(new Map<number, typeof onMove>());
   // The counts wait for the saves of the moves still on screen; they only grow, so a retired move reads nothing again.
   const [groupOwed, setGroupOwed] = useState<readonly Save[]>([]);
   const grown = owedBeyond(groupOwed, owedSaves(moves, saves.saves));
@@ -311,29 +313,40 @@ export function BoardView({
       if (sending.current.has(move.n)) continue;
       sending.current.add(move.n);
       if (skip) {
+        queued.current.delete(move.n);
         update((cur) => cur.filter((m) => m.n !== move.n));
         continue;
       }
       update((cur) => markSent(cur, move.n, version));
-      const answer = onMove({ ...move.row, version }, JSON.parse(move.to) as Scalar | null)
+      const send = queued.current.get(move.n);
+      if (!send || !session.isActive()) continue;
+      queued.current.delete(move.n);
+      const answer = send({ ...move.row, version }, JSON.parse(move.to) as Scalar | null)
         .catch((cause: unknown): SaveOutcome => ({ saves: [], problem: cause instanceof Error ? cause.message : "Something went wrong" }));
       flying.current.set(move.n, answer);
       void answer.then((out) => {
         flying.current.delete(move.n);
+        if (!out || !session.isActive()) return;
         update((cur) => applyAnswer(cur, move.n, out, performance.now()));
       });
     }
-  }, [moves, ready, onMove, update]);
+  }, [session, moves, ready, update]);
   // A board that leaves the screen (another view, a filter, a record opened) still sends every move made on it.
   useEffect(() => () => {
+    if (!session.isActive()) return;
     const cards = new Map<string, PendingMove[]>();
     for (const m of movesNow.current) cards.set(m.id, [...(cards.get(m.id) ?? []), m]);
     for (const card of cards.values()) {
       if (!card.some((m) => m.sent === null)) continue;
       const inFlight = card.find((m) => m.sent !== null && m.answered === null);
-      void sendUnsent(card, inFlight ? flying.current.get(inFlight.n) : undefined, (m, version) => onMoveNow.current({ ...m.row, version }, JSON.parse(m.to) as Scalar | null));
+      void sendUnsent(card, inFlight ? flying.current.get(inFlight.n) : undefined, async (m, version) => {
+        const send = queued.current.get(m.n);
+        if (!send || !session.isActive()) return null;
+        queued.current.delete(m.n);
+        return send({ ...m.row, version }, JSON.parse(m.to) as Scalar | null);
+      });
     }
-  }, []);
+  }, [session]);
   const targets = writable ? columns.filter((c) => c.accepts) : [];
   const moveTo = (row: ListRow, key: Scalar | null, drawnIn: string) => {
     setDragging(null);
@@ -342,6 +355,7 @@ export function BoardView({
     const asDrawn = (cur: readonly PendingMove[]) => overtaken(cur, counted, groupBy.fieldId);
     if (moveFrom(asDrawn(movesNow.current), row.id, drawnIn) === to) return;
     const n = ++nextMove.current;
+    queued.current.set(n, onMove);
     update((cur) => beginMove(cur, n, row, drawnIn, to, groupBy.fieldId, asDrawn(cur)));
   };
   if (error) return <ReadFailure message={error} retry={reload} retained={false} />;

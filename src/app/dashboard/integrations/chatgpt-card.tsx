@@ -1,9 +1,9 @@
 "use client";
 
-import { useState } from "react";
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
+import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { CheckCircle2, Copy, ExternalLink, Loader2, Sparkles, TriangleAlert } from "lucide-react";
-import { toast } from "@/lib/toast";
+import { viewerToast } from "@/lib/viewer-toast";
 import { api } from "../../../../convex/_generated/api";
 import { LoadingRows } from "@/components/dashboard";
 import { copyText } from "@/lib/clipboard";
@@ -16,33 +16,27 @@ import { getErrorMessage } from "@/lib/utils";
  */
 export function ChatgptConnect() {
   const status = useQuery(api.chatgptAuth.status);
-  const start = useAction(api.chatgptAuthActions.start);
-  const disconnect = useMutation(api.chatgptAuth.disconnect);
-  const [busy, setBusy] = useState(false);
+  const { session, busy, run } = useViewerTask();
+  const toast = viewerToast(session);
 
-  async function connect() {
-    setBusy(true);
-    try {
-      const { userCode } = await start({});
-      // The code shows on the card either way, so a refused clipboard says nothing.
-      await copyText(userCode, { success: null, failure: null });
-    } catch (error: any) {
-      toast.error(error?.data ?? error?.message ?? "Could not start ChatGPT sign-in");
-    } finally {
-      setBusy(false);
-    }
+  function connect() {
+    void run(
+      async (client) => {
+        const { userCode } = await client.action(api.chatgptAuthActions.start, {});
+        // The code stays on the card when the clipboard refuses it.
+        await client.step(() => copyText(userCode, { success: null, failure: null }));
+      },
+      undefined,
+      (cause) => { void toast.error(getErrorMessage(cause) || "Could not start ChatGPT sign-in"); },
+    );
   }
 
-  async function signOut() {
-    setBusy(true);
-    try {
-      await disconnect({});
-      toast.success("ChatGPT disconnected");
-    } catch (error) {
-      toast.error(getErrorMessage(error) || "Could not disconnect ChatGPT");
-    } finally {
-      setBusy(false);
-    }
+  function signOut() {
+    void run(
+      (client) => client.mutation(api.chatgptAuth.disconnect, {}),
+      () => { void toast.success("ChatGPT disconnected"); },
+      (cause) => { void toast.error(getErrorMessage(cause) || "Could not disconnect ChatGPT"); },
+    );
   }
 
   if (status === undefined) return <LoadingRows count={2} height="h-24" />;
@@ -89,7 +83,13 @@ export function ChatgptConnect() {
               </code>
               <button
                 onClick={() => {
-                  void copyText(status.userCode ?? "", { success: "Code copied" });
+                  void run(
+                    (client) => client.step(() => copyText(status.userCode ?? "", { success: null, failure: null })),
+                    (ok) => {
+                      if (ok) void toast.success("Code copied");
+                      else void toast.error("Couldn't copy. Select the text and copy it by hand.");
+                    },
+                  );
                 }}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-sm hover:bg-muted"
               >

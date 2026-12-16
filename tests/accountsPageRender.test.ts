@@ -22,7 +22,7 @@ function renderAccounts(query = "") {
   const stubs: Record<string, unknown> = {
     "next/link": { default: childrenOnly },
     "next/navigation": { useRouter: () => ({}), useSearchParams: () => new URLSearchParams(currentQuery) },
-    "convex/react": { useAction: () => empty, useQuery: (ref: unknown) => ref === "describe" ? { canCreate: false } : null, useQueries: () => ({}) },
+    "convex/react": { useQuery: (ref: unknown) => ref === "describe" ? { canCreate: false } : null, useQueries: () => ({}) },
     "../../../../convex/_generated/api": { api: {
       objects: { describe: "describe" }, records: {}, researchSessions: {}, icpVersions: {}, icpsInterface: {}, users: {}, signals: {}, signalBacktest: {},
     } },
@@ -58,7 +58,9 @@ function renderAccounts(query = "") {
     "@/components/records/party-edit": {},
     "@/components/records/board-move": {},
     "@/components/crm/crm-ui": { ACCOUNT_STATUSES: [], PdlAttribution: empty },
-    "@/lib/toast": {},
+    "@/components/shell/viewer-session": { useViewerSession: () => ({ isActive: () => true, run: assert.fail }) },
+    "@/components/shell/viewer-snapshot": { useViewerSnapshot: () => ({ me: { _id: "member" } }) },
+    "@/lib/viewer-toast": {},
     "@/lib/utils": {},
     "@/lib/tam-levels": { DEFAULT_PV: "", parsePivot: () => ({}), pivotFilter: () => ({}) },
     "@/components/ui/select": Object.fromEntries(

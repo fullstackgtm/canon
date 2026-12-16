@@ -22,7 +22,7 @@ import { AgentOnboardingOverlay, useAgentGate } from "@/components/shell/agent-o
 import { SignupMarketBanner } from "@/components/icps/signup-market-banner";
 import { AccessPreviewBanner } from "@/components/shell/access-preview-banner";
 import { AskCanon } from "@/components/shell/ask-canon";
-import { CommandPalette, OPEN_PALETTE_EVENT } from "@/components/shell/command-palette";
+import { CommandPalette, CommandScope, OPEN_PALETTE_EVENT } from "@/components/shell/command-palette";
 import { OnboardingChecklist } from "@/components/shell/onboarding-checklist";
 import { NotificationsBell } from "@/components/shell/notifications-bell";
 import { DevOrgSwitcher, OrgSwitcher } from "@/components/shell/org-switcher";
@@ -174,7 +174,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   const mode = CONVEX_AUTH ? "convex" : LOCAL_AUTH ? "local" : DEV_MODE ? "dev" : "clerk";
   return (
     <ViewerGate mode={mode}>
-      <RecordInspection><CustomizeProvider><Shell>{children}</Shell></CustomizeProvider></RecordInspection>
+      <CommandScope><RecordInspection><CustomizeProvider><Shell>{children}</Shell></CustomizeProvider></RecordInspection></CommandScope>
     </ViewerGate>
   );
 }

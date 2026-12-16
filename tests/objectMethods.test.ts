@@ -562,7 +562,7 @@ const WAYS_IN = { call: "mutation", callScoped: "action" } as const;
  * its note on the account through callScoped too, as the member who clicked. A company or people list runs an API
  * source's method on its selected rows through callScoped with their ids (docs/api-sources.md).
  */
-const SURFACES = ["convex/prospectResearch.ts#startResearch", "src/app/api/v1/_methods.ts#callMethod", "src/app/mcp/_canonCallTool.ts#canonCallTool", "src/components/records/list-operations.ts#refreshSelection", "src/components/records/list-view.tsx#Loaded", "src/components/records/method-action.tsx#MethodAction"];
+const SURFACES = ["convex/prospectResearch.ts#startResearch", "src/app/api/v1/_methods.ts#callMethod", "src/app/mcp/_canonCallTool.ts#canonCallTool", "src/components/records/list-operations.ts#refreshSelection", "src/components/records/method-action.tsx#MethodAction"];
 const body = (name: string) => readFileSync("convex/objects.ts", "utf8").match(new RegExp(`(?:async function|export const) ${name}\\b[\\s\\S]*?\\n}\\)?;?\\n`))![0];
 
 test("every way to run a method passes admitMethod and admitRecord", async () => {

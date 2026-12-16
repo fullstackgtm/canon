@@ -11,7 +11,9 @@ const { outputText } = ts.transpileModule(source, { compilerOptions: { module: t
 
 function browser() {
   const storage = new Map<string, string>();
-  const mount = (page: Parameters<typeof useListFilters>[0], query = "") => {
+  const mount = (page: Parameters<typeof useListFilters>[0], query = "", preview = false) => {
+    let active = true;
+    const session = { isActive: () => active };
     let url = new URL(`https://example.test/dashboard/${page}${query}`);
     let params = url.searchParams;
     let index = 0;
@@ -28,6 +30,8 @@ function browser() {
       },
       require: (id: string) => ({
         "./url-state-core": core,
+        "@/components/shell/viewer-session": { useViewerSession: () => session },
+        "@/components/shell/viewer-snapshot": { useViewerSnapshot: () => ({ mine: { preview } }) },
         "next/navigation": { useSearchParams: () => params },
         react: {
           useState(initial: unknown) {
@@ -35,6 +39,7 @@ function browser() {
             if (!(slot in slots)) slots[slot] = initial;
             return [slots[slot], (value: unknown) => { slots[slot] = value; }];
           },
+          useLayoutEffect(effect: () => void) { effect(); },
           useRef(current: unknown) {
             const slot = index++;
             return slots[slot] ??= { current };
@@ -48,6 +53,7 @@ function browser() {
       })[id],
     });
     return {
+      revoke: () => { active = false; },
       url: () => url,
       publishUrl: () => { params = url.searchParams; },
       render<T extends Record<string, string>>(member: string | undefined, defaults: T, options?: Parameters<typeof useListFilters<T>>[3]) {
@@ -118,6 +124,24 @@ test("edits made before identity loads merge into the member's saved filters", (
   assert.equal(storage.size, 1);
   assert.deepEqual({ ...visit.render("member-A", defaults, options)[0] }, { q: "director", field: "", sort: "email" });
   assert.deepEqual({ ...visit.render("member-B", defaults, options)[0] }, defaults);
+});
+
+test("preview and revoked list controls cannot overwrite a member's search or another page's URL", () => {
+  const { mount } = browser();
+  const defaults = { q: "" };
+  const visit = mount("contacts");
+  const [, update] = visit.render("member", defaults);
+  update({ q: "private" });
+  visit.revoke();
+  update({ q: "late" });
+  assert.equal(visit.url().searchParams.get("q"), "private");
+
+  const preview = mount("contacts", "", true);
+  const [initial, filter] = preview.render("member", defaults);
+  assert.equal(initial.q, "");
+  filter({ q: "preview" });
+  assert.equal(preview.url().searchParams.get("q"), "preview");
+  assert.equal(mount("contacts").render("member", defaults)[0].q, "private");
 });
 
 test("opportunities keeps the previous close date until new filters are saved or reset", () => {

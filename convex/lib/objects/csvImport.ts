@@ -53,7 +53,7 @@ export type DealMember = { contactId: string; role: DealRole };
 /**
  * What a row carries beyond its Company cell: a person's other companies (the Company cell, else the first of
  * these, is primary), a deal's people with roles, and what the row could not link (it still imports).
- * `again` marks a keyless row an earlier run of this file already wrote: it lands unchanged, so the preview counts it as an update.
+ * `again` marks a row with an existing ledger identity outside the register. The preview counts it as an update.
  */
 export type RowLinks = { links?: CompanyLink[]; members?: DealMember[]; warnings?: string[]; again?: true; ownerId?: string; ownerMiss?: string; columns?: DealColumns };
 
@@ -451,7 +451,7 @@ export function cellDomain(cell: string): string | null {
 }
 
 /** A register company as the matcher reads it. */
-export type RegisterCompany = { id: string; name: string; domain: string };
+export type RegisterCompany = { id: string; stream?: string | null; name: string; domain: string };
 
 /**
  * Each Company cell's company: the one with its domain, else the one with
@@ -503,7 +503,7 @@ export function missingRequired(def: ResolvedObjectDef, values: PartyValues): Co
 /**
  * What each company or person row will do: update the register row its key
  * matches, create a record, skip a repeat of an earlier row's key, or fail
- * with the reasons. `again` holds the keyless rows an earlier run of this file wrote.
+ * with the reasons. `again` holds rows with an existing identity outside the register.
  */
 export function classify(
   object: PartyObject, def: ResolvedObjectDef, rows: readonly ReadRow[], matches: ReadonlyMap<string, ImportMatch>,
@@ -524,10 +524,10 @@ export function classify(
     if ((company.link || extra.links.length) && !r.key) return { kind: "error", row: r.row, errors: [{ field: "company", message: "Add an email to link this person to a company" }] };
     const match = r.key ? matches.get(r.key) : undefined;
     if (match && r.key) return { kind: "update", row: r.row, key: r.key, values: r.values, match, company: company.link, ...links };
-    const missing = missingRequired(def, r.values);
+    const missing = again.has(r.row) ? [] : missingRequired(def, r.values);
     if (missing.length) return { kind: "error", row: r.row, errors: missing };
     if (object === "contact" && r.values.fullName == null && !r.key) return { kind: "error", row: r.row, errors: [{ field: "fullName", message: "A person needs a name or an email" }] };
-    return { kind: "create", row: r.row, key: r.key, values: r.values, company: company.link, ...links, ...(!r.key && again?.has(r.row) ? { again: true as const } : {}) };
+    return { kind: "create", row: r.row, key: r.key, values: r.values, company: company.link, ...links, ...(again.has(r.row) ? { again: true as const } : {}) };
   });
 }
 

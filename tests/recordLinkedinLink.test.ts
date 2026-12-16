@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { recordViewer } from "./helpers/record-viewer.ts";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
@@ -15,6 +16,7 @@ const source = readFileSync(new URL("../src/components/records/fields.tsx", impo
 const { outputText } = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS } });
 const exports: { InlineField?: ComponentType<Record<string, unknown>>; FieldInput?: ComponentType<Record<string, unknown>>; linkedinLink?: (field: { apiName: string }, value: unknown, label?: string) => React.ReactNode } = {};
 runInNewContext(outputText, { exports, URL, require: (id: string) => {
+  if (id === "@/components/shell/viewer-session") return recordViewer();
   if (id === "@/lib/utils") return { cn: (...values: unknown[]) => values.filter(Boolean).join(" ") };
   if (id === "./record-context") return { useRecordDraft: (_key: string, initial: unknown) => require("react").useState(initial) };
   if (id === "@/components/ui/select") return { SelectField: () => null };

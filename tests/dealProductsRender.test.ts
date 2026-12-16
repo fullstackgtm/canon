@@ -6,6 +6,7 @@ import { runInNewContext } from "node:vm";
 import { createElement, type ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import { recordViewer } from "./helpers/record-viewer.ts";
 import * as lineItems from "../convex/lib/objects/lineItems.ts";
 import * as utils from "../src/lib/utils.ts";
 
@@ -28,10 +29,11 @@ function products(currency: string, editing = false) {
       return runtime.jsxs(type, props, key);
     } },
     "next/link": { default: empty },
-    "convex/react": { useQuery: () => ({ editable: true, total: 100000, lines: [{ id: "line", version: 1, productId: "product", quantity: 1, unitPrice: 100000, totalPrice: 100000, name: "Training" }] }), useAction: () => empty, useMutation: () => async (args: Record<string, unknown>) => { submitted = args; return null; } },
+    "convex/react": { useQuery: () => ({ editable: true, total: 100000, lines: [{ id: "line", version: 1, productId: "product", quantity: 1, unitPrice: 100000, totalPrice: 100000, name: "Training" }] }) },
+    "@/components/shell/viewer-session": recordViewer(undefined, async (_ref, args) => { submitted = args; return null; }),
     "../../../convex/_generated/api": { api: { dealLineItems: {}, objects: {} } },
     "../../../convex/lib/objects/lineItems": lineItems,
-    "@/lib/utils": utils, "@/lib/toast": { toast: { success: empty, error: empty } },
+    "@/lib/utils": utils, "@/lib/viewer-toast": { viewerToast: () => ({ success: empty, error: assert.fail }) },
     "./list-view": {}, "./record-parts": {},
   };
   const exports: { DealProducts?: ComponentType<Record<string, unknown>> } = {};

@@ -1,12 +1,15 @@
 "use client";
 
-import { useOrganization, useOrganizationList, useUser } from "@clerk/nextjs";
+import { useAuth, useOrganization, useOrganizationList, useUser } from "@clerk/nextjs";
 import { useRouter } from "next/navigation";
-import { useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import { Building2, Check, ChevronsUpDown, Loader2, Plus } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { toast } from "@/lib/toast";
+import { viewerToast } from "@/lib/viewer-toast";
+import { useViewerSession } from "./viewer-session";
+import { useViewerSnapshot } from "./viewer-snapshot";
+import { useViewerTask } from "./use-viewer-task";
 import { cn, getErrorMessage } from "@/lib/utils";
 import {
   DropdownMenu,
@@ -53,12 +56,10 @@ export function domainFromWorkspaceName(name: string): string | null {
 }
 
 /** A new workspace named after a domain, waiting for its Canon row before its research starts. */
-type PendingResearch = { clerkOrgId: string; domain: string };
+type PendingResearch = { clerkOrgId: string; userId: string; sessionId: string; domain: string };
 const PENDING_KEY = "canon-new-workspace-research";
 let pendingLoaded = false;
 let pendingResearch: PendingResearch | null = null;
-/** Started once per workspace in this tab, whichever switcher sees its row first. */
-const researchStarted = new Set<string>();
 function getPending(): PendingResearch | null {
   if (!pendingLoaded && typeof window !== "undefined") {
     pendingLoaded = true;
@@ -80,12 +81,14 @@ function setPending(value: PendingResearch | null) {
   } catch {
     // Storage blocked: the research still starts while this tab stays open.
   }
-  notify();
 }
 
 /** Workspace switcher. Only rendered when Clerk is configured. */
 export function OrgSwitcher({ collapsed }: { collapsed?: boolean }) {
   const { organization } = useOrganization();
+  const { userId, sessionId } = useAuth();
+  const session = useViewerSession();
+  const { mine } = useViewerSnapshot();
   const { user } = useUser();
   const { userMemberships, setActive, createOrganization } = useOrganizationList({
     userMemberships: { infinite: true },
@@ -108,17 +111,26 @@ export function OrgSwitcher({ collapsed }: { collapsed?: boolean }) {
     window.addEventListener(NEW_WORKSPACE_EVENT, open);
     return () => window.removeEventListener(NEW_WORKSPACE_EVENT, open);
   }, [canCreate]);
-  const handleSwitch = async (orgId: string) => {
-    if (orgId === organization?.id || !setActive || switching) return;
+  const handleSwitch = (orgId: string, createdName?: string) => {
+    if (!session.isActive() || orgId === organization?.id || !setActive || switching || !sessionId || !userId) return;
     setSwitching(orgId);
-    try {
-      await setActive({ organization: orgId });
-      router.push("/dashboard");
-    } catch (e) {
-      void toast.error(getErrorMessage(e) || "Couldn't switch workspace. Try again.");
-    } finally {
-      setSwitching(null);
-    }
+    const domain = createdName && domainFromWorkspaceName(createdName);
+    const pending = domain ? { clerkOrgId: orgId, userId, sessionId, domain } : null;
+    setPending(pending);
+    void session.run(
+      (client) => client.step(() => setActive({ organization: orgId, redirectUrl: "/dashboard" })),
+      () => { setSwitching(null); },
+      (cause) => {
+        if (getPending() === pending) setPending(null);
+        setSwitching(null);
+        void viewerToast(session).error(getErrorMessage(cause) || (createdName
+          ? `Created "${createdName}" but couldn't switch to it. Pick it from the list.`
+          : "Couldn't switch workspace. Try again."));
+        if (createdName && userMemberships?.revalidate) {
+          void session.run((client) => client.step(() => userMemberships.revalidate()), () => {}, () => {});
+        }
+      },
+    );
   };
 
   // Canon's name wins for the active workspace: a rename in Settings shows at once, before Clerk catches up.
@@ -127,29 +139,30 @@ export function OrgSwitcher({ collapsed }: { collapsed?: boolean }) {
   const nameFor = (id: string, clerkName: string) => (id === organization?.id && canonName) || clerkName;
   const label = organization ? nameFor(organization.id, organization.name) : "Select workspace";
 
-  // A workspace named after a domain researches that domain once Canon has its row (the Clerk webhook can lag a
-  // few seconds): save it as the company domain, so research doesn't fall back to the creator's email domain,
-  // then start the ICP suggestion from it.
-  const updateSettings = useMutation(api.organizations.updateSettings);
-  const requestIcp = useMutation(api.icpSuggestions.request);
-  const pending = useSyncExternalStore(subscribe, getPending, () => null);
+  // Consume the handoff once, after Clerk and Canon agree on the creator and destination.
+  const clerkOrgId = canonOrg?.clerkOrgId;
   useEffect(() => {
-    if (!pending || !canonOrg || canonOrg.clerkOrgId !== pending.clerkOrgId || researchStarted.has(pending.clerkOrgId)) return;
-    researchStarted.add(pending.clerkOrgId);
+    if (!session.isActive() || !clerkOrgId) return;
+    const pending = getPending();
+    if (!pending) return;
+    setPending(null);
+    if (mine.preview || pending.sessionId !== sessionId || pending.userId !== userId || pending.clerkOrgId !== clerkOrgId) return;
     const { domain } = pending;
-    void (async () => {
-      try {
-        await updateSettings({ domain });
-        const suggestionId = await requestIcp({});
-        if (suggestionId) void toast.success(`Researching ${domain} to suggest an ICP.`);
+    if (typeof domain !== "string" || domainFromWorkspaceName(domain) !== domain) return;
+    void session.run(
+      async (client) => {
+        await client.mutation(api.organizations.updateSettings, { domain });
+        return client.mutation(api.icpSuggestions.request, {});
+      },
+      (suggestionId) => {
+        if (suggestionId) void viewerToast(session).success(`Researching ${domain} to suggest an ICP.`);
         router.push("/dashboard/icps");
-      } catch (e) {
-        void toast.error(getErrorMessage(e) || `Couldn't start research on ${domain}. Set the domain in Settings → Workspace.`);
-      } finally {
-        setPending(null);
-      }
-    })();
-  }, [pending, canonOrg, updateSettings, requestIcp, router]);
+      },
+      (cause) => {
+        void viewerToast(session).error(getErrorMessage(cause) || `Couldn't start research on ${domain}. Set the domain in Settings → Workspace.`);
+      },
+    );
+  }, [clerkOrgId, userId, sessionId, session, mine.preview, router]);
 
   return (
     <div className="border-b border-sidebar-border px-2 py-2">
@@ -210,24 +223,12 @@ export function OrgSwitcher({ collapsed }: { collapsed?: boolean }) {
           )}
         </DropdownMenuContent>
       </DropdownMenu>
-      {canCreate && createOrganization && setActive && (
+      {canCreate && createOrganization && (
         <NewWorkspaceDialog
           open={creating}
           onOpenChange={setCreating}
-          onCreate={async (name) => {
-            // Only creation errors reach the dialog's retry; a failed switch must not create a second workspace.
-            const org = await createOrganization({ name });
-            const domain = domainFromWorkspaceName(name);
-            if (domain) setPending({ clerkOrgId: org.id, domain });
-            try {
-              await setActive({ organization: org.id });
-              router.push("/dashboard");
-            } catch (e) {
-              void toast.error(getErrorMessage(e) || `Created "${name}" but couldn't switch to it. Pick it from the list.`);
-            } finally {
-              void userMemberships?.revalidate?.();
-            }
-          }}
+          onCreate={(name) => createOrganization({ name })}
+          onCreated={(id, name) => handleSwitch(id, name)}
         />
       )}
     </div>
@@ -239,27 +240,28 @@ function NewWorkspaceDialog({
   open,
   onOpenChange,
   onCreate,
+  onCreated,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onCreate: (name: string) => Promise<void>;
+  onCreate: (name: string) => Promise<{ id: string }>;
+  onCreated: (id: string, name: string) => void;
 }) {
   const [name, setName] = useState("");
-  const [pending, setPending] = useState(false);
+  const { busy: pending, run, session } = useViewerTask();
   const trimmed = name.trim();
 
-  const submit = async () => {
-    if (!trimmed || pending) return;
-    setPending(true);
-    try {
-      await onCreate(trimmed);
-      setName("");
-      onOpenChange(false);
-    } catch (e) {
-      void toast.error(getErrorMessage(e) || "Couldn't create the workspace. Try again.");
-    } finally {
-      setPending(false);
-    }
+  const submit = () => {
+    if (!trimmed) return;
+    void run(
+      (client) => client.step(() => onCreate(trimmed)),
+      (organization) => {
+        setName("");
+        onOpenChange(false);
+        onCreated(organization.id, trimmed);
+      },
+      (cause) => { void viewerToast(session).error(getErrorMessage(cause) || "Couldn't create the workspace. Try again."); },
+    );
   };
 
   return (

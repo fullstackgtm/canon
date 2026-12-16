@@ -3,19 +3,20 @@
 import { useObjectLabels } from "@/components/records/object-labels";
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { useAction, useQueries, useQuery, type RequestForQueries } from "convex/react";
+import { useQueries, useQuery, type RequestForQueries } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
-import type { Id } from "../../../convex/_generated/dataModel";
 import { nameFromDomain } from "../../../convex/lib/peopleSources";
 import { MAX_TARGET_ACCOUNTS, parseAccountList, type Market, type Persona } from "../../../convex/lib/addRecords";
 import type { IcpExclude, IcpSpec } from "../../../modules/kernel/icpSpec";
 import { Chips, ExcludeFields, MarketFields, PersonaFields, excludeCount, input, label } from "@/components/crm/icp-fields";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { toast } from "@/lib/toast";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { useCurrentVisit } from "@/lib/use-current-visit";
+import { viewerToast } from "@/lib/viewer-toast";
 import { getErrorMessage } from "@/lib/utils";
 import { PaidSourcesTab } from "@/components/crm/paid-sources-tab";
 import { SelectField } from "@/components/ui/select";
@@ -26,32 +27,35 @@ type Tab = "accounts" | "market" | "paid" | "one";
 const primary = "flex items-center gap-1.5 bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-60";
 
 function AccountsTab({ persona, setPersona, exclude, onStarted }: { persona: Persona; setPersona: (p: Persona) => void; exclude: IcpExclude; onStarted: () => void }) {
-  const start = useAction(api.addRecords.startAccounts);
+  const session = useViewerSession();
   const router = useRouter();
+  const current = useCurrentVisit(session, usePathname(), useSearchParams().toString());
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const parsed = useMemo(() => parseAccountList(text), [text]);
 
-  async function run() {
+  function run() {
+    if (!session.isActive()) return;
     setBusy(true);
     setError("");
-    try {
-      const r = await start({ text, persona, exclude });
-      void toast.success(`Finding the buyers at ${r.accounts.toLocaleString()} accounts. Review what it finds before anything is added.`);
-      if (r.invalid.length) void toast.warning(`Skipped ${r.invalid.length} lines that aren't domains, e.g. "${r.invalid[0]}".`);
+    void session.run((client) => client.action(api.addRecords.startAccounts, { text, persona, exclude }), (r) => {
+      setBusy(false);
+      if (!current()) return;
+      void viewerToast(session).success(`Finding the buyers at ${r.accounts.toLocaleString()} accounts. Review what it finds before anything is added.`);
+      if (r.invalid.length) void viewerToast(session).warning(`Skipped ${r.invalid.length} lines that aren't domains, e.g. "${r.invalid[0]}".`);
       setText("");
       onStarted();
       router.push(`/dashboard/imports/${r.jobId}`);
-    } catch (e) {
+    }, (e) => {
       setError(getErrorMessage(e));
-    } finally {
       setBusy(false);
-    }
+    });
   }
 
-  async function readFile(file: File) {
-    setText(await file.text());
+  function readFile(file: File) {
+    void session.run((client) => client.step(() => file.text()),
+      (value) => { setText(value); }, (e) => { setError(getErrorMessage(e)); });
   }
 
   return (
@@ -94,32 +98,36 @@ function MarketTab({ market, setMarket, persona, setPersona, exclude, setExclude
   market: Market; setMarket: (m: Market) => void; persona: Persona; setPersona: (p: Persona) => void;
   exclude: IcpExclude; setExclude: (e: IcpExclude) => void; onStarted: () => void;
 }) {
-  const preview = useAction(api.addRecords.previewMarket);
-  const start = useAction(api.addRecords.startMarket);
+  const session = useViewerSession();
   const router = useRouter();
+  const current = useCurrentVisit(session, usePathname(), useSearchParams().toString());
   const [busy, setBusy] = useState<"preview" | "start" | null>(null);
   const [error, setError] = useState("");
-  const [preview_, setPreview] = useState<{ key: string; value: Awaited<ReturnType<typeof preview>> } | null>(null);
+  const [preview_, setPreview] = useState<{ key: string; value: FunctionReturnType<typeof api.addRecords.previewMarket> } | null>(null);
   const narrow = market.industries.length > 0 || market.countries.length > 0 || market.employeeBands.length > 0;
   // A preview describes the filters it ran with: show it only while they are unchanged.
   const key = JSON.stringify({ market, persona, exclude });
   const result = preview_?.key === key ? preview_.value : null;
 
-  async function act(kind: "preview" | "start") {
+  function act(kind: "preview" | "start") {
+    if (!session.isActive()) return;
     setBusy(kind);
     setError("");
-    try {
-      if (kind === "preview") setPreview({ key, value: await preview({ market, persona, exclude }) });
-      else {
-        const { jobId } = await start({ market, persona, exclude });
-        void toast.success("Searching this market. Review what it finds before anything is added.");
+    const fail = (cause: unknown): undefined => { setError(getErrorMessage(cause)); setBusy(null); };
+    const args = { market, persona, exclude };
+    if (kind === "preview") {
+      void session.run((client) => client.action(api.addRecords.previewMarket, args), (value) => {
+        setBusy(null);
+        setPreview({ key, value });
+      }, fail);
+    } else {
+      void session.run((client) => client.action(api.addRecords.startMarket, args), ({ jobId }) => {
+        setBusy(null);
+        if (!current()) return;
+        void viewerToast(session).success("Searching this market. Review what it finds before anything is added.");
         onStarted();
         router.push(`/dashboard/imports/${jobId}`);
-      }
-    } catch (e) {
-      setError(getErrorMessage(e));
-    } finally {
-      setBusy(null);
+      }, fail);
     }
   }
 
@@ -158,7 +166,7 @@ function MarketTab({ market, setMarket, persona, setPersona, exclude, setExclude
 }
 
 function OneRecordTab({ initial, onDone }: { initial: "account" | "contact"; onDone: () => void }) {
-  const upsert = useAction(api.records.upsert);
+  const session = useViewerSession();
   const [object, setObject] = useState<"account" | "contact">(initial);
   const [f, setF] = useState({ domain: "", name: "", fullName: "", email: "", title: "", linkedinUrl: "", accountDomain: "" });
   const [busy, setBusy] = useState(false);
@@ -167,34 +175,36 @@ function OneRecordTab({ initial, onDone }: { initial: "account" | "contact"; onD
   const opt = (s: string) => (s.trim() ? s.trim() : undefined);
   const ready = object === "account" ? f.domain.trim() && f.name.trim() : f.fullName.trim() && f.accountDomain.trim();
 
-  async function save() {
+  function save() {
+    if (!session.isActive()) return;
     setBusy(true);
     setError("");
-    try {
+    void session.run(async (client) => {
       const idempotencyKey = crypto.randomUUID();
       if (object === "account") {
         const domain = parseAccountList(f.domain).accounts[0]?.domain;
         if (!domain) throw new Error(`"${f.domain.trim()}" is not a domain.`);
-        await upsert({ object, accounts: [{ domain, name: f.name.trim() }], idempotencyKey });
+        await client.action(api.records.upsert, { object, accounts: [{ domain, name: f.name.trim() }], idempotencyKey });
       } else {
         const accountDomain = parseAccountList(f.accountDomain).accounts[0]?.domain;
         if (!accountDomain) throw new Error(`"${f.accountDomain.trim()}" is not a domain.`);
         // A contact attaches to an account by domain: make sure it exists (fill-only, so an existing one is untouched).
-        await upsert({ object: "account", accounts: [{ domain: accountDomain, name: nameFromDomain(accountDomain) }], idempotencyKey: `${idempotencyKey}:account` });
-        await upsert({
+        await client.action(api.records.upsert, { object: "account", accounts: [{ domain: accountDomain, name: nameFromDomain(accountDomain) }], idempotencyKey: `${idempotencyKey}:account` });
+        await client.action(api.records.upsert, {
           object,
           contacts: [{ fullName: f.fullName.trim(), email: opt(f.email), title: opt(f.title), linkedinUrl: opt(f.linkedinUrl), accountDomain }],
           idempotencyKey,
         });
       }
-      void toast.success(object === "account" ? `Added ${f.name.trim()}.` : `Added ${f.fullName.trim()}.`);
+    }, () => {
+      setBusy(false);
+      void viewerToast(session).success(object === "account" ? `Added ${f.name.trim()}.` : `Added ${f.fullName.trim()}.`);
       setF({ domain: "", name: "", fullName: "", email: "", title: "", linkedinUrl: "", accountDomain: "" });
       onDone();
-    } catch (e) {
+    }, (e) => {
       setError(getErrorMessage(e));
-    } finally {
       setBusy(false);
-    }
+    });
   }
 
   const field = (k: keyof typeof f, text: string, placeholder: string) => (

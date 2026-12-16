@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { useCurrentVisit } from "../src/lib/use-current-visit.ts";
+import { createViewerSession } from "../src/lib/viewer-session.ts";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
@@ -25,16 +27,19 @@ const transpiled = ts.transpileModule(readFileSync(new URL("../src/components/cr
 
 function render(icpId?: string, results: { source?: unknown; context?: unknown } = { source, context }, open = true) {
   let actions = 0;
+  const unexpected = async (): Promise<never> => { actions++; return assert.fail("Request during render"); };
+  const { session } = createViewerSession({ action: unexpected, mutation: unexpected, query: unexpected });
   let formKey: string | null = null;
   const fields: Record<string, unknown> = {};
   const capture = (name: string) => ({ value }: { value: unknown }) => { fields[name] = value; return null; };
   const stubs: Record<string, unknown> = {
-    "convex/react": { useAction: () => () => { actions++; }, useQueries: () => results },
+    "convex/react": { useQueries: () => results },
     "../../../convex/_generated/api": { api: { addRecords: {}, records: {}, icpsInterface: {} } },
     "../../../convex/lib/peopleSources": {},
     "../../../convex/lib/addRecords": { MAX_TARGET_ACCOUNTS: 100, parseAccountList: () => ({ accounts: [], invalid: [] }) },
-    "next/link": { default: childrenOnly }, "next/navigation": { useRouter: () => ({}) },
-    "@/lib/fill-prefill": { resolveFillPrefill }, "@/lib/toast": {}, "@/lib/utils": {},
+    "next/link": { default: childrenOnly }, "next/navigation": { useRouter: () => ({}), usePathname: () => "/dashboard/accounts", useSearchParams: () => new URLSearchParams() },
+    "@/lib/fill-prefill": { resolveFillPrefill }, "@/lib/viewer-toast": {}, "@/lib/use-current-visit": { useCurrentVisit },
+    "@/components/shell/viewer-session": { useViewerSession: () => session }, "@/lib/utils": {},
     "@/components/records/object-labels": { useObjectLabels: () => () => ({ pluralLabel: "Accounts" }) },
     "@/components/crm/icp-fields": { MarketFields: capture("market"), PersonaFields: capture("persona"), ExcludeFields: capture("exclude"), Chips: () => null, excludeCount: () => 1 },
     "@/components/crm/paid-sources-tab": { PaidSourcesTab: () => null },

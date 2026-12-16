@@ -1,5 +1,11 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+import type { ViewerClient, ViewerOutcome } from "@/lib/viewer-session";
+import { readRegisterRow } from "./list-operations";
+import { recentSaved, rememberSaved } from "./remembered-saves";
+
 /**
  * An account's or a contact's page, laid out by the workspace's account.page or contact.page recipe (docs/recipes.md,
  * "Record pages"): its sections in the recipe's order, each drawn by its kernel component, with the recipe's actions.
@@ -15,7 +21,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { ModulePanels } from "../modules/module-panels";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useAction, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { Archive, ExternalLink, Undo2 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
@@ -38,7 +44,7 @@ import { AiFieldsPanel, useContactAiFields, useContactAnswers } from "@/componen
 import { KIND_LABEL } from "@/components/crm/log-activity";
 import type { ActivityObject } from "../../../convex/lib/activities";
 import { SelectField } from "@/components/ui/select";
-import { toast } from "@/lib/toast";
+import { viewerToast } from "@/lib/viewer-toast";
 import { getErrorMessage } from "@/lib/utils";
 import { useScopedQuery } from "@/lib/use-scoped-query";
 import { groupFields, offered, sectionActions, type ActionId, type PageAction, type ComponentOf, type Context, type PageSection, type PageSpec } from "../../../recipes";
@@ -50,7 +56,7 @@ import { useShapeMode } from "./shape/shape-mode";
 import { PageSections, type Renderers } from "./page-sections";
 import { CompanyRelations, ContactRelations } from "./related-lists";
 import { FieldGroups, Frame, History, btn, type InDialog } from "./record-parts";
-import { recentSaved, rememberSaved, useRecordInspection } from "./record-context";
+import { useRecordInspection } from "./record-context";
 import { recordHref, recordListOf } from "./record-target";
 import { RunRule } from "./run-rule";
 import { overlaid } from "./hot-overlay";
@@ -106,10 +112,9 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
     recipeId: shapeRecipeId, revision: recipeMarkdown?.revision ?? null, recipeTitle: inForce?.title });
   const team = useQuery(api.users.list) as TeamMember[] | undefined;
   // A role that sees only some of these records reads their history through the action that admits them (CP14).
-  const perms = useQuery(api.permissions.mine);
-  const seesSome = Boolean(perms && perms.objects[object]?.visibility !== "all");
-  const list = useAction(api.objects.list);
-  const writeScoped = useAction(api.objects.writeScoped);
+  const session = useViewerSession();
+  const { mine } = useViewerSnapshot();
+  const seesSome = mine.objects[object]?.visibility !== "all";
   const [listed, setRow] = useState<RegisterListRow | null | undefined>(undefined);
   // A row in the recycle bin: shown read-only, with Restore, instead of as missing.
   const [deleted, setDeleted] = useState(false);
@@ -133,13 +138,7 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
   const follows = useQuery(api.crmDisagreements.follows, {});
 
   /** The row, live or else from the recycle bin, and whether it was binned. */
-  const readRow = useCallback(async (): Promise<{ row: RegisterListRow | null; binned: boolean }> => {
-    const filter = [{ field: "id", op: "eq" as const, value: id }];
-    const live = ((await list({ object, filter, limit: 1 })).rows[0] as RegisterListRow | undefined) ?? null;
-    if (live) return { row: live, binned: false };
-    const binned = ((await list({ object, filter, limit: 1, deleted: true })).rows[0] as RegisterListRow | undefined) ?? null;
-    return { row: binned, binned: binned !== null };
-  }, [list, object, id]);
+  const readRow = useCallback((client: ViewerClient) => readRegisterRow(client, object, id), [object, id]);
   const show = useCallback((read: { row: RegisterListRow | null; binned: boolean }) => {
     setRow(read.row);
     setDeleted(read.binned);
@@ -150,13 +149,13 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
   const { applyRead } = useSettledRead(`${object}:${id}`, readRow, show);
   useEffect(() => {
     let current = true;
-    void readRow().then((read) => {
+    void session.run(readRow, (read) => {
       if (current) applyRead(read);
-    }).catch((cause) => { if (current) setReadError(getErrorMessage(cause)); });
+    }, (cause) => { if (current) setReadError(getErrorMessage(cause)); });
     return () => {
       current = false;
     };
-  }, [readRow, attempt, applyRead]);
+  }, [session, readRow, attempt, applyRead]);
   // A save retires once the row as read shows it.
   useEffect(() => {
     if (!live || !pending.length) return;
@@ -179,11 +178,11 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
   useEffect(() => {
     if (!fieldIds || seeded.current === `${object}:${id}`) return;
     seeded.current = `${object}:${id}`;
-    const recent = recentSaved(object, id).map((e) => ({ ...e, values: Object.fromEntries(Object.entries(e.values).map(([name, value]) => [fieldIds.find((f) => f.apiName === name)?.fieldId ?? name, value])) }));
+    const recent = recentSaved(session, object, id).map((e) => ({ ...e, values: Object.fromEntries(Object.entries(e.values).map(([name, value]) => [fieldIds.find((f) => f.apiName === name)?.fieldId ?? name, value])) }));
     // At the version the other page knew, by value, and with its tag, so an undo here releases it as one made here.
     const at = performance.now();
     if (recent.length) setPending((p) => recent.reduce((all, e) => addPending(all, { id, values: e.values, version: e.version, at, from: e.version, ...(e.tag ? { tag: e.tag } : {}) }), p));
-  }, [fieldIds, object, id]);
+  }, [session, fieldIds, object, id]);
 
   if (readError && row === undefined) return <div className="p-4 sm:p-8"><ReadFailure message={readError} retry={() => { setReadError(""); setAttempt((n) => n + 1); }} /></div>;
   if (desc === undefined || row === undefined || layout === undefined) return <div className="p-4 sm:p-8"><LoadingCards /></div>;
@@ -200,36 +199,48 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
   // A merge or its undo changes the related lists and timeline too: they remount and read again.
   // `moved`: records a merge took off or its undo brought back, for the list under a quick view.
   async function refresh(moved?: Moved) {
-    applyRead(await readRow());
-    setGeneration((g) => g + 1);
-    inDialog?.onSaved([], undefined, undefined, false, moved);
+    await session.run(readRow, (read) => {
+      applyRead(read);
+      setGeneration((g) => g + 1);
+      inDialog?.onSaved([], undefined, undefined, false, moved);
+    }, (cause) => { void viewerToast(session).error(getErrorMessage(cause)); });
   }
   async function saveField(field: FieldDescription, value: CellValue, startedAt?: number): Promise<boolean> {
-    let handedOver: SavedEdit | null = null;
+    if (!session.isActive()) return false;
+    const patch: Patch = {};
     try {
-      const patch: Patch = {};
       for (const [name, next] of Object.entries(fieldPatch(object, field, value))) {
         if (next !== null && typeof next === "object") {
           if (!next.every((v): v is string => typeof v === "string")) throw new Error("Credit splits belong to deals");
           patch[name] = next;
         } else patch[name] = next;
       }
-      // The list under a quick view shows the edit from now on, in flight until the save answers: confirmed then, or
-      // withdrawn if it fails. Only lists that take provisional edits hear of it before the save is confirmed.
-      const started: SavedEdit = { object, id, values: patch, version: row?.version ?? 0, inFlight: true };
-      handedOver = started;
-      inDialog?.onSaved([], [object], [started], true);
-      const out = await editParty({ write: (args) => writeScoped(args) },
-        { object, id, values: patch, idempotencyKey: crypto.randomUUID(), ...(startedAt !== undefined ? { expectedVersion: startedAt } : {}) });
+    } catch (cause) {
+      void viewerToast(session).error(getErrorMessage(cause));
+      return false;
+    }
+    const started: SavedEdit = { object, id, values: patch, version: row?.version ?? 0, inFlight: true };
+    inDialog?.onSaved([], [object], [started], true);
+    const withdraw = () => inDialog?.onSaved([], [object], [{ ...started, withdrawn: true }], true);
+    let committed = false;
+    let reread: Promise<ViewerOutcome> | undefined;
+    await session.run((client) => editParty({ write: (args) => client.action(api.objects.writeScoped, args) },
+      { object, id, values: patch, idempotencyKey: crypto.randomUUID(), ...(startedAt !== undefined ? { expectedVersion: startedAt } : {}) }),
+    (out) => {
       if (out.status === "conflict") {
-        handedOver = null;
-        inDialog?.onSaved([], [object], [{ ...started, withdrawn: true }], true);
-        await readRow().then(show, () => undefined);
-        void toast.error(`${field.label} wasn't saved: this record changed since you started editing. Press Escape to see the current value, then edit again.`);
-        return false;
+        withdraw();
+        const conflict = (): undefined => {
+          void viewerToast(session).error(`${field.label} wasn't saved: this record changed since you started editing. Press Escape to see the current value, then edit again.`);
+        };
+        reread = session.run(readRow, (read) => { show(read); conflict(); }, conflict);
+        return;
       }
-      if (out.status === "invalid") throw new Error(out.errors.map((e) => e.message).join("; ") || "Invalid value");
-      handedOver = null;
+      if (out.status === "invalid") {
+        withdraw();
+        void viewerToast(session).error(out.errors.map((e) => e.message).join("; ") || "Invalid value");
+        return;
+      }
+      committed = true;
       // Confirmed at the version the save answered, before anything else can fail: the save is committed. A first save
       // of a row nobody worked names the stream it started, which the page and the list under it follow from now on.
       inDialog?.onSaved(out.saves, [object], [{ object, id, values: patch, version: out.version, ...(out.stream ? { stream: out.stream } : {}) }]);
@@ -238,12 +249,12 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
       // Shown at once and at the saved version, so the next edit starts from it; the hot row or a re-read then brings the stored value.
       // `from`: a save that answers at the version the row already showed (the register alone took it) is shown by its values.
       setPending((p) => addPending(p, { id, values, version: out.version, at: performance.now(), from: started.version }));
-      return true;
-    } catch (cause) {
-      if (handedOver) inDialog?.onSaved([], [object], [{ ...handedOver, withdrawn: true }], true);
-      void toast.error(getErrorMessage(cause));
-      return false;
-    }
+    }, (cause) => {
+      withdraw();
+      void viewerToast(session).error(getErrorMessage(cause));
+    });
+    await reread;
+    return committed;
   }
 
   const ctx: Context = {
@@ -396,28 +407,29 @@ function partyRenderers(p: Page, title: { aside?: ReactNode; extra?: ReactNode }
 
 /** Archive the record, or restore it. An archived record leaves lists, search, reports and agents; the toast's Undo brings it back. */
 function ArchiveButton({ page: p, archived, label, disabled, menu }: { menu?: boolean; page: Page; archived: boolean; label: string; disabled: boolean }) {
-  const bulk = useAction(api.records.bulkRegister);
+  const session = useViewerSession();
   const [busy, setBusy] = useState(false);
   async function setArchived(to: boolean) {
+    if (!session.isActive()) return;
     setBusy(true);
-    try {
-      const out = await bulk({ object: p.object, op: to ? "delete" : "restore", ids: [p.id], batchKey: crypto.randomUUID() });
+    let refresh: Promise<void> | undefined;
+    await session.run((client) => client.action(api.records.bulkRegister, {
+      object: p.object, op: to ? "delete" : "restore", ids: [p.id], batchKey: crypto.randomUUID(),
+    }), (out) => {
       const problem = out.results[0]?.result.errors?.[0]?.message;
-      if (problem) void toast.error(problem);
-      else if (to) void toast.success("Archived", { action: { label: "Undo", onClick: () => void setArchived(false) } });
-      else void toast.success("Restored");
-      await p.refresh();
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-    } finally {
-      setBusy(false);
-    }
+      if (problem) void viewerToast(session).error(problem);
+      else if (to) void viewerToast(session).success("Archived", { action: { label: "Undo", onClick: () => void setArchived(false) } });
+      else void viewerToast(session).success("Restored");
+      refresh = p.refresh();
+    }, (cause) => { void viewerToast(session).error(getErrorMessage(cause)); });
+    try { await refresh; } finally { if (session.isActive()) setBusy(false); }
   }
   const Icon = archived ? Archive : Undo2;
   return <RecordActionControl menu={menu} disabled={busy || disabled} onClick={() => void setArchived(archived)} className={btn}><Icon className="h-3 w-3" /> {label}</RecordActionControl>;
 }
 
 function MergeButton({ page: p, label, disabled, menu }: { menu?: boolean; page: Page; label: string; disabled: boolean }) {
+  const session = useViewerSession();
   const router = useRouter();
   const inspection = useRecordInspection();
   function onMerged(survivorId: string, { values, version, loserIds }: Merged) {
@@ -429,7 +441,7 @@ function MergeButton({ page: p, label, disabled, menu }: { menu?: boolean; page:
       return;
     }
     // The survivor's page opens next: it shows the values the merge gave it until its reads have them.
-    rememberSaved([{ object: p.object, id: survivorId, values, version, tag: MERGE_HOLD }]);
+    rememberSaved(session, [{ object: p.object, id: survivorId, values, version, tag: MERGE_HOLD }]);
     if (p.inDialog && inspection) {
       p.inDialog.onSaved([], undefined, undefined, false, { removed });
       inspection.open({ object: p.object, id: survivorId });
@@ -441,7 +453,7 @@ function MergeButton({ page: p, label, disabled, menu }: { menu?: boolean; page:
 /** A company's own reads past its row: its fit, contacts and field history, its activities, and the ICP that scored it. */
 /** The company's own snapshot (fit, score history, citations). `row` is the page's row: an edit replaces it, so the snapshot reads again. */
 function useCompany(id: string, live: boolean, row: unknown) {
-  const get = useAction(api.records.get);
+  const session = useViewerSession();
   const [data, setData] = useState<GetResponse | null | undefined>(undefined);
   const { activities, refresh, moduleActivityUnavailable } = useActivities({ object: "account", id });
   const versions = useQuery(api.icpVersions.list);
@@ -450,9 +462,9 @@ function useCompany(id: string, live: boolean, row: unknown) {
   useEffect(() => {
     if (!live) return;
     let on = true;
-    get({ id }).then((r) => { if (on) setData(r); }, () => { if (on) setData(null); });
+    void session.run((client) => client.action(api.records.get, { id }), (r) => { if (on) setData(r); }, () => { if (on) setData(null); });
     return () => { on = false; };
-  }, [get, id, live, row]);
+  }, [session, id, live, row]);
   const active = versions?.at(-1);
   const icpName = (icpId: string) => icps?.find((i) => i.key === icpId)?.name ?? "an ICP";
   const account = data?.account;

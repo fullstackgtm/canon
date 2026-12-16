@@ -2,15 +2,17 @@
 
 import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
-import { useMutation, useQuery } from "convex/react";
+import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useQuery } from "convex/react";
 import { ArrowLeft, Check, Pencil, Trash2, X } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { DISCOVERY_VERSION } from "../../../convex/lib/consolidate";
 import { LoadingRows } from "@/components/dashboard";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { toast } from "@/lib/toast";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { useCurrentVisit } from "@/lib/use-current-visit";
+import { viewerToast } from "@/lib/viewer-toast";
 import { useUrlState } from "@/lib/url-state";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { LineageView, type Tab } from "./lineage-view";
@@ -29,15 +31,20 @@ function FieldStandard({ notice }: { notice?: (c: Consolidation) => ReactNode })
   const router = useRouter();
   const c = useQuery(api.fieldConsolidations.get, { id: id as Id<"fieldConsolidations"> });
   const [url, setUrl] = useUrlState({ tab: "lineage" });
-  const rediscover = useMutation(api.fieldConsolidations.rediscover);
+  const session = useViewerSession();
+  const current = useCurrentVisit(session, usePathname(), useSearchParams().toString());
   // Columns an older discovery read miss the kinds it skipped (number columns before version 2): read them again once.
   const reread = useRef<string | null>(null);
   const outdated = c && c.stage === "ready" && (c.discoveryVersion ?? 1) < DISCOVERY_VERSION;
   useEffect(() => {
     if (!c || !outdated || reread.current === c._id) return;
     reread.current = c._id;
-    rediscover({ id: c._id, keywords: c.keywords }).catch((error) => toast.error(getErrorMessage(error)));
-  }, [c, outdated, rediscover]);
+    void session.run(
+      (client) => client.mutation(api.fieldConsolidations.rediscover, { id: c._id, keywords: c.keywords }),
+      () => {},
+      (error) => { void viewerToast(session).error(getErrorMessage(error)); },
+    );
+  }, [c, outdated, session]);
 
   if (c === undefined) return <LoadingRows count={4} />;
   if (c === null) {
@@ -61,7 +68,7 @@ function FieldStandard({ notice }: { notice?: (c: Consolidation) => ReactNode })
         <Link href={fieldsHref()} className="mb-2 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
           <ArrowLeft className="h-3.5 w-3.5" /> Fields
         </Link>
-        <FieldName c={c} onDeleted={() => router.replace(fieldsHref())} />
+        <FieldName c={c} onDeleted={() => { if (current()) router.replace(fieldsHref()); }} />
         <nav aria-label="Consolidation views" className="ml-auto flex" role="tablist">
           {TABS.map((t) => (
             <button
@@ -93,23 +100,19 @@ function FieldStandard({ notice }: { notice?: (c: Consolidation) => ReactNode })
 
 /** The field's name with rename and delete. Deleting removes Canon's setup and runs, never anything in the CRM. */
 function FieldName({ c, onDeleted }: { c: Consolidation; onDeleted: () => void }) {
-  const rename = useMutation(api.fieldConsolidations.rename);
-  const remove = useMutation(api.fieldConsolidations.remove);
+  const session = useViewerSession();
   const [draft, setDraft] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const icon = "mb-1.5 inline-flex h-6 w-6 items-center justify-center text-muted-foreground hover:bg-muted hover:text-foreground";
 
-  async function save() {
+  function save() {
     if (draft === null) return;
-    if (draft.trim() && draft.trim() !== c.concept) {
-      try {
-        await rename({ id: c._id, concept: draft });
-      } catch (error) {
-        toast.error(getErrorMessage(error));
-        return;
-      }
-    }
-    setDraft(null);
+    if (!draft.trim() || draft.trim() === c.concept) return setDraft(null);
+    void session.run(
+      (client) => client.mutation(api.fieldConsolidations.rename, { id: c._id, concept: draft }),
+      () => { setDraft(null); },
+      (error) => { void viewerToast(session).error(getErrorMessage(error)); },
+    );
   }
 
   if (draft !== null) {
@@ -118,7 +121,7 @@ function FieldName({ c, onDeleted }: { c: Consolidation; onDeleted: () => void }
         className="mb-1 flex items-center gap-1"
         onSubmit={(event) => {
           event.preventDefault();
-          void save();
+          save();
         }}
       >
         <input
@@ -162,10 +165,8 @@ function FieldName({ c, onDeleted }: { c: Consolidation; onDeleted: () => void }
           description="Removes this Canon field, its value map, previews and run history from Canon. Nothing in your CRM changes: values a run wrote stay, and they can no longer be undone from here."
           confirmLabel="Delete field"
           destructive
-          onConfirm={async () => {
-            await remove({ id: c._id });
-            onDeleted();
-          }}
+          onConfirm={(client) => client.mutation(api.fieldConsolidations.remove, { id: c._id })}
+          onSuccess={onDeleted}
           onClose={() => setConfirming(false)}
         />
       )}

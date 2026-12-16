@@ -4,12 +4,16 @@
  * event (record-context.tsx), with Convex's hooks stubbed by a register that still lists the loser (the projector lags).
  */
 import assert from "node:assert/strict";
+import { recordTransport, recordViewer } from "./helpers/record-viewer.ts";
+import { recentSaved, rememberSaved } from "../src/components/records/remembered-saves.ts";
+import type { ViewerSession } from "../src/lib/viewer-session.ts";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { parseHTML } from "linkedom";
+import { api } from "../convex/_generated/api.js";
 import { listRowsInMemory } from "../convex/lib/objects/listSpec.ts";
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
 
@@ -19,10 +23,25 @@ const events = new EventTarget();
 Object.assign(globalThis, { window, document, IS_REACT_ACT_ENVIRONMENT: true });
 const React = await import("react");
 const { createRoot } = await import("react-dom/client");
+const { ViewerSessionProvider, useViewerSession } = await import("../src/components/shell/viewer-session.ts");
+let session: ViewerSession;
+function useEventOwner() {
+  const current = useViewerSession();
+  React.useLayoutEffect(() => { session = current; }, [current]);
+}
+function viewerFor<Args>(read: (args: Args) => Promise<unknown>) {
+  const client = recordTransport((_ref, args: Args) => read(args));
+  const signal = new AbortController().signal;
+  return function withViewer(children: React.ReactNode) {
+    const props = { viewerKey: "test", client, signal, children };
+    return React.createElement(ViewerSessionProvider, props);
+  };
+}
 const pendingEdits = await import("../src/components/records/pending-edits.ts");
 const hotOverlay = await import("../src/components/records/hot-overlay.ts");
 const related = await import("../src/components/records/use-related-changes.ts");
 const views = await import("../convex/lib/objects/views.ts");
+const operations = await import("../src/components/records/list-operations.ts");
 const require = createRequire(import.meta.url);
 
 /** A component module, transpiled as the app builds it, with the given modules in place of its imports. */
@@ -37,9 +56,10 @@ function load(path: string, stubs: Record<string, unknown>) {
 }
 const empty = () => null;
 const context = load("../src/components/records/record-context.tsx", {
+  "@/components/shell/viewer-session": { useViewerSession },
   "next/link": { default: empty }, "lucide-react": { Eye: empty }, "@/lib/utils": { cn: (...a: unknown[]) => a.join(" ") },
   "./record-target": { recordHref: () => "" }, "./pending-edits": pendingEdits,
-}) as { announceRecordsSaved: (...a: unknown[]) => void; rememberSaved: (edits: unknown[]) => void; recentSaved: (object: string, id: string) => Array<{ version: number; tag?: string }> };
+}) as { announceRecordsSaved: (...a: unknown[]) => void };
 
 /** A company's industry: a filter on it narrows the register. */
 const industries = new Map<string, string>();
@@ -54,8 +74,12 @@ const list = async (q: { filter?: Array<{ field: string; value: unknown }>; limi
   return { rows: ids.slice(from, to).map(row), total: ids.length, nextCursor: to < ids.length ? String(to) : null, projectedThrough: {} };
 };
 type Listed = ReturnType<typeof import("../src/components/records/use-object-list.ts").useObjectList>;
-const listModule = (hooks: object) => load("../src/components/records/use-object-list.ts", {
+const withRegister = viewerFor(list);
+const listModule = (hooks: object, useViewerSnapshot: () => unknown = () => ({ mine: { objects: {} } })) => load("../src/components/records/use-object-list.ts", {
+  "@/components/shell/viewer-session": { useViewerSession },
+  "@/components/shell/viewer-snapshot": { useViewerSnapshot },
   "convex/react": hooks,
+  "./list-operations": operations,
   "../../../convex/_generated/api": { api: { permissions: { mine: "viewer" }, objects: { list: "objects.list", hotRows: "objects.hotRows" } } },
   "../../../convex/lib/objects/views": views,
   "./record-context": context, "./hot-overlay": hotOverlay, "./use-related-changes": related, "@/lib/utils": { getErrorMessage: String },
@@ -64,6 +88,7 @@ const listModule = (hooks: object) => load("../src/components/records/use-object
 const objectList = listModule({ useAction: () => list, useQuery: () => undefined, useQueries: () => ({}) });
 const query = { object: "account", filter: [] };
 function Probe({ out, q = query }: { out: (l: Listed) => void; q?: unknown }) {
+  useEventOwner();
   out(objectList.useObjectList(q));
   return null;
 }
@@ -75,7 +100,7 @@ test("a merge undone from the quick view brings its loser back to the list and i
   const root = createRoot(document.createElement("div") as never);
   // The list refreshes itself on an interval: unmounted whatever happens, so a failing check never holds the run open.
   t.after(() => React.act(async () => { root.unmount(); }));
-  await React.act(async () => { root.render(React.createElement(React.StrictMode, null, React.createElement(Probe, { out }))); });
+  await React.act(async () => { root.render(React.createElement(React.StrictMode, null, withRegister(React.createElement(Probe, { out })))); });
   await React.act(async () => {});
   assert.deepEqual(paints.at(-1), { rows: ["acc_keep", "acc_dup", "acc_next"], total: 3 });
   // The merge answered: its loser leaves the list, and the reload after it still lists the loser.
@@ -84,12 +109,12 @@ test("a merge undone from the quick view brings its loser back to the list and i
   assert.deepEqual(paints.at(-1), { rows: ["acc_keep", "acc_next"], total: 2 });
   // Undone from the quick view before any read dropped the loser: the record page announces what came back.
   const before = paints.length;
-  await React.act(async () => { context.announceRecordsSaved([], undefined, undefined, false, { restored: { object: "account", ids: ["acc_dup"] } }); });
+  await React.act(async () => { context.announceRecordsSaved(session, [], undefined, undefined, false, { restored: { object: "account", ids: ["acc_dup"] } }); });
   assert.deepEqual(paints[before], { rows: ["acc_keep", "acc_dup", "acc_next"], total: 3 });
   assert.deepEqual(paints.at(-1), { rows: ["acc_keep", "acc_dup", "acc_next"], total: 3 });
   // An undo of another object's merge leaves this list's hold alone.
   await React.act(async () => { latest!.hide(["acc_dup"]); });
-  await React.act(async () => { context.announceRecordsSaved([], undefined, undefined, false, { restored: { object: "contact", ids: ["acc_dup"] } }); });
+  await React.act(async () => { context.announceRecordsSaved(session, [], undefined, undefined, false, { restored: { object: "contact", ids: ["acc_dup"] } }); });
   await React.act(async () => {});
   assert.deepEqual(paints.at(-1), { rows: ["acc_keep", "acc_next"], total: 2 });
 });
@@ -101,35 +126,36 @@ test("a merge undone after the register already dropped its loser puts the recor
   const out = (l: Listed) => { latest = l; paints.push({ rows: l.rows?.map((r) => r.id) ?? [], total: l.total }); };
   const root = createRoot(document.createElement("div") as never);
   t.after(() => React.act(async () => { root.unmount(); }));
-  await React.act(async () => { root.render(React.createElement(React.StrictMode, null, React.createElement(Probe, { out }))); });
+  await React.act(async () => { root.render(React.createElement(React.StrictMode, null, withRegister(React.createElement(Probe, { out })))); });
   await React.act(async () => {});
   await React.act(async () => { latest!.hide(["acc_dup"]); });
   // The projector hid the loser, and a reload saw it: the removal retires.
   register = ["acc_keep", "acc_next"];
-  await React.act(async () => { context.announceRecordsSaved([], ["account"]); });
+  await React.act(async () => { context.announceRecordsSaved(session, [], ["account"]); });
   await React.act(async () => {});
   assert.deepEqual(paints.at(-1), { rows: ["acc_keep", "acc_next"], total: 2 });
   // Undone: the reload after it still trails the projector, which has not listed the loser again.
   const before = paints.length;
-  await React.act(async () => { context.announceRecordsSaved([], undefined, undefined, false, { restored: { object: "account", ids: ["acc_dup"] } }); });
+  await React.act(async () => { context.announceRecordsSaved(session, [], undefined, undefined, false, { restored: { object: "account", ids: ["acc_dup"] } }); });
   await React.act(async () => {});
   assert.deepEqual(paints[before], { rows: ["acc_keep", "acc_dup", "acc_next"], total: 3 });
   assert.deepEqual(paints.at(-1), { rows: ["acc_keep", "acc_dup", "acc_next"], total: 3 });
   // The register lists it again: the read stands, the count with it.
   register = ["acc_keep", "acc_dup", "acc_next"];
-  await React.act(async () => { context.announceRecordsSaved([], ["account"]); });
+  await React.act(async () => { context.announceRecordsSaved(session, [], ["account"]); });
   await React.act(async () => {});
   assert.deepEqual(paints.at(-1), { rows: ["acc_keep", "acc_dup", "acc_next"], total: 3 });
 });
 
 test("a merge's values remembered for the survivor's page keep their version and tag, and the page that opens takes them once", () => {
-  context.rememberSaved([{ object: "account", id: "acc_keep", values: { industry: "Fintech" }, version: 4, tag: "merge" }]);
+  const { session: origin } = recordViewer();
+  rememberSaved(origin, [{ object: "account", id: "acc_keep", values: { industry: "Fintech" }, version: 4, tag: "merge" }]);
   // The module ran in its own realm: its arrays are compared as JSON.
   const plain = (x: unknown) => JSON.parse(JSON.stringify(x));
-  assert.deepEqual(plain(context.recentSaved("account", "acc_other")), []);
-  const taken = context.recentSaved("account", "acc_keep");
+  assert.deepEqual(plain(recentSaved(origin, "account", "acc_other")), []);
+  const taken = recentSaved(origin, "account", "acc_keep");
   assert.deepEqual(plain(taken.map((e) => [e.version, e.tag])), [[4, "merge"]]);
-  assert.deepEqual(plain(context.recentSaved("account", "acc_keep")), []);
+  assert.deepEqual(plain(recentSaved(origin, "account", "acc_keep")), []);
 });
 
 test("an undo while the list still shows the loser's row, then a read from after the projector hid it: the row stays, with the total", async (t) => {
@@ -139,18 +165,18 @@ test("an undo while the list still shows the loser's row, then a read from after
   const out = (l: Listed) => { latest = l; paints.push({ rows: l.rows?.map((r) => r.id) ?? [], total: l.total }); };
   const root = createRoot(document.createElement("div") as never);
   t.after(() => React.act(async () => { root.unmount(); }));
-  await React.act(async () => { root.render(React.createElement(React.StrictMode, null, React.createElement(Probe, { out }))); });
+  await React.act(async () => { root.render(React.createElement(React.StrictMode, null, withRegister(React.createElement(Probe, { out })))); });
   await React.act(async () => {});
   await React.act(async () => { latest!.hide(["acc_dup"]); });
   // Undone while the last read still lists the loser; the next read comes from after the projector hid it, before it
   // restored it.
   register = ["acc_keep", "acc_next"];
-  await React.act(async () => { context.announceRecordsSaved([], undefined, undefined, false, { restored: { object: "account", ids: ["acc_dup"] } }); });
+  await React.act(async () => { context.announceRecordsSaved(session, [], undefined, undefined, false, { restored: { object: "account", ids: ["acc_dup"] } }); });
   await React.act(async () => {});
   assert.deepEqual(paints.at(-1), { rows: ["acc_keep", "acc_dup", "acc_next"], total: 3 });
   assert.ok(paints.every((p, i) => i < 3 || p.rows.includes("acc_dup") || p.total === 2), JSON.stringify(paints));
   register = ["acc_keep", "acc_dup", "acc_next"];
-  await React.act(async () => { context.announceRecordsSaved([], ["account"]); });
+  await React.act(async () => { context.announceRecordsSaved(session, [], ["account"]); });
   await React.act(async () => {});
   assert.deepEqual(paints.at(-1), { rows: ["acc_keep", "acc_dup", "acc_next"], total: 3 });
 });
@@ -165,7 +191,7 @@ test("a merge's hold does not follow the list to another filter: an undo there a
   const out = (l: Listed) => { latest = l; paints.push({ rows: l.rows?.map((r) => r.id) ?? [], total: l.total }); };
   const root = createRoot(document.createElement("div") as never);
   t.after(() => React.act(async () => { root.unmount(); }));
-  const render = (q: unknown) => React.act(async () => { root.render(React.createElement(React.StrictMode, null, React.createElement(Probe, { out, q }))); });
+  const render = (q: unknown) => React.act(async () => { root.render(React.createElement(React.StrictMode, null, withRegister(React.createElement(Probe, { out, q })))); });
   await render(query);
   await React.act(async () => {});
   await React.act(async () => { latest!.hide(["acc_dup"]); });
@@ -174,7 +200,7 @@ test("a merge's hold does not follow the list to another filter: an undo there a
   await render({ object: "account", filter: [{ field: "industry", op: "eq", value: "Fintech" }] });
   await React.act(async () => {});
   assert.deepEqual(paints.at(-1), { rows: ["acc_f1", "acc_f2"], total: 2 });
-  await React.act(async () => { context.announceRecordsSaved([], undefined, undefined, false, { restored: { object: "account", ids: ["acc_dup"] } }); });
+  await React.act(async () => { context.announceRecordsSaved(session, [], undefined, undefined, false, { restored: { object: "account", ids: ["acc_dup"] } }); });
   await React.act(async () => {});
   assert.ok(paints.every((p) => !p.rows.includes("acc_dup") || p.rows.includes("acc_keep")), JSON.stringify(paints.slice(-4)));
   assert.deepEqual(paints.at(-1), { rows: ["acc_f1", "acc_f2"], total: 2 });
@@ -188,19 +214,19 @@ test("a merge of rows past the first page is not put back on the first page by a
   const out = (l: Listed) => { latest = l; paints.push({ rows: l.rows?.map((r) => r.id) ?? [], total: l.total }); };
   const root = createRoot(document.createElement("div") as never);
   t.after(() => React.act(async () => { root.unmount(); }));
-  await React.act(async () => { root.render(React.createElement(React.StrictMode, null, React.createElement(Probe, { out }))); });
+  await React.act(async () => { root.render(React.createElement(React.StrictMode, null, withRegister(React.createElement(Probe, { out })))); });
   await React.act(async () => {});
   await React.act(async () => { await latest!.loadMore(); });
   assert.equal(paints.at(-1)!.rows.length, 100);
   // Row 60 merged into row 59; the reload after the merge resets the list to its first page.
   await React.act(async () => { latest!.hide(["acc_060"]); });
   register = register.filter((id) => id !== "acc_060");
-  await React.act(async () => { context.announceRecordsSaved([], ["account"]); });
+  await React.act(async () => { context.announceRecordsSaved(session, [], ["account"]); });
   await React.act(async () => {});
   assert.deepEqual([paints.at(-1)!.rows.length, paints.at(-1)!.total], [50, 119]);
   // Undone; the projector puts it back on page two.
   register = Array.from({ length: 120 }, (_, i) => `acc_${String(i).padStart(3, "0")}`);
-  await React.act(async () => { context.announceRecordsSaved([], undefined, undefined, false, { restored: { object: "account", ids: ["acc_060"] } }); });
+  await React.act(async () => { context.announceRecordsSaved(session, [], undefined, undefined, false, { restored: { object: "account", ids: ["acc_060"] } }); });
   await React.act(async () => {});
   const last = paints.at(-1)!;
   assert.deepEqual([last.rows.length, last.total, last.rows.includes("acc_060")], [50, 120, false]);
@@ -214,10 +240,10 @@ test("a merge made in a quick view over the list takes its losers off the list a
   const out = (l: Listed) => { paints.push({ rows: l.rows?.map((r) => r.id) ?? [], total: l.total }); };
   const root = createRoot(document.createElement("div") as never);
   t.after(() => React.act(async () => { root.unmount(); }));
-  await React.act(async () => { root.render(React.createElement(React.StrictMode, null, React.createElement(Probe, { out }))); });
+  await React.act(async () => { root.render(React.createElement(React.StrictMode, null, withRegister(React.createElement(Probe, { out })))); });
   await React.act(async () => {});
   const before = paints.length;
-  await React.act(async () => { context.announceRecordsSaved([], undefined, undefined, false, { removed: { object: "account", ids: ["acc_dup"] } }); });
+  await React.act(async () => { context.announceRecordsSaved(session, [], undefined, undefined, false, { removed: { object: "account", ids: ["acc_dup"] } }); });
   assert.deepEqual(paints[before], { rows: ["acc_keep", "acc_next"], total: 2 });
 });
 
@@ -233,10 +259,13 @@ async function dealList(read: (args: { cursor?: string; limit: number }) => Prom
       };
     },
   };
-  const { useObjectList } = listModule({ useAction: () => read, useQuery, useQueries });
+  const withDeals = viewerFor(read);
+  const useDealViewer = () => ({ mine: useQuery(api.permissions.mine) });
+  const { useObjectList } = listModule({ useAction: () => read, useQuery, useQueries }, useDealViewer);
   const root = createRoot(document.createElement("div") as never);
   const paints: Listed[] = [];
   function Deals({ q }: { q: unknown }) {
+    useEventOwner();
     const listed = useObjectList(q, { watch });
     React.useLayoutEffect(() => { paints.push(listed); });
     return null;
@@ -245,7 +274,7 @@ async function dealList(read: (args: { cursor?: string; limit: number }) => Prom
     get list() { return paints.at(-1)!; },
     viewer, paints,
     render: (q: unknown) => React.act(async () => {
-      root.render(React.createElement(ConvexProvider, { client: client as never }, React.createElement(Deals, { q })));
+      root.render(React.createElement(ConvexProvider, { client: client as never }, withDeals(React.createElement(Deals, { q }))));
     }),
     update: () => React.act(async () => { for (const fn of listeners) fn(); }),
     more: () => React.act(async () => { await paints.at(-1)!.loadMore(); }),
@@ -274,7 +303,7 @@ test("a reassigned deal leaves the list as soon as its live read is denied", asy
   await React.act(async () => { mounted.list.hide(["removed"]); });
   live = [null, hot[1]];
   await mounted.update();
-  await React.act(async () => { context.announceRecordsSaved([], undefined, undefined, false, { restored: { object: "deal", ids: ["removed"] } }); });
+  await React.act(async () => { context.announceRecordsSaved(session, [], undefined, undefined, false, { restored: { object: "deal", ids: ["removed"] } }); });
   assert.deepEqual(state(), { ids: ["kept"], total: 1 });
   live = undefined;
   await mounted.update();

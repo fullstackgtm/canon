@@ -1,5 +1,6 @@
 import { recordSummary, tabs } from "./helpers/layout-tabs.ts";
 import assert from "node:assert/strict";
+import { recordViewer } from "./helpers/record-viewer.ts";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
@@ -50,7 +51,8 @@ function render(object: string, status = "active", inDialog = false, recipe: rec
     "./record-summary": recordSummary,
     "./record-blocks": { RecordBlocks: ({ children }: { children: (renderers: object) => ReactNode }) => children({}) },
     "./dropdown-menu": {},
-    "@/components/dashboard": {}, "@/components/ui/dialog": {}, "@/lib/toast": {},
+    "@/components/dashboard": {}, "@/components/ui/dialog": {}, "@/lib/viewer-toast": {},
+    "@/components/shell/viewer-session": recordViewer(), "./list-operations": {},
     "@/lib/utils": { cn: (...v: unknown[]) => v.filter(Boolean).join(" ") },
     "./fields": {}, "@/components/research/ai-cell": {},
     "@/components/crm/signals-ui": { DealTimeline: empty, LeadTimeline: empty },

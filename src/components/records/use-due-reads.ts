@@ -12,14 +12,17 @@
  *   another key, or unmounted, is dropped.
  */
 import { useEffect, useLayoutEffect, useRef } from "react";
+import type { ViewerClient } from "@/lib/viewer-session";
+import { useViewerSession } from "../shell/viewer-session.ts";
 
 export function useDueReads<V>(
   due: number | null,
   key: string,
-  read: () => Promise<V>,
+  read: (client: ViewerClient) => Promise<V>,
   onRead: (value: V, now: number) => void,
   onFail: (now: number) => void,
 ): void {
+  const session = useViewerSession();
   const mounted = useMounted();
   const latest = useRef({ read, onRead, onFail, key });
   useLayoutEffect(() => { latest.current = { read, onRead, onFail, key }; });
@@ -28,13 +31,14 @@ export function useDueReads<V>(
     const timer = setTimeout(() => {
       const now = () => Math.max(performance.now(), due);
       const current = () => mounted.current && latest.current.key === key;
-      latest.current.read().then(
+      if (!current()) return;
+      void session.run(latest.current.read,
         (value) => { if (current()) latest.current.onRead(value, now()); },
         () => { if (current()) latest.current.onFail(now()); },
       );
     }, Math.ceil(Math.max(0, due - performance.now())));
     return () => clearTimeout(timer);
-  }, [due, key, mounted]);
+  }, [session, due, key, mounted]);
 }
 
 /** Whether the component is mounted now: set on every mount, so a Strict Mode remount counts. For an action's answer that lands after a click. */

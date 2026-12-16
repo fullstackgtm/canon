@@ -1,13 +1,15 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+
 /** The pieces every record page shares: its frame, its field groups and its history. */
 import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { useAction, usePaginatedQuery, useQuery } from "convex/react";
+import { usePaginatedQuery, useQuery } from "convex/react";
 import { ArrowLeft, ArrowUpRight, Undo2 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
-import { toast } from "@/lib/toast";
+import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { formatValue, type CellValue, type FieldDescription, type TeamMember } from "./fields";
 import { recordHref, recordListOf } from "./record-target";
@@ -89,7 +91,7 @@ function describeEntry(entry: HistoryEntry, fields: readonly FieldDescription[],
 /** Undo on a merge's history entry, while the merge stands and the person may undo it. */
 function UndoMerge({ mergeId, onUndone }: { mergeId: string; onUndone?: (restored: Restored) => void }) {
   const merge = useQuery(api.recordMerges.get, { mergeId });
-  const undo = useAction(api.recordMerges.undo);
+  const session = useViewerSession();
   // Busy from the click until the merge reads as undone: the undo answers at commit, a moment before the page's live
   // reads (this merge, the record's row) bring it, and the button must not offer it again meanwhile.
   const [busy, setBusy] = useState(false);
@@ -101,15 +103,14 @@ function UndoMerge({ mergeId, onUndone }: { mergeId: string; onUndone?: (restore
       type="button" disabled={busy} className={cn(btn, "mt-1")}
       onClick={async () => {
         setBusy(true);
-        try {
-          const out = await undo({ mergeId });
-          void toast.success(out.kept.length ? `Merge undone. Kept the later change to ${out.kept.join(", ")}.` : "Merge undone");
+        await session.run((client) => client.action(api.recordMerges.undo, { mergeId }), (out) => {
+          void viewerToast(session).success(out.kept.length ? `Merge undone. Kept the later change to ${out.kept.join(", ")}.` : "Merge undone");
           // The records it brought back, for a list under a quick view that held them off when the merge answered.
           onUndone?.({ object: merge.object, ids: merge.losers.map((l) => l.recordId) });
-        } catch (cause) {
+        }, (cause) => {
           setBusy(false);
-          void toast.error(getErrorMessage(cause));
-        }
+          void viewerToast(session).error(getErrorMessage(cause));
+        });
       }}
     >
       <Undo2 className="h-3 w-3" /> {busy ? "Undoing…" : "Undo merge"}
@@ -133,16 +134,16 @@ type HistoryPages = { results: HistoryEntry[]; status: "LoadingFirstPage" | "Can
  */
 function useHistory(streamId: Id<"canonEntities">, scoped: boolean, refresh: unknown): HistoryPages {
   const live = usePaginatedQuery(api.objects.history, scoped ? "skip" : { streamId }, { initialNumItems: 25 });
-  const read = useAction(api.objects.historyScoped);
+  const session = useViewerSession();
   const [state, setState] = useState<{ streamId: string; page: HistoryEntry[]; cursor: string; done: boolean; loading: boolean }>();
   useEffect(() => {
     if (!scoped) return;
     let on = true;
-    read({ streamId, paginationOpts: { numItems: 25, cursor: null } })
-      .then((r) => { if (on) setState({ streamId, page: r.page as HistoryEntry[], cursor: r.continueCursor, done: r.isDone, loading: false }); })
-      .catch((cause: unknown) => console.warn("History:", cause));
+    void session.run((client) => client.action(api.objects.historyScoped, { streamId, paginationOpts: { numItems: 25, cursor: null } }), (r) => {
+      if (on) setState({ streamId, page: r.page as HistoryEntry[], cursor: r.continueCursor, done: r.isDone, loading: false });
+    }, (cause) => { if (on) console.warn("History:", cause); });
     return () => { on = false; };
-  }, [scoped, streamId, read, refresh]);
+  }, [scoped, streamId, session, refresh]);
   if (!scoped) return { results: live.results as HistoryEntry[], status: live.status, loadMore: live.loadMore };
   const mine = state?.streamId === streamId ? state : undefined;
   return {
@@ -151,9 +152,9 @@ function useHistory(streamId: Id<"canonEntities">, scoped: boolean, refresh: unk
     loadMore: (n) => {
       if (!mine || mine.done || mine.loading) return;
       setState({ ...mine, loading: true });
-      read({ streamId, paginationOpts: { numItems: n, cursor: mine.cursor } })
-        .then((r) => setState((cur) => (cur?.streamId === streamId ? { ...cur, page: [...cur.page, ...(r.page as HistoryEntry[])], cursor: r.continueCursor, done: r.isDone, loading: false } : cur)))
-        .catch((cause: unknown) => console.warn("History:", cause));
+      void session.run((client) => client.action(api.objects.historyScoped, { streamId, paginationOpts: { numItems: n, cursor: mine.cursor } }), (r) => {
+        setState((cur) => (cur?.streamId === streamId ? { ...cur, page: [...cur.page, ...(r.page as HistoryEntry[])], cursor: r.continueCursor, done: r.isDone, loading: false } : cur));
+      }, (cause) => { console.warn("History:", cause); });
     },
   };
 }

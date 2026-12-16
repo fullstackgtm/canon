@@ -1,15 +1,17 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+import type { ViewerClient } from "@/lib/viewer-session";
+
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useAction, useMutation } from "convex/react";
 import { Download, Send } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import type { ViewFilter } from "../../../modules/kernel/reportValidators";
 import { relatedPeopleField } from "../../../convex/lib/objects/peopleFilters";
-import { toast } from "@/lib/toast";
+import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 
 const btn = "inline-flex items-center gap-1 border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
@@ -20,8 +22,7 @@ export function downloadCsv(filename: string, csv: string) {
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;
-  link.click();
-  URL.revokeObjectURL(url);
+  try { link.click(); } finally { URL.revokeObjectURL(url); }
 }
 
 import type { RelatedCondition } from "../../../convex/lib/objects/validators";
@@ -32,22 +33,22 @@ type EditingAudience = { canEdit?: boolean; related?: RelatedCondition[]; _id: I
 export function ContactAudienceActions({ filter, viewId, audience, onDoneEditing }: { filter: ViewFilter[]; viewId?: Id<"savedViews">; audience: EditingAudience | null; onDoneEditing: () => void }) {
   const editing = audience?.canEdit === false ? null : audience;
   const canSave = !filter.some((f) => relatedPeopleField(f.field));
-  const exportCsv = useAction(api.audienceActions.exportViewCsv);
-  const create = useMutation(api.audiences.create);
-  const update = useMutation(api.audiences.update);
+  const session = useViewerSession();
   const router = useRouter();
   const [name, setName] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  async function run(work: () => Promise<void>) {
+  function run<T>(work: (client: ViewerClient) => Promise<T>, publish: (value: T) => undefined) {
+    if (!session.isActive()) return;
     setBusy(true);
-    try {
-      await work();
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-    } finally {
+    function fail(cause: unknown): undefined {
       setBusy(false);
+      void viewerToast(session).error(getErrorMessage(cause));
     }
+    void session.run(work, (value) => {
+      setBusy(false);
+      try { publish(value); } catch (cause) { fail(cause); }
+    }, fail);
   }
 
   return (
@@ -56,11 +57,13 @@ export function ContactAudienceActions({ filter, viewId, audience, onDoneEditing
         type="button"
         disabled={busy}
         className={btn}
-        onClick={() => void run(async () => {
-          const { csv, count } = await exportCsv({ filter, ...(audience?.related ? { related: audience.related } : {}) });
-          downloadCsv("contacts.csv", csv);
-          void toast.success(`Exported ${count} contacts`);
-        })}
+        onClick={() => run(
+          (client) => client.action(api.audienceActions.exportViewCsv, { filter, ...(audience?.related ? { related: audience.related } : {}) }),
+          ({ csv, count }) => {
+            downloadCsv("contacts.csv", csv);
+            void viewerToast(session).success(`Exported ${count} contacts`);
+          },
+        )}
       >
         <Download className="h-3 w-3" /> Export CSV
       </button>
@@ -71,9 +74,8 @@ export function ContactAudienceActions({ filter, viewId, audience, onDoneEditing
             type="button"
             disabled={busy}
             className={cn(btn, "bg-primary text-primary-foreground hover:bg-primary/85")}
-            onClick={() => void run(async () => {
-              await update({ audienceId: editing._id, filter });
-              void toast.success(`Updated ${editing.name}`);
+            onClick={() => run((client) => client.mutation(api.audiences.update, { audienceId: editing._id, filter }), () => {
+              void viewerToast(session).success(`Updated ${editing.name}`);
               router.push(`/dashboard/audiences?audience=${editing._id}`);
             })}
           >
@@ -89,10 +91,11 @@ export function ContactAudienceActions({ filter, viewId, audience, onDoneEditing
           className="flex items-center gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            void run(async () => {
-              await create({ name, filter, ...(audience?.related ? { related: audience.related } : {}), ...(viewId ? { viewId } : {}) });
+            run((client) => client.mutation(api.audiences.create, {
+              name, filter, ...(audience?.related ? { related: audience.related } : {}), ...(viewId ? { viewId } : {}),
+            }), () => {
               setName(null);
-              void toast.success("Audience saved. Export or push it from Audiences.");
+              void viewerToast(session).success("Audience saved. Export or push it from Audiences.");
             });
           }}
         >

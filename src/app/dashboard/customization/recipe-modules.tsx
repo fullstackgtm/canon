@@ -1,13 +1,18 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+import type { ViewerClient } from "@/lib/viewer-session";
+import { installCanonModule } from "@/lib/module-operations";
+import { moduleViewerState } from "@/lib/module-viewer-state";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { ArrowUpCircle, ChevronRight, Trash2 } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
-import { toast } from "@/lib/toast";
+import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 
 type Preview = FunctionReturnType<typeof api.modules.previewInstall>;
@@ -40,40 +45,39 @@ const recordGrants = (names: readonly string[]) =>
  */
 export function InstalledModules(props: InstalledProps) {
   const view = useQuery(api.modules.installed);
-  const me = useQuery(api.users.me);
-  if (!view || !me) return <div className="h-14 animate-pulse border border-border bg-muted/40" />;
+  const { me } = useViewerSnapshot();
+  if (!view) return <div className="h-14 animate-pulse border border-border bg-muted/40" />;
   return <ModuleList key={`${me.orgId}:${me._id}:${view.canEdit}`} view={view} {...props} />;
 }
 
 function ModuleList({ view, onInstall, onBrowse }: InstalledProps & { view: InstalledView }) {
   const catalog = useQuery(api.modules.examples);
-  const setEnabled = useMutation(api.modules.setEnabled);
-  const uninstall = useMutation(api.modules.uninstall);
-  const cancelUpgrade = useMutation(api.modules.cancelUpgrade);
+  const session = useViewerSession();
   const grants = useQuery(api.moduleGrants.list);
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   useLayoutEffect(() => () => { pending.current = false; }, []);
 
-  async function run(change: () => Promise<unknown>, done: string) {
-    if (pending.current) return;
+  async function run(change: (client: ViewerClient) => Promise<unknown>, done: string) {
+    if (pending.current || !view.canEdit || !session.isActive()) return;
     pending.current = true;
     setBusy(true);
     try {
-      await change();
-      if (pending.current) toast.success(done);
-    } catch (error) {
-      if (!pending.current) return;
-      const message = getErrorMessage(error);
-      toast.error(message.includes("Module activity publication is retaining this source.")
-        ? "This module is still updating. Try again in a moment."
-        : message);
+      await session.run(change, () => {
+        if (pending.current) void viewerToast(session).success(done);
+      }, (error) => {
+        if (!pending.current) return;
+        const message = getErrorMessage(error);
+        void viewerToast(session).error(message.includes("Module activity publication is retaining this source.")
+          ? "This module is still updating. Try again in a moment."
+          : message);
+      });
     } finally {
       pending.current = false;
       setBusy(false);
     }
   }
-  const toggle = (m: Installed) => void run(() => setEnabled({ moduleId: m.moduleId, enabled: !m.enabled }), m.enabled ? `${m.title} turned off` : `${m.title} turned on`);
+  const toggle = (m: Installed) => void run((client) => client.mutation(api.modules.setEnabled, { moduleId: m.moduleId, enabled: !m.enabled }), m.enabled ? `${m.title} turned off` : `${m.title} turned on`);
 
   if (!view.modules.length) {
     return (
@@ -88,8 +92,8 @@ function ModuleList({ view, onInstall, onBrowse }: InstalledProps & { view: Inst
       {view.modules.map((m) => (
         <ModuleRow key={m.moduleId} m={m} status={moduleStatus(m, catalog?.examples ?? [])} canEdit={view.canEdit} busy={busy} onInstall={onInstall} onToggle={() => toggle(m)}
           grants={grants?.modules.filter((g) => g.moduleId === m.moduleId).map((g) => <GrantsLine key={g.moduleId} moduleId={g.moduleId} operations={g.operations} canManage={grants.canManage} signingReady={grants.signingReady} maxDays={grants.maxDays} />)}
-          onCancelUpgrade={() => void run(() => cancelUpgrade({ moduleId: m.moduleId }), "Upgrade cancelled")}
-          onUninstall={() => void run(() => uninstall({ moduleId: m.moduleId }), `${m.title} uninstalled`)} />
+          onCancelUpgrade={() => void run((client) => client.mutation(api.modules.cancelUpgrade, { moduleId: m.moduleId }), "Upgrade cancelled")}
+          onUninstall={() => void run((client) => client.mutation(api.modules.uninstall, { moduleId: m.moduleId }), `${m.title} uninstalled`)} />
       ))}
     </ul>
   );
@@ -179,51 +183,40 @@ function ModuleRow({ m, status: { fromCanon, update }, canEdit, busy, grants, on
   );
 }
 
-const READINESS_TTL_MS = 60_000;
-let readinessCache: { key: string; at: number; modules: Record<string, Readiness> } | null = null;
-
 /**
  * The modules Canon ships (docs/modules.md, "Modules Canon ships"), to browse: installed in one click with no
  * GitHub, and upgraded on the install screen once Canon ships a newer build.
  */
 export function CanonModules({ onUpgrade, builtIn }: { onUpgrade: (source: string) => void; builtIn?: (stage: StageId) => ReactNode }) {
   const view = useQuery(api.modules.examples);
-  const previewInstall = useAction(api.modules.previewInstall);
-  const install = useAction(api.modules.install);
-  const readinessOf = useAction(api.modules.readiness);
+  const session = useViewerSession();
+  const state = moduleViewerState(session);
   const [busy, setBusy] = useState<string | null>(null);
   // Stages start collapsed: defer the workspace-wide readiness count until someone opens a stage, and reuse a recent
   // answer across tab switches so opening Customization doesn't fire dozens of aggregates before any tile is shown.
   const [expanded, setExpanded] = useState(false);
-  const [readiness, setReadiness] = useState<Record<string, Readiness> | null | undefined>(undefined);
+  const [answer, setReadiness] = useState<{ key: string; modules: Record<string, Readiness> | null }>();
   const installedKey = view ? `${view.orgId}:${view.examples.map((x) => (x.installed ? `${x.slug}@${x.installed.version}` : "")).join(",")}` : undefined;
   useEffect(() => {
     if (!expanded || installedKey === undefined) return;
-    if (readinessCache && readinessCache.key === installedKey && Date.now() - readinessCache.at < READINESS_TTL_MS) {
-      setReadiness(readinessCache.modules);
-      return;
-    }
     let live = true;
-    readinessOf({}).then(
-      (r) => {
-        readinessCache = { key: installedKey, at: Date.now(), modules: r.modules };
-        if (live) setReadiness(r.modules);
-      },
-      () => { if (live) setReadiness(null); },
-    );
+    void state.loadReadiness(installedKey, (modules) => {
+      if (live) setReadiness({ key: installedKey, modules });
+    }, () => { if (live) setReadiness({ key: installedKey, modules: null }); });
     return () => { live = false; };
-  }, [expanded, installedKey, readinessOf]);
+  }, [expanded, installedKey, state]);
+  const readiness = answer && answer.key === installedKey ? answer.modules : undefined;
   if (!view) return <div className="h-40 animate-pulse border border-border bg-muted/40" />;
 
   async function installNow(source: string) {
+    if (!session.isActive() || busy !== null) return;
     setBusy(source);
     try {
-      const p = await previewInstall({ source });
-      // Data kept from an uninstall is upgraded in place: its new reads and drops are approved on the install screen.
-      if (p.upgrade) { onUpgrade(source); return; }
-      await install({ source: p.source, sha: p.pinned.sha, manifestHash: p.manifestHash });
-      toast.success(`${p.title} installed. Turn it on to add it to the nav.`);
-    } catch (e) { toast.error(getErrorMessage(e)); } finally { setBusy(null); }
+      await installCanonModule(session, source, (out) => {
+        if (out.kind === "upgrade") onUpgrade(out.source);
+        else void viewerToast(session).success(`${out.title} installed. Turn it on to add it to the nav.`);
+      }, (e) => { void viewerToast(session).error(getErrorMessage(e)); });
+    } finally { setBusy(null); }
   }
 
   // Heaviest first, so the dense grid packs the large and medium tiles above the small ones.
@@ -405,12 +398,14 @@ type Grants = NonNullable<FunctionReturnType<typeof api.moduleGrants.list>>["mod
  * and how much of it ran today. An admin allows it for the longest a grant lasts, or revokes it.
  */
 function GrantsLine({ moduleId, operations, canManage, signingReady, maxDays }: { moduleId: string; operations: Grants; canManage: boolean; signingReady: boolean; maxDays: number }) {
-  const create = useMutation(api.moduleGrants.create);
-  const revoke = useMutation(api.moduleGrants.revoke);
+  const session = useViewerSession();
   const [busy, setBusy] = useState(false);
-  async function run(change: () => Promise<unknown>, done: string) {
+  async function run(change: (client: ViewerClient) => Promise<unknown>, done: string) {
+    if (!session.isActive() || !canManage || !signingReady || busy) return;
     setBusy(true);
-    try { await change(); toast.success(done); } catch (e) { toast.error(getErrorMessage(e)); } finally { setBusy(false); }
+    try {
+      await session.run(change, () => { void viewerToast(session).success(done); }, (e) => { void viewerToast(session).error(getErrorMessage(e)); });
+    } finally { setBusy(false); }
   }
   return (
     <div className="space-y-0.5 text-xs">
@@ -424,8 +419,8 @@ function GrantsLine({ moduleId, operations, canManage, signingReady, maxDays }: 
               : <>: each time on Patch plans{last ? ` (last grant ${last.stateLabel.toLowerCase()})` : ""}</>}
             {canManage && !signingReady && <span className="ml-2">Grants can&apos;t be signed on this deployment yet: its encryption key isn&apos;t configured.</span>}
             {canManage && signingReady && (live
-              ? <button type="button" className="ml-2 underline" disabled={busy} onClick={() => void run(() => revoke({ grantId: live.id }), "Grant revoked")}>Revoke</button>
-              : <button type="button" className="ml-2 underline" disabled={busy} onClick={() => void run(() => create({ moduleId, operation: o.operation, days: maxDays }), `Allowed for ${maxDays} days`)}>Allow without asking for {maxDays} days</button>)}
+              ? <button type="button" className="ml-2 underline" disabled={busy} onClick={() => void run((client) => client.mutation(api.moduleGrants.revoke, { grantId: live.id }), "Grant revoked")}>Revoke</button>
+              : <button type="button" className="ml-2 underline" disabled={busy} onClick={() => void run((client) => client.mutation(api.moduleGrants.create, { moduleId, operation: o.operation, days: maxDays }), `Allowed for ${maxDays} days`)}>Allow without asking for {maxDays} days</button>)}
           </p>
         );
       })}
@@ -439,10 +434,7 @@ function GrantsLine({ moduleId, operations, canManage, signingReady, maxDays }: 
  * needs ticking.
  */
 export function InstallModuleSheet({ initial, development = false, onClose }: { initial: string; development?: boolean; onClose: () => void }) {
-  const previewInstall = useAction(api.modules.previewInstall);
-  const install = useAction(api.modules.install);
-  const previewDevelopment = useAction(api.modules.previewDevelopment);
-  const installDevelopment = useAction(api.modules.installDevelopment);
+  const session = useViewerSession();
   const [source, setSource] = useState(initial);
   const [drop, setDrop] = useState<string[]>([]);
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -450,25 +442,51 @@ export function InstallModuleSheet({ initial, development = false, onClose }: { 
   const [busy, setBusy] = useState(false);
   // A development install's files, read from the admin's own machine.
   const [files, setFiles] = useState<{ manifest?: string; bundle?: string }>({});
+  const selections = useRef({ manifest: 0, bundle: 0 });
+  const [reading, setReading] = useState({ manifest: false, bundle: false });
+  const readingFiles = reading.manifest || reading.bundle;
+  function selectFile(field: "manifest" | "bundle", file?: File) {
+    if (!session.isActive() || busy) return;
+    const request = ++selections.current[field];
+    setPreview(null); setDrop([]); setError(null);
+    setFiles((old) => ({ ...old, [field]: undefined }));
+    setReading((old) => ({ ...old, [field]: !!file }));
+    if (!file) return;
+    void session.run((client) => client.step(() => file.text()), (text) => {
+      if (request === selections.current[field]) setFiles((old) => ({ ...old, [field]: text }));
+    }, (e) => {
+      if (request === selections.current[field]) setError(getErrorMessage(e));
+    }).finally(() => {
+      if (request === selections.current[field]) setReading((old) => ({ ...old, [field]: false }));
+    });
+  }
   const imports = preview?.imports ?? [];
   // One of Canon's own modules (canon:<slug>, from Browse or an Update button) isn't a GitHub install to the person.
   const canon = source.trim().startsWith("canon:");
 
   async function onPreview() {
+    if (!session.isActive() || busy || readingFiles) return;
     setBusy(true); setError(null); setPreview(null); setDrop([]);
-    try { setPreview(development ? await previewDevelopment({ manifest: files.manifest ?? "", ...(files.bundle ? { bundle: files.bundle } : {}) }) : await previewInstall({ source })); }
-    catch (e) { setError(getErrorMessage(e)); } finally { setBusy(false); }
+    try {
+      await session.run((client) => development
+        ? client.action(api.modules.previewDevelopment, { manifest: files.manifest ?? "", ...(files.bundle ? { bundle: files.bundle } : {}) })
+        : client.action(api.modules.previewInstall, { source }),
+      (next) => { setPreview(next); }, (e) => { setError(getErrorMessage(e)); });
+    } finally { setBusy(false); }
   }
   async function onInstall(p: Preview) {
+    if (!session.isActive() || busy || readingFiles || p !== preview) return;
     setBusy(true);
     try {
       const consent = p.upgrade ? { approveReads: p.upgrade.newReads.length > 0, drop } : {};
-      const out = development
-        ? await installDevelopment({ manifest: files.manifest ?? "", ...(files.bundle ? { bundle: files.bundle } : {}), manifestHash: p.manifestHash, ...consent })
-        : await install({ source: p.source, sha: p.pinned.sha, manifestHash: p.manifestHash, ...consent });
-      toast.success(!p.upgrade ? `${p.title} installed. Turn it on to add it to the nav.` : out.status === "upgrading" ? `${p.title}: upgrading to v${p.version}. Its data is being rebuilt.` : `${p.title} upgraded to v${p.version}.`);
-      onClose();
-    } catch (e) { toast.error(getErrorMessage(e)); } finally { setBusy(false); }
+      await session.run((client) => development
+        ? client.action(api.modules.installDevelopment, { manifest: files.manifest ?? "", ...(files.bundle ? { bundle: files.bundle } : {}), manifestHash: p.manifestHash, ...consent })
+        : client.action(api.modules.install, { source: p.source, sha: p.pinned.sha, manifestHash: p.manifestHash, ...consent }),
+      (out) => {
+        void viewerToast(session).success(!p.upgrade ? `${p.title} installed. Turn it on to add it to the nav.` : out.status === "upgrading" ? `${p.title}: upgrading to v${p.version}. Its data is being rebuilt.` : `${p.title} upgraded to v${p.version}.`);
+        onClose();
+      }, (e) => { void viewerToast(session).error(getErrorMessage(e)); });
+    } finally { setBusy(false); }
   }
 
   return (
@@ -485,14 +503,14 @@ export function InstallModuleSheet({ initial, development = false, onClose }: { 
           {development ? (
             <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); void onPreview(); }}>
               <label className="block text-xs">module.json <input type="file" accept=".json,application/json" className="mt-1 block text-xs" aria-label="module.json"
-                onChange={async (e) => { const f = e.target.files?.[0]; const text = f ? await f.text() : undefined; setPreview(null); setFiles((x) => ({ ...x, manifest: text })); }} /></label>
+                disabled={busy} onChange={(e) => selectFile("manifest", e.target.files?.[0])} /></label>
               <label className="block text-xs">Bundle (dist/module.js), for a module with server code <input type="file" accept=".js,.mjs,text/javascript" className="mt-1 block text-xs" aria-label="Bundle"
-                onChange={async (e) => { const f = e.target.files?.[0]; const text = f ? await f.text() : undefined; setPreview(null); setFiles((x) => ({ ...x, bundle: text })); }} /></label>
-              <button type="submit" className={btn} disabled={busy || !files.manifest}>{busy && !preview ? "Reading…" : "Preview"}</button>
+                disabled={busy} onChange={(e) => selectFile("bundle", e.target.files?.[0])} /></label>
+              <button type="submit" className={btn} disabled={busy || readingFiles || !files.manifest}>{busy && !preview ? "Reading…" : "Preview"}</button>
             </form>
           ) : (
             <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); void onPreview(); }}>
-              <input className="w-full border border-border bg-background px-2 py-1 font-mono text-xs" placeholder="github:owner/repo/path@v1.0.0" value={source} onChange={(e) => setSource(e.target.value)} aria-label="Module source" spellCheck={false} />
+              <input className="w-full border border-border bg-background px-2 py-1 font-mono text-xs" placeholder="github:owner/repo/path@v1.0.0" value={source} disabled={busy} onChange={(e) => { setSource(e.target.value); setPreview(null); setDrop([]); }} aria-label="Module source" spellCheck={false} />
               <button type="submit" className={btn} disabled={busy || !source.trim()}>{busy && !preview ? "Reading…" : "Preview"}</button>
             </form>
           )}

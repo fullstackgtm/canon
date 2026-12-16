@@ -1,19 +1,22 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { waitForList } from "./list-operations";
+
 import { RecordBlocks } from "./record-blocks";
 import { pageKind } from "../../../recipes/blocks";
 import { RecordActionControl } from "@/components/ui/record-action-control";
 import { dataRenderers } from "./data-section";
 import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { Archive, Undo2, UserCheck } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { ModulePanels } from "../modules/module-panels";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { LoadingCards } from "@/components/dashboard";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { toast } from "@/lib/toast";
+import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { FIELD_EDITOR, InlineField, type CellValue, type FieldDescription, type ObjectDescription, type TeamMember } from "./fields";
 import { DealTimeline, LeadTimeline } from "@/components/crm/signals-ui";
@@ -88,26 +91,23 @@ export function RecordDialog({ object, id, onClose, onSaved }: { object: string;
  * holds none, so they are read by id, again whenever the record's version moves (once the projector has applied it).
  */
 function useComputedValues(object: string, id: string, desc: ObjectDescription | null | undefined, version: number | undefined) {
-  const list = useAction(api.objects.list);
+  const session = useViewerSession();
   const [values, setValues] = useState<Readonly<Record<string, CellValue>>>({});
   const computed = Boolean(desc?.fields.some((f) => f.type === "formula"));
   useEffect(() => {
     if (!computed || version === undefined) return;
     let current = true;
-    void (async () => {
+    void session.run(async (client) => {
       for (let attempt = 0; attempt < 6 && current; attempt++) {
-        const row = (await list({ object, filter: [{ field: "id", op: "eq", value: id }], limit: 1 }).catch(() => null))?.rows[0];
-        if (row && row.version >= version) {
-          if (current) setValues(row.values as Record<string, CellValue>);
-          return;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 250));
+        const row = (await client.action(api.objects.list, { object, filter: [{ field: "id", op: "eq", value: id }], limit: 1 }).catch(() => null))?.rows[0];
+        if (row && row.version >= version) return row.values;
+        await waitForList(client, 250);
       }
-    })();
+    }, (next) => { if (current && next) setValues(next as Record<string, CellValue>); }, () => undefined);
     return () => {
       current = false;
     };
-  }, [list, object, id, computed, version]);
+  }, [session, object, id, computed, version]);
   return values;
 }
 
@@ -120,13 +120,11 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
   const team = useQuery(api.users.list) as TeamMember[] | undefined;
   const workspaceMoney = useWorkspaceMoney();
   const splitTeam = useQuery(api.objects.splitMembers, object === "deal" && record && desc?.fields.some((f) => f.type === "splits") ? { streamId } : "skip");
-  const write = useAction(api.objects.writeScoped);
+  const session = useViewerSession();
   // What a CRM says about the deal's fields where a person's value held (lib/canon/personHold.ts).
   const crmClaims = useQuery(api.fieldClaims.forRecord, object === "deal" ? { streamId } : "skip");
   // Deal fields an admin set to always follow a CRM: a person's edit there lasts until the CRM's next write.
   const follows = useQuery(api.crmDisagreements.follows, object === "deal" ? {} : "skip");
-  const remove = useMutation(api.objects.remove);
-  const restore = useMutation(api.objects.restore);
   const [busy, setBusy] = useState(false);
   const [converting, setConverting] = useState(false);
   // The workspace's deal page recipe lays out a deal: its play's sections and the record's, in its order.
@@ -157,33 +155,36 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
   const money = typeof record.values.currency === "string" && record.values.currency && object === "deal" ? { ...workspaceMoney, currency: record.values.currency } : workspaceMoney;
 
   async function saveField(field: FieldDescription, value: CellValue, expectedVersion: number): Promise<boolean> {
-    try {
-      const r = await write({ object: object as EditableObject, streamId, values: { [field.apiName]: value } as never, expectedVersion });
+    let saved = false;
+    await session.run((client) => client.action(api.objects.writeScoped, {
+      object: object as EditableObject, streamId, values: { [field.apiName]: value } as never, expectedVersion,
+    }), (r) => {
       const problem = saveProblem(r);
-      if (problem) void toast.error(problem);
-      else if (r.status === "proposed") void toast.success(`${field.label} change proposed for review`);
+      if (problem) void viewerToast(session).error(problem);
+      else if (r.status === "proposed") void viewerToast(session).success(`${field.label} change proposed for review`);
       inDialog?.onSaved(saveOf(r), [object]);
-      return !problem;
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-      return false;
-    }
+      saved = !problem;
+    }, (cause) => { void viewerToast(session).error(getErrorMessage(cause)); });
+    return saved;
   }
 
   async function lifecycle(op: "delete" | "restore") {
+    if (!session.isActive()) return;
     setBusy(true);
-    try {
-      const r = await (op === "delete" ? remove : restore)({ object: object as WritableObject, streamId, expectedVersion: record!.version });
-      const problem = saveProblem(r);
-      if (problem) void toast.error(problem);
-      else if (r.status === "proposed") void toast.success(op === "delete" ? "Archive proposed for review" : "Restore proposed for review");
-      else void toast.success(op === "delete" ? "Archived" : "Restored");
-      inDialog?.onSaved(saveOf(r), [object]);
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-    } finally {
+    const args = { object: object as WritableObject, streamId, expectedVersion: record!.version };
+    await session.run((client) => op === "delete"
+      ? client.mutation(api.objects.remove, args)
+      : client.mutation(api.objects.restore, args), (r) => {
       setBusy(false);
-    }
+      const problem = saveProblem(r);
+      if (problem) void viewerToast(session).error(problem);
+      else if (r.status === "proposed") void viewerToast(session).success(op === "delete" ? "Archive proposed for review" : "Restore proposed for review");
+      else void viewerToast(session).success(op === "delete" ? "Archived" : "Restored");
+      inDialog?.onSaved(saveOf(r), [object]);
+    }, (cause) => {
+      setBusy(false);
+      void viewerToast(session).error(getErrorMessage(cause));
+    });
   }
 
   const deleted = record.lifecycle.status === "deleted";

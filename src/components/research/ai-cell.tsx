@@ -3,8 +3,9 @@
 import { IntegrationGate } from "@/components/integration-gate";
 
 import { useEffect, useMemo, useState } from "react";
-import { useAction, useMutation, useQueries, useQuery } from "convex/react";
-import { toast } from "@/lib/toast";
+import { useQueries, useQuery } from "convex/react";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { viewerToast } from "@/lib/viewer-toast";
 import { getErrorMessage } from "@/lib/utils";
 import { offered, type Context, type PageAction } from "../../../recipes";
 import { contactAnswerBatches } from "@/lib/contact-table";
@@ -70,17 +71,19 @@ export function useContactAnswers(recordIds: readonly string[] | null | undefine
 
 /** The answers of `key`'s batches through researchAgents.contactAnswersScoped, read again when a field's latest run moves. */
 function useScopedContactAnswers(key: string | null, refresh: string): Record<string, Record<string, AiAnswer>> | undefined {
-  const read = useAction(api.researchAgents.contactAnswersScoped);
+  const session = useViewerSession();
   const [state, setState] = useState<{ key: string; answers: Record<string, Record<string, AiAnswer>> }>();
   useEffect(() => {
     if (!key) return;
     let live = true;
     const [slugs, batches] = JSON.parse(key) as [string[], string[][]];
-    Promise.all(batches.map((recordIds) => read({ slugs, recordIds })))
-      .then((pages) => { if (live) setState({ key, answers: Object.assign({}, ...pages) }); })
-      .catch((error: unknown) => console.warn("AI answers:", error));
+    void session.run(
+      (client) => Promise.all(batches.map((recordIds) => client.action(api.researchAgents.contactAnswersScoped, { slugs, recordIds }))),
+      (pages) => { if (live) setState({ key, answers: Object.assign({}, ...pages) }); },
+      (error) => { if (live) console.warn("AI answers:", error); },
+    );
     return () => { live = false; };
-  }, [key, refresh, read]);
+  }, [key, refresh, session]);
   return state?.key === key ? state.answers : undefined;
 }
 
@@ -103,19 +106,21 @@ export function AiCell({ field, answer }: { field: AiField; answer: AiAnswer | u
 function AiFieldsPanelEnabled({ fields, answers, contactId, actions, ctx, title = "AI fields" }: {
   fields: readonly AiField[]; answers: Record<string, AiAnswer> | undefined; contactId: string; actions: readonly PageAction[]; ctx: Context; title?: string;
 }) {
-  const startRun = useMutation(api.researchAgents.startRun);
+  const session = useViewerSession();
   const [running, setRunning] = useState<string | null>(null);
-  async function research(field: AiField) {
+  function research(field: AiField) {
+    if (!session.isActive() || running) return;
     setRunning(field.slug);
-    try {
-      const r = await startRun({ slug: field.slug, contacts: { kind: "ids", ids: [contactId] } });
-      if (r.refused) toast.error(r.refused);
-      else toast.success(`Researching ${field.label}`);
-    } catch (cause) {
-      toast.error(getErrorMessage(cause));
-    } finally {
+    void session.run((client) => client.mutation(api.researchAgents.startRun, {
+      slug: field.slug, contacts: { kind: "ids", ids: [contactId] },
+    }), (r) => {
       setRunning(null);
-    }
+      if (r.refused) void viewerToast(session).error(r.refused);
+      else void viewerToast(session).success(`Researching ${field.label}`);
+    }, (cause) => {
+      setRunning(null);
+      void viewerToast(session).error(getErrorMessage(cause));
+    });
   }
   return (
     <section className="border border-border bg-card p-4">

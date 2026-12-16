@@ -1,12 +1,14 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { changeSelection } from "./list-operations";
+
 import { useState, useSyncExternalStore } from "react";
 import Link from "next/link";
-import { useAction, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { Archive } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
-import { BULK_MAX, runBulk } from "../../../convex/lib/objects/views";
-import { toast } from "@/lib/toast";
+import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 
 type RegisterObject = "account" | "contact";
@@ -28,29 +30,28 @@ export function useCanArchive(object: RegisterObject): boolean {
  * confirms, as the generic list's bulk archive does.
  */
 export function ArchiveSelected({ object, ids, onDone }: { object: RegisterObject; ids: readonly string[]; onDone: () => void }) {
-  const bulk = useAction(api.records.bulkRegister);
+  const session = useViewerSession();
   const canArchive = useCanArchive(object);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   if (!canArchive || !ids.length) return null;
 
   async function run(op: "delete" | "restore", targets: readonly string[]) {
+    if (!session.isActive()) return;
     setBusy(true);
-    try {
-      const batchKey = crypto.randomUUID();
-      const out = await runBulk([...targets], BULK_MAX, (batch) => bulk({ object, op, ids: batch, batchKey }));
+    await changeSelection(session, targets, { register: true, object, op }, (out) => {
+      setBusy(false);
       const problems = [...out.failed.values(), ...[...out.results.values()].flatMap((r) => r.errors?.map((e) => e.message) ?? [])];
       const done = [...out.results].filter(([, r]) => !r.errors?.length).map(([id]) => id);
       const verb = op === "delete" ? "Archived" : "Restored";
-      if (problems.length) void toast.error(`${verb} ${done.length} of ${targets.length}. ${[...new Set(problems)].slice(0, 3).join(" ")}`);
-      else if (op === "delete") void toast.success(`Archived ${done.length} ${noun(object, done.length)}`, { action: { label: "Undo", onClick: () => void run("restore", done) } });
-      else void toast.success(`Restored ${done.length} ${noun(object, done.length)}`);
+      if (problems.length) void viewerToast(session).error(`${verb} ${done.length} of ${targets.length}. ${[...new Set(problems)].slice(0, 3).join(" ")}`);
+      else if (op === "delete") void viewerToast(session).success(`Archived ${done.length} ${noun(object, done.length)}`, { action: { label: "Undo", onClick: () => void run("restore", done) } });
+      else void viewerToast(session).success(`Restored ${done.length} ${noun(object, done.length)}`);
       onDone();
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-    } finally {
+    }, (cause) => {
       setBusy(false);
-    }
+      void viewerToast(session).error(getErrorMessage(cause));
+    });
   }
 
   return (

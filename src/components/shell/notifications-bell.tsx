@@ -2,14 +2,16 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { useOutboundAvailable } from "@/hooks/use-outbound-available";
 import { Bell, Check } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { safeInternalPath } from "@/lib/safeUrl";
-import { toast } from "@/lib/toast";
+import { useViewerSession } from "./viewer-session";
+import { useViewerSnapshot } from "./viewer-snapshot";
+import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 
 /**
@@ -20,13 +22,20 @@ import { cn, getErrorMessage } from "@/lib/utils";
  */
 export function NotificationsBell({ collapsed }: { collapsed?: boolean }) {
   const feed = useQuery(api.notifications.list, {});
-  const markRead = useMutation(api.notifications.markRead);
+  const session = useViewerSession();
+  const { mine } = useViewerSnapshot();
   const [open, setOpen] = useState(false);
   const unread = feed?.unread ?? 0;
   const items = feed?.items ?? [];
-  const viewingAs = feed?.preview ?? null;
-  const fail = (e: unknown) => void toast.error(getErrorMessage(e));
-  const read = (id: Id<"notifications">) => { if (viewingAs === null) markRead({ ids: [id] }).catch(fail); };
+  const viewingAs = mine.preview?.asName ?? feed?.preview ?? null;
+  function read(id?: Id<"notifications">) {
+    if (viewingAs !== null) return;
+    void session.run(
+      (client) => client.mutation(api.notifications.markRead, id ? { ids: [id] } : { all: true }),
+      () => {},
+      (cause) => { void viewerToast(session).error(getErrorMessage(cause)); },
+    );
+  }
   // The nav shows the bell only when something is unread (or its list is open, so marking the last one read keeps it up).
   if (unread === 0 && !open) return null;
   return (
@@ -42,7 +51,7 @@ export function NotificationsBell({ collapsed }: { collapsed?: boolean }) {
       <PopoverContent align="start" side="right" className="w-[min(24rem,calc(100vw-2rem))] rounded-none p-0">
         <div className="flex items-center justify-between border-b border-border px-3 py-2">
           <p className="text-xs font-medium">Notifications{unread > 0 ? <span className="font-normal text-muted-foreground tabular-nums"> · {unread} unread</span> : null}</p>
-          {unread > 0 && viewingAs === null && <button type="button" className="text-xs text-muted-foreground underline" onClick={() => markRead({ all: true }).catch(fail)}>Mark all read</button>}
+          {unread > 0 && viewingAs === null && <button type="button" className="text-xs text-muted-foreground underline" onClick={() => read()}>Mark all read</button>}
         </div>
         {viewingAs !== null && <p role="status" className="border-b border-border bg-amber-100 px-3 py-1.5 text-xs text-amber-950 dark:bg-amber-950 dark:text-amber-100">{viewingAs}&apos;s notifications. Viewing as them, marking read is off.</p>}
         {!items.length ? <p className="px-3 py-6 text-center text-sm text-muted-foreground">Nothing yet.</p> : (
@@ -64,7 +73,11 @@ export function NotificationsBell({ collapsed }: { collapsed?: boolean }) {
               return (
                 <li key={n.id} className={cn("flex items-start gap-2 px-3 py-2 text-sm", !n.read && "border-l-2 border-primary")}>
                   <div className="min-w-0 flex-1">
-                    {link ? <Link href={link} className="block space-y-0.5 hover:underline" onClick={() => { if (!n.read) read(n.id); setOpen(false); }}>{body}</Link> : <div className="space-y-0.5">{body}</div>}
+                    {link ? <Link href={link} className="block space-y-0.5 hover:underline" onClick={(event) => {
+                      if (!session.isActive()) { event.preventDefault(); return; }
+                      if (!n.read) read(n.id);
+                      setOpen(false);
+                    }}>{body}</Link> : <div className="space-y-0.5">{body}</div>}
                   </div>
                   {!n.read && viewingAs === null && (
                     <button type="button" className="inline-flex shrink-0 items-center gap-1 border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -85,7 +98,8 @@ export function NotificationsBell({ collapsed }: { collapsed?: boolean }) {
 function EmailChoices() {
   const available = useOutboundAvailable();
   const choices = useQuery(api.outbound.emailChoices, available ? {} : "skip");
-  const set = useMutation(api.outbound.setEmailChoice);
+  const session = useViewerSession();
+  const { mine } = useViewerSnapshot();
   if (!choices?.length) return null;
   return (
     <div className="space-y-1 border-t border-border px-3 py-2">
@@ -94,7 +108,15 @@ function EmailChoices() {
         <label key={c.moduleId} className="flex items-center justify-between gap-2 text-xs">
           <span className="truncate">{c.title}</span>
           <select className="border border-border bg-background px-1 py-0.5 text-xs" value={c.mode} aria-label={`Email ${c.title} notices`}
-            onChange={(e) => void set({ moduleId: c.moduleId, mode: e.target.value as "instant" | "digest" | "off" })}>
+            disabled={!!mine.preview} onChange={(e) => {
+              if (mine.preview) return;
+              const mode = e.target.value as "instant" | "digest" | "off";
+              void session.run(
+                (client) => client.mutation(api.outbound.setEmailChoice, { moduleId: c.moduleId, mode }),
+                () => {},
+                (cause) => { void viewerToast(session).error(getErrorMessage(cause)); },
+              );
+            }}>
             <option value="instant">Each one</option>
             <option value="digest">Daily digest</option>
             <option value="off">Off</option>

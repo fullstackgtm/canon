@@ -3,9 +3,9 @@
 import { AgentPermissions } from "@/components/agent-permissions";
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useMutation } from "convex/react";
+import { useViewerSession } from "./viewer-session";
 import { CheckCircle2, ChevronDown, ChevronUp, Circle, Copy } from "lucide-react";
-import { toast } from "sonner";
+import { viewerToast } from "@/lib/viewer-toast";
 import { cn } from "@/lib/utils";
 import { CreditsMeter } from "@/components/shell/credits-meter";
 import { api } from "../../../convex/_generated/api";
@@ -57,8 +57,8 @@ export function OnboardingChecklist({
   collapsed?: boolean;
 }) {
   const [expanded, setExpanded] = useState(true);
-  const completePlanTask = useMutation(api.onboarding.completePlanTask);
-  const skipStep = useMutation(api.onboarding.skipStep);
+  const session = useViewerSession();
+  const toast = viewerToast(session);
 
   useEffect(() => {
     // Read persisted UI prefs after mount to avoid hydration mismatches.
@@ -125,8 +125,10 @@ export function OnboardingChecklist({
                   aria-label={`Complete ${step.label} for the workspace`}
                   title="Mark done for the workspace"
                   onClick={() =>
-                    void completePlanTask({ stepId: step.id }).catch(() =>
-                      toast.error("Could not save the task. Try again."),
+                    void session.run(
+                      (client) => client.mutation(api.onboarding.completePlanTask, { stepId: step.id }),
+                      () => {},
+                      () => { void toast.error("Could not save the task. Try again."); },
                     )
                   }
                   className="group shrink-0 text-sidebar-primary"
@@ -147,7 +149,14 @@ export function OnboardingChecklist({
               )}
               {step.prompt && !step.done && (
                 <button type="button" title="Copy agent prompt" aria-label={`Copy agent prompt for ${step.label}`}
-                  onClick={() => void copyText(step.prompt ?? "", { success: "Prompt copied. Paste it into your agent." })}
+                  onClick={() => void session.run(
+                    (client) => client.step(() => copyText(step.prompt ?? "", { success: null, failure: null })),
+                    (ok) => {
+                      if (ok) void toast.success("Prompt copied. Paste it into your agent.");
+                      else void toast.error("Couldn't copy. Select the text and copy it by hand.");
+                    },
+                    () => { void toast.error("Couldn't copy the prompt."); },
+                  )}
                   className="flex min-h-7 min-w-7 shrink-0 items-center justify-center gap-1 text-xs hover:bg-sidebar-accent">
                   <Copy className="size-3.5" />
                   {!step.href && "Copy"}
@@ -159,7 +168,11 @@ export function OnboardingChecklist({
                   aria-label={`Skip ${step.label} for the workspace`}
                   title="Skip for the workspace"
                   onClick={() =>
-                    void skipStep({ stepId: step.id }).catch(() => toast.error("Couldn't skip this step. Try again."))
+                    void session.run(
+                      (client) => client.mutation(api.onboarding.skipStep, { stepId: step.id }),
+                      () => {},
+                      () => { void toast.error("Couldn't skip this step. Try again."); },
+                    )
                   }
                   className="ml-auto shrink-0 text-[11px] text-sidebar-foreground/70 hover:text-sidebar-foreground"
                 >

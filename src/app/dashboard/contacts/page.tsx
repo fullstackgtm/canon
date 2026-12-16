@@ -4,15 +4,17 @@ import { CapabilityGate } from "@/components/integration-gate";
 
 import { useObjectLabels } from "@/components/records/object-labels";
 import { CallSuggestions } from "@/components/crm/call-suggestions";
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useAction, useQuery } from "convex/react";
+import { Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "convex/react";
 import { Users } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
 import type { ContactRow } from "../../../../convex/lib/recordContract";
 import { EmptyState, LoadingRows, ViewFrame, ReadFailure, SelectionBar } from "@/components/dashboard";
 import { useDebouncedFilter, useListFilters } from "@/lib/list-filters";
-import { toast } from "@/lib/toast";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+import { viewerToast } from "@/lib/viewer-toast";
 import { getErrorMessage } from "@/lib/utils";
 import { emailLookupLabel, lookedUp, type RevealOutcome } from "@/lib/bulkReveal";
 import { AiCell, useContactAiFields, useContactAnswers } from "@/components/research/ai-cell";
@@ -62,11 +64,10 @@ export default function ContactsPage() {
 function ContactsView() {
   const listBlocks = useListPageBlocks("contacts", "Search name, title or email");
   const plural = useObjectLabels()("contact")!.pluralLabel;
-  const me = useQuery(api.users.me);
+  const viewer = useViewerSession();
+  const { me } = useViewerSnapshot();
   const [state, setState] = useListFilters("contacts", me?._id, DEFAULT_FILTERS, FILTER_OPTIONS);
   const q = useDebouncedFilter(state.q);
-  const listContacts = useAction(api.records.listContacts);
-  const findEmail = useAction(api.records.findEmail);
   const [finding, setFinding] = useState<Record<string, boolean>>({});
   const allowance = useQuery(api.usage.emailAllowance);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -82,37 +83,43 @@ function ContactsView() {
   const settledNeedle = useDebouncedFilter(needle);
   const contains = field && !missing ? settledNeedle : "";
   const changing = q !== state.q || contains !== needle;
-  const request = useMemo(() => ({
+  const request = {
     q: q || undefined,
     column: field && (missing || contains) ? { field, contains, missing } : undefined,
     sort: sort ? { field: sort, descending } : undefined,
-  }), [q, field, contains, missing, sort, descending]);
+  };
   const searchKey = JSON.stringify(request);
 
   // One lookup, shared by the row button and the bulk run: shows its answer on the row at once and returns what happened.
-  async function lookUp(c: { id: string; accountId: string; ledgerVersion?: number }): Promise<RevealOutcome> {
-    const r = await findEmail({ accountId: c.accountId, contactId: c.id });
-    if (r.status !== "limit_reached") {
-      // What the lookup stored: a miss's verdict is the provider's (`not_found`, `invalid`, `catch_all`, or `not_checked` when nothing could check it).
-      const values = { ...(r.email ? { email: r.email } : {}), ...("emailStatus" in r && r.emailStatus ? { emailStatus: r.emailStatus } : {}) };
-      // `from`: an answer at the version the row already showed (a value the record held, a verdict the register alone keeps) is shown by its values.
-      if (Object.keys(values).length) setPending((p) => addPending(p, { id: c.id, values, version: r.version ?? 0, at: performance.now(), from: c.ledgerVersion ?? 0 }));
-    }
-    return r;
+  async function lookUp(c: { id: string; accountId: string; ledgerVersion?: number }, name?: string): Promise<RevealOutcome | null> {
+    if (!viewer.isActive()) return null;
+    if (name !== undefined) setFinding((f) => ({ ...f, [c.id]: true }));
+    let result: RevealOutcome | null = null;
+    let failure: unknown;
+    const outcome = await viewer.run(
+      client => client.action(api.records.findEmail, { accountId: c.accountId, contactId: c.id }),
+      r => {
+        result = r;
+        if (r.status !== "limit_reached") {
+          const values = { ...(r.email ? { email: r.email } : {}), ...("emailStatus" in r && r.emailStatus ? { emailStatus: r.emailStatus } : {}) };
+          if (Object.keys(values).length) setPending((p) => addPending(p, { id: c.id, values, version: r.version ?? 0, at: performance.now(), from: c.ledgerVersion ?? 0 }));
+        }
+        if (name === undefined) return;
+        setFinding((f) => ({ ...f, [c.id]: false }));
+        if (r.status === "not_found") void viewerToast(viewer).error(`No work email found for ${name}.`);
+        if (r.status === "limit_reached") void viewerToast(viewer).error(r.message ?? "Email lookup limit reached.");
+      },
+      cause => {
+        failure = cause;
+        if (name === undefined) return;
+        setFinding((f) => ({ ...f, [c.id]: false }));
+        void viewerToast(viewer).error(getErrorMessage(cause));
+      },
+    );
+    if (name === undefined && outcome === "failed") throw failure;
+    return result;
   }
 
-  async function revealEmail(c: ContactRow) {
-    setFinding((f) => ({ ...f, [c.id]: true }));
-    try {
-      const r = await lookUp(c);
-      if (r.status === "not_found") toast.error(`No work email found for ${c.fullName}.`);
-      if (r.status === "limit_reached") toast.error(r.message ?? "Email lookup limit reached.");
-    } catch (cause) {
-      toast.error(getErrorMessage(cause));
-    } finally {
-      setFinding((f) => ({ ...f, [c.id]: false }));
-    }
-  }
   const session = useQuery(api.researchSessions.forMyOrg);
   const [rows, setRows] = useState<ContactRow[] | null>(null);
   // A worked person as they stand: an edit or a lookup shows before the projector writes it back, and other people's edits arrive live.
@@ -149,9 +156,12 @@ function ContactsView() {
     ...controls, sort: sort ? "" : controls.sort, field: field ? "" : controls.field,
   });
   const selectedRows = visibleRows.filter((row) => selected.has(row.id));
-  useEffect(() => {
+  const selectionKey = JSON.stringify([searchKey, controls.field, controls.query, controls.missing]);
+  const [selectedFor, setSelectedFor] = useState(selectionKey);
+  if (selectedFor !== selectionKey) {
+    setSelectedFor(selectionKey);
     setSelected(new Set());
-  }, [controls.field, controls.query, controls.missing]);
+  }
 
   const columns = [
     { key: "fullName", label: "Name" }, { key: "title", label: "Title" },
@@ -166,43 +176,52 @@ function ContactsView() {
 
   // A search loads the first page; anything else that adds contacts refreshes the loaded rows in place.
   const loaded = useRef<ContactRow[] | null>(null);
-  loaded.current = rows;
   const cursorRef = useRef(cursor);
-  cursorRef.current = cursor;
+  useLayoutEffect(() => {
+    loaded.current = rows;
+    cursorRef.current = cursor;
+  }, [rows, cursor]);
   // The search the loaded rows answer: a refresh merges only into rows of the same search.
   const loadedFor = useRef<string | null>(null);
   /** Read the list; `quiet` (a pending edit's re-read) shows no loading line. Answers the rows it set, null when it set none. */
-  const load = useCallback(async (refresh: boolean, quiet = false): Promise<ContactRow[] | null> => {
+  async function load(refresh: boolean, quiet = false, after?: (rows: ContactRow[]) => void): Promise<ContactRow[] | null> {
+    if (!viewer.isActive()) return null;
     const id = ++requestId.current;
     const inPlace = refresh && loadedFor.current === searchKey;
     if (!quiet) setRead({ kind: "loading" });
-    try {
-      const page = await listContacts({ ...request, limit: inPlace ? refreshLimit(loaded.current?.length ?? 0) : 50 });
-      if (id !== requestId.current) return null;
-      loadedFor.current = searchKey;
-      const next = inPlace
-        ? refreshRows(loaded.current, page.rows, { current: cursorRef.current, fresh: page.nextCursor })
-        : { rows: page.rows, cursor: page.nextCursor };
-      setRows(next.rows);
-      setNames((current) => (inPlace ? { ...current, ...page.accountNames } : page.accountNames));
-      setTotal(page.total);
-      setCursor(next.cursor);
-      setRead({ kind: "ready" });
-      return next.rows;
-    } catch (cause) {
-      if (id === requestId.current && !quiet) setRead({ kind: "failed", message: getErrorMessage(cause) });
-      return null;
-    }
-  }, [listContacts, request, searchKey]);
+    let shown: ContactRow[] | null = null;
+    await viewer.run(
+      client => client.action(api.records.listContacts, { ...request, limit: inPlace ? refreshLimit(loaded.current?.length ?? 0) : 50 }),
+      page => {
+        if (id !== requestId.current) return;
+        loadedFor.current = searchKey;
+        const next = inPlace
+          ? refreshRows(loaded.current, page.rows, { current: cursorRef.current, fresh: page.nextCursor })
+          : { rows: page.rows, cursor: page.nextCursor };
+        setRows(next.rows);
+        setNames((current) => (inPlace ? { ...current, ...page.accountNames } : page.accountNames));
+        setTotal(page.total);
+        setCursor(next.cursor);
+        setRead({ kind: "ready" });
+        shown = next.rows;
+        after?.(next.rows);
+      },
+      cause => {
+        if (id === requestId.current && !quiet) setRead({ kind: "failed", message: getErrorMessage(cause) });
+      },
+    );
+    return shown;
+  }
 
-  useEffect(() => {
-    loadedFor.current = null;
-    setRows(null);
-    setCursor(null);
-    setSelected(new Set());
-    void load(false);
-    return cancelRequests;
-  }, [load, cancelRequests]);
+  const refreshList = useEffectEvent((inPlace: boolean) => {
+    if (!inPlace) {
+      loadedFor.current = null;
+      setRows(null);
+      setCursor(null);
+    }
+    void load(inPlace);
+  });
+  useEffect(() => { refreshList(false); return cancelRequests; }, [searchKey, cancelRequests]);
   // A person's edit in a quick view arrives when its save starts, in flight, and again when the save answers: shown at
   // once. A confirmed edit the list can show from its values needs no re-read before the projector has it; one that
   // changes what the server lists (a company, an owner, a searched field) is read again quietly, the edit holding meanwhile.
@@ -222,22 +241,21 @@ function ContactsView() {
     if (needsReread(mine, { searching: Boolean(q || request.column || request.sort) })) {
       setRereads((r) => addRereads(r, mine, at));
       // A save this read already shows needs no second one.
-      void load(true, true).then((rows) => {
-        if (rows) setRereads((r) => settleRereads(r, (rid) => { const row = rows.find((x) => x.id === rid); return row && { version: row.ledgerVersion ?? 0 }; }));
+      void load(true, true, (rows) => {
+        setRereads((r) => settleRereads(r, (rid) => { const row = rows.find((x) => x.id === rid); return row && { version: row.ledgerVersion ?? 0 }; }));
       });
     }
   }, { provisionalFor: "contact" });
   // A lookup retires once its row as read shows it.
-  useEffect(() => {
-    if (!liveRows || !pending.length) return;
+  if (liveRows && pending.length) {
     const byId = new Map(liveRows.map((row) => [row.id, row]));
     const left = stillPending(pending, (id) => { const row = byId.get(id); return row && flatRow(row); });
     if (left.length !== pending.length) setPending(left);
-  }, [liveRows, pending]);
+  }
   // An edit the reads have not shown is read again when due; a read that trails it or fails keeps it and backs off
   // (use-due-reads.ts: one timer that follows only the next due time).
   const overlayRef = useRef(overlay);
-  overlayRef.current = overlay;
+  useLayoutEffect(() => { overlayRef.current = overlay; }, [overlay]);
   useDueReads(nextExpiry(pending), "contacts", () => load(true, true),
     (read, now) => {
       const byId = new Map((read ? overlayRef.current(read) : []).map((row) => [row.id, row]));
@@ -260,23 +278,24 @@ function ContactsView() {
     if (progress === undefined || progress === seenProgress.current) return;
     const first = seenProgress.current === undefined;
     seenProgress.current = progress;
-    if (!first) void load(true);
-  }, [progress, load]);
+    if (!first) refreshList(true);
+  }, [progress]);
 
   async function loadMore() {
-    if (!cursor || loadingMore || loadedFor.current !== searchKey) return;
+    if (!viewer.isActive() || !cursor || loadingMore || loadedFor.current !== searchKey) return;
     const id = requestId.current;
     setLoadingMore(true);
-    try {
-      const page = await listContacts({ ...request, limit: 50, cursor });
+    await viewer.run(client => client.action(api.records.listContacts, { ...request, limit: 50, cursor }), page => {
+      setLoadingMore(false);
       if (id !== requestId.current) return;
       setRows((current) => [...new Map([...(current ?? []), ...page.rows].map((row) => [row.id, row])).values()]);
       setTotal(page.total);
       setNames((current) => ({ ...current, ...page.accountNames }));
       setCursor(page.nextCursor);
-    } catch (cause) {
+    }, cause => {
+      setLoadingMore(false);
       if (id === requestId.current) setRead({ kind: "failed", message: getErrorMessage(cause) });
-    } finally { setLoadingMore(false); }
+    });
   }
 
   return (
@@ -388,7 +407,7 @@ function ContactsView() {
                         <span className="text-muted-foreground">{emailLookupLabel(c.emailStatus)}</span>
                       ) : (
                         <CapabilityGate capability="email.find"><button
-                          onClick={() => revealEmail(c)}
+                          onClick={() => lookUp(c, c.fullName)}
                           disabled={finding[c.id]}
                           className="border border-border px-2 py-0.5 text-xs font-medium hover:bg-muted disabled:opacity-50"
                         >

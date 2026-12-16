@@ -227,9 +227,9 @@ export function nextRetirement(moves: readonly PendingMove[]): number | null {
 /**
  * A board leaving the screen still sends every move a person made. Per card: wait for the save in flight, then send
  * the unsent moves in order, each expecting the version the save before it answered. A refusal hands its start to
- * the next move, which is skipped when that leaves it home; `send` reports each refusal, as on the board.
+ * the next move, which is skipped when that leaves it home. A null answer ends the drain when its viewer leaves.
  */
-export async function sendUnsent(card: readonly PendingMove[], flying: Promise<SaveOutcome> | undefined, send: (m: PendingMove, version: number) => Promise<SaveOutcome>): Promise<SaveOutcome[]> {
+export async function sendUnsent(card: readonly PendingMove[], flying: Promise<SaveOutcome | null> | undefined, send: (m: PendingMove, version: number) => Promise<SaveOutcome | null>): Promise<SaveOutcome[]> {
   const ordered = [...card].sort((a, b) => a.n - b.n);
   const inFlight = ordered.find((m) => m.sent !== null && m.answered === null);
   let queue = ordered.filter((m) => m.sent === null);
@@ -237,6 +237,7 @@ export async function sendUnsent(card: readonly PendingMove[], flying: Promise<S
   const refuse = (from: string) => { if (queue[0]) queue = [{ ...queue[0], from }, ...queue.slice(1)]; };
   if (inFlight && flying) {
     const out = await flying;
+    if (!out) return [];
     if (out.problem) refuse(inFlight.from);
     else version = Math.max(version, out.version ?? inFlight.sent!);
   }
@@ -245,12 +246,13 @@ export async function sendUnsent(card: readonly PendingMove[], flying: Promise<S
     const [m, ...rest] = queue;
     queue = rest;
     if (m!.from === m!.to) continue;
-    let out: SaveOutcome;
+    let out: SaveOutcome | null;
     try {
       out = await send(m!, version);
     } catch (cause) {
       out = { saves: [], problem: cause instanceof Error ? cause.message : "Something went wrong" };
     }
+    if (!out) break;
     outcomes.push(out);
     if (out.problem) refuse(m!.from);
     else version = out.version ?? version;

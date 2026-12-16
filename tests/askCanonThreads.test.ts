@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { askThreads, readAskReply, type AskReply } from "../src/lib/ask-canon-threads.ts";
+import { askThreadsFor, readAskReply, type AskReply } from "../src/lib/ask-canon-threads.ts";
+
+const askThreads = askThreadsFor({ isActive: () => true });
 
 function deferred() {
   let resolve!: (reply: AskReply) => void;

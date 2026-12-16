@@ -1,10 +1,10 @@
 "use client";
 
 import { useObjectLabels } from "@/components/records/object-labels";
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useAction, useQueries, useQuery } from "convex/react";
+import { useQueries, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { Building2, Loader2, RefreshCw } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
@@ -29,7 +29,9 @@ import {
   newIdempotencyKey,
   titleCase,
 } from "@/components/crm/crm-ui";
-import { toast } from "@/lib/toast";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+import { viewerToast } from "@/lib/viewer-toast";
 import { getErrorMessage } from "@/lib/utils";
 import { DEFAULT_PV, parsePivot, pivotFilter, serializePivot } from "@/lib/tam-levels";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -97,13 +99,12 @@ export default function AccountsPage() {
 function AccountsView() {
   const listBlocks = useListPageBlocks("accounts", "Search name or domain");
   const plural = useObjectLabels()("account")!.pluralLabel;
-  const me = useQuery(api.users.me);
+  const viewer = useViewerSession();
+  const { me } = useViewerSnapshot();
   const [state, setState] = useListFilters("accounts", me?._id, DEFAULTS, { urlOnly: ["fill"] });
   const q = useDebouncedFilter(state.q);
   // Raw presence distinguishes an explicit empty key from ordinary Add records.
   const fillIcp = useSearchParams().get("fill") ?? undefined;
-  const list = useAction(api.records.list);
-  const writeScoped = useAction(api.objects.writeScoped);
   const session = useQuery(api.researchSessions.forMyOrg);
   // What the workspace last scored with (icpVersions): its saved ICPs' gates, or older weights, so the explanation matches the stored fit.
   const scoredWith = useQuery(api.icpVersions.list)?.at(-1) ?? null;
@@ -153,18 +154,19 @@ function AccountsView() {
   );
   const heatResults = useQueries(heatRequests);
   // A chunk answers null for a role that sees only some companies: its heat comes from the action that admits them (CP14).
-  const heatScoped = useAction(api.signals.heatByDomainScoped);
   const nullChunks = Object.entries(heatResults).filter(([, r]) => r === null).map(([k]) => k).join(",");
   const [scopedHeat, setScopedHeat] = useState<{ key: string; heat: Record<string, { score: number; label: string; count: number; growth: string[]; classes?: SignalClass[] }> }>();
   useEffect(() => {
     if (!nullChunks) return;
     let on = true;
     const chunks = JSON.parse(heatKey) as string[][];
-    Promise.all(nullChunks.split(",").map((k) => heatScoped({ domains: chunks[Number(k.slice(1))] ?? [] })))
-      .then((pages) => { if (on) setScopedHeat({ key: heatKey + nullChunks, heat: Object.assign({}, ...pages) }); })
-      .catch((cause: unknown) => console.warn("Heat:", cause));
+    void viewer.run(
+      client => Promise.all(nullChunks.split(",").map(k => client.action(api.signals.heatByDomainScoped, { domains: chunks[Number(k.slice(1))] ?? [] }))),
+      pages => { if (on) setScopedHeat({ key: heatKey + nullChunks, heat: Object.assign({}, ...pages) }); },
+      cause => { if (on) console.warn("Heat:", cause); },
+    );
     return () => { on = false; };
-  }, [nullChunks, heatKey, heatScoped]);
+  }, [nullChunks, heatKey, viewer]);
   const freshHeat = useMemo(() => {
     const merged: Record<string, { score: number; label: string; count: number; growth: string[]; classes?: SignalClass[] }> = {};
     let settled = true;
@@ -214,20 +216,25 @@ function AccountsView() {
   const [adding, setAdding] = useState(false);
   // A filter change loads the first page; anything else that adds accounts refreshes the loaded rows in place.
   const loaded = useRef<AccountRow[] | null>(null);
-  loaded.current = rows;
   const cursorRef = useRef(cursor);
-  cursorRef.current = cursor;
+  useLayoutEffect(() => {
+    loaded.current = rows;
+    cursorRef.current = cursor;
+  }, [rows, cursor]);
   // The request the loaded rows answer: a refresh merges only into rows of the same filters.
   const loadedFor = useRef<unknown>(null);
   /** Read the list; `quiet` (a held edit's re-read) shows no "Updating…". Answers the rows it set, null when it set none. */
-  const load = useCallback((refresh: boolean, quiet = false): Promise<AccountRow[] | null> => {
+  async function load(refresh: boolean, quiet = false, after?: (rows: AccountRow[]) => void): Promise<AccountRow[] | null> {
+    if (!viewer.isActive()) return null;
     const id = ++requestId.current;
     const inPlace = refresh && loadedFor.current === request;
     if (!quiet) setPending(true);
     setError("");
-    return list(request(undefined, inPlace ? refreshLimit(loaded.current?.length ?? 0) : 50))
-      .then((page) => {
-        if (id !== requestId.current) return null;
+    let shown: AccountRow[] | null = null;
+    await viewer.run(
+      client => client.action(api.records.list, request(undefined, inPlace ? refreshLimit(loaded.current?.length ?? 0) : 50)),
+      page => {
+        if (id !== requestId.current) return;
         loadedFor.current = request;
         const next = inPlace
           ? refreshRows(loaded.current, page.rows, { current: cursorRef.current, fresh: page.nextCursor })
@@ -236,18 +243,23 @@ function AccountsView() {
         setTotal(page.total);
         setCursor(next.cursor);
         setError("");
-        return next.rows;
-      })
-      .catch((cause) => {
-        if (id === requestId.current && !quiet) setError(getErrorMessage(cause));
-        return null;
-      }).finally(() => { if (id === requestId.current) setPending(false); });
-  }, [list, request]);
+        setPending(false);
+        shown = next.rows;
+        after?.(next.rows);
+      },
+      cause => {
+        if (id !== requestId.current) return;
+        if (!quiet) setError(getErrorMessage(cause));
+        setPending(false);
+      },
+    );
+    return shown;
+  }
 
-  useEffect(() => { load(false); return cancelRequests; }, [load, cancelRequests]);
+  const refreshList = useEffectEvent((inPlace: boolean) => { void load(inPlace); });
+  useEffect(() => { refreshList(false); return cancelRequests; }, [request, cancelRequests]);
   // The chart draws every account the filters match, not the loaded page: fit across, heat or size up, folded into
   // bubbles on the server (records.chart). Up is heat once a tenth of them show some; before that, company size.
-  const chartAction = useAction(api.records.chart);
   const [fitChart, setFitChart] = useState<FunctionReturnType<typeof api.records.chart> | null>(null);
   const [chartError, setChartError] = useState(false);
   // An edit, rescore or import elsewhere refreshes the chart as it refreshes the rows.
@@ -265,16 +277,22 @@ function AccountsView() {
     if (pivotSize) filter.sizeBand = pivotSize;
     if (state.minFit) filter.minFit = Number(state.minFit) / 100;
     else delete filter.minFit;
-    setChartError(false);
-    chartAction({ filter, ...(lines ? { lines } : {}) })
-      .then((result) => { if (on) setFitChart(result); })
-      .catch((cause: unknown) => {
+    void viewer.run(
+      client => client.action(api.records.chart, { filter, ...(lines ? { lines } : {}) }),
+      result => {
+        if (!on) return;
+        setChartError(false);
+        setFitChart(result);
+      },
+      cause => {
+        if (!on) return;
         console.warn("Accounts chart:", cause);
-        // Never leave another filter's bubbles up as if they answered this one.
-        if (on) { setFitChart(null); setChartError(true); }
-      });
+        setFitChart(null);
+        setChartError(true);
+      },
+    );
     return () => { on = false; };
-  }, [chartAction, request, state.minFit, pathFilterKey, total, chartTick, fillTick, importStatus]);
+  }, [viewer, request, state.minFit, pathFilterKey, total, chartTick, fillTick, importStatus]);
   // A quick view's edit arrives when its save starts, in flight, and again when the save answers: shown from the first.
   // A confirmed save reloads the list, as any save does, and reads again until the register has it: the read that
   // follows a save can come first, and a company the filters or search no longer match stays only until then.
@@ -287,19 +305,18 @@ function AccountsView() {
     setAdopted((a) => adoptStreams(a, mine, "account"));
     setRereads((r) => addRereads(r, mine, at));
     // The reload every save makes; a save it already shows needs no second read.
-    void load(true).then((rows) => {
-      if (rows) setRereads((r) => settleRereads(r, (rid) => { const row = rows.find((x) => x.id === rid); return row && { version: row.ledgerVersion ?? 0 }; }));
+    void load(true, false, (rows) => {
+      setRereads((r) => settleRereads(r, (rid) => { const row = rows.find((x) => x.id === rid); return row && { version: row.ledgerVersion ?? 0 }; }));
     });
   }, { provisionalFor: "account" });
   // An edit retires once its row as read, or its live row, shows it.
-  useEffect(() => {
-    if (!liveRows || !edits.length) return;
+  if (liveRows && edits.length) {
     const byId = new Map(liveRows.map((row) => [row.id, row]));
     const left = stillPending(edits, (id) => { const row = byId.get(id); return row && flatRow(row); });
     if (left.length !== edits.length) setEdits(left);
-  }, [liveRows, edits]);
+  }
   const overlayRef = useRef(overlay);
-  overlayRef.current = overlay;
+  useLayoutEffect(() => { overlayRef.current = overlay; }, [overlay]);
   useDueReads(nextExpiry(edits), "accounts", () => load(true, true),
     (read, now) => {
       const byId = new Map((read ? overlayRef.current(read) : []).map((row) => [row.id, row]));
@@ -317,41 +334,43 @@ function AccountsView() {
     if (progress === undefined || progress === seenProgress.current) return;
     const first = seenProgress.current === undefined;
     seenProgress.current = progress;
-    if (!first) load(true);
-  }, [progress, load]);
+    if (!first) refreshList(true);
+  }, [progress]);
 
   async function loadMore() {
-    if (!cursor) return;
+    if (!cursor || !viewer.isActive()) return;
     setLoadingMore(true);
     const id = requestId.current;
-    try {
-      const page = await list(request(cursor));
+    await viewer.run(client => client.action(api.records.list, request(cursor)), page => {
+      setLoadingMore(false);
       if (id !== requestId.current) return;
       setRows((current) => [...(current ?? []), ...page.rows]);
       setCursor(page.nextCursor);
-    } catch (cause) {
-      toast.error(getErrorMessage(cause));
-    } finally {
+    }, cause => {
       setLoadingMore(false);
-    }
+      if (id === requestId.current) void viewerToast(viewer).error(getErrorMessage(cause));
+    });
   }
 
   // Optimistic triage: update the row immediately, roll back on failure.
   async function triage(row: AccountRow, patch: { status?: AccountStatus; ownerId?: string | null }) {
+    if (!viewer.isActive()) return;
     const previous = row;
     setRows((current) =>
       current?.map((r) => (r.id === row.id ? { ...r, ...patch, ownerId: patch.ownerId === null ? undefined : patch.ownerId ?? r.ownerId } : r)) ?? null,
     );
-    try {
-      const out = await editParty({ write: (args) => writeScoped(args) }, { object: "account", id: row.id, values: patch, idempotencyKey: newIdempotencyKey() });
+    await viewer.run(async client => {
+      const out = await editParty({ write: (args) => client.action(api.objects.writeScoped, args) }, { object: "account", id: row.id, values: patch, idempotencyKey: newIdempotencyKey() });
       if (out.status === "invalid" || out.status === "conflict") throw new Error(saveProblem(out) ?? out.status);
+      return out;
+    }, out => {
       setRows((current) => current?.map((r) => (r.id === row.id ? { ...r, ledgerVersion: Math.max(r.ledgerVersion ?? 0, out.version) } : r)) ?? null);
       // A first triage of a market row started its stream: the row follows it live from now on.
       if (out.stream) setAdopted((a) => adoptStreams(a, [{ object: "account", id: row.id, values: patch, version: out.version, stream: out.stream }], "account"));
-    } catch (cause) {
+    }, cause => {
       setRows((current) => current?.map((r) => (r.id === row.id ? previous : r)) ?? null);
-      toast.error(`Could not update ${row.name}: ${getErrorMessage(cause)}`);
-    }
+      void viewerToast(viewer).error(`Could not update ${row.name}: ${getErrorMessage(cause)}`);
+    });
   }
 
   const selectedCount = rows?.filter((row) => selected.has(row.id)).length ?? 0;

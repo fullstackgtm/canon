@@ -1,13 +1,15 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+
 import { useEffect, useMemo, useState } from "react";
-import { useAction, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { GitMerge, Search } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { MergePreview } from "../../../convex/recordMerges";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { RecordActionControl } from "@/components/ui/record-action-control";
-import { toast } from "@/lib/toast";
+import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { formatValue, type CellValue, type FieldDescription, type TeamMember } from "./fields";
 
@@ -33,8 +35,7 @@ const nouns = (object: PartyObject, n: number) => (object === "account" ? (n ===
 export type Merged = { loserIds: string[]; values: Record<string, unknown>; version: number };
 
 export function MergeDialog({ object, ids, onClose, onMerged }: { object: PartyObject; ids: readonly string[]; onClose: () => void; onMerged: (survivorId: string, merged: Merged) => void }) {
-  const preview = useAction(api.recordMerges.preview);
-  const merge = useAction(api.recordMerges.merge);
+  const session = useViewerSession();
   const desc = useQuery(api.objects.describe, { object });
   const team = useQuery(api.users.list) as TeamMember[] | undefined;
   const [data, setData] = useState<MergePreview | null>(null);
@@ -45,17 +46,15 @@ export function MergeDialog({ object, ids, onClose, onMerged }: { object: PartyO
 
   useEffect(() => {
     let current = true;
-    preview({ object, ids: [...ids] })
-      .then((p) => {
-        if (!current) return;
-        setData(p);
-        setPicks(p.picks);
-      })
-      .catch((cause) => current && setError(getErrorMessage(cause)));
+    void session.run((client) => client.action(api.recordMerges.preview, { object, ids: [...ids] }), (p) => {
+      if (!current) return;
+      setData(p);
+      setPicks(p.picks);
+    }, (cause) => { if (current) setError(getErrorMessage(cause)); });
     return () => {
       current = false;
     };
-  }, [preview, object, ids]);
+  }, [session, object, ids]);
 
   const fieldOf = useMemo(() => new Map(((desc?.fields ?? []) as FieldDescription[]).map((f) => [f.apiName, f])), [desc]);
   const shown = (apiName: string, value: CellValue) => {
@@ -66,20 +65,19 @@ export function MergeDialog({ object, ids, onClose, onMerged }: { object: PartyO
   async function confirm() {
     if (!data) return;
     setBusy(true);
-    try {
-      // Only the fields whose kept value is another record's: the rest are the survivor's already.
-      const chosen = Object.fromEntries(data.fields.filter((f) => !f.fixed && picks[f.apiName] && picks[f.apiName] !== survivor).map((f) => [f.apiName, picks[f.apiName]]));
-      const loserIds = ids.filter((id) => id !== survivor);
-      const out = await merge({ object, survivorId: survivor, loserIds, picks: chosen });
-      void toast.success(`Merged ${ids.length} ${nouns(object, ids.length)}. Undo it from the record's history.`);
+    // Only the fields whose kept value is another record's: the rest are the survivor's already.
+    const chosen = Object.fromEntries(data.fields.filter((f) => !f.fixed && picks[f.apiName] && picks[f.apiName] !== survivor).map((f) => [f.apiName, picks[f.apiName]]));
+    const loserIds = ids.filter((id) => id !== survivor);
+    await session.run((client) => client.action(api.recordMerges.merge, { object, survivorId: survivor, loserIds, picks: chosen }), (out) => {
+      setBusy(false);
+      void viewerToast(session).success(`Merged ${ids.length} ${nouns(object, ids.length)}. Undo it from the record's history.`);
       const values = Object.fromEntries(Object.entries(chosen).map(([field, from]) => [field, data.records.find((r) => r.id === from)?.cells[field]?.value ?? null]));
       // The survivor's version as the preview read it: the values hold by value until a read shows them or a newer write.
       onMerged(out.survivorId, { loserIds, values, version: data.records.find((r) => r.id === survivor)?.version ?? 0 });
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-    } finally {
+    }, (cause) => {
       setBusy(false);
-    }
+      void viewerToast(session).error(getErrorMessage(cause));
+    });
   }
 
   return (
@@ -167,7 +165,7 @@ export function MergeDialog({ object, ids, onClose, onMerged }: { object: PartyO
 
 /** "Merge with…" on a record page: find the duplicates of this record, then open the merge dialog with them. */
 export function MergeWith({ object, id, title, onMerged, label = "Merge with…", disabled, menu }: { menu?: boolean; object: PartyObject; id: string; title: string; onMerged: (survivorId: string, merged: Merged) => void; label?: string; disabled?: boolean }) {
-  const list = useAction(api.objects.list);
+  const session = useViewerSession();
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState(title);
   const [found, setFound] = useState<Array<{ id: string; title: string; hint: string }>>([]);
@@ -179,17 +177,17 @@ export function MergeWith({ object, id, title, onMerged, label = "Merge with…"
     let current = true;
     const field = object === "account" ? "name" : "fullName";
     const timer = setTimeout(() => {
-      list({ object, filter: [{ field, op: "contains", value: q.trim() }], limit: 10 })
-        .then((page) => current && setFound(page.rows.filter((r) => r.id !== id).map((r) => ({
+      void session.run((client) => client.action(api.objects.list, { object, filter: [{ field, op: "contains", value: q.trim() }], limit: 10 }), (page) => {
+        if (current) setFound(page.rows.filter((r) => r.id !== id).map((r) => ({
           id: r.id, title: r.title || r.id, hint: String(r.values[object === "account" ? "domain" : "email"] ?? ""),
-        }))))
-        .catch(() => current && setFound([]));
+        })));
+      }, () => { if (current) setFound([]); });
     }, 200);
     return () => {
       current = false;
       clearTimeout(timer);
     };
-  }, [open, q, list, object, id]);
+  }, [open, q, session, object, id]);
 
   if (merging) return <MergeDialog object={object} ids={[id, ...chosen]} onClose={() => setMerging(false)} onMerged={(s, merged) => { setMerging(false); setOpen(false); onMerged(s, merged); }} />;
   return (

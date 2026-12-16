@@ -1,10 +1,11 @@
 "use client";
 
-import { useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { User } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
-import { toast } from "@/lib/toast";
+import { viewerToast } from "@/lib/viewer-toast";
+import { useViewerSession } from "./viewer-session";
 import { getErrorMessage } from "@/lib/utils";
 
 /**
@@ -14,7 +15,7 @@ import { getErrorMessage } from "@/lib/utils";
  */
 export function DevUserButton({ collapsed }: { collapsed?: boolean }) {
   const seeded = useQuery(api.devAuth.members, {});
-  const actAs = useMutation(api.devAuth.actAs);
+  const session = useViewerSession();
   const current = seeded?.members.find((m) => m.id === seeded.current);
   return (
     <div className="flex items-center gap-2 text-sm text-sidebar-foreground/70">
@@ -30,7 +31,11 @@ export function DevUserButton({ collapsed }: { collapsed?: boolean }) {
             value={seeded.current}
             onChange={(e) => {
               const id = e.target.value as Id<"users">;
-              void actAs({ userId: id }).then((m) => toast.success(`Signed in as ${m.name} (${m.role})`), (err) => toast.error(getErrorMessage(err)));
+              void session.run(
+                (client) => client.mutation(api.devAuth.actAs, { userId: id }),
+                (member) => { void viewerToast(session).success(`Signed in as ${member.name} (${member.role})`); },
+                (cause) => { void viewerToast(session).error(getErrorMessage(cause)); },
+              );
             }}
           >
             {seeded.members.map((m) => <option key={m.id} value={m.id}>{m.name} ({m.role})</option>)}

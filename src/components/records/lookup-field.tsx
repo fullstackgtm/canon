@@ -1,10 +1,12 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { waitForList } from "./list-operations";
+
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { searchHitDetail } from "../shell/record-search";
 import { RecordLink } from "./record-context";
 export { recordHref } from "./record-target";
-import { useAction } from "convex/react";
 import type { FunctionArgs } from "convex/server";
 import { api } from "../../../convex/_generated/api";
 import type { SearchHit } from "../../../convex/lib/objects/listSpec";
@@ -24,7 +26,7 @@ export function RecordPicker({ object, label, autoFocus, onPick, onCancel }: {
   onPick: (picked: PickedRecord) => void;
   onCancel?: () => void;
 }) {
-  const search = useAction(api.objects.search);
+  const session = useViewerSession();
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const listId = useId();
@@ -32,7 +34,7 @@ export function RecordPicker({ object, label, autoFocus, onPick, onCancel }: {
   const [open, setOpen] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const term = open ? q.trim() : "";
-  const request = useMemo(() => ({ object, term, attempt, search }), [object, term, attempt, search]);
+  const request = useMemo(() => ({ object, term, attempt, session }), [object, term, attempt, session]);
   const [answer, setAnswer] = useState<{ request: typeof request; hits: SearchHit[] | null; active: number }>();
   const current = answer?.request === request ? answer : undefined;
   const failed = current?.hits === null;
@@ -46,8 +48,9 @@ export function RecordPicker({ object, label, autoFocus, onPick, onCancel }: {
       if (live) setAnswer({ request, hits, active: 0 });
     };
     const timer = setTimeout(() => {
-      request.search({ q: request.term, objects: [request.object], limit: 8, perObject: 8 })
-        .then(({ hits }) => settle(hits), () => settle(null));
+      void request.session.run((client) => client.action(api.objects.search, {
+        q: request.term, objects: [request.object], limit: 8, perObject: 8,
+      }), ({ hits }) => { settle(hits); }, () => { settle(null); });
     }, SEARCH_DEBOUNCE_MS);
     return () => { live = false; clearTimeout(timer); };
   }, [request]);
@@ -150,30 +153,26 @@ export function RecordPicker({ object, label, autoFocus, onPick, onCancel }: {
 
 /** A lookup's target as a link, named by its title once read. An account opens on the Accounts page. */
 export function LookupLink({ object, id, title: known, className = "px-2 py-1 record-value record-link underline" }: { object: ListedObject; id: string; title?: string; className?: string }) {
-  const list = useAction(api.objects.list);
+  const session = useViewerSession();
   const [title, setTitle] = useState("");
   useEffect(() => {
     if (known) return;
     let live = true;
-    void (async () => {
-      // A record made a moment ago (a lead's converted deal) reaches the list once the projector has applied it: ask again, briefly.
+    void session.run(async (client) => {
       for (let attempt = 0; attempt < 8 && live; attempt++) {
-        const row = (await list({ object, filter: [{ field: "id", op: "eq", value: id }], limit: 1 }).catch(() => null))?.rows[0];
-        if (row) {
-          if (live) setTitle(row.title ?? "");
-          return;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        const row = (await client.action(api.objects.list, { object, filter: [{ field: "id", op: "eq", value: id }], limit: 1 }).catch(() => null))?.rows[0];
+        if (row) return row.title ?? "";
+        await waitForList(client, 500);
       }
-    })();
+    }, (title) => { if (live && title !== undefined) setTitle(title); }, () => undefined);
     return () => { live = false; };
-  }, [list, object, id, known]);
+  }, [session, object, id, known]);
   return <RecordLink object={object} id={id} className={className}>{known || title || id}</RecordLink>;
 }
 
 /** Titles of the records that `fields` (lookups) point at in `rows`, one list call per target object. */
 export function useLookupTitles(fields: readonly FieldDescription[], rows: ReadonlyArray<{ values: Record<string, unknown>; related?: Partial<Record<"company" | "deal", { values: Record<string, unknown> }[]>> }> | undefined | null): Record<string, string> {
-  const list = useAction(api.objects.list);
+  const session = useViewerSession();
   const [titles, setTitles] = useState<Record<string, string>>({});
   const wanted = new Map<string, Set<string>>();
   for (const f of fields) {
@@ -189,12 +188,14 @@ export function useLookupTitles(fields: readonly FieldDescription[], rows: Reado
   useEffect(() => {
     let live = true;
     for (const [object, ids] of JSON.parse(key) as Array<[ListedObject, string[]]>) {
-      list({ object, filter: [{ field: "id", op: "in", value: ids.slice(0, 200) }], limit: Math.min(ids.length, 200) })
-        .then((page) => { if (live) setTitles((cur) => ({ ...cur, ...Object.fromEntries(page.rows.map((r) => [r.id, r.title])) })); })
-        .catch(() => undefined);
+      void session.run((client) => client.action(api.objects.list, {
+        object, filter: [{ field: "id", op: "in", value: ids.slice(0, 200) }], limit: Math.min(ids.length, 200),
+      }), (page) => {
+        if (live) setTitles((cur) => ({ ...cur, ...Object.fromEntries(page.rows.map((r) => [r.id, r.title])) }));
+      }, () => undefined);
     }
     return () => { live = false; };
-  }, [list, key]);
+  }, [session, key]);
   return titles;
 }
 
@@ -221,6 +222,7 @@ export function LookupField({ field, value, version, readOnly, onSave }: {
   readOnly: boolean;
   onSave: (next: string | null, expectedVersion: number) => Promise<boolean>;
 }) {
+  const session = useViewerSession();
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   // The version the person saw when they began: a change someone else saved while the picker was open is a conflict.
@@ -231,8 +233,8 @@ export function LookupField({ field, value, version, readOnly, onSave }: {
 
   async function save(next: string | null, expected: number) {
     setSaving(true);
-    const ok = await onSave(next, expected).finally(() => setSaving(false));
-    if (ok) setEditing(false);
+    const ok = await onSave(next, expected).finally(() => { if (session.isActive()) setSaving(false); });
+    if (session.isActive() && ok) setEditing(false);
   }
 
   if (editing && !readOnly) {
