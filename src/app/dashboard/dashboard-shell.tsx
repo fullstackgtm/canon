@@ -1,9 +1,10 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { CreateOrganization, UserButton, useOrganization } from "@clerk/nextjs";
+import { UserButton } from "@clerk/nextjs";
+import { ViewerGate } from "@/components/shell/viewer-gate";
 import { ChevronRight, Menu, PanelLeftClose, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { BackgroundActivityDock, MobileActivityLink } from "@/components/background-activity-tray";
@@ -76,19 +77,6 @@ function ShellUserButton({ collapsed }: { collapsed?: boolean }) {
 function ShellOrgSwitcher({ collapsed }: { collapsed?: boolean }) {
   if (LOCAL_AUTH || CONVEX_AUTH) return <LocalOrgSwitcher collapsed={collapsed} />;
   return DEV_MODE ? <DevOrgSwitcher collapsed={collapsed} /> : <OrgSwitcher collapsed={collapsed} />;
-}
-
-/** Clerk org gate: with keys configured and no active org, create one inline. */
-function RequireOrganization({ children }: { children: React.ReactNode }) {
-  const { isLoaded, organization } = useOrganization();
-  if (isLoaded && !organization) {
-    return (
-      <div className="flex h-dvh items-center justify-center bg-background p-4">
-        <CreateOrganization afterCreateOrganizationUrl="/dashboard" skipInvitationScreen />
-      </div>
-    );
-  }
-  return <>{children}</>;
 }
 
 function SidebarNav({ collapsed }: { collapsed: boolean }) {
@@ -183,8 +171,12 @@ function SidebarNav({ collapsed }: { collapsed: boolean }) {
 }
 
 export function DashboardShell({ children }: { children: React.ReactNode }) {
-  const shell = <Suspense><RecordInspection><CustomizeProvider><Shell>{children}</Shell></CustomizeProvider></RecordInspection></Suspense>;
-  return LOCAL_AUTH || CONVEX_AUTH || DEV_MODE ? shell : <RequireOrganization>{shell}</RequireOrganization>;
+  const mode = CONVEX_AUTH ? "convex" : LOCAL_AUTH ? "local" : DEV_MODE ? "dev" : "clerk";
+  return (
+    <ViewerGate mode={mode}>
+      <RecordInspection><CustomizeProvider><Shell>{children}</Shell></CustomizeProvider></RecordInspection>
+    </ViewerGate>
+  );
 }
 
 function Shell({ children }: { children: React.ReactNode }) {

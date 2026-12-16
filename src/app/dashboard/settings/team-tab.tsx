@@ -2,11 +2,13 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
 import { cn, getErrorMessage } from "@/lib/utils";
-import { toast } from "@/lib/toast";
+import { viewerToast } from "@/lib/viewer-toast";
+import { useViewerTask } from "@/components/shell/use-viewer-task";
+import { useStartPreview } from "@/components/shell/preview-intent";
 import {
   EmptyState,
   LoadingRows,
@@ -23,7 +25,6 @@ import { useUrlState } from "@/lib/url-state";
 import { useSettingsAccess } from "./settings-ui";
 import { InviteRowButton, PendingInvitesButton, NewMemberDialog, ReportingLinesImport, loginOf } from "./team-members";
 import { clearableKeys, linkedColumnFilters, managerMatches, type LinkColumn } from "./team-links";
-import { copyText } from "@/lib/clipboard";
 
 const btn = "inline-flex h-8 items-center gap-1.5 border border-border px-2.5 text-xs font-medium hover:bg-muted disabled:opacity-50";
 
@@ -43,8 +44,9 @@ const GROUPS = [
 export function TeamTab() {
   const userWorkspace = useQuery(api.users.context);
   const members = userWorkspace?.users;
-  const updateUser = useMutation(api.users.update);
-  const startPreview = useMutation(api.permissions.startPreview);
+  const { session, busy: bulkBusy, run: runBulk } = useViewerTask();
+  const toast = viewerToast(session);
+  const startPreview = useStartPreview();
   const me = useQuery(api.users.me);
   const { isAdmin } = useSettingsAccess();
   // Teams, and so the Team column, filter and grouping, are an admin's (Settings > Permissions reads them).
@@ -75,7 +77,6 @@ export function TeamTab() {
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const [bulkRole, setBulkRole] = useState("");
   const [bulkManager, setBulkManager] = useState("");
-  const [bulkBusy, setBulkBusy] = useState(false);
   const [confirmingBulk, setConfirmingBulk] = useState(false);
   const roleOptions = useMemo(() => [...BUILT_IN, ...(userWorkspace?.roles ?? []).map((r) => ({ value: r.key, label: r.name }))], [userWorkspace?.roles]);
   const [savingId, setSavingId] = useState<string | null>(null);
@@ -191,15 +192,13 @@ export function TeamTab() {
     },
     done?: string,
   ) {
+    if (!session.isActive()) return;
     setSavingId(userId);
-    try {
-      await updateUser({ userId, ...updates });
-      if (done) void toast.success(done);
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-    } finally {
-      setSavingId(null);
-    }
+    await session.run(
+      (client) => client.mutation(api.users.update, { userId, ...updates }),
+      () => { setSavingId(null); if (done) void toast.success(done); },
+      (cause) => { setSavingId(null); void toast.error(getErrorMessage(cause)); },
+    );
   }
 
   /** A role change: to or from Admin asks first. */
@@ -219,30 +218,34 @@ export function TeamTab() {
     return out;
   };
 
-  async function viewAs(member: { _id: Id<"users">; name: string }) {
-    try {
-      await startPreview({ asUserId: member._id });
-      void toast.success(`Viewing as ${member.name}. Changes are off until you exit.`);
-    } catch (cause) {
-      void toast.error(getErrorMessage(cause));
-    }
-  }
-
   /** Set the picked members' role or manager, one member at a time with every check; refusals are named. */
   async function applyBulk() {
     const ids = rows.filter((m) => picked.has(m._id)).map((m) => m._id);
     const updates = { ...(bulkRole ? { role: bulkRole } : {}), ...(bulkManager ? { managerId: bulkManager === "none" ? null : (bulkManager as Id<"users">) } : {}) };
     if (!ids.length || !Object.keys(updates).length) return;
-    setBulkBusy(true);
-    let done = 0;
-    const refused: string[] = [];
-    for (const id of ids) {
-      try { await updateUser({ userId: id, ...updates, ...(updates.managerId === id ? { managerId: undefined } : {}) }); done++; }
-      catch (cause) { refused.push(`${members?.find((m) => m._id === id)?.name ?? "A member"}: ${getErrorMessage(cause)}`); }
-    }
-    setBulkBusy(false);
-    if (refused.length) void toast.error(`${done} updated, ${refused.length} refused. ${refused.slice(0, 3).join("; ")}`);
-    else { void toast.success(`${done} ${done === 1 ? "member" : "members"} updated`); setPicked(new Set()); setBulkRole(""); setBulkManager(""); }
+    await runBulk(async (client) => {
+      let done = 0;
+      const refused: string[] = [];
+      for (const id of ids) {
+        try {
+          await client.mutation(api.users.update, { userId: id, ...updates, ...(updates.managerId === id ? { managerId: undefined } : {}) });
+          done++;
+        } catch (cause) {
+          if (!session.isActive()) break;
+          refused.push(`${members?.find((m) => m._id === id)?.name ?? "A member"}: ${getErrorMessage(cause)}`);
+        }
+      }
+      return { done, refused };
+    }, ({ done, refused }) => {
+      if (refused.length) {
+        void toast.error(`${done} updated, ${refused.length} refused. ${refused.slice(0, 3).join("; ")}`);
+      } else {
+        void toast.success(`${done} ${done === 1 ? "member" : "members"} updated`);
+        setPicked(new Set());
+        setBulkRole("");
+        setBulkManager("");
+      }
+    });
   }
   const toggle = (id: string) => setPicked((cur) => { const next = new Set(cur); if (next.has(id)) next.delete(id); else next.add(id); return next; });
 
@@ -400,7 +403,11 @@ export function TeamTab() {
                 <div className="flex items-center gap-1 text-xs text-muted-foreground">
                   {member.email}
                   <button type="button" aria-label={`Copy ${member.name}'s email`} title="Copy email" className="p-0.5 hover:text-foreground"
-                    onClick={() => void copyText(member.email, { success: "Email copied", failure: "Couldn't copy the email" })}>
+                    onClick={() => void session.run(
+                      (client) => client.step(() => navigator.clipboard.writeText(member.email)),
+                      () => { void toast.success("Email copied"); },
+                      () => { void toast.error("Couldn't copy the email"); },
+                    )}>
                     <Copy className="size-3" />
                   </button>
                 </div>
@@ -547,7 +554,7 @@ export function TeamTab() {
             render: (member: (typeof rows)[number]) => (
               <div className="flex justify-end gap-1">
                 {member._id !== me?._id && member.role !== "admin" && member.isActive && (
-                  <button type="button" className={btn} aria-label={`View as ${member.name}`} onClick={() => void viewAs(member)}><Eye className="size-3.5" />View as</button>
+                  <button type="button" className={btn} aria-label={`View as ${member.name}`} onClick={() => void startPreview({ asUserId: member._id, to: null })}><Eye className="size-3.5" />View as</button>
                 )}
                 {member._id !== me?._id && (
                   <button type="button" className={btn} aria-label={`${member.isHidden ? "Unhide" : "Hide"} ${member.name}`} disabled={savingId === member._id}

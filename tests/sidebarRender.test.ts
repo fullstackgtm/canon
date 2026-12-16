@@ -3,19 +3,24 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
-import { createElement, type ReactNode } from "react";
+import { act, createElement, StrictMode, useLayoutEffect, useState, type ReactNode } from "react";
+import { parseHTML } from "linkedom";
+import { getFunctionName, type FunctionReference } from "convex/server";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import * as nav from "../src/components/shell/nav.ts";
 import { NAV_SLOTS } from "../modules/kernel/manifest.ts";
+import { api } from "../convex/_generated/api.js";
+import type { Id } from "../convex/_generated/dataModel";
+import * as sessionHooks from "../src/components/shell/viewer-session.ts";
+import * as snapshotHooks from "../src/components/shell/viewer-snapshot.ts";
+import { viewerObserver } from "../src/components/shell/viewer-observer.ts";
+import { safeInternalPath } from "../src/lib/safeUrl.ts";
+import type { ViewerSession } from "../src/lib/viewer-session.ts";
 
 const require = createRequire(import.meta.url);
 const childrenOnly = ({ children }: { children?: ReactNode }) => children;
 const empty = () => null;
-const source = readFileSync(new URL("../src/app/dashboard/dashboard-shell.tsx", import.meta.url), "utf8");
-const { outputText } = ts.transpileModule(source, {
-  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
-});
 const stubs: Record<string, unknown> = {
   "@/components/integration-gate": { IntegrationGate: childrenOnly },
   "@/lib/authMode": { LOCAL_AUTH: false, CONVEX_AUTH: false },
@@ -42,8 +47,9 @@ const stubs: Record<string, unknown> = {
   "@/components/records/record-inspection": { RecordInspection: childrenOnly },
   "@/components/customize/customize-mode": { CustomizeProvider: childrenOnly },
   "@/components/shell/command-palette": { CommandPalette: empty },
+  "@/components/shell/viewer-gate": { ViewerGate: childrenOnly },
   "@/components/shell/agent-onboarding": { AgentOnboardingOverlay: empty, useAgentGate: () => ({ locked: false, domain: null }) },
-  "@/components/shell/ask-canon": { AskCanon: empty, OPEN_ASK_EVENT: "fsgtm:open-ask" },
+  "@/components/shell/ask-canon": { AskCanon: empty },
   "@/components/shell/onboarding-checklist": { OnboardingChecklist: empty },
   "@/components/shell/notifications-bell": { NotificationsBell: empty },
   "@/components/shell/org-switcher": { DevOrgSwitcher: empty, OrgSwitcher: empty },
@@ -52,16 +58,26 @@ const stubs: Record<string, unknown> = {
   "@/hooks/use-onboarding-steps": { useOnboardingSteps: () => [] },
   "@/components/tasks/due-count": { useDueTaskCount: () => 0 },
 };
-const exports: { DashboardShell?: (props: { children?: ReactNode }) => ReactNode } = {};
-runInNewContext(outputText, {
-  exports,
-  process: { env: { NEXT_PUBLIC_FSGTM_UI_SMOKE_BYPASS: "true" } },
-  require: (id: string) => {
-    if (Object.hasOwn(stubs, id)) return stubs[id];
-    assert.ok(["react", "react/jsx-runtime", "lucide-react"].includes(id), `Unexpected shell dependency: ${id}`);
-    return require(id);
-  },
-});
+function load<T>(path: string, modules: Record<string, unknown>) {
+  const { outputText } = ts.transpileModule(readFileSync(new URL("../src/" + path + ".tsx", import.meta.url), "utf8"), {
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const exports = {} as T;
+  runInNewContext(outputText, {
+    exports,
+    process: { env: { NEXT_PUBLIC_FSGTM_UI_SMOKE_BYPASS: "true" } },
+    window: globalThis.window,
+    require: (id: string) => {
+      if (Object.hasOwn(modules, id)) return modules[id];
+      assert.ok(["react", "react/jsx-runtime", "lucide-react"].includes(id), `Unexpected shell dependency: ${id}`);
+      return require(id);
+    },
+  });
+  return exports;
+}
+
+type Shell = typeof import("../src/app/dashboard/dashboard-shell");
+const exports = load<Shell>("app/dashboard/dashboard-shell", stubs);
 
 for (const [surface, pattern] of [
   ["desktop sidebar", /<aside\b[^>]*>([\s\S]*?)<\/aside>/],
@@ -69,7 +85,7 @@ for (const [surface, pattern] of [
 ] as const) {
   test(`${surface} renders navigation with work and review destinations`, () => {
     assert.ok(exports.DashboardShell);
-    const html = renderToStaticMarkup(createElement(exports.DashboardShell));
+    const html = renderToStaticMarkup(createElement(exports.DashboardShell, null, null));
     const sidebar = html.match(pattern)?.[1];
     assert.ok(sidebar, `${surface} must render`);
     if (surface === "mobile drawer") assert.ok(sidebar.includes("/dashboard/home#activity"));
@@ -91,3 +107,153 @@ for (const [surface, pattern] of [
     if (surface === "desktop sidebar") assert.match(sidebar, /aria-label="Search records and commands"/);
   });
 }
+
+test("the live shell isolates batched viewer and auth changes and delivers only a requested matching preview", async () => {
+  const { window } = parseHTML("<html><body></body></html>");
+  Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  const { createRoot } = await import("react-dom/client");
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const pushes: string[] = [];
+  const subscriptions = new Set<() => void>();
+  const writes: string[] = [];
+  const me = { _id: "A", orgId: "org", role: "admin" };
+  const mine = { orgId: "org", role: "admin", scope: "all", objects: {}, preview: null };
+  const preview = { ...mine, role: "rep", scope: "preview", preview: { asUserId: "member", asName: "Member" } };
+  const data: Record<string, unknown> = { "users:me": me, "permissions:mine": { ...mine, scope: undefined } };
+  const update = (user: typeof me, grants: unknown) => {
+    Object.assign(data, { "users:me": user, "permissions:mine": grants });
+    for (const refresh of subscriptions) refresh();
+  };
+  const client = {
+    watchQuery: (ref: FunctionReference<"query">) => ({
+      localQueryResult: () => data[getFunctionName(ref)],
+      onUpdate: (listener: () => void) => {
+        subscriptions.add(listener);
+        return () => subscriptions.delete(listener);
+      },
+    }),
+    mutation: async (ref: FunctionReference<"mutation">) => { writes.push(getFunctionName(ref)); return null; },
+  };
+  let activeClient = client;
+  const invalidated = new Set<typeof client>();
+  const observers = new Map<typeof client, () => void>();
+  function loseAuth() {
+    invalidated.add(activeClient);
+    const invalidate = observers.get(activeClient);
+    assert.ok(invalidate);
+    invalidate();
+    assert.equal(current.isActive(), false);
+  }
+  const modules: Record<string, unknown> = {
+    ...stubs,
+    "@/lib/authMode": { LOCAL_AUTH: true, CONVEX_AUTH: false },
+    "@/components/convex-auth-lifetime": {
+      observeConvexAuth: (bound: typeof client, invalidate: () => void) => {
+        if (invalidated.has(bound)) invalidate();
+        else observers.set(bound, invalidate);
+        return () => observers.delete(bound);
+      },
+    },
+    "next/navigation": { usePathname: () => "/dashboard", useSearchParams: () => new URLSearchParams(), useRouter: () => ({ push: (url: string) => pushes.push(url) }) },
+    "convex/react": { useConvex: () => activeClient, useConvexAuth: () => ({ isAuthenticated: true, isLoading: false }) },
+    "../../../convex/_generated/api": { api },
+    "./viewer-session": sessionHooks,
+    "./viewer-snapshot": snapshotHooks,
+    "./viewer-observer": { viewerObserver },
+    "./viewer-toaster": { ViewerToaster: empty },
+    "@/lib/safeUrl": { safeInternalPath },
+    "@/lib/viewer-toast": { viewerToast: () => ({ success: empty, error: assert.fail }) },
+  };
+  const intents = load<typeof import("../src/components/shell/preview-intent")>("components/shell/preview-intent", modules);
+  modules["./preview-intent"] = intents;
+  modules["@/components/shell/viewer-gate"] = load("components/shell/viewer-gate", modules);
+  const { DashboardShell } = load<Shell>("app/dashboard/dashboard-shell", modules);
+  let current!: ViewerSession;
+  let start!: () => void;
+  let edit!: (value: string) => void;
+  function Child() {
+    const session = sessionHooks.useViewerSession();
+    const begin = intents.useStartPreview();
+    const [draft, setDraft] = useState("new");
+    useLayoutEffect(() => {
+      current = session;
+      start = () => void begin({ asUserId: "member" as Id<"users">, to: "/dashboard/deals" });
+      edit = setDraft;
+    }, [session, begin]);
+    return createElement("output", null, draft);
+  }
+  const render = () => root.render(createElement(StrictMode, null, createElement(DashboardShell, null, createElement(Child))));
+  await act(async () => render());
+  assert.equal(container.querySelector("output"), null);
+  await act(async () => update(me, { ...mine, orgId: "another" }));
+  assert.equal(container.querySelector("output"), null);
+  await act(async () => update(me, mine));
+  const first = current;
+  await act(async () => edit("private"));
+  await act(async () => update({ ...me }, { ...mine }));
+  assert.equal(current, first);
+  assert.equal(container.querySelector("output")?.textContent, "private");
+  await act(async () => {
+    const resolved = first.run(async client => {
+      await client.step(async () => 1);
+      return client.mutation(api.permissions.stopPreview, {});
+    }, () => assert.fail(), () => assert.fail());
+    update({ ...me, _id: "B" }, mine);
+    assert.equal(first.isActive(), false);
+    update(me, mine);
+    assert.equal(await resolved, "cancelled");
+  });
+  assert.deepEqual(writes, []);
+  assert.notEqual(current, first);
+  assert.equal(container.querySelector("output")?.textContent, "new");
+  await act(async () => {
+    start();
+    update({ ...me, _id: "B" }, mine);
+    update(me, preview);
+  });
+  assert.deepEqual(writes, ["permissions:startPreview"]);
+  assert.deepEqual(pushes, []);
+  await act(async () => update(me, mine));
+  await act(async () => { start(); update(me, preview); });
+  await act(async () => update(me, { ...preview }));
+  assert.deepEqual(pushes, ["/dashboard/deals"]);
+
+  const revoked = current;
+  const staleQueries = [...subscriptions];
+  await act(async () => {
+    const unexpected = () => assert.fail("lost auth published a result");
+    const pending = revoked.run(c => c.step(async () => 1), unexpected, unexpected);
+    loseAuth();
+    update(me, mine);
+    assert.equal(await pending, "cancelled");
+    assert.equal(await revoked.run(c => c.mutation(api.permissions.stopPreview, {}), unexpected, unexpected), "cancelled");
+  });
+  assert.equal(container.querySelector("output"), null);
+  const closedClient = { ...client, watchQuery: () => assert.fail("queried a closed client") };
+  invalidated.add(closedClient);
+  activeClient = closedClient;
+  await act(async () => render());
+  assert.equal(container.querySelector("output"), null);
+  activeClient = { ...client };
+  await act(async () => render());
+  const second = current;
+  assert.ok(second.isActive());
+  await act(async () => {
+    loseAuth();
+    activeClient = { ...client };
+    update(me, undefined);
+    render();
+  });
+  assert.equal(container.querySelector("output"), null);
+  await act(async () => update(me, mine));
+  assert.notEqual(current, second);
+  assert.ok(current.isActive());
+  await act(async () => { for (const refresh of staleQueries) refresh(); });
+  assert.equal(revoked.isActive(), false);
+  assert.deepEqual(writes, ["permissions:startPreview", "permissions:startPreview"]);
+  await act(async () => root.unmount());
+  assert.equal(current.isActive(), false);
+  assert.equal(subscriptions.size, 0);
+  assert.equal(observers.size, 0);
+});
