@@ -911,3 +911,40 @@ test("Companies preserves an explicit register assignment made after planning in
     assert.deepEqual(db.rows("associations").map(e => [e.toId, e.primary]), [[company.id, true], [prior.id, false]]);
   }
 });
+
+test("a legacy singular acceptance follows a merged contact to its survivor without changing the primary", async () => {
+  const { db, ctx, register, preview, run } = workspace([], "Email,Company\nlee@north.test,north.test");
+  const saved = await csv.writeBatch.handler(ctx, { ...scope, importId: "prior", object: "contact", rows: [
+    { kind: "create", row: 2, key: person.values.email, values: person.values },
+  ] });
+  const stream = saved.streams[0].streamId;
+  register.contact = [{ ...person, stream }];
+  const loser = await db.insert("canonEntities", { orgId: "org", entityType: "contact", mergedInto: stream });
+  await db.insert("canonExternalIds", { orgId: "org", provider: "record:contact", externalId: "con_old", entityId: loser });
+  ctx.client.csvCompanyContacts = async () => ["con_old"];
+  await handlers["associations.ts"].apply.handler(ctx, { ...scope, seed: company.id, command: { op: "link", fromId: person.id, toId: prior.id, primary: true } });
+  const before = structuredClone(db.rows("associations"));
+  const plan = await preview("contact");
+  assert.match(String((await run("contact", plan.mapping))?.detail), /0 failed/);
+  assert.deepEqual(db.rows("associations"), before);
+  assert.equal(db.rows("canonExternalIds").some(r => String(r.provider).includes(":links:")), false);
+});
+
+test("a legacy link follows a merged contact before the survivor stream reaches the register", async () => {
+  const { db, ctx, register, run } = workspace([], "Email,Company\nlee@north.test,Missing");
+  const saved = await csv.writeBatch.handler(ctx, { ...scope, importId: "prior", object: "contact", rows: [
+    { kind: "create", row: 2, key: person.values.email, values: person.values },
+  ] });
+  const stream = saved.streams[0].streamId;
+  const loser = await db.insert("canonEntities", { orgId: "org", entityType: "contact", mergedInto: stream });
+  for (const [externalId, entityId] of [["con_old", loser], [person.id, stream]]) {
+    await db.insert("canonExternalIds", { orgId: "org", provider: "record:contact", externalId, entityId });
+  }
+  register.contact = [{ ...person, stream: null }];
+  ctx.client.csvCompanyContacts = async () => ["con_old"];
+  for (const create of [false, true]) {
+    assert.match(String((await run("contact", ["email", "company"], create))?.detail), /0 failed/);
+    assert.deepEqual(db.rows("canonEntities").filter(row => row.entityType === "account"), []);
+    assert.deepEqual(db.rows("associations"), []);
+  }
+});
