@@ -37,7 +37,7 @@ export const IMPORT_ROWS_MAX = 25_000;
 export type ImportMapping = readonly (string | null)[];
 
 /** The register row a dedupe key found: a row with a stream is written there, an unworked one is promoted. */
-export type ImportMatch = { recordId: string; stream: string | null; snapshot: RecordAccountSnapshot | RecordContactSnapshot };
+export type ImportMatch = { recordId: string; priorAccountId?: string; stream: string | null; snapshot: RecordAccountSnapshot | RecordContactSnapshot };
 /** A Canon deal with a row's name: its company link, and whether a CRM sync links it to a CRM account instead (deals.ts companyLinkOf). */
 export type DealMatch = { dealId: string; companyId: string | null; crmAccount: boolean };
 
@@ -52,8 +52,8 @@ export type DealPerson = { email: string; role: DealRole };
 export type DealMember = { contactId: string; role: DealRole };
 
 /**
- * What a row carries beyond its Company cell: a person's other companies (the Company cell, else the first of
- * these, is primary), a deal's people with roles, and what the row could not link (it still imports).
+ * What a row carries beyond its Company cell: a person's other companies (the list preserves an existing
+ * primary, otherwise Company or the first item becomes primary), a deal's people with roles, and what the row could not link (it still imports).
  * `again` marks a row with an existing ledger identity outside the register. The preview counts it as an update.
  */
 export type RowLinks = { links?: CompanyLink[]; members?: DealMember[]; warnings?: string[]; again?: true; ownerId?: string; ownerMiss?: string; columns?: DealColumns };
@@ -532,7 +532,7 @@ export function classify(
     const extra = linksOf(r, companies);
     if (!extra.ok) return extra.outcome;
     const links = extra.links.length ? { links: extra.links } : {};
-    // The register finds the person it links to a company by email (record service contacts/upsert).
+    // Linking looks up the projected contact by email and verifies its stream.
     if ((company.link || extra.links.length) && !r.key) return { kind: "error", row: r.row, errors: [{ field: "company", message: "Add an email to link this person to a company" }] };
     const match = r.key ? matches.get(r.key) : undefined;
     if (match && r.key) return { kind: "update", row: r.row, key: r.key, values: r.values, match, company: company.link, ...links };
