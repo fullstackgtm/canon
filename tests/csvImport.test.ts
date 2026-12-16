@@ -69,13 +69,29 @@ test("a Company cell links by domain first, then by exact name; several names ar
   const csv = parseCsv("Email,Name,Company\njane@acme.com,Jane,acme.com\n,Bob,Globex\nkim@x.com,Kim,Hooli\nlee@x.com,Lee,Umbrella\n");
   const rows = readRows("contact", contact, autoMap("contact", contact, csv[0]), csv);
   const outcomes = classify("contact", contact, rows, new Map(), matchCompanies(companyCells(rows), COMPANIES, true));
-  assert.deepEqual(outcomes.map((o) => [o.row, o.kind, o.kind === "create" ? o.company : o.kind === "error" ? o.errors[0].field : null]), [
+  assert.deepEqual(outcomes.map((o) => [o.row, o.kind, o.kind === "create" ? o.links?.[0].targets[0] : o.kind === "error" ? o.errors[0].field : null]), [
     [2, "create", { kind: "linked", companyId: "acc_acme" }],
     [3, "error", "company"],
     [4, "error", "company"],
     [5, "create", { kind: "created", cell: "Umbrella" }],
   ]);
   assert.deepEqual(summarize(outcomes).companies, { linked: 1, created: 1, unmatched: 0, ambiguous: 1 });
+});
+
+test("only a singular Company selects a primary, even when the mixed cells match the same company", () => {
+  const csv = parseCsv("Email,Company,Companies\na@x.test,acme.com, ; \nb@x.test,acme.com,Acme;ACME.COM\nc@x.test,,acme.com");
+  for (const field of ["email", "company", "companies"]) {
+    assert.throws(() => readRows("contact", contact, ["email", field, field], csv), /column/);
+  }
+  const rows = readRows("contact", contact, ["email", "company", "companies"], csv);
+  const matches = matchCompanies(companyCells(rows), COMPANIES, false);
+  const outcomes = classify("contact", contact, rows, new Map(), matches);
+  const targets = [{ kind: "linked", companyId: "acc_acme" }];
+  assert.deepEqual(outcomes.map(o => o.kind === "create" && o.links), [
+    [{ field: "company", op: "promote", targets }],
+    [{ field: "company", op: "add", targets }, { field: "companies", op: "add", targets }],
+    [{ field: "companies", op: "add", targets }],
+  ]);
 });
 
 test("a deals dry run: stage by label in its pipeline, money in cents, duplicates by name and company, matches, and row errors, never a duplicate of a CRM deal", () => {
