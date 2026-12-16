@@ -1,7 +1,7 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
 import { useEffect, useState } from "react";
-import { useAction, useMutation } from "convex/react";
 import type { SequencePreflight } from "../../../convex/lib/sequences/preflight";
 import { api } from "../../../convex/_generated/api";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -9,14 +9,36 @@ import { getErrorMessage } from "@/lib/utils";
 
 const button = "border border-border px-3 py-1.5 text-sm disabled:opacity-50";
 export function SequenceLaunchReview({ module, sequenceKey, onClose, onApprove }: { module: string; sequenceKey: string; onClose: () => void; onApprove: (token: string) => Promise<void> }) {
-  const read = useAction(api.sequenceVariables.review);
+  const session = useViewerSession();
   const [review, setReview] = useState<SequencePreflight | null>(null);
-  useEffect(() => { let active = true; void read({ module, key: sequenceKey }).then((result) => { if (active) setReview(result); }).catch((cause) => { if (active) setError(getErrorMessage(cause)); }); return () => { active = false; }; }, [read, module, sequenceKey]);
-  const transition = useMutation(api.modules.transition);
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
-  async function run(work: () => Promise<unknown>) {
+  useEffect(() => {
+    let live = true;
+    void session.run(
+      (client) => client.action(api.sequenceVariables.review, { module, key: sequenceKey }),
+      (result) => { if (live) setReview(result); },
+      (cause) => { if (live) setError(getErrorMessage(cause)); },
+    );
+    return () => { live = false; };
+  }, [session, module, sequenceKey]);
+  async function run(exclude?: SequencePreflight["failures"][number]) {
+    if (busy || !session.isActive()) return;
     setBusy(true); setError(null);
-    try { await work(); } catch (cause) { setError(getErrorMessage(cause)); } finally { setBusy(false); }
+    let approval: string | null = null;
+    try {
+      const current = await session.run(async (client) => {
+        if (exclude) await client.mutation(api.modules.transition, {
+          module, machine: "enrollment", name: "finish", key: exclude.key, expect: exclude.version,
+        });
+        return client.action(api.sequenceVariables.review, { module, key: sequenceKey });
+      }, (result) => {
+        setReview(result);
+        if (!exclude && result.ready && result.token) approval = result.token;
+      }, (cause) => { setError(getErrorMessage(cause)); });
+      if (current !== "published" || !approval) return;
+      const token = approval;
+      await session.run((client) => client.step(() => onApprove(token)), () => {}, (e) => { setError(getErrorMessage(e)); });
+    } finally { setBusy(false); }
   }
   return <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}><DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
     <DialogTitle>Review sequence variables</DialogTitle>
@@ -35,12 +57,12 @@ export function SequenceLaunchReview({ module, sequenceKey, onClose, onApprove }
         <h3 className="font-medium">Approval refused for {review.failures.length} {review.failures.length === 1 ? "recipient" : "recipients"}</h3>
         <p className="text-sm">Fix these recipients or exclude them from this sequence to approve.</p>
         {review.failures.map((failure) => <div key={failure.key} className="flex items-start justify-between gap-3 text-sm"><div><p className="font-medium">{failure.name}</p><ul>{failure.problems.map((problem) => <li key={problem}>{problem}</li>)}</ul></div>
-          <button type="button" className={button} disabled={busy} onClick={() => void run(async () => { await transition({ module, machine: "enrollment", name: "finish", key: failure.key, expect: failure.version }); setReview(await read({ module, key: sequenceKey })); })}>Exclude {failure.name}</button>
+          <button type="button" className={button} disabled={busy} onClick={() => void run(failure)}>Exclude {failure.name}</button>
         </div>)}
       </section>}
       {review.ready && <p className="text-sm" data-testid="sequence-variable-ready">All recipient variables pass. Ready to approve.</p>}
     </>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    <div className="flex justify-end gap-2"><button className={button} disabled={busy} onClick={onClose}>Cancel</button><button className={button} disabled={busy || !review?.ready} onClick={() => void run(async () => { const current = await read({ module, key: sequenceKey }); setReview(current); if (current.ready && current.token) await onApprove(current.token); })}>Approve launch</button></div>
+    <div className="flex justify-end gap-2"><button className={button} disabled={busy} onClick={onClose}>Cancel</button><button className={button} disabled={busy || !review?.ready} onClick={() => void run()}>Approve launch</button></div>
   </DialogContent></Dialog>;
 }

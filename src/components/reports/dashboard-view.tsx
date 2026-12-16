@@ -2,9 +2,11 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
-import { toast } from "sonner";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import type { ViewerClient } from "@/lib/viewer-session";
+import { viewerToast } from "@/lib/viewer-toast";
 import { ArrowLeft, ArrowRight, Columns2, Trash2, X } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
@@ -25,12 +27,18 @@ export type DashboardPatch = { name?: string; shared?: boolean; tiles?: Tile[] }
 /** Core and module dashboards share the grid and its editing controls. */
 export function DashboardBoard({ dashboard, canChange, back, controls, onRemoved, names, update, remove, reportHref, tileBody, empty }: {
   dashboard: Dashboard; canChange: boolean; back: ViewAction; controls: ReactNode; onRemoved: () => void;
-  names: ReadonlyMap<string, string>; update: (patch: DashboardPatch) => Promise<unknown>; remove: () => Promise<unknown>;
+  names: ReadonlyMap<string, string>; update: (client: ViewerClient, patch: DashboardPatch) => Promise<unknown>; remove: (client: ViewerClient) => Promise<unknown>;
   reportHref: (id: Id<"reports">) => string | null; tileBody: (id: Id<"reports">) => ReactNode; empty: ReactNode;
 }) {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
-  const save = (patch: DashboardPatch) => update(patch).then(() => true, (e) => { void toast.error(getErrorMessage(e)); return false; });
+  const session = useViewerSession();
+  const fail = (cause: unknown) => void viewerToast(session).error(getErrorMessage(cause));
+  const save = (patch: DashboardPatch, done?: () => void) => session.run(
+    (client) => update(client, patch),
+    () => { done?.(); },
+    fail,
+  );
   const tiles = dashboard.tiles;
   const move = (i: number, by: number) => {
     const next = [...tiles];
@@ -39,9 +47,9 @@ export function DashboardBoard({ dashboard, canChange, back, controls, onRemoved
   };
   const actions: ViewAction[] = [back, ...(canChange ? [
     { id: "dashboard-rename", label: "Rename", onClick: () => setRenaming(dashboard.name) },
-    { id: "dashboard-share", label: dashboard.shared ? "Make private" : "Share", onClick: () => void save({ shared: !dashboard.shared }).then((saved) => saved && toast.success(dashboard.shared ? "Now private" : "Shared with the workspace")) },
+    { id: "dashboard-share", label: dashboard.shared ? "Make private" : "Share", onClick: () => void save({ shared: !dashboard.shared }, () => void viewerToast(session).success(dashboard.shared ? "Now private" : "Shared with the workspace")) },
     confirming
-      ? { id: "dashboard-delete", label: "Delete for good", icon: <Trash2 className="size-3.5" />, onClick: () => void remove().then(onRemoved).catch((e) => void toast.error(getErrorMessage(e))) }
+      ? { id: "dashboard-delete", label: "Delete for good", icon: <Trash2 className="size-3.5" />, onClick: () => void session.run(remove, () => { onRemoved(); }, fail) }
       : { id: "dashboard-delete", label: "Delete", icon: <Trash2 className="size-3.5" />, onClick: () => setConfirming(true) },
   ] : [])];
   return (
@@ -49,7 +57,7 @@ export function DashboardBoard({ dashboard, canChange, back, controls, onRemoved
       controls={<div className="flex flex-wrap items-center gap-3 text-xs">
         {controls}
         {renaming !== null && (
-          <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); void save({ name: renaming }).then((saved) => { if (saved) setRenaming(null); }); }}>
+          <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); void save({ name: renaming }, () => setRenaming(null)); }}>
             <input aria-label="Dashboard name" autoFocus className={cn(control, "text-sm")} value={renaming} onChange={(e) => setRenaming(e.target.value)} />
             <button type="submit" className="border border-border px-2 py-1 text-xs">Rename</button>
             <button type="button" onClick={() => setRenaming(null)} className="text-muted-foreground">Cancel</button>
@@ -84,23 +92,26 @@ export function DashboardBoard({ dashboard, canChange, back, controls, onRemoved
 
 export function Board(props: { dashboard: Dashboard; canChange: boolean; back: ViewAction; controls: ReactNode; onRemoved: () => void }) {
   const reports = useQuery(api.reports.list);
-  const update = useMutation(api.dashboards.update);
-  const remove = useMutation(api.dashboards.remove);
   return <DashboardBoard {...props} names={new Map((reports ?? []).map((r) => [r._id as string, r.name]))}
-    update={(patch) => update({ dashboardId: props.dashboard._id, ...patch })} remove={() => remove({ dashboardId: props.dashboard._id })}
+    update={(client, patch) => client.mutation(api.dashboards.update, { dashboardId: props.dashboard._id, ...patch })}
+    remove={(client) => client.mutation(api.dashboards.remove, { dashboardId: props.dashboard._id })}
     reportHref={(id) => `/dashboard/reports?report=${id}`} tileBody={(id) => <TileBody reportId={id} />}
     empty={<p className="text-sm text-muted-foreground">Nothing pinned yet. Open a saved report in <Link href="/dashboard/reports" className="underline">Reports</Link> and pin it here.</p>} />;
 }
 
 /** One pinned report, run when the tile shows. */
 function TileBody({ reportId }: { reportId: Id<"reports"> }) {
-  const run = useAction(api.reports.run);
+  const session = useViewerSession();
   const [answer, setAnswer] = useState<{ result?: RunResult; error?: string }>({});
   useEffect(() => {
     let live = true;
-    run({ reportId }).then((result) => live && setAnswer({ result })).catch((e) => live && setAnswer({ error: getErrorMessage(e) }));
+    void session.run(
+      (client) => client.action(api.reports.run, { reportId }),
+      (result) => { if (live) setAnswer({ result }); },
+      (cause) => { if (live) setAnswer({ error: getErrorMessage(cause) }); },
+    );
     return () => { live = false; };
-  }, [reportId, run]);
+  }, [reportId, session]);
   const p = usePresented(answer.result ?? null);
   const { desc } = useReportDescriptions(answer.result?.spec ?? null);
   const [pick, setPick] = useState<RecordsPick | null>(null);

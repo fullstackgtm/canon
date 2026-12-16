@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { moduleViewer } from "./support/moduleViewer.ts";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
@@ -9,6 +10,7 @@ import type { OutboxRowView } from "../src/components/modules/module-outbox.tsx"
 
 const require = createRequire(import.meta.url);
 const states: unknown[] = [], calls: unknown[] = [];
+const viewer = moduleViewer({ mutation: (args) => { calls.push(args); } });
 let cursor = 0;
 const source = readFileSync("src/components/modules/module-outbox.tsx", "utf8");
 const { outputText } = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS } });
@@ -19,12 +21,13 @@ runInNewContext(outputText, { exports, require: (id: string) => {
     return [states[index], (value: unknown) => { states[index] = value; }];
   } };
   if (id === "react/jsx-runtime") return require(id);
-  if (id === "convex/react") return { useMutation: () => async (args: unknown) => { calls.push(args); } };
+  if (id === "convex/react") return {};
+  if (id === "@/components/shell/viewer-session") return viewer;
   if (id.endsWith("convex/_generated/api")) return { api: { outbound: { act: {} } } };
   if (id === "@/components/ui/dialog") return Object.fromEntries(["Dialog", "DialogContent", "DialogDescription", "DialogFooter", "DialogHeader", "DialogTitle"].map((key) => [key, key]));
   if (id === "@/hooks/use-outbound-available") return {};
   if (id === "@/lib/utils") return { cn: (...args: string[]) => args.join(" "), getErrorMessage: String };
-  if (id === "@/lib/toast") return { toast: { success() {}, error() {} } };
+  if (id === "@/lib/viewer-toast") return { viewerToast: () => ({ success() {}, error() {} }) };
   throw new Error(`Unexpected consent dialog dependency ${id}`);
 } });
 function elements(value: ReactNode): ReactElement<Record<string, unknown>>[] {

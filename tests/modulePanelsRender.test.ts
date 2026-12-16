@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
+import { moduleViewer } from "./support/moduleViewer.ts";
+import * as moduleOperations from "../src/lib/module-operations.ts";
+import { useCurrentVisit } from "../src/lib/use-current-visit.ts";
+import { moduleViewerState } from "../src/lib/module-viewer-state.ts";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
-import { createElement, type ReactNode, type ComponentType } from "react";
+import { act, createElement, StrictMode, Suspense, type ReactNode, type ComponentType } from "react";
+import { parseHTML } from "linkedom";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import * as schema from "../modules/kernel/schema.ts";
@@ -20,8 +25,14 @@ function load<T>(file: string, stubs: Record<string, unknown>, expose = ""): T {
     compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
   });
   const exports = {};
-  runInNewContext(outputText, { exports, URLSearchParams, require: (id: string) => {
+  const viewer = moduleViewer();
+  runInNewContext(outputText, { exports, URLSearchParams, window: stubs.window, require: (id: string) => {
     if (Object.hasOwn(stubs, id)) return stubs[id];
+    if (id === "@/components/shell/viewer-session") return viewer;
+    if (id === "@/components/shell/viewer-snapshot") return { useViewerSnapshot: () => ({ me: { _id: "ada", orgId: "org" }, mine: { preview: null } }) };
+    if (id === "@/lib/use-current-visit") return { useCurrentVisit };
+    if (id === "@/lib/module-viewer-state") return { moduleViewerState };
+    if (id === "@/lib/module-operations") return moduleOperations;
     if (Object.hasOwn(SAFE_STUBS, id)) return SAFE_STUBS[id];
     if (["react", "react/jsx-runtime", "lucide-react"].includes(id)) return require(id);
     return {};
@@ -72,6 +83,64 @@ test("an embedded module page restores its recipe while unavailable", () => {
 });
 
 
+test("preview and abandoned module renders cannot consume or overwrite a member's filters", async (t) => {
+  const { window } = parseHTML("<html><body></body></html>");
+  Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(window.document.createElement("div") as never);
+  t.after(() => act(async () => { root.unmount(); }));
+  const key = "canon.module.page:org:ada:billing:members";
+  const saved = JSON.stringify({ year: "2024" });
+  const store = new Map([[key, saved]]);
+  const pathname = "/dashboard/m/billing/members";
+  const routes: string[] = [];
+  let search = new URLSearchParams("year=2026");
+  const page = { module: { slug: "billing", title: "Billing" }, userId: "ada", orgId: "org", params: {},
+    page: { path: "members", persist: ["year"] }, lists: {}, data: {} };
+  let preview = true;
+  let view = { ...page, preview: "Viewing as Ada" };
+  let setQuery!: (changes: Record<string, string>) => void;
+  const runtime = require("react/jsx-runtime");
+  const { ModulePage } = load<Pick<typeof import("../src/components/modules/module-page"), "ModulePage">>("../src/components/modules/module-page.tsx", {
+    window: { localStorage: { getItem: store.get.bind(store), setItem: store.set.bind(store) } },
+    "@/lib/utils": { cn: require("clsx").clsx, getErrorMessage: String },
+    "react/jsx-runtime": { ...runtime, jsx: (type: ComponentType, props: { setQuery?: typeof setQuery }, key: unknown) => {
+      if (props.setQuery) { setQuery = props.setQuery; return null; }
+      return runtime.jsx(type, props, key);
+    } },
+    "next/navigation": { usePathname: () => pathname, useSearchParams: () => search, useRouter: () => ({ replace: (url: string) => routes.push(url) }) },
+    "convex/react": { useQuery: () => view },
+    "../../../convex/_generated/api": { api: { modules: { page: "page" } } },
+    "@/components/dashboard": { LoadingRows: empty },
+    "@/components/shell/viewer-snapshot": { useViewerSnapshot: () => ({
+      me: { _id: preview ? "admin" : "ada", orgId: "org" }, mine: { preview: preview ? { asUserId: "ada" } : null },
+    }) },
+  });
+  const pending = new Promise<never>(() => {});
+  function Block(): never { throw pending; }
+  const draw = (visit: string, block = false) => act(async () => {
+    root.render(createElement(StrictMode, null, createElement(Suspense, { key: visit, fallback: null },
+      createElement(ModulePage, { module: "billing", path: ["members"] }), block && createElement(Block))));
+  });
+  await draw("preview");
+  assert.equal(store.get(key), saved);
+  preview = false;
+  view = { ...page, preview: "" };
+  await draw("abandoned", true);
+  search = new URLSearchParams();
+  await draw("committed");
+  assert.deepEqual(routes, [pathname + "?year=2024"]);
+  search = new URLSearchParams("year=2024");
+  await draw("committed");
+  const previous = setQuery;
+  search = new URLSearchParams("year=2025");
+  await draw("committed");
+  previous({ report: "stale" });
+  setQuery({ report: "current" });
+  assert.equal(store.get(key), JSON.stringify({ year: "2025" }));
+  assert.deepEqual(routes.slice(1), [pathname + "?year=2025&report=current"]);
+});
+
 test("a computed binding prefills the rendered wizard and waits for post-save reads before navigation", async () => {
   let submitted: ((event: { preventDefault: () => void }) => Promise<void>) | undefined;
   let writes = 0;
@@ -95,12 +164,12 @@ test("a computed binding prefills the rendered wizard and waits for post-save re
     "@/components/ui/select": { SelectField: ({ value, options, onValueChange: _change, ...props }: { value: string; options: Array<{ value: string; label: string }>; onValueChange: unknown }) => createElement("select", { ...props, value, onChange: empty }, options.map((o) => createElement("option", { key: o.value, value: o.value }, o.label))) },
   });
   type Resolve = (data: Record<string, unknown>, loaded: Record<string, unknown>, value: () => undefined) => (expr: unknown) => unknown;
+  const wizardViewer = moduleViewer({ action: () => { writes++; return { value: { key: "mine" } }; } });
   const { Wizard, formValueOf } = load<{ Wizard: ComponentType<Record<string, unknown>>; formValueOf: Resolve }>("../src/components/modules/module-page.tsx", {
     ...common,
-    "next/navigation": { useRouter: () => ({ push: (href: string) => navigations.push(href) }) },
     "react/jsx-runtime": { ...runtime, jsx: capture(runtime.jsx), jsxs: capture(runtime.jsxs) },
-    "convex/react": { ...common["convex/react"], useAction: () => async () => { writes++; return { value: { key: "mine" } }; } },
-    "@/lib/toast": { toast: { success: (message: string) => notices.push(message) } },
+    "@/components/shell/viewer-session": wizardViewer,
+    "@/lib/viewer-toast": { viewerToast: () => ({ success: (message: string) => notices.push(message) }) },
     "./module-form": form,
   }, "\nexports.Wizard = Wizard; exports.formValueOf = formValueOf;");
   const manifest = JSON.parse(readFileSync("modules/examples/notetaker/module.json", "utf8"));
@@ -116,7 +185,7 @@ test("a computed binding prefills the rendered wizard and waits for post-save re
   const draw = (data: Record<string, unknown>, loaded: Record<string, unknown>, reloadAll = async () => true) => renderToStaticMarkup(createElement(Wizard, { n: wizard, ctx: {
     view: { module: { slug: "notetaker" }, calls: { savePreferences: { fields, allowed: true } } },
     text: { binds: { ...data, ...loaded }, members: new Map(), currency: "USD" }, query: {},
-    formValue: formValueOf(data, loaded, () => undefined), base: "/dashboard/m/notetaker", reloadAll,
+    go: (href: string) => navigations.push(href), formValue: formValueOf(data, loaded, () => undefined), base: "/dashboard/m/notetaker", reloadAll,
   } }));
   for (const [data, loaded, mode, name] of [
     [{}, { prefs: doc(defaults) }, "off", undefined],
@@ -149,7 +218,22 @@ test("a computed binding prefills the rendered wizard and waits for post-save re
   navigations.length = 0; notices.length = 0;
   draw({}, { prefs: doc(defaults) }, async () => false);
   await submitted!({ preventDefault: empty });
+  await submitted!({ preventDefault: empty });
   assert.equal(writes, 2);
+  draw({}, { prefs: doc(defaults) }, async () => { throw new Error("refresh lost"); });
+  await submitted!({ preventDefault: empty });
+  await submitted!({ preventDefault: empty });
+  assert.equal(writes, 3);
+  const refreshing = Promise.withResolvers<boolean>();
+  const started = Promise.withResolvers<void>();
+  draw({}, { prefs: doc(defaults) }, () => { started.resolve(); return refreshing.promise; });
+  const pending = submitted!({ preventDefault: empty });
+  await started.promise;
+  wizardViewer.revoke();
+  refreshing.resolve(true);
+  await pending;
+  await submitted!({ preventDefault: empty });
+  assert.equal(writes, 4);
   assert.deepEqual(navigations, []);
   assert.deepEqual(notices, []);
 });

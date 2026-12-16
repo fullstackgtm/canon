@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useAction, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
+import type { ViewerClient } from "@/lib/viewer-session";
+import { useViewerSession } from "@/components/shell/viewer-session";
 import type { PacingArgs, PacingPlan, PacingResult } from "../../../convex/lib/reports/runPacing";
 import type { PacingSource } from "../../../modules/kernel/manifest";
 import type { FunctionReturnType } from "convex/server";
@@ -90,11 +92,11 @@ const CANON_PACING: readonly ExplorerSource[] = [
   { id: "created", label: "Pipeline created", collection: "canon.deals", object: "deal", date: "createdAt", amount: "amount", coverage: true },
 ];
 export function PacingView(props: ExplorerProps) {
-  const run = useAction(api.reportPacing.run);
-  return <PacingExplorer {...props} sources={CANON_PACING} run={(args) => run({ ...args, measure: args.measure === "created" ? "created" : "booked" })} />;
+  return <PacingExplorer {...props} sources={CANON_PACING} run={(client, args) => client.action(api.reportPacing.run, { ...args, measure: args.measure === "created" ? "created" : "booked" })} />;
 }
 
-export function PacingExplorer({ plans, roster, meId, meRole, sources, run }: ExplorerProps & { sources: readonly ExplorerSource[]; run: (args: PacingArgs & { measure: string }) => Promise<PacingResult> }) {
+export function PacingExplorer({ plans, roster, meId, meRole, sources, run }: ExplorerProps & { sources: readonly ExplorerSource[]; run: (client: ViewerClient, args: PacingArgs & { measure: string }) => Promise<PacingResult> }) {
+  const session = useViewerSession();
   const [url, setUrl] = useUrlState({ m: "booked", g: "quarter", c: "3", s: "", tm: "plan", ts: "historical", pc: "" });
   const source = sources.find((s) => s.id === url.m) ?? sources[0];
   const measure = source.id;
@@ -132,10 +134,14 @@ export function PacingExplorer({ plans, roster, meId, meRole, sources, run }: Ex
   useEffect(() => {
     let live = true;
     const t = setTimeout(() => {
-      run(args).then((result) => live && setAnswer({ key, result })).catch((e) => live && setAnswer((a) => ({ key, result: a.result, error: getErrorMessage(e) })));
+      void session.run(
+        (client) => run(client, args),
+        (result) => { if (live) setAnswer({ key, result }); },
+        (cause) => { if (live) setAnswer((a) => ({ key, result: a.result, error: getErrorMessage(cause) })); },
+      );
     }, 200);
     return () => { live = false; clearTimeout(t); };
-  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [key, session]); // eslint-disable-line react-hooks/exhaustive-deps
   const res = answer.result;
   const loading = answer.key !== key;
 

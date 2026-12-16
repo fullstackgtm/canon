@@ -1,5 +1,6 @@
 "use client";
 
+import { useViewerSession } from "@/components/shell/viewer-session";
 /**
  * A module page's reports, charts and trees (docs/modules.md, "Reports and charts"). A report reads through
  * api.modules.report, which answers over every doc of its collection the caller reads (the record service's
@@ -7,7 +8,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import Link from "next/link";
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { ChevronDown, ChevronRight, Download, GripVertical, Save, Share2, Trash2, X } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
@@ -51,7 +52,8 @@ import { ShareReport } from "@/components/reports/share-report";
 import { ModulePinControl } from "./module-pin-control";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { toast } from "@/lib/toast";
+import { viewerToast } from "@/lib/viewer-toast";
+import { confirmModuleChange, saveModuleReport } from "@/lib/module-operations";
 import { cn, getErrorMessage } from "@/lib/utils";
 
 type Run = FunctionReturnType<typeof api.modules.report>;
@@ -126,46 +128,52 @@ function leadPaired(p: Presented): Presented {
 
 /** Run a report whenever its spec changes. A failed or initializing projection has no displayed counts. */
 function useReportRun(module: string, spec: ReportSpec | null, reportId?: Id<"reports">) {
-  const run = useAction(api.modules.report);
-  const retryReports = useMutation(api.modules.retryReports);
+  const session = useViewerSession();
   const [answer, setAnswer] = useState<{ key: string; result?: Run; error?: string; syncing?: boolean }>({ key: "" });
   const key = JSON.stringify([module, spec, reportId]);
   const failed = (e: unknown) => {
     const error = getErrorMessage(e);
     return { key, error, syncing: error.includes("report projection") };
   };
+  const [tick, setTick] = useState<{ key: string; n: number }>({ key, n: 0 });
   const generation = useRef(0);
+  const request = (spec: ReportSpec, g: number, next?: number) => {
+    if (g !== generation.current) return;
+    const deliver = (answer: { key: string; result?: Run; error?: string; syncing?: boolean }) => {
+      if (g !== generation.current) return;
+      setAnswer(answer);
+      if (next !== undefined) setTick({ key, n: next });
+    };
+    void session.run(
+      (client) => client.action(api.modules.report, { module, ...(reportId ? { reportId } : { spec }) }),
+      (result) => { deliver({ key, result }); },
+      (e) => { deliver(failed(e)); },
+    );
+  };
   useEffect(() => {
     if (!spec) return;
     const g = ++generation.current;
-    const t = setTimeout(() => {
-      run({ module, ...(reportId ? { reportId } : { spec }) })
-        .then((result) => { if (g === generation.current) setAnswer({ key, result }); })
-        .catch((e) => { if (g === generation.current) setAnswer(failed(e)); });
-    }, 200);
+    const t = setTimeout(() => request(spec, g), 200);
     return () => {
       clearTimeout(t);
       generation.current += 1;
     };
-  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [key, session]); // eslint-disable-line react-hooks/exhaustive-deps
   // Docs still on their way to the record service: ask again until the answer has them all.
   const behind = answer.key === key && (answer.result?.behind === true || answer.syncing === true);
   // Each ask waits longer than the last (2s, 3s, 4.5s ... up to 30s), and after POLL_MAX asks it stops: a projection that
   // never catches up (a failed sync) is not asked every 2 seconds for as long as the page is open.
-  const [tick, setTick] = useState<{ key: string; n: number }>({ key, n: 0 });
   const attempt = tick.key === key ? tick.n : 0;
   useEffect(() => {
     if (!behind || !spec || attempt >= POLL_MAX) return;
     const g = generation.current;
-    const t = setTimeout(() => {
-      run({ module, ...(reportId ? { reportId } : { spec }) })
-        .then((result) => { if (g === generation.current) setAnswer({ key, result }); })
-        .catch((e) => { if (g === generation.current) setAnswer(failed(e)); })
-        .finally(() => { if (g === generation.current) setTick({ key, n: attempt + 1 }); });
-    }, pollDelay(attempt));
+    const t = setTimeout(() => request(spec, g, attempt + 1), pollDelay(attempt));
     return () => clearTimeout(t);
-  }, [behind, key, attempt]); // eslint-disable-line react-hooks/exhaustive-deps
-  return { result: answer.key === key ? answer.result ?? null : null, error: answer.key === key ? answer.error ?? "" : "", loading: answer.key !== key, retry: answer.key === key && answer.syncing && spec && !spec.object.startsWith("canon.") ? () => retryReports({ module, collection: spec.object }) : undefined };
+  }, [behind, key, attempt, session]); // eslint-disable-line react-hooks/exhaustive-deps
+  return { result: answer.key === key ? answer.result ?? null : null, error: answer.key === key ? answer.error ?? "" : "", loading: answer.key !== key, retry: answer.key === key && answer.syncing && spec && !spec.object.startsWith("canon.") ? () => session.run(
+    (client) => client.mutation(api.modules.retryReports, { module, collection: spec.object }),
+    () => {}, (e) => { void viewerToast(session).error(getErrorMessage(e)); },
+  ) : undefined };
 }
 
 /**
@@ -264,6 +272,7 @@ const dayOf = (v: unknown) => (typeof v === "number" ? new Date(v).toISOString()
  * shared with the workspace; the URL names the one open (`?<id>.saved=`), so a link reopens it.
  */
 export function ModuleReport({ n, env }: { n: Of<"report">; env: ReportEnv }) {
+  const session = useViewerSession();
   // `canon.*` is every Canon object the module reports on in this workspace, each with its palette.
   const sources = useMemo(() => expandSources([n.collection, ...(n.sources ?? [])], Object.keys(env.palette)).filter((c) => env.palette[c]), [n.collection, n.sources, env.palette]);
   // A link may open the report with a shape of its own (`?<id>.config=`, a chart's Explore): it starts there instead.
@@ -284,8 +293,8 @@ export function ModuleReport({ n, env }: { n: Of<"report">; env: ReportEnv }) {
   const legacyId = ["reports", "@canon/reports"].includes(env.module) && n.id === "deals" ? env.query.report : undefined;
   const savedId = env.query[param] ?? legacyId ?? "";
   useEffect(() => {
-    if (legacyId) env.setQuery({ [param]: env.query[param] ?? legacyId, report: null });
-  }, [legacyId, param, env]);
+    if (legacyId && session.isActive()) env.setQuery({ [param]: env.query[param] ?? legacyId, report: null });
+  }, [legacyId, param, env, session]);
   const saved = useQuery(api.modules.savedReports, { module: env.module, report: n.id });
   const active = saved?.find((r) => r._id === savedId) ?? null;
   // Opening a saved version loads its spec; leaving one returns to the report as declared. Unsaved edits to the open
@@ -330,8 +339,6 @@ export function ModuleReport({ n, env }: { n: Of<"report">; env: ReportEnv }) {
   // A click on a bar, slice or point lists the records behind it, where the source is Canon's own records.
   const [pick, setPick] = useState<RecordsPick | null>(null);
   const p = useMemo(() => (result ? presentRun(result, env.members, env.palette[result.spec.object]?.title ?? "records") : null), [result, env.members, env.palette]);
-  const save = useMutation(api.modules.saveReport);
-  const remove = useMutation(api.modules.removeReport);
   const [name, setName] = useState("");
   const [deleting, setDeleting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -389,14 +396,14 @@ export function ModuleReport({ n, env }: { n: Of<"report">; env: ReportEnv }) {
   const drop = (to: "rows" | "columns" | "values", d: Dragged) => {
     if (to === "values") {
       const value: ReportSpec["measures"][number] = d.preset ? d.preset : d.kind === "measure" && d.name !== "#count" ? { fn: d.fn ?? "sum", field: d.name } : { fn: "count" as const };
-      if (spec.measures.length >= MEASURES_MAX) return toast.error(`A report measures at most ${MEASURES_MAX} values.`);
+      if (spec.measures.length >= MEASURES_MAX) return void viewerToast(session).error(`A report measures at most ${MEASURES_MAX} values.`);
       return edit({ measures: [...spec.measures, value] });
     }
-    if (d.kind !== "dimension") return toast.error("Drop a measure on Values.");
+    if (d.kind !== "dimension") return void viewerToast(session).error("Drop a measure on Values.");
     const r = rows.filter((g) => g.field !== d.name), c = cols.filter((g) => g.field !== d.name);
     // Group by (the rows) holds two dimensions, Split by (the columns) one: a third added splits the report.
     if (to === "columns") return setKeys(r, [keyFor(d.name)]);
-    if (r.length >= 2) return c.length ? toast.error("Group by and Split by are full: remove a field to add another.") : setKeys(r, [keyFor(d.name)]);
+    if (r.length >= 2) return c.length ? void viewerToast(session).error("Group by and Split by are full: remove a field to add another.") : setKeys(r, [keyFor(d.name)]);
     setKeys([...r, keyFor(d.name)], c);
   };
   const labelOf = (f: string) => fieldOf(f)?.label ?? (f === "createdAt" ? "Created" : f === "updatedAt" ? "Last modified" : f);
@@ -456,7 +463,7 @@ export function ModuleReport({ n, env }: { n: Of<"report">; env: ReportEnv }) {
   const dropAt = (from: { list: KeyList | "values"; i: number }, to: { list: KeyList | "values"; i: number }) => {
     if (from.list === "values" || to.list === "values") return from.list === to.list && moveValue(from.i, to.i);
     const next = moveKey(rows, cols, from as { list: KeyList; i: number }, to as { list: KeyList; i: number });
-    if (typeof next === "string") return toast.error(next);
+    if (typeof next === "string") return void viewerToast(session).error(next);
     setKeys(next.group, next.split);
   };
   const same = (a: typeof drag, b: typeof drag) => !!a && !!b && a.list === b.list && a.i === b.i;
@@ -498,22 +505,18 @@ export function ModuleReport({ n, env }: { n: Of<"report">; env: ReportEnv }) {
   // place, which "Save shared" still tries).
   const copying = !!active && !active.mine;
   async function saveAs(shared: boolean) {
-    if (env.readOnly || saving) return;
+    if (env.readOnly || saving || !session.isActive()) return;
     setSaving(true);
     try {
-      if (active && !(copying && !shared) && (active.mine || dirty)) {
-        await save({ module: env.module, report: n.id, reportId: active._id, spec, ...(shared !== active.shared ? { shared } : {}) });
-        toast.success(`Saved ${active.name}`);
-      } else {
-        const named = name.trim() || (active ? `${active.name} (copy)` : "");
-        if (!named) return void toast.error("Name the report to save it.");
-        const id = await save({ module: env.module, report: n.id, name: named, shared, spec });
-        env.setQuery({ [param]: id });
-        toast.success(`Saved ${named}`);
-        setName("");
-      }
-      setDirty(false);
-    } catch (e) { toast.error(getErrorMessage(e)); } finally { setSaving(false); }
+      await saveModuleReport(session, { module: env.module, report: n.id, spec, active, name, shared, dirty }, (out) => {
+        if (out.kind === "created") {
+          env.setQuery({ [param]: out.id });
+          setName("");
+        }
+        void viewerToast(session).success(`Saved ${out.name}`);
+        setDirty(false);
+      }, (e) => { void viewerToast(session).error(getErrorMessage(e)); });
+    } finally { setSaving(false); }
   }
 
   if (savedId && saved !== undefined && !active) return <p className="text-sm text-muted-foreground">This saved report is not available.</p>;
@@ -534,7 +537,10 @@ export function ModuleReport({ n, env }: { n: Of<"report">; env: ReportEnv }) {
           {active && env.dashboards && <ModulePinControl reportId={active._id} env={env} />}
           {active?.mine && <button type="button" className={btn} aria-label="Delete saved report" disabled={env.readOnly} onClick={() => setDeleting(true)}><Trash2 className="size-3.5" /></button>}
           {deleting && active && <ConfirmDialog title={`Delete ${active.name}?`} description="The report goes for everyone it is shared with." confirmLabel="Delete" destructive onClose={() => setDeleting(false)}
-            onConfirm={async () => { await remove({ module: env.module, reportId: active._id as Id<"reports"> }); env.setQuery({ [param]: null }); }} />}
+            onConfirm={() => confirmModuleChange(session,
+              (client) => client.mutation(api.modules.removeReport, { module: env.module, reportId: active._id }),
+              () => { env.setQuery({ [param]: null }); },
+            )} />}
         </div>
       </div>
       <div className="grid lg:grid-cols-[minmax(0,1fr)_20rem]">
@@ -549,8 +555,8 @@ export function ModuleReport({ n, env }: { n: Of<"report">; env: ReportEnv }) {
           {!building && sorted && result && result.rows > 0 && (
             <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
               <span className="ml-auto flex gap-1">
-                  <button type="button" className={btn} onClick={() => exportReport(sorted, result, reportTitle, "csv")}><Download className="size-3.5" />CSV</button>
-                  <button type="button" className={btn} onClick={() => exportReport(sorted, result, reportTitle, "xlsx")}><Download className="size-3.5" />Excel</button>
+                  <button type="button" className={btn} onClick={() => session.isActive() && exportReport(sorted, result, reportTitle, "csv")}><Download className="size-3.5" />CSV</button>
+                  <button type="button" className={btn} onClick={() => session.isActive() && exportReport(sorted, result, reportTitle, "xlsx")}><Download className="size-3.5" />Excel</button>
                 </span>
             </div>
           )}
@@ -765,9 +771,10 @@ function exportReport(p: Presented, run: Run, title: string, format: "csv" | "xl
   const url = URL.createObjectURL(blob);
   const link = Object.assign(document.createElement("a"), { href: url, download: `${filename}.${format}` });
   document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  try { link.click(); } finally {
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 }
 
 /** The shape a link opened a report with (`?<id>.config=`): its rows, columns, values and chart, or null when it isn't one. */
@@ -831,10 +838,12 @@ function ReportShapeChart({ n, env }: { n: Of<"chart">; env: ReportEnv }) {
 }
 
 function ReportError({ error, retry }: { error: string; retry?: () => Promise<unknown> }) {
+  const session = useViewerSession();
   const [busy, setBusy] = useState(false);
   return <div className="text-sm text-destructive"><p>{error}</p>{retry && <button type="button" className={cn(btn, "mt-2")} disabled={busy} onClick={async () => {
+    if (!session.isActive()) return;
     setBusy(true);
-    try { await retry(); } catch (e) { toast.error(getErrorMessage(e)); } finally { setBusy(false); }
+    try { await retry(); } finally { if (session.isActive()) setBusy(false); }
   }}>{busy ? "Retrying…" : "Retry sync"}</button>}</div>;
 }
 

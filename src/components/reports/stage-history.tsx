@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { useAction, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
+import { useViewerSession } from "@/components/shell/viewer-session";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../../convex/_generated/api";
 import { LoadingRows } from "@/components/dashboard";
@@ -15,14 +16,18 @@ const days = (d: number | null) => (d === null ? "-" : d < 1 ? "< 1" : d.toLocal
 
 /** Stage history and time in stage, from the ledger (convex/stageHistory.ts). The page frame carries its title. */
 export function StageHistoryView() {
-  const run = useAction(api.stageHistory.run);
+  const session = useViewerSession();
   const desc = useQuery(api.objects.describe, { object: "deal" });
   const [answer, setAnswer] = useState<{ report?: Report; error?: string }>({});
   useEffect(() => {
     let live = true;
-    run({}).then((report) => live && setAnswer({ report })).catch((e) => live && setAnswer({ error: getErrorMessage(e) }));
+    void session.run(
+      (client) => client.action(api.stageHistory.run, {}),
+      (report) => { if (live) setAnswer({ report }); },
+      (e) => { if (live) setAnswer({ error: getErrorMessage(e) }); },
+    );
     return () => { live = false; };
-  }, [run]);
+  }, [session]);
   const stage = desc?.fields.find((f) => f.apiName === "stage") as FieldInfo | undefined;
   const r = answer.report;
   const charts = useMemo(() => {
