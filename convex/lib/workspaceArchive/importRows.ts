@@ -115,6 +115,7 @@ export const IMPORT_TABLES: Readonly<Record<string, ImportSpec>> = {
   dealContacts: { kind: "rows", dependsOn: STREAM_TABLES },
   ledgerEntries: { kind: "ledger", dependsOn: [...STREAM_TABLES, "objectDefs", "users", "deals", "fakeRecordHistory", "register.field_history"] },
   // Unique claims the ledger's replay already wrote are kept; the rest arrive as they were.
+  csvCompanyLists: { kind: "rows", dedupe: { index: "by_orgId_importId_emailColumn", fields: ["importId", "emailColumn"] } },
   canonExternalIds: { kind: "rows", dedupe: { index: "by_orgId_provider_externalId", fields: ["provider", "externalId"] }, dependsOn: ["ledgerEntries"] },
   recordMerges: { kind: "rows", dependsOn: ["ledgerEntries"] },
   duplicateDismissals: { kind: "rows", dependsOn: STREAM_TABLES },

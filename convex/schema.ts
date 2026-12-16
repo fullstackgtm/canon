@@ -6229,6 +6229,14 @@ export default defineSchema({
   }).index("by_orgId_and_startedAt", ["orgId", "startedAt"])
     .index("by_orgId_and_kind_and_status_and_startedAt", ["orgId", "kind", "status", "startedAt"]),
 
+  // Column positions only. A failed import has no link receipts to preserve its list semantics.
+  csvCompanyLists: defineTable({
+    orgId: v.id("organizations"),
+    importId: v.string(),
+    emailColumn: v.number(),
+    columns: v.array(v.number()),
+  }).index("by_orgId_importId_emailColumn", ["orgId", "importId", "emailColumn"]),
+
   // Which workspace uploaded a CSV for import (csvImports.ts): a file is read only by its own org.
   csvUploads: defineTable({
     jobId: v.optional(v.id("backgroundJobs")),
