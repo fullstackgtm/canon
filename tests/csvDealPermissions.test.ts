@@ -4,10 +4,10 @@ import type { ObjectRule } from "../convex/lib/access.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
 const handlers = loadConvex(["csvImports.ts", "backgroundJobs.ts", "deals.ts"], {
-  "records.ts": real => ({ ...real, clientFor: () => ({
+  "records.ts": real => ({ ...real, clientFor: ({ contactStream }: { contactStream?: string }) => ({
     listRegister: async (_org: string, object: string) => ({ rows: object === "contact"
-      ? [{ id: "person", values: { email: "lee@example.test" } }]
-      : [{ id: "account", values: { name: "Acme", domain: "acme.test" } }] }),
+      ? [{ id: "con_lee", stream: contactStream ?? null, values: { email: "lee@example.test" } }]
+      : [{ id: "acc_acme", values: { name: "Acme", domain: "acme.test" } }] }),
   }) }),
 }, { process: { env: {} } });
 const csv = handlers["csvImports.ts"];
@@ -95,14 +95,14 @@ test("deal CSV checks permissions again before any ledger, column or ownership c
 
 test("a matched CSV deal can use read-only match keys while a create still needs create permission", async () => {
   const { db, ctx, run, write } = workspace("Deal name,Company,Amount,Stage,Close date\nA,Acme,150,,\nB,,200,Proposal,2026-12-15");
-  await write([{ ...create, companyId: "account" }]);
+  await write([{ ...create, companyId: "acc_acme" }]);
   await db.patch("policy", { rules: [{ object: "deal", create: false, fields: ["name", "companyId"].map(apiName => ({ apiName, level: "readOnly" })) }] });
   const preview = await csv.preview.handler(ctx, input);
   assert.deepEqual(structuredClone(preview.counts), { create: 0, update: 1, skip: 0, error: 1 });
   assert.equal((await run(preview.mapping))?.status, "completed");
-  assert.deepEqual(db.rows("deals").map(d => [d.name, d.companyId, d.amount]), [["A", "account", 15000]]);
+  assert.deepEqual(db.rows("deals").map(d => [d.name, d.companyId, d.amount]), [["A", "acc_acme", 15000]]);
   const dealId = db.rows("deals")[0]._id;
-  const stale = { kind: "update", dealId, row: 2, companyId: "account", values: { name: "A", amount: 20000 } };
+  const stale = { kind: "update", dealId, row: 2, companyId: "acc_acme", values: { name: "A", amount: 20000 } };
   await db.patch(dealId, { companyId: "other" });
   assert.equal((await write([stale])).failed.length, 1);
   assert.equal((await db.get(dealId))?.companyId, "other");
@@ -211,4 +211,24 @@ test("a derived outcome denial keeps a matched deal's fields and products unchan
   }]);
   assert.match(result.failed[0].message, /isWon/);
   assert.deepEqual(db.checkpoint(), before);
+});
+
+test("CSV deal roles reject contacts merged or archived between matching and assignment", async () => {
+  for (const change of ["active", "merged", "archived"]) {
+    const { db, ctx, run } = workspace("Deal name,Stage,Close date,Contacts\nA,Proposal,2026-12-15,lee@example.test:champion");
+    const streamId = await db.insert("canonEntities", { orgId: "org", entityType: "contact", projectionId: change === "merged" ? "con_lee" : "csv:old:2" });
+    if (change !== "merged") Object.assign(ctx, { contactStream: streamId });
+    const invoke = ctx.runMutation;
+    ctx.runMutation = async (ref, args) => {
+      if (String(ref).endsWith(".writeDealMembers")) {
+        if (change === "merged") await db.patch(streamId, { mergedInto: "survivor" });
+        if (change === "archived") await db.insert("recordRows", { orgId: "org", object: "contact", streamId, lifecycle: { status: "deleted" } });
+      }
+      return invoke(ref, args);
+    };
+    const job = await run((await csv.preview.handler(ctx, input)).mapping);
+    assert.match(String(job?.detail), change === "active" ? /0 failed/ : /1 failed.*(merged|no longer active)/, change);
+    const links = db.rows("associations").filter(e => e.association === "deal_contact");
+    assert.deepEqual(links.map(e => e.toId), change === "active" ? ["con_lee"] : []);
+  }
 });
