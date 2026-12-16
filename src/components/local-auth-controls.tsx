@@ -27,7 +27,7 @@ export function LocalInviteDialog() {
 }
 
 export function LocalUserButton({ collapsed }: { collapsed?: boolean }) {
-  const me = useQuery(api.users.me);
+  const me = useQuery(api.users.me, collapsed ? "skip" : {});
   const [error, setError] = useState("");
   return <div>
     <button type="button" className="flex items-center gap-2 text-sm text-sidebar-foreground/70" title="Sign out" onClick={async () => {

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
-import { act, createElement, StrictMode, useLayoutEffect, useState, type ReactNode } from "react";
+import { act, createElement, StrictMode, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { parseHTML } from "linkedom";
 import { getFunctionName, type FunctionReference } from "convex/server";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -108,6 +108,25 @@ for (const [surface, pattern] of [
   });
 }
 
+test("self-hosted recovery can render sign out without subscribing to a closed client", () => {
+  const modules = {
+    ...stubs,
+    "convex/react": { useQuery: (_ref: unknown, args: unknown) => {
+      if (args !== "skip") assert.fail("queried a closed client");
+    } },
+    "../../convex/_generated/api": { api },
+    "@convex-dev/auth/react": { useAuthActions: () => ({ signOut: empty }) },
+    "@/components/ui/dialog": {},
+    "./ui/button": {},
+    "../lib/convexAuthError": {},
+  };
+  const { LocalUserButton } = load<typeof import("../src/components/local-auth-controls")>("components/local-auth-controls", modules);
+  const { ConvexUserButton } = load<typeof import("../src/components/convex-sign-in")>("components/convex-sign-in", modules);
+  for (const button of [LocalUserButton, ConvexUserButton]) {
+    assert.match(renderToStaticMarkup(createElement(button, { collapsed: true })), /Sign out/);
+  }
+});
+
 test("the live shell isolates batched viewer and auth changes and delivers only a requested matching preview", async () => {
   const { window } = parseHTML("<html><body></body></html>");
   Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
@@ -115,6 +134,17 @@ test("the live shell isolates batched viewer and auth changes and delivers only 
   const container = document.createElement("div");
   const root = createRoot(container);
   const pushes: string[] = [];
+  const notices: string[] = [];
+  const subscribers = new Set<ViewerSession>();
+  function ViewerToaster() {
+    const session = sessionHooks.useViewerSession();
+    // Sonner subscribes in a passive effect and does not replay notices emitted before it mounted.
+    useEffect(() => {
+      subscribers.add(session);
+      return () => { subscribers.delete(session); };
+    }, [session]);
+    return null;
+  }
   const subscriptions = new Set<() => void>();
   const writes: string[] = [];
   const me = { _id: "A", orgId: "org", role: "admin" };
@@ -161,9 +191,12 @@ test("the live shell isolates batched viewer and auth changes and delivers only 
     "./viewer-session": sessionHooks,
     "./viewer-snapshot": snapshotHooks,
     "./viewer-observer": { viewerObserver },
-    "./viewer-toaster": { ViewerToaster: empty },
+    "./viewer-toaster": { ViewerToaster },
     "@/lib/safeUrl": { safeInternalPath },
-    "@/lib/viewer-toast": { viewerToast: () => ({ success: empty, error: assert.fail }) },
+    "@/lib/viewer-toast": { viewerToast: (session: ViewerSession) => ({
+      success: (message: string) => { if (subscribers.has(session)) notices.push(message); },
+      error: assert.fail,
+    }) },
   };
   const intents = load<typeof import("../src/components/shell/preview-intent")>("components/shell/preview-intent", modules);
   modules["./preview-intent"] = intents;
@@ -214,10 +247,12 @@ test("the live shell isolates batched viewer and auth changes and delivers only 
   });
   assert.deepEqual(writes, ["permissions:startPreview"]);
   assert.deepEqual(pushes, []);
+  assert.deepEqual(notices, []);
   await act(async () => update(me, mine));
   await act(async () => { start(); update(me, preview); });
   await act(async () => update(me, { ...preview }));
   assert.deepEqual(pushes, ["/dashboard/deals"]);
+  assert.deepEqual(notices, ["Viewing as Member. Changes are off until you exit."]);
 
   const revoked = current;
   const staleQueries = [...subscriptions];

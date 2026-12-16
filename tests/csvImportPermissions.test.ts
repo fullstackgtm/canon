@@ -497,3 +497,26 @@ test("an alias conflict on the first contact cannot release its email to a dupli
   assert.match(String((await run("contact", plan.mapping))?.detail), /1 failed/);
   assert.deepEqual(db.rows("canonEntities"), []);
 });
+
+test("a company list preflights capacity and can replay 200 links with a bounded read", async () => {
+  const { db, ctx } = workspace();
+  const ids = Array.from({ length: 200 }, (_, i) => "acc_" + i);
+  for (const [i, toId] of ids.entries()) {
+    await db.insert("associations", { orgId: scope.orgId, association: "contact_account", fromId: person.id,
+      toId, active: true, primary: i === 0, streamId: "edge" + i, createdAt: i });
+  }
+  const query = ctx.db.query;
+  let reads = 0;
+  ctx.db.query = table => {
+    if (table === "associations") reads++;
+    return query(table);
+  };
+  const write = (companyIds: string[]) => csv.writeCompanyLinks.handler(ctx, {
+    ...scope, rows: [{ row: 2, contactId: person.id, companyIds }],
+  });
+  const before = db.checkpoint();
+  assert.equal((await write(ids)).failed.length, 0);
+  assert.ok(reads <= 2, String(reads));
+  assert.match((await write(["acc_new"])).failed[0].message, /Too many/);
+  assert.deepEqual(db.checkpoint(), before);
+});

@@ -1093,8 +1093,7 @@ async function linkCompanies(
     }
     return [{ row: r.row, contactId: person.id, ...(person.accountId ? { seed: person.accountId } : {}), companyIds: r.companyIds }];
   });
-  for (let i = 0; i < linkable.length; i += WRITE_BATCH) {
-    const batch = linkable.slice(i, i + WRITE_BATCH);
+  for (const batch of batchesByCost(linkable, r => r.companyIds.length)) {
     const out = await ctx.runMutation(internal.csvImports.writeCompanyLinks, { orgId: a.orgId, userId: a.userId, rows: batch });
     for (const f of out.failed) fail(f.row, f.message);
   }
@@ -1509,8 +1508,30 @@ export const writeCompanyLinks = internalMutation({
         failed.push({ row: r.row, message: denied });
         continue;
       }
+      // The association writer's bounded read includes tombstones. A primary outside that window would be invisible.
+      const all = await store.edgesFrom(a.orgId, "contact_account", r.contactId, EDGES_PER_RECORD_MAX + 1);
+      const byTarget = new Map(all.map(edge => [edge.toId, edge]));
+      const ends = new Set([...byTarget.keys(), ...r.companyIds]);
+      if (!all.length && r.seed) ends.add(r.seed);
+      if (all.length > EDGES_PER_RECORD_MAX || ends.size > EDGES_PER_RECORD_MAX) {
+        failed.push({ row: r.row, message: "Too many company links to safely update this contact" });
+        continue;
+      }
+      // Re-reading the entire list for each added company can exceed a transaction's document budget.
+      // Keep the complete set current through the same edge writer, including seeds and primary changes.
+      const current: typeof store = {
+        ...store,
+        async edgesFrom(orgId, association, fromId, limit) {
+          if (orgId === a.orgId && association === "contact_account" && fromId === r.contactId) return [...byTarget.values()].slice(0, limit);
+          return store.edgesFrom(orgId, association, fromId, limit);
+        },
+        async putEdge(orgId, edge) {
+          await store.putEdge(orgId, edge);
+          if (orgId === a.orgId && edge.association === "contact_account" && edge.fromId === r.contactId) byTarget.set(edge.toId, edge);
+        },
+      };
       for (const toId of r.companyIds) {
-        const res = await applyEdgeCommand(store, edgeCtx, { op: "link", fromId: r.contactId, toId }, r.seed);
+        const res = await applyEdgeCommand(current, edgeCtx, { op: "link", fromId: r.contactId, toId }, r.seed);
         if (res.status === "invalid") {
           failed.push({ row: r.row, message: res.message });
           break;
