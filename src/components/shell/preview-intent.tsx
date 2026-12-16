@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useLayoutEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
@@ -41,7 +41,8 @@ function usePreviewIntent() {
 /** Only the next observed viewer can consume the destination. Never navigate from the old promise. */
 export function PreviewArrival() {
   const { pendingRef, generation, source, arrive } = usePreviewIntent();
-  useLayoutEffect(() => {
+  // The preceding viewer toaster subscribes in a passive effect. Sonner does not replay earlier notices.
+  useEffect(() => {
     const intent = pendingRef.current;
     if (!intent) return;
     if (source !== intent.source || generation > intent.generation + 1) pendingRef.current = null;

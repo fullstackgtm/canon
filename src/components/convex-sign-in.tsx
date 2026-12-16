@@ -59,7 +59,7 @@ export function ConvexSignIn({ google, emailEnabled }: { google: boolean; emailE
 
 export function ConvexUserButton({ collapsed }: { collapsed?: boolean }) {
   const { signOut } = useAuthActions();
-  const me = useQuery(api.users.me);
+  const me = useQuery(api.users.me, collapsed ? "skip" : {});
   const [error, setError] = useState(false);
   return <div><button className="text-sm text-sidebar-foreground/70" title="Sign out" onClick={() => { void signOut().then(() => window.location.assign("/sign-in")).catch(() => setError(true)); }}>{collapsed ? "Sign out" : `${me?.name ?? "Account"} · Sign out`}</button>{error && <p role="alert">Sign-out failed. Try again.</p>}</div>;
 }
