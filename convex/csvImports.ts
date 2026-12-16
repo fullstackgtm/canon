@@ -219,23 +219,27 @@ export const membersByRef = internalQuery({
   },
 });
 
-/** Which of these file rows an earlier run of the file already wrote (its row external id exists): a re-run finds them again. */
-export const rowsSeen = internalQuery({
-  args: { orgId: v.id("organizations"), provider: v.string(), rows: v.array(v.number()) },
-  handler: async (ctx, args): Promise<number[]> => {
-    const found = await Promise.all(args.rows.map((row) => ctx.db.query("canonExternalIds")
-      .withIndex("by_orgId_provider_externalId", (q) => q.eq("orgId", args.orgId).eq("provider", args.provider).eq("externalId", String(row))).first()));
-    return args.rows.filter((_, i) => found[i]);
-  },
-});
-
-/** The party writer records each automatic company under its own provider and row zero. */
-export const companyClaims = internalQuery({
-  args: { orgId: v.id("organizations"), importId: v.string(), keys: v.array(v.string()) },
-  handler: async (ctx, { orgId, importId, keys }): Promise<Array<{ key: string; stream: string | null }>> => {
+/** Ordinary receipts use the file row. The party writer gives each createOnce its own provider and row zero. */
+export const importClaims = internalQuery({
+  args: { orgId: v.id("organizations"), provider: v.string(), keys: v.array(v.string()), perCompany: v.boolean() },
+  handler: async (ctx, { orgId, provider, keys, perCompany }): Promise<Array<{ key: string; stream: string | null }> | null> => {
+    if (provider === ID.recordContact) {
+      const lookup = partyLookup(ctx, orgId);
+      return Promise.all(keys.map(async key => ({
+        key, stream: await lookup.findEntityByExternalId(orgId, provider, key)
+          ?? await lookup.findEntityByProjection(orgId, key),
+      })));
+    }
+    if (!perCompany) {
+      const first = await ctx.db.query("canonExternalIds").withIndex("by_orgId_provider_externalId",
+        q => q.eq("orgId", orgId).eq("provider", provider)).first();
+      if (!first) return null;
+    }
     const matches = await Promise.all(keys.map(key => ctx.db.query("canonExternalIds").withIndex("by_orgId_provider_externalId",
-      q => q.eq("orgId", orgId).eq("provider", `csv:${importId}.company.${key}`).eq("externalId", "0")).first()));
-    return Promise.all(matches.flatMap((m, i) => m ? [liveCompanyClaim(ctx, orgId, keys[i], m.entityId)] : []));
+      q => q.eq("orgId", orgId).eq("provider", perCompany ? `${provider}.${key}` : provider).eq("externalId", perCompany ? "0" : key)).first()));
+    const claims = matches.flatMap((m, i) => m ? [{ key: keys[i], stream: m.entityId }] : []);
+    if (perCompany) return Promise.all(claims.map(c => liveCompanyClaim(ctx, orgId, c.key, c.stream)));
+    return claims;
   },
 });
 
@@ -298,8 +302,8 @@ function competingEmails(rows: readonly PartyKey[]) {
 }
 
 /** Confirm that the register row and the submitted addresses all agree with the writer's live identity. */
-async function partyIdentity(ctx: QueryCtx, orgId: Id<"organizations">, object: PartyObject, importId: string, row: PartyKey) {
-  const lookup = {
+function partyLookup(ctx: QueryCtx, orgId: Id<"organizations">) {
+  return {
     async findEntityByExternalId(_org: string, provider: string, id: string) {
       const found = await ctx.db.query("canonExternalIds").withIndex("by_orgId_provider_externalId", q =>
         q.eq("orgId", orgId).eq("provider", provider).eq("externalId", id)).first();
@@ -311,6 +315,10 @@ async function partyIdentity(ctx: QueryCtx, orgId: Id<"organizations">, object: 
       return found ? survivorOf(ctx, found._id) : null;
     },
   };
+}
+
+async function partyIdentity(ctx: QueryCtx, orgId: Id<"organizations">, object: PartyObject, importId: string, row: PartyKey) {
+  const lookup = partyLookup(ctx, orgId);
   const holder = row.stream && row.key
     ? await lookup.findEntityByExternalId(orgId, object === "contact" ? ID.email : ID.domain, row.key)
     : await findEntity(lookup, { orgId, ...importRowIdentity(object, importId, { ...row, kind: "create", values: {} }) });
@@ -330,9 +338,10 @@ async function partyIdentity(ctx: QueryCtx, orgId: Id<"organizations">, object: 
 
 export const existingParties = internalQuery({
   args: { orgId: v.id("organizations"), object: partyArg, importId: v.string(), rows: v.array(partyKey) },
-  handler: async (ctx, { orgId, object, importId, rows }): Promise<{ edits: number[]; conflicts: number[] }> => {
+  handler: async (ctx, { orgId, object, importId, rows }): Promise<{ edits: number[]; conflicts: number[]; resolved: Array<{ row: number; stream: string }> }> => {
     const matches = await Promise.all(rows.map(row => partyIdentity(ctx, orgId, object, importId, row)));
     return {
+      resolved: matches.flatMap(({ stream, conflict }, i) => stream && !conflict ? [{ row: rows[i].row, stream }] : []),
       edits: rows.filter((row, i) => !row.recordId && matches[i].stream).map(row => row.row),
       conflicts: rows.filter((_, i) => matches[i].conflict).map(row => row.row),
     };
@@ -507,11 +516,19 @@ async function lookupPeople(client: RecordClient, ws: string, emails: readonly s
   };
 }
 
-/** The file rows an earlier run of this file wrote under `provider`. */
-async function lookupSeen(ctx: ActionCtx, orgId: Id<"organizations">, provider: string, rows: readonly number[]): Promise<number[]> {
-  const out: number[] = [];
-  for (let i = 0; i < rows.length; i += SEEN_BATCH) out.push(...await ctx.runQuery(internal.csvImports.rowsSeen, { orgId, provider, rows: rows.slice(i, i + SEEN_BATCH) }));
+/** Completion checks use the same file and original field even after the other field was remapped. */
+async function lookupClaims(ctx: ActionCtx, orgId: Id<"organizations">, provider: string, keys: string[], perCompany = false) {
+  const out = new Map<string, string | null>();
+  for (let i = 0; i < keys.length; i += SEEN_BATCH) {
+    const matches = await ctx.runQuery(internal.csvImports.importClaims, { orgId, provider, perCompany, keys: keys.slice(i, i + SEEN_BATCH) });
+    if (!matches) break;
+    for (const { key, stream } of matches) out.set(key, stream);
+  }
   return out;
+}
+
+async function lookupSeen(ctx: ActionCtx, orgId: Id<"organizations">, provider: string, rows: readonly number[]) {
+  return [...(await lookupClaims(ctx, orgId, provider, rows.map(String))).keys()].map(Number);
 }
 
 function companySource(importId: string, mapping: ImportMapping) {
@@ -661,8 +678,16 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
   const singular = contact ? read.flatMap(r => r.kind === "read" && r.company && !r.companies?.length ? [r.row] : []) : [];
   const done = new Set(await lookupSeen(ctx, a.orgId, companySource(importId, mapping), singular));
   const legacy = singular.some(row => !done.has(row)) ? await companyHistory(ctx, client, a.orgId, importId, records.length - 1) : new Set<string>();
+  if (legacy.size) {
+    const contacts = [...legacy];
+    for (let i = 0; i < contacts.length; i += LOOKUP_BATCH) {
+      const streams = await lookupClaims(ctx, a.orgId, ID.recordContact, contacts.slice(i, i + LOOKUP_BATCH));
+      for (const stream of streams.values()) if (stream) legacy.add(stream);
+    }
+  }
   const ambiguous = new Set<string>();
   let matches = new Map<string, ImportMatch>();
+  const resolved = new Map<number, string>();
   const again = new Set<number>();
   if (target.kind === "party") {
     const keys = read.flatMap(r => r.kind === "read" ? [partyKeyOf(target.object, r)] : []);
@@ -680,6 +705,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
     const shared = contact ? competingEmails(keys) : new Set<number>();
     for (const rows of batchesByCost(keys, row => 1 + row.aliases.length, SEEN_BATCH)) {
       const found = await ctx.runQuery(internal.csvImports.existingParties, { orgId: a.orgId, object: target.object, importId, rows });
+      for (const row of found.resolved) resolved.set(row.row, row.stream);
       for (const row of found.edits) again.add(row);
       for (const row of found.conflicts) conflicts.add(row);
     }
@@ -693,7 +719,8 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
   if (done.size || legacy.size) read = read.map(r => {
     if (r.kind !== "read" || !r.company || r.companies?.length) return r;
     const match = r.key && matches.get(r.key);
-    return done.has(r.row) || (match && legacy.has(match.recordId)) ? { ...r, company: null } : r;
+    const stream = (match && match.stream) || resolved.get(r.row);
+    return done.has(r.row) || (match && legacy.has(match.recordId)) || (stream && legacy.has(stream)) ? { ...r, company: null } : r;
   });
   const cells = companyCells(read);
   const accounts = cells.length ? await lookupCompanies(client, a.orgId, cells) : [];
@@ -710,10 +737,8 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
       for (const { key, stream } of page.rows) remember(key, stream);
       after = page.next;
     } while (after !== null);
-    for (let i = 0; i < cells.length; i += SEEN_BATCH) {
-      const keys = cells.slice(i, i + SEEN_BATCH).map(companyKey);
-      for (const { key, stream } of await ctx.runQuery(internal.csvImports.companyClaims, { orgId: a.orgId, importId, keys })) remember(key, stream);
-    }
+    const current = await lookupClaims(ctx, a.orgId, `csv:${importId}.company`, cells.map(companyKey), true);
+    for (const [key, stream] of current) remember(key, stream);
     // Keep the row intact so classification reserves the first occurrence of each contact email.
     for (const [cell, match] of companies) {
       const stream = claimed.get(companyKey(cell));
@@ -1169,12 +1194,8 @@ export async function settle(ctx: ActionCtx, client: RecordClient, orgId: Id<"or
 // created by their own claim, independently of which email matched the person.
 async function automaticStreams(ctx: ActionCtx, orgId: Id<"organizations">, importId: string, domains: Map<string, string>) {
   const keys = [...new Set([...domains.values()].filter(Boolean).map(companyKey))];
-  const streams = new Set<string>();
-  for (let i = 0; i < keys.length; i += SEEN_BATCH) {
-    const claims = await ctx.runQuery(internal.csvImports.companyClaims, { orgId, importId, keys: keys.slice(i, i + SEEN_BATCH) });
-    for (const { stream } of claims) if (stream) streams.add(stream);
-  }
-  return streams;
+  const claims = await lookupClaims(ctx, orgId, `csv:${importId}.company`, keys, true);
+  return new Set([...claims.values()].filter(stream => stream !== null));
 }
 
 // An upsert stamps accountId in fieldUpdatedAt. The projector's domain match
@@ -1241,7 +1262,7 @@ async function linkCompanies(
       fail(r.row, `${r.email} is not in the register yet, so its companies were not linked`);
       return [];
     }
-    if (r.primary && plan.legacy.has(person.id)) return [];
+    if (r.primary && (plan.legacy.has(person.id) || plan.legacy.has(r.streamId))) return [];
     // An upsert may have changed the register company since planning. Keep explicit
     // assignments and verify newly observed values before seeding a ledger edge.
     const seed = person.accountId || undefined;
