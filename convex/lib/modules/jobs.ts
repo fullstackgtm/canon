@@ -434,6 +434,16 @@ export async function ensureCursors(ctx: MutationCtx, orgId: Org, moduleId: stri
   }
 }
 
+/** The row whose `seq` is the shard a watch's next feed pass reads first (lib/objects/shardOrder.ts). */
+const FEED_START = (watch: string) => `#feedstart:${watch}`;
+const feedStartRow = (db: Db, orgId: Org, moduleId: string, watch: string) =>
+  db.query("moduleCursors").withIndex("by_orgId_moduleId_watch_shard", (q) => q.eq("orgId", orgId).eq("moduleId", moduleId).eq("watch", FEED_START(watch)).eq("shard", 0)).unique();
+
+/** The shard a watch's next feed pass reads first, or undefined for shard 0. */
+export async function feedStartOf(db: Db, orgId: Org, moduleId: string, watch: string): Promise<number | undefined> {
+  return (await feedStartRow(db, orgId, moduleId, watch))?.seq;
+}
+
 /** A watch's cursors: the `seq` it has read through, per shard. */
 export async function cursorsOf(db: Db, orgId: Org, moduleId: string, watch: string): Promise<Record<string, number> | null> {
   const rows = await cursorRows(db, orgId, moduleId, watch);
@@ -444,12 +454,17 @@ export async function cursorsOf(db: Db, orgId: Org, moduleId: string, watch: str
  * Move a watch's cursors from `from` to `to`, refused (false) when they aren't at `from` any more: another run read
  * these entries first. The caller dirties the keys the entries named in the same transaction.
  */
-export async function advanceCursors(ctx: MutationCtx, orgId: Org, moduleId: string, watch: string, from: Record<string, number>, to: Record<string, number>, error?: string): Promise<boolean> {
+export async function advanceCursors(ctx: MutationCtx, orgId: Org, moduleId: string, watch: string, from: Record<string, number>, to: Record<string, number>, error?: string, start?: number): Promise<boolean> {
   const rows = await cursorRows(ctx.db, orgId, moduleId, watch);
   if (rows.some((r) => from[String(r.shard)] !== r.seq)) return false;
   for (const r of rows) {
     const next = to[String(r.shard)] ?? r.seq;
     if (next !== r.seq || r.error !== error) await ctx.db.patch(r._id, { seq: next, at: Date.now(), error });
+  }
+  if (start !== undefined) {
+    const row = await feedStartRow(ctx.db, orgId, moduleId, watch);
+    if (!row) await ctx.db.insert("moduleCursors", { orgId, moduleId, watch: FEED_START(watch), shard: 0, seq: start });
+    else if (row.seq !== start) await ctx.db.patch(row._id, { seq: start });
   }
   return true;
 }

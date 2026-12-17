@@ -31,7 +31,7 @@ import { boundedPage } from "./lib/objects/tail";
 import { outwardBody } from "./lib/objects/registerKept";
 import { fromStored } from "./lib/objects/validators";
 import type { EntryBody } from "./lib/objects/fold";
-import { SHARDS } from "./lib/objects/write";
+import { nextStartShard, shardOrder } from "./lib/objects/shardOrder";
 import { installedModule, manifestOf } from "./lib/modules/packages";
 import { initializeProjection, projectionOf, sameProjection } from "./lib/modules/projection";
 import { systemScope, type Admit, type AppliedIntent, type BulkMove, type ModuleScope, type Snapshot } from "./lib/modules/scope";
@@ -39,7 +39,7 @@ import { clientFor } from "./records";
 import type { RecordClient } from "./lib/recordClient";
 import { MODULE_SYNC_BYTES, MODULE_SYNC_MAX, type ModuleDocRow, type ModuleProjection, type ModuleProjectionWork } from "./lib/objects/moduleReport";
 import { projectedCollections } from "../modules/kernel/reports.ts";
-import { BULK_JOB, REPORT_JOB, advanceConnectorFeed, connectorFeedPlan, connectorFeedStatus, advanceCursors, cursorsOf, dueSchedules, ensureCursors, failKey, finishKey, chargeLeaseRows, claimRunSlot, hasKeys, holdsRunSlot, leaseKeys, markDirty, releaseRunSlot, projectionLeased, rebaseProjection, releaseKey, stillLeased, stopKey, type Leased, type ConnectorFeedPlan } from "./lib/modules/jobs";
+import { BULK_JOB, REPORT_JOB, advanceConnectorFeed, connectorFeedPlan, connectorFeedStatus, advanceCursors, cursorsOf, dueSchedules, feedStartOf, ensureCursors, failKey, finishKey, chargeLeaseRows, claimRunSlot, hasKeys, holdsRunSlot, leaseKeys, markDirty, releaseRunSlot, projectionLeased, rebaseProjection, releaseKey, stillLeased, stopKey, type Leased, type ConnectorFeedPlan } from "./lib/modules/jobs";
 import { isSuperseded, moduleErrorMessage, superseded } from "./lib/modules/revision";
 import { isMissingBundle, runModuleCall } from "./lib/recipeRuntime";
 import { historyState } from "./dealHistory";
@@ -494,7 +494,8 @@ export const manifestFor = internalQuery({
 
 // ── The deal feed ──
 
-type FeedPlan = { epoch: number; from: Record<string, number>; to: Record<string, number>; changes: RecordChange[]; more: boolean };
+/** `next` is the shard the following pass reads first, when this one ran out of budget (lib/objects/shardOrder.ts). */
+type FeedPlan = { epoch: number; from: Record<string, number>; to: Record<string, number>; changes: RecordChange[]; more: boolean; next?: number };
 /** The ledger objects a watch on each module object reads. */
 const LEDGER_OBJECTS: Record<WatchDecl["object"], readonly string[]> = { deals: ["deal"], companies: ["account"], people: ["contact"], activities: ACTIVITY_OBJECTS };
 
@@ -507,7 +508,8 @@ function dealFields(def: Awaited<ReturnType<typeof loadDef>>, state: Parameters<
 
 /**
  * The deal changes after a watch's cursors, at most a call's worth: each shard read in `seq` order and stopped at the
- * first gap, as the record service's projector reads it, so the cursors never pass an entry they didn't read.
+ * first gap, as the record service's projector reads it, so the cursors never pass an entry they didn't read. A pass
+ * starts at the shard where the last one ran out of budget, so a busy shard can't hold back the rest.
  */
 export const feedPlan = internalQuery({
   args: { orgId: org, moduleId: v.string(), watch: v.string() },
@@ -516,24 +518,25 @@ export const feedPlan = internalQuery({
     const w = scope?.manifest.watches?.find((x) => x.call === a.watch);
     const from = scope && w ? await cursorsOf(ctx.db, a.orgId, scope.moduleId, a.watch) : null;
     if (!scope || !w || !from) return null;
-    return { ...await readFeed(ctx, a.orgId, w, from), epoch: scope.epoch };
+    return { ...await readFeed(ctx, a.orgId, w, from, await feedStartOf(ctx.db, a.orgId, scope.moduleId, a.watch)), epoch: scope.epoch };
   },
 });
 
-async function readFeed(ctx: QueryCtx, orgId: Id<"organizations">, w: WatchDecl, from: Record<string, number>): Promise<Omit<FeedPlan, "epoch">> {
+async function readFeed(ctx: QueryCtx, orgId: Id<"organizations">, w: WatchDecl, from: Record<string, number>, start: number | undefined): Promise<Omit<FeedPlan, "epoch">> {
   const to = { ...from };
   const changes: RecordChange[] = [];
-  let folds = 0, more = false;
+  let folds = 0, more = false, cut: number | undefined;
   const objects = LEDGER_OBJECTS[w.object];
   const defs = new Map<string, Awaited<ReturnType<typeof loadDef>>>();
   const defOf = async (o: string) => defs.get(o) ?? defs.set(o, await loadDef(ctx, orgId, o)).get(o)!;
-  for (let shard = 0; shard < SHARDS; shard++) {
+  const order = shardOrder(start);
+  for (const shard of order) {
     const after = from[String(shard)] ?? 0;
     const page = await boundedPage(ctx.db.query("ledgerEntries").withIndex("by_orgId_shard_seq", (q) => q.eq("orgId", orgId).eq("shard", shard).gt("seq", after)), { limit: FEED_PAGE, maxBytes: 400_000 });
     let seq = after;
     for (const row of page.items) {
       if (row.seq !== seq + 1) break;
-      if (changes.length >= FEED_CHANGES || folds >= FEED_FOLDS) { more = true; break; }
+      if (changes.length >= FEED_CHANGES || folds >= FEED_FOLDS) { cut ??= shard; more = true; break; }
       seq = row.seq;
       if (!objects.includes(row.object) || row.redactedAt !== undefined || !outwardBody(row.object, fromStored<EntryBody>(row.body), row.source)) continue;
       const change = w.object === "deals" ? await dealChange(ctx, await defOf("deal"), w, row) : await recordChange(ctx, await defOf(row.object), w, row);
@@ -543,7 +546,7 @@ async function readFeed(ctx: QueryCtx, orgId: Id<"organizations">, w: WatchDecl,
     to[String(shard)] = seq;
     more ||= page.more;
   }
-  return { from, to, changes, more };
+  return { from, to, changes, more, ...(cut !== undefined ? { next: nextStartShard(order, cut) } : {}) };
 }
 
 /** One deal entry as a watch sees it: its watched fields before and after, or nothing when none of them changed. */
@@ -620,11 +623,11 @@ async function recordChange(ctx: QueryCtx, def: Awaited<ReturnType<typeof loadDe
 
 /** Dirty the keys a watch's call named and move its cursors, together; refused when another run moved them first. */
 export const feedApply = internalMutation({
-  args: { orgId: org, moduleId: v.string(), watch: v.string(), epoch: v.number(), from: v.record(v.string(), v.number()), to: v.record(v.string(), v.number()), dirty: v.array(v.object({ job: v.string(), key: v.string() })), error: v.optional(v.string()) },
+  args: { orgId: org, moduleId: v.string(), watch: v.string(), epoch: v.number(), from: v.record(v.string(), v.number()), to: v.record(v.string(), v.number()), dirty: v.array(v.object({ job: v.string(), key: v.string() })), error: v.optional(v.string()), next: v.optional(v.number()) },
   handler: async (ctx, a): Promise<boolean> => {
     const scope = await scopeIn(ctx, a.orgId, a.moduleId);
     if (!scope || scope.epoch !== a.epoch || scope.migrating) return false;
-    if (!(await advanceCursors(ctx, a.orgId, scope.moduleId, a.watch, a.from, a.error ? a.from : a.to, a.error))) return false;
+    if (!(await advanceCursors(ctx, a.orgId, scope.moduleId, a.watch, a.from, a.error ? a.from : a.to, a.error, a.error ? undefined : a.next))) return false;
     if (!a.error) for (const d of a.dirty) await scope.dirty(d.job, d.key);
     return true;
   },
@@ -648,7 +651,7 @@ export const feed = internalAction({
             try { dirty = await watchCall(ctx, a.orgId, moduleId, watch, plan.changes, plan.epoch); }
             catch (e) { error = message(e); }
           }
-          const moved = await ctx.runMutation(internal.moduleJobs.feedApply, { orgId: a.orgId, moduleId, watch, epoch: plan.epoch, from: plan.from, to: plan.to, dirty, ...(error ? { error } : {}) });
+          const moved = await ctx.runMutation(internal.moduleJobs.feedApply, { orgId: a.orgId, moduleId, watch, epoch: plan.epoch, from: plan.from, to: plan.to, dirty, ...(error ? { error } : {}), ...(plan.next !== undefined ? { next: plan.next } : {}) });
           changes += plan.changes.length;
           // A failed call keeps the cursors where they were, with its error: the sweep tries again.
           if (error || !moved) break;

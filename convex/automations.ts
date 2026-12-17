@@ -61,7 +61,7 @@ import { wireSize } from "./lib/objects/tail";
 import { foldAll, project, titleOf, type EntryBody, type FoldState } from "./lib/objects/fold";
 import { fromStored } from "./lib/objects/validators";
 import type { Provenance } from "../recipes/templates.ts";
-import { SHARDS } from "./lib/objects/write";
+import { nextStartShard, shardOrder } from "./lib/objects/shardOrder";
 import { coerce, type FieldValue, type ResolvedObjectDef } from "./lib/objects/registry";
 import { isCustomObjectName } from "../modules/kernel/reportLanguage";
 import { archivedObjectNames } from "./lib/objects/orgDefs";
@@ -1094,7 +1094,10 @@ export const fanout = internalMutation({
       return true;
     }
 
-    outer: for (let shard = 0; shard < SHARDS; shard++) {
+    // A pass starts at the shard where the last one ran out of FOLD_BUDGET, so a busy shard can't hold back the rest.
+    let nextShard = cursorRow.nextShard;
+    const order = shardOrder(cursorRow.nextShard);
+    outer: for (const shard of order) {
       const after = cursors[String(shard)] ?? 0;
       const rows = ctx.db.query("ledgerEntries")
         .withIndex("by_orgId_shard_seq", (q) => q.eq("orgId", orgId).eq("shard", shard).gt("seq", after));
@@ -1103,6 +1106,7 @@ export const fanout = internalMutation({
         if (row.seq <= after) continue;
         if (r.folded >= FOLD_BUDGET || !rules.length) {
           more = rules.length > 0;
+          if (more) nextShard = nextStartShard(order, shard);
           break outer;
         }
         bytes += wireSize(row);
@@ -1116,7 +1120,7 @@ export const fanout = internalMutation({
         cursors[String(shard)] = row.seq;
       }
     }
-    if (JSON.stringify(cursors) !== JSON.stringify(cursorRow.cursors)) await ctx.db.patch(cursorRow._id, { cursors });
+    if (JSON.stringify(cursors) !== JSON.stringify(cursorRow.cursors) || nextShard !== cursorRow.nextShard) await ctx.db.patch(cursorRow._id, { cursors, nextShard });
     for (const runId of toRun) await ctx.scheduler.runAfter(0, internal.automations.execute, { runId });
     if (more) await ctx.scheduler.runAfter(0, internal.automations.fanout, { orgId });
     return null;

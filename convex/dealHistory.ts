@@ -12,7 +12,7 @@ import { internalMutation, type MutationCtx, type QueryCtx } from "./_generated/
 import { statesAround } from "./automations";
 import { loadDef } from "./objects";
 import { rowOf } from "./lib/automations";
-import { SHARDS } from "./lib/objects/write";
+import { nextStartShard, shardOrder } from "./lib/objects/shardOrder";
 
 /** A version still current. */
 export const MAX_TIME = 8_640_000_000_000_000;
@@ -21,6 +21,8 @@ const STEP_FOLDS = 2000;
 const STEP_PAGE = 100;
 /** The cursor row that records when the fold first caught up with the ledger. */
 const BUILT = -1;
+/** The cursor row whose `seq` is the shard the next step folds first: where the last one ran out of STEP_FOLDS. */
+const NEXT = -2;
 
 type VersionFields = Doc<"dealVersions">["fields"];
 const str = (x: unknown) => (typeof x === "string" && x !== "" ? x : null);
@@ -70,15 +72,17 @@ export const step = internalMutation({
     const rows = await cursorRows(ctx, orgId);
     const cursor = new Map(rows.filter((r) => r.shard >= 0).map((r) => [r.shard, r]));
     const def = await loadDef(ctx, orgId, "deal");
-    let folds = 0, more = false;
-    for (let shard = 0; shard < SHARDS; shard++) {
+    const next = rows.find((r) => r.shard === NEXT);
+    let folds = 0, more = false, cut: number | undefined;
+    const order = shardOrder(next?.seq);
+    for (const shard of order) {
       const row = cursor.get(shard);
       const after = row?.seq ?? 0;
       const page = await ctx.db.query("ledgerEntries").withIndex("by_orgId_shard_seq", (q) => q.eq("orgId", orgId).eq("shard", shard).gt("seq", after)).take(STEP_PAGE + 1);
       let seq = after;
       for (const e of page.slice(0, STEP_PAGE)) {
         if (e.seq !== seq + 1) break;
-        if (folds >= STEP_FOLDS) { more = true; break; }
+        if (folds >= STEP_FOLDS) { cut ??= shard; more = true; break; }
         seq = e.seq;
         if (e.object !== "deal" || e.redactedAt !== undefined) continue;
         const entity = await ctx.db.get(e.streamId);
@@ -93,6 +97,11 @@ export const step = internalMutation({
       if (page.length > STEP_PAGE || seq < (page.at(-1)?.seq ?? seq)) more = true;
       if (row) { if (seq !== row.seq) await ctx.db.patch(row._id, { seq }); }
       else await ctx.db.insert("dealVersionCursors", { orgId, shard, seq });
+    }
+    const start = cut === undefined ? undefined : nextStartShard(order, cut);
+    if (start !== undefined && start !== next?.seq) {
+      if (next) await ctx.db.patch(next._id, { seq: start });
+      else await ctx.db.insert("dealVersionCursors", { orgId, shard: NEXT, seq: start });
     }
     if (more) await ctx.scheduler.runAfter(0, internal.dealHistory.step, { orgId });
     else if (!rows.some((r) => r.shard === BUILT)) await ctx.db.insert("dealVersionCursors", { orgId, shard: BUILT, seq: 0, builtAt: Date.now() });
