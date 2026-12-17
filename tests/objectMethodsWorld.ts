@@ -165,7 +165,7 @@ export function world(members: readonly Member[]) {
     fn: (name: string, args: Record<string, unknown>) => run(`api.${name}`, args),
     callScoped: (args: Record<string, unknown>) => objects.callScoped!.handler(ctx, args),
     job: (args: Record<string, unknown>) => objects.job!.handler(ctx, args),
-    describe: (object: string) => objects.describe!.handler(ctx, { object }),
+    describe: (object: string, args: Record<string, unknown> = {}) => objects.describe!.handler(ctx, { object, ...args }),
     methodMember: (access: unknown) => (objects.methodMember as unknown as (...args: unknown[]) => Promise<{ role: string; capabilities?: readonly string[] }>)(ctx, signedIn.user, access),
     /** Every record written in the workspace beyond the seeded deal, and every activity edge. */
     written: () => [...db.rows("canonEntities").filter((e) => e._id !== DEAL).map((e) => e._id), ...db.rows("associations").filter((e) => e.association === "activity_target").map((e) => e._id)],
