@@ -44,21 +44,25 @@ export async function aggregateObject(w: Workspace | null, object: string, req: 
 async function aggregateIn(c: DuckDBConnection, object: string, req: ActivityAggregateRequest): Promise<AggregateResponse> {
   const through = await throughOf(c);
   const sql = new Sql();
-  let base = await objectSource(c, object);
+  const groups = req.groupBy ?? [];
+  const outputs = [
+    ...groups.map((g) => g.via ?? g.field),
+    ...req.measures.flatMap((m) => [m.field, m.weight].filter((f): f is string => !!f)),
+  ];
+  const refs = new Set([...outputs, ...(req.filter ?? []).map((f) => f.field)]);
+  if (req.scope) refs.add(req.scope.field);
+  let base = await objectSource(c, object, refs);
   let companyFilters: CompiledAggregate["filters"] | undefined;
   if (req.company !== undefined) {
     if (object !== "contact" || !base) throw new HttpError(400, "company predicate requires the contact register");
-    const account = await objectSource(c, "account");
-    const uses = [
-      ...(req.groupBy ?? []).map((g) => g.field),
-      ...req.measures.flatMap((m) => [m.field, m.weight].filter((f): f is string => !!f)),
-    ].filter((f) => f === "accountFit" || f === "accountIcpIds");
+    const account = await objectSource(c, "account", new Set());
+    const uses = outputs.filter((f) => f === "accountFit" || f === "accountIcpIds");
     try {
       const q = compileListRequest(base.def, { company: req.company, filter: req.filter }, account!.def);
       companyFilters = q.filters;
       // Aggregate keys and measures can use derived cells even without a contact filter.
       const used = compileListRequest(base.def, { company: { ...req.company, filter: undefined }, filter: uses.map((field) => ({ field, op: "notEmpty" })) }, account!.def);
-      base = await objectSource(c, object, { ...q.company!, required: q.company!.required || used.company!.required }, sql);
+      base = await objectSource(c, object, refs, { ...q.company!, required: q.company!.required || used.company!.required }, sql);
     } catch (e) {
       if (e instanceof ListRequestError) throw new HttpError(400, e.message);
       throw e;
@@ -69,10 +73,15 @@ async function aggregateIn(c: DuckDBConnection, object: string, req: ActivityAgg
   const sources = new Map<string, ObjectSource | null>([[object, base]]);
   const def = base?.def ?? activityReportDef();
   const relations = new Map(relationsOf(object, def).map((r) => [r.via, r.object]));
-  for (const g of req.groupBy ?? []) {
+  const relatedTargets = new Set<string>();
+  for (const g of groups) {
     if (req.company && g.via) throw new HttpError(400, "company predicates do not support related aggregate keys");
     const target = g.via === undefined ? undefined : relations.get(g.via);
-    if (target && !sources.has(target)) sources.set(target, await objectSource(c, target));
+    if (target && !relatedTargets.has(target)) {
+      relatedTargets.add(target);
+      const fields = groups.filter((key) => key.via && relations.get(key.via) === target).map((key) => key.field);
+      sources.set(target, await objectSource(c, target, new Set(fields)));
+    }
   }
   let q;
   try {

@@ -89,16 +89,18 @@ const typed = (returns: ComputedType, sql: string) => `TRY_CAST(${returns === "c
  * definition no longer checks (a field it names was archived since) reads as
  * empty.
  */
-export function computedColumns(def: ResolvedObjectDef, defs: (object: string) => ResolvedObjectDef | undefined, base: string, colSql: (col: ListColumn) => string): Computed {
-  const fields = def.fields.filter(isComputedField);
+export function computedColumns(def: ResolvedObjectDef, defs: (object: string) => ResolvedObjectDef | undefined, base: string, colSql: (col: ListColumn) => string, referenced?: ReadonlySet<string>): Computed {
+  const fields = def.fields.filter(isComputedField).filter((f) => !referenced || referenced.has(f.apiName) || referenced.has(f.fieldId));
   if (!fields.length) return { cols: [], select: "", joins: "" };
   const own = listColumns(def);
   const rollups = new Map<string, string>();
   const joins: string[] = [];
-  for (const f of fields.filter((x) => x.rollup && knownReturns(x))) rollups.set(f.apiName, rollupSql(f, defs, base, joins));
   const ref = (name: string) => {
-    const rolled = rollups.get(name);
-    if (rolled !== undefined) return rolled;
+    const field = def.byApiName.get(name);
+    if (field && isComputedField(field) && field.rollup && knownReturns(field)) {
+      if (!rollups.has(name)) rollups.set(name, rollupSql(field, defs, base, joins));
+      return rollups.get(name)!;
+    }
     const col = own.get(name);
     if (!col) throw new FormulaError(`No field ${name}`);
     return colSql(col);
@@ -107,7 +109,7 @@ export function computedColumns(def: ResolvedObjectDef, defs: (object: string) =
     let sql: string;
     // An unknown return type has no SQL type: the column reads empty, as text.
     if (!knownReturns(f)) sql = "CAST(NULL AS VARCHAR)";
-    else if (f.rollup) sql = rollups.get(f.apiName)!;
+    else if (f.rollup) sql = ref(f.apiName);
     else {
       try {
         sql = typed(f.returns, formulaSql(parseFormula(def, f.formula), ref));

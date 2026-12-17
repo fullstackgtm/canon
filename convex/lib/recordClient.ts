@@ -70,8 +70,8 @@ import { findDuplicates, type DuplicateGroup, type DuplicateObject } from "./obj
 export type RecordClient = {
   checkReadFields?(object: string, fields: readonly string[]): void | Promise<void>;
   mode: "http" | "fake";
-  /** The service's contract version ("1.5.0"), or null when it can't be read. The fake implements the latest. */
-  contractVersion(): Promise<string | null>;
+  /** The service's contract version ("1.5.0"), or null when it can't be read. A health gate always probes the live service. */
+  contractVersion(requireHealthy?: boolean): Promise<string | null>;
   prepareResearch(body: { sessionId: string; expiresAt: number; records: AccountInput[]; source: string }): Promise<{ total: number }>;
   commitResearch(ws: string, sessionId: string): Promise<{ importedAccounts: number; total: number; done: boolean }>;
   provision(ws: string): Promise<{ created: boolean }>;
@@ -715,7 +715,7 @@ export function createFakeRecordClient(opts: {
       const lowered = rows.map((r) => ({ ...r, values: { ...r.values, [email]: lower(r.values[email]) } }));
       const byId = new Map(rows.map((r) => [r.id, r]));
       const page = listRowsInMemory(def, lowered, { ...req, ...(filter ? { filter } : {}) }, throughAll({}), companies) as RegisterListResponse;
-      return { ...page, rows: page.rows.map((r) => ({ ...r, values: { ...r.values, [email]: byId.get(r.id)?.values[email] ?? r.values[email] } })) };
+      return { ...page, rows: page.rows.map((r) => Object.hasOwn(r.values, email) ? { ...r, values: { ...r.values, [email]: byId.get(r.id)?.values[email] ?? r.values[email] } } : r) };
     },
     async moduleSync(_ws, body) {
       if (body.projection) throw new Error("The fake record client does not implement projection receipts.");
@@ -818,7 +818,7 @@ export async function accountNamesByList(client: Pick<RecordClient, "listRegiste
   for (let i = 0; i < ids.length; i += size) chunks.push(ids.slice(i, i + size));
   const names: Record<string, string> = {};
   for (let i = 0; i < chunks.length; i += 5) {
-    const pages = await Promise.all(chunks.slice(i, i + 5).map((chunk) => client.listRegister(ws, "account", { filter: [{ field: "id", op: "in", value: chunk }], limit: chunk.length })));
+    const pages = await Promise.all(chunks.slice(i, i + 5).map((chunk) => client.listRegister(ws, "account", { fields: [], skipCount: true, filter: [{ field: "id", op: "in", value: chunk }], limit: chunk.length })));
     for (const page of pages) for (const row of page.rows) if (row.title) names[row.id] = row.title;
   }
   return names;
@@ -829,9 +829,22 @@ export async function accountNamesByList(client: Pick<RecordClient, "listRegiste
 /** Max rows the deployed record service returns from shared prospect search. */
 export const SHARED_SEARCH_MAX = 200;
 
+type VersionEntry = { version: string; expires: number };
+const serviceVersions = new Map<string, VersionEntry>();
+
+function legacyList(req: ListRequest): ListRequest {
+  const body = { ...req };
+  delete body.fields;
+  delete body.skipCount;
+  return body;
+}
+
 export function createHttpRecordClient(opts: { baseUrl: string; token: string; fetchImpl?: typeof fetch }): RecordClient {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const base = opts.baseUrl.replace(/\/$/, "");
+  const versions = opts.fetchImpl ? new Map<string, VersionEntry>() : serviceVersions;
+  const remember = (version: string) => versions.set(base, { version, expires: Date.now() + 60_000 });
+  let checking: Promise<string | null> | undefined;
   async function call<T>(path: string, ws: string | null, body: unknown, allow404 = false, signal?: AbortSignal, provision: "ifMissing" | "never" = "ifMissing"): Promise<T | null> {
     const response = await fetchImpl(`${base}${path}`, {
       method: "POST",
@@ -843,9 +856,18 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
       },
       body: JSON.stringify(body ?? {}),
     });
+    const advertised = response.headers?.get("X-Record-Contract-Version");
+    if (advertised && /^\d+\.\d+\.\d+$/.test(advertised)) remember(advertised);
     if (!response.ok) {
       let detail = "";
       try { detail = (await response.text()).slice(0, 300); } catch { /* ignore */ }
+      // A rolling downgrade can replace the service during the TTL. Retry only these read-only lists.
+      if (response.status === 400 && !advertised && /\/(p|register)\/[^/]+\/list$/.test(path)
+        && body && typeof body === "object"
+        && ((body as ListRequest).fields !== undefined || (body as ListRequest).skipCount !== undefined)) {
+        versions.delete(base);
+        return call<T>(path, ws, legacyList(body as ListRequest), allow404, signal, provision);
+      }
       // Only the claim-time import provisions a workspace, so an org that hasn't claimed
       // a session (or whose import is still waiting) has none yet. Provisioning is
       // idempotent: create it, then retry once. An empty workspace answers empty.
@@ -880,21 +902,37 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
     filter?.minFit === undefined && filter?.maxFit === undefined ? filter : {
       ...filter, ...(filter.minFit !== undefined ? { minFit: filter.minFit * 100 } : {}), ...(filter.maxFit !== undefined ? { maxFit: filter.maxFit * 100 } : {}),
     };
-  const contractVersion = async (requireHealthy = false) => {
+  const readVersion = async (requireHealthy: boolean) => {
     try {
       const res = await fetchImpl(`${base}/healthz`, { method: "GET", signal: AbortSignal.timeout(10_000) });
       if (!res.ok) return null;
       const { ok, version } = await res.json() as { ok?: unknown; version?: unknown };
       if (requireHealthy && (ok !== true || typeof version !== "string" || !/^\d+\.\d+\.\d+(?:\+[A-Za-z0-9.-]+)?$/.test(version))) return null;
-      return /^\d+\.\d+\.\d+/.exec(String(version ?? ""))?.[0] ?? null;
+      const parsed = /^\d+\.\d+\.\d+/.exec(String(version ?? ""))?.[0] ?? null;
+      if (parsed) remember(parsed);
+      return parsed;
     } catch {
       return null;
     }
+  };
+  const contractVersion = async (requireHealthy = false) => {
+    if (requireHealthy) return readVersion(true);
+    const cached = versions.get(base);
+    if (cached && cached.expires > Date.now()) return cached.version;
+    return checking ??= readVersion(false).finally(() => { checking = undefined; });
   };
   const hasFilterGroups = (req: Pick<ListRequest, "filter" | "company">) =>
     req.filter?.some((f) => f.orGroup !== undefined || f.anyGroup !== undefined) || req.company?.filter?.some((f) => f.orGroup !== undefined || f.anyGroup !== undefined);
   const checkFilterGroups = (version: string | null) => {
     if (!atLeastVersion(version, "1.55.0")) throw new ListRequestError("Filter groups need record service 1.55.0 or newer.");
+  };
+  const listBody = async (req: ListRequest) => {
+    const narrow = req.fields !== undefined || req.skipCount !== undefined;
+    const grouped = hasFilterGroups(req);
+    if (!narrow && !grouped) return req;
+    const version = await contractVersion();
+    if (grouped) checkFilterGroups(version);
+    return narrow && !atLeastVersion(version, "1.61.0") ? legacyList(req) : req;
   };
   const groupOrderFor = (order: ActivityAggregateRequest["groupOrder"], version: string | null) =>
     atLeastVersion(version, "1.54.0") ? order : undefined;
@@ -945,13 +983,11 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
       return out;
     },
     listObjects: async (ws, object, req) => {
-      if (hasFilterGroups(req)) checkFilterGroups(await contractVersion());
-      return projection<ListResponse>(`/p/${encodeURIComponent(object)}/list`, ws, req);
+      return projection<ListResponse>(`/p/${encodeURIComponent(object)}/list`, ws, await listBody(req));
     },
     searchObjects: (ws, req) => projection<SearchResponse>("/p/search", ws, req),
     listRegister: async (ws, object, req) => {
-      if (hasFilterGroups(req)) checkFilterGroups(await contractVersion());
-      return projection<RegisterListResponse>(`/register/${object}/list`, ws, req);
+      return projection<RegisterListResponse>(`/register/${object}/list`, ws, await listBody(req));
     },
     moduleSync: async (ws, { module, ...body }) => (await call<ModuleSyncResponse>(`${w(ws)}/modules/${encodeURIComponent(module)}/sync`, ws, body))!,
     // A field's label (up to 200 characters in a manifest) names it for people; the service reads at most 80 of it.

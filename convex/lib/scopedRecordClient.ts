@@ -58,7 +58,7 @@ export async function visibleIds(client: RecordClient, ws: string, object: "acco
   // A page returns at most LIST_LIMIT_MAX rows, so no chunk asks for more.
   for (let i = 0; i < unique.length; i += LIST_LIMIT_MAX) {
     const chunk = unique.slice(i, i + LIST_LIMIT_MAX);
-    const page = await client.listRegister(ws, object, { filter: [{ field: "id", op: "in", value: chunk }], limit: chunk.length });
+    const page = await client.listRegister(ws, object, { fields: [], skipCount: true, filter: [{ field: "id", op: "in", value: chunk }], limit: chunk.length });
     for (const r of page.rows) seen.add(r.id);
   }
   return seen;

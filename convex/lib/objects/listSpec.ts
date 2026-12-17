@@ -77,7 +77,8 @@ export const SCOPE_IDS_MAX = 5000;
  */
 export type CompanyPredicate = { scope?: OwnerScope; filter?: readonly ListFilter[]; fields: readonly ("fit" | "icpIds")[] };
 export type CompiledCompany = { scope: CompiledScope | null; filters: CompiledFilter[]; groups?: { column: string; filters: CompiledFilter[] }[]; fields: readonly ("fit" | "icpIds")[]; required: boolean };
-export type ListRequest = { company?: CompanyPredicate; filter?: readonly ListFilter[]; sort?: ListSort; limit?: number; cursor?: string; deleted?: boolean; scope?: OwnerScope };
+/** fields narrows values (system metadata and the sort key remain). With skipCount, total is the page length. */
+export type ListRequest = { fields?: readonly string[]; skipCount?: boolean; company?: CompanyPredicate; filter?: readonly ListFilter[]; sort?: ListSort; limit?: number; cursor?: string; deleted?: boolean; scope?: OwnerScope };
 
 /** One projected record as a list returns it. `values` is keyed by fieldId, like a Convex hot row. */
 export type ListRow = {
@@ -187,6 +188,8 @@ export type ListCursor = { key: string; nulls: boolean; value: Scalar | null; id
 export type CompiledScope = { col: ListColumn; owners: string[]; unowned: boolean };
 
 export type CompiledList = {
+  fieldIds?: ReadonlySet<string>;
+  skipCount: boolean;
   object: string;
   filters: CompiledFilter[];
   scope: CompiledScope | null;
@@ -376,6 +379,16 @@ export function compileListRequest(def: ResolvedObjectDef, req: ListRequest, com
     const needsCompany = fromCompany(sortCol.field) || required.some((f) => fromCompany(f.col.field));
     company = { scope: accountQuery.scope, filters: account.required, fields, required: p.filter?.length === 0 || account.required.length > 0 || needsCompany, ...(groups.length ? { groups } : {}) };
   }
+  const fieldIds = req.fields && new Set<string>();
+  if (fieldIds) {
+    for (const name of req.fields!) {
+      if (name === "deletedAt" || columns.get(name)?.fieldId === null) continue;
+      const field = def.byApiName.get(name) ?? def.byFieldId.get(name as FieldId);
+      if (!field || field.system || field.archivedAt !== undefined) throw new ListRequestError(`unknown field ${name}`);
+      fieldIds.add(field.fieldId);
+    }
+    if (sortCol.fieldId !== null) fieldIds.add(sortCol.fieldId);
+  }
   const deleted = req.deleted === true;
   const key = hashKey(JSON.stringify([
     def.apiName, deleted, sortCol.field, sortReq.dir,
@@ -384,13 +397,14 @@ export function compileListRequest(def: ResolvedObjectDef, req: ListRequest, com
     ...(scope ? [[scope.col.field, scope.owners, scope.unowned]] : []),
     ...(company ? [["company", company.scope, company.filters, company.fields, company.required, ...(company.groups ? [company.groups] : [])]] : []),
   ]));
+  if (req.skipCount && req.cursor) throw new ListRequestError("skipCount cannot be combined with cursor");
   let cursor: ListCursor | null = null;
   if (req.cursor) {
     cursor = decodeCursor(req.cursor);
     if (cursor.key !== key) throw new ListRequestError("cursor belongs to a different query");
     if (cursor.value !== null) scalarFor(sortCol, cursor.value, "cursor", Infinity);
   }
-  return { object: def.apiName, filters, scope, company, sort: { col: sortCol, dir: sortReq.dir }, limit, deleted, cursor, key };
+  return { object: def.apiName, fieldIds, skipCount: req.skipCount === true, filters, scope, company, sort: { col: sortCol, dir: sortReq.dir }, limit, deleted, cursor, key };
 }
 
 /** A record's list row: the fold state projected with the object's definition. */
@@ -499,12 +513,15 @@ export function listRowsInMemory(def: ResolvedObjectDef, rows: readonly ListRow[
   const cursor = q.cursor;
   const after = cursor ? keyed.filter((k) => compareForSort(q.sort, k, { cell: cursor.value, id: cursor.id }) > 0) : keyed;
   const page = after.slice(0, q.limit);
-  const total = cursor ? cursor.total : matched.length;
+  const total = q.skipCount ? page.length : cursor ? cursor.total : matched.length;
   const last = page[page.length - 1];
-  const nextCursor = after.length > q.limit && last
+  const nextCursor = !q.skipCount && after.length > q.limit && last
     ? encodeCursor({ key: q.key, nulls: last.cell === null, value: last.cell as Scalar | null, id: last.id, total })
     : null;
-  return { rows: page.map((k) => k.row), nextCursor, total, projectedThrough };
+  const listed = page.map(({ row }) => q.fieldIds
+    ? { ...row, values: Object.fromEntries(Object.entries(row.values).filter(([id]) => q.fieldIds!.has(id))) }
+    : row);
+  return { rows: listed, nextCursor, total, projectedThrough };
 }
 
 export type CompiledSearch = { q: string; limit: number; perObject: number; objects: readonly string[] | null; scopes: Readonly<Record<string, OwnerScope>>; company: { scope: CompiledScope | null; name: boolean } | null };
@@ -700,14 +717,14 @@ const registerCell = (v: unknown, field: FieldDef): FieldValue => {
  * stream's as last written back (contract 1.56.0), 0 for a row with no stream: the row's own `version` counts the
  * service's writes, which a caller cannot check against.
  */
-export function registerListRow(object: RegisterObject, def: ResolvedObjectDef, r: Readonly<Record<string, unknown>>): RegisterListRow {
+export function registerListRow(object: RegisterObject, def: ResolvedObjectDef, r: Readonly<Record<string, unknown>>, fieldIds?: ReadonlySet<string>): RegisterListRow {
   const updatedAt = Number(r.updatedAt);
   const deletedAt = r.deletedAt === null || r.deletedAt === undefined ? null : Number(r.deletedAt);
   const values: Record<string, FieldValue> = {};
   const raw = r.custom;
   const custom = (typeof raw === "string" ? JSON.parse(raw) : raw ?? {}) as Record<string, unknown>;
   for (const f of def.fields) {
-    if (f.system) continue;
+    if (f.system || (fieldIds && !fieldIds.has(f.fieldId))) continue;
     const col: ListColumn = { field: f.apiName, kind: "text", column: fieldColumn(f.fieldId), fieldId: f.fieldId };
     // A formula or rollup is computed by the list query into a column of its own (services/record-service/src/computed.ts).
     const key = f.type === "formula" ? null : registerCustomKey(col);

@@ -20,6 +20,7 @@ const DEAL: OrgObjectExtension = {
     field("ratio", "probability / (amount - amount)", "number"),
     field("step", "if(isBlank(nextStep), 'none', nextStep)", "text"),
     field("until", "if(isClosed, closeDate, today())", "date"),
+    { fieldId: "custom.parent_deal", apiName: "custom.parent_deal", label: "Parent deal", type: "lookup", lookupTo: "deal" },
   ],
 } as never;
 
@@ -70,8 +71,29 @@ describe("formula and rollup fields", () => {
       ["d-won", listed.rows[1].values["custom.days"], false, "Won: 1000 true", 300_000, null, "Invoice", "2026-01-02"],
     ]);
     assert.ok((listed.rows[1].values["custom.days"] as number) < 0, "a past close date is negative days");
+    const request = { fields: ["custom.label"], skipCount: true, limit: 1, sort: { field: "amount", dir: "desc" } };
+    const first = await deals(request);
+    assert.equal(first.total, 1);
+    assert.equal(first.nextCursor, null, "skipCount is single-page only and never mints a cursor");
+    assert.deepEqual(first.rows[0].values, { "custom.label": "Atlas: 4000 false", amount: 1_200_000 });
+    const countedPage1 = await deals({ fields: ["custom.label"], limit: 1, sort: { field: "amount", dir: "desc" } });
+    assert.equal(countedPage1.total, 2);
+    assert.equal((await deals({ fields: ["custom.label"], limit: 1, sort: { field: "amount", dir: "desc" }, cursor: countedPage1.nextCursor })).rows[0].id, "d-won");
+    assert.equal((await ctx.client.ws(w).post("p/deal/list", { ...request, cursor: countedPage1.nextCursor })).status, 400);
+    assert.equal((await ctx.client.ws(w).post("p/deal/list", { fields: ["unknown"] })).status, 400);
     const big = await deals({ filter: [{ field: "custom.weighted", op: "gte", value: 500_000 }] });
     assert.deepEqual(big.rows.map((r: { id: string }) => r.id), ["d-atlas"]);
+    ledger.set(w, "deal", "d-won", { "custom.parent_deal": "d-atlas" }, 1002);
+    assert.equal((await nudge()).status, 200);
+    const selfGrouped = await ctx.client.ws(w).post("p/deal/aggregate", {
+      groupBy: [{ via: "custom.parent_deal", field: "custom.label" }],
+      measures: [{ fn: "count" }],
+    });
+    assert.equal(selfGrouped.status, 200);
+    assert.deepEqual(selfGrouped.json.groups.map((g: { keys: unknown[]; values: unknown[] }) => [g.keys[0], g.values[0]]), [
+      ["Atlas: 4000 false", 1],
+      [null, 1],
+    ]);
   });
 
   it("rolls up deals onto their companies, and follows a deal's change", async () => {
@@ -83,6 +105,8 @@ describe("formula and rollup fields", () => {
     ledger.set(w, "deal", "d-boreal", { name: "Boreal", currency: "USD", dealType: "renewal", isClosed: false, isWon: false, amount: 2_000_000, closeDate: localDay(3), companyId: boreal }, 1102);
     assert.equal((await nudge()).status, 200);
 
+    const narrow = await companies({ fields: ["custom.pipeline_k"], skipCount: true, limit: 1, filter: [{ field: "id", op: "eq", value: atlas }] });
+    assert.deepEqual(narrow.rows[0].values, { "custom.pipeline_k": 12 });
     const byPipeline = async () => (await companies({ sort: { field: "custom.open_pipeline", dir: "desc" } })).rows
       .map((r: { id: string; values: Record<string, unknown> }) => [r.id, r.values["custom.open_pipeline"], r.values["custom.deals"], r.values["custom.next_close"], r.values["custom.pipeline_k"]]);
     assert.deepEqual(await byPipeline(), [

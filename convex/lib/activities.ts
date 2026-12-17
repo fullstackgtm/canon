@@ -73,6 +73,13 @@ export type ActivityLink = { field: "accountId" | "contactId" | "dealId" | "id";
 /** The records each activity names in its lookups, by activity id. */
 export type LookupTargets = Record<string, string[]>;
 
+const activityFields: Record<ActivityObject, string[]> = {
+  note: ["body"],
+  task: ["subject", "dueDate", "status"],
+  call: ["callAt", "subject", "outcome"],
+  meeting: ["startAt", "title"],
+};
+
 /** The activities a link finds, newest logged first per object, and the records each names in its lookups. */
 export async function linkedActivities(
   client: Pick<RecordClient, "listObjects">, ws: string, link: ActivityLink,
@@ -81,6 +88,7 @@ export async function linkedActivities(
   if (!ids.length) return { activities: [], projectedThrough: {}, lookups: {}, truncated: false };
   const filter = typeof link.id === "string" ? { field: link.field, op: "eq" as const, value: link.id } : { field: link.field, op: "in" as const, value: [...ids] };
   const pages = await Promise.all(ACTIVITY_OBJECTS.map((object) => client.listObjects(ws, object, {
+    fields: ["ownerId", "accountId", "contactId", "dealId", ...activityFields[object]], skipCount: true,
     filter: [filter], sort: { field: "createdAt", dir: "desc" }, limit: ACTIVITIES_PER_OBJECT,
   })));
   const rows = ACTIVITY_OBJECTS.flatMap((object, i) => pages[i]?.rows.map((row) => ({ object, row })) ?? []);
@@ -94,7 +102,7 @@ export async function targetNames(client: Pick<RecordClient, "listRegister" | "l
   for (const id of new Set(ids)) by[targetObjectOf(id)].push(id);
   const read = async (object: TargetObject, wanted: readonly string[]): Promise<ActivityTarget[]> => {
     if (!wanted.length) return [];
-    const req = { filter: [{ field: "id", op: "in" as const, value: [...wanted] }], limit: wanted.length };
+    const req = { fields: [], skipCount: true, filter: [{ field: "id", op: "in" as const, value: [...wanted] }], limit: wanted.length };
     const page = object === "deal" || object === "lead" ? await client.listObjects(ws, object, req) : await client.listRegister(ws, object, req);
     return page.rows.map((r) => ({ object, id: r.id, name: r.title || r.id }));
   };

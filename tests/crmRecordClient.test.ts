@@ -17,7 +17,8 @@ import { scopedRecordClient } from "../convex/lib/scopedRecordClient.ts";
 
 const fixtureUrl = new URL("./fixtures/pdl-sample.json", import.meta.url);
 
-test("aggregate ordering falls back to key order on older or unavailable service contracts", async () => {
+test("aggregate ordering falls back to key order on older or unavailable service contracts", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
   const result = { groups: [], subtotals: [], total: [0], rows: 0, truncated: false, projectedThrough: {} };
   let version: string | null = null;
   const requests: unknown[] = [];
@@ -31,12 +32,14 @@ test("aggregate ordering falls back to key order on older or unavailable service
   await http.aggregate("ws", "contact", ordered);
   version = "1.53.0+old";
   await http.aggregate("ws", "contact", ordered);
+  t.mock.timers.tick(60_001);
   version = "1.54.0+new";
   await http.aggregate("ws", "contact", ordered);
   assert.deepEqual(requests, [request, request, ordered]);
 });
 
-test("grouped filters require a compatible service for lists and aggregates", async () => {
+test("grouped filters require a compatible service for lists and aggregates", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
   let version = "1.54.0";
   const requests: unknown[] = [];
   const http = createHttpRecordClient({ baseUrl: "https://rs.test", token: "fixture", fetchImpl: async (input, init) => {
@@ -51,11 +54,32 @@ test("grouped filters require a compatible service for lists and aggregates", as
   await assert.rejects(http.listRegister("ws", "contact", list), /1\.55\.0/);
   await assert.rejects(http.aggregate("ws", "contact", report), /1\.55\.0/);
   assert.deepEqual(requests, []);
+  t.mock.timers.tick(60_001);
   version = "1.55.0";
   await http.listObjects("ws", "deal", list);
   await http.listRegister("ws", "contact", list);
   await http.aggregate("ws", "contact", report);
   assert.deepEqual(requests, [list, list, report]);
+});
+
+test("list options follow the negotiated version across upgrades and rollbacks", async () => {
+  let probes = 0;
+  const bodies: unknown[] = [];
+  const client = createHttpRecordClient({ baseUrl: "https://rs.test", token: "fixture", fetchImpl: async (url, init) => {
+    if (String(url).endsWith("/healthz")) {
+      probes++;
+      return Response.json({ version: "1.60.0" });
+    }
+    bodies.push(JSON.parse(String(init?.body)));
+    if (bodies.length === 3) return Response.json({ error: "invalid request" }, { status: 400 });
+    return Response.json({}, { headers: { "X-Record-Contract-Version": "1.61.0" } });
+  } });
+  const req = { fields: [], skipCount: true, limit: 1 };
+  await client.listObjects("ws", "call", req);
+  await client.listRegister("ws", "account", req);
+  await client.listObjects("ws", "call", req);
+  assert.equal(probes, 1);
+  assert.deepEqual(bodies, [{ limit: 1 }, req, req, { limit: 1 }]);
 });
 
 test("a fenced module report requires the service's matching readiness receipt, while legacy reports remain compatible", async () => {

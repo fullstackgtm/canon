@@ -12,7 +12,8 @@ import { action, internalQuery, mutation, query, type QueryCtx } from "./_genera
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { getCurrentUser, requireUser } from "./lib";
-import { callerClient, requireCaller } from "./records";
+import { callerClient } from "./records";
+import { accessFor } from "./permissions";
 import { asListError } from "./objects";
 import { listedDef } from "./savedViews";
 import { activityReportDef, compileAggregateRequest, relationsOf, type AggregateResponse } from "./lib/objects/reportSpec";
@@ -149,7 +150,7 @@ export const runContext = internalQuery({
     if (!spec) throw new ConvexError("Give a spec or a reportId");
     await checkSpec(ctx, user.orgId, spec);
     // A report counts only the records the caller's role sees (CP14), whoever saved it.
-    return { orgId: user.orgId as string, spec };
+    return { caller: { orgId: user.orgId as string, access: await accessFor(ctx, user) }, spec };
   },
 });
 
@@ -162,10 +163,8 @@ export const runContext = internalQuery({
 export const run = action({
   args: { spec: v.optional(reportSpec), reportId: v.optional(v.id("reports")) },
   handler: async (ctx, args): Promise<AggregateResponse & { spec: ReportSpec }> => {
-    const { orgId, spec } = await ctx.runQuery(internal.reports.runContext, args);
-    // A report counts only the records the caller's role sees (CP14), whoever saved it.
-    const caller = await requireCaller(ctx, { read: true });
-    const res = await asListError(() => callerClient(ctx, caller).aggregate(orgId, spec.object, { filter: spec.filter, groupBy: spec.groupBy, measures: plainMeasures(spec.measures) }));
+    const { caller, spec } = await ctx.runQuery(internal.reports.runContext, args);
+    const res = await asListError(() => callerClient(ctx, caller).aggregate(caller.orgId, spec.object, { filter: spec.filter, groupBy: spec.groupBy, measures: plainMeasures(spec.measures) }));
     return { ...res, spec };
   },
 });
