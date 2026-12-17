@@ -92,6 +92,7 @@ export const metrics = {
   projectorTailMs: new Histogram("record_service_projector_tail_ms", "One GET /ledger/tail round trip to Convex", MS),
   projectorApplyMs: new Histogram("record_service_projector_apply_ms", "Folding and committing one tail page", MS),
   projectorEntries: new Counter("record_service_projector_entries_total", "Ledger entries the projector applied"),
+  projectorIdleSkips: new Counter("record_service_projector_idle_skips_total", "Catch-ups skipped without opening the workspace: nothing new since the last one"),
 };
 
 export function renderMetrics() {

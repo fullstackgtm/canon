@@ -1,3 +1,4 @@
+import { fnv1a32 } from "../engine/src/portable/hash.ts";
 import { IMPORTED_RULE } from "./lib/workspaceArchive/actors";
 import * as configVersions from "./lib/configLedger/automations";
 import { actorOf as configActor, headOf as configHead, write as writeConfig } from "./lib/configLedger/writer";
@@ -56,7 +57,7 @@ import { attachTargets } from "./activityTargets";
 import { readIcps, readIcpNodes, type IcpRow } from "./lib/icpsInterface";
 import { fillsFull, importIcpPeople } from "./addRecords";
 import { hostOf, sendStep } from "./lib/automationOutbound";
-import { boundedPage } from "./lib/objects/tail";
+import { wireSize } from "./lib/objects/tail";
 import { foldAll, project, titleOf, type EntryBody, type FoldState } from "./lib/objects/fold";
 import { fromStored } from "./lib/objects/validators";
 import type { Provenance } from "../recipes/templates.ts";
@@ -83,8 +84,9 @@ import {
 } from "../modules/kernel/automation";
 import { jsonSchema } from "../modules/kernel/schema";
 
-/** Ledger entries one fan-out reads per shard, and stream entries it may fold in all before it hands the rest to a continuation. */
+/** Per shard, scan up to 100 entries but judge at most 25. Fold budget is shared across all shards. */
 const BATCH = 25;
+const SCAN_PER_SHARD = 100;
 const SHARD_BYTES = 400_000;
 const FOLD_BUDGET = 4000;
 /** A record whose history is longer than this is not compared; its run says so. */
@@ -376,13 +378,17 @@ async function checkNotification(ctx: QueryCtx, orgId: Id<"organizations">, a: E
   }
 }
 
+/** Whether a rule consumes the object ledger through fanout (excludes ICP, scheduled, and on-demand rules). */
+const isLedgerRule = (rule: { object: string; trigger: Trigger }) =>
+  rule.object !== "icp" && rule.trigger.kind !== "schedule" && !isOnDemand(rule.trigger);
+
 /** Make sure the org's cursor exists. With no other active rule it restarts at the heads: there is nothing behind it to read. */
 async function ensureCursor(ctx: MutationCtx, orgId: Id<"organizations">, except: Id<"automationRules"> | null) {
   const heads = await shardHeads(ctx, orgId);
   const row = await ctx.db.query("automationCursors").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).unique();
   if (!row) return void (await ctx.db.insert("automationCursors", { orgId, cursors: heads }));
   const others = await ctx.db.query("automationRules").withIndex("by_orgId_and_status", (q) => q.eq("orgId", orgId).eq("status", "active")).take(RULES_MAX);
-  if (!others.some((r) => r._id !== except && r.object !== "icp")) await ctx.db.patch(row._id, { cursors: heads });
+  if (!others.some((r) => r._id !== except && isLedgerRule(r))) await ctx.db.patch(row._id, { cursors: heads });
   return heads;
 }
 
@@ -412,7 +418,7 @@ export async function insertRule(
   const existing = await ctx.db.query("automationRules").withIndex("by_orgId_and_status", (q) => q.eq("orgId", user.orgId)).take(RULES_MAX);
   if (existing.length >= RULES_MAX) throw new ConvexError(`A workspace can have ${RULES_MAX} rules`);
   const now = Date.now();
-  if (!opts.paused && rule.object !== "icp") await ensureCursor(ctx, user.orgId, null);
+  if (!opts.paused && isLedgerRule(rule)) await ensureCursor(ctx, user.orgId, null);
   const nextSlotAt = opts.paused ? undefined : await slotAfter(ctx, user.orgId, rule.trigger, now);
   const id = await ctx.db.insert("automationRules", {
     orgId: user.orgId, ...rule, createdBy: opts.createdBy ?? user._id, activeSince: now, startSeqs: rule.object === "icp" ? {} : await shardHeads(ctx, user.orgId),
@@ -426,7 +432,7 @@ export async function insertRule(
 
 /** Where an active rule starts reading again: the ledger's heads now, so nothing before this moment ever starts it. */
 async function restartAt(ctx: MutationCtx, rule: Doc<"automationRules">, trigger: Trigger, now: number, object = rule.object) {
-  if (object !== "icp") await ensureCursor(ctx, rule.orgId, rule._id);
+  if (isLedgerRule({ object, trigger })) await ensureCursor(ctx, rule.orgId, rule._id);
   return {
     activeSince: now, startSeqs: object === "icp" ? {} : await shardHeads(ctx, rule.orgId), nextSlotAt: await slotAfter(ctx, rule.orgId, trigger, now),
     ...(object === "icp" || rule.object === "icp" ? { slotRun: undefined } : {}),
@@ -1035,7 +1041,8 @@ export const fanout = internalMutation({
   args: { orgId: v.id("organizations") },
   handler: async (ctx, { orgId }) => {
     let rules = await ctx.db.query("automationRules").withIndex("by_orgId_and_status", (q) => q.eq("orgId", orgId).eq("status", "active")).take(RULES_MAX);
-    if (rules.every((rule) => rule.object === "icp")) return null;
+    rules = rules.filter(isLedgerRule);
+    if (!rules.length) return null;
     const cursorRow = await ctx.db.query("automationCursors").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).unique();
     if (!cursorRow) {
       await ctx.db.insert("automationCursors", { orgId, cursors: await shardHeads(ctx, orgId) });
@@ -1049,12 +1056,11 @@ export const fanout = internalMutation({
     const now = Date.now();
 
     async function consider(row: Doc<"ledgerEntries">) {
-      if (row.redactedAt !== undefined) return;
+      if (row.redactedAt !== undefined) return false;
       const body = fromStored<EntryBody>(row.body);
       const origin = entryOrigin(row.source, row.actor, body);
-      if (!origin.ok) return;
+      if (!origin.ok) return false;
       for (const rule of rules) {
-        if (rule.object === "icp" || rule.trigger.kind === "schedule") continue;
         if (rule.object !== row.object || row.observedAt < rule.activeSince || row.seq <= (rule.startSeqs[String(row.shard)] ?? 0)) continue;
         // A rule's own writes never start it again: an action that sets its own trigger field runs once.
         if (origin.mark?.ruleId === rule._id) continue;
@@ -1085,22 +1091,30 @@ export const fanout = internalMutation({
         });
         if (matched) toRun.push(id);
       }
+      return true;
     }
 
     outer: for (let shard = 0; shard < SHARDS; shard++) {
       const after = cursors[String(shard)] ?? 0;
-      const page = await boundedPage(ctx.db.query("ledgerEntries")
-        .withIndex("by_orgId_shard_seq", (q) => q.eq("orgId", orgId).eq("shard", shard).gt("seq", after)), { limit: BATCH, maxBytes: SHARD_BYTES });
-      for (const row of page.items) {
+      const rows = ctx.db.query("ledgerEntries")
+        .withIndex("by_orgId_shard_seq", (q) => q.eq("orgId", orgId).eq("shard", shard).gt("seq", after));
+      let scanned = 0, candidates = 0, bytes = 0;
+      for await (const row of rows) {
         if (row.seq <= after) continue;
         if (r.folded >= FOLD_BUDGET || !rules.length) {
           more = rules.length > 0;
           break outer;
         }
-        await consider(row);
+        bytes += wireSize(row);
+        if (scanned >= SCAN_PER_SHARD || candidates >= BATCH || (bytes > SHARD_BYTES && scanned > 0)) {
+          more = true;
+          break;
+        }
+        scanned++;
+        // entryOrigin rejects imports and syncs from metadata before inspecting decision facts.
+        if (await consider(row)) candidates++;
         cursors[String(shard)] = row.seq;
       }
-      more ||= page.more;
     }
     if (JSON.stringify(cursors) !== JSON.stringify(cursorRow.cursors)) await ctx.db.patch(cursorRow._id, { cursors });
     for (const runId of toRun) await ctx.scheduler.runAfter(0, internal.automations.execute, { runId });
@@ -2436,7 +2450,7 @@ export const sweep = internalMutation({
       }
     }
     const page = await ctx.db.query("automationRules").withIndex("by_status", (q) => q.eq("status", "active")).paginate({ numItems: SWEEP_PAGE, cursor: cursor ?? null });
-    for (const orgId of new Set(page.page.filter((r) => r.object !== "icp").map((r) => r.orgId))) await ctx.scheduler.runAfter(0, internal.automations.fanout, { orgId });
+    for (const orgId of new Set(page.page.filter(isLedgerRule).map((r) => r.orgId))) await ctx.scheduler.runAfter(fnv1a32(orgId) % 20_000, internal.automations.fanout, { orgId });
     for (const rule of page.page) {
       const s = rule.slotRun;
       if (!s || s.done || s.leaseUntil >= now || started.has(rule._id)) continue;

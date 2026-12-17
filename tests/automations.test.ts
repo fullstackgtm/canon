@@ -1389,3 +1389,24 @@ test("migration never turns a deleted rule's unpublished legacy proposal into a 
   assert.equal(w.db.rows("automationRules").length, 0);
   assert.equal(w.db.rows("configEntries").length, count);
 });
+
+test("a user create after a bulk import still triggers exactly once across a fanout continuation", async () => {
+  const w = workspace();
+  await rule(w, { name: "New lead", object: "lead", trigger: { kind: "created" }, actions: [{ kind: "assign_owner", owner: { kind: "member", userId: AVERY } }] });
+  const lead = await write(w, { lastName: "Okafor", company: "Orbit Labs" });
+  const [created] = entries(w, lead.streamId);
+  // The memory index orders by creation time. Put the import immediately before the real edit on its shard.
+  for (let seq = 1; seq <= 101; seq++) {
+    await w.db.insert("ledgerEntries", {
+      ...created, _id: "import-" + seq, _creationTime: seq - 102, streamId: "imported-" + seq, seq, source: { kind: "import", ref: "batch" },
+    });
+  }
+  await w.db.patch(created._id, { seq: 102 });
+  w.scheduled.length = 0;
+  await fanout(w);
+  assert.equal(runs(w).length, 0);
+  assert.ok(w.scheduled.some((job) => job.ref === "internal.automations.fanout"));
+  await fanout(w);
+  await fanout(w);
+  assert.deepEqual(runs(w).map((run) => run.streamId), [lead.streamId]);
+});

@@ -1,7 +1,11 @@
 // Per-workspace backups to an S3-compatible bucket (Cloudflare R2 in production,
-// MinIO in tests). A backup is a byte copy of the DuckDB file taken right after a
-// CHECKPOINT while the workspace's single writer is held, gzipped and uploaded to
+// MinIO in tests). A backup is a byte copy of a checkpointed DuckDB file,
+// gzipped and uploaded to
 //   {prefix}{wsId}/{timestamp}.duckdb.gz
+// A workspace that is open is copied while its single writer is held, after a
+// CHECKPOINT when its WAL holds anything. One that is not open and has no WAL
+// (it was checkpointed when it closed) is copied straight from disk, without
+// opening it, so a backup pass never evicts the workspaces people are using.
 import { randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { copyFile, mkdir, rename, rm, stat } from "node:fs/promises";
@@ -12,7 +16,7 @@ import { createGzip, createGunzip } from "node:zlib";
 import { GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { metrics } from "./metrics.ts";
 import { timerMs } from "./timers.ts";
-import type { Registry } from "./registry.ts";
+import { walBytes, type Registry } from "./registry.ts";
 
 export type BackupConfig = { endpoint: string; bucket: string; accessKeyId: string; secretAccessKey: string; region: string; prefix: string };
 
@@ -33,7 +37,7 @@ export function s3For(cfg: BackupConfig) {
   });
 }
 
-/** Back up one workspace. The file copy happens inside the writer queue, so no write lands mid-copy. */
+/** Back up one workspace. No write lands mid-copy: the file is closed, or its writer is held. */
 const CHECKPOINT_RETRIES = 40;
 
 export async function backupWorkspace(reg: Registry, cfg: BackupConfig, wsId: string, s3 = s3For(cfg)): Promise<{ key: string; bytes: number }> {
@@ -41,20 +45,24 @@ export async function backupWorkspace(reg: Registry, cfg: BackupConfig, wsId: st
   const tmp = join(reg.dataDir, "tmp", `${wsId}.${Date.now()}.${randomUUID()}.duckdb`);
   await mkdir(dirname(tmp), { recursive: true });
   try {
-    await reg.with(wsId, async (ws) => {
-      // DuckDB refuses CHECKPOINT while an older read transaction is open; reads are short, so retry.
-      for (let attempt = 0; ; attempt++) {
-        try {
-          return await ws.write(async (c) => {
-            await c.run("CHECKPOINT");
-            await copyFile(ws.path, tmp);
-          }, "raw");
-        } catch (e) {
-          if (attempt >= CHECKPOINT_RETRIES || !/Cannot CHECKPOINT/.test(String(e))) throw e;
-          await new Promise((r) => setTimeout(r, 50));
+    const idle = await reg.withIdleFile(wsId, (path) => copyFile(path, tmp));
+    if (!idle.ran) {
+      await reg.with(wsId, async (ws) => {
+        // DuckDB refuses CHECKPOINT while an older read transaction is open; reads are short, so retry.
+        for (let attempt = 0; ; attempt++) {
+          try {
+            return await ws.write(async (c) => {
+              // Holding the writer, an empty WAL means the file already holds every commit.
+              if (walBytes(ws.path) > 0) await c.run("CHECKPOINT");
+              await copyFile(ws.path, tmp);
+            }, "raw");
+          } catch (e) {
+            if (attempt >= CHECKPOINT_RETRIES || !/Cannot CHECKPOINT/.test(String(e))) throw e;
+            await new Promise((r) => setTimeout(r, 50));
+          }
         }
-      }
-    });
+      });
+    }
     const key = `${cfg.prefix}${wsId}/${new Date().toISOString().replace(/[:.]/g, "-")}.duckdb.gz`;
     await pipeline(createReadStream(tmp), createGzip(), createWriteStream(`${tmp}.gz`));
     const bytes = (await stat(`${tmp}.gz`)).size;

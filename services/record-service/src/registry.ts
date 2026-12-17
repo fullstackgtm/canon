@@ -1,6 +1,6 @@
 // Per-workspace registry: lazily opens /data/ws/{wsId}.duckdb, keeps at most
 // maxOpen open (LRU), and never closes a workspace that has requests in flight.
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { WORKSPACE_ID_RE } from "./contract.ts";
 import { HttpError } from "./errors.ts";
@@ -29,6 +29,11 @@ export class Registry {
 
   get openCount() {
     return this.open.size;
+  }
+
+  /** Whether the workspace is open or opening (holding one of the maxOpen slots). */
+  isOpen(wsId: string) {
+    return this.open.has(wsId);
   }
 
   /** Validates the id and returns the file path. Rejects anything that could escape the directory. */
@@ -89,6 +94,32 @@ export class Registry {
   }
 
   /**
+   * Run `fn` on the file of a workspace that is not open, without opening it:
+   * no DuckDB instance, and no open workspace is evicted for it. Returns
+   * `{ ran: false }` instead when the workspace is open, opening or closing, or
+   * its WAL holds commits not yet checkpointed into the file (only opening it
+   * replays them). While `fn` runs the workspace counts as closing, so a request
+   * for it waits and nothing reopens or deletes the file underneath `fn`.
+   */
+  async withIdleFile<T>(wsId: string, fn: (path: string) => Promise<T>): Promise<{ ran: true; value: T } | { ran: false }> {
+    const path = this.pathFor(wsId);
+    // If an eviction or another idle backup is finishing a close, wait for it and recheck eligibility instead of reopening.
+    while (!this.open.has(wsId) && this.closing.has(wsId)) await this.closing.get(wsId);
+    if (this.shuttingDown) throw new HttpError(503, "shutting down");
+    if (this.open.has(wsId)) return { ran: false };
+    if (!existsSync(path)) throw new HttpError(404, "workspace not provisioned");
+    if (walBytes(path) > 0) return { ran: false };
+    // Registered synchronously after the checks above, so no open can start between them and the lock.
+    const run = fn(path);
+    const held = run.then(() => {}, () => {});
+    this.closing.set(wsId, held);
+    void held.finally(() => {
+      if (this.closing.get(wsId) === held) this.closing.delete(wsId);
+    });
+    return { ran: true, value: await run };
+  }
+
+  /**
    * Close and delete a workspace's files (database + WAL). Refuses while it
    * has requests in flight. Backups in object storage are kept on purpose, so
    * a mistaken delete can still be restored.
@@ -144,5 +175,15 @@ export class Registry {
     this.open.clear();
     await Promise.all(entries.map(async (e) => (await e.ws.catch(() => null))?.close()));
     await Promise.all(this.closing.values());
+  }
+}
+
+/** Bytes in a workspace's WAL, 0 when the WAL file does not exist (ENOENT). Non-ENOENT stat errors propagate. */
+export function walBytes(path: string): number {
+  try {
+    return statSync(`${path}.wal`).size;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return 0;
+    throw err;
   }
 }

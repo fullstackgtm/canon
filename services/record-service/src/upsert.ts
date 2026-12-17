@@ -108,6 +108,8 @@ const inList = (xs: Iterable<string>) => {
 
 // ---------- accounts ----------
 
+/** The account columns refitSql scores (with `custom`, which upserts never write). */
+const ACCOUNT_SCORED: ReadonlySet<string> = new Set(["industry", "country", "employees"]);
 const ACCOUNT_FIELDS = ["name", "industry", "employees", "country", "linkedinUrl", "status", "ownerId", "segmentIds"] as const;
 const ACCOUNT_ALL = `id, sfId, domain, name, industry, employees, country, linkedinUrl, status, ownerId, segmentIds, fieldUpdatedAt, version, stream`;
 const ACCOUNT_SHAPE = JSON.stringify({
@@ -272,8 +274,11 @@ export async function upsertAccounts(ws: Workspace, body: UpsertAccountsBody): P
     // A new company takes the contacts already waiting for its domain.
     await linkContactsByDomain(c, now, { domains: newRows.flatMap((r) => (r.domain ? [String(r.domain)] : [])) });
     const touchedIds = [...touched.keys()];
-    if (touchedIds.length) {
-      await c.run(refitSql(`WHERE a.id IN (${inList(touchedIds)})`));
+    // Only a new company, or one whose scored fields changed, can change its fit (refitSql reads industry, country
+    // and employees; an upsert never writes custom). Contacts linked to a new company above are refit with it.
+    const rescored = touchedIds.filter((id) => !preexisting.has(id) || [...touched.get(id)!].some((f) => ACCOUNT_SCORED.has(f)));
+    if (rescored.length) {
+      await c.run(refitSql(`WHERE a.id IN (${inList(rescored)})`));
     }
     await writeHistory(c, history, body.source, body.source, now);
     await writeChanges(c, touchedIds.sort().map((id) => {
@@ -351,9 +356,10 @@ const gatePasses = (where: string, buyers: boolean, source = "accounts") => `
  * contact's title or company decides whether its account has a buyer (1.30.0).
  */
 export async function refitAccountsOfContacts(c: DuckDBConnection, contactIds: readonly string[], before: readonly string[] = []) {
-  if (!contactIds.length && !before.length) return;
+  const prev = before.filter(Boolean);
+  if (!contactIds.length && !prev.length) return;
   const now = contactIds.length ? `SELECT accountId FROM contacts WHERE id IN (${contactIds.map(lit).join(", ")})` : "";
-  const was = before.filter(Boolean).map(lit).join(", ");
+  const was = prev.map(lit).join(", ");
   await c.run(refitSql(`WHERE a.id IN (${[now, was ? `SELECT unnest([${was}])` : ""].filter(Boolean).join(" UNION ")})`));
 }
 
@@ -608,8 +614,13 @@ export async function upsertContacts(ws: Workspace, body: UpsertContactsBody): P
       return { object: "contact", id, values: Object.fromEntries([...touched.get(id)!].map((f) => [f, r[f] ?? null])) };
     }), "upsert", body.source, now);
     const ids = [...new Set(landed)];
-    // The companies the matched people were at before this write, too: a person who moved may take its only buyer.
-    await refitAccountsOfContacts(c, ids, existing.map((r) => String(r.accountId ?? "")));
+    // Only a person's title or company decides whether an account has a buyer (gateBuyers; upserts never write
+    // deletedAt), so only new people and those whose title or company changed refit, with the company a moved
+    // person was at before this write: they may have been its only buyer.
+    const accountBefore = new Map(existing.map((r) => [String(r.id), String(r.accountId ?? "")]));
+    const buyerChanged = touchedIds.filter((id) => !preexisting.has(id) || touched.get(id)!.has("title") || touched.get(id)!.has("accountId"));
+    await refitAccountsOfContacts(c, buyerChanged,
+      buyerChanged.filter((id) => touched.get(id)!.has("accountId")).map((id) => accountBefore.get(id) ?? ""));
     const result: UpsertResult = { upserted: ids.length, ids, created, merged, rejected };
     await saveResult(c, key, result);
     return result;

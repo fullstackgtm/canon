@@ -9,13 +9,14 @@
  * transaction, so an entry is enqueued exactly once per endpoint whatever
  * crashes. It runs after every ledger append for an org that has an endpoint
  * (scheduled from `appendEntry`) and from a one-minute sweep that also
- * re-dispatches deliveries whose send never settled. `deliver` sends one
- * delivery: at-least-once, with backoff, then `failed`.
+ * re-dispatches deliveries whose send never settled. `deliver` sends bounded
+ * groups: at-least-once, with backoff, then `failed`.
  */
+import { fnv1a32 } from "../engine/src/portable/hash.ts";
 import { sealedV } from "./lib/sealed";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
-import { action, internalAction, internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
+import { action, internalAction, internalMutation, mutation, query, type ActionCtx, type MutationCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireUser } from "./lib";
@@ -36,6 +37,7 @@ import {
 
 const MAX_ENDPOINTS = 10;
 const BATCH = 50;
+const MAX_CONCURRENT_DELIVERIES = 8;
 const SHARD_BYTES = 400_000;
 const DELIVERIES_SHOWN = 25;
 const KEEP_FINISHED_MS = 14 * 24 * 60 * 60_000;
@@ -225,8 +227,11 @@ export const fanout = internalMutation({
       const next = nextCursors.get(e._id)!;
       if (JSON.stringify(next) !== JSON.stringify(e.cursors)) await ctx.db.patch(e._id, { cursors: next });
     }
-    for (const id of queued) await ctx.scheduler.runAfter(0, internal.recordWebhooks.deliver, { deliveryId: id });
-    if (more) await ctx.scheduler.runAfter(0, internal.recordWebhooks.fanout, { orgId: args.orgId });
+    if (queued.length) {
+      await ctx.scheduler.runAfter(0, internal.recordWebhooks.deliver, {
+        deliveryId: queued[0], remaining: queued.slice(1), ...(more ? { continueOrg: args.orgId } : {}),
+      });
+    } else if (more) await ctx.scheduler.runAfter(0, internal.recordWebhooks.fanout, { orgId: args.orgId });
   },
 });
 
@@ -292,35 +297,55 @@ export const settle = internalMutation({
   },
 });
 
+async function sendOne(ctx: ActionCtx, deliveryId: Id<"recordWebhookDeliveries">): Promise<void> {
+  const job = await ctx.runMutation(internal.recordWebhooks.claim, { deliveryId });
+  if (!job) return;
+  const settle = (r: { ok: boolean; statusCode?: number; error?: string; retry?: boolean }) => ctx.runMutation(internal.recordWebhooks.settle, { deliveryId, ...r });
+  try {
+    const problem = destinationProblem(job.url, allowLoopbackWebhooks());
+    if (problem) return void (await settle({ ok: false, error: problem, retry: false }));
+    const timestamp = Math.floor(Date.now() / 1000);
+    const headers = {
+      "content-type": "application/json",
+      "user-agent": "Canon-Webhooks/1",
+      "x-canon-event": job.event,
+      "x-canon-delivery": job.eventId,
+      "x-canon-timestamp": String(timestamp),
+      "x-canon-signature": await signWebhook(await decryptFromStorage(job.secret), timestamp, job.payload),
+      ...(job.automationDepth !== undefined ? { [AUTOMATION_DEPTH_HEADER]: String(job.automationDepth) } : {}),
+    };
+    const res: WebhookPostResult = await ctx.runAction(internal.moduleWebActions.postWebhook, {
+      url: job.url,
+      headers,
+      body: job.payload,
+      timeoutMs: RECEIVER_TIMEOUT_MS,
+    });
+    if (!res.ok) return void (await settle({ ok: false, error: res.error, retry: res.retry }));
+    await settle(res.status >= 200 && res.status < 300 ? { ok: true, statusCode: res.status } : { ok: false, statusCode: res.status, error: `Receiver answered ${res.status}` });
+  } catch (cause) {
+    await settle({ ok: false, error: cause instanceof Error ? cause.message : "Request failed" });
+  }
+}
+
+// Keep the single-id entry point for retries and already scheduled jobs. Only the last
+// group wakes the next ledger page, so a backlog cannot launch all its pages at once.
 export const deliver = internalAction({
-  args: { deliveryId: v.id("recordWebhookDeliveries") },
-  handler: async (ctx, args): Promise<void> => {
-    const job = await ctx.runMutation(internal.recordWebhooks.claim, { deliveryId: args.deliveryId });
-    if (!job) return;
-    const settle = (r: { ok: boolean; statusCode?: number; error?: string; retry?: boolean }) => ctx.runMutation(internal.recordWebhooks.settle, { deliveryId: args.deliveryId, ...r });
-    try {
-      const problem = destinationProblem(job.url, allowLoopbackWebhooks());
-      if (problem) return void (await settle({ ok: false, error: problem, retry: false }));
-      const timestamp = Math.floor(Date.now() / 1000);
-      const headers = {
-        "content-type": "application/json",
-        "user-agent": "Canon-Webhooks/1",
-        "x-canon-event": job.event,
-        "x-canon-delivery": job.eventId,
-        "x-canon-timestamp": String(timestamp),
-        "x-canon-signature": await signWebhook(await decryptFromStorage(job.secret), timestamp, job.payload),
-        ...(job.automationDepth !== undefined ? { [AUTOMATION_DEPTH_HEADER]: String(job.automationDepth) } : {}),
-      };
-      const res: WebhookPostResult = await ctx.runAction(internal.moduleWebActions.postWebhook, {
-        url: job.url,
-        headers,
-        body: job.payload,
-        timeoutMs: RECEIVER_TIMEOUT_MS,
+  args: {
+    deliveryId: v.id("recordWebhookDeliveries"),
+    remaining: v.optional(v.array(v.id("recordWebhookDeliveries"))),
+    continueOrg: v.optional(v.id("organizations")),
+  },
+  handler: async (ctx, { deliveryId, remaining = [], continueOrg }): Promise<void> => {
+    const ids = [deliveryId, ...remaining];
+    // Settle all in-flight sends even if one claim/settle throws so sibling settlements and continuation are never dropped.
+    await Promise.allSettled(ids.slice(0, MAX_CONCURRENT_DELIVERIES).map((id) => sendOne(ctx, id)));
+    const rest = ids.slice(MAX_CONCURRENT_DELIVERIES);
+    if (rest.length) {
+      await ctx.scheduler.runAfter(0, internal.recordWebhooks.deliver, {
+        deliveryId: rest[0], remaining: rest.slice(1), ...(continueOrg ? { continueOrg } : {}),
       });
-      if (!res.ok) return void (await settle({ ok: false, error: res.error, retry: res.retry }));
-      await settle(res.status >= 200 && res.status < 300 ? { ok: true, statusCode: res.status } : { ok: false, statusCode: res.status, error: `Receiver answered ${res.status}` });
-    } catch (cause) {
-      await settle({ ok: false, error: cause instanceof Error ? cause.message : "Request failed" });
+    } else if (continueOrg) {
+      await ctx.scheduler.runAfter(0, internal.recordWebhooks.fanout, { orgId: continueOrg });
     }
   },
 });
@@ -343,14 +368,22 @@ export const sweep = internalMutation({
     const now = Date.now();
     if (cursor === undefined || cursor === null) {
       const due = await ctx.db.query("recordWebhookDeliveries").withIndex("by_status_and_nextAttemptAt", (q) => q.eq("status", "pending").lte("nextAttemptAt", now)).take(100);
-      for (const d of due) await ctx.scheduler.runAfter(0, internal.recordWebhooks.deliver, { deliveryId: d._id });
+      const byOrg = new Map<Id<"organizations">, Id<"recordWebhookDeliveries">[]>();
+      for (const d of due) {
+        const ids = byOrg.get(d.orgId) ?? [];
+        ids.push(d._id);
+        byOrg.set(d.orgId, ids);
+      }
+      for (const [orgId, ids] of byOrg) {
+        await ctx.scheduler.runAfter(fnv1a32(`${orgId}:deliver`) % 20_000, internal.recordWebhooks.deliver, { deliveryId: ids[0], remaining: ids.slice(1) });
+      }
       for (const status of ["delivered", "failed"] as const) {
         const old = await ctx.db.query("recordWebhookDeliveries").withIndex("by_status_and_nextAttemptAt", (q) => q.eq("status", status).lt("nextAttemptAt", now - KEEP_FINISHED_MS)).take(100);
         for (const d of old) await ctx.db.delete(d._id);
       }
     }
     const page = await ctx.db.query("recordWebhookEndpoints").withIndex("by_enabled", (q) => q.eq("enabled", true)).paginate({ numItems: SWEEP_PAGE, cursor: cursor ?? null });
-    for (const orgId of new Set(page.page.map((e) => e.orgId))) await ctx.scheduler.runAfter(0, internal.recordWebhooks.fanout, { orgId });
+    for (const orgId of new Set(page.page.map((e) => e.orgId))) await ctx.scheduler.runAfter(fnv1a32(`${orgId}:fanout`) % 20_000, internal.recordWebhooks.fanout, { orgId });
     if (!page.isDone) await ctx.scheduler.runAfter(0, internal.recordWebhooks.sweep, { cursor: page.continueCursor });
     return null;
   },

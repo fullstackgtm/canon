@@ -374,7 +374,8 @@ export function createApp(cfg: Config) {
       return { queued: projector.enabled };
     }
     await run;
-    return { projectedThrough: await registry.with(ws, projectedThrough) };
+    // A closed workspace the catch-up left closed answers from the projector's memory rather than reopen it.
+    return { projectedThrough: projector.knownThrough(ws) ?? await registry.with(ws, projectedThrough) };
   });
   wsRoute("POST", "projector/rebuild", "projector.rebuild", async ({ ws, body }) => {
     const b = parse(ProjectorRebuildBody, await body());

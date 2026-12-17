@@ -71,9 +71,16 @@ export function indexBuildTables(def: ObjectDef, build: number): string[] {
   ];
 }
 
+/**
+ * Edge endpoints are text fields (registry.ts ASSOCIATION_OBJECT) but are looked up like lookups: a contact's
+ * edges by `fromId` (associations.ts primaryStates), a company's by `toId`.
+ */
+const EDGE_ENDPOINTS: ReadonlySet<string> = new Set(["fromId", "toId"]);
+
 function lookupIndexes(def: ObjectDef, build: number): { name: string; sql: string }[] {
   const table = rowTable(def.apiName, build);
-  return columnsOf(def).filter((c) => c.type === "lookup").map((c) => {
+  const endpoints = new Set(def.apiName === "association" ? def.fields.filter((f) => EDGE_ENDPOINTS.has(f.apiName)).map((f) => f.fieldId) : []);
+  return columnsOf(def).filter((c) => c.type === "lookup" || endpoints.has(c.fieldId)).map((c) => {
     const name = `${table}_lookup_${c.name}`;
     return { name, sql: `CREATE INDEX ${ident(name)} ON ${ident(table)}(${ident(c.name)})` };
   });

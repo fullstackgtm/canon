@@ -83,10 +83,14 @@ export async function applyPrimaryAssociations(c: DuckDBConnection, contactIds: 
 }
 
 async function primaryStates(c: DuckDBConnection, def: ResolvedObjectDef, build: number, contactIds: readonly string[]): Promise<FoldState[]> {
-  const col = (apiName: string) => `r.${ident(fieldColumn(def.byApiName.get(apiName)!.fieldId))}`;
-  const rows = await all(c, `SELECT state FROM ${ident(stateTable("association", build))} WHERE id IN (
-    SELECT r.id FROM ${ident(rowTable("association", build))} r
-    WHERE ${col("fromId")} IN (${contactIds.map(lit).join(", ")})
-      AND ${col("association")} = 'contact_account' AND ${col("primary")} = true AND r.deleted_at IS NULL)`);
+  const col = (apiName: string) => ident(fieldColumn(def.byApiName.get(apiName)!.fieldId));
+  // Two steps, each a plain IN on an indexed column (projection.ts lookupIndexes): DuckDB uses an index only for a
+  // scan filtered on that column alone, so the edge's other conditions are checked here, on the few rows it returns
+  // (any other filter in the query, even in an outer select, is pushed into the scan and turns the index off).
+  const edges = (await all(c, `SELECT id, ${col("association")} AS association, ${col("primary")} AS "primary", deleted_at
+    FROM ${ident(rowTable("association", build))} WHERE ${col("fromId")} IN (${contactIds.map(lit).join(", ")})`))
+    .filter((r) => r.association === "contact_account" && r.primary === true && r.deleted_at == null);
+  if (!edges.length) return [];
+  const rows = await all(c, `SELECT state FROM ${ident(stateTable("association", build))} WHERE id IN (${edges.map((r) => lit(String(r.id))).join(", ")})`);
   return rows.map((r) => JSON.parse(String(r.state)) as FoldState);
 }
