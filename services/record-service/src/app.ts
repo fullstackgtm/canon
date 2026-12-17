@@ -2,6 +2,7 @@
 import { createClaudeCodeRunner } from "./claudeCode.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { timingSafeEqual, createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { open, readdir, rename, rm } from "node:fs/promises";
@@ -397,8 +398,17 @@ export function createApp(cfg: Config) {
   });
 
   const send = (res: ServerResponse, status: number, payload: unknown, type = "application/json", t0?: number) => {
+    const json = type === "application/json";
+    const body = json ? JSON.stringify(payload) : String(payload);
+    res.setHeader("X-Record-Contract-Version", CONTRACT_VERSION);
+    if (json) res.setHeader("Vary", "Accept-Encoding");
+    const gzip = json && Buffer.byteLength(body) >= 1024 && res.req.headers["accept-encoding"]?.split(",").some((item) => {
+      const match = /^gzip(?:\s*;\s*q=([01](?:\.\d+)?))?$/i.exec(item.trim());
+      return match && Number(match[1] ?? 1) > 0;
+    });
+    if (gzip) res.setHeader("Content-Encoding", "gzip");
     res.writeHead(status, { "content-type": type, ...(t0 !== undefined ? { "server-timing": `app;dur=${(performance.now() - t0).toFixed(1)}` } : {}) });
-    res.end(type === "application/json" ? JSON.stringify(payload) : String(payload));
+    res.end(gzip ? gzipSync(body) : body);
   };
 
   let inFlight = 0;

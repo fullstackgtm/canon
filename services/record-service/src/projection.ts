@@ -143,7 +143,7 @@ export function appendRecord(rows: DuckDBAppender, states: DuckDBAppender, def: 
 }
 
 /** The SELECT list that reads a row back in ListRow form (dates as YYYY-MM-DD text). */
-export function selectList(cols: readonly Column[]): string {
-  const fields = cols.map((c) => (c.type === "date" ? `CAST(${ident(c.name)} AS VARCHAR) AS ${ident(c.name)}` : ident(c.name)));
+export function selectList(cols: readonly Column[], mode: "wire" | "stored" = "wire"): string {
+  const fields = cols.map((c) => (mode === "wire" && c.type === "date" ? `CAST(${ident(c.name)} AS VARCHAR) AS ${ident(c.name)}` : ident(c.name)));
   return ["id", "version", "status", "title", "created_at", "updated_at", "deleted_at", ...fields].join(", ");
 }

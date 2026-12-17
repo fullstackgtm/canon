@@ -12,7 +12,7 @@
 //   build's columns with another build's table.
 import type { DuckDBConnection, DuckDBValue } from "@duckdb/node-api";
 import {
-  cellOf, compileListRequest, compileSearch, encodeCursor, fieldColumn, filterGroups, isRegisterObject, ListRequestError, rankSearchHits, registerColumn, registerCustomKey, registerListDef,
+  cellOf, compileListRequest, compileSearch, encodeCursor, fieldColumn, filterGroups, isRegisterObject, listColumns, ListRequestError, rankSearchHits, registerColumn, registerCustomKey, registerListDef,
   registerListRow, SEARCH_DETAIL, CLOSED_DEAL_STAGES, type CompiledCompany, type CompiledFilter, type CompiledList, type CompiledScope, type ListColumn, type ListRequest, type ListResponse, type ListRow,
   type RegisterListResponse, type RegisterObject, type Scalar, type SearchHit, type SearchRequest, type SearchResponse,
 } from "./core/objects/listSpec.ts";
@@ -128,11 +128,23 @@ export async function listProjected(w: Workspace | null, object: string, req: Li
 type Builds = Awaited<ReturnType<typeof buildsOf>>;
 type Build = NonNullable<ReturnType<Builds["get"]>>;
 
-/** Formula and rollup fields (CP7c): computed over the rows the query reads, so filters, sorts and keysets see them. */
-function projectedComputed(build: Build, builds: Builds) {
-  const computed = computedColumns(build.def, (o) => builds.get(o)?.def, "b", (col) => `b.${ident(col.column)}`);
+/** A missing projection requests all fields. Filters and scope may read columns absent from the response. */
+function listReferences(q: CompiledList) {
+  if (!q.fieldIds) return undefined;
+  const refs = new Set(q.fieldIds);
+  for (const f of q.filters) refs.add(f.col.fieldId ?? f.col.field);
+  if (q.scope) refs.add(q.scope.col.fieldId ?? q.scope.col.field);
+  return refs;
+}
+
+function projectedComputed(build: Build, builds: Builds, refs?: ReadonlySet<string>) {
+  const dependencies = new Set<string>();
+  const computed = computedColumns(build.def, (o) => builds.get(o)?.def, "b", (col) => {
+    if (col.fieldId) dependencies.add(col.fieldId);
+    return `b.${ident(col.column)}`;
+  }, refs);
   const withComputed = (from: string) => (computed.cols.length ? `(SELECT b.*${computed.select} FROM ${from} b${computed.joins}) b` : from);
-  return { withComputed, cols: [...build.cols, ...computed.cols] };
+  return { withComputed, dependencies, cols: [...build.cols, ...computed.cols] };
 }
 
 /**
@@ -148,7 +160,7 @@ export function activitySource(parts: readonly string[]): ObjectSource {
 }
 
 /** The source of `object` in a snapshot: the register for accounts and contacts, else its projection; null when nothing is projected. */
-export async function objectSource(c: DuckDBConnection, object: string, company?: CompiledCompany | null, sql?: Sql): Promise<ObjectSource | null> {
+export async function objectSource(c: DuckDBConnection, object: string, refs?: ReadonlySet<string>, company?: CompiledCompany | null, sql?: Sql): Promise<ObjectSource | null> {
   const builds = await buildsOf(c);
   if (object === ACTIVITY_OBJECT) {
     // Every note, task, call and meeting as one set, typed by which it is (lib/objects/reportSpec.ts activityReportDef).
@@ -159,11 +171,11 @@ export async function objectSource(c: DuckDBConnection, object: string, company?
   }
   if (isRegisterObject(object)) {
     const def = registerListDef(object, builds.get(object)?.def ?? resolveObjectDef(STANDARD_OBJECTS[object]));
-    return { def, ...registerSource(object, def, (o) => builds.get(o)?.def, company, sql), live: "deletedAt IS NULL" };
+    return { def, ...registerSource(object, def, (o) => builds.get(o)?.def, refs, company, sql), live: "deletedAt IS NULL" };
   }
   const build = builds.get(object);
   if (!build) return null;
-  return { def: build.def, from: projectedComputed(build, builds).withComputed(ident(viewName(object))), colSql: projectedColumn, filterOf: (sql, f) => filterSql(sql, f), live: "status = 'active'" };
+  return { def: build.def, from: projectedComputed(build, builds, refs).withComputed(ident(viewName(object))), colSql: projectedColumn, filterOf: (sql, f) => filterSql(sql, f), live: "status = 'active'" };
 }
 
 async function listIn(c: DuckDBConnection, object: string, req: ListRequest): Promise<ListResponse> {
@@ -178,7 +190,10 @@ async function listIn(c: DuckDBConnection, object: string, req: ListRequest): Pr
     if (e instanceof ListRequestError) throw new HttpError(400, e.message);
     throw e;
   }
-  const { withComputed, cols } = projectedComputed(build, builds);
+  const refs = listReferences(q);
+  const { withComputed, dependencies, cols: available } = projectedComputed(build, builds, refs);
+  const cols = available.filter((col) => !q.fieldIds || q.fieldIds.has(col.fieldId));
+  const keyedColumns = refs ? selectList(build.cols.filter((col) => dependencies.has(col.fieldId) || refs.has(col.fieldId)), "stored") : "*";
   const view = ident(viewName(object));
   const s = ident(q.sort.col.column);
   const isRequired = (f: CompiledFilter) => f.orGroup === undefined && f.anyGroup === undefined;
@@ -196,34 +211,41 @@ async function listIn(c: DuckDBConnection, object: string, req: ListRequest): Pr
   };
   if (lookupFilter) {
     const sql = new Sql();
-    const visible = predicates(sql, q.filters.filter((f) => f !== lookupFilter), false);
     const lookup = filterSql(sql, lookupFilter);
-    // The raw count keeps status and visibility out of the index scan without adding a query.
-    const [count] = await all(c, `SELECT count(*) AS lookup_rows, count(*) FILTER (WHERE ${visible}) AS n
-      FROM ${withComputed(view)} WHERE ${lookup}`, sql.params);
-    total = Number(count.n);
-    // Keep the lookup as the scan's only predicate; broad pages retain the streaming plan.
-    if (Number(count.lookup_rows) <= 128) keyFilters = [lookupFilter];
+    if (q.skipCount) {
+      // Bounded index-only probe preserves the #1504 materialized lookup plan without running a full count.
+      const probe = await all(c, `SELECT 1 FROM ${view} WHERE ${lookup} LIMIT 129`, sql.params);
+      if (probe.length <= 128) keyFilters = [lookupFilter];
+    } else {
+      const visible = predicates(sql, q.filters.filter((f) => f !== lookupFilter), false);
+      // The raw count keeps status and visibility out of the index scan without adding a query.
+      const [count] = await all(c, `SELECT count(*) AS lookup_rows, count(*) FILTER (WHERE ${visible}) AS n
+        FROM ${withComputed(view)} WHERE ${lookup}`, sql.params);
+      total = Number(count.n);
+      // Keep the lookup as the scan's only predicate; broad pages retain the streaming plan.
+      if (Number(count.lookup_rows) <= 128) keyFilters = [lookupFilter];
+    }
   }
   /** The query's FROM and WHERE, with or without the keyset predicate; each call binds its own parameters. */
   const scope = (withKeyset: boolean) => {
     const sql = new Sql();
     const where = predicates(sql, q.filters.filter((f) => !keyFilters.includes(f)), withKeyset);
-    const cte = keyFilters.length ? `WITH keyed AS MATERIALIZED (SELECT * FROM ${view} WHERE ${keyFilters.map((f) => filterSql(sql, f)).join(" AND ")}) ` : "";
+    const cte = keyFilters.length ? `WITH keyed AS MATERIALIZED (SELECT ${keyedColumns} FROM ${view} WHERE ${keyFilters.map((f) => filterSql(sql, f)).join(" AND ")}) ` : "";
     return { sql, head: cte, from: withComputed(keyFilters.length ? "keyed" : view), where };
   };
   const page = scope(true);
   const rows = await all(c,
     `${page.head}SELECT ${selectList(cols)} FROM ${page.from} WHERE ${page.where} ORDER BY ${s} ${q.sort.dir.toUpperCase()} NULLS LAST, id LIMIT ${q.limit + 1}`,
     page.sql.params);
-  if (total === undefined) {
+  if (q.skipCount) total = Math.min(rows.length, q.limit);
+  else if (total === undefined) {
     const count = scope(false);
     total = Number((await all(c, `${count.head}SELECT count(*) AS n FROM ${count.from} WHERE ${count.where}`, count.sql.params))[0].n);
   }
   const listed = rows.slice(0, q.limit).map((r) => rowOf(r, object, cols));
   const last = listed[listed.length - 1];
   const cell = last ? cellOf(last, q.sort.col) : null;
-  const nextCursor = rows.length > q.limit && last
+  const nextCursor = !q.skipCount && rows.length > q.limit && last
     ? encodeCursor({ key: q.key, nulls: cell === null, value: cell as Scalar | null, id: last.id, total })
     : null;
   return { rows: listed, nextCursor, total, projectedThrough: through };
@@ -269,7 +291,7 @@ function customSql(key: string, col: ListColumn): string {
 }
 
 /** A register list's rows and column SQL: custom fields from `custom`, a contact's account fit, formula and rollup fields computed. */
-function registerSource(object: RegisterObject, def: ResolvedObjectDef, defs: (object: string) => ResolvedObjectDef | undefined, company?: CompiledCompany | null, sql = new Sql()) {
+function registerSource(object: RegisterObject, def: ResolvedObjectDef, defs: (object: string) => ResolvedObjectDef | undefined, refs?: ReadonlySet<string>, company?: CompiledCompany | null, sql = new Sql()) {
   const computedIds = new Set(def.fields.filter((f) => f.type === "formula").map((f) => f.fieldId as string));
   const companyColumns = new Set(company?.groups?.map((g) => g.column));
   const colSql: ColumnSql = (col) => {
@@ -304,7 +326,9 @@ function registerSource(object: RegisterObject, def: ResolvedObjectDef, defs: (o
   let groupColumns = "";
   if (company) {
     const accountDef = registerListDef("account", defs("account") ?? resolveObjectDef(STANDARD_OBJECTS.account));
-    const source = registerSource("account", accountDef, defs);
+    const accountRefs = new Set([...company.filters, ...(company.groups ?? []).flatMap((g) => g.filters)].map((f) => f.col.field));
+    if (company.scope) accountRefs.add(company.scope.col.field);
+    const source = registerSource("account", accountDef, defs, accountRefs);
     const where = ["deletedAt IS NULL", filtersSql(company.filters, (f) => source.filterOf(sql, f))];
     if (company.scope) where.push(scopeSql(sql, company.scope, source.colSql));
     const groups = (company.groups ?? []).map(({ column, filters }) =>
@@ -314,11 +338,15 @@ function registerSource(object: RegisterObject, def: ResolvedObjectDef, defs: (o
   }
   const fit = !company || company.fields.includes("fit") ? "a.fit" : "CAST(NULL AS DOUBLE)";
   const icps = !company || company.fields.includes("icpIds") ? "a.icpIds" : "CAST(NULL AS VARCHAR[])";
+  let needsAccount = !!company || !refs || refs.has("accountFit") || refs.has("accountIcpIds");
+  const computed = computedColumns(def, defs, "t", (col) => {
+    if (col.field === "accountFit" || col.field === "accountIcpIds") needsAccount = true;
+    return colSql(col);
+  }, refs);
   const rows0 = object === "account"
     ? "accounts"
-    : `(SELECT c.*, ${fit} AS accountFit, ${icps} AS accountIcpIds${groupColumns} FROM contacts c ${company?.required ? "INNER" : "LEFT"} JOIN ${accountRows} a ON a.id = c.accountId AND a.deletedAt IS NULL)`;
+    : !needsAccount ? "contacts" : `(SELECT c.*, ${fit} AS accountFit, ${icps} AS accountIcpIds${groupColumns} FROM contacts c ${company?.required ? "INNER" : "LEFT"} JOIN ${accountRows} a ON a.id = c.accountId AND a.deletedAt IS NULL)`;
   // Formula and rollup fields (CP7c) are computed over the register rows, so they filter and sort like the row's own columns.
-  const computed = computedColumns(def, defs, "t", colSql);
   const from = computed.cols.length ? `(SELECT t.*${computed.select} FROM ${rows0} t${computed.joins}) ${object}s` : `${rows0} ${object}s`;
   return { from, colSql, filterOf, computed };
 }
@@ -327,9 +355,20 @@ async function listRegisterIn(
   c: DuckDBConnection, object: RegisterObject, def: ResolvedObjectDef, q: CompiledList, defs: (object: string) => ResolvedObjectDef | undefined,
 ): Promise<RegisterListResponse> {
   const sourceSql = new Sql();
-  const { from: table, colSql, filterOf, computed } = registerSource(object, def, defs, q.company, sourceSql);
-  const dates = computed.cols.filter((col) => col.type === "date").map((col) => `CAST(${ident(col.name)} AS VARCHAR) AS ${ident(col.name)}`);
-  const star = dates.length ? `* REPLACE (${dates.join(", ")})` : "*";
+  const { from: table, colSql, filterOf, computed } = registerSource(object, def, defs, listReferences(q), q.company, sourceSql);
+  const dates = computed.cols.filter((col) => col.type === "date" && (!q.fieldIds || q.fieldIds.has(col.fieldId))).map((col) => `CAST(${ident(col.name)} AS VARCHAR) AS ${ident(col.name)}`);
+  let selection = dates.length ? `* REPLACE (${dates.join(", ")})` : "*";
+  if (q.fieldIds) {
+    const names = new Set(["id", "stream", "ledgerVersion", "updatedAt", "deletedAt", object === "account" ? "name" : "fullName"]);
+    if (object === "contact") names.add("accountId");
+    for (const col of listColumns(def).values()) {
+      if (col.fieldId === null || !q.fieldIds.has(col.fieldId)) continue;
+      const field = def.byFieldId.get(col.fieldId)!;
+      if (field.type !== "formula") names.add(registerColumn(object, col));
+      else if (field.returns !== "date") names.add(col.column);
+    }
+    selection = [...Array.from(names, ident), ...dates].join(", ");
+  }
   const s = colSql(q.sort.col);
   const scope = (withKeyset: boolean) => {
     const sql = new Sql(sourceSql);
@@ -342,17 +381,18 @@ async function listRegisterIn(
   };
   const through = await throughOf(c);
   const page = scope(true);
-  const rows = await all(c, `SELECT ${star} FROM ${table} WHERE ${page.where} ORDER BY ${s} ${q.sort.dir.toUpperCase()} NULLS LAST, id LIMIT ${q.limit + 1}`, page.sql.params);
+  const rows = await all(c, `SELECT ${selection} FROM ${table} WHERE ${page.where} ORDER BY ${s} ${q.sort.dir.toUpperCase()} NULLS LAST, id LIMIT ${q.limit + 1}`, page.sql.params);
   let total: number;
-  if (q.cursor) total = q.cursor.total;
+  if (q.skipCount) total = Math.min(rows.length, q.limit);
+  else if (q.cursor) total = q.cursor.total;
   else {
     const count = scope(false);
     total = Number((await all(c, `SELECT count(*) AS n FROM ${table} WHERE ${count.where}`, count.sql.params))[0].n);
   }
-  const listed = rows.slice(0, q.limit).map((r) => registerListRow(object, def, r));
+  const listed = rows.slice(0, q.limit).map((r) => registerListRow(object, def, r, q.fieldIds));
   const last = listed[listed.length - 1];
   const cell = last ? cellOf(last, q.sort.col) : null;
-  const nextCursor = rows.length > q.limit && last
+  const nextCursor = !q.skipCount && rows.length > q.limit && last
     ? encodeCursor({ key: q.key, nulls: cell === null, value: cell as Scalar | null, id: last.id, total })
     : null;
   return { rows: listed, nextCursor, total, projectedThrough: through };
