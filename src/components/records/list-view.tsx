@@ -194,7 +194,8 @@ function ColumnChooser({ columns, choices, onChange }: {
 }
 
 export function ObjectListView({ object }: { object: string }) {
-  const desc = useQuery(api.objects.describe, { object });
+  // Only the company and people registers offer bulk methods (apiMethods below); every other list skips them.
+  const desc = useQuery(api.objects.describe, object === "account" || object === "contact" ? { object } : { object, includeMethods: false });
   if (desc === undefined) return <div className="p-4 sm:p-8"><LoadingRows /></div>;
   if (desc === null) return <div className="p-4 text-sm sm:p-8 text-muted-foreground">There is no object called {object}.</div>;
   if (!desc.pages) return <div className="p-4 text-sm sm:p-8 text-muted-foreground">{desc.pluralLabel} have their own page for now.</div>;
@@ -220,8 +221,8 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
   const returnPresent = search.has(MODULE_RETURN_PARAM);
   const canFilterRelated = object === "contact" && desc.readable && !url.audience && !returnPresent;
   const canFilterCompany = canFilterRelated && "canFilterCompany" in desc && desc.canFilterCompany;
-  const company = useQuery(api.objects.describe, canFilterCompany ? { object: "account" } : "skip");
-  const opportunity = useQuery(api.objects.describe, canFilterRelated ? { object: "deal" } : "skip");
+  const company = useQuery(api.objects.describe, canFilterCompany ? { object: "account", includeMethods: false } : "skip");
+  const opportunity = useQuery(api.objects.describe, canFilterRelated ? { object: "deal", includeMethods: false } : "skip");
   const relatedPending = canFilterRelated && ((canFilterCompany && company === undefined) || opportunity === undefined);
   const relatedDefs = useMemo<PeopleFilterDefs>(() => ({
     ...(company?.readable ? { account: indexObjectDef(company as unknown as ObjectDef) } : {}),

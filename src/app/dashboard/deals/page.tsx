@@ -184,7 +184,7 @@ function DealsView() {
   // Badges the workspace's modules put on deals (Override, Held), read as the viewer reads each module's docs.
   const contributed = useQuery(api.modules.contributions, { page: "deals" });
   const badgesOf = (id: string) => (contributed ?? []).flatMap((m) => (m.badges?.[id] ?? []).map((b) => ({ ...b, module: m.title })));
-  const desc = useQuery(api.objects.describe, { object: "deal" });
+  const desc = useQuery(api.objects.describe, { object: "deal", includeMethods: false });
   const deals = useMemo(() => pipelines !== undefined && desc !== undefined
     ? loaded?.map(({ amount, ...d }) => ({ ...d, money: dealMoney({ amount, currency: d.currency }) }))
     : undefined, [loaded, pipelines, desc]);

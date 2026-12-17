@@ -24,12 +24,12 @@ export const info = (d: ObjectDescription | null | undefined, name: string): Fie
 
 /** The descriptions a report's labels come from: its object's, and each related object a key reads. */
 export function useReportDescriptions(spec: Pick<ReportSpec, "object" | "groupBy"> | null) {
-  const desc = useQuery(api.objects.describe, spec ? { object: spec.object } : "skip");
+  const desc = useQuery(api.objects.describe, spec ? { object: spec.object, includeMethods: false } : "skip");
   const def = useMemo(() => (desc ? indexObjectDef(desc as unknown as ObjectDef) : null), [desc]);
   const relations = useMemo(() => (def && spec ? relationsOf(spec.object, def) : []), [def, spec]);
   const relObject = (i: number) => relations.find((r) => r.via === spec?.groupBy[i]?.via)?.object;
-  const rel0 = useQuery(api.objects.describe, relObject(0) ? { object: relObject(0)! } : "skip");
-  const rel1 = useQuery(api.objects.describe, relObject(1) ? { object: relObject(1)! } : "skip");
+  const rel0 = useQuery(api.objects.describe, relObject(0) ? { object: relObject(0)!, includeMethods: false } : "skip");
+  const rel1 = useQuery(api.objects.describe, relObject(1) ? { object: relObject(1)!, includeMethods: false } : "skip");
   return { desc, def, relations, keyDescs: [spec?.groupBy[0]?.via ? rel0 : desc, spec?.groupBy[1]?.via ? rel1 : desc] as const };
 }
 

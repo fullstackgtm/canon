@@ -283,7 +283,7 @@ export function AccountTimeline({ accountId, domain, stream, contacts, fieldHist
   const log = useScopedQuery(api.signals.log, api.signals.logScoped, { domain });
   // The same query/action twin as the Deals section (CompanyDeals), so Convex serves both from one subscription when unrestricted.
   const deals = useScopedQuery(api.deals.forCompany, api.deals.forCompanyScoped, { companyId: accountId, domain, ...(stream ? { stream } : {}) });
-  const desc = useQuery(api.objects.describe, { object: "deal" });
+  const desc = useQuery(api.objects.describe, { object: "deal", includeMethods: false });
   const created = useMemo((): CreatedDeal[] => {
     const stageField = desc?.fields.find((f) => f.apiName === "stage");
     const stageLabel = (value: string) => (stageField && "options" in stageField ? stageField.options.find((o) => o.value === value)?.label : undefined) ?? value;

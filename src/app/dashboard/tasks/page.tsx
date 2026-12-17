@@ -36,7 +36,7 @@ export default function MyTasksPage() {
   const session = useViewerSession();
   const viewer = useViewerSnapshot();
   const team = useQuery(api.users.list) as TeamMember[] | undefined;
-  const desc = useQuery(api.objects.describe, { object: "task" });
+  const desc = useQuery(api.objects.describe, { object: "task", includeMethods: false });
   const write = useTaskWrite();
   const today = useLocalDay();
   const subjectInput = useRef<HTMLInputElement>(null);

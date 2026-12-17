@@ -19,7 +19,7 @@ const noun = (object: RegisterObject, n: number) => (object === "account" ? (n =
 
 /** Whether the caller may archive and restore records of `object` (admins and managers, as the generic list offers). */
 export function useCanArchive(object: RegisterObject): boolean {
-  const canDelete = useQuery(api.objects.describe, { object })?.canDelete;
+  const canDelete = useQuery(api.objects.describe, { object, includeMethods: false })?.canDelete;
   const hydrated = useSyncExternalStore(subscribe, () => true, () => false);
   return hydrated && canDelete === true;
 }

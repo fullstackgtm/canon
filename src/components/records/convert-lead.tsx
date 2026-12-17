@@ -40,7 +40,7 @@ export function ConvertLeadDialog({ leadId, open, onClose, onConverted }: {
   const names = useObjectLabels();
   const session = useViewerSession();
   const { me, mine } = useViewerSnapshot();
-  const dealDesc = useQuery(api.objects.describe, open ? { object: "deal" } : "skip");
+  const dealDesc = useQuery(api.objects.describe, open ? { object: "deal", includeMethods: false } : "skip");
   const pipelines = useQuery(api.pipelines.list, open ? {} : "skip") ?? undefined;
   const mayDeal = !mine.preview && (me.role === "admin" || me.role === "manager");
 
