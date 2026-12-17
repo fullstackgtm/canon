@@ -11,6 +11,7 @@
  * become pipelines. Contact roles become `deal_contact` edges, and account
  * parents `account_parent` edges (the sync sends parent changes here too).
  */
+import { holdWakes } from "./lib/heldWakes";
 import { v } from "convex/values";
 import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -193,8 +194,9 @@ export const preparePipelines = internalMutation({
  * owner leaves the deal's rep as it was and keeps the Salesforce owner id.
  */
 export const upsertDeals = internalMutation({
-  args: { orgId: v.id("organizations"), instanceUrl: v.string(), deals: v.array(dealImport) },
+  args: { hold: v.optional(v.boolean()), orgId: v.id("organizations"), instanceUrl: v.string(), deals: v.array(dealImport) },
   handler: async (ctx, args) => {
+    if (args.hold) holdWakes(ctx);
     const now = Date.now();
     const out = { created: 0, updated: 0, rejected: [] as Array<{ index: number; reason: string }> };
     for (const [index, d] of args.deals.entries()) {
@@ -237,6 +239,7 @@ export const upsertDeals = internalMutation({
       // A new deal's history goes in first, so its record history reads in order; on an existing deal a re-import's points are already seen and change nothing.
       const history = async (first: boolean) => {
         for (const [k, point] of (d.history ?? []).entries()) {
+          // Keep history points mirrored inline so one deal never queues past PARTY_MIRROR_FLUSH (50); wakes stay held.
           await saveDealValues(ctx, deal, { kind: "salesforce", crmId: d.sfId, history: true, rawData: { SystemModstamp: point.at } }, point.values as DealValues, {
             now: point.at, ...(first && k === 0 ? { creates: true as const } : {}),
           });
@@ -244,7 +247,7 @@ export const upsertDeals = internalMutation({
       };
       if (!existing) await history(true);
       const saved = await saveDealValues(ctx, deal, source, values, {
-        now, ...(existing || d.history?.length ? {} : { creates: true as const }), ...(existing ? { columns: { ...columns, ...(prepared ? { archivedAt: undefined } : {}) } } : {}),
+        now, deferMirror: args.hold || undefined, ...(existing || d.history?.length ? {} : { creates: true as const }), ...(existing ? { columns: { ...columns, ...(prepared ? { archivedAt: undefined } : {}) } } : {}),
       });
       if (existing) await history(false);
       if (saved.result.status === "invalid") {
@@ -314,8 +317,9 @@ const lookupFor = (id: string) => (id.startsWith("acc_") ? "accountId" : id.star
  * gets an `activity_target` edge. A target that did not import is left out.
  */
 export const upsertActivities = internalMutation({
-  args: { orgId: v.id("organizations"), rows: v.array(activityImport) },
+  args: { hold: v.optional(v.boolean()), orgId: v.id("organizations"), rows: v.array(activityImport) },
   handler: async (ctx, args) => {
+    if (args.hold) holdWakes(ctx);
     const store = edgeStore(ctx);
     const out = { created: 0, updated: 0, rejected: [] as Array<{ index: number; reason: string }> };
     const defs = new Map<string, Awaited<ReturnType<typeof loadDef>>>();
@@ -422,8 +426,9 @@ async function dealLedgerView(ctx: QueryCtx, orgId: Id<"organizations">, streamI
  * sync.
  */
 export const setAccountParents = internalMutation({
-  args: { orgId: v.id("organizations"), links: v.array(v.object({ sfId: v.string(), parentSfId: v.union(v.string(), v.null()) })) },
+  args: { hold: v.optional(v.boolean()), orgId: v.id("organizations"), links: v.array(v.object({ sfId: v.string(), parentSfId: v.union(v.string(), v.null()) })) },
   handler: async (ctx, args) => {
+    if (args.hold) holdWakes(ctx);
     const store = edgeStore(ctx);
     const out = { applied: 0, rejected: [] as Array<{ sfId: string; reason: string }> };
     for (const l of args.links) {
@@ -451,8 +456,9 @@ export const setAccountParents = internalMutation({
  * disagreement for the deal page.
  */
 export const setDealRoles = internalMutation({
-  args: { orgId: v.id("organizations"), deals: v.array(dealRoles) },
+  args: { hold: v.optional(v.boolean()), orgId: v.id("organizations"), deals: v.array(dealRoles) },
   handler: async (ctx, args) => {
+    if (args.hold) holdWakes(ctx);
     const store = edgeStore(ctx);
     const out = { applied: 0, rejected: [] as Array<{ sfId: string; reason: string }> };
     for (const d of args.deals) {

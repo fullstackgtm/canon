@@ -4,6 +4,7 @@ import { salesforceUrl } from "./lib/salesforceUrl.ts";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v, type Infer } from "convex/values";
 import { action, internalAction } from "./_generated/server";
+import { bulkWaker } from "./lib/heldWakes";
 import { internal } from "./_generated/api";
 import { decryptFromStorage } from "./lib/tokenHelpers";
 import type { FieldMappings } from "./lib/crmMappings";
@@ -727,7 +728,8 @@ async function runSyncSteps(ctx: any, state: SyncState, connector: SalesforceWri
   // the bars count its rows as they land rather than jump once the page is done.
   const run: SyncRun = { ended: false, writing: new Map() };
   const shownDone = (lane: SyncLane) => lane.read + (run.writing.get(lane.object) ?? 0);
-  const writeSlot: WriteSlot = (task, shards) => locks(shards ?? null, () => (run.ended ? Promise.reject(new SyncRunEnded("Sync stopped")) : task()));
+  const wakes = bulkWaker(ctx, state.orgId);
+  const writeSlot: WriteSlot = (task, shards) => locks(shards ?? null, () => (run.ended ? Promise.reject(new SyncRunEnded("Sync stopped")) : wakes.write(task)));
   const publishObjects = (force = false) => {
     const now = Date.now();
     for (const lane of state.lanes) {
@@ -780,6 +782,7 @@ async function runSyncSteps(ctx: any, state: SyncState, connector: SalesforceWri
     }
   } finally {
     clearInterval(ticker);
+    await wakes.finish();
   }
   await publishObjects(true);
   if (state.lanes.some((lane) => !lane.done)) {
@@ -947,7 +950,7 @@ async function writeSyncPage(
       prepare: (batch) => ctx.runMutation(internal.salesforce.prepareAccounts, { orgId, accounts: batch }),
       // Counted once the batch's upsert succeeds: a failed one is split and its rows submitted again.
       upsert: async (batch) => {
-        const result = await ctx.runMutation(internal.salesforce.upsertAccounts, { orgId, accounts: batch });
+        const result = await ctx.runMutation(internal.salesforce.upsertAccounts, { orgId, hold: true, accounts: batch });
         totals.accounts += result.synced as number;
         totals.accountsCreated += result.created as number;
         wrote(batch.length - result.unprocessed.length);
@@ -965,7 +968,7 @@ async function writeSyncPage(
       },
       prepare: (batch) => ctx.runMutation(internal.salesforce.prepareContacts, { orgId, contacts: batch }),
       upsert: async (batch) => {
-        const result = await ctx.runMutation(internal.salesforce.upsertContacts, { orgId, contacts: batch });
+        const result = await ctx.runMutation(internal.salesforce.upsertContacts, { orgId, hold: true, contacts: batch });
         totals.contacts += result.synced as number;
         totals.contactsCreated += result.created as number;
         wrote(batch.length - result.unprocessed.length);
@@ -986,7 +989,7 @@ async function writeSyncPage(
       },
       prepare: (batch) => ctx.runMutation(internal.salesforce.prepareDeals, { orgId, instanceUrl, deals: batch }),
       upsert: async (batch) => {
-        const result = await ctx.runMutation(internal.salesforce.upsertDeals, { orgId, instanceUrl, deals: batch, ...stampAll });
+        const result = await ctx.runMutation(internal.salesforce.upsertDeals, { orgId, hold: true, instanceUrl, deals: batch, ...stampAll });
         totals.createdDeals += result.created as number;
         totals.updatedDeals += result.updated as number;
         totals.skippedDeals += result.skipped as number;

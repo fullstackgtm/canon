@@ -1,10 +1,7 @@
 /**
- * A CRM sync's contact-to-company associations, sent to the register. The
- * sync writes contacts to the ledger, which carries no company (associations
- * are CP3), so their register rows would wait for one. The register links a
- * person to a company with contacts/upsert, found by email, as a CSV import
- * does; the company must exist first, so the sync's companies go in by domain
- * (fill-only), and the ledger's own write-back later attaches to those rows.
+ * crmContactValues omits the CRM company, so the ledger projector cannot
+ * restore this association. Projection can lag behind the sync, too. Ensure
+ * each company exists by domain (fill-only) before linking people by email.
  * The CRM's association wins over the register's guess from the email domain.
  */
 import type { RecordClient } from "./recordClient.ts";

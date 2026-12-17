@@ -37,3 +37,79 @@ test("a write that holds nothing still schedules its mirror's drain", async () =
   await w.sync("C2");
   assert.equal(w.scheduled.length > 0, true);
 });
+
+test("bulkWaker swallows finish() flush failures without cancelling fallback, retries rejected fallback, and drains only on finish/fallback", async () => {
+  const { bulkWaker } = loadConvex(["lib/heldWakes.ts"], {})["lib/heldWakes.ts"] as any;
+  let runAfterAttempts = 0;
+  const scheduled: Array<{ delay: number; args: Record<string, unknown> }> = [];
+  const cancelled: string[] = [];
+  const wakeCalls: Array<Record<string, unknown>> = [];
+  let failFinalWake = true;
+  const ctx = {
+    scheduler: {
+      runAfter: async (delay: number, _fn: unknown, args: Record<string, unknown>) => {
+        runAfterAttempts++;
+        if (runAfterAttempts === 1) throw new Error("transient scheduler failure");
+        scheduled.push({ delay, args });
+        return "job-1";
+      },
+      cancel: async (id: string) => { cancelled.push(id); },
+    },
+    runMutation: async (_fn: unknown, args: Record<string, unknown>) => {
+      wakeCalls.push(args);
+      if (args.drain && failFinalWake) throw new Error("transient OCC on wakeHeldWrites");
+    },
+  } as any;
+  const waker = bulkWaker(ctx, "org1" as any);
+  await assert.rejects(() => waker.write(async () => "first"), /transient scheduler failure/);
+  // Cleared rejected fallback allows retry to re-arm cleanly.
+  assert.equal(await waker.write(async () => "second"), "second");
+  assert.equal(scheduled.length, 1);
+  assert.equal(scheduled[0].args.drain, true);
+  // Explicit non-drain flush sends { orgId } without drain.
+  await waker.flush();
+  assert.equal(wakeCalls.at(-1)?.drain, undefined);
+  // Another write marks pending again; finish() fails to flush -> swallows error and leaves fallback armed!
+  await waker.write(async () => "third");
+  await waker.finish();
+  assert.equal(cancelled.length, 0, "fallback must remain armed when final flush fails");
+  // When final flush succeeds, finish() cancels the fallback.
+  failFinalWake = false;
+  await waker.finish();
+  assert.deepEqual(cancelled, ["job-1"]);
+});
+
+test("bulkWaker finish() still sends a drain wake and preserves fallback on failure after a non-draining flush with no intervening write", async () => {
+  const { bulkWaker } = loadConvex(["lib/heldWakes.ts"], {})["lib/heldWakes.ts"] as any;
+  const cancelled: string[] = [];
+  const wakeCalls: Array<Record<string, unknown>> = [];
+  let failDrain = true;
+  const ctx = {
+    scheduler: {
+      runAfter: async () => "job-2",
+      cancel: async (id: string) => { cancelled.push(id); },
+    },
+    runMutation: async (_fn: unknown, args: Record<string, unknown>) => {
+      wakeCalls.push({ ...args });
+      if (args.drain && failDrain) throw new Error("transient OCC on drain wake");
+    },
+  } as any;
+  const waker = bulkWaker(ctx, "org1" as any);
+  await waker.write(async () => "only-write");
+  // Non-draining checkpoint/periodic flush wakes readers only.
+  await waker.flush();
+  assert.deepEqual(wakeCalls, [{ orgId: "org1" }]);
+  // No intervening write: finish() must still attempt drain: true and keep fallback armed if it fails.
+  await waker.finish();
+  assert.deepEqual(wakeCalls, [{ orgId: "org1" }, { orgId: "org1", drain: true }]);
+  assert.deepEqual(cancelled, [], "fallback stays armed until drain wake succeeds");
+  // Retry succeeds -> drain runs and fallback is cancelled once.
+  failDrain = false;
+  await waker.finish();
+  assert.deepEqual(wakeCalls, [{ orgId: "org1" }, { orgId: "org1", drain: true }, { orgId: "org1", drain: true }]);
+  assert.deepEqual(cancelled, ["job-2"]);
+  // Subsequent finish() is a no-op.
+  await waker.finish();
+  assert.equal(wakeCalls.length, 3);
+  assert.deepEqual(cancelled, ["job-2"]);
+});

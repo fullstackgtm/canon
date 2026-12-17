@@ -2,6 +2,7 @@
  * Bring a whole HubSpot portal across (CP12): the import run's state and its writes. The steps that read HubSpot
  * are hubspotImportActions.ts; the order and the mapping are lib/hubspotImport.ts. Nothing here writes to HubSpot.
  */
+import { holdWakes } from "./lib/heldWakes";
 import { connectRequired } from "./lib/connectRequired";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
@@ -282,8 +283,9 @@ const linkArg = v.union(
  * is already there is unchanged, so a re-run writes nothing new. Returns the HubSpot records whose edges were refused.
  */
 export const writeLinks = internalMutation({
-  args: { orgId: v.id("organizations"), userId: v.id("users"), links: v.array(linkArg) },
+  args: { hold: v.optional(v.boolean()), orgId: v.id("organizations"), userId: v.id("users"), links: v.array(linkArg) },
   handler: async (ctx, a) => {
+    if (a.hold) holdWakes(ctx);
     const store = edgeStore(ctx);
     const now = Date.now();
     const out = { applied: 0, failed: [] as Array<{ ref: string; message: string }> };
@@ -333,8 +335,9 @@ const engagementProvider = (object: string) => `hubspot:${object}`;
  * an `activity_target` edge to each company, person and deal it is about, so it shows on each timeline.
  */
 export const writeActivities = internalMutation({
-  args: { orgId: v.id("organizations"), userId: v.id("users"), rows: v.array(activityArg) },
+  args: { hold: v.optional(v.boolean()), orgId: v.id("organizations"), userId: v.id("users"), rows: v.array(activityArg) },
   handler: async (ctx, a) => {
+    if (a.hold) holdWakes(ctx);
     // Activities and their links must allocate ledger positions from the same shard-head cache.
     const store = edgeStore(ctx);
     const out = { created: 0, updated: 0, unchanged: 0, failed: [] as Array<{ ref: string; message: string }> };
@@ -505,8 +508,9 @@ const historyArg = v.object({
  * live HubSpot values, so the current value stays current. A re-run appends nothing.
  */
 export const writeHistory = internalMutation({
-  args: { orgId: v.id("organizations"), rows: v.array(historyArg) },
+  args: { hold: v.optional(v.boolean()), orgId: v.id("organizations"), rows: v.array(historyArg) },
   handler: async (ctx, a) => {
+    if (a.hold) holdWakes(ctx);
     let written = 0;
     const missing: string[] = [];
     for (const r of a.rows) {
@@ -516,6 +520,7 @@ export const writeHistory = internalMutation({
           missing.push(r.crmId);
           continue;
         }
+        // Keep history points mirrored inline so one record never queues past PARTY_MIRROR_FLUSH (50); wakes stay held.
         const out = await saveDealValues(ctx, deal, { kind: "csv", ref: r.ref, actorId: "hubspot", validFrom: r.at }, { [r.field]: r.value } as DealValues, { now: Date.now() });
         if (out.result.status === "applied") written++;
         continue;
