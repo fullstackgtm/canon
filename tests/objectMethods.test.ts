@@ -188,12 +188,12 @@ test("describe without methods answers the same fields and permissions, methods 
 test("describe without methods keeps a restricted role's hidden and locked fields, signed in or viewed as", async () => {
   const rules: Member["rules"] = [
     { object: "deal", fields: [{ apiName: "amount", level: "hidden" }, { apiName: "name", level: "readOnly" }] },
-    { object: "contact", fields: [{ apiName: "email", level: "hidden" }, { apiName: "title", level: "readOnly" }] },
+    { object: "contact", fields: [{ apiName: "phone", level: "hidden" }, { apiName: "title", level: "readOnly" }] },
   ];
   const w = world([{ id: "users:admin", role: "admin" }, { id: "users:limited", role: "role_limited", capabilities: [], rules }]);
   await w.db.insert("automationRules", MANUAL_RULE);
   await w.preview("users:admin", "users:limited");
-  const expected = { deal: { hidden: "amount", locked: "name" }, contact: { hidden: "email", locked: "title" } } as const;
+  const expected = { deal: { hidden: "amount", locked: "name" }, contact: { hidden: "phone", locked: "title" } } as const;
   // The limited member themselves, then an admin viewing as them: methodMember differs, the fields must not.
   for (const caller of ["users:limited", "users:admin"]) {
     w.as(caller);
@@ -201,7 +201,10 @@ test("describe without methods keeps a restricted role's hidden and locked field
       const full = await w.describe(object);
       const lean = await w.describe(object, { includeMethods: false });
       const at = `${caller} ${object}`;
+      assert.ok(full.methods.length > 0, `${at} has methods when asked`);
       assert.equal(JSON.stringify(lean.methods), "[]", at);
+      // Viewing as another member is read-only, with or without methods.
+      if (caller === "users:admin") assert.equal(lean.writable, false, `${at} preview is read-only`);
       assert.equal(JSON.stringify({ ...lean, methods: full.methods }), JSON.stringify(full), at);
       const names = lean.fields.map((f: { apiName: string }) => f.apiName);
       assert.ok(!names.includes(expected[object].hidden), `${at} hides ${expected[object].hidden}`);

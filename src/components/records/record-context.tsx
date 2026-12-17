@@ -2,6 +2,7 @@
 
 import { useViewerSession } from "@/components/shell/viewer-session";
 import type { ViewerSession } from "@/lib/viewer-session";
+import { invalidateActionCache } from "@/lib/action-cache";
 
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import Link from "next/link";
@@ -48,6 +49,8 @@ const savedBy = new WeakMap<Event, ViewerSession>();
 
 export function dispatchSaveEvent(session: ViewerSession, event: CustomEvent) {
   if (!session.isActive()) return;
+  // Records changed: no list or report may draw a cached answer from before the save.
+  invalidateActionCache(session);
   savedBy.set(event, session);
   window.dispatchEvent(event);
 }

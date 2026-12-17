@@ -13,6 +13,8 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { getCurrentUser, requireUser } from "./lib";
 import { callerClient } from "./records";
+import type { RecordClient } from "./lib/recordClient";
+import type { Access } from "./lib/access";
 import { accessFor } from "./permissions";
 import { asListError } from "./objects";
 import { listedDef } from "./savedViews";
@@ -135,22 +137,30 @@ export const remove = mutation({
   },
 });
 
+/** The spec one run asks for: the one given, checked, or a saved report `user` can see. */
+async function specFor(ctx: QueryCtx, user: Doc<"users">, item: { spec?: ReportSpec; reportId?: Id<"reports"> }): Promise<ReportSpec> {
+  let spec = item.spec;
+  if (item.reportId) {
+    const r = await ctx.db.get(item.reportId);
+    if (!r || !visibleTo(user)(r)) throw new ConvexError("Report not found");
+    spec = legacyReportSpec(r.spec);
+  }
+  if (!spec) throw new ConvexError("Give a spec or a reportId");
+  await checkSpec(ctx, user.orgId, spec);
+  return spec;
+}
+
+/** A report counts only the records the caller's role sees (CP14), whoever saved it. */
+const callerOf = async (ctx: QueryCtx, user: Doc<"users">) => ({ orgId: user.orgId as string, access: await accessFor(ctx, user) });
+
 /** The caller's org and the spec to run: the one given, checked, or a saved report the caller can see. */
 export const runContext = internalQuery({
   args: { spec: v.optional(reportSpec), reportId: v.optional(v.id("reports")) },
   handler: async (ctx, args) => {
     const user = await getCurrentUser(ctx);
     if (!user) throw new ConvexError("Not authenticated");
-    let spec = args.spec;
-    if (args.reportId) {
-      const r = await ctx.db.get(args.reportId);
-      if (!r || !visibleTo(user)(r)) throw new ConvexError("Report not found");
-      spec = legacyReportSpec(r.spec);
-    }
-    if (!spec) throw new ConvexError("Give a spec or a reportId");
-    await checkSpec(ctx, user.orgId, spec);
-    // A report counts only the records the caller's role sees (CP14), whoever saved it.
-    return { caller: { orgId: user.orgId as string, access: await accessFor(ctx, user) }, spec };
+    const spec = await specFor(ctx, user, args);
+    return { caller: await callerOf(ctx, user), spec };
   },
 });
 
@@ -166,5 +176,100 @@ export const run = action({
     const { caller, spec } = await ctx.runQuery(internal.reports.runContext, args);
     const res = await asListError(() => callerClient(ctx, caller).aggregate(caller.orgId, spec.object, { filter: spec.filter, groupBy: spec.groupBy, measures: plainMeasures(spec.measures) }));
     return { ...res, spec };
+  },
+});
+
+/** Reports one `runBatch` call may run: a dashboard's tiles. */
+export const RUN_BATCH_MAX = 24;
+/** Reports one record-service batch reads (RecordClient.aggregateBatch). */
+const AGGREGATE_BATCH_MAX = 20;
+const batchItem = v.object({ reportId: v.optional(v.id("reports")), spec: v.optional(reportSpec) });
+
+export type BatchSpec = { ok: true; spec: ReportSpec } | { ok: false; error: string };
+export type BatchResult = { ok: true; result: AggregateResponse & { spec: ReportSpec } } | { ok: false; error: string };
+
+/** The message a person reads for a report that cannot run; anything else is a failure of the whole batch. */
+function tileError(e: unknown): string | null {
+  if (e instanceof ListRequestError) return e.message;
+  if (!(e instanceof ConvexError)) return null;
+  const data: unknown = e.data;
+  if (typeof data === "string") return data;
+  return data && typeof data === "object" && "message" in data && typeof data.message === "string" ? data.message : "This report is unavailable";
+}
+
+/** `runContext` for each item, resolved under one auth read: a tile that is missing, hidden or invalid fails alone. */
+export const runBatchContext = internalQuery({
+  args: { items: v.array(batchItem) },
+  handler: async (ctx, args) => {
+    const user = await getCurrentUser(ctx);
+    if (!user) throw new ConvexError("Not authenticated");
+    const specs: BatchSpec[] = [];
+    for (const item of args.items) {
+      try {
+        specs.push({ ok: true, spec: await specFor(ctx, user, item) });
+      } catch (e) {
+        const error = tileError(e);
+        if (error === null) throw e;
+        specs.push({ ok: false, error });
+      }
+    }
+    return { caller: await callerOf(ctx, user), specs };
+  },
+});
+
+/**
+ * Run resolved specs as `run` runs each: one record-service batch per object
+ * (activity reports singly, keeping their projection fence), in item order.
+ * A batch the service refuses as a request falls back to single reads, so one
+ * bad spec fails only its own tile.
+ */
+export async function runBatchSpecs(client: Pick<RecordClient, "aggregate" | "aggregateBatch">, orgId: string, specs: readonly BatchSpec[]): Promise<BatchResult[]> {
+  const out: BatchResult[] = specs.map((s) => (s.ok ? { ok: false, error: "This report did not run" } : s));
+  const request = (spec: ReportSpec) => ({ filter: spec.filter, groupBy: spec.groupBy, measures: plainMeasures(spec.measures) });
+  const byObject = new Map<string, { i: number; spec: ReportSpec }[]>();
+  specs.forEach((s, i) => {
+    if (s.ok) byObject.set(s.spec.object, [...(byObject.get(s.spec.object) ?? []), { i, spec: s.spec }]);
+  });
+  const single = async ({ i, spec }: { i: number; spec: ReportSpec }) => {
+    try {
+      out[i] = { ok: true, result: { ...(await client.aggregate(orgId, spec.object, request(spec))), spec } };
+    } catch (e) {
+      const error = tileError(e);
+      if (error === null) throw e;
+      out[i] = { ok: false, error };
+    }
+  };
+  await Promise.all([...byObject].map(async ([object, items]) => {
+    if (object === ACTIVITY_OBJECT) return void (await Promise.all(items.map(single)));
+    for (let start = 0; start < items.length; start += AGGREGATE_BATCH_MAX) {
+      const chunk = items.slice(start, start + AGGREGATE_BATCH_MAX);
+      if (chunk.length === 1) {
+        await single(chunk[0]);
+        continue;
+      }
+      try {
+        const results = await client.aggregateBatch(orgId, object, chunk.map((c) => request(c.spec)));
+        chunk.forEach(({ i, spec }, k) => { out[i] = { ok: true, result: { ...results[k], spec } }; });
+      } catch (e) {
+        if (tileError(e) === null) throw e;
+        await Promise.all(chunk.map(single));
+      }
+    }
+  }));
+  return out;
+}
+
+/**
+ * Run up to 24 reports (a dashboard's tiles) as `run` runs each, under one
+ * auth and access read. The answers align with `items`; each is a result or
+ * that tile's own error.
+ */
+export const runBatch = action({
+  args: { items: v.array(batchItem) },
+  handler: async (ctx, args): Promise<BatchResult[]> => {
+    if (args.items.length > RUN_BATCH_MAX) throw new ConvexError(`At most ${RUN_BATCH_MAX} reports in one batch`);
+    if (!args.items.length) return [];
+    const { caller, specs }: { caller: { orgId: string; access: Access }; specs: BatchSpec[] } = await ctx.runQuery(internal.reports.runBatchContext, args);
+    return runBatchSpecs(callerClient(ctx, caller), caller.orgId, specs);
   },
 });

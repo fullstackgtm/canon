@@ -16,6 +16,7 @@ import { waitForList } from "./list-operations";
 import { overlaid, streamOf, type HotRow } from "./hot-overlay";
 import { useHeldRemovals } from "./use-related-changes";
 import { getErrorMessage } from "@/lib/utils";
+import { actionCacheFor, actionKey, viewerHasUnrestrictedRecords, type ActionCache } from "@/lib/action-cache";
 
 export type ListedObject = "account" | "contact" | "deal" | "lead" | "task" | "note" | "call" | "meeting" | "offering" | "product" | "lineItem";
 export type Save = { shard: number; seq: number };
@@ -54,6 +55,20 @@ type Listing = {
 };
 
 const emptyList = (key: string | null): Listing => ({ key, pages: null, total: 0, cursor: null, read: null, error: "", fetchingMore: false });
+
+/** A list's last first page, as the session's action cache keeps it. */
+type CachedHead = Pick<Listing, "total" | "cursor" | "read"> & { rows: ListRow[] };
+const headKey = (key: string) => actionKey("objects:list", key);
+
+/** A list the viewer saw moments ago starts from that first page, not a spinner, while `reload` reads it again. */
+function seededList(cache: ActionCache, key: string | null, cacheable: boolean, isDealList: boolean, pastSaves?: readonly Save[]): Listing {
+  if (!cacheable || !key) return emptyList(key);
+  const hit = cache.get<CachedHead>(headKey(key));
+  if (!hit) return emptyList(key);
+  if (pastSaves?.length && (!hit.read || !projectedPast(hit.read.through, pastSaves))) return emptyList(key);
+  // Non-deal lists suppress the cached cursor until reload() finishes so loadMore cannot race with initial revalidation.
+  return { key, pages: [hit.rows], total: hit.total, cursor: isDealList ? hit.cursor : null, read: hit.read, error: "", fetchingMore: false };
+}
 
 type ListPage = FunctionReturnType<typeof api.objects.list>;
 
@@ -180,23 +195,27 @@ export function useObjectList(
   const session = useViewerSession();
   const { mine: viewer } = useViewerSnapshot();
   const isDealList = query?.object === "deal";
+  // Deals verify every row live via useLiveDeals; non-deal lists (including related columns and lineItems)
+  // cache only when the viewer has unrestricted visibility across all objects, so reassignment cannot revoke access.
+  const cacheable = Boolean(query && (isDealList || viewerHasUnrestrictedRecords(viewer)));
   const scope = isDealList && viewer?.objects.deal?.read ? viewer.scope : null;
   const key = query && (!isDealList || scope) ? JSON.stringify([scope, query]) : null;
-  const [listing, setListing] = useState(() => emptyList(key));
-  const current = listing.key === key ? listing : emptyList(key);
+  const cache = actionCacheFor(session);
+  const [listing, setListing] = useState(() => seededList(cache, key, cacheable, isDealList, opts.pastSaves));
+  const current = listing.key === key ? listing : seededList(cache, key, cacheable, isDealList, opts.pastSaves);
   if (current !== listing) setListing(current);
   const { pages, cursor, total, read, error, fetchingMore } = current;
   const rows = useMemo(() => pages?.flat() ?? null, [pages]);
   const generation = useRef(0);
   const appending = useRef<symbol | null>(null);
-  const latest = useRef({ key, query, pages });
+  const latest = useRef({ key, query, pages, cacheable });
   const pastSaves = useRef(opts.pastSaves);
   const onStale = useRef(opts.onStale);
   useLayoutEffect(() => {
-    latest.current = { key, query, pages };
+    latest.current = { key, query, pages, cacheable };
     pastSaves.current = opts.pastSaves;
     onStale.current = opts.onStale;
-    return () => { latest.current = { key: null, query: null, pages: null }; };
+    return () => { latest.current = { key: null, query: null, pages: null, cacheable: false }; };
   });
 
   const fetchPage = useCallback(async (client: ViewerClient, q: ListQuery, cursor?: string) => {
@@ -208,6 +227,8 @@ export function useObjectList(
     const { key: k, query: q } = latest.current;
     if (!k || !q || !session.isActive()) return;
     const mine = ++generation.current;
+    const cache = actionCacheFor(session);
+    const token = cache.begin();
     const refresh = Symbol();
     const beginRefresh = () => {
       appending.current = q.object === "deal" ? refresh : null;
@@ -226,6 +247,7 @@ export function useObjectList(
     };
     const caughtUp = (page: ListPage) => projectedPast(page.projectedThrough, saves);
     const fail = (cause: unknown): undefined => {
+      cache.delete(headKey(k));
       if (!valid()) return;
       if (appending.current === refresh) appending.current = null;
       const fetchingMore = appending.current !== null;
@@ -262,11 +284,11 @@ export function useObjectList(
         if (!next || !valid()) return;
         const { head, pages, cursor } = next;
         appending.current = null;
-        setListing(s => s.key !== k ? s : {
-          key: k, pages, total: head.total, cursor,
-          read: { at, through: head.projectedThrough }, error: "", fetchingMore: false,
-        });
+        const read = { at, through: head.projectedThrough };
+        setListing(s => s.key !== k ? s : { key: k, pages, total: head.total, cursor, read, error: "", fetchingMore: false });
         behind = !caughtUp(head);
+        // Only a first page that has passed the saves; a save since `token` refuses it.
+        if (!behind && pages.length === 1 && latest.current.cacheable) cache.set(headKey(k), { rows: head.rows, total: head.total, cursor, read } satisfies CachedHead, token);
       }, fail);
       // Still behind: show what there is, and replace it once the projector passes the saves.
       if (!behind || Date.now() - started >= LATE_POLL_UNTIL_MS) return;

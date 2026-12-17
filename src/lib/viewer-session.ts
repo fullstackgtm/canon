@@ -1,5 +1,61 @@
 import type { ConvexReactClient } from "convex/react";
-import type { FunctionReference, FunctionReturnType, OptionalRestArgs } from "convex/server";
+import { getFunctionName, type FunctionReference, type FunctionReturnType, type OptionalRestArgs } from "convex/server";
+import { closeActionCache, invalidateActionCache } from "./action-cache.ts";
+
+/** Actions known to be strictly read-only; every other action invalidates the session's ActionCache (fail-closed). */
+const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
+  "activityTargets:forRecord",
+  "addRecords:previewMarket",
+  "associations:related",
+  "associations:relatedBatch",
+  "audienceActions:exportViewCsv",
+  "audienceActions:previewDefinition",
+  "companyPeople:read",
+  "companySystems:cachedForAccount",
+  "companyWebFacts:cachedForAccount",
+  "conversationView:forRecord",
+  "csvImports:preview",
+  "dealCommittee:forCompany",
+  "dealCommittee:forDeal",
+  "dealPlays:get",
+  "dealPlays:list",
+  "deals:forCompanyScoped",
+  "duplicates:list",
+  "leadConversion:preview",
+  "modules:pacing",
+  "modules:pagePdf",
+  "modules:previewDevelopment",
+  "modules:previewInstall",
+  "modules:readiness",
+  "modules:records",
+  "modules:report",
+  "objects:groups",
+  "objects:historyScoped",
+  "objects:job",
+  "objects:list",
+  "objects:search",
+  "recordMerges:preview",
+  "records:chart",
+  "records:get",
+  "records:list",
+  "records:listContacts",
+  "reportPacing:run",
+  "reports:run",
+  "reports:runBatch",
+  "researchAgents:contactAnswersScoped",
+  "salesforceImport:spotCheck",
+  "signals:heatByDomainScoped",
+  "stageHistory:run",
+]);
+
+function actionName(ref: unknown): string {
+  if (typeof ref === "string") return ref.replace(".", ":");
+  try {
+    return getFunctionName(ref as FunctionReference<"action">);
+  } catch {
+    return "";
+  }
+}
 
 export type ViewerTransport = Pick<ConvexReactClient, "query" | "action" | "mutation">;
 export type ViewerOutcome = "published" | "failed" | "cancelled";
@@ -31,11 +87,10 @@ export function createViewerSession(transport: ViewerTransport, lifetime?: Abort
     if (!active) return;
     active = false;
     lifetime?.removeEventListener("abort", revoke);
+    closeActionCache(session);
     for (const cancel of operations) cancel();
     operations.clear();
   }
-  if (lifetime?.aborted) revoke();
-  else lifetime?.addEventListener("abort", revoke, { once: true });
 
   const session: ViewerSession = {
     isActive,
@@ -67,8 +122,18 @@ export function createViewerSession(transport: ViewerTransport, lifetime?: Abort
 
       const client: ViewerClient = {
         query: (ref, ...args) => step(() => transport.query(ref, ...args)),
-        action: (ref, ...args) => step(() => transport.action(ref, ...args)),
-        mutation: (ref, ...args) => step(() => transport.mutation(ref, ...args)),
+        // Any action not in READ_ONLY_ACTIONS may write (e.g. objects:writeScoped, records:bulkRegister), so invalidate before and after.
+        action: (ref, ...args) => {
+          const mutates = !READ_ONLY_ACTIONS.has(actionName(ref));
+          if (mutates) invalidateActionCache(session);
+          const pending = step(() => transport.action(ref, ...args));
+          return mutates ? pending.finally(() => invalidateActionCache(session)) : pending;
+        },
+        // A write, answered or not, may change what the session's cached reads showed (action-cache.ts).
+        mutation: (ref, ...args) => {
+          invalidateActionCache(session);
+          return step(() => transport.mutation(ref, ...args)).finally(() => invalidateActionCache(session));
+        },
         step,
       };
       const result = await step(() => work(client)).then(
@@ -86,5 +151,7 @@ export function createViewerSession(transport: ViewerTransport, lifetime?: Abort
       return "published";
     },
   };
+  if (lifetime?.aborted) revoke();
+  else lifetime?.addEventListener("abort", revoke, { once: true });
   return { session, revoke };
 }

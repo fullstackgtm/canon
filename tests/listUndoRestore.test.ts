@@ -42,6 +42,7 @@ const hotOverlay = await import("../src/components/records/hot-overlay.ts");
 const related = await import("../src/components/records/use-related-changes.ts");
 const views = await import("../convex/lib/objects/views.ts");
 const operations = await import("../src/components/records/list-operations.ts");
+const actionCache = await import("../src/lib/action-cache.ts");
 const require = createRequire(import.meta.url);
 
 /** A component module, transpiled as the app builds it, with the given modules in place of its imports. */
@@ -56,7 +57,7 @@ function load(path: string, stubs: Record<string, unknown>) {
 }
 const empty = () => null;
 const context = load("../src/components/records/record-context.tsx", {
-  "@/components/shell/viewer-session": { useViewerSession },
+  "@/components/shell/viewer-session": { useViewerSession }, "@/lib/action-cache": actionCache,
   "next/link": { default: empty }, "lucide-react": { Eye: empty }, "@/lib/utils": { cn: (...a: unknown[]) => a.join(" ") },
   "./record-target": { recordHref: () => "" }, "./pending-edits": pendingEdits,
 }) as { announceRecordsSaved: (...a: unknown[]) => void };
@@ -77,7 +78,7 @@ type Listed = ReturnType<typeof import("../src/components/records/use-object-lis
 const withRegister = viewerFor(list);
 const listModule = (hooks: object, useViewerSnapshot: () => unknown = () => ({ mine: { objects: {} } })) => load("../src/components/records/use-object-list.ts", {
   "@/components/shell/viewer-session": { useViewerSession },
-  "@/components/shell/viewer-snapshot": { useViewerSnapshot },
+  "@/components/shell/viewer-snapshot": { useViewerSnapshot }, "@/lib/action-cache": actionCache,
   "convex/react": hooks,
   "./list-operations": operations,
   "../../../convex/_generated/api": { api: { permissions: { mine: "viewer" }, objects: { list: "objects.list", hotRows: "objects.hotRows" } } },
@@ -442,8 +443,10 @@ test("a changed deal filter or viewer clears the previous read before late pages
   await show("A");
   await answer(1, "late-page");
   await answer(2, "late-B");
-  assert.deepEqual(state(), [undefined, 0, false, false]);
-  assert.ok(mounted.paints.slice(before).every(p => p.rows === null && p.total === 0 && !p.hasMore));
+  // Back on A within the fresh window, its cached first page draws while A is read again (lib/action-cache.ts);
+  // neither the old read's late page nor B's late answer lands.
+  assert.deepEqual(state(), ["old", 2, true, true]);
+  assert.ok(mounted.paints.slice(before).every(p => p.rows === null ? p.total === 0 && !p.hasMore : p.rows.map(r => r.id).join() === "old"));
   await answer(3, "new");
   assert.deepEqual(state(), ["new", 2, true, false]);
   mounted.viewer.scope = "preview";
@@ -451,4 +454,54 @@ test("a changed deal filter or viewer clears the previous read before late pages
   assert.deepEqual(state(), [undefined, 0, false, false]);
   await answer(4, "preview");
   assert.deepEqual(state(), ["preview", 2, true, false]);
+});
+
+test("non-deal lists skip cache seeding for restricted viewers and when pastSaves is ahead of cached through", async (t) => {
+  const calls: Array<() => void> = [];
+  const restrictedList = listModule(
+    { useAction: () => () => new Promise(() => {}), useQuery: () => undefined, useQueries: () => ({}) },
+    () => ({ mine: { unrestricted: false, objects: { account: { read: true, visibility: "own", unowned: false, create: false, edit: false, delete: false, fields: {} } } } }),
+  );
+  const fullList = listModule(
+    { useAction: () => () => new Promise(() => {}), useQuery: () => undefined, useQueries: () => ({}) },
+    () => ({ mine: { unrestricted: true, objects: { account: { read: true, visibility: "all", unowned: true, create: false, edit: false, delete: false, fields: {} } } } }),
+  );
+  const withDeferred = viewerFor(() => new Promise((resolve) => {
+    calls.push(() => resolve({ rows: [row("acc_1")], total: 1, nextCursor: null, projectedThrough: { "0": 1 } }));
+  }));
+  const root = createRoot(document.createElement("div") as never);
+  t.after(() => React.act(async () => { root.unmount(); }));
+  let latest: Listed | null = null;
+  const record = (l: Listed) => { latest = l; };
+  const ids = () => latest?.rows?.map((r) => r.id) ?? null;
+  function Restricted({ q, out }: { q: unknown; out: (l: Listed) => void }) {
+    useEventOwner();
+    out(restrictedList.useObjectList(q));
+    return null;
+  }
+  function Full({ q, pastSaves, out }: { q: unknown; pastSaves?: Array<{ shard: number; seq: number }>; out: (l: Listed) => void }) {
+    useEventOwner();
+    out(fullList.useObjectList(q, { pastSaves } as never));
+    return null;
+  }
+  const qA = { object: "account", filter: [{ field: "industry", op: "eq", value: "A" }] };
+  const qB = { object: "account", filter: [{ field: "industry", op: "eq", value: "B" }] };
+  // Restricted own-only viewer: returning to qA must NOT paint cached rows before fresh server read resolves.
+  await React.act(async () => { root.render(withDeferred(React.createElement(Restricted, { q: qA, out: record }))); });
+  await React.act(async () => { calls[0](); });
+  assert.deepEqual(ids(), ["acc_1"]);
+  await React.act(async () => { root.render(withDeferred(React.createElement(Restricted, { q: qB, out: record }))); });
+  await React.act(async () => { root.render(withDeferred(React.createElement(Restricted, { q: qA, out: record }))); });
+  assert.equal(ids(), null);
+
+  // Full viewer with pastSaves ahead of cached through: must NOT seed stale rows.
+  await React.act(async () => { root.render(withDeferred(React.createElement(Full, { q: qA, out: record }))); });
+  await React.act(async () => { calls.at(-1)!(); });
+  assert.deepEqual(ids(), ["acc_1"]);
+  await React.act(async () => { root.render(withDeferred(React.createElement(Full, { q: qB, out: record }))); });
+  await React.act(async () => { root.render(withDeferred(React.createElement(Full, { q: qA, pastSaves: [{ shard: 0, seq: 5 }], out: record }))); });
+  assert.equal(ids(), null);
+  await React.act(async () => { root.render(withDeferred(React.createElement(Full, { q: qB, out: record }))); });
+  await React.act(async () => { root.render(withDeferred(React.createElement(Full, { q: qA, pastSaves: [{ shard: 0, seq: 1 }], out: record }))); });
+  assert.deepEqual(ids(), ["acc_1"]);
 });
