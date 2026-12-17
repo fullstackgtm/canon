@@ -45,7 +45,7 @@ export function DataSection({ section, record, fields, pageObject = "deal", cont
     async function load(client: ViewerClient): Promise<Answer> {
       let q = resolveQuery(section.query, record, fields);
       if ("record" in q && q.record) q = { ...q, filter: resolveQuery({ ...q, filter: [{ field: "id", op: "eq", value: { record: q.record } }] }, record, fields).filter };
-      const desc = await client.query(api.objects.describe, { object: q.object });
+      const desc = await client.query(api.objects.describe, { object: q.object, includeMethods: false });
       if (!desc?.readable) throw new Error("You cannot view this object");
       const def = indexObjectDef(desc as unknown as ObjectDef);
       validateQueryFields(q, def);

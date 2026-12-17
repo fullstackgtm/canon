@@ -499,7 +499,7 @@ function Page({ view, query, setQuery, go, more, addWait, embedded, fallback, fr
   const dealJoins = view.dealJoins as Record<string, string[]> | undefined;
   const needsDeals = useMemo(() => Object.values(dealJoins ?? {}).some((j) => j.length > 0)
     || /"(?:stage|dealType)"|\|\s*(?:stage|dealType)\b/.test(JSON.stringify([view.page, view.formats])), [dealJoins, view.page, view.formats]);
-  const dealDesc = useQuery(api.objects.describe, needsDeals ? { object: "deal" } : "skip");
+  const dealDesc = useQuery(api.objects.describe, needsDeals ? { object: "deal", includeMethods: false } : "skip");
   const dealLabels = useMemo(() => {
     const optionsOfField = (name: string) => { const f = dealDesc?.fields.find((x) => x.apiName === name); return f && "options" in f ? Object.fromEntries(f.options.map((o) => [o.value, o.label])) : {}; };
     return { stage: optionsOfField("stage"), dealType: optionsOfField("dealType") };
@@ -2899,7 +2899,7 @@ function InlineForm({ n, ctx }: { n: Of<"form">; ctx: Ctx }) {
   const info = ctx.view.ops[n.op];
   const doc = n.from ? (ctx.view.data[n.from] as Doc | null) : null;
   const jsonInputs = Object.entries(n.fixed ?? {}).flatMap(([field, e]) => e !== null && typeof e === "object" && "json" in e ? [{ field, query: e.query }] : []);
-  const people = useQuery(api.objects.describe, jsonInputs.length ? { object: "contact" } : "skip");
+  const people = useQuery(api.objects.describe, jsonInputs.length ? { object: "contact", includeMethods: false } : "skip");
   let given: { fixed: Record<string, unknown>; initial: Record<string, unknown> } = { fixed: {}, initial: {} };
   let queryProblem: string | null = null;
   try { given = prefill(n, ctx); } catch (e) { queryProblem = getErrorMessage(e); }

@@ -40,9 +40,9 @@ export function CrmDisagreementsTab() {
   const rows = usePaginatedQuery(api.crmDisagreements.list, filter, { initialNumItems: 25 });
   const job = useQuery(api.crmDisagreements.status, {})?.job;
   const descs = {
-    deal: useQuery(api.objects.describe, { object: "deal" }),
-    account: useQuery(api.objects.describe, { object: "account" }),
-    contact: useQuery(api.objects.describe, { object: "contact" }),
+    deal: useQuery(api.objects.describe, { object: "deal", includeMethods: false }),
+    account: useQuery(api.objects.describe, { object: "account", includeMethods: false }),
+    contact: useQuery(api.objects.describe, { object: "contact", includeMethods: false }),
   };
   const team = useQuery(api.users.list) as Array<{ _id: string; name: string }> | undefined;
   const money = useWorkspaceMoney();

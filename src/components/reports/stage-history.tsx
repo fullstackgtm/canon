@@ -17,7 +17,7 @@ const days = (d: number | null) => (d === null ? "-" : d < 1 ? "< 1" : d.toLocal
 /** Stage history and time in stage, from the ledger (convex/stageHistory.ts). The page frame carries its title. */
 export function StageHistoryView() {
   const session = useViewerSession();
-  const desc = useQuery(api.objects.describe, { object: "deal" });
+  const desc = useQuery(api.objects.describe, { object: "deal", includeMethods: false });
   const [answer, setAnswer] = useState<{ report?: Report; error?: string }>({});
   useEffect(() => {
     let live = true;

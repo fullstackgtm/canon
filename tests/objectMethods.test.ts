@@ -185,6 +185,32 @@ test("describe without methods answers the same fields and permissions, methods 
   }
 });
 
+test("describe without methods keeps a restricted role's hidden and locked fields, signed in or viewed as", async () => {
+  const rules: Member["rules"] = [
+    { object: "deal", fields: [{ apiName: "amount", level: "hidden" }, { apiName: "name", level: "readOnly" }] },
+    { object: "contact", fields: [{ apiName: "email", level: "hidden" }, { apiName: "title", level: "readOnly" }] },
+  ];
+  const w = world([{ id: "users:admin", role: "admin" }, { id: "users:limited", role: "role_limited", capabilities: [], rules }]);
+  await w.db.insert("automationRules", MANUAL_RULE);
+  await w.preview("users:admin", "users:limited");
+  const expected = { deal: { hidden: "amount", locked: "name" }, contact: { hidden: "email", locked: "title" } } as const;
+  // The limited member themselves, then an admin viewing as them: methodMember differs, the fields must not.
+  for (const caller of ["users:limited", "users:admin"]) {
+    w.as(caller);
+    for (const object of ["deal", "contact"] as const) {
+      const full = await w.describe(object);
+      const lean = await w.describe(object, { includeMethods: false });
+      const at = `${caller} ${object}`;
+      assert.equal(JSON.stringify(lean.methods), "[]", at);
+      assert.equal(JSON.stringify({ ...lean, methods: full.methods }), JSON.stringify(full), at);
+      const names = lean.fields.map((f: { apiName: string }) => f.apiName);
+      assert.ok(!names.includes(expected[object].hidden), `${at} hides ${expected[object].hidden}`);
+      assert.ok(names.includes(expected[object].locked), `${at} shows ${expected[object].locked}`);
+      assert.ok(lean.readOnlyFields.includes(expected[object].locked), `${at} locks ${expected[object].locked}`);
+    }
+  }
+});
+
 test("calling a manual rule starts an audited job that only readers of the target may poll", async () => {
   const w = world([
     { id: "users:admin", role: "admin" },

@@ -25,7 +25,7 @@ export function CompanyDeals({ companyId, name, domain, stream, title, actions, 
   const deals = related?.some((d) => !d.closeDate)
     ? [...related].sort((a, b) => a.name.localeCompare(b.name) || a.dealId.localeCompare(b.dealId))
     : related;
-  const desc = useQuery(api.objects.describe, { object: "deal" });
+  const desc = useQuery(api.objects.describe, { object: "deal", includeMethods: false });
   const [creating, setCreating] = useState(false);
   const stageField = desc?.fields.find((f) => f.apiName === "stage");
   const stageLabel = (value: string) => (stageField && "options" in stageField ? stageField.options.find((o) => o.value === value)?.label : undefined) ?? value;

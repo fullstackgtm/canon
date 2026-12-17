@@ -110,7 +110,7 @@ export function PacingExplorer({ plans, roster, meId, meRole, sources, run }: Ex
   const [moreOpen, setMoreOpen] = useState(false);
   const [fixed, setFixed] = useState("");
 
-  const description = useQuery(api.objects.describe, { object: source.object });
+  const description = useQuery(api.objects.describe, { object: source.object, includeMethods: false });
   const desc = useMemo(() => description && source.fields ? { ...description, fields: description.fields.filter((f) => source.fields!.includes(f.apiName)) } : description, [description, source.fields]);
   const hasOwner = desc?.fields.some((f) => f.apiName === "ownerId") ?? false;
   const team = useQuery(api.users.list) as TeamMember[] | undefined;

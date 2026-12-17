@@ -45,7 +45,7 @@ const cell = "px-2 py-1.5";
 
 /** One object's fields for a role: editable (the default), read-only or hidden. */
 function FieldRules({ object, label, fields, onChange }: { object: string; label: string; fields: ObjectRule["fields"]; onChange: (fields: NonNullable<ObjectRule["fields"]>) => void }) {
-  const described = useQuery(api.objects.describe, { object });
+  const described = useQuery(api.objects.describe, { object, includeMethods: false });
   const levels = new Map((fields ?? []).map((f) => [f.apiName, f.level]));
   if (described === undefined) return <p className="text-xs text-muted-foreground">Loading fields…</p>;
   if (!described) return null;

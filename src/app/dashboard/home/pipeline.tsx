@@ -40,7 +40,7 @@ export function Pipeline({ href }: { href: string }) {
 
 function OpenDeals({ href, showCompanies }: { href: string; showCompanies: boolean }) {
   const session = useViewerSession();
-  const description = useQuery(api.objects.describe, { object: "deal" });
+  const description = useQuery(api.objects.describe, { object: "deal", includeMethods: false });
   const field = (name: string) => description?.fields.find(f => f.apiName === name);
   const stage = field("stage");
   const canList = description?.readable && field("isClosed") && field("closeDate");

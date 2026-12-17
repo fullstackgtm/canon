@@ -17,7 +17,7 @@ import { getErrorMessage } from "@/lib/utils";
 const btn = "inline-flex items-center gap-1 border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
 
 function Condition({ value, onChange }: { value: RelatedCondition; onChange: (next: RelatedCondition) => void }) {
-  const desc = useQuery(api.objects.describe, { object: value.path === "company" ? "account" : "deal" });
+  const desc = useQuery(api.objects.describe, { object: value.path === "company" ? "account" : "deal", includeMethods: false });
   return <div className="flex flex-col gap-2">
     <SelectField aria-label="Related record condition" value={value.path === "company" ? "company" : value.has} options={[
       { value: "company", label: "Company matches" }, { value: "some", label: "Company has a matching deal" }, { value: "none", label: "No matching deal" },
