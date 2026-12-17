@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
@@ -15,7 +15,7 @@ import type { ViewAction } from "@/components/dashboard/view-frame";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { ReportChart } from "./report-chart";
 import { ReportTable } from "./report-table";
-import { info, usePresented, useReportDescriptions, type RunResult } from "./use-report";
+import { info, usePresented, useReportDescriptions, useReportRun } from "./use-report";
 import { pickHandler, ReportRecords, type RecordsPick } from "./report-records";
 
 type Dashboard = FunctionReturnType<typeof api.dashboards.list>[number];
@@ -92,26 +92,18 @@ export function DashboardBoard({ dashboard, canChange, back, controls, onRemoved
 
 export function Board(props: { dashboard: Dashboard; canChange: boolean; back: ViewAction; controls: ReactNode; onRemoved: () => void }) {
   const reports = useQuery(api.reports.list);
+  const visibleIds = reports ? new Set(reports.map((r) => r._id as string)) : null;
   return <DashboardBoard {...props} names={new Map((reports ?? []).map((r) => [r._id as string, r.name]))}
     update={(client, patch) => client.mutation(api.dashboards.update, { dashboardId: props.dashboard._id, ...patch })}
     remove={(client) => client.mutation(api.dashboards.remove, { dashboardId: props.dashboard._id })}
-    reportHref={(id) => `/dashboard/reports?report=${id}`} tileBody={(id) => <TileBody reportId={id} />}
+    reportHref={(id) => (visibleIds?.has(id) ? `/dashboard/reports?report=${id}` : null)}
+    tileBody={(id) => visibleIds === null ? <LoadingRows count={2} /> : visibleIds.has(id) ? <TileBody reportId={id} /> : <p className="text-xs text-muted-foreground">This report is not available.</p>}
     empty={<p className="text-sm text-muted-foreground">Nothing pinned yet. Open a saved report in <Link href="/dashboard/reports" className="underline">Reports</Link> and pin it here.</p>} />;
 }
 
 /** One pinned report, run when the tile shows. */
 function TileBody({ reportId }: { reportId: Id<"reports"> }) {
-  const session = useViewerSession();
-  const [answer, setAnswer] = useState<{ result?: RunResult; error?: string }>({});
-  useEffect(() => {
-    let live = true;
-    void session.run(
-      (client) => client.action(api.reports.run, { reportId }),
-      (result) => { if (live) setAnswer({ result }); },
-      (cause) => { if (live) setAnswer({ error: getErrorMessage(cause) }); },
-    );
-    return () => { live = false; };
-  }, [reportId, session]);
+  const answer = useReportRun({ reportId });
   const p = usePresented(answer.result ?? null);
   const { desc } = useReportDescriptions(answer.result?.spec ?? null);
   const [pick, setPick] = useState<RecordsPick | null>(null);

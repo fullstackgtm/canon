@@ -68,7 +68,7 @@ function ContributedPanels({ page, record, enabled = true, revision, renderSecti
           );
           return (
             <PanelBoundary key={`${p.module}:${p.id}:${p.record}:${revision ?? ""}`} fallback={recipe}>
-              <ModulePage module={p.module} path={p.path.split("/")} query={{ record: p.record }} embedded fallback={recipe} frame={frame} />
+              <ModulePage module={p.module} path={p.path.split("/")} query={{ record: p.record }} embedded host={page} fallback={recipe} frame={frame} />
             </PanelBoundary>
           );
         })}

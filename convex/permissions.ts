@@ -381,6 +381,7 @@ export const mine = query({
       scope: await viewerAccessHash(user.orgId, user._id, access),
       role: access.role,
       preview: access.preview ? { asUserId: access.preview.asUserId, asName: access.preview.asName } : null,
+      unrestricted: !narrowsReads(access) && Object.keys(access.rules).every((o) => permissionOf(access, o).unowned),
       objects: Object.fromEntries(objects.map((o) => [o, permissionOf(access, o)])),
     };
   },

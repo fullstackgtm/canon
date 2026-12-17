@@ -260,8 +260,10 @@ function blockedReason(a: ActionRef, ctx: Ctx, row?: Doc): string | null {
  * The module endpoints check the caller again on the server for every read and write:
  * a role or `when` here only decides what shows.
  */
-export function ModulePage({ module, path, query: given, embedded, fallback, frame }: {
+export function ModulePage({ module, path, query: given, embedded, host, fallback, frame }: {
   module: string; path: string[]; query?: Record<string, string>; embedded?: boolean;
+  /** The Canon record page an embedded panel is drawn on. */
+  host?: "deal" | "company" | "person";
   fallback?: ReactNode; frame?: (children: ReactNode) => ReactNode;
 }) {
   const session = useViewerSession();
@@ -336,7 +338,7 @@ export function ModulePage({ module, path, query: given, embedded, fallback, fra
   return (
     <>
       <PageBoundary key={pathname} fallback={fallback} back={back} text={fb?.text ?? null} heading={fb?.heading ?? null} actions={(fb?.actions ?? []).map((x) => ({ label: x.label, href: href(x.path) }))}>
-        <Page view={view as Ready} query={query} setQuery={setQuery} go={go} more={more} addWait={jobs.add} embedded={embedded === true} fallback={fallback} frame={frame} />
+        <Page view={view as Ready} query={query} setQuery={setQuery} go={go} more={more} addWait={jobs.add} embedded={embedded === true} onDealPage={embedded === true && host === "deal"} fallback={fallback} frame={frame} />
       </PageBoundary>
       {waits.map((w) => <JobWaiter key={w.id} w={w} live={view.page && w.module === (view as Ready).module.slug ? (view as Ready).data : undefined} finish={(publish) => jobs.finish(w, publish)} />)}
       {persistId && persist && <Persist id={persistId} params={persist} query={query} />}
@@ -491,7 +493,7 @@ function formValueOf(data: Ready["data"], loadedDocs: Record<string, Doc>, value
   };
 }
 
-function Page({ view, query, setQuery, go, more, addWait, embedded, fallback, frame }: { fallback?: ReactNode; frame?: (children: ReactNode) => ReactNode; view: Ready; query: Record<string, string>; setQuery: Ctx["setQuery"]; go: Ctx["go"]; more: Ctx["more"]; addWait: (w: Waiting) => void; embedded?: boolean }) {
+function Page({ view, query, setQuery, go, more, addWait, embedded, onDealPage, fallback, frame }: { fallback?: ReactNode; frame?: (children: ReactNode) => ReactNode; view: Ready; query: Record<string, string>; setQuery: Ctx["setQuery"]; go: Ctx["go"]; more: Ctx["more"]; addWait: (w: Waiting) => void; embedded?: boolean; onDealPage?: boolean }) {
   const session = useViewerSession();
   const startPreview = useStartPreview();
   // What the workspace calls its deal stages and types, for `|stage` and `|dealType`.
@@ -499,7 +501,9 @@ function Page({ view, query, setQuery, go, more, addWait, embedded, fallback, fr
   const dealJoins = view.dealJoins as Record<string, string[]> | undefined;
   const needsDeals = useMemo(() => Object.values(dealJoins ?? {}).some((j) => j.length > 0)
     || /"(?:stage|dealType)"|\|\s*(?:stage|dealType)\b/.test(JSON.stringify([view.page, view.formats])), [dealJoins, view.page, view.formats]);
-  const dealDesc = useQuery(api.objects.describe, needsDeals ? { object: "deal", includeMethods: false } : "skip");
+  // Labels need fields only. On a deal record page the page already subscribes to the full deal description
+  // (record-page.tsx), so the panel reuses that subscription instead of opening a second, lean one.
+  const dealDesc = useQuery(api.objects.describe, !needsDeals ? "skip" : onDealPage ? { object: "deal" } : { object: "deal", includeMethods: false });
   const dealLabels = useMemo(() => {
     const optionsOfField = (name: string) => { const f = dealDesc?.fields.find((x) => x.apiName === name); return f && "options" in f ? Object.fromEntries(f.options.map((o) => [o.value, o.label])) : {}; };
     return { stage: optionsOfField("stage"), dealType: optionsOfField("dealType") };

@@ -26,7 +26,7 @@ export function useReadableRecordObjects(enabled: boolean) {
     if (!key || !catalog) return;
     let live = true;
     void session.run((client) => Promise.all(catalog.filter((o) => !o.archived).map((o) =>
-      client.query(api.objects.describe, { object: o.apiName }).catch(() => null),
+      client.query(api.objects.describe, { object: o.apiName, includeMethods: false }).catch(() => null),
     )), (defs) => {
       if (live) setState({ key, defs: defs.filter((def): def is ObjectDescription => Boolean(def?.readable)) });
     }, () => { if (live) setState({ key, defs: [] }); });
@@ -55,7 +55,8 @@ async function associatedIds(client: Client, relation: Extract<RecordRelation, {
 }
 
 export async function loadRecordRelation(client: Client, source: RelationSource, relation: RecordRelation, props: Partial<RecordProps<"relatedList">>, cursor?: string) {
-  const desc = await client.query(api.objects.describe, { object: relation.object });
+  // Related lists read fields only; no consumer of these descriptions reads `methods`.
+  const desc = await client.query(api.objects.describe, { object: relation.object, includeMethods: false });
   if (!desc?.readable) throw new Error("This related object is unavailable");
   const def = indexObjectDef(desc as unknown as ObjectDef);
   const query = relatedListQuery(relation, source.id, props);

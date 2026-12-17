@@ -40,6 +40,7 @@ test("a record link navigates to the record's page, and only Quick view opens th
     "@/lib/utils": { cn: (...v: unknown[]) => v.filter(Boolean).join(" ") },
     "./record-target": recordTarget,
     "./pending-edits": pendingEdits,
+    "@/lib/action-cache": { invalidateActionCache: noop },
   }) as { RecordLink: Render; RecordQuickView: Render };
   const opened: recordTarget.RecordTarget[] = [];
   inspection = { open: (target) => { opened.push(target); } };

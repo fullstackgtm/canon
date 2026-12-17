@@ -36,13 +36,13 @@ const stubs: Record<string, unknown> = {
   "convex/react": {
     useAction: () => empty,
     useMutation: () => empty,
-    useQuery: (ref: Parameters<typeof getFunctionName>[0], args: { object?: keyof typeof STANDARD_OBJECTS } | "skip") => {
+    useQuery: (ref: Parameters<typeof getFunctionName>[0], args: { object?: keyof typeof STANDARD_OBJECTS; includeMethods?: boolean } | "skip") => {
       if (args === "skip") return undefined;
       switch (getFunctionName(ref)) {
         case "objects:describe": {
           const object = args.object!;
           const rules = hiddenObject ? [{ object: hiddenObject, read: false }] : [];
-          return describeObject({ object, def: resolveObjectDef(STANDARD_OBJECTS[object]), access: accessOf({ role: "rep", userId: "u", rules }), member: { role: "rep" }, agent: null, dealsWrite: false, icpOptions: [], aiSlugs: new Set() });
+          return describeObject({ object, def: resolveObjectDef(STANDARD_OBJECTS[object]), access: accessOf({ role: "rep", userId: "u", rules }), member: { role: "rep" }, agent: null, dealsWrite: false, icpOptions: [], aiSlugs: new Set(), ...(args.includeMethods === undefined ? {} : { includeMethods: args.includeMethods }) });
         }
         case "savedViews:list": return [];
         case "users:list": case "modules:contributions": return [];
