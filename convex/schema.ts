@@ -4577,6 +4577,8 @@ export default defineSchema({
   automationCursors: defineTable({
     orgId: v.id("organizations"),
     cursors: v.record(v.string(), v.number()),
+    // The shard the next fan-out reads first: where the last one ran out of budget (lib/objects/shardOrder.ts).
+    nextShard: v.optional(v.number()),
   }).index("by_orgId", ["orgId"]),
 
   // A webhook-triggered rule's signing secret (convex/automations.ts, "On demand"), encrypted with this deployment's

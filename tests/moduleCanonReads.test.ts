@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
+import { shardOf } from "../convex/lib/objects/write.ts";
 
 let now = 0;
 class Clock extends Date { constructor(...a: unknown[]) { super(...((a.length ? a : [now]) as [number])); } static now() { return now; } }
@@ -47,6 +48,24 @@ test("a deal reads as it stood at a time, and its changes between two times carr
   assert.deepEqual(JSON.parse(JSON.stringify(hidden)), { id: hidden.id, createdAt: hidden.createdAt, before: { amount: 10_000 }, after: { amount: 8_000 }, amounts: [10_000, 8_000] });
   // Nor categories, without a forecastCategory grant.
   assert.equal("categories" in hidden, false);
+});
+
+test("a deal written nonstop on an early shard doesn't hold back the fold of a deal on a later shard", async () => {
+  const db = memoryDb({ organizations: [{ _id: ADMIN.orgId }], users: [ADMIN] });
+  const ctx = { db, scheduler: { runAfter: async () => {} } };
+  for (let i = 0; i < 40; i++) { now = 10_000 + i; await M["deals.ts"].create.handler(ctx, { name: `D${i}`, amount: 1, closeDate: "2026-11-15", stage: "prospecting" }); }
+  const deals = (db.rows("canonEntities") as unknown as Array<{ _id: string; projectionTable: string; projectionId: string }>).filter((e) => e.projectionTable === "deals");
+  const [busy, quiet] = [deals.find((e) => shardOf(e._id) === 0)!, deals.find((e) => shardOf(e._id) === 15)!];
+  const write = async (streamId: string, n: number) => { for (let i = 0; i < n; i++) { now++; await M["objects.ts"].write.handler(ctx, { object: "deal", streamId, values: { amount: now } }); } };
+  await write(busy._id, 150);
+  await write(quiet._id, 1);
+  const folded = () => (db.rows("dealVersions") as unknown as Array<{ dealId: string }>).filter((r) => r.dealId === quiet.projectionId).length;
+  // Each step spends its fold budget before reaching shard 15 when it always starts at shard 0.
+  for (let step = 0; step < 4 && folded() < 2; step++) {
+    await M["dealHistory.ts"].step.handler(ctx, { orgId: ADMIN.orgId });
+    await write(busy._id, 40);
+  }
+  assert.equal(folded(), 2, "the quiet deal's two versions are folded while the busy one keeps writing");
 });
 
 test("targets.forYear reads the saved plan by fiscal year, or by a day in it, with the months summed", async () => {
