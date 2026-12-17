@@ -109,8 +109,10 @@ export const actionKey = (name: string, args: unknown) => `${name}:${JSON.string
 /**
  * Fail-closed gate for caching CP14-scoped list and report results without live per-record verification:
  * only true when the server's `permissions.mine` confirms the viewer has no narrowing rules on any object
- * (standard or custom), so another user reassigning a record cannot revoke access while this session stays active.
+ * (standard or custom), so another user reassigning a record cannot revoke access while this session stays active,
+ * and the session is not a "view as" preview.
  */
-export function viewerHasUnrestrictedRecords(viewer: { unrestricted?: boolean } | null | undefined): boolean {
-  return viewer?.unrestricted === true;
+export function viewerHasUnrestrictedRecords(viewer: { unrestricted?: boolean; preview?: unknown } | null | undefined): boolean {
+  // A "view as" preview never reuses aggregates, even of a member who reads everything.
+  return viewer?.unrestricted === true && !viewer.preview;
 }

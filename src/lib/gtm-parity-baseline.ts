@@ -27,6 +27,8 @@ export const gtmParityBaseline: Readonly<Record<string, GtmParityReason>> = {
   "api.records.chart": "read",
   "api.records.list": "read",
   "api.records.listContacts": "read",
+  // A dashboard's tiles in one call; agents run the same reports with canon_reports run { reportId }.
+  "api.reports.runBatch": "read",
   "api.researchAgentActions.previewRun": "read",
   "api.staging.countSelection": "read",
   // human-only-candidate
