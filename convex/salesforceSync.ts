@@ -23,6 +23,7 @@
 // writes (guardSfPort with read-only always on), so the engine's outbound path
 // never runs.
 
+import { fnv1a32 } from "../engine/src/portable/hash.ts";
 import { ConvexError, v } from "convex/values";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -110,6 +111,12 @@ export const setMode = mutation({
 
 // ───────────────────────────── internal: state ─────────────────────────────
 
+// Shadow sync always holds the outbox cursor. Only CDC has work between polls.
+function tickDue(row: Doc<"sfSyncState">, now: number, force = false) {
+  if (row.tickLeaseUntil && row.tickLeaseUntil > now) return false;
+  return force || row.mode === "cdc" || !row.lastPollAt || now - row.lastPollAt >= row.pollIntervalMs;
+}
+
 export const activeOrgs = internalQuery({
   args: {},
   handler: async (ctx) => {
@@ -118,17 +125,22 @@ export const activeOrgs = internalQuery({
       if (row.provider === "salesforce" && row.isActive !== false && row.instanceUrl && salesforceCanRefresh(row)) out.push(row.orgId);
       if (out.length >= 500) break;
     }
-    return out;
+    const now = Date.now();
+    const candidates = await Promise.all(out.map(async (orgId) => {
+      const state = await stateRow(ctx, orgId);
+      return !state || tickDue(state, now) ? orgId : null;
+    }));
+    return candidates.filter((id) => id !== null);
   },
 });
 
-/** Takes the per-org tick lease; returns the state, or null when another tick holds it. */
+/** Takes the per-org tick lease; returns the state, or null if no longer due. */
 export const claimTick = internalMutation({
-  args: { orgId: v.id("organizations") },
+  args: { orgId: v.id("organizations"), force: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const row = await ensureState(ctx, args.orgId);
     const now = Date.now();
-    if (row.tickLeaseUntil && row.tickLeaseUntil > now) return null;
+    if (!tickDue(row, now, args.force)) return null;
     await ctx.db.patch(row._id, { tickLeaseUntil: now + LEASE_MS, lastTickAt: now });
     return { ...row, tickLeaseUntil: now + LEASE_MS };
   },
@@ -343,7 +355,7 @@ export const tick = internalAction({
   handler: async (ctx): Promise<Record<string, unknown>> => {
     if (!recordEnv()) return { orgs: 0, skipped: "RECORD_SERVICE_URL/TOKEN not set" };
     const orgs: Id<"organizations">[] = await ctx.runQuery(internal.salesforceSync.activeOrgs, {});
-    for (const orgId of orgs) await ctx.scheduler.runAfter(0, internal.salesforceSync.tickOrg, { orgId });
+    for (const orgId of orgs) await ctx.scheduler.runAfter(fnv1a32(orgId) % 5_000, internal.salesforceSync.tickOrg, { orgId });
     return { orgs: orgs.length };
   },
 });
@@ -353,22 +365,19 @@ export const tickOrg = internalAction({
   handler: async (ctx, args): Promise<unknown> => {
     const env = recordEnv();
     if (!env) throw new ConvexError("RECORD_SERVICE_URL/TOKEN not set");
-    const claimed: Doc<"sfSyncState"> | null = await ctx.runMutation(internal.salesforceSync.claimTick, { orgId: args.orgId });
-    if (!claimed) return { skipped: "tick already running" };
+    const claimed: Doc<"sfSyncState"> | null = await ctx.runMutation(internal.salesforceSync.claimTick, args);
+    if (!claimed) return { skipped: "tick leased or not due" };
     try {
       const conn = await sfConnection(ctx, args.orgId);
       const policy = await loadPolicy(ctx, args.orgId);
       const now = Date.now();
-      const pollDue = args.force || !claimed.lastPollAt || now - claimed.lastPollAt >= claimed.pollIntervalMs;
       let cdc: CdcSource;
       if (claimed.mode === "cdc") {
         cdc = process.env.SF_SYNC_SIM_CDC === "1"
           ? simCdcSource({ baseUrl: conn.instanceUrl, getToken: async () => conn.token() })
           : pubSubCdcSource();
-      } else if (pollDue) {
-        cdc = pollingSource({ soql: conn.rest.soql, policy });
       } else {
-        cdc = { kind: "poll", next: async (c) => ({ events: [], cursor: c }) };
+        cdc = pollingSource({ soql: conn.rest.soql, policy });
       }
       const orgId = args.orgId;
       const state: SyncState = {
@@ -380,8 +389,9 @@ export const tickOrg = internalAction({
         lastOutboundAt: claimed.lastOutboundAt,
       };
       const sf = guardSfPort(conn.rest.port, () => true);
+      const records = registerRecordPort(ctx, orgId, recordServicePort({ ...env, workspaceId: orgId, actorId: SYNC_SOURCE }), salesforceAuthority(policy));
       const ports: EnginePorts = {
-        records: registerRecordPort(ctx, orgId, recordServicePort({ ...env, workspaceId: orgId, actorId: SYNC_SOURCE }), salesforceAuthority(policy)),
+        records,
         sf,
         cdc,
         plans: {
@@ -393,18 +403,20 @@ export const tickOrg = internalAction({
         conflicts: { open: async (c) => { await ctx.runMutation(internal.salesforceSync.openConflict, { orgId, ...c }); } },
         parents: (links) => ctx.runMutation(internal.salesforceImportCanon.setAccountParents, { orgId, links }),
         saveState: async (s) => {
+          // A failed projection must leave this batch replayable.
+          await records.flush();
           await ctx.runMutation(internal.salesforceSync.saveCursors, {
             orgId,
             inboundCursor: s.inboundCursor,
             outboxCursor: s.outboxCursor,
             lastInboundAt: s.lastInboundAt,
             lastOutboundAt: s.lastOutboundAt,
-            lastPollAt: claimed.mode === "poll" && pollDue ? now : claimed.lastPollAt,
+            lastPollAt: claimed.mode === "poll" ? now : claimed.lastPollAt,
           });
         },
       };
       const stats = await runTick(ports, policy, state, { maxBatches: 10 });
-      if (claimed.mode === "poll" && pollDue) await ports.saveState(state);
+      if (claimed.mode === "poll") await ports.saveState(state);
       const result = { ...stats, sfApiCalls: conn.calls(), sfWrites: sf.writes() };
       await ctx.runMutation(internal.salesforceSync.releaseTick, { orgId, stats: result, error: stats.errors[0] });
       return result;
@@ -430,10 +442,22 @@ function registerRecordPort(
    * resolved a conflict for it), not because it is newer: dated when applied, so the ledger resolves to it too.
    */
   authoritative: (object: string, field: string, sfId: string) => boolean,
-): RecordPort {
+): RecordPort & { flush(): Promise<void> } {
   const client = clientFor(ctx);
+  const pending = new Set<string>();
+  async function flush() {
+    if (!pending.size) return;
+    await client.nudgeProjector(orgId, await ctx.runQuery(internal.ledgerFeed.shardHeadsOf, { orgId }), process.env.CONVEX_SITE_URL, { wait: true });
+    pending.clear();
+  }
   return {
     ...port,
+    flush,
+    async findBySfId(object, sfId) {
+      // Resolve a second event against the first event's projected value, including person holds.
+      if (pending.has(sfId)) await flush();
+      return port.findBySfId(object, sfId);
+    },
     async edit(object, id, fields, opts) {
       if (object !== "account" && object !== "contact") return port.edit(object, id, fields, opts);
       const local = await port.get(object, id);
@@ -459,12 +483,13 @@ function registerRecordPort(
             orgId, object, recordId: id, sfId, streamId: String(local.fields.stream), ...write,
           });
           if (out.rejected.length) throw new RecordWriteRejected(`ledger refused ${object} ${id}: ${out.rejected.map((e) => e.message).join("; ")}`);
+          if (client.mode === "http") pending.add(sfId);
         }
-        if (client.mode === "http") await client.nudgeProjector(orgId, await ctx.runQuery(internal.ledgerFeed.shardHeadsOf, { orgId }), process.env.CONVEX_SITE_URL, { wait: true });
       }
-      // The row's version moved with the write-back; the rest goes to the row against that version.
-      const rest = Object.keys(split.service).length ? await port.edit(object, id, split.service, { ...opts, expectedVersion: undefined }) : null;
-      return rest ?? { version: (await port.get(object, id))?.version ?? local.version };
+      // Inbound ignores the edit receipt. The last observed version is all we know until projection.
+      if (!Object.keys(split.service).length) return { version: local.version };
+      if (pending.has(local.sfId)) await flush();
+      return port.edit(object, id, split.service, { ...opts, expectedVersion: undefined });
     },
   };
 }
