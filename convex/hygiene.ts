@@ -20,6 +20,7 @@ import type {
 } from "../engine/src/types.ts";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { hygienePolicy, hygieneRules } from "./lib/hygienePolicy";
+import { NOT_WRITTEN } from "./lib/syncUnchanged";
 import { modelSettings } from "./lib/recipes";
 import type { Doc, Id } from "./_generated/dataModel";
 
@@ -77,7 +78,7 @@ function mapUsers(users: Doc<"users">[]) {
 }
 
 function mapAccounts(accounts: Doc<"crmAccounts">[]) {
-  return accounts.map((account: Doc<"crmAccounts">) => ({
+  return accounts.filter((account) => account.lastSyncAt !== NOT_WRITTEN).map((account: Doc<"crmAccounts">) => ({
       id: account._id,
       provider: account.provider,
       crmId: account.crmId,
@@ -94,7 +95,7 @@ function mapAccounts(accounts: Doc<"crmAccounts">[]) {
 }
 
 function mapContacts(contacts: Doc<"crmContacts">[]) {
-  return contacts.map((contact: Doc<"crmContacts">) => ({
+  return contacts.filter((contact) => contact.lastSyncAt !== NOT_WRITTEN).map((contact: Doc<"crmContacts">) => ({
       id: contact._id,
       provider: contact.provider,
       crmId: contact.crmId,

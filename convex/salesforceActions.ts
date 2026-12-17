@@ -533,6 +533,7 @@ type SyncObject = (typeof SYNC_OBJECTS)[number];
 const STAGE_INDEX: Record<SyncObject, number> = { accounts: 1, contacts: 2, deals: 3 };
 
 const syncStateValidator = v.object({
+  owners: v.optional(v.array(v.object({ crmOwnerId: v.string(), userId: v.id("users") }))),
   syncRunId: v.id("integrationSyncRuns"),
   orgId: v.id("organizations"),
   mode: v.union(v.literal("full"), v.literal("incremental")),
@@ -660,11 +661,16 @@ async function syncAllForOrg(
       .map((user) => ({ crmOwnerId: user.crmId!, name: user.name, email: user.email!, title: user.title, isActive: user.active ?? true }));
     // Each upsert costs ~2 document ops (indexed lookup + write); a mutation caps at 4096 reads.
     const OWNER_BATCH = 400;
-    for (const batch of chunk(owners, OWNER_BATCH)) await ctx.runMutation(internal.salesforce.upsertOwners, { orgId, owners: batch });
+    const ownerMap: Record<string, Id<"users">> = {};
+    for (const batch of chunk(owners, OWNER_BATCH)) {
+      const result = await ctx.runMutation(internal.salesforce.upsertOwners, { orgId, owners: batch });
+      Object.assign(ownerMap, result.ownerMap);
+    }
 
     const window = plan.mode === "incremental" ? { since: plan.since, until } : undefined;
     const totals = await Promise.all(SYNC_OBJECTS.map((object) => connector.countRecords(object, window)));
     const state: SyncState = {
+      owners: Object.entries(ownerMap).map(([crmOwnerId, userId]) => ({ crmOwnerId, userId })),
       syncRunId,
       orgId,
       mode: plan.mode,
@@ -700,14 +706,11 @@ export const syncStep = internalAction({
 /** Run an upsert once no earlier one holds any of `shards` (none named: any shard, so every earlier one). */
 type WriteSlot = <T>(task: () => Promise<T>, shards?: readonly number[]) => Promise<T>;
 
-async function runSyncSteps(ctx: any, state: SyncState, connector: SalesforceWritableConnector, instanceUrl: string, progress: ProgressEmitter): Promise<SyncCounts> {
-  const deadline = Date.now() + STEP_MS;
-  // Rebuilt each step, so the hand-off carries no list that grows with the org: Salesforce's users, matched to the
-  // org's users by email as upsertOwners matched them (Salesforce users sharing an email map to the same user).
+async function rebuildOwners(ctx: any, orgId: Id<"organizations">, connector: SalesforceWritableConnector) {
   const userByEmail = new Map<string, Id<"users">>();
   let userCursor: string | null = null;
   do {
-    const page: { users: Array<{ email: string; userId: Id<"users"> }>; cursor: string | null } = await ctx.runQuery(internal.salesforce.ownerMapPage, { orgId: state.orgId, cursor: userCursor });
+    const page: { users: Array<{ email: string; userId: Id<"users"> }>; cursor: string | null } = await ctx.runQuery(internal.salesforce.ownerMapPage, { orgId, cursor: userCursor });
     for (const u of page.users) userByEmail.set(u.email, u.userId);
     userCursor = page.cursor;
   } while (userCursor);
@@ -716,6 +719,14 @@ async function runSyncSteps(ctx: any, state: SyncState, connector: SalesforceWri
     const userId = user.crmId && user.email ? userByEmail.get(user.email.toLowerCase()) : undefined;
     if (userId) ownerMap[user.crmId!] = userId;
   }
+  return Object.entries(ownerMap).map(([crmOwnerId, userId]) => ({ crmOwnerId, userId }));
+}
+
+async function runSyncSteps(ctx: any, state: SyncState, connector: SalesforceWritableConnector, instanceUrl: string, progress: ProgressEmitter): Promise<SyncCounts> {
+  const deadline = Date.now() + STEP_MS;
+  // Old continuations and directories too large for scheduled arguments rebuild by email.
+  state.owners ??= await rebuildOwners(ctx, state.orgId, connector);
+  const ownerMap = Object.fromEntries(state.owners.map(({ crmOwnerId, userId }) => [crmOwnerId, userId]));
   // New records' ledger appends take the org's shard heads, so upserts wait for the shards they take
   // (lib/shardLocks.ts): every record's shard is learned before it is written (prepareAccounts, prepareContacts,
   // prepareDeals), and groups of shards write at once. Reads still run ahead of the writes.
@@ -787,6 +798,8 @@ async function runSyncSteps(ctx: any, state: SyncState, connector: SalesforceWri
   await publishObjects(true);
   if (state.lanes.some((lane) => !lane.done)) {
     await stopIfEnded(ctx, state.syncRunId);
+    // Keep the handoff below the Convex array limit (8,192) with room for progress and cursors.
+    if (state.owners.length > 8_000) delete state.owners;
     await ctx.scheduler.runAfter(0, internal.salesforceActions.syncStep, { state: { ...state, step: state.step + 1 } });
     progress.flush();
     return { ...syncCounts(state), continuing: true };

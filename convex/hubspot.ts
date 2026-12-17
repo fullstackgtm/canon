@@ -11,7 +11,7 @@ import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { awaitsLogin } from "./lib/clerkRoles";
 import { getCurrentUser, requireCap, scopeUserToActiveOrg } from "./lib";
-import { crmContactEntity, crmFollowsKey, partySyncHasBudget, saveCrmAccount, saveCrmContact, saveDealValues } from "./canon";
+import { crmAccountEntity, crmContactEntity, crmFollowsKey, dealEntity, partySyncHasBudget, saveCrmAccount, saveCrmContact, saveDealValues } from "./canon";
 import { shardOf } from "./lib/objects/write";
 import { crmDealValues, type DealValues } from "./lib/canon/dealLedger";
 
@@ -176,7 +176,7 @@ export const dealTotalsPage = internalQuery({
     const page = await ctx.db.query("deals").withIndex("by_orgId", (q) => q.eq("orgId", args.orgId)).paginate({ cursor: args.cursor, numItems: 500 });
     const totals = { deals: 0, openDeals: 0, openPipeline: 0, wonRevenue: 0, unownedDeals: 0 };
     for (const deal of page.page) {
-      if (deal.crmProvider !== PROVIDER) continue;
+      if (deal.crmProvider !== PROVIDER || deal.archivedAt !== undefined || deal.lastSyncAt === NOT_WRITTEN) continue;
       totals.deals++;
       if (!deal.isClosed) {
         totals.openDeals++;
@@ -597,7 +597,7 @@ function unchangedRows<T extends "crmAccounts" | "crmContacts" | "deals">() {
 
 /*
  * Which of a sync's rows would change nothing (lib/syncUnchanged.ts), asked before the upsert. Queries, so the action
- * sorts many batches at once while only the rows that change wait for its one write slot (hubspotActions.ts
+ * sorts many batches at once while only the rows that change wait for their ledger shards (hubspotActions.ts
  * runSyncSteps); a repeat sync of an unchanged portal writes only sync times. The upserts still check every row they
  * are given, so a row that changed since it was sorted is written.
  */
@@ -610,7 +610,7 @@ export const unchangedAccounts = internalQuery({
     await Promise.all(args.accounts.map(async (account) => {
       if (account.extra) return;
       const existing = await ctx.db.query("crmAccounts").withIndex("by_orgId_crmId", (q) => q.eq("orgId", args.orgId).eq("crmId", account.crmId)).first();
-      if (existing && accountUnchanged(existing, { ...accountSyncValue(existing, account, now), followsKey: (await follows) || undefined }, account.extra)) rows.add(account.crmId, existing, now);
+      if (existing && existing.lastSyncAt !== NOT_WRITTEN && accountUnchanged(existing, { ...accountSyncValue(existing, account, now), followsKey: (await follows) || undefined }, account.extra)) rows.add(account.crmId, existing, now);
     }));
     return rows.out;
   },
@@ -670,6 +670,31 @@ export const stampSynced = internalMutation({
   },
 });
 
+// Reserve the stream without a ledger write. Interrupted preparations must still read as new.
+export const prepareAccounts = internalMutation({
+  args: {
+    orgId: v.id("organizations"),
+    accounts: v.array(syncAccountRow),
+  },
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    const shards: Array<{ crmId: string; shard: number | null }> = [];
+    for (const account of args.accounts) {
+      const existing = await ctx.db
+        .query("crmAccounts")
+        .withIndex("by_orgId_crmId", (q) => q.eq("orgId", args.orgId).eq("crmId", account.crmId))
+        .first();
+      const value = accountSyncValue(existing, account, now);
+      const row = existing
+        ? { ...existing, ...value }
+        : await ctx.db.get(await ctx.db.insert("crmAccounts", { orgId: args.orgId, crmId: account.crmId, ...value, lastSyncAt: NOT_WRITTEN, createdAt: now }));
+      const entityId = row && (await crmAccountEntity(ctx, row));
+      shards.push({ crmId: account.crmId, shard: entityId ? shardOf(entityId) : null });
+    }
+    return shards;
+  },
+});
+
 export const upsertAccounts = internalMutation({
   args: {
     orgId: v.id("organizations"),
@@ -699,17 +724,17 @@ export const upsertAccounts = internalMutation({
       const value = { ...accountSyncValue(existing, account, now), followsKey };
 
       // An unchanged company writes nothing to the ledger; its sync time is stamped at most daily (lib/syncUnchanged.ts).
-      if (existing && accountUnchanged(existing, value, account.extra)) {
+      if (existing && existing.lastSyncAt !== NOT_WRITTEN && accountUnchanged(existing, value, account.extra)) {
         if (now - existing.lastSyncAt > SYNC_STAMP_MS) await ctx.db.patch(existing._id, { lastSyncAt: now });
         accountEntries.push({ crmId: account.crmId, id: existing._id });
         synced++;
         return;
       }
       let accountId = existing?._id;
+      if (!existing || existing.lastSyncAt === NOT_WRITTEN) created++;
       if (accountId) {
         await ctx.db.patch(accountId, value);
       } else {
-        created++;
         accountId = await ctx.db.insert("crmAccounts", {
           orgId: args.orgId,
           crmId: account.crmId,
@@ -816,6 +841,37 @@ export const upsertContacts = internalMutation({
   },
 });
 
+// Reserve the stream without a ledger write. Interrupted preparations must still read as new.
+export const prepareDeals = internalMutation({
+  args: { orgId: v.id("organizations"), deals: v.array(syncDealRow) },
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    const accountOf = accountResolver(ctx, args.orgId);
+    const repOrg = new Map<string, string | undefined>();
+    const shards: Array<{ crmId: string; shard: number | null }> = [];
+    for (const deal of args.deals) {
+      if (deal.primaryRepId) {
+        if (!repOrg.has(deal.primaryRepId)) repOrg.set(deal.primaryRepId, (await ctx.db.get(deal.primaryRepId))?.orgId);
+        if (repOrg.get(deal.primaryRepId) !== args.orgId) {
+          shards.push({ crmId: deal.crmId, shard: null });
+          continue;
+        }
+      }
+      const existing = await ctx.db
+        .query("deals")
+        .withIndex("by_orgId_crmId", (q) => q.eq("orgId", args.orgId).eq("crmId", deal.crmId))
+        .first();
+      const row = existing ?? (await ctx.db.get(await ctx.db.insert("deals", {
+        orgId: args.orgId, crmId: deal.crmId, createdAt: now, ...dealSyncValue(deal, deal.accountId ?? (await accountOf(deal.accountCrmId)), now), ...dealSyncValues(deal),
+        lastSyncAt: NOT_WRITTEN, archivedAt: now,
+      })));
+      const entityId = row && (await dealEntity(ctx, row, { kind: "hubspot", crmId: deal.crmId }));
+      shards.push({ crmId: deal.crmId, shard: entityId ? shardOf(entityId) : null });
+    }
+    return shards;
+  },
+});
+
 export const upsertDeals = internalMutation({
   args: {
     orgId: v.id("organizations"),
@@ -864,12 +920,13 @@ export const upsertDeals = internalMutation({
       // A new deal's row starts from what HubSpot says; an existing one's values reach it through the ledger, which
       // leaves those a person set as they are (lib/canon/personHold.ts), and the sync's own columns ride along.
       const row = existing ?? (await ctx.db.get(await ctx.db.insert("deals", { orgId: args.orgId, crmId: deal.crmId, createdAt: now, ...value, ...dealSyncValues(deal), syncHash })));
-      if (existing) results.updated++;
+      const prepared = existing?.lastSyncAt === NOT_WRITTEN;
+      if (existing && !prepared) results.updated++;
       else results.created++;
       // The `facts` mirror follows from its queue, off this transaction (convex/canon.ts queuePartyMirror).
       if (row) {
         await saveDealValues(ctx, row, { kind: "hubspot", crmId: deal.crmId, rawData: deal.rawData }, { ...crmDealValues(dealSyncValues(deal)), ownerId: deal.primaryRepId ?? null }, {
-          now, deferMirror: true, ...(existing ? { columns: { ...value, syncHash } } : {}),
+          now, deferMirror: true, ...(existing ? { columns: { ...value, syncHash, ...(prepared ? { archivedAt: undefined } : {}) } } : {}),
         });
       }
       // Custom values carry no snapshot time, so the snapshot just written cannot refuse them (canon.ts saveCrmContact).

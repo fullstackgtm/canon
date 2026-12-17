@@ -80,7 +80,13 @@ function shadowSync({ failOnce = false, pollIntervalMs = 60_000 } = {}) {
   }, { process: { env }, Date: class extends Date { static now() { return now; } } })["salesforceSync.ts"];
   const ctx = {
     runAction: () => { now += 300; return { instanceUrl: "https://sf.test" }; },
-    runQuery: (ref: unknown) => String(ref).endsWith(".activeOrgs") ? sync.activeOrgs.handler({ db }, {}) : { objects: [], fields: [] },
+    runQuery: async (ref: unknown) => {
+      if (!String(ref).endsWith(".activeOrgs")) return { objects: [], fields: [] };
+      const res = await sync.activeOrgs.handler({ db }, {});
+      // Simulate query latency between eligibility check and return so a post-query timestamp would skip the next 15s tick.
+      now += 100;
+      return res;
+    },
     runMutation: (ref: unknown, args: { sfId: string; patch: { name: string }; idempotencyKey: string }) => {
       if (String(ref) === "internal.canon.saveSyncedRecordPatch") {
         keys.push(args.idempotencyKey);
@@ -99,7 +105,10 @@ function shadowSync({ failOnce = false, pollIntervalMs = 60_000 } = {}) {
     for (const args of scheduled) await sync.tickOrg.handler(ctx, args);
     return scheduled.length;
   }
-  return { projected, batches, keys, reads: () => reads, cron, state: () => db.get("state"), tick: () => sync.tickOrg.handler(ctx, { orgId }) };
+  return { projected, batches, keys, reads: () => reads, cron, state: () => db.get("state"), tick: (at = now, args: { scheduledAt?: number; force?: boolean } = {}) => {
+    now = at;
+    return sync.tickOrg.handler(ctx, { orgId, ...args });
+  } };
 }
 
 test("shadow sync projects distinct rows together and sees reversals before checkpointing", async () => {
@@ -135,5 +144,18 @@ test("four seconds of jitter and connection setup do not cost another cron inter
   assert.deepEqual(polls, [1, 0, 0, 0, 1, 0, 0, 0, 1]);
   const fast = shadowSync({ pollIntervalMs: 15_000 });
   assert.equal(await fast.cron(1_800_000_000_000), 1);
+  assert.equal((await fast.state())?.lastPollAt, 1_800_000_000_000);
   assert.equal(await fast.cron(1_800_000_015_000), 1);
+  assert.equal((await fast.state())?.lastPollAt, 1_800_000_015_000);
+});
+
+test("delayed, forced and stale ticks use the actual start time", async () => {
+  const start = 1_800_000_000_000;
+  const { tick, state } = shadowSync();
+  await tick(start, { scheduledAt: start - 15_000 });
+  assert.equal((await state())?.lastPollAt, start);
+  await tick(start + 65_000, { scheduledAt: start + 60_000, force: true });
+  assert.equal((await state())?.lastPollAt, start + 65_000);
+  await tick(start + 126_000, { scheduledAt: start + 124_999 });
+  assert.equal((await state())?.lastPollAt, start + 126_000);
 });

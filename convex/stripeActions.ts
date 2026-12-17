@@ -47,9 +47,29 @@ import type { Id } from "./_generated/dataModel";
 const STRIPE_VALIDATE_PATH = "/v1/customers?limit=1";
 const UPSERT_BATCH = 100;
 
+// One sleep budget across every page of a revenue import, including concurrent lists.
+function stripeReads(): typeof fetch {
+  let remainingMs = 15_000;
+  return async (input, init) => {
+    const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+    for (let attempt = 0; ; attempt++) {
+      const response = await twinFetch(input, init);
+      if (method !== "GET" || attempt >= 3 || (response.status !== 429 && (response.status < 500 || response.status >= 600))) return response;
+      const header = response.headers.get("Retry-After")?.trim();
+      const retryAfter = header && /^\d+(?:\.\d+)?$/.test(header) ? Math.ceil(Number(header) * 1000) : Date.parse(header ?? "") - Date.now();
+      const delay = Math.max(250 * 2 ** attempt, retryAfter || 0);
+      // Never retry earlier than Stripe allows.
+      if (delay > remainingMs) return response;
+      remainingMs -= delay;
+      await response.body?.cancel().catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  };
+}
+
 /** Stripe subscriptions + invoices grouped into contracts (read-only). */
 async function readRevenue(options: StripeConnectorOptions): Promise<RevenueImport> {
-  const { subscriptions, invoices } = await fetchStripeRevenue({ fetchImpl: twinFetch, ...options });
+  const { subscriptions, invoices } = await fetchStripeRevenue({ fetchImpl: stripeReads(), ...options });
   return buildRevenueContracts(subscriptions, invoices);
 }
 
@@ -237,7 +257,7 @@ export const connect = action({
         "That doesn't look like a Stripe secret or restricted key (sk_... / rk_...).",
       );
     }
-    const response = await twinFetch(`https://api.stripe.com${STRIPE_VALIDATE_PATH}`, {
+    const response = await stripeReads()(`https://api.stripe.com${STRIPE_VALIDATE_PATH}`, {
       headers: { Authorization: `Bearer ${key}` },
     });
     if (!response.ok) {

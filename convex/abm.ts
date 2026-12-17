@@ -1,4 +1,5 @@
 import { query, mutation } from "./_generated/server";
+import { writtenRows } from "./lib/syncUnchanged";
 import { v } from "convex/values";
 import { requireCap, userBelongsToOrg } from "./lib";
 // CP14: these pages read the CRM mirror and deal tables whole, so a role whose rules narrow its reads sees them empty.
@@ -115,7 +116,7 @@ export const readiness = query({
       ctx.db.query("abmLists").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(100),
       ctx.db.query("abmListAccounts").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000),
       ctx.db.query("abmPlays").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(200),
-      ctx.db.query("crmAccounts").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000),
+      ctx.db.query("crmAccounts").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000).then(writtenRows),
     ]);
     return abmReadinessFromRows(lists, listAccounts, plays, accounts);
   },
@@ -130,7 +131,7 @@ export const context = query({
       ctx.db.query("abmLists").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(100),
       ctx.db.query("abmListAccounts").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000),
       ctx.db.query("abmPlays").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(200),
-      ctx.db.query("crmAccounts").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000),
+      ctx.db.query("crmAccounts").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000).then(writtenRows),
     ]);
     const accountCounts = countBy(listAccounts, (account) => account.listId);
     return {
@@ -225,11 +226,13 @@ export const listCandidateAccounts = query({
       ctx.db
         .query("crmAccounts")
         .withIndex("by_orgId", (q) => q.eq("orgId", user.orgId))
-        .take(500),
+        .take(500)
+        .then(writtenRows),
       ctx.db
         .query("crmContacts")
         .withIndex("by_orgId", (q) => q.eq("orgId", user.orgId))
-        .take(500),
+        .take(500)
+        .then(writtenRows),
       ctx.db
         .query("deals")
         .withIndex("by_orgId_archivedAt", (q) => q.eq("orgId", user.orgId).eq("archivedAt", undefined))
@@ -389,11 +392,13 @@ export const generateFromCrm = mutation({
         ctx.db
           .query("crmAccounts")
           .withIndex("by_orgId", (q) => q.eq("orgId", user.orgId))
-          .take(500),
+          .take(500)
+          .then(writtenRows),
         ctx.db
           .query("crmContacts")
           .withIndex("by_orgId", (q) => q.eq("orgId", user.orgId))
-          .take(1000),
+          .take(1000)
+          .then(writtenRows),
         ctx.db
           .query("deals")
           .withIndex("by_orgId_archivedAt", (q) => q.eq("orgId", user.orgId).eq("archivedAt", undefined))

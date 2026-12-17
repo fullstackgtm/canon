@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 import { shardOf } from "../convex/lib/objects/write.ts";
 
-const { "hubspot.ts": hubspot } = loadConvex(["hubspot.ts"]);
+const { "hubspot.ts": hubspot, "accounts.ts": accountsApi, "hygiene.ts": hygieneApi } = loadConvex(["hubspot.ts", "accounts.ts", "hygiene.ts"]);
 
 const DAY = 24 * 60 * 60 * 1000;
 const fresh = Date.now() - 60_000;
@@ -95,4 +95,64 @@ test("a new person's row and record are made before their write, which reads the
   assert.equal(shardOf(entries[0].streamId as string), prepared.shard);
   assert.equal(db.rows("crmContacts").filter((r) => r.crmId === "p3").length, 1);
   assert.deepEqual([...(await hubspot.unchangedContacts.handler(ctx, { orgId: "org1", contacts: [cara] })).unchanged], ["p3"]);
+});
+
+test("prepared companies and deals survive interruption and publish once on their assigned shard", async () => {
+  for (const object of ["Accounts", "Deals"]) {
+    const db = world();
+    const ctx = { db, scheduler: { runAfter: async () => {} } };
+    const args = object === "Accounts"
+      ? { orgId: "org1", accounts: [{ crmId: "new", name: "West", domain: "west.test" }] }
+      : { orgId: "org1", deals: [{ crmId: "new", name: "West", closeDate: "2026-12-01", dealType: "new_business", revenueType: "one_time", isClosed: false, isWon: false }] };
+    const [prepared] = await hubspot["prepare" + object].handler(ctx, args);
+    const [replayed] = await hubspot["prepare" + object].handler(ctx, args);
+    assert.equal(replayed.shard, prepared.shard);
+    assert.equal(db.rows("ledgerEntries").length, 0);
+    const mirror = () => db.rows(object === "Deals" ? "deals" : "crmAccounts").filter(r => r.crmId === "new");
+    assert.equal(mirror().length, 1);
+    if (object === "Accounts") {
+      const auth = { getUserIdentity: async () => ({ subject: "sub_rep" }) };
+      await db.patch("users:rep", { clerkUserId: "sub_rep", role: "admin", isActive: true });
+      const beforeCtx = await accountsApi.context.handler({ db, auth }, {});
+      assert.equal(beforeCtx.accounts.some((a: { crmId: string }) => a.crmId === "new"), false);
+      const beforeAudit = await hygieneApi.snapshotAccountsPage.handler({ db }, { orgId: "org1" });
+      assert.equal(beforeAudit.some((a: { crmId: string }) => a.crmId === "new"), false);
+    }
+    if (object === "Deals") {
+      assert.ok(mirror()[0].archivedAt);
+      const before = await hubspot.dealTotalsPage.handler(ctx, { orgId: "org1", cursor: null });
+      assert.equal(before.totals.deals, 0);
+    }
+    const unchanged = async () => [...(await hubspot["unchanged" + object].handler(ctx, args)).unchanged];
+    assert.deepEqual(await unchanged(), []);
+    assert.equal((await hubspot["upsert" + object].handler(ctx, args)).created, 1);
+    assert.equal(mirror()[0].archivedAt, undefined);
+    if (object === "Accounts") {
+      const auth = { getUserIdentity: async () => ({ subject: "sub_rep" }) };
+      const afterCtx = await accountsApi.context.handler({ db, auth }, {});
+      assert.equal(afterCtx.accounts.some((a: { crmId: string }) => a.crmId === "new"), true);
+      const afterAudit = await hygieneApi.snapshotAccountsPage.handler({ db }, { orgId: "org1" });
+      assert.equal(afterAudit.some((a: { crmId: string }) => a.crmId === "new"), true);
+    }
+    if (object === "Deals") {
+      const after = await hubspot.dealTotalsPage.handler(ctx, { orgId: "org1", cursor: null });
+      assert.equal(after.totals.deals, 1);
+    }
+    assert.deepEqual(await unchanged(), ["new"]);
+    const entries = db.rows("ledgerEntries");
+    assert.ok(entries.length);
+    for (const entry of entries) assert.equal(entry.shard, prepared.shard);
+  }
+});
+
+test("readers outside the sync skip companies and people it prepared but has not written", async () => {
+  const { writtenRows } = await import("../convex/lib/syncUnchanged.ts");
+  const rows = [{ crmId: "live", lastSyncAt: fresh }, { crmId: "prepared", lastSyncAt: 0 }, { crmId: "legacy" }];
+  assert.deepEqual(writtenRows(rows).map((r) => r.crmId), ["live", "legacy"]);
+  const { "tam.ts": tam } = loadConvex(["tam.ts"]);
+  const db = memoryDb({ crmAccounts: [
+    { _id: "crmAccounts:a", orgId: "org1", domain: "a.test", annualRevenue: 5, lastSyncAt: fresh },
+    { _id: "crmAccounts:b", orgId: "org1", domain: "b.test", annualRevenue: 7, lastSyncAt: 0 },
+  ] });
+  assert.equal(JSON.stringify(await tam.crmRevenue.handler({ db }, { orgId: "org1" })), JSON.stringify([{ domain: "a.test", annualRevenueCents: 5 }]));
 });

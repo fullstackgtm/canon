@@ -23,6 +23,8 @@ import {
 import { createHubspotImportClient, HubspotScopeError, type HsAssociation, type HsObject, type HsOwner, type HsPipeline, type HsRecord, type HsRecordObject, type HubspotImportClient } from "../engine/src/sync/hubspotImport/client.ts";
 import { concurrencyLimit, mapLimit } from "../engine/src/connectors/hubspotPacing.ts";
 import type { FunctionArgs } from "convex/server";
+import { shardLocks } from "./lib/shardLocks";
+import { SHARDS } from "./lib/objects/write";
 import { writeInBatches } from "./lib/batchWrites";
 import { hubspotAccount, hubspotContact, hubspotDeal, hubspotProperties, hubspotStageClose } from "../engine/src/connectors/hubspot.ts";
 import type { FieldMappings } from "./lib/crmMappings";
@@ -592,11 +594,25 @@ export const step = internalAction({
     let ownersChanged = false;
     const wakes = bulkWaker(ctx, run.orgId);
     const write = concurrencyLimit(WRITE_CONCURRENCY);
+    // New edges and activities allocate their streams inside the mutation. Keep independent
+    // batches parallel until an actual conflict, then queue retries before they take a slot.
+    const locks = shardLocks(SHARDS);
+    let contended = false;
+    const held: StepCtx["held"] = async (fn) => {
+      const submit = () => wakes.write(() => write(fn));
+      if (contended) return locks(null, submit);
+      try {
+        return await submit();
+      } catch (error) {
+        if (/ledgerShardHeads.*changed while this mutation was being run/i.test(String(error))) contended = true;
+        throw error;
+      }
+    };
     try {
       const { client, mappings } = await importClient(ctx, run.orgId);
       let pipelines: Promise<HsPipeline[]> | undefined;
       const sc: StepCtx = {
-        ctx, run, client, mappings, rc: clientFor(ctx), write, held: (fn) => wakes.write(() => write(fn)),
+        ctx, run, client, mappings, rc: clientFor(ctx), write, held,
         pipelines: () => (pipelines ??= client.dealPipelines()),
         lookedUpStages: new Set(),
       };
@@ -612,6 +628,7 @@ export const step = internalAction({
         if (lane.error !== undefined && error === undefined) error = stopMessage(lane.error);
       };
       while (run.phase !== "done" && Date.now() < deadline && error === undefined) {
+        contended = false;
         const phase = run.phase as Phase;
         const stage = stageOf(phase);
         if (!stage) {

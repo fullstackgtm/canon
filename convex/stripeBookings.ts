@@ -252,7 +252,9 @@ export const writeCompanies = internalMutation({
         createOnce: await artifactSha256(companyKey(company)),
       };
     }));
-    const out = await writePartyBatch(ctx, { ...a, object: "account", importId: "stripe", rows: rows.filter(r => r !== null) }, access);
+    const pendingRows = rows.filter(r => r !== null);
+    if (!pendingRows.length) return { created: 0, streams: [], unprocessed: [] };
+    const out = await writePartyBatch(ctx, { ...a, object: "account", importId: "stripe", rows: pendingRows }, access);
     if (out.failed.length) throw new ConvexError(out.failed[0].message);
     return { created: out.created, streams: out.streams, unprocessed: out.unprocessed };
   },

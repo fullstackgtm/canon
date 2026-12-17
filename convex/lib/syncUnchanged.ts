@@ -26,6 +26,11 @@ export const SYNC_STAMP_MS = 24 * 60 * 60 * 1000;
  */
 export const NOT_WRITTEN = 0;
 
+/** Mirror rows a sync has written: readers outside the sync skip prepared rows (NOT_WRITTEN) until their write lands. */
+export function writtenRows<T extends { lastSyncAt?: number }>(rows: T[]): T[] {
+  return rows.filter((row) => row.lastSyncAt !== NOT_WRITTEN);
+}
+
 /** Equal as stored values: object keys in any order, and an undefined field the same as a missing one. */
 export function sameValue(a: unknown, b: unknown): boolean {
   if (a === b) return true;

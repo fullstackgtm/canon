@@ -1,4 +1,5 @@
 import { query, mutation } from "./_generated/server";
+import { writtenRows } from "./lib/syncUnchanged";
 import { v } from "convex/values";
 import { requireCap } from "./lib";
 // CP14: these pages read the CRM mirror and deal tables whole, so a role whose rules narrow its reads sees them empty.
@@ -148,7 +149,7 @@ export const readiness = query({
     if (!user) return emptyResearchReadiness();
     const [enrichments, accounts] = await Promise.all([
       ctx.db.query("accountEnrichments").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000),
-      ctx.db.query("crmAccounts").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000),
+      ctx.db.query("crmAccounts").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000).then(writtenRows),
     ]);
     return researchReadinessFromRows(enrichments, accounts);
   },
@@ -161,7 +162,7 @@ export const context = query({
     if (!user) return { readiness: emptyResearchReadiness(), enrichments: [] };
     const [enrichments, accounts] = await Promise.all([
       ctx.db.query("accountEnrichments").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000),
-      ctx.db.query("crmAccounts").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000),
+      ctx.db.query("crmAccounts").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000).then(writtenRows),
     ]);
     const accountsById = new Map(accounts.map((account) => [account._id, account]));
     return {
@@ -271,7 +272,8 @@ export const generateFromCrm = mutation({
       ctx.db
         .query("crmAccounts")
         .withIndex("by_orgId", (q) => q.eq("orgId", user.orgId))
-        .take(500),
+        .take(500)
+        .then(writtenRows),
       ctx.db
         .query("accountEnrichments")
         .withIndex("by_orgId", (q) => q.eq("orgId", user.orgId))

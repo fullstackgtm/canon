@@ -5,6 +5,7 @@ import {
   mutation,
   query,
 } from "./_generated/server";
+import { writtenRows } from "./lib/syncUnchanged";
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
@@ -135,7 +136,7 @@ export const readiness = query({
       ctx.db.query("leadScoringModels").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(100),
       ctx.db.query("routingRules").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(100),
       ctx.db.query("leadScores").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000),
-      ctx.db.query("crmContacts").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000),
+      ctx.db.query("crmContacts").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000).then(writtenRows),
     ]);
     return routingReadinessFromRows(models, rules, scores, contacts);
   },
@@ -150,9 +151,9 @@ export const context = query({
       ctx.db.query("leadScoringModels").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(100),
       ctx.db.query("routingRules").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(100),
       ctx.db.query("leadScores").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000),
-      ctx.db.query("crmContacts").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000),
+      ctx.db.query("crmContacts").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000).then(writtenRows),
     ]);
-    const accounts = await ctx.db.query("crmAccounts").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000);
+    const accounts = writtenRows(await ctx.db.query("crmAccounts").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000));
     const users = await ctx.db.query("users").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(500);
     const contactsById = new Map(contacts.map((contact) => [contact._id, contact]));
     const accountsById = new Map(accounts.map((account) => [account._id, account]));
@@ -385,7 +386,7 @@ export const contactPageInternal = internalQuery({
       .withIndex("by_orgId", (q) => q.eq("orgId", args.orgId))
       .paginate(args.paginationOpts);
     return {
-      page: result.page.map((contact) => ({
+      page: writtenRows(result.page).map((contact) => ({
         contactId: contact._id,
         accountId: contact.accountId ?? null,
       })),
