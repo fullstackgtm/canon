@@ -34,7 +34,7 @@ runInNewContext(transpile("../src/components/records/page-sections.tsx"), { expo
 const NO_PLAY = Object.fromEntries(recipes.PLAY_COMPONENTS.map((c) => [c, empty]));
 
 function render(object: string, status = "active", inDialog = false, recipe: recipes.RecipeId = recipes.POINTS["deal.page"].defaults.unset) {
-  const dealPage = { id: recipe, hasPlays: recipes.RECIPES[recipe].data !== null, sections: recipes.RECIPES[recipe].dealPage };
+  const dealPage = { id: recipe, hasPlays: recipes.RECIPES[recipe].data !== null, sections: recipes.RECIPES[recipe].dealPage, oldFrame: false };
   const stubs: Record<string, unknown> = {
     "next/link": { default: ({ children }: { children: ReactNode }) => children },
     "next/navigation": {},
@@ -63,6 +63,7 @@ function render(object: string, status = "active", inDialog = false, recipe: rec
     "./data-section": { dataRenderers: () => ({ table: () => null, list: () => null, metric: () => null, chart: () => null }) },
     "./page-sections": pageSections,
     "./shape/shape-mode": NO_SHAPE,
+    "@/components/customize/customize-mode": { useCustomizeEngaged: () => false },
     "./convert-lead": { ConvertLeadDialog: empty },
     "./deal-products": { DealProducts: empty },
     "./deal-pipeline-rail": { DealPipelineRail: empty },

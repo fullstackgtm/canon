@@ -168,6 +168,13 @@ export function useObjectList(
     onStale?: () => void;
     /** Saves a new query's first read must pass (a board column's pending moves). */
     pastSaves?: readonly Save[];
+    /**
+     * Poll the first page every 30 s while the tab is visible (default true).
+     * Off for always-mounted widgets such as the sidebar's due-task badge:
+     * they reload when the tab becomes visible again instead, plus on saves
+     * and live-row staleness like every list.
+     */
+    backgroundRefreshMs?: number;
   } = {},
 ) {
   const session = useViewerSession();
@@ -331,13 +338,28 @@ export function useObjectList(
 
   const firstPageOnly = pages?.length === 1;
   const pagingDeals = isDealList && fetchingMore;
+  const refreshMs = opts.backgroundRefreshMs ?? BACKGROUND_REFRESH_MS;
   useEffect(() => {
     if (!key || !firstPageOnly || pagingDeals) return;
+    let hiddenAt = document.visibilityState === "visible" ? 0 : Date.now();
+    const onVisibility = () => {
+      if (document.visibilityState !== "visible") {
+        hiddenAt = Date.now();
+      } else {
+        const wasHidden = hiddenAt;
+        hiddenAt = 0;
+        if (wasHidden && Date.now() - wasHidden >= BACKGROUND_REFRESH_MS) void reload();
+      }
+    };
     const timer = setInterval(() => {
       if (document.visibilityState === "visible") void reload();
-    }, BACKGROUND_REFRESH_MS);
-    return () => clearInterval(timer);
-  }, [key, firstPageOnly, pagingDeals, reload]);
+    }, refreshMs);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [key, firstPageOnly, pagingDeals, refreshMs, reload]);
 
   // Rows whose live version changed something the query filters or sorts on: membership may have moved.
   const watchKey = (opts.watch ?? []).join("|");

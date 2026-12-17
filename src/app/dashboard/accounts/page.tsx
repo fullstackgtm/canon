@@ -223,6 +223,10 @@ function AccountsView() {
   }, [rows, cursor]);
   // The request the loaded rows answer: a refresh merges only into rows of the same filters.
   const loadedFor = useRef<unknown>(null);
+  // An edit, rescore or import elsewhere refreshes the chart as it refreshes the rows, and so does a re-read of the
+  // same filters whose total moved. A new filter's first total doesn't: the chart already reads that filter.
+  const [chartTick, setChartTick] = useState(0);
+  const listedTotal = useRef<number | null>(null);
   /** Read the list; `quiet` (a held edit's re-read) shows no "Updating…". Answers the rows it set, null when it set none. */
   async function load(refresh: boolean, quiet = false, after?: (rows: AccountRow[]) => void): Promise<AccountRow[] | null> {
     if (!viewer.isActive()) return null;
@@ -235,7 +239,10 @@ function AccountsView() {
       client => client.action(api.records.list, request(undefined, inPlace ? refreshLimit(loaded.current?.length ?? 0) : 50)),
       page => {
         if (id !== requestId.current) return;
+        const sameRequest = loadedFor.current === request;
         loadedFor.current = request;
+        if (sameRequest && listedTotal.current !== null && listedTotal.current !== page.total) setChartTick((n) => n + 1);
+        listedTotal.current = page.total;
         const next = inPlace
           ? refreshRows(loaded.current, page.rows, { current: cursorRef.current, fresh: page.nextCursor })
           : { rows: page.rows, cursor: page.nextCursor };
@@ -262,8 +269,6 @@ function AccountsView() {
   // bubbles on the server (records.chart). Up is heat once a tenth of them show some; before that, company size.
   const [fitChart, setFitChart] = useState<FunctionReturnType<typeof api.records.chart> | null>(null);
   const [chartError, setChartError] = useState(false);
-  // An edit, rescore or import elsewhere refreshes the chart as it refreshes the rows.
-  const [chartTick, setChartTick] = useState(0);
   useRecordsSaved(() => setChartTick((n) => n + 1));
   useEffect(() => {
     let on = true;
@@ -292,7 +297,7 @@ function AccountsView() {
       },
     );
     return () => { on = false; };
-  }, [viewer, request, state.minFit, pathFilterKey, total, chartTick, fillTick, importStatus]);
+  }, [viewer, request, state.minFit, pathFilterKey, chartTick, fillTick, importStatus]);
   // A quick view's edit arrives when its save starts, in flight, and again when the save answers: shown from the first.
   // A confirmed save reloads the list, as any save does, and reads again until the register has it: the read that
   // follows a save can come first, and a company the filters or search no longer match stays only until then.

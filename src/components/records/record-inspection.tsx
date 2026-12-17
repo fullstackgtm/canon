@@ -5,9 +5,14 @@ import type { ViewerSession } from "@/lib/viewer-session";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { RecordDialog } from "./record-page";
+import dynamic from "next/dynamic";
 import { inspectionHref, inspectionTarget, type RecordTarget } from "./record-target";
 import { announceRecordsSaved, RecordDraftContext, RecordInspectionContext } from "./record-context";
+
+// The dialog pulls in the whole record page (deal plays, module pages, the
+// generated recipes). Load it only when a record is inspected, so the
+// dashboard shell that mounts this provider on every route stays small.
+const RecordDialog = dynamic(() => import("./record-page").then((m) => m.RecordDialog), { ssr: false });
 
 type DraftOwner = { identity: ViewerSession; generation: number; store: Map<string, Map<string, unknown>> };
 

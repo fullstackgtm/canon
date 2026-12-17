@@ -539,8 +539,17 @@ function FanOut({ data, busy, run, section, page }: PlaySection<"fanOut">) {
   const input = rankingInput(people, [data.brief.context, data.pointOfView?.text].filter(Boolean).join("\n") || null);
   useEffect(() => {
     let live = true;
-    void session.run((client) => client.action(api.dealPlays.rankProspects, { streamId: data.streamId }),
-      (result) => { if (live) setRanking(result); }, () => {
+    void session.run(async (client) => {
+      try {
+        return await client.action(api.dealPlays.rankProspects, { streamId: data.streamId, input });
+      } catch (e) {
+        // Older Convex backend deployed before the optional `input` arg rejects the extra field; fall back cleanly.
+        if (/ArgumentValidationError|extra field/i.test(String(e))) {
+          return await client.action(api.dealPlays.rankProspects, { streamId: data.streamId });
+        }
+        throw e;
+      }
+    }, (result) => { if (live) setRanking(result); }, () => {
       if (live) setRanking({ input, keys: [], note: "Jev ranking unavailable. Showing role and research order." });
     });
     return () => { live = false; };

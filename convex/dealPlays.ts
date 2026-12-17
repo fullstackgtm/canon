@@ -450,10 +450,43 @@ export const storeProspectRanking = internalMutation({
   },
 });
 
+const NO_SAVED_RANKING = "No saved ranking for these buyers. A deal editor can generate it. Showing role and research order.";
+const rankingUnavailable = (key: string | undefined, product: string | null) =>
+  !key ? "Jev ranking unavailable. Showing role and research order." : !product ? "Add a product brief or ICP point of view to rank buyers for your product." : null;
+const productOf = (input: string): string | null => {
+  try {
+    const product = (JSON.parse(input) as { product?: unknown }).product;
+    return typeof product === "string" && product ? product : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The buyers' order on a deal page. The page passes `input`, the fingerprint it computed from the plane `get` just
+ * returned: a saved ranking for it, or a miss nobody here could generate, answers after a visibility check without
+ * building the plane again. Only a ranking that will actually run builds it, and stores under the server's own input.
+ */
 export const rankProspects = action({
-  args: { streamId: v.string() },
+  args: { streamId: v.string(), input: v.optional(v.string()) },
   handler: async (ctx, args): Promise<{ input: string; keys: string[]; note: string | null }> => {
     const caller = await requireCaller(ctx, { read: true });
+    const key = integrationEnabled("jev") ? process.env.JEV_API_KEY : undefined;
+    if (args.input !== undefined && !isRestricted(caller.access)) {
+      const orgId = caller.orgId as Id<"organizations">;
+      // The same visibility buildPlane checks first: the deal row (role rules) and the caller's view of the record.
+      const [loaded, visible] = await Promise.all([
+        ctx.runQuery(internal.dealPlays.load, { orgId, userId: caller.userId as Id<"users">, streamId: args.streamId, access: caller.access }),
+        callerClient(ctx, caller).listObjects(caller.orgId, "deal", { filter: [{ field: "id", op: "eq", value: args.streamId }], limit: 1 }),
+      ]);
+      if (!loaded || !visible.rows[0]) throw new ConvexError("Deal not found");
+      const input = args.input;
+      const cached: string[] | null = await ctx.runQuery(internal.dealPlays.cachedProspectRanking, { orgId, streamId: args.streamId, input });
+      if (cached !== null) return { input, keys: cached, note: null };
+      if (caller.access.preview || !may(caller.access, "deal", "edit") || !loaded.canEdit) return { input, keys: [], note: NO_SAVED_RANKING };
+      const note = rankingUnavailable(key, productOf(input));
+      if (note) return { input, keys: [], note };
+    }
     const plane = await buildPlane(ctx, caller, args.streamId);
     if (!plane) throw new ConvexError("Deal not found");
     const product = [plane.brief.context, plane.pointOfView?.text].filter(Boolean).join("\n") || null;
@@ -461,11 +494,9 @@ export const rankProspects = action({
     const cacheArgs = { orgId: caller.orgId as Id<"organizations">, streamId: args.streamId, input };
     const cached: string[] | null = await ctx.runQuery(internal.dealPlays.cachedProspectRanking, cacheArgs);
     if (cached !== null) return { input, keys: cached, note: null };
-    if (caller.access.preview || !may(caller.access, "deal", "edit") || !plane.canEdit) {
-      return { input, keys: [], note: "No saved ranking for these buyers. A deal editor can generate it. Showing role and research order." };
-    }
-    const key = integrationEnabled("jev") ? process.env.JEV_API_KEY : undefined;
-    if (!key || !product) return { input, keys: [], note: !key ? "Jev ranking unavailable. Showing role and research order." : "Add a product brief or ICP point of view to rank buyers for your product." };
+    if (caller.access.preview || !may(caller.access, "deal", "edit") || !plane.canEdit) return { input, keys: [], note: NO_SAVED_RANKING };
+    const note = rankingUnavailable(key, product);
+    if (note || !key || !product) return { input, keys: [], note };
     const deadline = Date.now() + 120_000;
     try {
       const keys = await rankBuyers(plane.prospects, async (a, b) => {

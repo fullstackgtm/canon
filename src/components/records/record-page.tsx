@@ -42,6 +42,7 @@ import { DealProducts } from "./deal-products";
 import { dealStagePath } from "./deal-stage-path";
 import { DealPipelineRail } from "./deal-pipeline-rail";
 import { useShapeMode } from "./shape/shape-mode";
+import { useCustomizeEngaged } from "@/components/customize/customize-mode";
 
 /** Any record but a deal: its fields, timeline and history in one block. */
 const RECORD_PAGE: PageSpec = [{ component: "fieldGrid" }];
@@ -128,15 +129,19 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
   const [busy, setBusy] = useState(false);
   const [converting, setConverting] = useState(false);
   // The workspace's deal page recipe lays out a deal: its play's sections and the record's, in its order.
-  const recipe = useQuery(api.recipes.forOrg, object === "deal" && !layout ? {} : "skip");
+  // Keep reading `forOrg` here until the newly added `recipes.dealPage` query is deployed to Convex.
+  const orgRecipe = useQuery(api.recipes.forOrg, object === "deal" && !layout ? {} : "skip");
+  const recipe = orgRecipe?.dealPage;
   // Shape mode (prototype): an admin reshapes the deal page in words and judges it on this page.
   const custom = pageKind(object) === "custom";
   const customLayout = useQuery(api.recipes.workspacePage, custom && !layout ? { slug: object } : "skip");
-  const shapeRecipeId = !layout && !inDialog ? (object === "deal" ? recipe?.dealPage.id : custom ? customLayout?.recipeId ?? "canon-base" : null) ?? null : null;
-  const recipeMarkdown = useQuery(api.workspaceRecipes.markdown, shapeRecipeId && !custom ? { recipeId: shapeRecipeId } : "skip");
-  const shape = useShapeMode({ object, layoutTree: layout?.layoutTree ?? (custom ? customLayout?.layoutTree : recipe?.dealPage.layoutTree), base: layout?.page ?? (custom ? customLayout?.sections ?? RECORD_PAGE : recipe?.dealPage.sections ?? RECORD_PAGE), markdown: shapeRecipeId ? recipeMarkdown?.markdown ?? null : null, recipeId: shapeRecipeId, revision: recipeMarkdown?.revision ?? null, recipeTitle: custom ? customLayout?.recipeTitle ?? desc?.label : recipe?.dealPage.title });
+  const shapeRecipeId = !layout && !inDialog ? (object === "deal" ? recipe?.id : custom ? customLayout?.recipeId ?? "canon-base" : null) ?? null : null;
+  // The editable recipe.md only once the pencil is engaged: at rest the page draws the layered sections above.
+  const engaged = useCustomizeEngaged();
+  const recipeMarkdown = useQuery(api.workspaceRecipes.markdown, shapeRecipeId && !custom && engaged ? { recipeId: shapeRecipeId } : "skip");
+  const shape = useShapeMode({ object, layoutTree: layout?.layoutTree ?? (custom ? customLayout?.layoutTree : recipe?.layoutTree), base: layout?.page ?? (custom ? customLayout?.sections ?? RECORD_PAGE : recipe?.sections ?? RECORD_PAGE), markdown: shapeRecipeId ? recipeMarkdown?.markdown ?? null : null, recipeId: shapeRecipeId, revision: recipeMarkdown?.revision ?? null, recipeTitle: custom ? customLayout?.recipeTitle ?? desc?.label : recipe?.title });
 
-  if (desc === undefined || record === undefined || (object === "deal" && !layout && recipe === undefined)) return <div className="p-4 sm:p-8"><LoadingCards /></div>;
+  if (desc === undefined || record === undefined || (object === "deal" && !layout && orgRecipe === undefined)) return <div className="p-4 sm:p-8"><LoadingCards /></div>;
   if (desc === null || record === null || record.object !== object) {
     return (
       <div className="p-4 sm:p-8">
@@ -189,9 +194,9 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
 
   const deleted = record.lifecycle.status === "deleted";
   const active = record.lifecycle.status === "active";
-  const dealPage = object === "deal" ? layout ? { sections: layout.page, hasPlays: layout.hasPlays } : recipe?.dealPage : undefined;
+  const dealPage = object === "deal" ? layout ? { sections: layout.page, hasPlays: layout.hasPlays } : recipe ?? undefined : undefined;
   const playMounted = Boolean(dealPage?.hasPlays) && !inDialog && active;
-  const page: PageSpec = object === "deal" ? framed(shapeRecipeId ? shape.page : dealPage?.sections ?? [], !layout && Boolean(recipe?.dealPage.oldFrame)) : layout?.page ?? (custom ? shape.page : RECORD_PAGE);
+  const page: PageSpec = object === "deal" ? framed(shapeRecipeId ? shape.page : dealPage?.sections ?? [], !layout && Boolean(recipe?.oldFrame)) : layout?.page ?? (custom ? shape.page : RECORD_PAGE);
   const toGroups = (groups: ReturnType<typeof groupFields<FieldDescription>>) =>
     groups.filter((g) => g.fields.length > 0).map((g) => ({ section: g.section, title: g.section.title, collapsed: Boolean(g.section.collapsed), fields: g.fields }));
   const sectionGroups = toGroups(groupFields(page, shownFields));
