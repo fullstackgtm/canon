@@ -76,11 +76,18 @@ export const providerCalls: string[] = [];
 export const serviceReads: string[] = [];
 const read = <T>(name: string, answer: T): T => (serviceReads.push(name), answer);
 
+type ListBatchQuery = { kind: "register" | "projection"; object: string; body: never };
+type SingleLists = { listRegister: (ws: string, object: string, body: never) => Promise<unknown>; listObjects: (ws: string, object: string, body: never) => Promise<unknown> };
+/** listBatch as the record client's fallback answers it: each query as its single list, in order. */
+function withListBatch<C extends SingleLists>(client: C) {
+  return { ...client, listBatch: (ws: string, queries: ListBatchQuery[]) => Promise.all(queries.map((q) => q.kind === "register" ? client.listRegister(ws, q.object, q.body) : client.listObjects(ws, q.object, q.body))) };
+}
+
 const M = loadConvex(["objects.ts", "automations.ts", "records.ts", "dealCommittee.ts", "activityTargets.ts", "companyPeople.ts", "dealState.ts", "dealStateActions.ts", "marketActions.ts", "offerings.ts", "dealPlays.ts", "canon.ts", "dealLineItems.ts", "associations.ts", "duplicates.ts", "recordMerges.ts", "moduleActivities.ts"], {
   "lib.ts": (real) => ({ ...real, getCurrentUser: async () => signedIn.user, requireUser: async () => signedIn.user, currentMemberInOrg: async (_ctx: unknown, orgId: string) => signedIn.user?.orgId === orgId ? signedIn.user : null, agentClientOf: async () => signedIn.agent }),
   "records.ts": (real) => ({
     ...real,
-    callerClient: (_ctx: unknown, caller: { access: Access }) => ({
+    callerClient: (_ctx: unknown, caller: { access: Access }) => withListBatch({
       listRegister: async (_ws: string, object: string, req: { filter: Array<{ value: string | string[] }>; deleted?: boolean }) => read("listRegister", {
         rows: req.deleted ? [] : [req.filter[0]!.value].flat().filter((id) => id.startsWith(object === "account" ? "acc_" : "con_") && sees(caller.access, id)).map(registerRow),
       }),

@@ -6,7 +6,7 @@
  */
 import type { ListResponse, ListRow, ProjectedThrough } from "./objects/listSpec";
 import type { FieldValue } from "./objects/registry";
-import type { RecordClient } from "./recordClient";
+import type { ListBatchItem, RecordClient } from "./recordClient";
 import type { ModuleActivity as DeclaredModuleActivity } from "../../modules/kernel/activities.ts";
 
 export const ACTIVITY_OBJECTS = ["note", "task", "call", "meeting"] as const;
@@ -80,35 +80,63 @@ const activityFields: Record<ActivityObject, string[]> = {
   meeting: ["startAt", "title"],
 };
 
-/** The activities a link finds, newest logged first per object, and the records each names in its lookups. */
-export async function linkedActivities(
-  client: Pick<RecordClient, "listObjects">, ws: string, link: ActivityLink,
-): Promise<{ activities: LedgerActivity[]; projectedThrough: ProjectedThrough; lookups: LookupTargets; truncated: boolean }> {
-  const ids = typeof link.id === "string" ? [link.id] : link.id;
-  if (!ids.length) return { activities: [], projectedThrough: {}, lookups: {}, truncated: false };
-  const filter = typeof link.id === "string" ? { field: link.field, op: "eq" as const, value: link.id } : { field: link.field, op: "in" as const, value: [...ids] };
-  const pages = await Promise.all(ACTIVITY_OBJECTS.map((object) => client.listObjects(ws, object, {
+function activityQueries(link: ActivityLink): ListBatchItem[] {
+  if (typeof link.id !== "string" && !link.id.length) return [];
+  const filter = typeof link.id === "string" ? { field: link.field, op: "eq" as const, value: link.id } : { field: link.field, op: "in" as const, value: [...link.id] };
+  return ACTIVITY_OBJECTS.map((object) => ({ kind: "projection", object, body: {
     fields: ["ownerId", "accountId", "contactId", "dealId", ...activityFields[object]], skipCount: true,
     filter: [filter], sort: { field: "createdAt", dir: "desc" }, limit: ACTIVITIES_PER_OBJECT,
-  })));
+  } }));
+}
+
+function activityPage(pages: ListResponse[]): { activities: LedgerActivity[]; projectedThrough: ProjectedThrough; lookups: LookupTargets; truncated: boolean } {
   const rows = ACTIVITY_OBJECTS.flatMap((object, i) => pages[i]?.rows.map((row) => ({ object, row })) ?? []);
   const lookups = Object.fromEntries(rows.map(({ row }) => [row.id, (["accountId", "contactId", "dealId"] as const).flatMap((f) => text(row.values[f]) ?? [])]));
   return { activities: rows.map(({ object, row }) => activityOf(object, row)), projectedThrough: lowestThrough(pages), lookups, truncated: pages.some((p) => p.rows.length >= ACTIVITIES_PER_OBJECT) };
 }
 
+/** Keep one page per link so each lookup retains its own per-object limit and projection cursor. */
+export async function linkedActivityPages(client: Pick<RecordClient, "listBatch">, ws: string, links: ActivityLink[]) {
+  const groups = links.map(activityQueries);
+  const queries = groups.flat();
+  const pages = queries.length ? await client.listBatch(ws, queries) : [];
+  let offset = 0;
+  return groups.map((group) => {
+    const start = offset;
+    offset += group.length;
+    return activityPage(pages.slice(start, offset));
+  });
+}
+
+export async function linkedActivities(client: Pick<RecordClient, "listObjects">, ws: string, link: ActivityLink) {
+  return activityPage(await Promise.all(activityQueries(link).map(({ object, body }) => client.listObjects(ws, object, body))));
+}
+
+export async function activityTargetPages(
+  client: Pick<RecordClient, "listBatch">, ws: string, groups: [TargetObject, string[]][], titlesOnly = false,
+) {
+  const wanted = groups.filter(([, ids]) => ids.length);
+  if (!wanted.length) return [];
+  const queries = wanted.map(([object, ids]): ListBatchItem => {
+    const body = { ...(titlesOnly ? { fields: [], skipCount: true } : {}), filter: [{ field: "id", op: "in" as const, value: ids }], limit: ids.length };
+    return object === "account" || object === "contact" ? { kind: "register", object, body } : { kind: "projection", object, body };
+  });
+  const pages = await client.listBatch(ws, queries);
+  return pages.map((page, i) => ({ object: wanted[i][0], page }));
+}
+
 /** Titles of records by id, from the register (companies, people), the deals list and the leads list. A deleted or unknown id is left out. */
-export async function targetNames(client: Pick<RecordClient, "listRegister" | "listObjects">, ws: string, ids: readonly string[]): Promise<Map<string, ActivityTarget>> {
+export async function targetNames(client: Pick<RecordClient, "listBatch">, ws: string, ids: readonly string[]): Promise<Map<string, ActivityTarget>> {
   const by: Record<"account" | "contact" | "deal", string[]> = { account: [], contact: [], deal: [] };
   for (const id of new Set(ids)) by[targetObjectOf(id)].push(id);
-  const read = async (object: TargetObject, wanted: readonly string[]): Promise<ActivityTarget[]> => {
-    if (!wanted.length) return [];
-    const req = { fields: [], skipCount: true, filter: [{ field: "id", op: "in" as const, value: [...wanted] }], limit: wanted.length };
-    const page = object === "deal" || object === "lead" ? await client.listObjects(ws, object, req) : await client.listRegister(ws, object, req);
-    return page.rows.map((r) => ({ object, id: r.id, name: r.title || r.id }));
+  const names = new Map<string, ActivityTarget>();
+  const read = async (groups: [TargetObject, string[]][]) => {
+    for (const { object, page } of await activityTargetPages(client, ws, groups, true)) {
+      for (const row of page.rows) names.set(row.id, { object, id: row.id, name: row.title || row.id });
+    }
   };
-  const [accounts, contacts, deals] = await Promise.all([read("account", by.account), read("contact", by.contact), read("deal", by.deal)]);
-  // A lead's id is a stream id, as a deal's is: the ones no deal claims are asked of the leads.
-  const claimed = new Set(deals.map((d) => d.id));
-  const leads = await read("lead", by.deal.filter((id) => !claimed.has(id)));
-  return new Map([...accounts, ...contacts, ...deals, ...leads].map((t) => [t.id, t]));
+  await read([["account", by.account], ["contact", by.contact], ["deal", by.deal]]);
+  // Deals and leads share unprefixed stream ids. Only try leads for ids no deal claimed.
+  await read([["lead", by.deal.filter((id) => !names.has(id))]]);
+  return names;
 }

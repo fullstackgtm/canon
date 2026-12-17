@@ -1,6 +1,9 @@
 // src/lib/action-cache.ts: the last answers of a viewer's read-only actions, drawn while they are read again.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { getFunctionName } from "convex/server";
+import type { Id } from "../convex/_generated/dataModel";
+import { dashboardRun } from "../src/components/reports/dashboard-run.ts";
 import { ActionCache, actionCacheFor, actionKey, invalidateActionCache, viewerHasUnrestrictedRecords } from "../src/lib/action-cache.ts";
 import { createViewerSession, type ViewerTransport } from "../src/lib/viewer-session.ts";
 
@@ -102,4 +105,83 @@ test("each viewer session has its own cache, emptied by its writes and gone when
   assert.equal(viewerHasUnrestrictedRecords({}), false);
   assert.equal(viewerHasUnrestrictedRecords({ unrestricted: false }), false);
   assert.equal(viewerHasUnrestrictedRecords({ unrestricted: true }), true);
+  assert.equal(viewerHasUnrestrictedRecords({ unrestricted: true, preview: { asUserId: "users:x", asName: "X" } }), false);
+});
+
+test("a dashboard batches only visible reports, isolates errors and never reuses restricted aggregates", async () => {
+  const [a, hidden, b] = ["a", "hidden", "b"] as Id<"reports">[];
+  const board = { _id: "board", updatedAt: 1, tiles: [a, hidden, b, a].map((reportId) => ({ reportId })) };
+  const reports = [b, a].map((_id) => ({ _id, updatedAt: 1 }));
+  const calls: unknown[] = [];
+  const result = { rows: 7 };
+  const { session } = createViewerSession({
+    ...transport(),
+    action: (async (ref, args) => {
+      calls.push([getFunctionName(ref), args]);
+      return [{ ok: false, error: "unavailable" }, { ok: true, result }];
+    }) as ViewerTransport["action"],
+  });
+  const signal = new AbortController().signal;
+  const run = dashboardRun(session, board, reports);
+  const cache = actionCacheFor(session);
+  cache.set(actionKey("reports:run", { reportId: a }), result, cache.begin());
+  let published;
+  await run.refresh(signal, (answers) => { published = answers; }, () => true);
+  assert.deepEqual(calls, [["reports:runBatch", { items: [{ reportId: a }, { reportId: b }] }]]);
+  assert.deepEqual(published, new Map([[a, { error: "unavailable" }], [b, { result }]]));
+  assert.deepEqual(run.cached(true), new Map([[b, { result }]]));
+  const restricted = dashboardRun(session, board, reports);
+  assert.equal(restricted.cached(false).size, 0);
+  cache.invalidate();
+  await restricted.refresh(signal, () => {}, () => false);
+  assert.equal(cache.size, 0);
+  await dashboardRun(session, board, []).refresh(signal, () => assert.fail(), () => false);
+  assert.equal(calls.length, 2);
+  assert.equal(dashboardRun(session, board, reports).key, run.key, "cacheability is not part of the run, so it arriving late sends no second batch");
+  reports[0].updatedAt++;
+  assert.notEqual(dashboardRun(session, board, reports).key, run.key);
+});
+
+test("a dashboard on a backend without runBatch runs each tile on its own", async () => {
+  const [a, b] = ["a", "b"] as Id<"reports">[];
+  const board = { _id: "board", updatedAt: 1, tiles: [a, b].map((reportId) => ({ reportId })) };
+  const reports = [a, b].map((_id) => ({ _id, updatedAt: 1 }));
+  const calls: string[] = [];
+  const { session } = createViewerSession({
+    ...transport(),
+    action: (async (ref, args) => {
+      const name = getFunctionName(ref);
+      calls.push(name);
+      if (name === "reports:runBatch") throw new Error("Could not find public function for 'reports:runBatch'");
+      if ((args as { reportId: string }).reportId === b) throw new Error("gone");
+      return { rows: 1 };
+    }) as ViewerTransport["action"],
+  });
+  let published;
+  await dashboardRun(session, board, reports).refresh(new AbortController().signal, (answers) => { published = answers; }, () => false);
+  assert.deepEqual(calls, ["reports:runBatch", "reports:run", "reports:run"]);
+  assert.deepEqual(published, new Map([[a, { result: { rows: 1 } }], [b, { error: "gone" }]]));
+});
+
+test("a dashboard reruns only when its reports change, and splits a board over the batch cap", async () => {
+  const ids = Array.from({ length: 30 }, (_, i) => `r${String(i).padStart(2, "0")}`) as Id<"reports">[];
+  const reports = ids.map((_id) => ({ _id, updatedAt: 1 }));
+  const board = { _id: "board", updatedAt: 1, tiles: ids.map((reportId) => ({ reportId })) };
+  const moved = { ...board, updatedAt: 2, tiles: [...board.tiles].reverse() };
+  const sizes: number[] = [];
+  const { session } = createViewerSession({
+    ...transport(),
+    action: (async (_ref, args) => {
+      const items = (args as { items: unknown[] }).items;
+      sizes.push(items.length);
+      return items.map(() => ({ ok: false, error: "" }));
+    }) as ViewerTransport["action"],
+  });
+  const run = dashboardRun(session, board, reports);
+  assert.equal(dashboardRun(session, moved, reports).key, run.key);
+  let published: Map<string, { error?: string }> | undefined;
+  await run.refresh(new AbortController().signal, (answers) => { published = answers; }, () => false);
+  assert.deepEqual(sizes, [24, 6]);
+  assert.equal(published?.size, 30);
+  assert.ok([...published!.values()].every((a) => a.error), "an empty error still ends the tile's loading");
 });

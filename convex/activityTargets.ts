@@ -21,7 +21,7 @@ import { asListError, requireWritable, saveAsCaller } from "./objects";
 import { callerClient, requireCaller } from "./records";
 import { edgeStore } from "./associations";
 import { applyEdgeCommand } from "./lib/objects/associations";
-import { ACTIVITY_OBJECTS, ACTIVITY_TARGET_OBJECTS, linkedActivities, targetNames, targetObjectOf, type Activity, type ModuleActivityRow, type TargetObject } from "./lib/activities";
+import { ACTIVITY_OBJECTS, ACTIVITY_TARGET_OBJECTS, linkedActivityPages, targetNames, targetObjectOf, type Activity, type ModuleActivityRow, type TargetObject } from "./lib/activities";
 import type { ProjectedThrough } from "./lib/objects/listSpec";
 import { fieldValue } from "./lib/objects/validators";
 import { readModuleActivities } from "./lib/modules/activities";
@@ -264,15 +264,15 @@ export async function activitiesForRecord(
       on.deal.push(...deals.rows.map((r) => r.id));
     }
     const [byLookup, edgeIds] = await Promise.all([
-      Promise.all((Object.keys(on) as TargetObject[]).flatMap((o) => {
+      linkedActivityPages(client, caller.orgId, (Object.keys(on) as TargetObject[]).flatMap((o) => {
         const field = lookupOf[o];
-        return field && on[o].length ? [linkedActivities(client, caller.orgId, { field, id: on[o] })] : [];
+        return field && on[o].length ? [{ field, id: on[o] }] : [];
       })),
       ctx.runQuery(internal.activityTargets.aboutRecords, { orgId, toIds: standard ? Object.values(on).flat() : [id], limit: EDGE_ACTIVITIES_MAX }),
     ]);
     const known = new Set(byLookup.flatMap((l) => l.activities.map((a) => a.id)));
-    const byEdge = await linkedActivities(client, caller.orgId, { field: "id", id: edgeIds.filter((id) => !known.has(id)) });
-    const pages = [...byLookup, byEdge];
+    const byEdge = await linkedActivityPages(client, caller.orgId, [{ field: "id", id: edgeIds.filter((id) => !known.has(id)) }]);
+    const pages = [...byLookup, ...byEdge];
     const merged = new Map(pages.flatMap((p) => p.activities).map((a) => [a.id, a]));
     const lookups = Object.assign({}, ...pages.map((p) => p.lookups)) as Record<string, string[]>;
     const activities = [...merged.values()].sort((a, b) => b.at - a.at).slice(0, ACTIVITIES_MAX);
