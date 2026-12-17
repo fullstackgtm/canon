@@ -166,6 +166,25 @@ test("describe lists active manual rules for the workspace and object with the c
   assert.equal((await ruleMethods())[0]?.allowed, false);
 });
 
+test("describe without methods answers the same fields and permissions, methods empty, and reads no rules or sources", async () => {
+  const w = world([{ id: "users:admin", role: "admin" }]);
+  await w.db.insert("automationRules", MANUAL_RULE);
+  w.as("users:admin");
+  const tables: string[] = [];
+  const query = w.db.query.bind(w.db);
+  (w.db as { query: (table: string) => unknown }).query = (table: string) => (tables.push(table), query(table));
+  for (const object of ["deal", "account", "contact", "lead"]) {
+    const full = await w.describe(object);
+    assert.equal(JSON.stringify(await w.describe(object, { includeMethods: true })), JSON.stringify(full), object);
+    assert.ok(full.methods.length > 0, object);
+    tables.length = 0;
+    const lean = await w.describe(object, { includeMethods: false });
+    assert.equal(JSON.stringify(lean.methods), "[]", object);
+    assert.equal(JSON.stringify({ ...lean, methods: full.methods }), JSON.stringify(full), object);
+    assert.deepEqual(tables.filter((t) => t === "automationRules" || t === "apiSources"), [], object);
+  }
+});
+
 test("calling a manual rule starts an audited job that only readers of the target may poll", async () => {
   const w = world([
     { id: "users:admin", role: "admin" },

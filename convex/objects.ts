@@ -1838,10 +1838,12 @@ async function aiFieldSlugs(ctx: QueryCtx, orgId: Id<"organizations">): Promise<
 
 /** An object's definition for list views and record pages: its fields in order, and what the caller may do with its records there. */
 export const describe = query({
-  args: { object: v.string() },
+  // `includeMethods: false` answers fields and permissions only, with `methods: []`, skipping the method lookups.
+  args: { object: v.string(), includeMethods: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const user = await getCurrentUser(ctx);
     const object = args.object;
+    const withMethods = args.includeMethods !== false;
     const access = user ? await accessFor(ctx, user) : null;
     // Activities are a report-only object (lib/objects/reportSpec.ts): described for the report builder, never listed or edited.
     if (user && object === ACTIVITY_OBJECT) return { ...toStored(plainObjectDef(activityReportDef())), pages: false, register: false, readable: false, versionRequired: false, writable: false, canCreate: false, canDelete: false, readOnlyFields: [] as string[], methods: [] };
@@ -1850,15 +1852,16 @@ export const describe = query({
     // An org's own object that does not exist, or is archived, is not there for pages, the API or the tools.
     const def = register ? await loadDef(ctx, user.orgId, object) : await loadOrgObject(ctx, user.orgId, object);
     if (!def || def.archivedAt !== undefined) return null;
-    const member = access ? await methodMember(ctx, user, access) : user;
-    const agent = methodsOf(object).some((m) => m.decl.agent === "human") ? await agentClientOf(ctx) : null;
+    const member = access && withMethods ? await methodMember(ctx, user, access) : user;
+    const agent = withMethods && methodsOf(object).some((m) => m.decl.agent === "human") ? await agentClientOf(ctx) : null;
     const described = describeObject({
       object, def, access, withheld: access ? (await metadataFields(ctx, user.orgId, access)).get(object) : undefined, dealsWrite: can(user, "deals.write"),
-      member, agent,
+      member, agent, includeMethods: withMethods,
       // The ICP columns pick from the workspace's saved ICPs, by name.
       icpOptions: register ? (await readIcps(ctx, user.orgId)).map((i) => ({ value: i.key, label: i.name, active: true })) : [],
       aiSlugs: register ? await aiFieldSlugs(ctx, user.orgId) : new Set(),
     });
+    if (!withMethods) return toStored(described);
     if (isAutomationObject(object)) {
       const caller = access && { access, member, agent };
       for (const rule of await activeManualRules(ctx, user.orgId, object)) {

@@ -129,9 +129,8 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
   const [busy, setBusy] = useState(false);
   const [converting, setConverting] = useState(false);
   // The workspace's deal page recipe lays out a deal: its play's sections and the record's, in its order.
-  // Keep reading `forOrg` here until the newly added `recipes.dealPage` query is deployed to Convex.
-  const orgRecipe = useQuery(api.recipes.forOrg, object === "deal" && !layout ? {} : "skip");
-  const recipe = orgRecipe?.dealPage;
+  // Just the deal page's own recipe (recipes.dealPage), not forOrg's catalogue of every recipe and point.
+  const recipe = useQuery(api.recipes.dealPage, object === "deal" && !layout ? {} : "skip");
   // Shape mode (prototype): an admin reshapes the deal page in words and judges it on this page.
   const custom = pageKind(object) === "custom";
   const customLayout = useQuery(api.recipes.workspacePage, custom && !layout ? { slug: object } : "skip");
@@ -141,7 +140,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
   const recipeMarkdown = useQuery(api.workspaceRecipes.markdown, shapeRecipeId && !custom && engaged ? { recipeId: shapeRecipeId } : "skip");
   const shape = useShapeMode({ object, layoutTree: layout?.layoutTree ?? (custom ? customLayout?.layoutTree : recipe?.layoutTree), base: layout?.page ?? (custom ? customLayout?.sections ?? RECORD_PAGE : recipe?.sections ?? RECORD_PAGE), markdown: shapeRecipeId ? recipeMarkdown?.markdown ?? null : null, recipeId: shapeRecipeId, revision: recipeMarkdown?.revision ?? null, recipeTitle: custom ? customLayout?.recipeTitle ?? desc?.label : recipe?.title });
 
-  if (desc === undefined || record === undefined || (object === "deal" && !layout && orgRecipe === undefined)) return <div className="p-4 sm:p-8"><LoadingCards /></div>;
+  if (desc === undefined || record === undefined || (object === "deal" && !layout && recipe === undefined)) return <div className="p-4 sm:p-8"><LoadingCards /></div>;
   if (desc === null || record === null || record.object !== object) {
     return (
       <div className="p-4 sm:p-8">

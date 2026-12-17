@@ -71,11 +71,13 @@ export type DescribeInput = {
   /** The slugs of the org's AI fields, whose answers come from runs, not edits. */
   aiSlugs: ReadonlySet<string>;
   withheld?: ReadonlySet<string>;
+  /** False leaves `methods` empty: a page that draws fields and never offers methods skips describing them. */
+  includeMethods?: boolean;
 };
 
 export function describeObject(input: DescribeInput): DescribedObject {
   const { object, access, member, agent } = input;
-  return { ...describeFields(input), methods: describeMethods(access && member && { access, member, agent }, object) };
+  return { ...describeFields(input), methods: input.includeMethods === false ? [] : describeMethods(access && member && { access, member, agent }, object) };
 }
 
 function describeFields({ object, def: loaded, access, dealsWrite, icpOptions, aiSlugs, withheld }: DescribeInput): Omit<DescribedObject, "methods"> {
