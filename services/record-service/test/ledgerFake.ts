@@ -25,6 +25,8 @@ export class FakeLedger {
   tailDelayMs = 0;
   /** At most this many entries per tail page, whatever the limit: Convex cuts a page short at its byte budget. */
   tailCap = Infinity;
+  /** Optional observer invoked before answering each /ledger/tail request. */
+  onTail?: (req: { org: string; shard: number; after: number; limit: number }) => void;
   private server: Server | null = null;
 
   append(org: string, object: StandardObjectName | "association", streamId: string, body: EntryBody, observedAt: number, source: WireEntry["source"] = { kind: "user", ref: "user:u1" }): WireEntry {
@@ -76,7 +78,10 @@ export class FakeLedger {
         if (this.tailDelayMs) await new Promise((r) => setTimeout(r, this.tailDelayMs));
         const shard = num("shard");
         const after = num("after");
-        const entries = all.filter((e) => e.shard === shard && e.seq > after).sort((a, b) => a.seq - b.seq).slice(0, Math.min(num("limit"), this.tailCap));
+        const limit = num("limit");
+        this.onTail?.({ org, shard, after, limit });
+        const current = this.entries.get(org) ?? [];
+        const entries = current.filter((e) => e.shard === shard && e.seq > after).sort((a, b) => a.seq - b.seq).slice(0, Math.min(limit, this.tailCap));
         return send(200, { entries, head: this.heads(org)[String(shard)] ?? 0 });
       }
       if (url.pathname === "/ledger/heads") return send(200, { heads: this.heads(org), defs: this.defs(org) });

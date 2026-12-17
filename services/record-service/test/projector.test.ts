@@ -96,6 +96,60 @@ describe("object-layer projector", () => {
     assert.deepEqual([row.version, row.values.lastName], [5, "v5"]);
   });
 
+  it("pulls bounded batches round-robin up to captured shard heads while a busy shard keeps moving", async () => {
+    const ws = "o-rr";
+    const streamOnShard = (target: number) => {
+      for (let i = 0; ; i++) {
+        const id = `rr-${target}-${i}`;
+        if (shardOf(id) === target) return id;
+      }
+    };
+    const busy = streamOnShard(0);
+    const other = streamOnShard(1);
+    for (let i = 1; i <= 7; i++) ledger.set(ws, "lead", busy, { lastName: `busy-v${i}` }, 9050 + i);
+    for (let i = 1; i <= 4; i++) ledger.set(ws, "lead", other, { lastName: `other-v${i}` }, 9060 + i);
+
+    const tails: Array<{ shard: number; after: number; limit: number }> = [];
+    let liveBusy = 7;
+    ledger.onTail = (req) => {
+      if (req.org !== ws) return;
+      tails.push({ shard: req.shard, after: req.after, limit: req.limit });
+      if (req.shard === 0) {
+        liveBusy++;
+        ledger.set(ws, "lead", busy, { lastName: `busy-v${liveBusy}` }, 9070 + liveBusy);
+      }
+    };
+    try {
+      const n = await nudge(ws);
+      assert.equal(n.status, 200);
+      assert.equal(n.json.projectedThrough["0"], 7);
+      assert.equal(n.json.projectedThrough["1"], 4);
+    } finally {
+      ledger.onTail = undefined;
+    }
+
+    assert.deepEqual(tails, [
+      { shard: 0, after: 0, limit: 3 },
+      { shard: 1, after: 0, limit: 3 },
+      { shard: 0, after: 3, limit: 3 },
+      { shard: 1, after: 3, limit: 1 },
+      { shard: 0, after: 6, limit: 1 },
+    ]);
+    const rowsById = new Map<string, { version: number; values: { lastName: string } }>(
+      (await list(ws, "lead")).json.rows.map((r: { id: string; version: number; values: { lastName: string } }) => [r.id, r]),
+    );
+    assert.deepEqual([rowsById.get(busy)?.version, rowsById.get(busy)?.values.lastName], [7, "busy-v7"]);
+    assert.deepEqual([rowsById.get(other)?.version, rowsById.get(other)?.values.lastName], [4, "other-v4"]);
+
+    const next = await nudge(ws);
+    assert.equal(next.status, 200);
+    assert.equal(next.json.projectedThrough["0"], liveBusy);
+    const updated = new Map<string, { version: number; values: { lastName: string } }>(
+      (await list(ws, "lead")).json.rows.map((r: { id: string; version: number; values: { lastName: string } }) => [r.id, r]),
+    );
+    assert.deepEqual([updated.get(busy)?.version, updated.get(busy)?.values.lastName], [liveBusy, `busy-v${liveBusy}`]);
+  });
+
   it("checks only the incoming entries against the mirror, not a stream's whole history", async () => {
     const ws = "o-hot";
     for (let i = 1; i <= 30; i++) ledger.set(ws, "lead", "lead-hot", { lastName: `v${i}` }, 9100 + i);
