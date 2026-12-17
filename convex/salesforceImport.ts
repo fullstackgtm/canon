@@ -12,6 +12,7 @@
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, query, type ActionCtx, type QueryCtx } from "./_generated/server";
+import { bulkWaker } from "./lib/heldWakes";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser } from "./lib";
@@ -315,7 +316,8 @@ export const run = internalAction({
       await save(objects, [], { status: "running" });
       const conn = await connFor(ctx, job.orgId);
       const sink = sinkFor(ctx, job.orgId);
-      const canon = canonSinkFor(ctx, job.orgId, conn.instanceUrl);
+      const wakes = bulkWaker(ctx, job.orgId);
+      const canon = canonSinkFor(ctx, job.orgId, conn.instanceUrl, wakes);
       if (!objects.length) {
         objects = await planObjects(conn, job.requestedObjects ?? undefined);
         await save(objects, [], { status: "running" });
@@ -327,8 +329,11 @@ export const run = internalAction({
         orgId: job.orgId,
         objects,
         deadlineAt: Date.now() + RUN_SLICE_MS,
-        checkpoint: async (objs, rejected, owners) => { await save(objs, rejected, owners ? { owners } : {}); },
-      });
+        checkpoint: async (objs, rejected, owners) => {
+          await wakes.flush().catch(() => undefined);
+          await save(objs, rejected, owners ? { owners } : {});
+        },
+      }).finally(wakes.finish);
       if (!done) {
         await ctx.scheduler.runAfter(0, internal.salesforceImport.run, args);
         return null;
@@ -370,7 +375,7 @@ const HISTORY_BATCH = 60;
 const ACTIVITY_BATCH = 25;
 
 /** The import's writes into Canon's own tables (convex/salesforceImportCanon.ts). */
-function canonSinkFor(ctx: ActionCtx, orgId: Id<"organizations">, instanceUrl: string): CanonSink {
+function canonSinkFor(ctx: ActionCtx, orgId: Id<"organizations">, instanceUrl: string, wakes: ReturnType<typeof bulkWaker>): CanonSink {
   return {
     membersByEmail: (emails) => ctx.runQuery(internal.salesforceImportCanon.membersByEmail, { orgId, emails }),
     prepareCustomFields: (object, specs) => ctx.runMutation(internal.salesforceImportCanon.prepareCustomFields, { orgId, object, specs: specs.map((x) => compact(x)) }),
@@ -383,7 +388,7 @@ function canonSinkFor(ctx: ActionCtx, orgId: Id<"organizations">, instanceUrl: s
         let end = i;
         let points = 0;
         while (end < rows.length && end - i < DEAL_BATCH && (end === i || points + (rows[end].history?.length ?? 0) <= HISTORY_BATCH)) points += rows[end++].history?.length ?? 0;
-        const r = await ctx.runMutation(internal.salesforceImportCanon.upsertDeals, { orgId, instanceUrl, deals: rows.slice(i, end).map((d) => compact(d)) });
+        const r = await wakes.write(() => ctx.runMutation(internal.salesforceImportCanon.upsertDeals, { orgId, hold: true, instanceUrl, deals: rows.slice(i, end).map((d) => compact(d)) }));
         out.created += r.created;
         out.updated += r.updated;
         out.rejected.push(...r.rejected.map((x) => ({ ...x, index: x.index + i })));
@@ -394,15 +399,15 @@ function canonSinkFor(ctx: ActionCtx, orgId: Id<"organizations">, instanceUrl: s
     async upsertActivities(rows) {
       const out = { created: 0, updated: 0, rejected: [] as Array<{ index: number; reason: string }> };
       for (let i = 0; i < rows.length; i += ACTIVITY_BATCH) {
-        const r = await ctx.runMutation(internal.salesforceImportCanon.upsertActivities, { orgId, rows: rows.slice(i, i + ACTIVITY_BATCH).map((a) => compact(a)) });
+        const r = await wakes.write(() => ctx.runMutation(internal.salesforceImportCanon.upsertActivities, { orgId, hold: true, rows: rows.slice(i, i + ACTIVITY_BATCH).map((a) => compact(a)) }));
         out.created += r.created;
         out.updated += r.updated;
         out.rejected.push(...r.rejected.map((x) => ({ ...x, index: x.index + i })));
       }
       return out;
     },
-    setDealRoles: (deals) => ctx.runMutation(internal.salesforceImportCanon.setDealRoles, { orgId, deals: deals.map((d) => ({ ...d, roles: d.roles.map((r) => compact(r)) })) }),
-    setAccountParents: (links) => ctx.runMutation(internal.salesforceImportCanon.setAccountParents, { orgId, links }),
+    setDealRoles: (deals) => wakes.write(() => ctx.runMutation(internal.salesforceImportCanon.setDealRoles, { orgId, hold: true, deals: deals.map((d) => ({ ...d, roles: d.roles.map((r) => compact(r)) })) })),
+    setAccountParents: (links) => wakes.write(() => ctx.runMutation(internal.salesforceImportCanon.setAccountParents, { orgId, hold: true, links })),
   };
 }
 

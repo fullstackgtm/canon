@@ -7,6 +7,7 @@
  * MRR. A person approves the rows on the Stripe import page; the contract then
  * keeps its deal, so re-importing or new invoices never book again.
  */
+import { bulkWaker, holdWakes } from "./lib/heldWakes";
 import { ConvexError, v } from "convex/values";
 import { action, internalMutation, internalQuery, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -235,8 +236,9 @@ const companyRequest = v.object({ row: v.number(), company: newCompany, subscrip
 const companyKey = (c: typeof newCompany.type) => c.domain ? `domain:${normalizeDomain(c.domain)}` : `name:${c.name}`;
 
 export const writeCompanies = internalMutation({
-  args: { ...scope, rows: v.array(companyRequest) },
+  args: { hold: v.optional(v.boolean()), ...scope, rows: v.array(companyRequest) },
   handler: async (ctx, a) => {
+    if (a.hold) holdWakes(ctx);
     const { access, prepare } = await bookingPlanner(ctx, a);
     const rows = await Promise.all(a.rows.map(async ({ row, company, subscriptions }) => {
       const pending = await Promise.all(subscriptions.map((s) => pendingAtWrite(ctx, a.orgId, s)));
@@ -271,13 +273,18 @@ async function prepareCompanies(ctx: ActionCtx, who: Scope, rows: (typeof bookin
   const writes = [...requests.values()];
   const streams = new Map<string, string>();
   let companiesCreated = 0;
-  for (let i = 0; i < writes.length; i += BOOK_BATCH) {
-    await resubmitUnprocessed(writes.slice(i, i + BOOK_BATCH), async (batch) => {
-      const out = await ctx.runMutation(internal.stripeBookings.writeCompanies, { ...who, rows: batch });
-      companiesCreated += out.created;
-      for (const { row, streamId } of out.streams) streams.set(companyKey(writes[row].company), streamId);
-      return batch.filter((r) => out.unprocessed.includes(r.row));
-    });
+  const wakes = bulkWaker(ctx, who.orgId);
+  try {
+    for (let i = 0; i < writes.length; i += BOOK_BATCH) {
+      await resubmitUnprocessed(writes.slice(i, i + BOOK_BATCH), async (batch) => {
+        const out = await wakes.write(() => ctx.runMutation(internal.stripeBookings.writeCompanies, { ...who, hold: true, rows: batch }));
+        companiesCreated += out.created;
+        for (const { row, streamId } of out.streams) streams.set(companyKey(writes[row].company), streamId);
+        return batch.filter((r) => out.unprocessed.includes(r.row));
+      });
+    }
+  } finally {
+    await wakes.finish();
   }
 
   const registered = new Map<string, RegisterCompany & { stream: string | null }>();
@@ -338,22 +345,27 @@ export const approve = action({
       return [{ ...reviewed, companyId: account?.id ?? null, stream: account?.stream ?? null, match }];
     });
     let booked = 0;
-    for (let i = 0; i < ready.length; i += BOOK_BATCH) {
-      await resubmitUnprocessed(ready.slice(i, i + BOOK_BATCH), async (batch) => {
-        try {
-          const out = await ctx.runMutation(internal.stripeBookings.book, { ...who, rows: batch });
-          booked += out.booked;
-          failed.push(...out.failed);
-          return [];
-        } catch (error) {
-          if (!(error instanceof ConvexError) || error.data?.kind !== "stripeBookingRejected") throw error;
-          const { subscriptionId, message } = error.data;
-          const remaining = batch.filter((row) => row.stripeSubscriptionId !== subscriptionId);
-          if (remaining.length === batch.length) throw error;
-          failed.push({ subscriptionId, message });
-          return remaining;
-        }
-      });
+    const wakes = bulkWaker(ctx, who.orgId);
+    try {
+      for (let i = 0; i < ready.length; i += BOOK_BATCH) {
+        await resubmitUnprocessed(ready.slice(i, i + BOOK_BATCH), async (batch) => {
+          try {
+            const out = await wakes.write(() => ctx.runMutation(internal.stripeBookings.book, { ...who, hold: true, rows: batch }));
+            booked += out.booked;
+            failed.push(...out.failed);
+            return [];
+          } catch (error) {
+            if (!(error instanceof ConvexError) || error.data?.kind !== "stripeBookingRejected") throw error;
+            const { subscriptionId, message } = error.data;
+            const remaining = batch.filter((row) => row.stripeSubscriptionId !== subscriptionId);
+            if (remaining.length === batch.length) throw error;
+            failed.push({ subscriptionId, message });
+            return remaining;
+          }
+        });
+      }
+    } finally {
+      await wakes.finish();
     }
     return { booked, companiesCreated, failed };
   },
@@ -381,12 +393,14 @@ async function companyStillMatches(ctx: MutationCtx, orgId: Id<"organizations">,
 /** Insert one closed-won deal per contract through the deal save path, and link the contract to it. */
 export const book = internalMutation({
   args: {
+    hold: v.optional(v.boolean()),
     ...scope,
     rows: v.array(v.object({
       ...subscription, companyId: v.union(v.string(), v.null()), stream: v.union(v.string(), v.null()), match: v.union(companyMatch, v.null()),
     })),
   },
   handler: async (ctx, a) => {
+    if (a.hold) holdWakes(ctx);
     const { prepare } = await bookingPlanner(ctx, a);
     const failed: Array<{ subscriptionId: string; message: string }> = [];
     let booked = 0;

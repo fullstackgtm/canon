@@ -8,6 +8,7 @@
 import { createHash } from "node:crypto";
 import { ConvexError, v } from "convex/values";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
+import { bulkWaker } from "./lib/heldWakes";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { accessTokenForOrg } from "./hubspotActions";
@@ -46,6 +47,7 @@ type PhaseRunner<P = any> = { read(cursor: string | null): Promise<{ page: P; af
 type StepCtx = {
   ctx: ActionCtx; run: Run; client: HubspotImportClient; mappings: FieldMappings | undefined; rc: RecordClient;
   write: <T>(fn: () => Promise<T>) => Promise<T>;
+  held: <T>(fn: () => Promise<T>) => Promise<T>;
   pipelines: () => Promise<HsPipeline[]>;
   /** Stage ids this step already read one by one (labelUnlistedStages). */
   lookedUpStages: Set<string>;
@@ -140,7 +142,7 @@ async function writeHistory(sc: StepCtx, object: "companies" | "contacts" | "dea
   await writeInBatches(facts, {
     size: HISTORY_BATCH, concurrency: WRITE_CONCURRENCY, keyOf: (f) => f.crmId,
     submit: async (rows) => {
-      const out = await sc.write(() => ctx.runMutation(internal.hubspotImport.writeHistory, { orgId: run.orgId, rows }));
+      const out = await sc.held(() => ctx.runMutation(internal.hubspotImport.writeHistory, { hold: true, orgId: run.orgId, rows }));
       written += out.written;
       failed += out.missing.length;
     },
@@ -211,7 +213,7 @@ const companiesRunner = (sc: StepCtx): PhaseRunner<HsRecord[]> => ({
     await writeInBatches(rows, {
       size: PARTY_BATCH, concurrency: WRITE_CONCURRENCY,
       submit: async (left) => {
-        const out = await sc.write(() => ctx.runMutation(internal.hubspot.upsertAccounts, { orgId: run.orgId, accounts: left }));
+        const out = await sc.held(() => ctx.runMutation(internal.hubspot.upsertAccounts, { hold: true, orgId: run.orgId, accounts: left }));
         return left.filter((r) => out.unprocessed.includes(r.crmId));
       },
     });
@@ -242,7 +244,7 @@ const contactsRunner = (sc: StepCtx): PhaseRunner<HsRecord[]> => ({
     await writeInBatches(rows, {
       size: PARTY_BATCH, concurrency: WRITE_CONCURRENCY,
       submit: async (left) => {
-        const out = await sc.write(() => ctx.runMutation(internal.hubspot.upsertContacts, { orgId: run.orgId, contacts: left }));
+        const out = await sc.held(() => ctx.runMutation(internal.hubspot.upsertContacts, { hold: true, orgId: run.orgId, contacts: left }));
         return left.filter((r) => out.unprocessed.includes(r.crmId));
       },
     });
@@ -297,7 +299,7 @@ const dealsRunner = (sc: StepCtx): PhaseRunner<HsRecord[]> => ({
     await writeInBatches(rows, {
       size: DEAL_BATCH, concurrency: WRITE_CONCURRENCY,
       submit: async (batch) => {
-        const out = await sc.write(() => ctx.runMutation(internal.hubspot.upsertDeals, { orgId: run.orgId, deals: batch }));
+        const out = await sc.held(() => ctx.runMutation(internal.hubspot.upsertDeals, { hold: true, orgId: run.orgId, deals: batch }));
         tally.written += out.created + out.updated;
         tally.failed += out.skipped;
       },
@@ -315,7 +317,7 @@ async function writeLinkPage(sc: StepCtx, object: string, links: Link[], failure
   await writeInBatches(links, {
     size: LINK_BATCH, concurrency: WRITE_CONCURRENCY,
     submit: async (batch) => {
-      const out = await sc.write(() => sc.ctx.runMutation(internal.hubspotImport.writeLinks, { orgId: sc.run.orgId, userId: sc.run.startedBy, links: batch }));
+      const out = await sc.held(() => sc.ctx.runMutation(internal.hubspotImport.writeLinks, { hold: true, orgId: sc.run.orgId, userId: sc.run.startedBy, links: batch }));
       written += out.applied;
       for (const f of out.failed) miss(f.ref, f.message);
     },
@@ -487,7 +489,7 @@ const engagementsRunner = (sc: StepCtx, object: Engagement): PhaseRunner<Engagem
       await writeInBatches(rows, {
         size: LINK_BATCH, concurrency: WRITE_CONCURRENCY,
         submit: async (batch) => {
-          const out = await sc.write(() => ctx.runMutation(internal.hubspotImport.writeActivities, { orgId: run.orgId, userId: run.startedBy, rows: batch }));
+          const out = await sc.held(() => ctx.runMutation(internal.hubspotImport.writeActivities, { hold: true, orgId: run.orgId, userId: run.startedBy, rows: batch }));
           written += out.created + out.updated;
           for (const f of out.failed) failures.push({ object, id: f.ref, message: f.message });
         },
@@ -588,11 +590,13 @@ export const step = internalAction({
     const done: Progress[] = [];
     let error: string | undefined;
     let ownersChanged = false;
+    const wakes = bulkWaker(ctx, run.orgId);
+    const write = concurrencyLimit(WRITE_CONCURRENCY);
     try {
       const { client, mappings } = await importClient(ctx, run.orgId);
       let pipelines: Promise<HsPipeline[]> | undefined;
       const sc: StepCtx = {
-        ctx, run, client, mappings, rc: clientFor(ctx), write: concurrencyLimit(WRITE_CONCURRENCY),
+        ctx, run, client, mappings, rc: clientFor(ctx), write, held: (fn) => wakes.write(() => write(fn)),
         pipelines: () => (pipelines ??= client.dealPipelines()),
         lookedUpStages: new Set(),
       };
@@ -618,9 +622,10 @@ export const step = internalAction({
           continue;
         }
         // The links and the engagements look up records earlier phases wrote, so the register must have projected them.
+        await wakes.flush();
         await settle(ctx, sc.rc, run.orgId);
         const lanes = lanesFor(run, stage);
-        const outs = await Promise.all(lanes.map((l) => (l.done ? null : runLane(sc, l.phase as Phase, l.cursor, deadline))));
+        const outs = await mapLimit(lanes, lanes.length, async (l) => l.done ? null : runLane(sc, l.phase as Phase, l.cursor, deadline));
         outs.forEach((lane, i) => {
           if (!lane) return;
           absorb(lane);
@@ -632,6 +637,8 @@ export const step = internalAction({
       }
     } catch (e) {
       error ??= stopMessage(e);
+    } finally {
+      await wakes.finish();
     }
     const sum = sumProgress(done);
     await ctx.runMutation(internal.hubspotImport.advance, {

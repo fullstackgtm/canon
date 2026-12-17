@@ -1,3 +1,4 @@
+import { holdWakes } from "./lib/heldWakes";
 import { ConvexError, v, type Infer } from "convex/values";
 import {
   action,
@@ -666,10 +667,12 @@ export const stampSynced = internalMutation({
 
 export const upsertAccounts = internalMutation({
   args: {
+    hold: v.optional(v.boolean()),
     orgId: v.id("organizations"),
     accounts: v.array(syncAccountRow),
   },
   handler: async (ctx, args) => {
+    if (args.hold) holdWakes(ctx);
     const now = Date.now();
     let synced = 0;
     let created = 0;
@@ -773,10 +776,12 @@ export const prepareContacts = internalMutation({
 
 export const upsertContacts = internalMutation({
   args: {
+    hold: v.optional(v.boolean()),
     orgId: v.id("organizations"),
     contacts: v.array(syncContactRow),
   },
   handler: async (ctx, args) => {
+    if (args.hold) holdWakes(ctx);
     const now = Date.now();
     let synced = 0;
     let created = 0;
@@ -852,6 +857,7 @@ export const prepareDeals = internalMutation({
 
 export const upsertDeals = internalMutation({
   args: {
+    hold: v.optional(v.boolean()),
     orgId: v.id("organizations"),
     instanceUrl: v.string(),
     deals: v.array(syncDealRow),
@@ -859,6 +865,7 @@ export const upsertDeals = internalMutation({
     stampAll: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
+    if (args.hold) holdWakes(ctx);
     const now = Date.now();
     const results = { created: 0, updated: 0, skipped: 0 };
     // The fields this workspace set to always follow Salesforce: part of each deal's fingerprint (lib/hubspotSyncValue.ts dealSyncHash).

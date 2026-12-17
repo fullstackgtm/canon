@@ -5,7 +5,7 @@ import type { MutationCtx } from "../convex/_generated/server";
 import type { Id } from "../convex/_generated/dataModel";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
-const handlers = loadConvex(["csvImports.ts", "stripeBookings.ts", "permissions.ts", "ledgerFeed.ts"], {
+const handlers = loadConvex(["csvImports.ts", "stripeBookings.ts", "permissions.ts", "ledgerFeed.ts", "objects.ts"], {
   "records.ts": real => ({ ...real, clientFor: ({ client }: { client: unknown }) => client }),
 }, { process: { env: {} } });
 const stripe = handlers["stripeBookings.ts"];
@@ -31,13 +31,21 @@ function workspace(linked = true) {
   });
   const invoke = async (ref: unknown, args: unknown) => {
     const [, file, name] = String(ref).split(".");
-    return handlers[file + ".ts"][name].handler(ctx, args);
+    return handlers[file + ".ts"][name].handler({ ...ctx }, args);
   };
   const register = { visible: linked, project: true, wrongStream: false, matched: company };
+  const scheduled = new Map<string, string>();
   const ctx = {
     db, runQuery: invoke, runMutation: invoke,
     auth: { getUserIdentity: async () => ({ subject: "caller", tokenIdentifier: "caller", org_id: "active" }) },
-    scheduler: { runAfter: async () => "scheduled" },
+    scheduler: {
+      runAfter: async (_delay: number, ref: unknown) => {
+        const id = crypto.randomUUID();
+        scheduled.set(id, String(ref));
+        return id;
+      },
+      cancel: async (id: string) => { scheduled.delete(id); },
+    },
     client: {
       mode: "http",
       nudgeProjector: async (_org: string, heads: unknown) => {
@@ -58,11 +66,11 @@ function workspace(linked = true) {
   const approve = (subscriptionIds = ["sub"]) => stripe.approve.handler(ctx, { subscriptionIds });
   const beforeWrite = (change: () => Promise<void>) => {
     ctx.runMutation = async (ref, args) => {
-      await change();
+      if (String(ref).startsWith("internal.stripeBookings.")) await change();
       return invoke(ref, args);
     };
   };
-  return { db, ctx, approve, beforeWrite, register };
+  return { db, ctx, approve, beforeWrite, register, scheduled };
 }
 
 test("a paid Stripe booking checks locked deal fields before creating a company", async () => {
@@ -211,6 +219,25 @@ test("a rejected ledger insert rolls back before the other subscriptions book an
   assert.equal((await approve(["sub", "next"])).booked, 1);
   assert.equal(db.rows("deals").length, 2);
   assert.equal(new Set(db.rows("revenueContracts").map(r => r.dealId)).size, 2);
+});
+
+test("revoking access mid-booking still wakes deal history for the committed batch", async () => {
+  const { db, approve, beforeWrite, scheduled } = workspace();
+  const ids = ["sub"];
+  for (let i = 0; i < 20; i++) {
+    const id = `next-${i}`;
+    ids.push(id);
+    await db.insert("revenueContracts", { ...paid, _id: id, stripeSubscriptionId: id });
+  }
+  const historyPending = () => [...scheduled.values()].includes("internal.dealHistory.step");
+  beforeWrite(async () => {
+    if (!db.rows("deals").length) return;
+    assert.equal(historyPending(), false);
+    await db.patch("member", { isActive: false });
+  });
+  await assert.rejects(approve(ids), /integrations|member/i);
+  assert.equal(db.rows("deals").length, 20);
+  assert.equal(historyPending(), true);
 });
 
 test("a late domain match cannot turn Stripe company creation into an edit, even for an editor", async () => {
