@@ -87,6 +87,9 @@ export function peopleFilterClient(client: RecordClient, accesses: readonly Acce
     async listRegister(ws, object, req) {
       return client.listRegister(ws, object, object === "contact" ? await prepare(ws, req) : req);
     },
+    async aggregateBatch(ws, object, reqs) {
+      return client.aggregateBatch(ws, object, object === "contact" ? await Promise.all(reqs.map((req) => prepare(ws, req))) : reqs);
+    },
     async aggregate(ws, object, req) {
       return client.aggregate(ws, object, object === "contact" ? await prepare(ws, req) : req);
     },

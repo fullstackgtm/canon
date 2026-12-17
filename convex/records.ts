@@ -480,6 +480,11 @@ export function principalClient(ctx: ActionCtx, orgId: string, accesses: readonl
   const base = clientFor(ctx);
   const activityClient: RecordClient = {
     ...base,
+    aggregateBatch(ws, object, reqs) {
+      return object === ACTIVITY_OBJECT
+        ? Promise.all(reqs.map((req) => activityClient.aggregate(ws, object, req)))
+        : base.aggregateBatch(ws, object, reqs);
+    },
     async aggregate(ws, object, req) {
       if (object !== ACTIVITY_OBJECT) return base.aggregate(ws, object, req);
       if (ws !== orgId) throw new ConvexError("An activity report must read its principals' workspace.");

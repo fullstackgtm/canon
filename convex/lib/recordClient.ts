@@ -70,7 +70,7 @@ import { findDuplicates, type DuplicateGroup, type DuplicateObject } from "./obj
 export type RecordClient = {
   checkReadFields?(object: string, fields: readonly string[]): void | Promise<void>;
   mode: "http" | "fake";
-  /** The service's contract version ("1.5.0"), or null when it can't be read. A health gate always probes the live service. */
+  /** Returns the contract version or null. With requireHealthy=false it may be cached for 60s. Write gates needing live health must pass true. */
   contractVersion(requireHealthy?: boolean): Promise<string | null>;
   prepareResearch(body: { sessionId: string; expiresAt: number; records: AccountInput[]; source: string }): Promise<{ total: number }>;
   commitResearch(ws: string, sessionId: string): Promise<{ importedAccounts: number; total: number; done: boolean }>;
@@ -112,6 +112,8 @@ export type RecordClient = {
   listRegister(ws: string, object: RegisterObject, req: ListRequest): Promise<RegisterListResponse>;
   /** A report over one object's live records (service 1.27.0): the list's filters, up to two group keys, up to four measures. Throws ListRequestError on a request it cannot serve. */
   aggregate(ws: string, object: string, req: ActivityAggregateRequest): Promise<AggregateResponse>;
+  /** Up to 20 reports in request order. Service 1.62.0 reads them in one snapshot. */
+  aggregateBatch(ws: string, object: string, reqs: ActivityAggregateRequest[]): Promise<AggregateResponse[]>;
   /** Module reports (1.33.0): a module's changed docs. The fake keeps none: its reports read the docs in Convex. */
   moduleSync(ws: string, body: ModuleSyncRequest): Promise<ModuleSyncResponse>;
   /** A report over one module collection's docs, as the request's scope admits them (convex/lib/modules/reports.ts). */
@@ -529,7 +531,7 @@ export function createFakeRecordClient(opts: {
         });
       })();
   }
-  return {
+  const fake: RecordClient = {
     mode: "fake",
     async prepareResearch() { throw new Error("Research staging requires the record service"); },
     async commitResearch() { throw new Error("Research staging requires the record service"); },
@@ -722,6 +724,7 @@ export function createFakeRecordClient(opts: {
       return { at: now(), upserted: body.upserts.length, deleted: body.deletes.length };
     },
     moduleAggregate: async () => { throw new Error("The fake record client keeps no module docs: a module report reads them in Convex."); },
+    aggregateBatch: (ws, object, reqs) => Promise.all(reqs.map((req) => fake.aggregate(ws, object, req))),
     async aggregate(ws, object, req) {
       if (req.moduleActivities?.length) throw new Error("The fake record client cannot report projected module activities.");
       const source = objects ? await objects.rows(ws, null) : { rows: [], defs: [], heads: {} };
@@ -764,6 +767,7 @@ export function createFakeRecordClient(opts: {
     },
     async nudgeProjector() {},
   };
+  return fake;
 }
 
 /** A fill-only merge: the existing row's non-empty values win, the incoming row fills the gaps. */
@@ -844,6 +848,8 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
   const base = opts.baseUrl.replace(/\/$/, "");
   const versions = opts.fetchImpl ? new Map<string, VersionEntry>() : serviceVersions;
   const remember = (version: string) => versions.set(base, { version, expires: Date.now() + 60_000 });
+  const batchVersion = "1.62.0";
+  const batchUnavailable = new Error("Aggregate batch route unavailable");
   let checking: Promise<string | null> | undefined;
   async function call<T>(path: string, ws: string | null, body: unknown, allow404 = false, signal?: AbortSignal, provision: "ifMissing" | "never" = "ifMissing"): Promise<T | null> {
     const response = await fetchImpl(`${base}${path}`, {
@@ -856,13 +862,18 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
       },
       body: JSON.stringify(body ?? {}),
     });
-    const advertised = response.headers?.get("X-Record-Contract-Version");
-    if (advertised && /^\d+\.\d+\.\d+$/.test(advertised)) remember(advertised);
+    const header = response.headers?.get("X-Record-Contract-Version");
+    const advertised = header && /^\d+\.\d+\.\d+$/.test(header) ? header : null;
+    if (advertised) remember(advertised);
     if (!response.ok) {
       let detail = "";
       try { detail = (await response.text()).slice(0, 300); } catch { /* ignore */ }
+      if (response.status === 404 && path.endsWith("/aggregate-batch") && !atLeastVersion(advertised, batchVersion)) {
+        if (!advertised) versions.delete(base);
+        throw batchUnavailable;
+      }
       // A rolling downgrade can replace the service during the TTL. Retry only these read-only lists.
-      if (response.status === 400 && !advertised && /\/(p|register)\/[^/]+\/list$/.test(path)
+      if (response.status === 400 && !header && /\/(p|register)\/[^/]+\/list$/.test(path)
         && body && typeof body === "object"
         && ((body as ListRequest).fields !== undefined || (body as ListRequest).skipCount !== undefined)) {
         versions.delete(base);
@@ -936,6 +947,22 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
   };
   const groupOrderFor = (order: ActivityAggregateRequest["groupOrder"], version: string | null) =>
     atLeastVersion(version, "1.54.0") ? order : undefined;
+  type AggregateResult = AggregateResponse & Partial<ActivityAggregateReceipt>;
+  const aggregatePath = (object: string) => isRegisterObject(object) ? `/register/${object}/aggregate` : `/p/${encodeURIComponent(object)}/aggregate`;
+  const checkedResult = (req: ActivityAggregateRequest, out: AggregateResult) => {
+    if (req.moduleActivities?.length && canonicalJson(req.moduleActivities) !== canonicalJson(out.moduleActivities ?? null)) throw new Error("Module activity reports need the complete record service 1.44.0 source receipt.");
+    const result = { ...out };
+    delete result.moduleActivities;
+    return result;
+  };
+  const aggregate: RecordClient["aggregate"] = async (ws, object, req) => {
+    const groups = hasFilterGroups(req);
+    const version = groups || req.groupOrder || req.moduleActivities?.length ? await contractVersion() : null;
+    if (groups) checkFilterGroups(version);
+    if (req.moduleActivities?.length && (object !== ACTIVITY_OBJECT || !atLeastVersion(version, "1.44.0"))) throw new Error("Module activity reports need record service 1.44.0 or newer.");
+    const out = await projection<AggregateResult>(aggregatePath(object), ws, { ...req, groupOrder: groupOrderFor(req.groupOrder, version) });
+    return checkedResult(req, out);
+  };
   return {
     mode: "http",
     contractVersion,
@@ -1000,16 +1027,18 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
       if (body.projection && !sameProjection(body.projection, out.projection)) throw new Error("Module reports need record service 1.43.0 with projection receipts.");
       return out;
     },
-    aggregate: async (ws, object, req) => {
-      const groups = hasFilterGroups(req);
-      const version = groups || req.groupOrder || req.moduleActivities?.length ? await contractVersion() : null;
-      if (groups) checkFilterGroups(version);
-      if (req.moduleActivities?.length && (object !== ACTIVITY_OBJECT || !atLeastVersion(version, "1.44.0"))) throw new Error("Module activity reports need record service 1.44.0 or newer.");
-      const out = await projection<AggregateResponse & Partial<ActivityAggregateReceipt>>(isRegisterObject(object) ? `/register/${object}/aggregate` : `/p/${encodeURIComponent(object)}/aggregate`, ws, { ...req, groupOrder: groupOrderFor(req.groupOrder, version) });
-      if (req.moduleActivities?.length && canonicalJson(req.moduleActivities) !== canonicalJson(out.moduleActivities ?? null)) throw new Error("Module activity reports need the complete record service 1.44.0 source receipt.");
-      const result = { ...out };
-      delete result.moduleActivities;
-      return result;
+    aggregate,
+    async aggregateBatch(ws, object, reqs) {
+      const singles = () => Promise.all(reqs.map((req) => aggregate(ws, object, req)));
+      if (reqs.length <= 1 || !atLeastVersion(await contractVersion(), batchVersion)) return singles();
+      try {
+        const { results } = await projection<{ results: AggregateResult[] }>(aggregatePath(object) + "-batch", ws, { queries: reqs });
+        if (results.length !== reqs.length) throw new Error("Incomplete aggregate batch response");
+        return results.map((out, i) => checkedResult(reqs[i], out));
+      } catch (e) {
+        if (e === batchUnavailable) return singles();
+        throw e;
+      }
     },
     matchInbound: async (ws, input) => {
       if (!atLeastVersion(await contractVersion(), "1.42.0")) throw new Error("Inbound matching needs record service 1.42.0 or newer.");

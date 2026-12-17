@@ -28,10 +28,14 @@ export const run = action({
   handler: async (ctx, args): Promise<PacingResult> => {
     const caller = await requireCaller(ctx, { read: true });
     if (args.filter.some((f) => ["closeDate", "createdAt", "isWon"].includes(f.field))) throw new ConvexError("Pacing sets the dates and won deals itself; filter on other fields");
+    const [fyStart, roster] = await Promise.all([
+      ctx.runQuery(internal.targets.fyStart, { orgId: caller.orgId as Id<"organizations"> }),
+      ctx.runQuery(internal.targets.callerRoster, {}),
+    ]);
     return runPacing(callerClient(ctx, caller), caller.orgId, {
       object: "deal", date: args.measure === "booked" ? "closeDate" : "createdAt",
       dateType: args.measure === "booked" ? "date" : "datetime", amount: "amount",
       filter: args.measure === "booked" ? [{ field: "isWon", op: "eq", value: true }] : [],
-    }, args, await ctx.runQuery(internal.targets.fyStart, { orgId: caller.orgId as Id<"organizations"> }), await ctx.runQuery(internal.targets.callerRoster, {}));
+    }, args, fyStart, roster);
   },
 });

@@ -29,6 +29,17 @@ describe("report aggregates", () => {
     return r.json;
   };
 
+  it("returns one empty result per query before projection and on an empty register", async () => {
+    const empty = ctx.client.ws("emptybatch");
+    const queries = [1, 2].map((n) => ({ measures: Array(n).fill({ fn: "count" }) }));
+    for (const path of ["p/deal", "register/account"]) {
+      if (path === "register/account") assert.equal((await empty.post("provision")).status, 200);
+      const batch = await empty.post(path + "/aggregate-batch", { queries });
+      assert.equal(batch.status, 200);
+      assert.deepEqual(batch.json.results, await Promise.all(queries.map(async (q) => (await empty.post(path + "/aggregate", q)).json)));
+    }
+  });
+
   it("groups deals by stage, by their company's industry and by close month, as the list rows add up", async () => {
     assert.equal((await ctx.client.ws(w).post("provision")).status, 200);
     const up = await post("accounts/upsert", {
@@ -43,6 +54,15 @@ describe("report aggregates", () => {
     ledger.set(w, "deal", "d4", { ...deal, name: "Four", stage: "proposal", isClosed: true, closeDate: "2026-04-01" }, 1003);
     ledger.set(w, "deal", "d5", { ...deal, name: "Five", amount: 50_000, isClosed: false, closeDate: "2026-04-15", companyId: "acc_gone" }, 1004);
     assert.equal((await ctx.client.ws(w).post("projector/nudge", { wait: true })).status, 200);
+
+    for (const [path, field] of [["p/deal", "stage"], ["register/account", "industry"]]) {
+      const queries = [{ measures: [{ fn: "count" }] }, { groupBy: [{ field }], measures: [{ fn: "count" }] }];
+      const singles = await Promise.all(queries.map((q) => post(path + "/aggregate", q)));
+      assert.deepEqual(await post(path + "/aggregate-batch", { queries }), { results: singles });
+      for (const invalid of [[], Array(21).fill(queries[0])]) {
+        assert.equal((await ctx.client.ws(w).post(path + "/aggregate-batch", { queries: invalid })).status, 400);
+      }
+    }
 
     const deals = (await post("p/deal/list", { limit: 200 })).rows as ListRow[];
     const accounts = (await post("register/account/list", { limit: 200 })).rows as ListRow[];

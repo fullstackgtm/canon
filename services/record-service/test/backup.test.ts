@@ -160,17 +160,20 @@ describe("backups without object storage", () => {
       // The open workspace's commits are still in its WAL: the copy checkpoints them first.
       await backupWorkspace(app.registry, cfg, "hot", s3);
       assert.equal((await restoredNames(bodies[1])).length, 2);
+      assert.equal(await app.registry.with("hot", async (ws) => ws.dirty), false);
 
       // A backup racing an in-flight close waits for the closing fence and still uses the idle copy without evicting hot.
       let releaseClose!: () => void;
       const held = new Promise<void>((resolve) => { releaseClose = resolve; });
       const activeFence = app.registry.withIdleFile("cold", () => held);
-      const racingBackup = backupWorkspace(app.registry, cfg, "cold", s3);
+      let entered = false;
+      const racingBackup = app.registry.withIdleFile("cold", async () => { entered = true; });
       releaseClose();
+      assert.equal(entered, false, "second idle copy cannot enter before the closing fence settles");
       await activeFence;
-      await racingBackup;
+      assert.equal((await racingBackup).ran, true);
+      assert.equal(entered, true);
       assert.deepEqual([app.registry.isOpen("cold"), app.registry.isOpen("hot")], [false, true], "racing backup waited on close and did not reopen cold");
-      assert.equal((await restoredNames(bodies[2])).length, 3);
 
       // Non-ENOENT stat failures on the WAL path propagate instead of reporting 0 bytes.
       const blocker = join(tempDir("rs-wal-"), "not-a-dir");

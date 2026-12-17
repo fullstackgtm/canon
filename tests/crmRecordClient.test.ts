@@ -17,6 +17,44 @@ import { scopedRecordClient } from "../convex/lib/scopedRecordClient.ts";
 
 const fixtureUrl = new URL("./fixtures/pdl-sample.json", import.meta.url);
 
+test("aggregate batches negotiate both routes and retry only a missing older route", async () => {
+  const result = { groups: [], subtotals: [], total: [0], rows: 0, truncated: false, projectedThrough: {} };
+  const req = { measures: [{ fn: "count" as const }] };
+  for (const object of ["account", "deal"]) {
+    const path = object === "account" ? "register/account" : "p/deal";
+    for (const version of [null, "1.61.0", "1.62.0"]) {
+      const calls: string[] = [];
+      let missing: string | null | undefined;
+      const client = createHttpRecordClient({ baseUrl: "https://rs.test", token: "fixture", fetchImpl: async (url, init) => {
+        if (String(url).endsWith("/healthz")) return Response.json({ version });
+        calls.push(String(url).split("/workspaces/ws/")[1]);
+        if (String(url).endsWith("-batch")) {
+          assert.deepEqual(JSON.parse(String(init?.body)), { queries: [req, req] });
+          if (missing !== undefined) return new Response(null, { status: 404, headers: missing ? { "X-Record-Contract-Version": missing } : {} });
+          return Response.json({ results: [result, result] });
+        }
+        return Response.json(result);
+      } });
+      const read = () => client.aggregateBatch("ws", object, [req, req]);
+      const singles = [path + "/aggregate", path + "/aggregate"];
+      assert.deepEqual(await read(), [result, result]);
+      assert.deepEqual(calls.splice(0), version === "1.62.0" ? [path + "/aggregate-batch"] : singles);
+      if (version !== "1.62.0") continue;
+      missing = "1.62.0";
+      await assert.rejects(read(), /HTTP 404/);
+      assert.deepEqual(calls.splice(0), [path + "/aggregate-batch"]);
+      missing = null;
+      assert.deepEqual(await read(), [result, result]);
+      assert.deepEqual(calls.splice(0), [path + "/aggregate-batch", ...singles]);
+      missing = "1.61.0";
+      assert.deepEqual(await read(), [result, result]);
+      assert.deepEqual(calls.splice(0), [path + "/aggregate-batch", ...singles]);
+      await read();
+      assert.deepEqual(calls, singles);
+    }
+  }
+});
+
 test("aggregate ordering falls back to key order on older or unavailable service contracts", async (t) => {
   t.mock.timers.enable({ apis: ["Date"] });
   const result = { groups: [], subtotals: [], total: [0], rows: 0, truncated: false, projectedThrough: {} };

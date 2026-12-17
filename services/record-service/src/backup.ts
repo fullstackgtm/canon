@@ -54,6 +54,7 @@ export async function backupWorkspace(reg: Registry, cfg: BackupConfig, wsId: st
             return await ws.write(async (c) => {
               // Holding the writer, an empty WAL means the file already holds every commit.
               if (walBytes(ws.path) > 0) await c.run("CHECKPOINT");
+              ws.dirty = false;
               await copyFile(ws.path, tmp);
             }, "raw");
           } catch (e) {
