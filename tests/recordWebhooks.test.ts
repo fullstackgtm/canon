@@ -169,3 +169,74 @@ test("recordWebhooks.deliver routes through the DNS-pinned Node action instead o
   assert.equal(ssrf.ok, false);
   if (!ssrf.ok) assert.equal(ssrf.retry, false);
 });
+
+test("bulk fanout drains bounded groups across ledger pages without losing or duplicating deliveries", async () => {
+  const rw = loadConvex(["recordWebhooks.ts"], {
+    "lib/tokenHelpers.ts": (real) => ({ ...real, decryptFromStorage: async () => "whsec_test" }),
+  })["recordWebhooks.ts"];
+  const orgId = "org1";
+  const db = memoryDb({
+    users: [{ _id: "admin", orgId, role: "admin", isActive: true }],
+    recordWebhookEndpoints: [{ _id: "ep", orgId, createdBy: "admin", enabled: true, cursors: {}, url: "https://hooks.example.com/x", secret: "enc", events: ["record.created"], objects: [] }],
+    ledgerEntries: Array.from({ length: 57 }, (_, i) => ({
+      ...entry(i + 1, 1, assertBody("accepted", "Acme")), _id: "row" + i, orgId, streamId: "lead" + i,
+    })),
+  });
+  const queue: { name: string; args: unknown }[] = [];
+  const nameOf = (ref: unknown) => String(ref).split(".").pop()!;
+  const scheduler = { runAfter: async (_delay: number, ref: unknown, args: unknown) => queue.push({ name: nameOf(ref), args }) };
+  let posts = 0;
+  const ctx = {
+    db, scheduler,
+    runMutation: (ref: unknown, args: unknown) => rw[nameOf(ref)].handler({ db, scheduler }, args),
+    runAction: async () => { posts++; return { ok: true, status: 200 }; },
+  };
+  await rw.fanout.handler(ctx, { orgId });
+  while (queue.length) {
+    assert.equal(queue.length, 1);
+    const { name, args } = queue.shift()!;
+    const before = posts;
+    await rw[name].handler(ctx, args);
+    assert.ok(posts - before <= 8);
+  }
+  assert.equal(posts, 57);
+  const rows = db.rows("recordWebhookDeliveries");
+  assert.equal(new Set(rows.map((row) => row.seq)).size, 57);
+  assert.ok(rows.every((row) => row.status === "delivered" && row.attempts === 1));
+});
+
+test("a rejected claim in a bounded delivery batch still settles siblings and schedules rest + continueOrg", async () => {
+  const rw = loadConvex(["recordWebhooks.ts"], {
+    "lib/tokenHelpers.ts": (real) => ({ ...real, decryptFromStorage: async () => "whsec_test" }),
+  })["recordWebhooks.ts"];
+  const orgId = "org1";
+  const db = memoryDb({
+    recordWebhookEndpoints: [{ _id: "ep", orgId, createdBy: "admin", enabled: true, cursors: {}, url: "https://hooks.example.com/x", secret: "enc", events: ["record.created"], objects: [] }],
+    recordWebhookDeliveries: Array.from({ length: 9 }, (_, i) => ({
+      _id: `d${i}`, orgId, endpointId: "ep", event: "record.created", object: "lead", recordId: `r${i}`, shard: 0, seq: i + 1,
+      payload: "{}", status: "pending", attempts: 0, nextAttemptAt: 0, createdAt: 0,
+    })),
+  });
+  const scheduled: { name: string; args: Record<string, unknown> }[] = [];
+  const nameOf = (ref: unknown) => String(ref).split(".").pop()!;
+  const scheduler = { runAfter: async (_d: number, ref: unknown, args: Record<string, unknown>) => scheduled.push({ name: nameOf(ref), args }) };
+  let failedOnce = false;
+  const ctx = {
+    db, scheduler,
+    runMutation: async (ref: unknown, args: { deliveryId?: string }) => {
+      if (nameOf(ref) === "claim" && args.deliveryId === "d0" && !failedOnce) {
+        failedOnce = true;
+        throw new Error("transient OCC");
+      }
+      return rw[nameOf(ref)].handler({ db, scheduler }, args);
+    },
+    runAction: async () => ({ ok: true, status: 200 }),
+  };
+  await rw.deliver.handler(ctx, { deliveryId: "d0", remaining: ["d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8"], continueOrg: orgId });
+  assert.equal((await db.get("d0"))?.status, "pending");
+  for (let i = 1; i <= 7; i++) assert.equal((await db.get(`d${i}`))?.status, "delivered");
+  assert.equal(scheduled.length, 1);
+  assert.equal(scheduled[0].name, "deliver");
+  assert.equal(scheduled[0].args.deliveryId, "d8");
+  assert.equal(scheduled[0].args.continueOrg, orgId);
+});

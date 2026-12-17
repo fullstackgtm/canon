@@ -547,3 +547,41 @@ describe("projector with a configured ledger source", () => {
     }
   });
 });
+
+describe("projector catch-ups of closed workspaces", () => {
+  it("leaves a closed, caught-up workspace closed, and opens it once the ledger or its definitions move", async () => {
+    const ledger = new FakeLedger();
+    const sourceUrl = await ledger.listen();
+    // One open workspace at a time: opening one evicts the other.
+    const { app, client } = await startApp({ maxOpen: 1, projector: { sourceUrl, pollMs: 0, pageSize: 50, rebuildChunk: 50 } });
+    const nudge = (ws: string) => client.ws(ws).post("projector/nudge", { wait: true });
+    const leads = (ws: string) => app.registry.with(ws, (w) => w.read((c) => all(c, `SELECT id FROM p_lead ORDER BY id`)));
+    try {
+      ledger.set("idle-a", "lead", "lead-1", { lastName: "One", company: "A" }, 1000);
+      assert.equal((await nudge("idle-a")).status, 200);
+      assert.equal((await client.ws("idle-b").post("provision")).status, 200);
+      assert.deepEqual([app.registry.isOpen("idle-a"), app.registry.isOpen("idle-b")], [false, true]);
+
+      // Nothing new on the ledger: the catch-up answers without reopening idle-a, so idle-b keeps its slot.
+      assert.equal((await nudge("idle-a")).status, 200);
+      assert.deepEqual([app.registry.isOpen("idle-a"), app.registry.isOpen("idle-b")], [false, true]);
+
+      // A new entry is pulled.
+      ledger.set("idle-a", "lead", "lead-2", { lastName: "Two", company: "A" }, 1100);
+      assert.equal((await nudge("idle-a")).status, 200);
+      assert.deepEqual((await leads("idle-a")).map((r) => r.id), ["lead-1", "lead-2"]);
+
+      // A definition change alone (no new entry) is applied too.
+      await client.ws("idle-b").post("provision");
+      assert.equal(app.registry.isOpen("idle-a"), false);
+      ledger.extensions.set("idle-a", { lead: { registryVersion: 1, customFields: [{ fieldId: "cf_tier", apiName: "custom.tier", label: "Tier", type: "picklist", options: TIER } as never] } });
+      assert.equal((await nudge("idle-a")).status, 200);
+      assert.equal(app.registry.isOpen("idle-a"), true);
+      const cols = await app.registry.with("idle-a", (w) => w.read((c) => all(c, `SELECT column_name FROM information_schema.columns WHERE table_name LIKE 'p_lead__b%' AND column_name = 'c_cf_tier'`)));
+      assert.equal(cols.length, 1);
+    } finally {
+      await app.shutdown();
+      await ledger.close();
+    }
+  });
+});

@@ -43,9 +43,13 @@ describe("ICP gates (contract 1.14.0)", () => {
       assert.equal(applied.status, 200);
       assert.equal(applied.json.created, 1);
       const rows = (await ws.post("accounts/list", { limit: 10 })).json.rows;
-      assert.ok(rows.filter((r: any) => r.domain !== "nosize.example.com").every((r: any) => r.fit === 100 && r.icpIds.join() === "saas"));
-      const untouched = rows.find((r: any) => r.domain === "nosize.example.com");
-      assert.deepEqual([untouched.fit, untouched.icpIds], [7, ["stale"]]);
+      // A new company and one whose scored fields changed are refit; an owner-only change, like an untouched row,
+      // leaves the stored score alone (only a scoring input or a rescore changes it).
+      assert.ok(rows.filter((r: any) => ["mixed.example.com", "new.example.com"].includes(r.domain)).every((r: any) => r.fit === 100 && r.icpIds.join() === "saas"));
+      for (const domain of ["nosize.example.com", "saas.example.com"]) {
+        const kept = rows.find((r: any) => r.domain === domain);
+        assert.deepEqual([kept.fit, kept.icpIds], [7, ["stale"]], domain);
+      }
       const first = rows.find((r: any) => r.domain === "saas.example.com");
       assert.equal(first.ownerId, "rep");
       assert.equal(first.version, 2);
@@ -229,6 +233,9 @@ describe("ICP buyers (contract 1.30.0)", () => {
       await ws.post("contacts/upsert", { records: [{ accountDomain: "empty.example.com", fullName: "Di", title: "Head of Sales", email: "di@x.io" }], source: "t", idempotencyKey: "c3" });
       const moved = await fits();
       assert.deepEqual([moved["sales.example.com"], moved["empty.example.com"]], [[], ["saas"]]);
+      // A title change alone decides it too: the refit skips only people whose title and company stayed.
+      await ws.post("contacts/upsert", { records: [{ accountDomain: "empty.example.com", fullName: "Di", title: "Sales Intern", email: "di@x.io" }], source: "t", idempotencyKey: "c4" });
+      assert.deepEqual((await fits())["empty.example.com"], []);
     } finally {
       await app.shutdown();
     }

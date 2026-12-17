@@ -1,3 +1,4 @@
+import { fnv1a32 } from "../engine/src/portable/hash.ts";
 import { internalAction } from "./_generated/server";
 
 import { internal } from "./_generated/api";
@@ -32,18 +33,19 @@ export const runScheduledSyncs = internalAction({
       // Each sync is its own scheduled action: one org's slow or failing sync
       // neither eats this cron's time limit nor stops the orgs after it.
       for (const integration of page.due) {
+        const delay = fnv1a32(integration.orgId) % 120_000;
         if (integration.provider === "hubspot") {
-          await ctx.scheduler.runAfter(0, internal.hubspotActions.syncAllInternal, {
+          await ctx.scheduler.runAfter(delay, internal.hubspotActions.syncAllInternal, {
             orgId: integration.orgId,
             trigger: "scheduled",
           });
         } else if (integration.provider === "salesforce") {
-          await ctx.scheduler.runAfter(0, internal.salesforceActions.syncAllInternal, {
+          await ctx.scheduler.runAfter(delay, internal.salesforceActions.syncAllInternal, {
             orgId: integration.orgId,
             trigger: "scheduled",
           });
         } else {
-          await ctx.scheduler.runAfter(0, internal.callProviderActions.syncProviderInternal, {
+          await ctx.scheduler.runAfter(delay, internal.callProviderActions.syncProviderInternal, {
             orgId: integration.orgId,
             provider: integration.provider,
             trigger: "scheduled",

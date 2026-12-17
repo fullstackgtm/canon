@@ -181,6 +181,10 @@ export async function writeBackRegister(
   const spec = SPECS[object];
   const written = new Map<string, string>();
   const refit: string[] = [];
+  // Contacts whose buyer inputs (title, deletedAt; gateBuyers) changed here, and each written contact's company
+  // as this loop left it: linking below may still move it.
+  const buyerChanged = new Set<string>();
+  const accountAt = new Map<string, string>();
   // Domains an account row took here: the contacts waiting for them link once the loop is done.
   const domains: string[] = [];
   for (const st of states) {
@@ -230,6 +234,7 @@ export async function writeBackRegister(
       }
       if (object === "account") refit.push(id);
       if (object === "account" && byColumn.get("domain")) domains.push(byColumn.get("domain") as string);
+      if (object === "contact") buyerChanged.add(id);
       written.set(st.streamId, id);
       continue;
     }
@@ -321,13 +326,30 @@ export async function writeBackRegister(
     }
     await c.run(`UPDATE ${spec.table} SET ${sets.join(", ")} WHERE id = $id`, params as never);
     if (object === "account" && changed.includes("domain")) await c.run(`DELETE FROM register_pending WHERE stream = $s`, { s: st.streamId });
-    if (object === "account" && changed.includes("domain") && byColumn.get("domain")) domains.push(byColumn.get("domain") as string);
+    if (object === "account" && changed.includes("domain") && byColumn.get("domain")) {
+      domains.push(byColumn.get("domain") as string);
+      // Domain changes can link waiting buyer contacts below, so refit this account too.
+      refit.push(id);
+    }
+    if (object === "contact") {
+      accountAt.set(id, String(row.accountId ?? ""));
+      const deletedBefore = row.deletedAt == null ? null : Number(row.deletedAt);
+      if (changed.includes("title") || deletedBefore !== deletedAt) buyerChanged.add(id);
+    }
     written.set(st.streamId, id);
   }
   if (object === "contact") {
     await applyPrimaryAssociations(c, [...written.values()], now);
     await linkContactsByDomain(c, now, { contactIds: [...written.values()] });
-    await refitAccountsOfContacts(c, [...written.values()]);
+    // A company these steps moved a person to can gain a buyer (the edge write-back refits the one they left).
+    const ids = [...written.values()];
+    if (ids.length) {
+      for (const r of await all(c, `SELECT id, accountId FROM contacts WHERE id IN (${ids.map(lit).join(", ")})`)) {
+        const id = String(r.id);
+        if (accountAt.has(id) && accountAt.get(id) !== String(r.accountId ?? "")) buyerChanged.add(id);
+      }
+    }
+    await refitAccountsOfContacts(c, [...buyerChanged]);
   }
   else await linkContactsByDomain(c, now, { domains });
   if (object === "account") await retryPendingDomains(c, now, refit);

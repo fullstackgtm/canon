@@ -20,6 +20,7 @@
 // - Runs for one workspace are serialized; nudges that arrive while one is
 //   queued merge into it. stop() refuses new runs and cuts running ones off at
 //   the next page or chunk; a later catch-up resumes from the committed cursors.
+import { createHash } from "node:crypto";
 import { fold, type FoldState, type LedgerEntry } from "./core/objects/fold.ts";
 import { ASSOCIATION_OBJECT, indexObjectDef, plainObjectDef, type ObjectDef, type ResolvedObjectDef } from "./core/objects/registry.ts";
 import { writeBackAssociations } from "./associations.ts";
@@ -179,6 +180,17 @@ export class Projector {
   private stopping = false;
   /** Workspaces being removed: their runs stop and new ones are refused. */
   private readonly paused = new Set<string>();
+  /**
+   * Per workspace, what its last completed catch-up left: the shard cursors it
+   * committed and a hash of the definitions it applied. A catch-up of a closed
+   * workspace whose target heads are all at or below those cursors, with the
+   * same definitions, has nothing to do, so it does not open the workspace
+   * (which would evict another from the registry). The file cannot have changed
+   * meanwhile: migrations run when this process first opens it, before any
+   * catch-up is remembered, and only the projector writes cursors and builds. Dropped when a run starts, so a run cut off partway
+   * never vouches for a file it left half-changed.
+   */
+  private readonly projected = new Map<string, { through: Heads; defs: string }>();
 
   constructor(registry: Registry, source: LedgerSource | null, opts: Partial<ProjectorOptions> = {}) {
     this.registry = registry;
@@ -201,6 +213,16 @@ export class Projector {
     }
     activity.at = now;
     return activity;
+  }
+
+  /**
+   * Every shard's cursor as the workspace's last completed catch-up left it,
+   * while the workspace is closed (nothing can have moved them since), else null.
+   */
+  knownThrough(ws: string): Heads | null {
+    const known = this.projected.get(ws);
+    if (!known || this.registry.isOpen(ws)) return null;
+    return Object.fromEntries(Array.from({ length: SHARDS }, (_, s) => [String(s), known.through[String(s)] ?? 0]));
   }
 
   /** Share one bounded wait for missed nudges before readers open their snapshots. */
@@ -266,6 +288,7 @@ export class Projector {
   /** Rebuild one object from the mirror into new tables and swap its view, even if its columns did not change. */
   rebuild(ws: string, object: string): Promise<{ build: number; rows: number }> {
     return this.serial(ws, () => this.registry.with(ws, async (w) => {
+      this.projected.delete(ws);
       const current = (await loadBuilds(w)).get(object);
       if (!current) throw new HttpError(404, `no projection of ${object}`);
       const build = await this.rebuildObject(w, current.def, { force: true });
@@ -311,6 +334,7 @@ export class Projector {
   async withoutRuns<T>(ws: string, fn: () => Promise<T>): Promise<T> {
     this.paused.add(ws);
     try {
+      this.projected.delete(ws);
       this.queued.delete(ws);
       this.active.delete(ws);
       for (let tail = this.chains.get(ws); tail; tail = this.chains.get(ws)) {
@@ -319,6 +343,7 @@ export class Projector {
       }
       return await fn();
     } finally {
+      this.projected.delete(ws);
       this.paused.delete(ws);
     }
   }
@@ -329,6 +354,14 @@ export class Projector {
     const current = await source.heads(ws);
     this.checkStopping(ws);
     const target = heads === "all" ? current.heads : heads;
+    const defs = defsHash(current.defs);
+    const known = this.projected.get(ws);
+    // Only a closed workspace is skipped: opening it would evict another, while an open one costs a few reads.
+    if (known && known.defs === defs && !this.registry.isOpen(ws) && Object.entries(target).every(([s, seq]) => seq <= (known.through[s] ?? 0))) {
+      metrics.projectorIdleSkips.inc();
+      return;
+    }
+    this.projected.delete(ws);
     await this.registry.with(ws, async (w) => {
       const builds = await this.ensureDefs(w, current.defs, await loadBuilds(w));
       const cursors = await readCursors(w);
@@ -336,6 +369,7 @@ export class Projector {
         const after = cursors[String(shard)] ?? 0;
         if ((target[String(shard)] ?? 0) > after) await this.pullShard(w, shard, after, builds);
       }
+      this.projected.set(ws, { through: await readCursors(w), defs });
     }, true);
     metrics.projectorCatchUpMs.observe(performance.now() - t0);
   }
@@ -581,6 +615,9 @@ export class Projector {
     return b;
   }
 }
+
+/** What decides how a workspace's objects are projected, as `ensureDefs` reads it: the definitions, in order. */
+const defsHash = (defs: readonly ObjectDef[]) => createHash("sha256").update(JSON.stringify(defs)).digest("hex");
 
 const mirrorKey = (e: { streamId: string; version: number }) => `${e.streamId}@${e.version}`;
 

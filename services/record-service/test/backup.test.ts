@@ -3,10 +3,14 @@
 // Skips (loudly) when docker is unavailable.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
+import { DuckDBInstance } from "@duckdb/node-api";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { CreateBucketCommand } from "@aws-sdk/client-s3";
 import { backupWorkspace, latestBackupKey, restoreBackup, s3For, type BackupConfig } from "../src/backup.ts";
+import { walBytes } from "../src/registry.ts";
 import { createApp } from "../src/app.ts";
 import { client, fixtureAccounts, startApp, tempDir, testConfig } from "./helpers.ts";
 
@@ -111,5 +115,69 @@ describe("backups", { skip: !available }, () => {
     }
     const missing = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", script, "nobackups"], { env });
     assert.equal(missing.status, 1);
+  });
+});
+
+describe("backups without object storage", () => {
+  /** An S3 stand-in that keeps each uploaded body. */
+  const fakeS3 = () => {
+    const bodies: Buffer[] = [];
+    const s3 = { send: async (cmd: { input: { Body: NodeJS.ReadableStream } }) => {
+      const chunks: Buffer[] = [];
+      for await (const ch of cmd.input.Body) chunks.push(Buffer.from(ch as Buffer));
+      bodies.push(Buffer.concat(chunks));
+      return {};
+    } };
+    return { bodies, s3: s3 as unknown as ReturnType<typeof s3For> };
+  };
+  const cfg: BackupConfig = { endpoint: "http://unused", bucket: "b", accessKeyId: "k", secretAccessKey: "s", region: "auto", prefix: "p/" };
+  const restoredNames = async (gz: Buffer) => {
+    const dir = tempDir("rs-restore-");
+    writeFileSync(join(dir, "copy.duckdb"), gunzipSync(gz));
+    const inst = await DuckDBInstance.create(join(dir, "copy.duckdb"));
+    try {
+      const c = await inst.connect();
+      return (await c.runAndReadAll("SELECT name FROM accounts ORDER BY name")).getRowObjectsJS().map((r) => String(r.name));
+    } finally {
+      inst.closeSync();
+    }
+  };
+
+  it("copies a closed workspace from disk without opening it or evicting an open one, and an open one under its writer", async () => {
+    const { app, client: c } = await startApp({ maxOpen: 1 });
+    try {
+      await c.ws("cold").post("provision");
+      await c.ws("cold").post("accounts/upsert", { records: fixtureAccounts(3), source: "t", idempotencyKey: "k" });
+      await c.ws("hot").post("provision");
+      await c.ws("hot").post("accounts/upsert", { records: fixtureAccounts(2, 1), source: "t", idempotencyKey: "k" });
+      assert.deepEqual([app.registry.isOpen("cold"), app.registry.isOpen("hot")], [false, true]);
+
+      const { bodies, s3 } = fakeS3();
+      await backupWorkspace(app.registry, cfg, "cold", s3);
+      assert.deepEqual([app.registry.isOpen("cold"), app.registry.isOpen("hot")], [false, true], "the backup opened nothing");
+      assert.equal((await restoredNames(bodies[0])).length, 3);
+
+      // The open workspace's commits are still in its WAL: the copy checkpoints them first.
+      await backupWorkspace(app.registry, cfg, "hot", s3);
+      assert.equal((await restoredNames(bodies[1])).length, 2);
+
+      // A backup racing an in-flight close waits for the closing fence and still uses the idle copy without evicting hot.
+      let releaseClose!: () => void;
+      const held = new Promise<void>((resolve) => { releaseClose = resolve; });
+      const activeFence = app.registry.withIdleFile("cold", () => held);
+      const racingBackup = backupWorkspace(app.registry, cfg, "cold", s3);
+      releaseClose();
+      await activeFence;
+      await racingBackup;
+      assert.deepEqual([app.registry.isOpen("cold"), app.registry.isOpen("hot")], [false, true], "racing backup waited on close and did not reopen cold");
+      assert.equal((await restoredNames(bodies[2])).length, 3);
+
+      // Non-ENOENT stat failures on the WAL path propagate instead of reporting 0 bytes.
+      const blocker = join(tempDir("rs-wal-"), "not-a-dir");
+      writeFileSync(blocker, "x");
+      assert.throws(() => walBytes(join(blocker, "ws.duckdb")), (err: NodeJS.ErrnoException) => err.code === "ENOTDIR");
+    } finally {
+      await app.shutdown();
+    }
   });
 });
