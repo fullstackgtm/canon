@@ -480,6 +480,7 @@ export function principalClient(ctx: ActionCtx, orgId: string, accesses: readonl
   const base = clientFor(ctx);
   const activityClient: RecordClient = {
     ...base,
+    listBatch: (ws, queries) => base.listBatch(ws, queries),
     aggregateBatch(ws, object, reqs) {
       return object === ACTIVITY_OBJECT
         ? Promise.all(reqs.map((req) => activityClient.aggregate(ws, object, req)))

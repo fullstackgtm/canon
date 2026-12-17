@@ -4,8 +4,8 @@
 // ranges, exclusions, and AI-field answers in `custom`; person criteria read contacts' titles through titles.ts.
 import type { IcpTreeCountsBody, IcpTreeCountsResult, IcpTreeNode, TerritoryTreeBody } from "./contract.ts";
 import { HttpError } from "./errors.ts";
-import { countTerritoryTree, territoryTreeProblem, type TerritoryAccountRow, type TerritoryTreeResult } from "./territoryTree.ts";
-import { all, lit, type Params } from "./db.ts";
+import { countTerritoryTree, territoryTreeProblem, type OwnerCount, type TerritoryAccountRow, type TerritoryTreeResult } from "./territoryTree.ts";
+import { all, lit, one, type Params } from "./db.ts";
 import { industryFilterKeys, industryKeySql } from "./core/kernel/industries.ts";
 import { DEPARTMENT, SENIORITY, classifyTitleSql } from "./core/kernel/titles.ts";
 import type { Workspace } from "./workspace.ts";
@@ -128,19 +128,91 @@ export async function icpTreeCounts(ws: Workspace, body: IcpTreeCountsBody): Pro
   return { nodes: body.nodes.map((node, i) => ({ id: node.id, accounts: n(`a${i}`), people: node.person ? n(`q${i}`) : 0 })), overlaps };
 }
 
-/** The most accounts a territory tree reads into memory. */
+/** The most visible accounts a territory tree may scan. */
 export const TERRITORY_SCAN_MAX = 500_000;
 
 /**
  * A territory tree's counts (contract 1.37.0, territoryTree.ts): the live accounts in scope read once, then counted in
  * memory, where precedence and named accounts are a walk rather than a query per node.
  */
-export async function territoryTreeCounts(ws: Workspace, body: TerritoryTreeBody): Promise<TerritoryTreeResult> {
+export async function territoryTreeCounts(ws: Workspace, body: TerritoryTreeBody, scanMax = TERRITORY_SCAN_MAX): Promise<TerritoryTreeResult> {
   const problem = territoryTreeProblem(body);
   if (problem) throw new HttpError(400, problem);
   const params: Params = {};
-  const sql = `SELECT a.id, a.name, a.updatedAt, a.domain, a.industry, a.country, a.employees, nullif(a.ownerId, '') AS ownerId, a.icpIds, a.city, a.annualRevenue FROM accounts a WHERE a.deletedAt IS NULL${body.accountScope ? ` AND ${scopeSql(body.accountScope, params, "a.ownerId", "as")}` : ""} LIMIT ${TERRITORY_SCAN_MAX + 1}`;
-  const rows = await ws.read(async (c) => (await all(c, sql, params)) as unknown as TerritoryAccountRow[]);
-  if (rows.length > TERRITORY_SCAN_MAX) throw new HttpError(422, `a territory tree counts at most ${TERRITORY_SCAN_MAX} accounts in memory; narrow the account scope`);
-  return countTerritoryTree(rows.map((r) => ({ ...r, updatedAt: r.updatedAt == null ? null : Number(r.updatedAt), employees: r.employees == null ? null : Number(r.employees), annualRevenue: r.annualRevenue == null ? null : Number(r.annualRevenue), icpIds: Array.isArray(r.icpIds) ? r.icpIds : [] })), body);
+  const where = `a.deletedAt IS NULL${body.accountScope ? ` AND ${scopeSql(body.accountScope, params, "a.ownerId", "as")}` : ""}`;
+  const sql = `SELECT a.id, a.name, a.updatedAt, a.domain, a.industry, a.country, a.employees, nullif(a.ownerId, '') AS ownerId, a.icpIds, a.city, a.annualRevenue FROM accounts a WHERE ${where} LIMIT ${scanMax + 1}`;
+  return ws.snapshot(async (c) => {
+    const countRow = await one(c, `SELECT count(*) AS n FROM accounts a WHERE ${where}`, params);
+    if (Number(countRow?.n ?? 0) > scanMax) {
+      throw new HttpError(422, `a territory tree counts at most ${scanMax} accounts in memory; narrow the account scope`);
+    }
+    // Keep precedence, pinning and sibling overlaps in the shared evaluator.
+    // Each account is independent. Only output groups and the best K moves
+    // survive a DuckDB vector, even for a half-million-account workspace.
+    const total = countTerritoryTree([], body);
+    const cells = new Map<string, NonNullable<TerritoryTreeResult["cells"]>[number]>();
+    const summaries = new Map<string, NonNullable<TerritoryTreeResult["moveSummary"]>[number]>();
+    let scanned = 0;
+    const stream = await c.stream(sql, params);
+    for await (const chunk of stream.yieldRowObjectJs()) {
+      scanned += chunk.length;
+      if (scanned > scanMax) throw new HttpError(422, `a territory tree counts at most ${scanMax} accounts in memory; narrow the account scope`);
+      const rows = (chunk as unknown as TerritoryAccountRow[]).map((r) => ({
+        ...r, updatedAt: r.updatedAt == null ? null : Number(r.updatedAt),
+        employees: r.employees == null ? null : Number(r.employees),
+        annualRevenue: r.annualRevenue == null ? null : Number(r.annualRevenue),
+        icpIds: Array.isArray(r.icpIds) ? r.icpIds : [],
+      }));
+      const part = countTerritoryTree(rows, body);
+      total.uncovered += part.uncovered;
+      part.nodes.forEach((n, i) => {
+        const node = total.nodes[i];
+        node.accounts += n.accounts;
+        node.icp += n.icp;
+        if (n.owners) node.owners = mergeOwners(node.owners!, n.owners);
+      });
+      part.overlaps.forEach((pair, i) => { total.overlaps[i].accounts += pair.accounts; });
+      if (body.assign) {
+        const ids = new Set(rows.map((r) => r.id));
+        for (const id of body.assign) if (ids.has(id)) total.assigned![id] = part.assigned![id];
+      }
+      if (body.assignDomains) {
+        // A later occurrence of a domain wins even if its account is uncovered.
+        const domains = new Set(rows.map((r) => r.domain?.toLowerCase()).filter(Boolean));
+        for (const d of body.assignDomains) if (domains.has(d.toLowerCase())) total.assignedDomains![d] = part.assignedDomains![d];
+      }
+      if (body.cells) {
+        total.pinnedToCellNode! += part.pinnedToCellNode!;
+        for (const cell of part.cells!) {
+          const key = JSON.stringify(body.cells.by.map((d) => cell.key[d]));
+          const prev = cells.get(key);
+          if (!prev) cells.set(key, cell);
+          else {
+            prev.accounts += cell.accounts;
+            prev.owners = mergeOwners(prev.owners, cell.owners);
+          }
+        }
+      }
+      if (body.moves) {
+        total.movesTotal! += part.movesTotal!;
+        total.moves = total.moves!.concat(part.moves!).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)).slice(0, body.moves.limit);
+        for (const m of part.moveSummary!) {
+          const key = `${m.from}>${m.to}`;
+          const prev = summaries.get(key);
+          if (prev) prev.accounts += m.accounts;
+          else summaries.set(key, m);
+        }
+      }
+    }
+    if (body.cells) total.cells = [...cells].sort(([a], [b]) => a.localeCompare(b)).map(([, cell]) => cell);
+    if (body.moves) total.moveSummary = [...summaries.values()].sort((a, b) => b.accounts - a.accounts || `${a.from}${a.to}`.localeCompare(`${b.from}${b.to}`));
+    return total;
+  });
+}
+
+function mergeOwners(left: OwnerCount[], right: OwnerCount[]) {
+  const counts = new Map(left.map((o) => [o.ownerId, o.accounts]));
+  for (const o of right) counts.set(o.ownerId, (counts.get(o.ownerId) ?? 0) + o.accounts);
+  return [...counts].map(([ownerId, accounts]) => ({ ownerId, accounts }))
+    .sort((a, b) => b.accounts - a.accounts || String(a.ownerId).localeCompare(String(b.ownerId)));
 }

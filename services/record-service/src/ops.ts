@@ -177,7 +177,7 @@ function groupExpr(dim: FacetDimension): string {
     case "region": return REGION_SQL;
     // The accounts list chart (1.57.0): fit in tenths (0-9, 100 in the top one), size band and status as one key.
     case "fitChart": return `concat(CASE WHEN fit IS NULL THEN '${NONE}' ELSE CAST(least(floor(fit / 10), 9) AS INTEGER)::VARCHAR END, '|', ${SIZE_BAND_SQL}, '|', coalesce(status, 'new'))`;
-    case "segment": return `unnest(CASE WHEN len(segmentIds) = 0 THEN ['${NONE}'] ELSE segmentIds END)`;
+    case "segment": return `CASE WHEN len(segmentIds) = 0 THEN ['${NONE}'] ELSE segmentIds END`;
     default: return dim.startsWith("field:") ? fieldSql(dim.slice("field:".length)) : traitSql(dim.slice("trait:".length));
   }
 }
@@ -187,10 +187,16 @@ export async function facets(ws: Workspace, body: FacetsBody): Promise<FacetsRes
   const { sql, params } = whereFor(body.filter);
   const limit = body.limit ?? 200;
   return ws.snapshot(async (c) => {
-    // One row past the limit says whether the groups were truncated, without materializing every group.
-    const rows = await all(c, `SELECT k AS "key", count(*) AS n, coalesce(sum(revenue), 0) AS rev, count(revenue) AS known, coalesce(sum(employees), 0) AS emp
-      FROM (SELECT ${groupExpr(body.groupBy)} AS k, revenue, employees FROM accounts ${sql}) GROUP BY k ORDER BY n DESC, k ASC LIMIT ${limit + 1}`, params);
-    const tot = (await one(c, `SELECT count(*) AS n, coalesce(sum(revenue), 0) AS rev, count(revenue) AS known, coalesce(sum(employees), 0) AS emp FROM accounts ${sql}`, params))!;
+    // Segment expansion repeats an account. Only its first occurrence contributes to the grand total.
+    const expr = groupExpr(body.groupBy);
+    const keys = body.groupBy === "segment" ? `unnest(${expr}) AS k, generate_subscripts(${expr}, 1) = 1 AS first_key` : `${expr} AS k`;
+    const metric = (fn: string) => body.groupBy === "segment"
+      ? `IF(grouping(k) = 1, ${fn} FILTER (WHERE first_key), ${fn})` : fn;
+    const [tot, ...rows] = await all(c, `SELECT k AS "key", ${metric("count(*)")} AS n,
+      coalesce(${metric("sum(revenue)")}, 0) AS rev, ${metric("count(revenue)")} AS known,
+      coalesce(${metric("sum(employees)")}, 0) AS emp
+      FROM (SELECT ${keys}, revenue, employees FROM accounts ${sql})
+      GROUP BY GROUPING SETS ((), (k)) ORDER BY grouping(k) DESC, n DESC, k ASC LIMIT ${limit + 2}`, params);
     return {
       groups: rows.slice(0, limit).map((r) => ({ key: String(r.key), count: Number(r.n), revenue: Number(r.rev), revenueKnown: Number(r.known), employees: Number(r.emp) })),
       total: Number(tot.n),

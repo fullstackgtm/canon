@@ -84,6 +84,10 @@ export function peopleFilterClient(client: RecordClient, accesses: readonly Acce
 
   return {
     ...client,
+    async listBatch(ws, queries) {
+      return client.listBatch(ws, await Promise.all(queries.map(async (q) =>
+        q.kind === "register" && q.object === "contact" ? { ...q, body: await prepare(ws, q.body) } : q)));
+    },
     async listRegister(ws, object, req) {
       return client.listRegister(ws, object, object === "contact" ? await prepare(ws, req) : req);
     },

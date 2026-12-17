@@ -199,6 +199,12 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
     return { ...req, company: { ...requested, ...(companyScope ? { scope: requested?.scope ? intersectScopes(companyScope, requested.scope)! : companyScope } : {}), fields: companyFields.filter((f) => !requested || requested.fields.includes(f)) } };
   };
 
+  const prepareList = async (kind: "projection" | "register", object: string, req: ListRequest) => {
+    await loadHidden();
+    refuse(object, listFields(req));
+    return scoped(object, kind === "register" ? await companyRequest(object, req) : req);
+  };
+
   const prepareAggregate = async (object: string, req: Parameters<RecordClient["aggregate"]>[2]) => {
     await loadHidden();
     // A key on a related record reads that record's fields, which this scope does not cover: not for a role with narrowed reads.
@@ -252,16 +258,19 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
       const row = await base.getContact(ws, id);
       return row && sees("contact", row) ? stripLegacy("contact", row) : null;
     },
+    async listBatch(ws, queries) {
+      const prepared = await Promise.all(queries.map(async (q) => ({
+        ...q, body: await prepareList(q.kind, q.object, q.body),
+      })));
+      const pages = await base.listBatch(ws, prepared);
+      return pages.map((page, i) => ({ ...page, rows: page.rows.map((r) => stripRow(queries[i].object, r)) }));
+    },
     async listRegister(ws, object, req) {
-      await loadHidden();
-      refuse(object, listFields(req));
-      const page = await base.listRegister(ws, object, await scoped(object, await companyRequest(object, req)));
+      const page = await base.listRegister(ws, object, await prepareList("register", object, req));
       return { ...page, rows: page.rows.map((r) => stripRow(object, r)) };
     },
     async listObjects(ws, object, req) {
-      await loadHidden();
-      refuse(object, listFields(req));
-      const page = await base.listObjects(ws, object, await scoped(object, req));
+      const page = await base.listObjects(ws, object, await prepareList("projection", object, req));
       return { ...page, rows: page.rows.map((r) => stripRow(object, r)) };
     },
     async aggregate(ws, object, req) {

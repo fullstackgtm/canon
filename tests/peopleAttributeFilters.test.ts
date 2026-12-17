@@ -81,6 +81,7 @@ test("the fake intersects company filters and visibility, deal membership, and P
   assert.equal(masked.find((r) => r.id === "p0")?.related?.company?.[0].values.employees, undefined);
   const req = { filter, company: { fields: ["fit", "icpIds"] as const, filter: [{ field: "employees", op: "gte" as const, value: 50 }] } };
   const page = await client.listRegister("ws", "contact", { ...req, limit: 1 });
+  assert.deepEqual(await client.listBatch("ws", [{ kind: "register", object: "contact", body: { ...req, limit: 1 } }]), [page]);
   assert.equal(page.total, 2);
   assert.deepEqual(page.rows.map((r) => r.id), ["p2"]);
   assert.ok(page.nextCursor);

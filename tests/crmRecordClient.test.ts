@@ -483,3 +483,34 @@ test("accountNamesFor reads the companies the register leaves out, and every one
   assert.deepEqual(await accountNamesFor({ get, listRegister: refused } as never, "ws", ["a1", "archived"]), { a1: "Acme", archived: "Old Co" });
   assert.deepEqual(got, ["a1", "archived"]);
 });
+
+test("large batches chunk in order, keep full validation errors and distinguish missing workspaces from downgrades", async () => {
+  const calls: string[] = [];
+  let failure = "";
+  const page = { rows: [], nextCursor: null, projectedThrough: {}, total: 1 };
+  const client = createHttpRecordClient({ baseUrl: "https://rs.test", token: "fixture", fetchImpl: async (url, init) => {
+    if (String(url).endsWith("/healthz")) return Response.json({ version: "1.63.0" });
+    const path = String(url).split("/workspaces/ws/")[1];
+    const { queries } = JSON.parse(String(init?.body));
+    calls.push(path + (queries ? ":" + queries.length : ""));
+    if (!queries) return Response.json(page);
+    if (failure === "invalid") return Response.json({ error: "bad query", issues: ["x".repeat(400)] }, { status: 400 });
+    if (failure) return Response.json({ error: "workspace not provisioned" }, { status: 404, headers: { "X-Record-Contract-Version": failure } });
+    return Response.json({ results: queries.map((q: { body?: { limit: number } }) => ({ ...page, total: q.body?.limit ?? 1 })) });
+  } });
+  const queries = Array.from({ length: 21 }, (_, i) => ({ kind: "register" as const, object: "account" as const, body: { limit: i + 1 } }));
+  assert.deepEqual((await client.listBatch("ws", queries)).map((r) => r.total), queries.map((q) => q.body.limit));
+  await client.aggregateBatch("ws", "deal", queries.map(() => ({ measures: [{ fn: "count" }] })));
+  assert.deepEqual(calls.splice(0), ["list-batch:20", "list-batch:1", "p/deal/aggregate-batch:20", "p/deal/aggregate-batch:1"]);
+  const read = () => client.listBatch("ws", queries.slice(0, 2));
+  failure = "invalid";
+  await assert.rejects(read(), { message: "bad query" });
+  calls.splice(0);
+  failure = "1.63.0";
+  await assert.rejects(read(), /HTTP 404/);
+  assert.deepEqual(calls.splice(0), ["list-batch:2", "provision", "list-batch:2"]);
+  failure = "1.62.0";
+  await read();
+  await read();
+  assert.deepEqual(calls, ["list-batch:2", ...Array(4).fill("register/account/list")]);
+});
