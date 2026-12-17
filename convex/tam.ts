@@ -10,6 +10,7 @@
  * Any workspace member may create segments and start runs (Jev is free for
  * now; RUN_CAP bounds a run). Deleting a segment needs a manager.
  */
+import { writtenRows } from "./lib/syncUnchanged";
 import { integrationEnabled } from "./lib/integrationsAvailable.ts";
 
 import { ConvexError, v } from "convex/values";
@@ -363,7 +364,7 @@ export const crmRevenue = internalQuery({
   args: { orgId: v.id("organizations") },
   handler: async (ctx, args) => {
     const rows = await ctx.db.query("crmAccounts").withIndex("by_orgId", (q) => q.eq("orgId", args.orgId)).take(10_000);
-    return rows
+    return writtenRows(rows)
       .filter((r) => r.domain && typeof r.annualRevenue === "number" && r.annualRevenue > 0)
       .map((r) => ({ domain: r.domain!, annualRevenueCents: r.annualRevenue! }));
   },

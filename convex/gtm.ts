@@ -1,4 +1,5 @@
 import { ConvexError, v } from "convex/values";
+import { writtenRows } from "./lib/syncUnchanged";
 import { action, internalAction, internalMutation, mutation, query } from "./_generated/server";
 import type { ActionCtx, MutationCtx, QueryCtx } from "./_generated/server";
 import type { Id, TableNames } from "./_generated/dataModel";
@@ -1129,17 +1130,18 @@ async function aggregateReadiness(ctx: QueryCtx, args: OperationArgs = {}) {
   const crmCounts = org?.crmCounts;
 
   // Presence markers for CRM row tables when the maintained counters are not
-  // set yet (org never synced since crmCounts shipped): a take(1) existence
-  // probe instead of a 1000-row sample. Counter-backed counts are exact.
+  // set yet (org never synced since crmCounts shipped): an existence probe over
+  // a small page, skipping rows a sync prepared but has not written, instead of
+  // a 1000-row sample. Counter-backed counts are exact.
   const crmAccountCount =
     crmCounts?.accounts ??
     (orgId && (wanted("account") || wanted("abm") || wanted("icp") || wanted("health") || wanted("research"))
-      ? (await ctx.db.query("crmAccounts").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).take(1)).length
+      ? Math.min(1, writtenRows(await ctx.db.query("crmAccounts").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).take(50)).length)
       : 0);
   const crmContactCount =
     crmCounts?.contacts ??
     (orgId && wanted("routing")
-      ? (await ctx.db.query("crmContacts").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).take(1)).length
+      ? Math.min(1, writtenRows(await ctx.db.query("crmContacts").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).take(50)).length)
       : 0);
 
   const finders: Record<string, () => Promise<unknown>> = {

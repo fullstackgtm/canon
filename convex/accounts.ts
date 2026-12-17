@@ -1,4 +1,5 @@
 import { query } from "./_generated/server";
+import { NOT_WRITTEN } from "./lib/syncUnchanged";
 // CP14: these pages read the CRM mirror and deal tables whole, so a role whose rules narrow its reads sees them empty.
 import { unrestrictedUser } from "./permissions";
 
@@ -42,13 +43,15 @@ export const context = query({
  * bounded 1000-row samples.
  */
 async function accountRowsForOrg(ctx: any, orgId: any) {
-  const [org, accounts, contacts, hubspot, salesforce] = await Promise.all([
+  const [org, rawAccounts, rawContacts, hubspot, salesforce] = await Promise.all([
     ctx.db.get(orgId),
     ctx.db.query("crmAccounts").withIndex("by_orgId", (q: any) => q.eq("orgId", orgId)).take(1000),
     ctx.db.query("crmContacts").withIndex("by_orgId", (q: any) => q.eq("orgId", orgId)).take(1000),
     ctx.db.query("integrations").withIndex("by_orgId_provider", (q: any) => q.eq("orgId", orgId).eq("provider", "hubspot")).first(),
     ctx.db.query("integrations").withIndex("by_orgId_provider", (q: any) => q.eq("orgId", orgId).eq("provider", "salesforce")).first(),
   ]);
+  const accounts = rawAccounts.filter((account: any) => account.lastSyncAt !== NOT_WRITTEN);
+  const contacts = rawContacts.filter((contact: any) => contact.lastSyncAt !== NOT_WRITTEN);
 
   const crmCounts = org?.crmCounts;
   return {

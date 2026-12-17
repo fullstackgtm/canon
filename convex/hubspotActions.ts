@@ -534,8 +534,8 @@ const PARTY_SYNC_BATCH = 100;
 const DEAL_SYNC_BATCH = 50;
 // Batches a page submits at once (lib/batchWrites.ts); a batch of new records still waits for the ledger shards it takes.
 const WRITE_CONCURRENCY = 3;
-// Groups of ledger shards whose people are written at once (shard % groups, lib/shardLocks.ts).
-const CONTACT_WRITE_GROUPS = 8;
+// Groups of ledger shards whose records are written at once (shard % groups, lib/shardLocks.ts).
+const WRITE_GROUPS = 8;
 // People linked to their companies in the register per call (lib/crmLinks.ts).
 const LINK_FLUSH = 1000;
 // Pages an object writes at once (each in batches, lib/batchWrites.ts).
@@ -652,7 +652,7 @@ export const syncStep = internalAction({
   handler: async (ctx, { state }): Promise<SyncCounts> => {
     const progress = syncRunProgressEmitter(ctx, state.syncRunId);
     try {
-      // A continuation queued before this deploy may inherit held writes even if this step writes nothing.
+      // A continuation queued before #1893 ships to prod may inherit held writes even if this step writes nothing.
       if (!state.wakesPerStep) await ctx.runMutation(internal.objects.wakeHeldWrites, { orgId: state.orgId, drain: true }).catch(() => undefined);
       const { accessToken, fieldMappings } = await accessTokenForOrg(ctx, state.orgId);
       return await runSyncSteps(ctx, state, hubspotConnectorFromCredentials(accessToken, fieldMappings), progress);
@@ -665,11 +665,7 @@ export const syncStep = internalAction({
 async function runSyncSteps(ctx: any, state: SyncState, connector: HubspotWritableConnector, progress: ProgressEmitter): Promise<SyncCounts> {
   const deadline = Date.now() + STEP_MS;
   const ownerMap: Record<string, Id<"users">> = Object.fromEntries(state.owners.map((o) => [o.crmOwnerId, o.userId]));
-  // A new record's ledger append takes one of the org's shard heads (convex/objects.ts nextSeq), and a batch of new
-  // records takes nearly all of them, so batches written at once conflict, retry and split instead of going faster:
-  // on dev, ~18 at once made people sync at ~17 a second. So upserts wait for the shards they take (lib/shardLocks.ts):
-  // people, whose shards are known before they are written, in groups of shards at once; companies and deals, one
-  // upsert at a time. Reads still run ahead of the writes.
+  // All lanes share the ledger heads. Only writes on disjoint shards can run together.
   const locks = shardLocks(SHARDS);
   let shown: string | undefined;
   // Each object's progress and write rate for the panel's bars (integrationSyncRuns.objects), at most every few seconds.
@@ -870,79 +866,92 @@ type WriteSlot = <T>(task: () => Promise<T>, shards?: readonly number[]) => Prom
 async function writeSyncPage(ctx: any, state: SyncState, object: SyncObject, rows: unknown[], ownerMap: Record<string, Id<"users">>, writeSlot: WriteSlot) {
   const { orgId, totals } = state;
   if (object === "accounts") {
-    await writeInBatches((rows as CanonicalAccount[]).map((account) => mirrorAccount(account, ownerMap)), {
+    await writeInShardGroups((rows as CanonicalAccount[]).map((account) => mirrorAccount(account, ownerMap)), {
       size: PARTY_SYNC_BATCH,
-      concurrency: WRITE_CONCURRENCY,
-      submit: async (rows) => {
-        const batch = await changedRows(ctx, rows, internal.hubspot.unchangedAccounts, { orgId, accounts: rows });
-        // Counted once the batch's upsert succeeds: a failed one is split and its rows submitted again.
-        if (!batch.length) {
-          totals.accounts += rows.length;
-          return;
-        }
-        const result = await writeSlot<any>(() => ctx.runMutation(internal.hubspot.upsertAccounts, { orgId, accounts: batch, hold: true }));
-        const left = batch.filter((r) => result.unprocessed.includes(r.crmId));
-        totals.accounts += rows.length - left.length;
+      writeSlot,
+      changed: (batch) => changedRows(ctx, batch, internal.hubspot.unchangedAccounts, { orgId, accounts: batch }),
+      skipped: (n) => {
+        totals.accounts += n;
+      },
+      prepare: (batch) => ctx.runMutation(internal.hubspot.prepareAccounts, { orgId, accounts: batch }),
+      // Counted once the batch's upsert succeeds: a failed one is split and its rows submitted again.
+      upsert: async (batch) => {
+        const result = await ctx.runMutation(internal.hubspot.upsertAccounts, { orgId, hold: true, accounts: batch });
+        totals.accounts += result.synced as number;
         totals.accountsCreated += result.created as number;
-        return left;
+        return batch.filter((r) => result.unprocessed.includes(r.crmId));
       },
     });
   } else if (object === "contacts") {
-    const mapped = (rows as CanonicalContact[]).map((contact) => ({ ...mirrorContact(contact, ownerMap, {}), accountCrmId: contact.accountId }));
-    // The people that change, by the group of ledger shards their writes take (hubspot.ts prepareContacts); null: a
-    // person whose shard is not known, written alone.
-    const groups = new Map<number | null, { rows: typeof mapped; shards: Set<number> }>();
-    await writeInBatches(mapped, {
+    await writeInShardGroups((rows as CanonicalContact[]).map((contact) => ({ ...mirrorContact(contact, ownerMap, {}), accountCrmId: contact.accountId })), {
       size: PARTY_SYNC_BATCH,
-      concurrency: WRITE_CONCURRENCY,
-      submit: async (rows) => {
-        const batch = await changedRows(ctx, rows, internal.hubspot.unchangedContacts, { orgId, contacts: rows });
-        const shards: Array<{ crmId: string; shard: number | null }> = batch.length ? await ctx.runMutation(internal.hubspot.prepareContacts, { orgId, contacts: batch }) : [];
-        const shardOf = new Map(shards.map((s) => [s.crmId, s.shard]));
-        for (const row of batch) {
-          const shard = shardOf.get(row.crmId) ?? null;
-          const key = shard === null ? null : shard % CONTACT_WRITE_GROUPS;
-          const group = groups.get(key) ?? { rows: [], shards: new Set<number>() };
-          group.rows.push(row);
-          if (shard !== null) group.shards.add(shard);
-          groups.set(key, group);
-        }
-        totals.contacts += rows.length - batch.length;
+      writeSlot,
+      changed: (batch) => changedRows(ctx, batch, internal.hubspot.unchangedContacts, { orgId, contacts: batch }),
+      skipped: (n) => {
+        totals.contacts += n;
       },
-    });
-    // Each group's upserts wait only for the groups' own shards, so the groups write at once. Every group finishes
-    // before a failure is thrown: whoever sees it knows nothing of this page is still writing.
-    const written = await Promise.allSettled([...groups.values()].map((group) => writeInBatches(group.rows, {
-      size: PARTY_SYNC_BATCH,
-      submit: async (batch) => {
-        const result = await writeSlot<any>(() => ctx.runMutation(internal.hubspot.upsertContacts, { orgId, contacts: batch, hold: true }), group.shards.size ? [...group.shards] : undefined);
+      prepare: (batch) => ctx.runMutation(internal.hubspot.prepareContacts, { orgId, contacts: batch }),
+      upsert: async (batch) => {
+        const result = await ctx.runMutation(internal.hubspot.upsertContacts, { orgId, hold: true, contacts: batch });
         totals.contacts += result.synced as number;
         totals.contactsCreated += result.created as number;
         return batch.filter((r) => result.unprocessed.includes(r.crmId));
       },
-    })));
-    const failed = written.find((w): w is PromiseRejectedResult => w.status === "rejected");
-    if (failed) throw failed.reason;
+    });
   } else {
     const today = new Date().toISOString().split("T")[0];
-    // Ownerless and amountless deals both sync into the mirror: the audit flags them and patch plans propose the fixes.
-    const mapped = (rows as CanonicalDeal[]).map((deal) => ({ ...mirrorDeal(deal, ownerMap, {}, today), accountCrmId: deal.accountId }));
-    await writeInBatches(mapped, {
+    await writeInShardGroups((rows as CanonicalDeal[]).map((deal) => ({ ...mirrorDeal(deal, ownerMap, {}, today), accountCrmId: deal.accountId })), {
       size: DEAL_SYNC_BATCH,
-      concurrency: WRITE_CONCURRENCY,
-      submit: async (rows) => {
-        const batch = await changedRows(ctx, rows, internal.hubspot.unchangedDeals, { orgId, deals: rows });
-        if (!batch.length) {
-          totals.updatedDeals += rows.length;
-          return;
-        }
-        const result = await writeSlot<any>(() => ctx.runMutation(internal.hubspot.upsertDeals, { orgId, deals: batch, hold: true }));
+      writeSlot,
+      changed: (batch) => changedRows(ctx, batch, internal.hubspot.unchangedDeals, { orgId, deals: batch }),
+      skipped: (n) => {
+        totals.updatedDeals += n;
+      },
+      prepare: (batch) => ctx.runMutation(internal.hubspot.prepareDeals, { orgId, deals: batch }),
+      upsert: async (batch) => {
+        const result = await ctx.runMutation(internal.hubspot.upsertDeals, { orgId, hold: true, deals: batch });
         totals.createdDeals += result.created as number;
-        totals.updatedDeals += rows.length - batch.length + (result.updated as number);
+        totals.updatedDeals += result.updated as number;
         totals.skippedDeals += result.skipped as number;
       },
     });
   }
+}
+
+async function writeInShardGroups<R extends { crmId: string }>(rows: R[], o: {
+  size: number;
+  writeSlot: WriteSlot;
+  changed: (batch: R[]) => Promise<R[]>;
+  /** Rows a batch left unchanged, heard once its preparation succeeded: a batch that fails is submitted again. */
+  skipped: (rows: number) => void;
+  prepare: (batch: R[]) => Promise<Array<{ crmId: string; shard: number | null }>>;
+  upsert: (batch: R[]) => Promise<R[] | void>;
+}) {
+  const groups = new Map<number | null, { rows: R[]; shards: Set<number> }>();
+  await writeInBatches(rows, {
+    size: o.size,
+    concurrency: WRITE_CONCURRENCY,
+    submit: async (batch) => {
+      const changed = await o.changed(batch);
+      const shards = changed.length ? await o.prepare(changed) : [];
+      const byId = new Map(shards.map((s) => [s.crmId, s.shard]));
+      for (const row of changed) {
+        const shard = byId.get(row.crmId) ?? null;
+        const key = shard === null ? null : shard % WRITE_GROUPS;
+        const group = groups.get(key) ?? { rows: [], shards: new Set<number>() };
+        group.rows.push(row);
+        if (shard !== null) group.shards.add(shard);
+        groups.set(key, group);
+      }
+      o.skipped(batch.length - changed.length);
+    },
+  });
+  const written = await Promise.allSettled([...groups.values()].map((group) => writeInBatches(group.rows, {
+    size: o.size,
+    submit: (batch) => o.writeSlot(() => o.upsert(batch), group.shards.size ? [...group.shards] : undefined),
+  })));
+  const failed = written.find((w): w is PromiseRejectedResult => w.status === "rejected");
+  if (failed) throw failed.reason;
 }
 
 /**

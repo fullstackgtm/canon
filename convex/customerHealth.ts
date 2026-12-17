@@ -5,6 +5,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { requireCap, requireUser } from "./lib";
 // CP14: these pages read the CRM mirror and deal tables whole, so a role whose rules narrow its reads sees them empty.
 import { requireUnrestricted, unrestrictedUser } from "./permissions";
+import { NOT_WRITTEN } from "./lib/syncUnchanged";
 import { modelSettings } from "./lib/recipes";
 import type { HealthModel } from "../recipes/index.ts";
 
@@ -66,11 +67,12 @@ export const readiness = query({
   handler: async (ctx) => {
     const user = await unrestrictedUser(ctx);
     if (!user) return emptyHealthReadiness();
-    const [configs, scores, accounts] = await Promise.all([
+    const [configs, scores, rawAccounts] = await Promise.all([
       ctx.db.query("customerHealthConfigs").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(100),
       ctx.db.query("customerHealthScores").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000),
       ctx.db.query("crmAccounts").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000),
     ]);
+    const accounts = rawAccounts.filter((account) => account.lastSyncAt !== NOT_WRITTEN);
     return healthReadinessFromRows(configs, scores, accounts);
   },
 });
@@ -80,11 +82,12 @@ export const context = query({
   handler: async (ctx) => {
     const user = await unrestrictedUser(ctx);
     if (!user) return { readiness: emptyHealthReadiness(), configs: [], scores: [], bands: null };
-    const [configs, scores, accounts] = await Promise.all([
+    const [configs, scores, rawAccounts] = await Promise.all([
       ctx.db.query("customerHealthConfigs").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(100),
       ctx.db.query("customerHealthScores").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000),
       ctx.db.query("crmAccounts").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000),
     ]);
+    const accounts = rawAccounts.filter((account) => account.lastSyncAt !== NOT_WRITTEN);
     const accountsById = new Map(accounts.map((account) => [account._id, account]));
     return {
       readiness: healthReadinessFromRows(configs, scores, accounts),
@@ -235,7 +238,7 @@ export const generateFromCrm = mutation({
 
     const now = Date.now();
     const model = await modelSettings(ctx, user.orgId, "health.model");
-    const [configs, accounts, contacts, deals] = await Promise.all([
+    const [configs, rawAccounts, rawContacts, deals] = await Promise.all([
       ctx.db
         .query("customerHealthConfigs")
         .withIndex("by_orgId", (q) => q.eq("orgId", user.orgId))
@@ -253,6 +256,8 @@ export const generateFromCrm = mutation({
         .withIndex("by_orgId_archivedAt", (q) => q.eq("orgId", user.orgId).eq("archivedAt", undefined))
         .take(1000),
     ]);
+    const accounts = rawAccounts.filter((account) => account.lastSyncAt !== NOT_WRITTEN);
+    const contacts = rawContacts.filter((contact) => contact.lastSyncAt !== NOT_WRITTEN);
 
     const activeConfig = configs.find((candidate) => candidate.isActive) ?? configs[0];
     let configId = activeConfig?._id;

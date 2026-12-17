@@ -174,6 +174,9 @@ test("a second-workspace reviewer without imports.run can book once and refresh 
   await db.patch("policy", { rules: [{ object: "deal", create: false }] });
   assert.equal(await refresh(), 1);
   assert.deepEqual([deal.dealType, deal.amount, deal.arr], ["renewal", 9000, 108000]);
+  const unchanged = db.checkpoint();
+  assert.equal(await refresh(), 0);
+  assert.deepEqual(db.checkpoint(), unchanged);
   await db.patch("member", { isActive: false });
   await db.patch("contract", { mrr: 91 });
   assert.equal(await refresh(), 0);

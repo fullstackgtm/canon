@@ -1,4 +1,5 @@
 import { ConvexError, v } from "convex/values";
+import { writtenRows } from "./lib/syncUnchanged";
 import { can, refusal } from "./lib/capabilities";
 import {
   action,
@@ -364,7 +365,7 @@ export const readiness = query({
     const [profiles, scores, accounts] = await Promise.all([
       ctx.db.query("icpProfiles").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(100),
       ctx.db.query("icpScores").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000),
-      ctx.db.query("crmAccounts").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000),
+      ctx.db.query("crmAccounts").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000).then(writtenRows),
     ]);
     return icpReadinessFromRows(profiles, scores, accounts);
   },
@@ -378,7 +379,7 @@ export const context = query({
     const [profiles, scores, accounts] = await Promise.all([
       ctx.db.query("icpProfiles").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(100),
       ctx.db.query("icpScores").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000),
-      ctx.db.query("crmAccounts").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000),
+      ctx.db.query("crmAccounts").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000).then(writtenRows),
     ]);
     const accountIds = scores.map((score) => score.accountId);
     const accountsById = new Map(accounts.map((account) => [account._id, account]));
@@ -614,11 +615,13 @@ export const ensureDefaultProfileInternal = internalMutation({
       ctx.db
         .query("crmAccounts")
         .withIndex("by_orgId", (q) => q.eq("orgId", args.orgId))
-        .take(500),
+        .take(500)
+        .then(writtenRows),
       ctx.db
         .query("crmContacts")
         .withIndex("by_orgId", (q) => q.eq("orgId", args.orgId))
-        .take(500),
+        .take(500)
+        .then(writtenRows),
       ctx.db
         .query("deals")
         .withIndex("by_orgId_archivedAt", (q) => q.eq("orgId", args.orgId).eq("archivedAt", undefined))
@@ -663,7 +666,7 @@ export const accountPageInternal = internalQuery({
       .withIndex("by_orgId", (q) => q.eq("orgId", args.orgId))
       .paginate(args.paginationOpts);
     return {
-      page: result.page.map((account) => ({ accountId: account._id })),
+      page: writtenRows(result.page).map((account) => ({ accountId: account._id })),
       isDone: result.isDone,
       continueCursor: result.continueCursor,
     };
@@ -682,7 +685,7 @@ export const contactAccountPageInternal = internalQuery({
       .withIndex("by_orgId", (q) => q.eq("orgId", args.orgId))
       .paginate(args.paginationOpts);
     return {
-      page: result.page.map((contact) => ({
+      page: writtenRows(result.page).map((contact) => ({
         accountId: contact.accountId ?? null,
       })),
       isDone: result.isDone,
