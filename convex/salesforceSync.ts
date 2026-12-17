@@ -354,23 +354,29 @@ export const tick = internalAction({
   args: {},
   handler: async (ctx): Promise<Record<string, unknown>> => {
     if (!recordEnv()) return { orgs: 0, skipped: "RECORD_SERVICE_URL/TOKEN not set" };
+    const scheduledAt = Date.now();
     const orgs: Id<"organizations">[] = await ctx.runQuery(internal.salesforceSync.activeOrgs, {});
-    for (const orgId of orgs) await ctx.scheduler.runAfter(fnv1a32(orgId) % 5_000, internal.salesforceSync.tickOrg, { orgId });
+    for (const orgId of orgs) await ctx.scheduler.runAfter(fnv1a32(orgId) % 5_000, internal.salesforceSync.tickOrg, { orgId, scheduledAt });
     return { orgs: orgs.length };
   },
 });
 
 export const tickOrg = internalAction({
-  args: { orgId: v.id("organizations"), force: v.optional(v.boolean()) },
+  args: { orgId: v.id("organizations"), force: v.optional(v.boolean()), scheduledAt: v.optional(v.number()) },
   handler: async (ctx, args): Promise<unknown> => {
     const env = recordEnv();
     if (!env) throw new ConvexError("RECORD_SERVICE_URL/TOKEN not set");
-    const claimed: Doc<"sfSyncState"> | null = await ctx.runMutation(internal.salesforceSync.claimTick, args);
+    // Anchor cadence before jitter and connection setup. A delayed job cannot backdate a fresh poll.
+    const { scheduledAt, ...claim } = args;
+    const startedAt = Date.now();
+    const claimed: Doc<"sfSyncState"> | null = await ctx.runMutation(internal.salesforceSync.claimTick, claim);
     if (!claimed) return { skipped: "tick leased or not due" };
     try {
       const conn = await sfConnection(ctx, args.orgId);
       const policy = await loadPolicy(ctx, args.orgId);
-      const now = Date.now();
+      const pollAt = !args.force && scheduledAt !== undefined && startedAt >= scheduledAt && startedAt - scheduledAt < 15_000
+        && (!claimed.lastPollAt || scheduledAt - claimed.lastPollAt >= claimed.pollIntervalMs)
+        ? scheduledAt : startedAt;
       let cdc: CdcSource;
       if (claimed.mode === "cdc") {
         cdc = process.env.SF_SYNC_SIM_CDC === "1"
@@ -411,7 +417,7 @@ export const tickOrg = internalAction({
             outboxCursor: s.outboxCursor,
             lastInboundAt: s.lastInboundAt,
             lastOutboundAt: s.lastOutboundAt,
-            lastPollAt: claimed.mode === "poll" ? now : claimed.lastPollAt,
+            lastPollAt: claimed.mode === "poll" ? pollAt : claimed.lastPollAt,
           });
         },
       };
