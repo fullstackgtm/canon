@@ -1,6 +1,7 @@
 // The object-layer projector (docs/cp0-object-layer.md, migration step 6).
 //
-// Per workspace (a Convex org), it pulls ledger entries shard by shard from
+// Per workspace (a Convex org), it snapshots each shard's target head at the
+// start of a catch-up cycle, pulls bounded pages round-robin across shards from
 // Convex (GET /ledger/tail), keeps a cursor per shard, mirrors the entries it
 // applied, folds them with the same pure fold Convex saves with (src/core is a
 // generated copy of convex/lib), and keeps one typed wide table per object.
@@ -365,35 +366,59 @@ export class Projector {
     await this.registry.with(ws, async (w) => {
       const builds = await this.ensureDefs(w, current.defs, await loadBuilds(w));
       const cursors = await readCursors(w);
+      const pending: Array<{ shard: number; after: number; target: number }> = [];
       for (let shard = 0; shard < SHARDS; shard++) {
         const after = cursors[String(shard)] ?? 0;
-        if ((target[String(shard)] ?? 0) > after) await this.pullShard(w, shard, after, builds);
+        const goal = target[String(shard)] ?? 0;
+        if (goal > after) pending.push({ shard, after, target: goal });
+      }
+      while (pending.length > 0) {
+        for (let i = 0; i < pending.length;) {
+          const item = pending[i];
+          const next = await this.pullShardPage(w, item.shard, item.after, item.target, builds);
+          if (next === null) {
+            pending.splice(i, 1);
+          } else {
+            item.after = next;
+            i++;
+          }
+        }
       }
       this.projected.set(ws, { through: await readCursors(w), defs });
     }, true);
     metrics.projectorCatchUpMs.observe(performance.now() - t0);
   }
 
-  private async pullShard(w: Workspace, shard: number, after: number, builds: Map<string, Build>) {
+  /**
+   * Pull and apply one bounded page for `shard` up to its captured `target`.
+   * Returns the updated cursor if more entries remain before `target`, or null
+   * once the shard reaches `target` (or the source has no further entries yet).
+   */
+  private async pullShardPage(
+    w: Workspace,
+    shard: number,
+    after: number,
+    target: number,
+    builds: Map<string, Build>,
+  ): Promise<number | null> {
     const source = this.source!;
-    for (;;) {
-      this.checkStopping(w.id);
-      const t0 = performance.now();
-      const page = await source.tail(w.id, shard, after, this.opts.pageSize);
-      metrics.projectorTailMs.observe(performance.now() - t0);
-      this.checkStopping(w.id);
-      if (page.entries.length === 0) return;
-      page.entries.forEach((e, i) => {
-        if (e.shard !== shard || e.seq !== after + i + 1) throw new Error(`tail page for shard ${shard} after ${after} is not contiguous at ${i}`);
-      });
-      const t1 = performance.now();
-      await this.apply(w, shard, page.entries, builds);
-      metrics.projectorApplyMs.observe(performance.now() - t1);
-      metrics.projectorEntries.inc({}, page.entries.length);
-      after = page.entries[page.entries.length - 1].seq;
-      // Convex cuts a page short at its byte budget, so only the head says the shard is drained.
-      if (after >= page.head) return;
-    }
+    this.checkStopping(w.id);
+    const limit = Math.min(this.opts.pageSize, target - after);
+    const t0 = performance.now();
+    const page = await source.tail(w.id, shard, after, limit);
+    metrics.projectorTailMs.observe(performance.now() - t0);
+    this.checkStopping(w.id);
+    if (page.entries.length === 0) return null;
+    page.entries.forEach((e, i) => {
+      if (e.shard !== shard || e.seq !== after + i + 1) throw new Error(`tail page for shard ${shard} after ${after} is not contiguous at ${i}`);
+    });
+    const t1 = performance.now();
+    await this.apply(w, shard, page.entries, builds);
+    metrics.projectorApplyMs.observe(performance.now() - t1);
+    metrics.projectorEntries.inc({}, page.entries.length);
+    const next = page.entries[page.entries.length - 1].seq;
+    // Convex cuts a page short at its byte budget, so keep going until the captured target (or live head) is reached.
+    return next >= target || next >= page.head ? null : next;
   }
 
   /**
