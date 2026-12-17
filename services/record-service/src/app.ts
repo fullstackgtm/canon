@@ -12,8 +12,9 @@ import { z } from "zod";
 import {
   PrepareResearchBody, CommitResearchBody, ExportPageBody, ImportPageBody, ActivityAggregateBody, AggregateBody, AggregateBatchBody, type AggregateBatchResponse, AnnotateAccountsBody, ChangesQuery, CONTRACT_VERSION, FacetsBody, DefineObjectsBody, EditBody, EditObjectBody, GetAccountBody, GetContactBody, GetObjectBody, HistoryBody, ListAccountsBody,
   ListContactsBody, ListObjectsBody, OBJECT_NAME_RE, ProspectFacetsBody, ProspectLookupBody, ProspectSearchBody, RescoreBody, IcpTreeCountsBody, TerritoryTreeBody, SegmentCountBody, UpsertAccountsBody, UpsertContactsBody,
-  UpsertObjectsBody, WORKSPACE_ID_RE, ProjectionListBody, ledgerSourceAllowed, ProjectionSearchBody, ProjectorNudgeBody, ProjectorRebuildBody, DuplicatesBody, ModuleAggregateBody, ModuleSyncBody,
+  UpsertObjectsBody, WORKSPACE_ID_RE, ListBatchBody, ProjectionListBody, ledgerSourceAllowed, ProjectionSearchBody, ProjectorNudgeBody, ProjectorRebuildBody, DuplicatesBody, ModuleAggregateBody, ModuleSyncBody,
 } from "./contract.ts";
+import { ReadCache } from "./readCache.ts";
 import { ResearchImports } from "./research.ts";
 import { CsvCompanyLookup } from "./csvCompanyContacts.ts";
 import { timerMs } from "./timers.ts";
@@ -23,7 +24,7 @@ import { HttpError } from "./errors.ts";
 import { metrics, renderMetrics } from "./metrics.ts";
 import * as ops from "./ops.ts";
 import { PdlIndex } from "./pdl.ts";
-import { listProjected, listRegister, searchProjected } from "./projectionQuery.ts";
+import { listBatch, listProjected, listRegister, searchProjected } from "./projectionQuery.ts";
 import { aggregateObject, aggregateObjectBatch } from "./aggregate.ts";
 import { aggregateModuleDocs, syncModuleDocs } from "./moduleDocs.ts";
 import { inboundMatchInput } from "./core/kernel/inboundMatchInput.ts";
@@ -145,6 +146,7 @@ type Handler = (ctx: Ctx) => Promise<unknown>;
 type Route = { method: string; pattern: RegExp; name: string; handler: Handler; workspace: boolean };
 
 export function createApp(cfg: Config) {
+  const cache = new ReadCache();
   const registry = new Registry(cfg.dataDir, cfg.maxOpen, {
     memoryLimit: cfg.memoryLimit, threads: cfg.threads, readPool: cfg.readPool, maxGroup: cfg.maxGroup, lockWaitMs: 45_000,
   });
@@ -240,7 +242,7 @@ export function createApp(cfg: Config) {
   });
   wsRoute("POST", "accounts/facets", "accounts.facets", async ({ ws, body }) => {
     const b = parse(FacetsBody, await body());
-    return registry.with(ws, (w) => ops.facets(w, b));
+    return registry.with(ws, (w) => cache.read(w, "accounts.facets", "account", b, () => ops.facets(w, b)));
   });
   wsRoute("POST", "accounts/annotate", "accounts.annotate", async ({ ws, body }) => {
     const b = parse(AnnotateAccountsBody, await body());
@@ -296,6 +298,11 @@ export function createApp(cfg: Config) {
     await projector.beforeRead(ws);
     return registry.exists(ws) ? registry.with(ws, fn) : fn(null);
   };
+  wsRoute("POST", "list-batch", "listBatch", async ({ ws, body }) => {
+    const { queries } = parse(ListBatchBody, await body());
+    for (const q of queries) objectName(q.object);
+    return projected(ws, (w) => listBatch(w, queries));
+  });
   wsRoute("POST", "p/search", "projection.search", async ({ ws, body }) => {
     const b = parse(ProjectionSearchBody, await body());
     return projected(ws, (w) => searchProjected(w, b));
@@ -312,20 +319,20 @@ export function createApp(cfg: Config) {
   wsRoute("POST", "p/([^/]+)/aggregate", "projection.aggregate", async ({ ws, params, body }) => {
     const o = objectName(params[0]);
     const b = parse(ActivityAggregateBody, await body());
-    return projected(ws, (w) => aggregateObject(w, o, b));
+    return projected(ws, (w) => cache.read(w, "projection.aggregate", o, b, () => aggregateObject(w, o, b)));
   });
   wsRoute("POST", "p/([^/]+)/aggregate-batch", "projection.aggregateBatch", async ({ ws, params, body }): Promise<AggregateBatchResponse> => {
     const o = objectName(params[0]);
     const { queries } = parse(AggregateBatchBody, await body());
-    return { results: await projected(ws, (w) => aggregateObjectBatch(w, o, queries)) };
+    return { results: await projected(ws, (w) => cache.read(w, "projection.aggregateBatch", o, queries, () => aggregateObjectBatch(w, o, queries))) };
   });
   wsRoute("POST", "register/(account|contact)/aggregate-batch", "register.aggregateBatch", async ({ ws, params, body }): Promise<AggregateBatchResponse> => {
     const { queries } = parse(AggregateBatchBody, await body());
-    return { results: await registry.with(ws, (w) => aggregateObjectBatch(w, params[0], queries)) };
+    return { results: await registry.with(ws, (w) => cache.read(w, "register.aggregateBatch", params[0], queries, () => aggregateObjectBatch(w, params[0], queries))) };
   });
   wsRoute("POST", "register/(account|contact)/aggregate", "register.aggregate", async ({ ws, params, body }) => {
     const b = parse(AggregateBody, await body());
-    return registry.with(ws, (w) => aggregateObject(w, params[0], b));
+    return registry.with(ws, (w) => cache.read(w, "register.aggregate", params[0], b, () => aggregateObject(w, params[0], b)));
   });
   // Module reports (1.33.0): a module id's scope and name, URL-encoded (`%40acme%2Fvisits`).
   // `raw` is already percent-decoded with the other path params below.
@@ -419,6 +426,7 @@ export function createApp(cfg: Config) {
       return match && Number(match[1] ?? 1) > 0;
     });
     const output = shouldCompress ? await compress(body) : body;
+    if (res.destroyed || res.writableEnded) return;
     if (shouldCompress) res.setHeader("Content-Encoding", "gzip");
     res.writeHead(status, { "content-type": type, ...(t0 !== undefined ? { "server-timing": `app;dur=${(performance.now() - t0).toFixed(1)}` } : {}) });
     res.end(output);
@@ -487,13 +495,13 @@ export function createApp(cfg: Config) {
       status = 200;
       await send(res, 200, out, "application/json", t0);
     } catch (e) {
-      if (e instanceof HttpError) {
-        status = e.status;
-        await send(res, e.status, e.issues ? { error: e.message, issues: e.issues } : { error: e.message }, "application/json", t0);
-      } else {
-        status = 500;
+      status = e instanceof HttpError ? e.status : 500;
+      if (!(e instanceof HttpError)) {
         console.error(JSON.stringify({ msg: "request failed", route, err: String((e as Error)?.stack ?? e).slice(0, 2000) }));
-        await send(res, 500, { error: "internal error" }, "application/json", t0);
+      }
+      if (!res.destroyed && !res.writableEnded) {
+        const payload = e instanceof HttpError ? { error: e.message, issues: e.issues } : { error: "internal error" };
+        await send(res, status, payload, "application/json", t0).catch(() => res.destroy());
       }
     } finally {
       inFlight--;

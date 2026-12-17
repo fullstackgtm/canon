@@ -143,7 +143,7 @@ describe("backups without object storage", () => {
     }
   };
 
-  it("copies a closed workspace from disk without opening it or evicting an open one, and an open one under its writer", async () => {
+  it("copies a closed workspace from disk without opening it or evicting an open one, and an open one under its writer", async (t) => {
     const { app, client: c } = await startApp({ maxOpen: 1 });
     try {
       await c.ws("cold").post("provision");
@@ -166,13 +166,24 @@ describe("backups without object storage", () => {
       let releaseClose!: () => void;
       const held = new Promise<void>((resolve) => { releaseClose = resolve; });
       const activeFence = app.registry.withIdleFile("cold", () => held);
+      const idle = app.registry.withIdleFile.bind(app.registry);
+      let attempted!: () => void;
+      const atFence = new Promise<void>((resolve) => { attempted = resolve; });
       let entered = false;
-      const racingBackup = app.registry.withIdleFile("cold", async () => { entered = true; });
+      t.mock.method(app.registry, "withIdleFile", (id: string, copy: (path: string) => Promise<void>) => {
+        attempted();
+        return idle(id, (path) => { entered = true; return copy(path); });
+      });
+      const racingBackup = backupWorkspace(app.registry, cfg, "cold", s3);
+      await Promise.race([atFence, racingBackup]);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const enteredEarly = entered;
       releaseClose();
-      assert.equal(entered, false, "second idle copy cannot enter before the closing fence settles");
       await activeFence;
-      assert.equal((await racingBackup).ran, true);
+      await racingBackup;
+      assert.equal(enteredEarly, false);
       assert.equal(entered, true);
+      assert.equal((await restoredNames(bodies[2])).length, 3);
       assert.deepEqual([app.registry.isOpen("cold"), app.registry.isOpen("hot")], [false, true], "racing backup waited on close and did not reopen cold");
 
       // Non-ENOENT stat failures on the WAL path propagate instead of reporting 0 bytes.

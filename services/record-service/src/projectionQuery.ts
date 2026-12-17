@@ -24,6 +24,7 @@ import { all, lit } from "./db.ts";
 import { HttpError } from "./errors.ts";
 import { ident, selectList, viewName, type Column } from "./projection.ts";
 import { buildsOf, SHARDS, throughOf } from "./projector.ts";
+import type { ListBatchBody, ListBatchResponse } from "./contract.ts";
 import type { Workspace } from "./workspace.ts";
 
 export class Sql {
@@ -122,7 +123,7 @@ const emptyThrough = () => Object.fromEntries(Array.from({ length: SHARDS }, (_,
 export async function listProjected(w: Workspace | null, object: string, req: ListRequest): Promise<ListResponse> {
   if (req.company) throw new HttpError(400, "company predicate requires the contact register");
   if (!w) return { rows: [], nextCursor: null, total: 0, projectedThrough: emptyThrough() };
-  return w.snapshot((c) => listIn(c, object, req));
+  return w.snapshot(async (c) => listIn(await listContext(c), object, req));
 }
 
 type Builds = Awaited<ReturnType<typeof buildsOf>>;
@@ -178,10 +179,13 @@ export async function objectSource(c: DuckDBConnection, object: string, refs?: R
   return { def: build.def, from: projectedComputed(build, builds, refs).withComputed(ident(viewName(object))), colSql: projectedColumn, filterOf: (sql, f) => filterSql(sql, f), live: "status = 'active'" };
 }
 
-async function listIn(c: DuckDBConnection, object: string, req: ListRequest): Promise<ListResponse> {
-  const builds = await buildsOf(c);
+async function listContext(c: DuckDBConnection) {
+  return { c, builds: await buildsOf(c), through: await throughOf(c) };
+}
+type ListContext = Awaited<ReturnType<typeof listContext>>;
+
+async function listIn({ c, builds, through }: ListContext, object: string, req: ListRequest): Promise<ListResponse> {
   const build = builds.get(object);
-  const through = await throughOf(c);
   if (!build) return { rows: [], nextCursor: null, total: 0, projectedThrough: through };
   let q: CompiledList;
   try {
@@ -259,18 +263,45 @@ async function listIn(c: DuckDBConnection, object: string, req: ListRequest): Pr
  * the fake's in-memory evaluation reads them.
  */
 export async function listRegister(w: Workspace, object: RegisterObject, req: ListRequest): Promise<RegisterListResponse> {
-  return w.snapshot(async (c) => {
-    // The workspace's definition, as the projector last stored it from Convex, so its custom fields list too (1.22.0).
-    const builds = await buildsOf(c);
-    const def = registerListDef(object, builds.get(object)?.def ?? resolveObjectDef(STANDARD_OBJECTS[object]));
-    let q: CompiledList;
-    try {
-      q = compileListRequest(def, req, object === "contact" && req.company ? registerListDef("account", builds.get("account")?.def ?? resolveObjectDef(STANDARD_OBJECTS.account)) : undefined);
-    } catch (e) {
-      if (e instanceof ListRequestError) throw new HttpError(400, e.message);
-      throw e;
+  return w.snapshot(async (c) => registerIn(await listContext(c), object, req));
+}
+
+async function registerIn({ c, builds, through }: ListContext, object: RegisterObject, req: ListRequest): Promise<RegisterListResponse> {
+  // The workspace's definition, as the projector last stored it from Convex, so its custom fields list too (1.22.0).
+  const def = registerListDef(object, builds.get(object)?.def ?? resolveObjectDef(STANDARD_OBJECTS[object]));
+  let q: CompiledList;
+  try {
+    q = compileListRequest(def, req, object === "contact" && req.company ? registerListDef("account", builds.get("account")?.def ?? resolveObjectDef(STANDARD_OBJECTS.account)) : undefined);
+  } catch (e) {
+    if (e instanceof ListRequestError) throw new HttpError(400, e.message);
+    throw e;
+  }
+  return listRegisterIn(c, object, def, q, (o) => builds.get(o)?.def, through);
+}
+
+export async function listBatch(w: Workspace | null, queries: ListBatchBody["queries"]): Promise<ListBatchResponse> {
+  for (const { kind, object, body } of queries) {
+    if (kind === "register") {
+      if (!isRegisterObject(object)) throw new HttpError(400, "invalid register object");
+    } else if (body.company) {
+      throw new HttpError(400, "company predicate requires the contact register");
     }
-    return listRegisterIn(c, object, def, q, (o) => builds.get(o)?.def);
+  }
+  if (!w) {
+    if (queries.some((q) => q.kind === "register")) throw new HttpError(404, "workspace not provisioned");
+    return { results: await Promise.all(queries.map((q) => listProjected(null, q.object, q.body))) };
+  }
+  return w.snapshot(async (c) => {
+    const context = await listContext(c);
+    const results: ListResponse[] = [];
+    for (const { kind, object, body } of queries) {
+      if (kind === "register") {
+        results.push(await registerIn(context, object as RegisterObject, body));
+      } else {
+        results.push(await listIn(context, object, body));
+      }
+    }
+    return { results };
   });
 }
 
@@ -353,6 +384,7 @@ function registerSource(object: RegisterObject, def: ResolvedObjectDef, defs: (o
 
 async function listRegisterIn(
   c: DuckDBConnection, object: RegisterObject, def: ResolvedObjectDef, q: CompiledList, defs: (object: string) => ResolvedObjectDef | undefined,
+  through: ListContext["through"],
 ): Promise<RegisterListResponse> {
   const sourceSql = new Sql();
   const { from: table, colSql, filterOf, computed } = registerSource(object, def, defs, listReferences(q), q.company, sourceSql);
@@ -379,7 +411,6 @@ async function listRegisterIn(
     if (keyset) where.push(keyset);
     return { sql, where: where.join(" AND ") };
   };
-  const through = await throughOf(c);
   const page = scope(true);
   const rows = await all(c, `SELECT ${selection} FROM ${table} WHERE ${page.where} ORDER BY ${s} ${q.sort.dir.toUpperCase()} NULLS LAST, id LIMIT ${q.limit + 1}`, page.sql.params);
   let total: number;

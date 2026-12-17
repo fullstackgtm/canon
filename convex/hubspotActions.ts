@@ -14,6 +14,7 @@ import { SyncRunEnded, stopIfEnded, syncRunProgressEmitter } from "./lib/syncRun
 import type { Id } from "./_generated/dataModel";
 import { chunk } from "./lib/collections";
 import { writeInBatches } from "./lib/batchWrites";
+import { bulkWaker } from "./lib/heldWakes";
 import { shardLocks } from "./lib/shardLocks";
 import { SHARDS } from "./lib/objects/write";
 import { prefetchPages, writeInOrder } from "./lib/pagePrefetch";
@@ -518,6 +519,7 @@ const syncStateValidator = v.object({
     skippedDeals: v.number(),
   }),
   step: v.number(),
+  wakesPerStep: v.optional(v.boolean()),
 });
 type SyncState = Infer<typeof syncStateValidator>;
 type SyncLane = SyncState["lanes"][number];
@@ -538,8 +540,6 @@ const CONTACT_WRITE_GROUPS = 8;
 const LINK_FLUSH = 1000;
 // Pages an object writes at once (each in batches, lib/batchWrites.ts).
 const PAGE_WRITES = 3;
-// How often a sync wakes the readers of the writes it holds (lib/heldWakes.ts).
-const WAKE_MS = 20_000;
 // How often a step records its objects' progress for the panel.
 const OBJECTS_PUBLISH_MS = 3_000;
 // Pages an object reads ahead of its writes, as people and deals wait for companies (a page is 100-200 records),
@@ -652,6 +652,8 @@ export const syncStep = internalAction({
   handler: async (ctx, { state }): Promise<SyncCounts> => {
     const progress = syncRunProgressEmitter(ctx, state.syncRunId);
     try {
+      // A continuation queued before this deploy may inherit held writes even if this step writes nothing.
+      if (!state.wakesPerStep) await ctx.runMutation(internal.objects.wakeHeldWrites, { orgId: state.orgId, drain: true }).catch(() => undefined);
       const { accessToken, fieldMappings } = await accessTokenForOrg(ctx, state.orgId);
       return await runSyncSteps(ctx, state, hubspotConnectorFromCredentials(accessToken, fieldMappings), progress);
     } catch (error) {
@@ -676,7 +678,8 @@ async function runSyncSteps(ctx: any, state: SyncState, connector: HubspotWritab
   // Set once a publish finds the run stopped or ended: the lanes take no further page, so a stop lands in seconds.
   const run = { ended: false };
   // A write still waiting for the slot when the run ends is not made.
-  const writeSlot: WriteSlot = (task, shards) => locks(shards ?? null, () => (run.ended ? Promise.reject(new SyncRunEnded("Sync stopped")) : task()));
+  const wakes = bulkWaker(ctx, state.orgId);
+  const writeSlot: WriteSlot = (task, shards) => locks(shards ?? null, () => (run.ended ? Promise.reject(new SyncRunEnded("Sync stopped")) : wakes.write(task)));
   const publishObjects = (force = false) => {
     const now = Date.now();
     for (const lane of state.lanes) {
@@ -712,7 +715,6 @@ async function runSyncSteps(ctx: any, state: SyncState, connector: HubspotWritab
   };
   // Published on a timer as well as on each page, so a stop lands while every lane waits on a slow page.
   const ticker = setInterval(() => void publishObjects(), OBJECTS_PUBLISH_MS);
-  const waker = setInterval(() => void ctx.runMutation(internal.objects.wakeHeldWrites, { orgId: state.orgId }).catch(() => undefined), WAKE_MS);
   try {
     while (Date.now() < deadline && state.lanes.some((lane) => !lane.done)) {
       await stopIfEnded(ctx, state.syncRunId);
@@ -732,12 +734,12 @@ async function runSyncSteps(ctx: any, state: SyncState, connector: HubspotWritab
     }
   } finally {
     clearInterval(ticker);
-    clearInterval(waker);
+    await wakes.finish();
   }
   await publishObjects(true);
   if (state.lanes.some((lane) => !lane.done)) {
     await stopIfEnded(ctx, state.syncRunId);
-    await ctx.scheduler.runAfter(0, internal.hubspotActions.syncStep, { state: { ...state, step: state.step + 1 } });
+    await ctx.scheduler.runAfter(0, internal.hubspotActions.syncStep, { state: { ...state, step: state.step + 1, wakesPerStep: true } });
     progress.flush();
     return { ...syncCounts(state), continuing: true };
   }
@@ -1008,7 +1010,6 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
   });
   // A hygiene reading over the freshly synced rows builds the Home page's health trend. Scheduled (not awaited): a
   // scoring failure never fails the sync, and the capture action budgets its reads per table.
-  await ctx.runMutation(internal.objects.wakeHeldWrites, { orgId, drain: true });
   progress.stage(CRM_SYNC_STAGES[5], 5, CRM_SYNC_STAGES.length); // health
   await ctx.scheduler.runAfter(0, internal.healthSnapshots.captureForOrg, { orgId });
   progress.flush();
@@ -1030,8 +1031,6 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
 }
 
 async function failSync(ctx: any, syncRunId: Id<"integrationSyncRuns">, orgId: Id<"organizations">, error: any): Promise<never> {
-  // What the sync wrote before it stopped still reaches its readers.
-  await ctx.runMutation(internal.objects.wakeHeldWrites, { orgId, drain: true }).catch(() => undefined);
   // A stopped or ended run already says why; a later sync owns the connection's status now.
   if (error instanceof SyncRunEnded || !(await ctx.runQuery(internal.integrations.syncRunLive, { syncRunId }))) throw new ConvexError("Sync stopped");
   const message = error?.message ?? String(error);

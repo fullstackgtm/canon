@@ -36,3 +36,27 @@ describe("duplicate candidates over the register", () => {
     assert.deepEqual(people.groups[0].matches, [{ reason: "linkedin", value: "linkedin.com/in/dana" }]);
   });
 });
+
+it("keeps Unicode, domain families, secondary emails and same-company names without hidden or deleted links", async (t) => {
+  const { app, client } = await startApp();
+  t.after(() => app.shutdown());
+  const ws = client.ws("keys");
+  await ws.post("provision");
+  await app.registry.with("keys", (w) => w.write(async (c) => {
+    await c.run(`INSERT INTO accounts(id, name, domain, source, updatedAt) VALUES
+      ('a','Straße & İnc LLC Ltd','acme.co.uk','test',1),
+      ('b','Other','acme.io','test',1),
+      ('c','STRAẞE and i nc','elsewhere.test','test',1)`);
+    await c.run(`INSERT INTO contacts(id, accountId, fullName, email, additionalEmails, ownerId, deletedAt, source, updatedAt) VALUES
+      ('p','a','José-Díaz','p@test',[' Extra@test '],'u',NULL,'test',1),
+      ('q','a','JOSÉ DÍAZ',NULL,NULL,'u',NULL,'test',1),
+      ('r','b','Another','extra@TEST',NULL,'u',NULL,'test',1),
+      ('s','b','Hidden','extra@test',NULL,'peer',NULL,'test',1),
+      ('t','b','Deleted','extra@test',NULL,'u',1,'test',1)`);
+  }));
+  const companies = await ws.post("register/account/duplicates", { limit: 10 });
+  assert.deepEqual(companies.json.groups[0].matches, [{ reason: "name", value: "straße and i nc" }, { reason: "domain_family", value: "acme" }]);
+  const contacts = await ws.post("register/contact/duplicates", { limit: 10, scope: { field: "ownerId", owners: ["u"], unowned: false } });
+  assert.equal(contacts.status, 200, JSON.stringify(contacts.json));
+  assert.deepEqual(contacts.json.groups[0].members.map((m: { id: string }) => m.id), ["p", "q", "r"]);
+});

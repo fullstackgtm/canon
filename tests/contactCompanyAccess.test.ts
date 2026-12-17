@@ -18,6 +18,11 @@ test("a rep cannot read, filter, sort, count or aggregate a hidden company's fit
   const { client } = await fixture();
   const all = await client.listRegister("ws", "contact", {});
   assert.equal(all.total, 4);
+  const batch = await client.listBatch("ws", [
+    { kind: "register", object: "contact", body: {} },
+    { kind: "register", object: "account", body: {} },
+  ]);
+  assert.deepEqual(batch, [all, await client.listRegister("ws", "account", {})]);
   for (const row of all.rows) {
     assert.equal(row.values.accountFit, row.accountId === "mine" ? 80 : undefined);
     assert.deepEqual(row.values.accountIcpIds, row.accountId === "mine" ? ["secret"] : undefined);

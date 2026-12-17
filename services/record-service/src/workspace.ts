@@ -2,6 +2,7 @@
 // commit) and a small pool of read connections.
 import { DuckDBInstance, type DuckDBConnection } from "@duckdb/node-api";
 import { migrate, one, reseatSequences } from "./db.ts";
+import { registerDuplicateKeys } from "./duplicates.ts";
 import { metrics } from "./metrics.ts";
 import { ensureLookupIndexes } from "./projection.ts";
 
@@ -16,7 +17,12 @@ type WriteJob = {
   reject: (e: unknown) => void;
 };
 
+// Process-wide so reopening or recreating the same workspace never reuses a cache key.
+let generation = 0;
+
 export class Workspace {
+  writeGen = ++generation;
+  get writing() { return this.draining !== null; }
   readonly id: string;
   readonly path: string;
   private instance: DuckDBInstance;
@@ -59,6 +65,7 @@ export class Workspace {
       }
     }
     const writer = await instance.connect();
+    registerDuplicateKeys(writer);
     await migrate(writer);
     if (await ensureLookupIndexes(writer)) await writer.run("CHECKPOINT");
     await reseatSequences(writer);
@@ -143,6 +150,8 @@ export class Workspace {
           group[0].resolve(await group[0].fn(c));
         } catch (e) {
           group[0].reject(e);
+        } finally {
+          this.writeGen = ++generation;
         }
         continue;
       }
@@ -151,6 +160,7 @@ export class Workspace {
         await c.run("BEGIN TRANSACTION");
         for (const j of group) outs.push(await j.fn(c));
         await c.run("COMMIT");
+        this.writeGen = ++generation;
         this.dirty = true;
         group.forEach((j, i) => j.resolve(outs[i]));
       } catch (groupErr) {
@@ -164,6 +174,7 @@ export class Workspace {
             await c.run("BEGIN TRANSACTION");
             const out = await j.fn(c);
             await c.run("COMMIT");
+            this.writeGen = ++generation;
             this.dirty = true;
             j.resolve(out);
           } catch (e) {

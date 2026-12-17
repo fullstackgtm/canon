@@ -67,6 +67,17 @@ import { ACTIVITY_TYPES, activityReportDef, aggregateRowsInMemory, compileAggreg
 import { ACTIVITY_OBJECT } from "../../modules/kernel/reportLanguage.ts";
 import { findDuplicates, type DuplicateGroup, type DuplicateObject } from "./objects/duplicates.ts";
 
+export type ListBatchItem = { body: ListRequest } & (
+  | { kind: "projection"; object: string }
+  | { kind: "register"; object: RegisterObject }
+);
+
+function singleLists(client: RecordClient, ws: string, queries: ListBatchItem[]) {
+  return Promise.all(queries.map((q) => q.kind === "register"
+    ? client.listRegister(ws, q.object, q.body)
+    : client.listObjects(ws, q.object, q.body)));
+}
+
 export type RecordClient = {
   checkReadFields?(object: string, fields: readonly string[]): void | Promise<void>;
   mode: "http" | "fake";
@@ -106,13 +117,14 @@ export type RecordClient = {
   territoryTreeCounts(ws: string, req: TerritoryTreeRequest): Promise<TerritoryTreeResult>;
   /** A list view of one ledger object (CP1f): filter, sort and keyset paging over the projector's `p_<object>` table. Throws ListRequestError on a request it cannot serve. */
   listObjects(ws: string, object: string, req: ListRequest): Promise<ListResponse>;
+  listBatch(ws: string, queries: ListBatchItem[]): Promise<ListResponse[]>;
   /** Title search across ledger objects. */
   searchObjects(ws: string, req: SearchRequest): Promise<SearchResponse>;
   /** The same list request over the register (service 1.9.0): every account or contact, worked or not, by its record-service id. */
   listRegister(ws: string, object: RegisterObject, req: ListRequest): Promise<RegisterListResponse>;
   /** A report over one object's live records (service 1.27.0): the list's filters, up to two group keys, up to four measures. Throws ListRequestError on a request it cannot serve. */
   aggregate(ws: string, object: string, req: ActivityAggregateRequest): Promise<AggregateResponse>;
-  /** Up to 20 reports in request order. Service 1.62.0 reads them in one snapshot. */
+  /** Reports in request order. Service 1.62.0 shares a snapshot per 20 reports. */
   aggregateBatch(ws: string, object: string, reqs: ActivityAggregateRequest[]): Promise<AggregateResponse[]>;
   /** Module reports (1.33.0): a module's changed docs. The fake keeps none: its reports read the docs in Convex. */
   moduleSync(ws: string, body: ModuleSyncRequest): Promise<ModuleSyncResponse>;
@@ -724,6 +736,7 @@ export function createFakeRecordClient(opts: {
       return { at: now(), upserted: body.upserts.length, deleted: body.deletes.length };
     },
     moduleAggregate: async () => { throw new Error("The fake record client keeps no module docs: a module report reads them in Convex."); },
+    listBatch: (ws, queries) => singleLists(fake, ws, queries),
     aggregateBatch: (ws, object, reqs) => Promise.all(reqs.map((req) => fake.aggregate(ws, object, req))),
     async aggregate(ws, object, req) {
       if (req.moduleActivities?.length) throw new Error("The fake record client cannot report projected module activities.");
@@ -849,7 +862,8 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
   const versions = opts.fetchImpl ? new Map<string, VersionEntry>() : serviceVersions;
   const remember = (version: string) => versions.set(base, { version, expires: Date.now() + 60_000 });
   const batchVersion = "1.62.0";
-  const batchUnavailable = new Error("Aggregate batch route unavailable");
+  const listBatchVersion = "1.63.0";
+  const batchUnavailable = new Error("Batch route unavailable");
   let checking: Promise<string | null> | undefined;
   async function call<T>(path: string, ws: string | null, body: unknown, allow404 = false, signal?: AbortSignal, provision: "ifMissing" | "never" = "ifMissing"): Promise<T | null> {
     const response = await fetchImpl(`${base}${path}`, {
@@ -867,8 +881,9 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
     if (advertised) remember(advertised);
     if (!response.ok) {
       let detail = "";
-      try { detail = (await response.text()).slice(0, 300); } catch { /* ignore */ }
-      if (response.status === 404 && path.endsWith("/aggregate-batch") && !atLeastVersion(advertised, batchVersion)) {
+      try { detail = await response.text(); } catch { /* ignore */ }
+      const required = path.endsWith("/list-batch") ? listBatchVersion : path.endsWith("/aggregate-batch") ? batchVersion : null;
+      if (response.status === 404 && required && !atLeastVersion(advertised, required)) {
         if (!advertised) versions.delete(base);
         throw batchUnavailable;
       }
@@ -888,6 +903,7 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
         return call<T>(path, ws, body, allow404, signal, "never");
       }
       if (allow404 && response.status === 404) return null;
+      if (response.status !== 400) detail = detail.slice(0, 300);
       throw new Error(`record service ${path} failed: HTTP ${response.status}${detail ? ` ${detail}` : ""}`);
     }
     return (await response.json()) as T;
@@ -963,8 +979,25 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
     const out = await projection<AggregateResult>(aggregatePath(object), ws, { ...req, groupOrder: groupOrderFor(req.groupOrder, version) });
     return checkedResult(req, out);
   };
-  return {
+  async function batches<Q, R>(ws: string, path: string, queries: Q[], version: string, singles: (items: Q[]) => Promise<R[]>, check?: (item: Q, result: R) => R): Promise<R[]> {
+    if (!queries.length || !atLeastVersion(await contractVersion(), version)) return singles(queries);
+    const out: R[] = [];
+    for (let i = 0; i < queries.length; i += 20) {
+      const chunk = queries.slice(i, i + 20);
+      try {
+        const { results } = await projection<{ results: R[] }>(path, ws, { queries: chunk });
+        if (results.length !== chunk.length) throw new Error("Incomplete batch response");
+        out.push(...(check ? results.map((r, j) => check(chunk[j], r)) : results));
+      } catch (e) {
+        if (e !== batchUnavailable) throw e;
+        return out.concat(await singles(queries.slice(i)));
+      }
+    }
+    return out;
+  }
+  const http: RecordClient = {
     mode: "http",
+    listBatch: (ws, queries) => batches(ws, "/list-batch", queries, listBatchVersion, (items) => singleLists(http, ws, items)),
     contractVersion,
     prepareResearch: async (body) => (await call<{ total: number }>("/v1/research/prepare", null, body))!,
     commitResearch: async (ws, sessionId) => (await call<{ importedAccounts: number; total: number; done: boolean }>(`${w(ws)}/research/commit`, ws, { sessionId }))!,
@@ -1029,16 +1062,9 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
     },
     aggregate,
     async aggregateBatch(ws, object, reqs) {
-      const singles = () => Promise.all(reqs.map((req) => aggregate(ws, object, req)));
-      if (reqs.length <= 1 || !atLeastVersion(await contractVersion(), batchVersion)) return singles();
-      try {
-        const { results } = await projection<{ results: AggregateResult[] }>(aggregatePath(object) + "-batch", ws, { queries: reqs });
-        if (results.length !== reqs.length) throw new Error("Incomplete aggregate batch response");
-        return results.map((out, i) => checkedResult(reqs[i], out));
-      } catch (e) {
-        if (e === batchUnavailable) return singles();
-        throw e;
-      }
+      const singles = (items: ActivityAggregateRequest[]) => Promise.all(items.map((req) => aggregate(ws, object, req)));
+      if (reqs.length <= 1) return singles(reqs);
+      return batches(ws, aggregatePath(object) + "-batch", reqs, batchVersion, singles, checkedResult);
     },
     matchInbound: async (ws, input) => {
       if (!atLeastVersion(await contractVersion(), "1.42.0")) throw new Error("Inbound matching needs record service 1.42.0 or newer.");
@@ -1083,6 +1109,7 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
       return { ...r, rows: r.rows.map(toUnit) };
     },
   };
+  return http;
 }
 
 /**
