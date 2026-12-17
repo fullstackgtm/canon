@@ -53,6 +53,7 @@ import { LookupField } from "./lookup-field";
 import { CRM_NAME, CrmFieldNote } from "./crm-note";
 import { MergeWith, type Merged } from "./merge-dialog";
 import { useShapeMode } from "./shape/shape-mode";
+import { useCustomizeEngaged } from "@/components/customize/customize-mode";
 import { PageSections, type Renderers } from "./page-sections";
 import { CompanyRelations, ContactRelations } from "./related-lists";
 import { FieldGroups, Frame, History, btn, type InDialog } from "./record-parts";
@@ -90,7 +91,7 @@ function emailOf(fields: readonly FieldDescription[], values: Readonly<Record<st
 
 /** What every section of the page is drawn from: the row, its object's fields and what the person may do. */
 type Page = {
-  object: Party; id: string; desc: ObjectDescription; row: RegisterListRow; deleted: boolean; team: TeamMember[] | undefined; seesSome: boolean;
+  object: Party; id: string; desc: ObjectDescription; row: RegisterListRow; listedVersion: number | null; settling: boolean; hasPending: boolean; deleted: boolean; team: TeamMember[] | undefined; seesSome: boolean;
   ctx: Context; page: PageSpec; refresh: (moved?: Moved) => Promise<void>; inDialog?: InDialog;
   /** Show values a merge gave the record until its reads have them (the merge answers no version: they retire by value). */
   hold: (values: Readonly<Record<string, unknown>>) => void;
@@ -107,7 +108,9 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
   const inForce = useQuery(api.recipes.recordPage, preview ? "skip" : { object });
   const layout = preview ? { sections: preview } : inForce;
   const shapeRecipeId = !preview && !inDialog && inForce?.canEdit ? inForce.recipeId : null;
-  const recipeMarkdown = useQuery(api.workspaceRecipes.markdown, shapeRecipeId ? { recipeId: shapeRecipeId } : "skip");
+  // The editable recipe.md only once the pencil is engaged: at rest the page draws `inForce`, already layered.
+  const engaged = useCustomizeEngaged();
+  const recipeMarkdown = useQuery(api.workspaceRecipes.markdown, shapeRecipeId && engaged ? { recipeId: shapeRecipeId } : "skip");
   const shape = useShapeMode({ object, base: layout?.sections ?? [], layoutTree: layoutTree ?? inForce?.layoutTree, markdown: shapeRecipeId ? recipeMarkdown?.markdown ?? null : null,
     recipeId: shapeRecipeId, revision: recipeMarkdown?.revision ?? null, recipeTitle: inForce?.title });
   const team = useQuery(api.users.list) as TeamMember[] | undefined;
@@ -146,7 +149,7 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
   }, []);
   // Every read of the row it shows, the first one included, is followed until the register has caught up with it
   // (use-settled-read.ts): a merge's survivor opened next reads ahead of the register, whose fit comes after.
-  const { applyRead } = useSettledRead(`${object}:${id}`, readRow, show);
+  const { applyRead, settling } = useSettledRead(`${object}:${id}`, readRow, show);
   useEffect(() => {
     let current = true;
     void session.run(readRow, (read) => {
@@ -271,7 +274,7 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
   function release() {
     setPending((p) => releaseTagged(p, MERGE_HOLD));
   }
-  const page: Page = { object, id, desc, row, deleted, team, seesSome, ctx, page: shape.page, refresh, inDialog, saveField, hold, release, crm: { claims, follows } };
+  const page: Page = { object, id, desc, row, listedVersion: listed?.version ?? null, settling, hasPending: pending.length > 0, deleted, team, seesSome, ctx, page: shape.page, refresh, inDialog, saveField, hold, release, crm: { claims, follows } };
   return (
     shape.provider(<Frame object={object} id={id} plural={desc.pluralLabel} inDialog={inDialog}>
       {readError && <ReadFailure message={readError} retry={() => { setReadError(""); setAttempt((n) => n + 1); }} retained />}
@@ -451,8 +454,11 @@ function MergeButton({ page: p, label, disabled, menu }: { menu?: boolean; page:
 }
 
 /** A company's own reads past its row: its fit, contacts and field history, its activities, and the ICP that scored it. */
-/** The company's own snapshot (fit, score history, citations). `row` is the page's row: an edit replaces it, so the snapshot reads again. */
-function useCompany(id: string, live: boolean, row: unknown) {
+/**
+ * The company's own snapshot (fit, score history, citations). `rowKey` is the page's row by content: an edit changes
+ * it, so the snapshot reads again; a live overlay that leaves the row as it was does not.
+ */
+function useCompany(id: string, live: boolean, rowKey: string) {
   const session = useViewerSession();
   const [data, setData] = useState<GetResponse | null | undefined>(undefined);
   const { activities, refresh, moduleActivityUnavailable } = useActivities({ object: "account", id });
@@ -464,7 +470,7 @@ function useCompany(id: string, live: boolean, row: unknown) {
     let on = true;
     void session.run((client) => client.action(api.records.get, { id }), (r) => { if (on) setData(r); }, () => { if (on) setData(null); });
     return () => { on = false; };
-  }, [session, id, live, row]);
+  }, [session, id, live, rowKey]);
   const active = versions?.at(-1);
   const icpName = (icpId: string) => icps?.find((i) => i.key === icpId)?.name ?? "an ICP";
   const account = data?.account;
@@ -473,8 +479,10 @@ function useCompany(id: string, live: boolean, row: unknown) {
 }
 
 function AccountSections(p: Page) {
-  const { id, row, team } = p;
-  const company = useCompany(id, !p.deleted, row);
+  const { id, row, listedVersion, settling, hasPending, team } = p;
+  const registerVersion = (row as { registerVersion?: number }).registerVersion ?? null;
+  const rowKey = useMemo(() => JSON.stringify([row.version, registerVersion, listedVersion, settling, hasPending, row.status, row.title, row.values]), [row, registerVersion, listedVersion, settling, hasPending]);
+  const company = useCompany(id, !p.deleted, rowKey);
   const { data, explanation } = company;
   const domain = valueOf(p.desc.fields, row.values, "domain");
   const shared = partyRenderers(p, {

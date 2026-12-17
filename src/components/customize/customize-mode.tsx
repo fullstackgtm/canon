@@ -54,12 +54,20 @@ export type CustomizeAdapter = {
 
 type Ctx = {
   suggestionCache: SuggestionCache | null; workflow: (WorkflowProposal & { model: string; ms: number }) | null; setWorkflow: (value: (WorkflowProposal & { model: string; ms: number }) | null) => void;
-  customizing: boolean; setCustomizing: (on: boolean) => void; adapter: CustomizeAdapter | null; setAdapter: (a: CustomizeAdapter | null) => void;
+  customizing: boolean; setCustomizing: (on: boolean) => void;
+  /**
+   * The person has reached for the pencil this session (hovered it, customized, or a workflow proposal is open). Until
+   * then pages draw the layered layout their queries already return and skip loading the editable recipe.md.
+   */
+  engaged: boolean; engage: () => void;
+  adapter: CustomizeAdapter | null; setAdapter: (a: CustomizeAdapter | null) => void;
   /** The record the page shows, which the composer's "This record" tier acts on; a record page's Actions & rules registers it. */
   record: ScopeRecord | null; setRecord: Dispatch<SetStateAction<ScopeRecord | null>>;
 };
 const CustomizeContext = createContext<Ctx | null>(null);
 export const useCustomizeMode = () => useContext(CustomizeContext);
+/** Whether a page should load its editable recipe.md: see `engaged`. */
+export const useCustomizeEngaged = () => useContext(CustomizeContext)?.engaged ?? false;
 
 /** A record page names its record to the pencil while it is mounted; the last one mounted wins, and leaving clears only its own. */
 export function useScopeRecord(record: ScopeRecord | null) {
@@ -93,8 +101,19 @@ export function CustomizeProvider({ children }: { children: ReactNode }) {
   const userId = me?._id;
   const orgId = me?.orgId;
   const suggestionCache = useMemo<SuggestionCache | null>(() => userId && orgId ? new Map() : null, [userId, orgId]);
-  const [customizing, setCustomizing] = useState(false);
-  const [workflow, setWorkflow] = useState<(WorkflowProposal & { model: string; ms: number }) | null>(null);
+  const [customizing, setCustomizingState] = useState(false);
+  const [workflow, setWorkflowState] = useState<(WorkflowProposal & { model: string; ms: number }) | null>(null);
+  // Sticky for the session: a page keeps its drafts' recipe.md loaded after customize mode closes.
+  const [engaged, setEngaged] = useState(false);
+  const engage = useCallback(() => setEngaged(true), []);
+  const setCustomizing = useCallback((on: boolean) => {
+    if (on) setEngaged(true);
+    setCustomizingState(on);
+  }, []);
+  const setWorkflow = useCallback((value: (WorkflowProposal & { model: string; ms: number }) | null) => {
+    if (value) setEngaged(true);
+    setWorkflowState(value);
+  }, []);
   const [adapter, setAdapter] = useState<CustomizeAdapter | null>(null);
   const [record, setRecord] = useState<ScopeRecord | null>(null);
   const pathname = usePathname();
@@ -108,9 +127,9 @@ export function CustomizeProvider({ children }: { children: ReactNode }) {
       setCustomizing(true);
     });
     return () => cancelAnimationFrame(frame);
-  }, [pathname, searchParams]);
+  }, [pathname, searchParams, setCustomizing]);
   return (
-    <CustomizeContext.Provider value={{ suggestionCache, workflow, setWorkflow, customizing, setCustomizing, adapter, setAdapter, record, setRecord }}>
+    <CustomizeContext.Provider value={{ suggestionCache, workflow, setWorkflow, customizing, setCustomizing, engaged: engaged || customizing || workflow !== null, engage, adapter, setAdapter, record, setRecord }}>
       {children}
       {customizing && <CustomizeOverlay />}
     </CustomizeContext.Provider>
@@ -138,7 +157,7 @@ function CustomizeTrayEnabled() {
     <Popover open={customizing || hovered} onOpenChange={(open) => { if (!customizing) setHovered(open); }}>
       <PopoverTrigger asChild>
         <button type="button" aria-label={customizing ? "Stop customizing" : "Customize this page"} aria-pressed={customizing}
-          onMouseEnter={() => { cancel(); setHovered(true); }} onMouseLeave={later}
+          onMouseEnter={() => { cancel(); setHovered(true); ctx.engage(); }} onFocus={ctx.engage} onMouseLeave={later}
           onClick={(e) => { e.preventDefault(); setCustomizing(!customizing); setHovered(false); }}
           className={cn(trayLauncherClassName, customizing && "border-violet-500 bg-stone-950 text-violet-300 ring-4 ring-violet-500/30")}>
           {customizing ? <X className="size-5" aria-hidden /> : <Pencil className="size-5" aria-hidden />}

@@ -14,7 +14,7 @@ after(() => {
 const state = {
   orgId: "org", canEdit: true, visible: true, product: "Quota planning", evidence: "Owns planning", title: "VP Sales",
   access: accessOf({ userId: "user", role: "rep" }) as Access,
-  calls: 0, fail: false,
+  calls: 0, fail: false, planes: 0,
 };
 const handlers = loadConvex(["dealPlays.ts"], {
   "records.ts": (real) => ({ ...real, callerClient: () => ({
@@ -25,7 +25,7 @@ const handlers = loadConvex(["dealPlays.ts"], {
       ? new Map([["company", { title: "Account", values: { icpIds: ["icp"] } }]]) : new Map(),
     peopleOfCompany: async () => [{ id: "a", name: "A", title: state.title }, { id: "b", name: "B", title: "VP Sales" }],
   }),
-  "activityTargets.ts": (real) => ({ ...real, activitiesForRecord: async () => ({ activities: [] }) }),
+  "activityTargets.ts": (real) => ({ ...real, activitiesForRecord: async () => { state.planes++; return { activities: [] }; } }),
   "lib/segments/jev.ts": (real) => ({ ...real, jevSystemOne: async () => {
     state.calls++;
     if (state.fail) throw new Error("Service unavailable");
@@ -34,7 +34,7 @@ const handlers = loadConvex(["dealPlays.ts"], {
 })["dealPlays.ts"];
 
 function fixture() {
-  Object.assign(state, { orgId: "org", canEdit: true, visible: true, product: "Quota planning", evidence: "Owns planning", title: "VP Sales", calls: 0, fail: false,
+  Object.assign(state, { orgId: "org", canEdit: true, visible: true, product: "Quota planning", evidence: "Owns planning", title: "VP Sales", calls: 0, fail: false, planes: 0,
     access: accessOf({ userId: "user", role: "rep" }) });
   const db = memoryDb({});
   const ctx = {
@@ -56,7 +56,7 @@ function fixture() {
       return handlers.storeProspectRanking.handler({ db }, args);
     },
   };
-  return { db, rank: (streamId = "deal") => handlers.rankProspects.handler(ctx, { streamId }) };
+  return { db, rank: (streamId = "deal", input?: string) => handlers.rankProspects.handler(ctx, { streamId, ...(input === undefined ? {} : { input }) }) };
 }
 
 test("rankings persist and reuse exact inputs, invalidate changed evidence/product/buyers/model, and stay scoped", async () => {
@@ -120,4 +120,28 @@ test("failed comparisons do not persist fallback results or replace a successful
   state.fail = false;
   assert.equal((await rank()).note, null);
   assert.equal(state.calls, 3);
+});
+
+test("the page's own fingerprint answers a saved ranking or an ungeneratable miss without building the plane again", async () => {
+  const { rank } = fixture();
+  const saved = await rank();
+  state.planes = 0;
+  assert.deepEqual(await rank("deal", saved.input), saved);
+  assert.equal(state.planes, 0, "a saved ranking for the page's input skips buildPlane");
+  state.canEdit = false;
+  assert.ok((await rank("deal", "{\"product\":\"x\",\"people\":[]}")).note);
+  assert.equal(state.planes, 0, "a miss a non-owner caller can't generate skips buildPlane");
+  state.canEdit = true;
+  state.access = accessOf({ userId: "user", role: "rep", rules: [{ object: "contact", visibility: "own" }] });
+  assert.deepEqual(await rank("deal", saved.input), saved);
+  assert.equal(state.planes, 1, "a restricted caller never trusts a caller-supplied fingerprint and builds its own plane");
+  state.planes = 0;
+  state.access = accessOf({ userId: "user", role: "rep" });
+  state.visible = false;
+  await assert.rejects(rank("deal", saved.input), "the fast path still checks the caller sees the deal");
+  state.visible = true;
+  state.product = "Changed product";
+  const fresh = await rank("deal", "{\"product\":\"Changed product\",\"people\":[]}");
+  assert.equal(state.planes, 1, "a miss that will rank builds the plane");
+  assert.notEqual(fresh.input, "{\"product\":\"Changed product\",\"people\":[]}", "and stores under the server's input, not the page's");
 });

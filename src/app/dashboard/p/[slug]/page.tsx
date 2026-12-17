@@ -1,6 +1,6 @@
 "use client";
 import { isCustomObjectName } from "../../../../../modules/kernel/reportLanguage";
-import { useCustomizeMode } from "@/components/customize/customize-mode";
+import { useCustomizeEngaged, useCustomizeMode } from "@/components/customize/customize-mode";
 import { parseRecipe } from "../../../../../recipes/md/parse";
 import { use, useMemo } from "react";
 import { useQuery } from "convex/react";
@@ -17,7 +17,8 @@ export default function WorkspacePage({ params }: { params: Promise<{ slug: stri
   const parsed = useMemo(() => workflow ? parseRecipe(workflow.markdown).recipe : null, [workflow]);
   const preview = parsed && parsed.workspacePages?.find((p) => p.slug === slug);
   const spec = isRecord ? null : preview && workflow ? { ...preview, recipeId: workflow.recipeId, recipeTitle: parsed!.meta.title, layoutTree: parsed!.layouts?.[slug], canEdit: true } : stored;
-  const markdown = useQuery(api.workspaceRecipes.markdown, spec?.canEdit ? { recipeId: spec.recipeId } : "skip");
+  const engaged = useCustomizeEngaged();
+  const markdown = useQuery(api.workspaceRecipes.markdown, spec?.canEdit && engaged ? { recipeId: spec.recipeId } : "skip");
   const shape = useShapeMode({ object: slug, base: spec?.sections ?? [], layoutTree: spec?.layoutTree, markdown: workflow?.markdown ?? markdown?.markdown ?? null, recipeId: spec?.canEdit ? spec.recipeId : null, revision: markdown?.revision ?? null, recipeTitle: spec?.recipeTitle });
   if (spec === undefined) return <p role="status" className="p-6 text-sm text-muted-foreground">Loading page…</p>;
   if (!spec) return <div className="p-6"><h1 className="text-xl font-semibold">Page not found</h1><p className="text-sm text-muted-foreground">This page is unavailable or has been turned off.</p></div>;

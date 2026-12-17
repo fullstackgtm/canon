@@ -21,7 +21,7 @@ export function useDueTaskCount(): number | null {
   const today = useLocalDay();
   const request = taskListFor(viewer, desc, { dueBy: today });
   const ready = request.state === "ready";
-  const { total, rows, reload } = useObjectList(request.query, { watch: ["status", "dueDate", "ownerId"] });
+  const { total, rows, reload } = useObjectList(request.query, { watch: ["status", "dueDate", "ownerId"], backgroundRefreshMs: 5 * 60_000 });
   useEffect(() => {
     if (!ready) return;
     const onChange = (e: Event) => {

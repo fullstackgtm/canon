@@ -43,7 +43,7 @@ test("inspection preserves drafts in the same lifetime and clears them on a work
     "@/components/shell/viewer-session": { useViewerSession: () => viewer.session },
     "next/navigation": { usePathname: () => "/dashboard/accounts", useSearchParams: () => new URLSearchParams("peekObject=account&peekId=acc_1"), useRouter: () => ({}) },
     "./record-target": { inspectionHref, inspectionTarget },
-    "./record-page": { RecordDialog: "dialog" },
+    "next/dynamic": { __esModule: true, default: () => "dialog" },
     "./record-context": { RecordInspectionContext: React.createContext(null), RecordDraftContext: React.createContext(null) },
   });
   function render() {
@@ -97,6 +97,7 @@ test("company and person field saves send the version they started from, and a s
       "./remembered-saves": remembered,
       "./record-parts": { Frame: "main" },
       "./shape/shape-mode": { useShapeMode: ({ base }: { base: unknown }) => ({ page: base, provider: (children: React.ReactNode) => children }) },
+      "@/components/customize/customize-mode": { useCustomizeEngaged: () => false },
       "./record-target": { recordHref, recordListOf },
       "./hot-overlay": { overlaid },
       "./pending-edits": pendingEdits,

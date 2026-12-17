@@ -229,6 +229,24 @@ export const forOrg = query({
   },
 });
 
+/**
+ * Just what a deal page draws from the workspace's deal page recipe (forOrg's `dealPage` without its settings, and
+ * without forOrg's catalogue of every recipe and contribution point), so opening a deal stays light.
+ */
+export const dealPage = query({
+  args: {},
+  handler: async (ctx) => {
+    const caller = await callerOf(ctx);
+    if (!caller) return null;
+    const found = await orgRecipe(ctx, caller.user.orgId);
+    const personal = await layeredPage(ctx, caller.user, { point: "deal.page", key: "page" }, found.recipe.id);
+    return {
+      id: found.recipe.id, title: found.recipe.title, hasPlays: found.recipe.data !== null,
+      sections: personal?.recipe.dealPage ?? found.recipe.dealPage, layoutTree: personal?.recipe.layouts?.deal ?? found.recipe.layouts?.deal, oldFrame: oldFrame(found),
+    };
+  },
+});
+
 const isDirectPage = (target: { point: string; key: string }, slug: string) => target.point === "workspace.pages" && target.key === slug;
 
 export const workspacePages = query({

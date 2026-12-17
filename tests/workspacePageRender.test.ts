@@ -14,7 +14,7 @@ test("workspace route draws loading, not found and an enabled page through the s
   const exports: { default?: React.ComponentType<any> } = {};
   const stubs: Record<string, unknown> = {
     "../../../../../modules/kernel/reportLanguage": { isCustomObjectName },
-    "@/components/customize/customize-mode": { useCustomizeMode: () => ({ workflow }) },
+    "@/components/customize/customize-mode": { useCustomizeMode: () => ({ workflow }), useCustomizeEngaged: () => workflow !== null },
     "../../../../../recipes/md/parse": { parseRecipe: () => ({ recipe: { meta: { title: "Draft" }, workspacePages: [{ slug: "open-deals", title: "Draft page", sections: [{ component: "metric", title: "Draft metric" }] }] } }) },
     react: { ...React, use: () => ({ slug: "open-deals" }) },
     "convex/react": { useQuery: (ref: unknown) => ref === "page" ? spec : undefined },

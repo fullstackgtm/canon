@@ -137,6 +137,8 @@ function useReportRun(module: string, spec: ReportSpec | null, reportId?: Id<"re
   };
   const [tick, setTick] = useState<{ key: string; n: number }>({ key, n: 0 });
   const generation = useRef(0);
+  // The first ask goes at once; later ones wait out a burst of filter or setting changes.
+  const asked = useRef(false);
   const request = (spec: ReportSpec, g: number, next?: number) => {
     if (g !== generation.current) return;
     const deliver = (answer: { key: string; result?: Run; error?: string; syncing?: boolean }) => {
@@ -153,7 +155,10 @@ function useReportRun(module: string, spec: ReportSpec | null, reportId?: Id<"re
   useEffect(() => {
     if (!spec) return;
     const g = ++generation.current;
-    const t = setTimeout(() => request(spec, g), 200);
+    const t = setTimeout(() => {
+      asked.current = true;
+      request(spec, g);
+    }, asked.current ? 200 : 0);
     return () => {
       clearTimeout(t);
       generation.current += 1;
