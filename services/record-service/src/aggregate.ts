@@ -34,15 +34,28 @@ function keySql(g: CompiledGroup, col: string): string {
 const num = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
 
 export async function aggregateObject(w: Workspace | null, object: string, req: ActivityAggregateRequest): Promise<AggregateResponse> {
-  if (req.company !== undefined && object !== "contact") throw new HttpError(400, "company predicate requires the contact register");
-  if (req.moduleActivities !== undefined && object !== ACTIVITY_OBJECT) throw new HttpError(400, "module activity sources belong only to Activities reports");
-  if (!w && req.moduleActivities?.length) throw new HttpError(503, "Activity report projections are initializing. Try again shortly.");
-  if (!w) return { ...emptyResponse(req.measures.length), projectedThrough: Object.fromEntries(Array.from({ length: SHARDS }, (_, s) => [String(s), 0])) };
-  return w.snapshot((c) => aggregateIn(c, object, req));
+  return (await aggregateObjectBatch(w, object, [req]))[0];
 }
 
-async function aggregateIn(c: DuckDBConnection, object: string, req: ActivityAggregateRequest): Promise<AggregateResponse> {
-  const through = await throughOf(c);
+export async function aggregateObjectBatch(w: Workspace | null, object: string, reqs: ActivityAggregateRequest[]): Promise<AggregateResponse[]> {
+  for (const req of reqs) {
+    if (req.company !== undefined && object !== "contact") throw new HttpError(400, "company predicate requires the contact register");
+    if (req.moduleActivities !== undefined && object !== ACTIVITY_OBJECT) throw new HttpError(400, "module activity sources belong only to Activities reports");
+  }
+  if (!w) {
+    if (reqs.some((req) => req.moduleActivities?.length)) throw new HttpError(503, "Activity report projections are initializing. Try again shortly.");
+    const projectedThrough = Object.fromEntries(Array.from({ length: SHARDS }, (_, s) => [String(s), 0]));
+    return reqs.map((req) => ({ ...emptyResponse(req.measures.length), projectedThrough }));
+  }
+  return w.snapshot(async (c) => {
+    const through = await throughOf(c);
+    const results: AggregateResponse[] = [];
+    for (const req of reqs) results.push(await aggregateIn(c, object, req, through));
+    return results;
+  });
+}
+
+async function aggregateIn(c: DuckDBConnection, object: string, req: ActivityAggregateRequest, through: AggregateResponse["projectedThrough"]): Promise<AggregateResponse> {
   const sql = new Sql();
   const groups = req.groupBy ?? [];
   const outputs = [

@@ -3,7 +3,7 @@ import { asListError } from "../../objects";
 import { atLeastVersion, type RecordClient } from "../recordClient";
 import type { ViewFilter } from "../../../modules/kernel/reportValidators";
 import type { ListFilter } from "../objects/listSpec";
-import type { ReportBucket } from "../../../modules/kernel/reportLanguage";
+import type { AggregateRequest, AggregateResponse } from "../objects/reportSpec";
 import { cohorts, dayOf, periodOf, shiftPeriod, PACING_COMPARE_MAX, type Grain, type Period } from "../../../modules/kernel/pacing";
 import type { Roster } from "../../targets";
 
@@ -52,33 +52,51 @@ export async function runPacing(client: RecordClient, orgId: string, source: Pac
   let approximate = !byDay;
   const splitField = args.split === "team" ? "ownerId" : args.split;
 
-  const read = async (p: Period, field?: string) => {
-    const res = await periodAmounts(client, orgId, source, p, filter, field, byDay ? "day" : "week");
-    if (!res.truncated || !byDay) return res;
-    approximate = true;
-    return await periodAmounts(client, orgId, source, p, filter, field, "week");
-  };
   const targetFilters = filter.filter((f) => f.field === "ownerId" || source.filter.some((own) => own.field === f.field));
   const extraFilters = filter.length > targetFilters.length;
   const planned = !splitField || splitField === "ownerId";
   const rollingYear: Period = { key: "last-12", label: "Last 12 months", start: new Date(Date.parse(`${today}T00:00:00Z`) - 364 * 86_400_000).toISOString().slice(0, 10), days: 365 };
-  const totalOf = async (f: ListFilter[], field?: string) => {
-    const res = await asListError(() => client.aggregate(orgId, source.object, { filter: [...f, ...datesOf(source, rollingYear)], groupBy: field ? [{ field }] : [], measures: [{ fn: "sum", field: source.amount }] }));
+  const measures = [{ fn: "sum" as const, field: source.amount }];
+  const buckets: { period: Period; field?: string }[] = periods.map((period) => ({ period }));
+  if (splitField) buckets.push({ period: now, field: splitField });
+  const periodRequest = ({ period, field }: typeof buckets[number], bucket: "day" | "week"): AggregateRequest => ({
+    filter: [...filter, ...datesOf(source, period)],
+    groupBy: [{ field: source.date, bucket }, ...(field ? [{ field }] : [])],
+    measures,
+  });
+  const requests = buckets.map((item) => periodRequest(item, byDay ? "day" : "week"));
+  const addTotal = (f: ListFilter[], field?: string) => requests.push({
+    filter: [...f, ...datesOf(source, rollingYear)], groupBy: field ? [{ field }] : [], measures,
+  }) - 1;
+  const baseIndex = extraFilters || !planned ? addTotal(targetFilters) : null;
+  const keptIndex = extraFilters ? addTotal(filter) : null;
+  const splitIndex = !planned ? addTotal(filter, splitField) : null;
+  const batch = (queries: AggregateRequest[]) => asListError(() => client.aggregateBatch(orgId, source.object, queries));
+  const results = await batch(requests);
+  const retry = buckets.flatMap((_, i) => byDay && results[i].truncated ? [i] : []);
+  if (retry.length) {
+    approximate = true;
+    const weekly = await batch(retry.map((i) => periodRequest(buckets[i], "week")));
+    retry.forEach((index, i) => { results[index] = weekly[i]; });
+  }
+
+  const totalOf = (index: number | null) => {
+    if (index === null) return null;
+    const res = results[index];
     return { total: res.total[0] ?? 0, by: new Map(res.groups.map((g) => [g.keys[0] === null ? "" : String(g.keys[0]), g.values[0] ?? 0])) };
   };
-  const [whole, split, base, kept, bySplit] = await Promise.all([
-    Promise.all(periods.map(async (p) => ({ p, rows: (await read(p)).rows }))),
-    splitField ? read(now, splitField) : Promise.resolve(null),
-    extraFilters || !planned ? totalOf(targetFilters) : Promise.resolve(null),
-    extraFilters ? totalOf(filter) : Promise.resolve(null),
-    !planned ? totalOf(filter, splitField) : Promise.resolve(null),
-  ]);
-  const series: PacingSeries[] = whole.map(({ p, rows }) => ({ period: p.key, key: null, daily: rows.get(null) ?? new Array(p.days).fill(0) }));
+  const base = totalOf(baseIndex);
+  const kept = totalOf(keptIndex);
+  const bySplit = totalOf(splitIndex);
+  const series: PacingSeries[] = periods.map((p, i) => ({
+    period: p.key, key: null, daily: periodAmounts(results[i], p).get(null) ?? new Array(p.days).fill(0),
+  }));
+  const split = splitField ? periodAmounts(results[periods.length], now, splitField) : null;
   if (split) {
     const team = new Map(roster?.reps.map((r) => [r.id, r.team]) ?? []);
     const teamOf = (owner: string | null) => owner === null ? null : team.get(owner) ?? null;
     const folded = new Map<string | null, number[]>();
-    for (const [k, daily] of split.rows) {
+    for (const [k, daily] of split) {
       const key = args.split === "team" ? teamOf(k) : k;
       const into = folded.get(key) ?? new Array(now.days).fill(0);
       daily.forEach((v, i) => (into[i] += v));
@@ -101,12 +119,7 @@ function datesOf(source: PacingSource, p: Period): ListFilter[] {
   return [{ field: source.date, op: "gte", value: p.start }, { field: source.date, op: "lte", value: new Date(end - 86_400_000).toISOString().slice(0, 10) }];
 }
 
-async function periodAmounts(client: RecordClient, orgId: string, source: PacingSource, p: Period, filter: ListFilter[], field: string | undefined, bucket: ReportBucket) {
-  const res = await asListError(() => client.aggregate(orgId, source.object, {
-    filter: [...filter, ...datesOf(source, p)],
-    groupBy: [{ field: source.date, bucket }, ...(field ? [{ field }] : [])],
-    measures: [{ fn: "sum", field: source.amount }],
-  }));
+function periodAmounts(res: AggregateResponse, p: Period, field?: string) {
   const rows = new Map<string | null, number[]>();
   for (const g of res.groups) {
     const key = field ? (g.keys[1] === null ? null : String(g.keys[1])) : null;
@@ -115,5 +128,5 @@ async function periodAmounts(client: RecordClient, orgId: string, source: Pacing
     daily[firstDayInPeriod] += g.values[0] ?? 0;
     rows.set(key, daily);
   }
-  return { rows, truncated: res.truncated };
+  return rows;
 }

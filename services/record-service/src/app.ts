@@ -2,14 +2,15 @@
 import { createClaudeCodeRunner } from "./claudeCode.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { timingSafeEqual, createHash } from "node:crypto";
-import { gzipSync } from "node:zlib";
+import { gzip } from "node:zlib";
+import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { open, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import {
-  PrepareResearchBody, CommitResearchBody, ExportPageBody, ImportPageBody, ActivityAggregateBody, AggregateBody, AnnotateAccountsBody, ChangesQuery, CONTRACT_VERSION, FacetsBody, DefineObjectsBody, EditBody, EditObjectBody, GetAccountBody, GetContactBody, GetObjectBody, HistoryBody, ListAccountsBody,
+  PrepareResearchBody, CommitResearchBody, ExportPageBody, ImportPageBody, ActivityAggregateBody, AggregateBody, AggregateBatchBody, type AggregateBatchResponse, AnnotateAccountsBody, ChangesQuery, CONTRACT_VERSION, FacetsBody, DefineObjectsBody, EditBody, EditObjectBody, GetAccountBody, GetContactBody, GetObjectBody, HistoryBody, ListAccountsBody,
   ListContactsBody, ListObjectsBody, OBJECT_NAME_RE, ProspectFacetsBody, ProspectLookupBody, ProspectSearchBody, RescoreBody, IcpTreeCountsBody, TerritoryTreeBody, SegmentCountBody, UpsertAccountsBody, UpsertContactsBody,
   UpsertObjectsBody, WORKSPACE_ID_RE, ProjectionListBody, ledgerSourceAllowed, ProjectionSearchBody, ProjectorNudgeBody, ProjectorRebuildBody, DuplicatesBody, ModuleAggregateBody, ModuleSyncBody,
 } from "./contract.ts";
@@ -23,7 +24,7 @@ import { metrics, renderMetrics } from "./metrics.ts";
 import * as ops from "./ops.ts";
 import { PdlIndex } from "./pdl.ts";
 import { listProjected, listRegister, searchProjected } from "./projectionQuery.ts";
-import { aggregateObject } from "./aggregate.ts";
+import { aggregateObject, aggregateObjectBatch } from "./aggregate.ts";
 import { aggregateModuleDocs, syncModuleDocs } from "./moduleDocs.ts";
 import { inboundMatchInput } from "./core/kernel/inboundMatchInput.ts";
 import { registerInboundMatch } from "./inboundMatch.ts";
@@ -313,6 +314,15 @@ export function createApp(cfg: Config) {
     const b = parse(ActivityAggregateBody, await body());
     return projected(ws, (w) => aggregateObject(w, o, b));
   });
+  wsRoute("POST", "p/([^/]+)/aggregate-batch", "projection.aggregateBatch", async ({ ws, params, body }): Promise<AggregateBatchResponse> => {
+    const o = objectName(params[0]);
+    const { queries } = parse(AggregateBatchBody, await body());
+    return { results: await projected(ws, (w) => aggregateObjectBatch(w, o, queries)) };
+  });
+  wsRoute("POST", "register/(account|contact)/aggregate-batch", "register.aggregateBatch", async ({ ws, params, body }): Promise<AggregateBatchResponse> => {
+    const { queries } = parse(AggregateBatchBody, await body());
+    return { results: await registry.with(ws, (w) => aggregateObjectBatch(w, params[0], queries)) };
+  });
   wsRoute("POST", "register/(account|contact)/aggregate", "register.aggregate", async ({ ws, params, body }) => {
     const b = parse(AggregateBody, await body());
     return registry.with(ws, (w) => aggregateObject(w, params[0], b));
@@ -398,18 +408,20 @@ export function createApp(cfg: Config) {
     handler: async ({ body }) => pdl.lookup(parse(ProspectLookupBody, await body())),
   });
 
-  const send = (res: ServerResponse, status: number, payload: unknown, type = "application/json", t0?: number) => {
+  const compress = promisify(gzip);
+  const send = async (res: ServerResponse, status: number, payload: unknown, type = "application/json", t0?: number) => {
     const json = type === "application/json";
     const body = json ? JSON.stringify(payload) : String(payload);
     res.setHeader("X-Record-Contract-Version", CONTRACT_VERSION);
     if (json) res.setHeader("Vary", "Accept-Encoding");
-    const gzip = json && Buffer.byteLength(body) >= 1024 && res.req.headers["accept-encoding"]?.split(",").some((item) => {
+    const shouldCompress = json && Buffer.byteLength(body) >= 1024 && res.req.headers["accept-encoding"]?.split(",").some((item) => {
       const match = /^gzip(?:\s*;\s*q=([01](?:\.\d+)?))?$/i.exec(item.trim());
       return match && Number(match[1] ?? 1) > 0;
     });
-    if (gzip) res.setHeader("Content-Encoding", "gzip");
+    const output = shouldCompress ? await compress(body) : body;
+    if (shouldCompress) res.setHeader("Content-Encoding", "gzip");
     res.writeHead(status, { "content-type": type, ...(t0 !== undefined ? { "server-timing": `app;dur=${(performance.now() - t0).toFixed(1)}` } : {}) });
-    res.end(gzip ? gzipSync(body) : body);
+    res.end(output);
   };
 
   let inFlight = 0;
@@ -424,19 +436,19 @@ export function createApp(cfg: Config) {
       if (req.method === "GET" && url.pathname === "/healthz") {
         route = "healthz";
         status = 200;
-        return send(res, 200, { ok: true, version: cfg.version, openWorkspaces: registry.openCount }, "application/json", t0);
+        return await send(res, 200, { ok: true, version: cfg.version, openWorkspaces: registry.openCount }, "application/json", t0);
       }
       if (!authorized(req)) throw new HttpError(401, "unauthorized");
       if (draining) throw new HttpError(503, "shutting down");
       if (req.method === "GET" && url.pathname === "/metrics") {
         route = "metrics";
         status = 200;
-        return send(res, 200, renderMetrics(), "text/plain; version=0.0.4", t0);
+        return await send(res, 200, renderMetrics(), "text/plain; version=0.0.4", t0);
       }
       if (cfg.allowCrash && req.method === "POST" && url.pathname === "/admin/crash") {
         route = "admin.crash";
         status = 202;
-        send(res, 202, { crashing: true }, "application/json", t0);
+        await send(res, 202, { crashing: true }, "application/json", t0);
         console.error(JSON.stringify({ msg: "crash requested: SIGKILL in 50ms" }));
         setTimeout(() => process.kill(process.pid, "SIGKILL"), 50);
         return;
@@ -473,15 +485,15 @@ export function createApp(cfg: Config) {
       }
       const out = await matched.handler({ req, url, ws, params, body: () => readBody(req) });
       status = 200;
-      send(res, 200, out, "application/json", t0);
+      await send(res, 200, out, "application/json", t0);
     } catch (e) {
       if (e instanceof HttpError) {
         status = e.status;
-        send(res, e.status, e.issues ? { error: e.message, issues: e.issues } : { error: e.message }, "application/json", t0);
+        await send(res, e.status, e.issues ? { error: e.message, issues: e.issues } : { error: e.message }, "application/json", t0);
       } else {
         status = 500;
         console.error(JSON.stringify({ msg: "request failed", route, err: String((e as Error)?.stack ?? e).slice(0, 2000) }));
-        send(res, 500, { error: "internal error" }, "application/json", t0);
+        await send(res, 500, { error: "internal error" }, "application/json", t0);
       }
     } finally {
       inFlight--;

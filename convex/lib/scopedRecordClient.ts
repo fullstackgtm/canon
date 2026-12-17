@@ -199,6 +199,14 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
     return { ...req, company: { ...requested, ...(companyScope ? { scope: requested?.scope ? intersectScopes(companyScope, requested.scope)! : companyScope } : {}), fields: companyFields.filter((f) => !requested || requested.fields.includes(f)) } };
   };
 
+  const prepareAggregate = async (object: string, req: Parameters<RecordClient["aggregate"]>[2]) => {
+    await loadHidden();
+    // A key on a related record reads that record's fields, which this scope does not cover: not for a role with narrowed reads.
+    if (narrows && req.groupBy?.some((g) => g.via !== undefined)) throw new ConvexError("Grouping by a related record's field isn't available for your role yet");
+    refuse(object, [...(req.filter ?? []).map((f) => f.field), ...(req.groupBy ?? []).map((g) => g.field), ...req.measures.flatMap((m) => [m.field, m.weight])]);
+    return scoped(object, await companyRequest(object, req));
+  };
+
   return {
     ...base,
     async checkReadFields(object, fields) { await loadHidden(); refuse(object, fields); },
@@ -257,11 +265,10 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
       return { ...page, rows: page.rows.map((r) => stripRow(object, r)) };
     },
     async aggregate(ws, object, req) {
-      await loadHidden();
-      // A key on a related record reads that record's fields, which this scope does not cover: not for a role with narrowed reads.
-      if (narrows && req.groupBy?.some((g) => g.via !== undefined)) throw new ConvexError("Grouping by a related record's field isn't available for your role yet");
-      refuse(object, [...(req.filter ?? []).map((f) => f.field), ...(req.groupBy ?? []).map((g) => g.field), ...req.measures.flatMap((m) => [m.field, m.weight])]);
-      return base.aggregate(ws, object, await scoped(object, await companyRequest(object, req)));
+      return base.aggregate(ws, object, await prepareAggregate(object, req));
+    },
+    async aggregateBatch(ws, object, reqs) {
+      return base.aggregateBatch(ws, object, await Promise.all(reqs.map((req) => prepareAggregate(object, req))));
     },
     async searchObjects(ws, req) {
       await loadHidden();

@@ -96,7 +96,8 @@ export class Registry {
   /**
    * Run `fn` on the file of a workspace that is not open, without opening it:
    * no DuckDB instance, and no open workspace is evicted for it. Returns
-   * `{ ran: false }` instead when the workspace is open, opening or closing, or
+   * `{ ran: false }` when open or opening. An in-flight closing fence is
+   * awaited before rechecking eligibility. Also returns false when
    * its WAL holds commits not yet checkpointed into the file (only opening it
    * replays them). While `fn` runs the workspace counts as closing, so a request
    * for it waits and nothing reopens or deletes the file underneath `fn`.
