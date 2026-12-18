@@ -86,12 +86,15 @@ function saveFile(bytes: Uint8Array | string, type: string, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** Deals per page: matches deals.page's cap, so a large workspace loads in a few round trips. */
+const DEAL_PAGE = 300;
+
 function useDealRows() {
   const viewer = useViewerSession();
   const { mine: permission } = useViewerSnapshot();
-  const { results, status, loadMore } = usePaginatedQuery(api.deals.page, {}, { initialNumItems: 150 });
+  const { results, status, loadMore } = usePaginatedQuery(api.deals.page, {}, { initialNumItems: DEAL_PAGE });
   useEffect(() => {
-    if (viewer.isActive() && status === "CanLoadMore") loadMore(150);
+    if (viewer.isActive() && status === "CanLoadMore") loadMore(DEAL_PAGE);
   }, [status, loadMore, viewer]);
   const complete = status === "Exhausted";
   const ids = useMemo(() => complete && permission?.objects.account?.read
@@ -124,8 +127,10 @@ function useDealRows() {
     return () => { live = false; };
   }, [key, viewer]);
   const names = key && lookup?.key === key ? lookup.names : undefined;
-  if (names === null) throw new Error("Could not load deal accounts. Try again to load the complete list.");
-  return { deals: complete && permission !== undefined && (!ids.length || names) ? results : undefined, companyNames: names, count: results.length, complete };
+  // Rows show from the first page on: until the account lookup lands (or if it fails), a linked deal reads the account
+  // name the deal itself carries. The status line says when the list is still partial.
+  const shown = status === "LoadingFirstPage" || permission === undefined ? undefined : results;
+  return { deals: shown, companyNames: names ?? undefined, namesPending: Boolean(key) && names === undefined, count: results.length, complete };
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -180,7 +185,7 @@ function DealsView() {
   // Grouped: the rows each group shows, by grouping, so another grouping starts each group at its first page again.
   const [groupShown, setGroupShown] = useState<{ by: string; n: Record<string, number> }>({ by: "", n: {} });
   const pipelines = useQuery(api.pipelines.list);
-  const { deals: loaded, companyNames, count, complete } = useDealRows();
+  const { deals: loaded, companyNames, namesPending, count, complete } = useDealRows();
   // Badges the workspace's modules put on deals (Override, Held), read as the viewer reads each module's docs.
   const contributed = useQuery(api.modules.contributions, { page: "deals" });
   const badgesOf = (id: string) => (contributed ?? []).flatMap((m) => (m.badges?.[id] ?? []).map((b) => ({ ...b, module: m.title })));
@@ -200,7 +205,7 @@ function DealsView() {
   const typeField = desc?.fields.find((f) => f.apiName === "dealType");
   const typeOptions = typeField && "options" in typeField ? typeField.options : [];
   const typeLabel = (value: string) => typeOptions.find((o) => o.value === value)?.label ?? value;
-  const companyOf = (d: NonNullable<typeof deals>[number]) => (d.company.kind === "stored" ? companyNames?.get(d.company.companyId) : d.accountName) ?? "";
+  const companyOf = (d: NonNullable<typeof deals>[number]) => (d.company.kind === "stored" ? companyNames?.get(d.company.companyId) ?? d.accountName : d.accountName) ?? "";
   const stageText = (d: NonNullable<typeof deals>[number]) => dealStageText(d, stageLabel);
   // Each stage's swatch, by the text the chart's split and the Stage column show.
   const stageStyles = useMemo(() => {
@@ -386,6 +391,7 @@ function DealsView() {
   /** The listed deals, as filtered and sorted, as a file: CSV or an Excel workbook. */
   const exportRows = (format: "csv" | "xlsx") => {
     if (!viewer.isActive() || !ordered?.length) return;
+    if (!complete || namesPending) { void viewerToast(viewer).error("Still loading deals. Export once the list is complete."); return; }
     try {
       const header = ["Deal", "Account", "Amount", "Currency", "Stage", "Close date", "Owner", "Deal type"];
       const body = ordered.map((d) => [
@@ -558,10 +564,10 @@ function DealsView() {
           </div>
         ) } : undefined}
       /> : null)}
-      {rows === null ? (
+      {rows === null || (rows.length === 0 && !complete) ? (
         <>
           <p role="status" className="py-2 text-sm text-muted-foreground">
-            {complete ? "Loading deal details…" : `Loading all deals… ${count} loaded`}
+            Loading deals…
           </p>
           <LoadingRows />
         </>
@@ -624,7 +630,7 @@ function DealsView() {
                     <td className={cn("w-[16%] max-w-0 truncate py-2", CELL_X)} title={companyOf(d) || undefined}>
                       {d.company.kind === "stored" ? (
                         <RecordLink className="hover:underline" object="account" id={d.company.companyId}>
-                          {companyNames?.get(d.company.companyId) ?? "—"}
+                          {companyOf(d) || "—"}
                         </RecordLink>
                       ) : d.accountDomain ? (
                         <Link className="hover:underline" href={`/dashboard/accounts?q=${encodeURIComponent(d.accountDomain)}`}>
@@ -678,6 +684,7 @@ function DealsView() {
             <span role="status" className="flex items-center gap-3">
               <span className="tabular-nums text-muted-foreground">
                 {visible.length < rows.length ? `${visible.length} of ${rows.length}` : rows.length} {rows.length === 1 ? "deal" : "deals"} · <span className="font-medium text-foreground">Total {totalText}</span>
+                {!complete && <> · Loading more… {count} so far</>}
               </span>
             </span>
             {!groupOf && visible.length < rows.length && (

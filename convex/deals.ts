@@ -427,7 +427,7 @@ export const page = query({
       ? ctx.db.query("deals").withIndex("by_orgId_and_primaryRepId", (q) => q.eq("orgId", user.orgId).eq("primaryRepId", owner))
       : ctx.db.query("deals").withIndex("by_orgId_archivedAt", (q) => q.eq("orgId", user.orgId).eq("archivedAt", undefined));
     const result = await source.order("desc")
-      .paginate({ ...paginationOpts, numItems: Math.min(150, paginationOpts.numItems), maximumRowsRead: 300, maximumBytesRead: 2_000_000 });
+      .paginate({ ...paginationOpts, numItems: Math.min(300, paginationOpts.numItems), maximumRowsRead: 600, maximumBytesRead: 3_000_000 });
     const rows = await relatedLabels(ctx, access, result.page.filter((deal) => deal.archivedAt === undefined && dealVisible(access, deal)));
     const page = await Promise.all(rows.map(async (d) => ({
       _id: d._id, name: d.name ?? "", amount: d.amount, currency: d.currency, stage: d.stage,
