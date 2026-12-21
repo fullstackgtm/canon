@@ -73,7 +73,7 @@ export function DialerControls() {
               Off: calls aren&apos;t recorded or transcribed, and call insights get nothing from them.
             </span>
           </label>
-          {overview.canManage ? (
+          {overview.canAddNumbers ? (
             <form
               className="flex flex-wrap items-end gap-2 border-t border-border pt-3"
               onSubmit={(e) => {
@@ -104,7 +104,11 @@ export function DialerControls() {
               <p className="w-full text-xs text-muted-foreground">Buy the number in Telnyx and assign it to Canon&apos;s Call Control application first.</p>
             </form>
           ) : (
-            overview.numbers.length === 0 && <p className="text-sm text-muted-foreground">Ask an admin to add a dialer number.</p>
+            overview.canManage ? (
+              <p className="border-t border-border pt-3 text-sm text-muted-foreground">To get a phone number for this workspace, email <a className="underline" href="mailto:support@canoncrm.com">support@canoncrm.com</a>.</p>
+            ) : (
+              overview.numbers.length === 0 && <p className="text-sm text-muted-foreground">Ask an admin to get a dialer number.</p>
+            )
           )}
           <DoNotCallList />
         </div>

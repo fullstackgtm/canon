@@ -13,7 +13,7 @@ const SECRET = `whsec_${Buffer.from("canon-clerk-webhook-test-secret").toString(
 process.env.CLERK_WEBHOOK_SECRET = SECRET;
 
 const ADA = { _id: "ada", orgId: "acme", clerkUserId: "user_ada", email: "ada@acme.test", name: "Ada", role: "admin", isActive: true };
-const M = loadConvex(["http.ts", "users.ts", "organizations.ts", "clerkOrgDeletion.ts"], { "lib.ts": (real) => ({ ...real, requireUser: async () => ADA }) });
+const M = loadConvex(["http.ts", "users.ts", "organizations.ts", "clerkOrgDeletion.ts", "lib/membership.ts"], { "lib.ts": (real) => ({ ...real, requireUser: async () => ADA }) });
 
 /** Enough reps that a deletion takes more than one page. */
 const REPS = Array.from({ length: 30 }, (_, i) => `rep${i}`);
@@ -97,6 +97,27 @@ test("a member Clerk turned off comes back on with Clerk's next membership event
   assert.deepEqual(await active(db, "cy"), [false, false]);
   await send(db, "organizationMembership.created", membership("cy"));
   assert.deepEqual(await active(db, "cy"), [true, true]);
+});
+
+test("a member from before membership rows who is removed does not get the workspace back by joining another", async () => {
+  const db = workspace();
+  await db.delete("m-cy");
+  await send(db, "organizationMembership.deleted", membership("cy"));
+  const beta = { ...membership("cy"), organization: { id: "org_beta", name: "Beta", slug: "beta" } };
+  assert.equal(await send(db, "organizationMembership.created", beta), 200);
+  const roleIn = (orgId: string) => (M["lib/membership.ts"]!.activeRoleIn as unknown as (ctx: unknown, user: unknown, orgId: string) => Promise<string | null>)({ db }, { _id: "cy" }, orgId);
+  assert.deepEqual([await roleIn("acme"), await roleIn("beta")], [null, "rep"]);
+  // Clerk inviting them back to Acme still works.
+  await send(db, "organizationMembership.created", membership("cy"));
+  assert.equal(await roleIn("acme"), "rep");
+});
+
+test("a member turned off in Canon at home keeps the other workspace when Clerk then removes them from home", async () => {
+  const db = workspace();
+  await M["users.ts"]!.update!.handler({ db }, { userId: "bo", isActive: false });
+  await send(db, "organizationMembership.deleted", membership("bo"));
+  const bo = (await db.get("bo"))!;
+  assert.deepEqual([bo.orgId, bo.isActive, (await db.get("m-bo"))!.isActive, (await db.get("m-bo"))!.deactivatedBy], ["beta", true, false, "canon"]);
 });
 
 test("Clerk deleting an organization turns its members off, revokes their credentials there, pauses its agents and rules and keeps its data", async () => {

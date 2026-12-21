@@ -1,5 +1,5 @@
 import { may } from "./lib/access";
-import { reserveDaily, DIALER_SESSIONS_PER_USER_DAY, DIALER_SESSIONS_PER_WORKSPACE_DAY, DIALER_CALLS_PER_USER_DAY, DIALER_CALLS_PER_WORKSPACE_DAY } from "./lib/spendLimits";
+import { reserveDaily, DIALER_BROWSER_LOGINS_PER_USER_DAY, DIALER_SESSIONS_PER_USER_DAY, DIALER_SESSIONS_PER_WORKSPACE_DAY, DIALER_CALLS_PER_USER_DAY, DIALER_CALLS_PER_WORKSPACE_DAY } from "./lib/spendLimits";
 /**
  * The dialer (docs/dialer.md): a rep starts a session, Telnyx rings the rep's
  * own phone, and each contact the rep dials is bridged onto that call. The
@@ -7,7 +7,7 @@ import { reserveDaily, DIALER_SESSIONS_PER_USER_DAY, DIALER_SESSIONS_PER_WORKSPA
  * rows, the number lock and the effects. The Telnyx calls are in
  * convex/dialerActions.ts, and the signed webhook lands in `applyEvent`.
  */
-import { integrationEnabled } from "./lib/integrationsAvailable.ts";
+import { integrationEnabled, isSelfHost } from "./lib/integrationsAvailable.ts";
 
 import { readPolicy, writePolicy } from "./lib/recordingPolicy";
 import { can, refusal } from "./lib/capabilities";
@@ -34,6 +34,7 @@ import { canSee as canSeeAudience } from "./audiences";
 export { CANDIDATES_MAX } from "./lib/dialer/candidates";
 
 const NUMBERS_MAX = 50;
+const NO_NUMBERS = "Your workspace has no dialer numbers yet. Under Integrations → Dialer, see how to get one.";
 const RECENT_CALLS = 10;
 const NOTES_MAX = 4000;
 const INSIGHTS_SHOWN = 8;
@@ -44,6 +45,12 @@ const TRANSCRIPT_SHOWN = 20_000;
 /** A local stack (loopback Convex site) never places a real call: dialerActions.ts simulates Telnyx. */
 export const isLocalStack = () => isLoopback(convexSiteUrl());
 
+
+/**
+ * Whether a workspace's admins add its numbers themselves. Canon's hosted workspaces share one Telnyx account, so there
+ * only an operator says whose number is whose (assignNumber).
+ */
+const adminsAddNumbers = () => isSelfHost() || isLocalStack();
 
 export const telnyxConfigured = () => integrationEnabled("dialer");
 
@@ -117,6 +124,7 @@ export const overview = query({
       record: await recordsCalls(ctx, user.orgId),
       simulated: isLocalStack(),
       canManage: isAdmin(user),
+      canAddNumbers: isAdmin(user) && adminsAddNumbers(),
       canManageRecording: can(user, "recording.manage"),
       numbers: await Promise.all(numbers.map(async (n) => ({ _id: n._id, number: n.number, label: n.label ?? null, free: await numberIsFree(ctx, n, now) }))),
       // The last phone number used (a browser session's SIP address isn't one to offer back).
@@ -212,20 +220,48 @@ async function contactCallsAs(ctx: QueryCtx, user: Doc<"users">, contactId: stri
 
 // ───────────────────────────── Numbers ─────────────────────────────
 
-/** Add a number the workspace bought in Telnyx and assigned to Canon's Call Control app. */
+async function insertNumber(ctx: MutationCtx, orgId: Id<"organizations">, args: { number: string; label?: string }, addedBy: Id<"users">) {
+  const number = toE164(args.number);
+  if (!number) throw new ConvexError("Enter the number in international format, like +14155550123.");
+  const taken = await ctx.db.query("dialerNumbers").withIndex("by_number", (q) => q.eq("number", number)).first();
+  if (taken) throw new ConvexError(taken.orgId === orgId ? `${number} is already added.` : `${number} belongs to another workspace.`);
+  const count = (await ctx.db.query("dialerNumbers").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).take(NUMBERS_MAX)).length;
+  if (count >= NUMBERS_MAX) throw new ConvexError(`A workspace can have ${NUMBERS_MAX} dialer numbers.`);
+  const label = args.label?.trim().slice(0, 60);
+  return ctx.db.insert("dialerNumbers", { orgId, number, ...(label ? { label } : {}), addedBy, addedAt: Date.now() });
+}
+
+/** Add a number the workspace bought in its deployment's own Telnyx account and assigned to Canon's Call Control app. */
 export const addNumber = mutation({
   args: { number: v.string(), label: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
     if (!isAdmin(user)) throw new ConvexError(refusal("workspace.edit"));
-    const number = toE164(args.number);
-    if (!number) throw new ConvexError("Enter the number in international format, like +14155550123.");
-    const taken = await ctx.db.query("dialerNumbers").withIndex("by_number", (q) => q.eq("number", number)).first();
-    if (taken) throw new ConvexError(taken.orgId === user.orgId ? `${number} is already added.` : `${number} belongs to another workspace.`);
-    const count = (await ctx.db.query("dialerNumbers").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(NUMBERS_MAX)).length;
-    if (count >= NUMBERS_MAX) throw new ConvexError(`A workspace can have ${NUMBERS_MAX} dialer numbers.`);
-    const label = args.label?.trim().slice(0, 60);
-    return ctx.db.insert("dialerNumbers", { orgId: user.orgId, number, ...(label ? { label } : {}), addedBy: user._id, addedAt: Date.now() });
+    if (!adminsAddNumbers()) throw new ConvexError("Canon sets up phone numbers on hosted workspaces. Email support@canoncrm.com to get one.");
+    return insertNumber(ctx, user.orgId, args, user._id);
+  },
+});
+
+/**
+ * Ops: give a hosted workspace a number bought on Canon's Telnyx account (docs/dialer.md). Run with
+ * `npx convex run dialer:assignNumber '{"orgSlug":"...","number":"+1..."}'`.
+ */
+export const assignNumber = internalMutation({
+  args: { orgSlug: v.string(), number: v.string(), label: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const orgs = await ctx.db.query("organizations").withIndex("by_slug", (q) => q.eq("slug", args.orgSlug)).take(2);
+    if (orgs.length !== 1) throw new Error(`${orgs.length ? "More than one" : "No"} organization has the slug ${args.orgSlug}`);
+    const org = orgs[0]!;
+    // An admin's home may be another workspace (an agency's), so memberships count as well as home members.
+    const home = await ctx.db.query("users").withIndex("by_orgId", (q) => q.eq("orgId", org._id)).take(200);
+    const joined = await ctx.db.query("orgMemberships").withIndex("by_orgId", (q) => q.eq("orgId", org._id)).take(200);
+    let admin: Doc<"users"> | null = null;
+    for (const id of new Set([...home.map((u) => u._id), ...joined.map((m) => m.userId)])) {
+      const member = await memberInOrg(ctx, id, org._id);
+      if (member && isAdmin(member)) { admin = member; break; }
+    }
+    if (!admin) throw new Error(`${args.orgSlug} has no active admin`);
+    return insertNumber(ctx, org._id, args, admin._id);
   },
 });
 
@@ -270,7 +306,7 @@ export const startSession = mutation({
     if (live) return live._id;
 
     const numbers = await ctx.db.query("dialerNumbers").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(NUMBERS_MAX);
-    if (numbers.length === 0) throw new ConvexError("Your workspace has no dialer numbers yet. An admin adds them under Integrations → Dialer.");
+    if (numbers.length === 0) throw new ConvexError(NO_NUMBERS);
     if (numbers.some((n) => n.number === agentPhone)) throw new ConvexError("That's one of the workspace's dialer numbers. Enter the phone you'll answer on.");
     const wanted = args.numberId ? numbers.filter((n) => n._id === args.numberId) : numbers;
     let picked: Doc<"dialerNumbers"> | null = null;
@@ -856,22 +892,38 @@ async function credentialOf(ctx: QueryCtx, userId: Id<"users">, orgId: Id<"organ
   return ctx.db.query("dialerCredentials").withIndex("by_userId_and_orgId", (q) => q.eq("userId", userId).eq("orgId", orgId)).unique();
 }
 
-export const credentialFor = internalQuery({
+/**
+ * Let the caller's browser sign in as their phone, before Telnyx is asked for anything: the same rules as starting a
+ * session, since a login can ring out by itself. Returns the credential they already have, if any.
+ */
+export const claimBrowserLogin = internalMutation({
   args: { userId: v.id("users"), orgId: v.id("organizations") },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<{ telnyxCredentialId: string } | null> => {
+    const user = await memberInOrg(ctx, args.userId, args.orgId);
+    if (!user) throw new ConvexError("Not authenticated");
+    await requireDialerWrite(ctx, user);
+    if (!await ctx.db.query("dialerNumbers").withIndex("by_orgId", (q) => q.eq("orgId", args.orgId)).first()) throw new ConvexError(NO_NUMBERS);
+    if (!await reserveDaily(ctx, `dialer:logins:user:${args.orgId}:${args.userId}`, DIALER_BROWSER_LOGINS_PER_USER_DAY)) throw new ConvexError("Daily calling limit reached. Try again tomorrow.");
     const c = await credentialOf(ctx, args.userId, args.orgId);
-    return c ? { telnyxCredentialId: c.telnyxCredentialId, sipUsername: c.sipUsername } : null;
+    return c && { telnyxCredentialId: c.telnyxCredentialId };
   },
 });
 
-/** Keep the rep's new credential. Two tabs racing keep the first; the second's is returned for deletion. */
+/**
+ * Keep the rep's new credential and answer the one to use, or null when they left while Telnyx was making it. One that
+ * isn't kept (they left, or another tab made one first) is removed from Telnyx.
+ */
 export const storeCredential = internalMutation({
   args: { userId: v.id("users"), orgId: v.id("organizations"), telnyxCredentialId: v.string(), sipUsername: v.string() },
-  handler: async (ctx, args): Promise<{ telnyxCredentialId: string; sipUsername: string; discarded: string | null }> => {
-    const existing = await credentialOf(ctx, args.userId, args.orgId);
-    if (existing) return { telnyxCredentialId: existing.telnyxCredentialId, sipUsername: existing.sipUsername, discarded: args.telnyxCredentialId };
+  handler: async (ctx, args): Promise<string | null> => {
+    const member = await memberInOrg(ctx, args.userId, args.orgId);
+    const existing = member && await credentialOf(ctx, args.userId, args.orgId);
+    if (!member || existing) {
+      await ctx.scheduler.runAfter(0, internal.dialerActions.deleteCredential, { telnyxCredentialId: args.telnyxCredentialId });
+      return existing?.telnyxCredentialId ?? null;
+    }
     await ctx.db.insert("dialerCredentials", { orgId: args.orgId, userId: args.userId, telnyxCredentialId: args.telnyxCredentialId, sipUsername: args.sipUsername, createdAt: Date.now() });
-    return { telnyxCredentialId: args.telnyxCredentialId, sipUsername: args.sipUsername, discarded: null };
+    return args.telnyxCredentialId;
   },
 });
 
