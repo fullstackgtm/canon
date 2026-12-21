@@ -212,6 +212,7 @@ export async function applyPatchPlan(
   const irreversibleStale = new Map<string, string>();
   const poisonedGroups = new Set<string>();
   let guardFailure: string | null = null;
+  const appliedFieldsByRecord = new Map<string, Map<string, unknown>>();
   const refreshSnapshotChecks = async (): Promise<void> => {
     if (!needsSnapshot) return;
     const { evaluateGuard, eligibleIds } = await import("./bulkUpdate.ts");
@@ -221,7 +222,7 @@ export async function applyPatchPlan(
       // with (stored on plan.filter), so apply-time re-verification of a
       // `closeDate<today`-style filter agrees with plan time. eligibleIds
       // defaults to the system date when the plan predates comparison ops.
-      const stillEligible = eligibleIds(liveSnapshot, plan.filter.objectType, plan.filter.where, plan.filter.today);
+      const stillEligible = eligibleIds(liveSnapshot, plan.filter.objectType, plan.filter.where, plan.filter.today, appliedFieldsByRecord);
       staleIds.clear();
       for (const operation of plan.operations) {
         if (!stillEligible.has(operation.objectId)) {
@@ -548,11 +549,28 @@ export async function applyPatchPlan(
 
     attempted += 1;
     try {
+      if (checkConflicts && connector.readField && operation.field && operation.operation === "set_field" &&
+          appliedFieldsByRecord.has(operation.objectId)) {
+        const current = await connector.readField(operation.objectType, operation.objectId, operation.field);
+        if (normalizeForComparison(current) !== normalizeForComparison(operation.beforeValue)) {
+          attempted -= 1;
+          results.push({ operationId: operation.id, status: "conflict", detail: "Value drifted during grouped update." });
+          if (operation.groupId) poisonedGroups.add(operation.groupId);
+          continue;
+        }
+      }
+
       const result = await connector.applyOperation(resolved);
       results.push(result);
       if (result.status === "applied") {
         applied += 1;
         appliedSinceRecheck += 1;
+        if (resolved.groupId && resolved.operation === "set_field" && resolved.field &&
+            resolved.objectType === plan.filter?.objectType && resolved.sourceRuleOrPolicy === "bulk-update") {
+          const fields = appliedFieldsByRecord.get(resolved.objectId) ?? new Map<string, unknown>();
+          fields.set(resolved.field, resolved.afterValue);
+          appliedFieldsByRecord.set(resolved.objectId, fields);
+        }
         // shrink the TOCTOU window: first write fires a re-check (a
         // concurrent editor reacting to our changes shows up immediately),
         // then re-check on a fixed cadence
@@ -562,6 +580,7 @@ export async function applyPatchPlan(
         }
       }
     } catch (error) {
+      if (operation.groupId) poisonedGroups.add(operation.groupId);
       results.push({
         operationId: operation.id,
         status: "failed",

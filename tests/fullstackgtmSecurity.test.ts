@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import { loadOrCreateSigningKey } from "../engine/src/integrity.ts";
+import { listOutbox } from "../engine/src/connectors/outboxChannel.ts";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { platform } from "node:process";
@@ -513,6 +516,51 @@ function setFieldPlan(): PatchPlan {
   });
 }
 
+test("outbox apply refuses edited routing, evidence and legacy approvals until explicit v3 review", () =>
+  withTempHomeAsync(async () => {
+    const store = createFilePlanStore();
+    const plan = planWith({
+      id: "draft", objectType: "contact", objectId: "c1", operation: "create_task",
+      beforeValue: null, afterValue: "Hello", reason: "Follow up", riskLevel: "low", approvalRequired: true,
+      sourceRuleOrPolicy: "draft:task", evidenceIds: ["signal"],
+    });
+    const op = plan.operations[0];
+    await store.save(plan);
+    const approved = await store.approveOperations(plan.id, [op.id], { draft: "Reviewed" });
+    const path = join(process.env.FSGTM_HOME!, "plans", `${plan.id}.json`);
+    const apply = () => cli(["apply", "--plan-id", plan.id, "--channel", "outbox"]);
+    for (const change of [{ sourceRuleOrPolicy: "draft:email" }, { evidenceIds: ["other"] }]) {
+      writeFileSync(path, JSON.stringify({ ...approved, plan: { ...plan, operations: [{ ...op, ...change }] } }));
+      assert.match((await apply()).stderr, /re-approve/i);
+    }
+    const legacy = createHmac("sha256", loadOrCreateSigningKey()).update(JSON.stringify([
+      "patch-plan-approval-v2", plan.id, null, null, op.id, op.operation, op.objectType, op.objectId,
+      null, null, op.afterValue, null, null, false, op.reason, ["__override__", "Reviewed"],
+    ])).digest("hex");
+    writeFileSync(path, JSON.stringify({ ...approved, approvalDigests: { draft: legacy } }));
+    assert.match((await apply()).stderr, /re-approve/i);
+    assert.deepEqual(listOutbox(), []);
+    await assert.rejects(store.approveOperations(plan.id, []), /re-approve/i);
+    const reviewed = await store.approveOperations(plan.id, [op.id]);
+    assert.deepEqual(reviewed.valueOverrides, {});
+    const result = await apply();
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(listOutbox()[0]?.body, "Hello");
+  }));
+
+test("later approval retains only overrides covered by previous signatures", () =>
+  withTempHomeAsync(async () => {
+    const store = createFilePlanStore();
+    const plan = setFieldPlan();
+    plan.operations.push({ ...plan.operations[0], id: "other", objectId: "a2" });
+    await store.save(plan);
+    const approved = await store.approveOperations(plan.id, ["op_sf"], { op_sf: "Reviewed" });
+    approved.valueOverrides.other = "Unsigned";
+    writeFileSync(join(process.env.FSGTM_HOME!, "plans", `${plan.id}.json`), JSON.stringify(approved));
+    const next = await store.approveOperations(plan.id, ["other"]);
+    assert.deepEqual(next.valueOverrides, { op_sf: "Reviewed" });
+  }));
+
 test("approval integrity: an untampered approved plan verifies; a post-approval edit is refused", () =>
   withTempHomeAsync(async () => {
     const store = createFilePlanStore();
@@ -580,7 +628,24 @@ test("plan updates recover expired locks only after their owner exits", () =>
       assert.equal(existsSync(lock), true);
     }
     writeFileSync(lock, JSON.stringify({ pid: exited.pid, createdAt: Date.now() - 120_000 }));
+    const recovery = `${lock}.recovery-${statSync(lock).ino}`;
+    for (const [pid, age] of [[process.pid, 120_000], [exited.pid, 0]]) {
+      writeFileSync(recovery, JSON.stringify({ pid, createdAt: Date.now() - age }));
+      await assert.rejects(store.approveOperations(plan.id, ["op_sf"]));
+    }
+    writeFileSync(recovery, JSON.stringify({ pid: exited.pid, createdAt: Date.now() - 120_000 }));
     assert.equal((await store.approveOperations(plan.id, ["op_sf"])).status, "approved");
+    assert.equal(existsSync(recovery), false);
+    for (const contents of ["", "{"]) {
+      writeFileSync(lock, JSON.stringify({ pid: exited.pid, createdAt: Date.now() - 120_000 }));
+      const legacy = `${lock}.recovery-${statSync(lock).ino}`;
+      writeFileSync(legacy, contents);
+      await assert.rejects(store.approveOperations(plan.id, ["op_sf"]));
+      const old = new Date(Date.now() - 120_000);
+      utimesSync(legacy, old, old);
+      await store.approveOperations(plan.id, ["op_sf"]);
+      assert.equal(existsSync(legacy), false);
+    }
     assert.equal(existsSync(lock), false);
   }));
 

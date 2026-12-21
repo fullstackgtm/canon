@@ -1,3 +1,5 @@
+import { withFileLock } from "./fileLock.ts";
+import { advancesCheckpoint } from "./acquireProgress.ts";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -28,6 +30,7 @@ export type AcquireCheckpoint = {
   id: string;
   key: AcquireCheckpointKey;
   continuation: AcquireContinuation;
+  hostedVersion?: number;
   updatedAt: string;
 };
 
@@ -88,6 +91,9 @@ export function validateAcquireCheckpoint(value: unknown): AcquireCheckpoint {
   }
   const candidate = value as Partial<AcquireCheckpoint>;
   if (candidate.version !== 1) throw new Error(`Unsupported acquisition checkpoint version: ${String(candidate.version)}`);
+  if (candidate.hostedVersion !== undefined && (!Number.isSafeInteger(candidate.hostedVersion) || candidate.hostedVersion < 1)) {
+    throw new Error("Invalid hosted checkpoint version");
+  }
   const key = validateAcquireCheckpointKey(candidate.key);
   const id = acquireCheckpointId(key);
   if (candidate.id !== id) throw new Error("Acquisition checkpoint id does not match its key");
@@ -100,6 +106,7 @@ export function validateAcquireCheckpoint(value: unknown): AcquireCheckpoint {
     key,
     continuation: validateContinuation(candidate.continuation),
     updatedAt: candidate.updatedAt,
+    ...(candidate.hostedVersion === undefined ? {} : { hostedVersion: candidate.hostedVersion }),
   };
 }
 
@@ -147,8 +154,13 @@ export function createFileAcquireCheckpointStore(baseDir?: string): AcquireCheck
   function writeRecord(value: AcquireCheckpoint): AcquireCheckpoint {
     const record = validateAcquireCheckpoint(value);
     ensureDirectory();
-    writeSecureFileAtomic(fileForId(record.id), `${JSON.stringify(record, null, 2)}\n`);
-    return record;
+    const path = fileForId(record.id);
+    return withFileLock(path, `Checkpoint ${record.id}`, () => {
+      const existing = readId(record.id);
+      if (existing && !advancesCheckpoint(existing.continuation, record.continuation, true)) return existing;
+      writeSecureFileAtomic(path, `${JSON.stringify(record, null, 2)}\n`);
+      return record;
+    });
   }
 
   return {

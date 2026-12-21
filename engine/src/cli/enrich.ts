@@ -12,6 +12,7 @@ import { crmContactKeys, fetchExploriumProspects, fetchPipe0CrustdataProspectPag
 import { createClaySearch, discoverClayInvestmentProspects, runClayPeopleSearchPage } from "../connectors/clay.ts";
 import { runContactWaterfall, type ContactProviderAdapter, type ContactWaterfallStep } from "../contactProviders.ts";
 import { loadSeen, recordSeen } from "../acquireSeen.ts";
+import { advancesCheckpoint } from "../acquireProgress.ts";
 import { acquireCheckpointId, createFileAcquireCheckpointStore, type AcquireCheckpointKey } from "../acquireCheckpoint.ts";
 import { readHostedAcquireCheckpoint, writeHostedAcquireCheckpoint } from "../hostedAcquireCheckpoint.ts";
 import { uploadHostedPatchPlan } from "../hostedPatchPlan.ts";
@@ -185,7 +186,7 @@ are phase 2. Recurring execution is the scheduler's job; enrich has no cron.`);
     let apiSkippedSeen = 0;
     let apiProcessedKeys: string[] = [];
     let acquireTelemetry: NonNullable<EnrichRun["acquireTelemetry"]> | undefined;
-    let acquireCheckpointSync: { key: AcquireCheckpointKey; hostedVersion: number | null } | undefined;
+    let acquireCheckpointSync: { key: AcquireCheckpointKey; hostedVersion: number | null | undefined } | undefined;
     const renderer = createProgressRenderer(ACQUIRE_STAGES);
     const acquireProgress = createProgressEmitter(
       composeListeners(renderer.listener, progressReporter()),
@@ -601,7 +602,7 @@ async function acquireFromApi(
   processedKeys: string[];
   telemetry: NonNullable<EnrichRun["acquireTelemetry"]>;
   checkpointKey: AcquireCheckpointKey;
-  hostedVersion: number | null;
+  hostedVersion: number | null | undefined;
 }> {
   const acquire = config.acquire!;
   const disc = acquire.discovery?.[source];
@@ -642,27 +643,20 @@ async function acquireFromApi(
   const localCheckpoint = await checkpointStore.get(checkpointKey);
   const hostedRead = await readHostedAcquireCheckpoint(acquireCheckpointId(checkpointKey));
   const hostedRecord = hostedRead.status === "found" ? hostedRead.record : null;
-  const hostedVersion = hostedRecord?.version ?? null;
-  // Once paired, hosted state lets another authenticated worker resume this
-  // audience. A newer offline local checkpoint is still preserved and pushed
-  // with CAS; otherwise hosted wins. Legacy run telemetry is a one-time
-  // migration source only when neither dedicated store has this exact key.
+  // Version zero is safe only after a confirmed miss.
+  const hostedVersion = hostedRead.status === "missing" ? null : hostedRecord?.version ?? localCheckpoint?.hostedVersion;
   let persisted = localCheckpoint?.continuation;
-  if (
-    hostedRecord &&
-    (!localCheckpoint || hostedRecord.updatedAt >= Date.parse(localCheckpoint.updatedAt))
-  ) {
+  const newerRevision = hostedRecord && localCheckpoint &&
+    hostedRecord.version !== localCheckpoint.hostedVersion &&
+    hostedRecord.updatedAt > Date.parse(localCheckpoint.updatedAt);
+  if (hostedRecord && (!persisted || advancesCheckpoint(persisted, hostedRecord.checkpoint, Boolean(newerRevision)))) {
     persisted = hostedRecord.checkpoint;
     if (persistCheckpoint) {
-      await checkpointStore.put(
-        checkpointKey,
-        {
-          cursor: hostedRecord.checkpoint.cursor,
-          offset: hostedRecord.checkpoint.offset,
-          exhausted: hostedRecord.checkpoint.exhausted,
-        },
-        new Date(hostedRecord.updatedAt),
-      );
+      await checkpointStore.putRecord({
+        version: 1, id: acquireCheckpointId(checkpointKey), key: checkpointKey,
+        continuation: persisted, hostedVersion: hostedRecord.version,
+        updatedAt: new Date(hostedRecord.updatedAt).toISOString(),
+      });
     }
   }
   const prior = priorRun?.acquireTelemetry?.discovery;
@@ -908,32 +902,33 @@ async function acquireFromApi(
 async function persistAcquireCheckpoint(
   key: AcquireCheckpointKey,
   discovery: NonNullable<EnrichRun["acquireTelemetry"]>["discovery"],
-  hostedVersion: number | null,
+  hostedVersion: number | null | undefined,
 ): Promise<void> {
   const store = createFileAcquireCheckpointStore();
-  await store.put(key, {
-    cursor: discovery.cursor,
-    offset: discovery.offset,
-    exhausted: discovery.exhausted,
+  const id = acquireCheckpointId(key);
+  const local = await store.putRecord({
+    version: 1, key, id, continuation: discovery, updatedAt: new Date().toISOString(),
+    hostedVersion: hostedVersion ?? undefined,
   });
-  const hostedWrite = await writeHostedAcquireCheckpoint(
-    acquireCheckpointId(key),
-    discovery,
-    hostedVersion,
-  );
-  if (hostedWrite.status === "conflict" && hostedWrite.current) {
-    const current = hostedWrite.current.checkpoint;
-    await store.put(
-      key,
-      { cursor: current.cursor, offset: current.offset, exhausted: current.exhausted },
-      new Date(hostedWrite.current.updatedAt),
-    );
-    console.error(
-      "Acquisition checkpoint advanced concurrently in the hosted workspace; " +
-        "the newer hosted continuation was kept locally for the next run.",
-    );
-  } else if (hostedWrite.status === "unavailable") {
+  // A different local run may have advanced while this run was fetching pages.
+  if (hostedVersion === undefined || !advancesCheckpoint(local.continuation, discovery, true)) return;
+  const hostedWrite = await writeHostedAcquireCheckpoint(id, discovery, hostedVersion);
+  if (hostedWrite.status === "unavailable") {
     console.error(`Hosted checkpoint sync unavailable; local continuation retained (${hostedWrite.reason}).`);
+    return;
+  }
+  if (hostedWrite.status === "unpaired") return;
+  const latest = await store.get(key);
+  if (!latest || latest.updatedAt !== local.updatedAt) return;
+  const record = hostedWrite.status === "saved" ? hostedWrite.record : hostedWrite.current;
+  const advance = advancesCheckpoint(latest.continuation, record.checkpoint);
+  await store.putRecord({
+    ...latest, hostedVersion: record.version,
+    continuation: advance ? record.checkpoint : latest.continuation,
+    updatedAt: hostedWrite.status === "saved" || advance ? new Date(record.updatedAt).toISOString() : latest.updatedAt,
+  });
+  if (hostedWrite.status === "conflict") {
+    console.error(`Acquisition checkpoint changed concurrently. Kept the ${advance ? "hosted" : "local"} continuation.`);
   }
 }
 

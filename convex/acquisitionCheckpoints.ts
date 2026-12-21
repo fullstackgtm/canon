@@ -1,4 +1,5 @@
 import { ConvexError, v } from "convex/values";
+import { advancesCheckpoint } from "../engine/src/acquireProgress.ts";
 import { internalMutation, internalQuery } from "./_generated/server";
 
 const keyArgs = {
@@ -29,7 +30,8 @@ export const upsert = internalMutation({
       .withIndex("by_org_key", (q) => q.eq("orgId", args.orgId).eq("key", args.key))
       .unique();
     const currentVersion = existing?.version ?? 0;
-    if (args.expectedVersion !== undefined && args.expectedVersion !== currentVersion) {
+    const staleVersion = args.expectedVersion !== undefined && args.expectedVersion !== currentVersion;
+    if (staleVersion || (existing && !advancesCheckpoint(existing.checkpoint, args.checkpoint, true))) {
       throw new ConvexError({
         code: "CHECKPOINT_CONFLICT",
         current: existing
