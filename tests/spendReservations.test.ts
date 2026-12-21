@@ -12,7 +12,7 @@ const files = loadConvex(["records.ts", "icps.ts", "companyWebFacts.ts", "compan
   "lib/recordingPolicy.ts": (r) => ({ ...r, readPolicy: async () => ({ callRecording: false }) }),
   "permissions.ts": (r) => ({ ...r, requireWriteAccess: async () => ({ role: user.role, rules: { contact: { edit: user.role === "rep" } } }) }),
 }, {
-  process: { env: { TELNYX_API_KEY: "fake", TELNYX_CONNECTION_ID: "fake" } },
+  process: { env: { TELNYX_API_KEY: "fake", TELNYX_CONNECTION_ID: "fake", CONVEX_SITE_URL: "https://hosted.convex.site" } },
   fetch: async (url: string) => {
     lookups.push(url);
     return Response.json({ Status: 3 });
@@ -28,6 +28,26 @@ test("a viewer cannot start a dialer session before any provider work", async ()
   const ctx = context({ dialerNumbers: [{ _id: "number", orgId: "org", number: "+14155550999" }] });
   await assert.rejects(files["dialer.ts"].startSession.handler(ctx, { agentPhone: "+14155550123" }));
   assert.equal(ctx.scheduled.length, 0);
+});
+
+test("a browser phone login needs a calling role and a workspace number, and hosted admins cannot claim a number themselves", async () => {
+  const number = { _id: "number", orgId: "org", number: "+14155550999" };
+  const login = (tables: object) => files["dialer.ts"].claimBrowserLogin.handler(context({ users: [user], ...tables }), { userId: "rep", orgId: "org" });
+  await assert.rejects(login({ dialerNumbers: [number] }), /role/i);
+  user.role = "rep";
+  try {
+    await assert.rejects(login({}), /no dialer numbers/);
+    await assert.rejects(login({ dialerNumbers: [{ ...number, orgId: "other" }] }), /no dialer numbers/);
+    assert.equal(await login({ dialerNumbers: [number] }), null);
+    // Removed while Telnyx was making the credential: it isn't kept, and is taken off Telnyx.
+    const left = context({ users: [{ ...user, isActive: false }] });
+    assert.equal(await files["dialer.ts"].storeCredential.handler(left, { userId: "rep", orgId: "org", telnyxCredentialId: "cred", sipUsername: "sip" }), null);
+    assert.deepEqual([left.db.rows("dialerCredentials").length, left.scheduled.length], [0, 1]);
+    user.role = "admin";
+    const ctx = context({ users: [user] });
+    await assert.rejects(files["dialer.ts"].addNumber.handler(ctx, { number: "+14155550999" }), /support/);
+    assert.equal(ctx.db.rows("dialerNumbers").length, 0);
+  } finally { user.role = "other"; }
 });
 
 test("ICP derivations refuse a full workspace before spending and cap daily reservations", async () => {

@@ -617,6 +617,11 @@ export async function endMembershipFromClerk(ctx: MutationCtx, user: Doc<"users"
     .first();
   if (membership && membership.isActive) {
     await ctx.db.patch(membership._id, { ...turnOff(membership, "clerk"), updatedAt: Date.now() });
+  } else if (!membership && user.orgId === orgId) {
+    // A member from before membership rows belongs here by their member row alone, which a later membership of another
+    // workspace turns back on. The ended row is what keeps them out of this one.
+    const now = Date.now(), deactivatedBy = user.isActive ? "clerk" as const : user.deactivatedBy;
+    await ctx.db.insert("orgMemberships", { userId: user._id, orgId, role: user.role, isActive: false, ...(deactivatedBy ? { deactivatedBy } : {}), createdAt: now, updatedAt: now });
   }
   await revokeMemberCredentials(ctx, user, orgId);
 
@@ -628,7 +633,8 @@ export async function endMembershipFromClerk(ctx: MutationCtx, user: Doc<"users"
     .collect();
   const next = remaining.find((m) => m.isActive && m.orgId !== orgId);
   if (next) {
-    await ctx.db.patch(user._id, { orgId: next.orgId, role: next.role });
+    // Their member row now speaks for the new home, where they are active, not for the workspace they left.
+    await ctx.db.patch(user._id, { orgId: next.orgId, role: next.role, ...turnOn });
   } else {
     await ctx.db.patch(user._id, turnOff(user, "clerk"));
   }

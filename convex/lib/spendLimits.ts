@@ -12,6 +12,8 @@ export const ICP_DERIVATIONS_PER_DAY = 20;
 export const WEBSITE_EXTRACTIONS_PER_DAY = 100;
 export const DIALER_SESSIONS_PER_USER_DAY = 20;
 export const DIALER_SESSIONS_PER_WORKSPACE_DAY = 100;
+/** A browser session asks for a fresh login each time its phone connects, so more than the sessions a rep may start. */
+export const DIALER_BROWSER_LOGINS_PER_USER_DAY = 60;
 export const DIALER_CALLS_PER_USER_DAY = 300;
 export const DIALER_CALLS_PER_WORKSPACE_DAY = 1500;
 export const DAY_MS = 86_400_000;

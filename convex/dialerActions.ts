@@ -158,7 +158,7 @@ export const browserToken = action({
   handler: async (ctx): Promise<{ token: string | null; simulated: boolean }> => {
     const caller = await requireCaller(ctx);
     const ids = { userId: caller.userId as Id<"users">, orgId: caller.orgId as Id<"organizations"> };
-    const stored = await ctx.runQuery(internal.dialer.credentialFor, ids);
+    const stored = await ctx.runMutation(internal.dialer.claimBrowserLogin, ids);
     if (shouldSimulateDialer()) {
       if (!stored) await ctx.runMutation(internal.dialer.storeCredential, { ...ids, telnyxCredentialId: `local-${caller.userId}`, sipUsername: `local-${caller.userId}` });
       return { token: null, simulated: true };
@@ -170,15 +170,35 @@ export const browserToken = action({
     try {
       if (!credentialId) {
         const made = await client.createCredential(connection, `canon-${caller.orgId}-${caller.userId}`);
-        const kept = await ctx.runMutation(internal.dialer.storeCredential, { ...ids, telnyxCredentialId: made.id, sipUsername: made.sipUsername });
-        // Another tab made one first: keep theirs and remove ours from Telnyx.
-        if (kept.discarded) await client.deleteCredential(kept.discarded).catch(() => {});
-        credentialId = kept.telnyxCredentialId;
+        const kept: string | null = await ctx.runMutation(internal.dialer.storeCredential, { ...ids, telnyxCredentialId: made.id, sipUsername: made.sipUsername });
+        if (!kept) throw new ConvexError("Not authenticated");
+        credentialId = kept;
       }
       return { token: await client.credentialToken(credentialId), simulated: false };
     } catch (cause) {
+      if (cause instanceof ConvexError) throw cause;
       throw new ConvexError(cause instanceof TelnyxError ? `Telnyx couldn't set up browser audio (${cause.message}) Use your phone instead.` : "Couldn't reach Telnyx for browser audio. Use your phone instead.");
     }
+  },
+});
+
+const DELETE_ATTEMPTS = 10;
+
+/** Remove a credential whose member left (lib/membership.ts), so its logins stop working. Retried for about eight hours. */
+export const deleteCredential = internalAction({
+  args: { telnyxCredentialId: v.string(), attempt: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<null> => {
+    if (args.telnyxCredentialId.startsWith("local-") || shouldSimulateDialer()) return null;
+    try {
+      await telnyx().deleteCredential(args.telnyxCredentialId);
+    } catch (cause) {
+      if (cause instanceof TelnyxError && cause.status === 404) return null;
+      const attempt = (args.attempt ?? 0) + 1;
+      console.error(`dialer: could not delete Telnyx credential ${args.telnyxCredentialId} (attempt ${attempt}): ${cause instanceof Error ? cause.message : String(cause)}`);
+      if (attempt === DELETE_ATTEMPTS) console.error(`dialer: gave up; delete Telnyx credential ${args.telnyxCredentialId} by hand`);
+      else await ctx.scheduler.runAfter(60_000 * 2 ** (attempt - 1), internal.dialerActions.deleteCredential, { ...args, attempt });
+    }
+    return null;
   },
 });
 

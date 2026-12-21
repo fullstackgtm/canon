@@ -1,3 +1,4 @@
+import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { awaitsLogin } from "./clerkRoles";
@@ -69,7 +70,7 @@ export async function credentialMember(ctx: Db, user: Doc<"users"> | null, orgId
 /**
  * End what Canon issued a member for `orgId`, or for every workspace when it is null, in the transaction that turns
  * them off: their paired CLI tokens and logging addresses there are revoked (Settings lists them as revoked), and their
- * self-hosted sessions, invitations and workspace export and import keys are deleted. The gate above already refuses
+ * browser phone credentials, self-hosted sessions, invitations and workspace export and import keys are deleted. The gate above already refuses
  * all of these; revoking them means turning the member back on brings none back: they sign in and pair again.
  */
 export async function revokeMemberCredentials(ctx: MutationCtx, user: Doc<"users">, orgId: Id<"organizations"> | null) {
@@ -80,6 +81,12 @@ export async function revokeMemberCredentials(ctx: MutationCtx, user: Doc<"users
   }
   for (const address of await ctx.db.query("emailLogAddresses").withIndex("by_userId", (q) => q.eq("userId", user._id)).collect()) {
     if (address.revokedAt === undefined && inScope(address)) await ctx.db.patch(address._id, { revokedAt: now });
+  }
+  // A browser phone's Telnyx login outlives its Canon session by up to a day, so the credential behind it goes too.
+  for (const phone of await ctx.db.query("dialerCredentials").withIndex("by_userId_and_orgId", (q) => q.eq("userId", user._id)).collect()) {
+    if (!inScope(phone)) continue;
+    await ctx.db.delete(phone._id);
+    await ctx.scheduler.runAfter(0, internal.dialerActions.deleteCredential, { telnyxCredentialId: phone.telnyxCredentialId });
   }
   // A self-hosted session and invitation only ever sign in to the member's home workspace.
   if (orgId === null || orgId === user.orgId) {
