@@ -8,7 +8,7 @@ import { findPhoneViaTreg, TREG_PHONE_ENDPOINT, type PhoneResult } from "../phon
 import { runChain, type Resolution } from "./registry";
 import { meter } from "./meter";
 
-export type FoundPhone = Pick<PhoneResult, "phone" | "status" | "provider"> & { call: Id<"providerCalls"> };
+export type FoundPhone = Pick<PhoneResult, "phone" | "status" | "provider"> & { call: Id<"providerCalls">; /** Treg billed for it. */ charged: boolean };
 
 /**
  * Look up one person's phone on a resolution of `phone.find` (meter.ts resolveFor), with everything known about
@@ -24,6 +24,6 @@ export async function findPhone(ctx: ActionCtx, resolution: Resolution, a: {
       meta: { customer: a.orgId, feature: "find_phone" }, idempotencyKey: a.idempotencyKey, baseUrl: process.env.TREG_BASE_URL,
     });
     const call = await meter(ctx, { orgId: a.orgId, provider: "treg", capability: "phone.find", endpoint: TREG_PHONE_ENDPOINT, callId: r.callId, costMicro: r.costMicro, outcome: r.phone ? "hit" : "miss" });
-    return { phone: r.phone, status: r.status, provider: r.provider, call };
+    return { phone: r.phone, status: r.status, provider: r.provider, call, charged: Boolean(r.phone) || r.costMicro > 0 };
   });
 }

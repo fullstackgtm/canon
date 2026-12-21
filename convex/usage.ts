@@ -1,7 +1,8 @@
 import { query } from "./_generated/server";
 import { can } from "./lib/capabilities";
 import { getCurrentUser } from "./lib";
-import { EMAIL_LOOKUPS_PER_DAY, PAID_EMAIL_HITS_PER_MONTH } from "./lib/providers/registry";
+import { EMAIL_LOOKUPS_PER_DAY } from "./lib/providers/registry";
+import { lookupAllowance } from "./lib/lookupAllowance";
 import { byUsageSpend, utcMonthWindow } from "./lib/usage";
 import { TREG_EMAIL_ENDPOINT } from "./lib/emailFinder";
 import { paidLookupHits, providerUsage } from "./lib/providerCallUsage";
@@ -48,6 +49,7 @@ export const emailAllowance = query({
     const now = Date.now();
     const { resetsAt } = utcMonthWindow(now);
     const used = await paidLookupHits(ctx, user.orgId, TREG_EMAIL_ENDPOINT, now);
-    return { used, allowance: PAID_EMAIL_HITS_PER_MONTH, remaining: Math.max(0, PAID_EMAIL_HITS_PER_MONTH - used), resetsAt };
+    const allowance = lookupAllowance(await ctx.db.get(user.orgId)).emailHits;
+    return { used, allowance, remaining: Math.max(0, allowance - used), resetsAt };
   },
 });

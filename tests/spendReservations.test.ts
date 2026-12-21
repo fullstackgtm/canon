@@ -19,7 +19,7 @@ const files = loadConvex(["records.ts", "icps.ts", "companyWebFacts.ts", "compan
   },
 });
 function context(tables = {}) {
-  const db = memoryDb(tables);
+  const db = memoryDb({ organizations: [{ _id: "org", planTier: "growth" }], ...tables });
   const scheduled: unknown[] = [];
   return { db, scheduled, scheduler: { runAfter: async (...args: unknown[]) => { scheduled.push(args); } } };
 }
@@ -219,6 +219,30 @@ test("parallel hosted email finders reserve the final monthly hit before spendin
   assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
   assert.equal(providerCalls, 1);
   assert.equal(ctx.db.rows("moduleRateLimits").find((r) => r.key === `lookup:month:hunter.people.email.find:org:${month}`)?.count, 100);
+});
+
+test("a workspace that never paid gets the small allowance, and free workspaces share one daily budget that paying ones do not touch", async () => {
+  const free = Array.from({ length: 11 }, (_, i) => ({ _id: `free${i}`, planTier: "free" }));
+  const ctx = context({ organizations: [...free, { _id: "paying", planTier: "free", metronomeContractId: "contract" }] });
+  const reserve = (orgId: string) => files["records.ts"].reservePaidEmailLookup.handler(ctx, { orgId });
+  const held: Array<{ reservationId: string }> = [];
+  // $50 a day at 25 cents a hit is 200 hits: ten free workspaces' whole month.
+  for (const org of free.slice(0, 10)) for (let i = 0; i < 20; i++) held.push(await reserve(org._id));
+  assert.equal(held.every((r) => r.reservationId), true);
+  assert.equal((await reserve("free0")).limit, "monthly_free");
+  assert.equal((await reserve("free10")).limit, "shared");
+  assert.equal((await files["records.ts"].reservePhoneLookup.handler(ctx, { orgId: "free10" })).limit, "shared");
+  // Address checks are paid too, so a lookup is refused before its first one.
+  assert.equal(await files["records.ts"].reserveEmailLookup.handler(ctx, { orgId: "free10" }), "shared");
+  assert.equal(await files["records.ts"].reserveEmailLookup.handler(ctx, { orgId: "paying" }), null);
+  assert.ok((await reserve("paying")).reservationId);
+  // A failure that may have billed keeps its share of the budget.
+  await files["records.ts"].settlePaidLookup.handler(ctx, { reservationId: held[1].reservationId, hit: false, mayHaveCharged: true });
+  assert.equal((await reserve("free10")).limit, "shared");
+  const miss = () => files["records.ts"].settlePaidLookup.handler(ctx, { reservationId: held[0].reservationId, hit: false });
+  await miss(); await miss();
+  assert.ok((await reserve("free10")).reservationId);
+  assert.equal((await reserve("free10")).limit, "shared");
 });
 
 test("phone monthly reservations include in-flight hits and settle only once", async () => {
