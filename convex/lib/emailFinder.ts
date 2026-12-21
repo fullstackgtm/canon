@@ -22,14 +22,16 @@ export function splitFullName(fullName: string): { first: string; last: string }
 export const EMAIL_PATTERNS = ["first.last", "flast", "first", "firstlast", "firstl", "first_last", "last"] as const;
 const VERIFY_COST_USD = 0.00178;
 const CATCH_ALL_COST_USD = 0.004;
-const HUNTER_COST_USD = 0.25;
+/** The most one Hunter hit may cost. */
+export const HUNTER_COST_USD = 0.25;
 
 /**
  * Every address one lookup may verify: the learned pattern's guess, the free finder's answer, and Hunter's answer
  * unless Hunter called it valid. Each is checked at most once: MillionVerifier, then BounceBan on a catch-all.
  */
 export const EMAIL_LOOKUP_MAX_VERIFIED_ADDRESSES = 3;
-export const EMAIL_LOOKUP_MAX_COST_USD = EMAIL_LOOKUP_MAX_VERIFIED_ADDRESSES * (VERIFY_COST_USD + CATCH_ALL_COST_USD) + HUNTER_COST_USD;
+export const EMAIL_VERIFY_MAX_COST_USD = EMAIL_LOOKUP_MAX_VERIFIED_ADDRESSES * (VERIFY_COST_USD + CATCH_ALL_COST_USD);
+export const EMAIL_LOOKUP_MAX_COST_USD = EMAIL_VERIFY_MAX_COST_USD + HUNTER_COST_USD;
 
 export type EmailPattern = typeof EMAIL_PATTERNS[number];
 export type VerifiedEmail = { email: string | null; emailStatus: "valid" | "catch_all" | "invalid" | "not_checked"; provider: EmailResult["provider"]; callId?: string; /** A Hunter hit: it spent a slot of the monthly allowance. */ paid?: boolean };

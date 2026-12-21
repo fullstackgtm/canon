@@ -56,7 +56,7 @@ test("a sampled legacy month still counts quota hits beyond the summary read bud
   const ctx = { db };
   const records = modules["records.ts"];
   const usage = modules["usage.ts"];
-  assert.equal(await records.reservePaidEmailLookup.handler(ctx, { orgId: "org" }), null);
+  assert.deepEqual({ ...await records.reservePaidEmailLookup.handler(ctx, { orgId: "org" }) }, { limit: "monthly_free" });
   await records.recordProviderCall.handler(ctx, { ...email, outcome: "miss" });
   assert.equal((await usage.summary.handler(ctx, {})).categoriesTruncated, true);
   assert.equal((await usage.emailAllowance.handler(ctx, {})).remaining, 0);

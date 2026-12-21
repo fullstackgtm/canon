@@ -25,6 +25,9 @@ export const PAID_EMAIL_HITS_PER_MONTH = 100;
 export const PHONE_LOOKUPS_PER_DAY = 50;
 /** Paid phone hits a workspace gets per UTC month (each up to PHONE_LOOKUP_MAX_COST_USD; misses are free). */
 export const PAID_PHONE_HITS_PER_MONTH = 50;
+/** Paid hits per UTC month for a workspace that has never paid (lib/lookupAllowance.ts): at most $6.50 of Canon's balance. */
+export const FREE_PAID_EMAIL_HITS_PER_MONTH = 20;
+export const FREE_PAID_PHONE_HITS_PER_MONTH = 5;
 
 const deploymentKeys = (feature: keyof typeof INTEGRATIONS_AVAILABLE): ProviderKey[] =>
   INTEGRATIONS_AVAILABLE[feature].keys.map((name) => ({ name, source: "deployment" }));
@@ -45,8 +48,8 @@ export const PROVIDERS = {
     keys: deploymentKeys("treg"),
     cost: "free",
     terms: {
-      "email.find": { limits: [{ max: EMAIL_LOOKUPS_PER_DAY, per: "day", counts: "calls" }, { max: PAID_EMAIL_HITS_PER_MONTH, per: "month", counts: "hits" }] },
-      "phone.find": { limits: [{ max: PHONE_LOOKUPS_PER_DAY, per: "day", counts: "calls" }, { max: PAID_PHONE_HITS_PER_MONTH, per: "month", counts: "hits" }] },
+      "email.find": { limits: [{ max: EMAIL_LOOKUPS_PER_DAY, per: "day", counts: "calls" }, { max: PAID_EMAIL_HITS_PER_MONTH, per: "month", counts: "hits" }], note: `On Canon's hosted service, a workspace that hasn't bought credits gets ${FREE_PAID_EMAIL_HITS_PER_MONTH} paid hits a month` },
+      "phone.find": { limits: [{ max: PHONE_LOOKUPS_PER_DAY, per: "day", counts: "calls" }, { max: PAID_PHONE_HITS_PER_MONTH, per: "month", counts: "hits" }], note: `On Canon's hosted service, a workspace that hasn't bought credits gets ${FREE_PAID_PHONE_HITS_PER_MONTH} paid hits a month` },
       "person.enrich": { cost: { credits: 8, per: "hit" }, note: "A profile found costs 1 to 3 credits, by what it cost Canon; a job change check costs 8." },
       "company.enrich": { cost: { credits: 1, per: "hit" }, note: "A company profile Research finds costs 1 credit; a company's name or domain is looked up free." },
       "people.search": { note: "Free, except a paid source, which costs credits for each person it keeps at its catalog price." },

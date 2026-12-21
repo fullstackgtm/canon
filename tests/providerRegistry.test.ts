@@ -172,7 +172,7 @@ test("Research enrichment files one research_enrich receipt a profile and charge
 
 test("parallel phone lookups reserve before the provider and return limit_reached at the cap", async () => {
   await withEnv({ TREG_TOKEN: "t", TREG_PAID_CALLS: "on" }, async () => {
-    const db = memoryDb({ providerCalls: [] });
+    const db = memoryDb({ providerCalls: [], organizations: [{ _id: "org", planTier: "growth" }] });
     const ctx = pathCtx(db);
     let transaction = Promise.resolve<unknown>(null);
     const runMutation = ctx.runMutation;

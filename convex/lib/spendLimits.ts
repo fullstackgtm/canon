@@ -1,8 +1,9 @@
 import { v } from "convex/values";
 import type { Id } from "../_generated/dataModel";
-import { TREG_EMAIL_ENDPOINT } from "./emailFinder";
-import { TREG_PHONE_ENDPOINT } from "./phoneFinder";
-import { PAID_EMAIL_HITS_PER_MONTH, PAID_PHONE_HITS_PER_MONTH, PHONE_LOOKUPS_PER_DAY } from "./providers/registry";
+import { EMAIL_VERIFY_MAX_COST_USD, HUNTER_COST_USD, TREG_EMAIL_ENDPOINT } from "./emailFinder";
+import { PHONE_LOOKUP_MAX_COST_USD, TREG_PHONE_ENDPOINT } from "./phoneFinder";
+import { PHONE_LOOKUPS_PER_DAY } from "./providers/registry";
+import { freeLookupBudgetCents, lookupAllowance } from "./lookupAllowance";
 import { utcMonthWindow } from "./usage";
 import { paidLookupHits, phoneCallsToday } from "./providerCallUsage";
 import type { MutationCtx } from "../_generated/server";
@@ -44,47 +45,82 @@ async function reserveIn(ctx: MutationCtx, key: string, cap: number, windowStart
 
 export type PaidLookupReservationId = Id<"moduleRateLimits">;
 export const paidLookupReservationId = v.id("moduleRateLimits");
-export type PhoneLookupReservation = { limit: "daily" | "monthly" } | { reservationId: PaidLookupReservationId };
+/** Why a lookup was refused: the workspace's own daily or monthly limit (the smaller month before it pays), or the day's budget free workspaces share. */
+export type PaidLookupLimit = "daily" | "monthly" | "monthly_free" | "shared";
+export type PaidLookupReservation = { limit: PaidLookupLimit } | { reservationId: PaidLookupReservationId };
+type PaidEndpoint = typeof TREG_EMAIL_ENDPOINT | typeof TREG_PHONE_ENDPOINT;
 
-export async function reservePhoneLookupSpend(ctx: MutationCtx, orgId: string): Promise<PhoneLookupReservation> {
+/** The most one hit costs Canon, which a reservation holds until a miss gives it back. */
+const HIT_CENTS: Record<PaidEndpoint, number> = {
+  [TREG_EMAIL_ENDPOINT]: Math.ceil(HUNTER_COST_USD * 100),
+  [TREG_PHONE_ENDPOINT]: Math.ceil(PHONE_LOOKUP_MAX_COST_USD * 100),
+};
+const sharedKey = (day: string) => `lookup:shared:${day}`;
+const utcDay = (now: number) => new Date(now).toISOString().slice(0, 10);
+const orgOf = (ctx: MutationCtx, orgId: string) => ctx.db.get(orgId as Id<"organizations">);
+
+async function reserveShared(ctx: MutationCtx, cents: number, now: number): Promise<boolean> {
+  const day = utcDay(now);
+  if (await reserveDaily(ctx, sharedKey(day), freeLookupBudgetCents(), cents, now)) return true;
+  console.error(`contact lookups: the free workspaces' budget for ${day} is spent`);
+  return false;
+}
+
+/** Hold what an email lookup may spend checking addresses, which it pays whether or not it finds one. */
+export async function reserveEmailChecks(ctx: MutationCtx, orgId: string): Promise<boolean> {
+  return !lookupAllowance(await orgOf(ctx, orgId)).sharesBudget || reserveShared(ctx, Math.ceil(EMAIL_VERIFY_MAX_COST_USD * 100), Date.now());
+}
+
+export async function reservePhoneLookupSpend(ctx: MutationCtx, orgId: string): Promise<PaidLookupReservation> {
   const now = Date.now(), month = utcMonthWindow(now);
-  const day = new Date(now).toISOString().slice(0, 10);
+  const day = utcDay(now);
   const dailyKey = `phone:day:${orgId}:${day}`;
   const bucket = (key: string) => ctx.db.query("moduleRateLimits").withIndex("by_key", (q) => q.eq("key", key)).unique();
   const daily = await bucket(dailyKey);
   const dayStart = Math.floor(now / 86_400_000) * 86_400_000;
   const today = daily?.count ?? await phoneCallsToday(ctx, orgId, now);
   if (today >= PHONE_LOOKUPS_PER_DAY) return { limit: "daily" };
-  const reservationId = await reserveMonthlyLookup(ctx, orgId, TREG_PHONE_ENDPOINT, PAID_PHONE_HITS_PER_MONTH);
-  if (!reservationId) return { limit: "monthly" };
+  const reservation = await reservePaidLookup(ctx, orgId, TREG_PHONE_ENDPOINT);
+  if ("limit" in reservation) return reservation;
   if (daily) await ctx.db.patch(daily._id, { count: today + 1 });
   else await ctx.db.insert("moduleRateLimits", { key: dailyKey, windowStart: dayStart, count: today + 1, expiresAt: month.resetsAt });
-  return { reservationId };
+  return reservation;
 }
 
-async function reserveMonthlyLookup(ctx: MutationCtx, orgId: string, endpoint: typeof TREG_EMAIL_ENDPOINT | typeof TREG_PHONE_ENDPOINT, cap: number): Promise<PaidLookupReservationId | null> {
+/** Hold one paid hit against the workspace's month and, for a free one, the shared day, or say which is spent. Neither changes when it refuses. */
+async function reservePaidLookup(ctx: MutationCtx, orgId: string, endpoint: PaidEndpoint): Promise<PaidLookupReservation> {
   const now = Date.now();
   const month = utcMonthWindow(now);
   const key = `lookup:month:${endpoint}:${orgId}:${month.start}`;
   const bucket = await ctx.db.query("moduleRateLimits").withIndex("by_key", (q) => q.eq("key", key)).unique();
   const count = bucket?.count ?? await paidLookupHits(ctx, orgId, endpoint, now);
-  if (count >= cap) return null;
+  const { emailHits, phoneHits, sharesBudget } = lookupAllowance(await orgOf(ctx, orgId));
+  if (count >= (endpoint === TREG_EMAIL_ENDPOINT ? emailHits : phoneHits)) return { limit: sharesBudget ? "monthly_free" : "monthly" };
+  if (sharesBudget && !await reserveShared(ctx, HIT_CENTS[endpoint], now)) return { limit: "shared" };
   if (bucket) await ctx.db.patch(bucket._id, { count: count + 1 });
   else await ctx.db.insert("moduleRateLimits", { key, windowStart: month.start, count: count + 1, expiresAt: month.resetsAt });
-  return ctx.db.insert("moduleRateLimits", { key: `${key}:reservation:${crypto.randomUUID()}`, windowStart: month.start, count: 1, expiresAt: month.resetsAt });
+  return { reservationId: await ctx.db.insert("moduleRateLimits", { key: [key, "reservation", ...(sharesBudget ? [endpoint, utcDay(now)] : []), crypto.randomUUID()].join(":"), windowStart: month.start, count: 1, expiresAt: month.resetsAt }) };
 }
 
-export function reservePaidEmailLookupSpend(ctx: MutationCtx, orgId: string): Promise<PaidLookupReservationId | null> {
-  return reserveMonthlyLookup(ctx, orgId, TREG_EMAIL_ENDPOINT, PAID_EMAIL_HITS_PER_MONTH);
+export function reservePaidEmailLookupSpend(ctx: MutationCtx, orgId: string): Promise<PaidLookupReservation> {
+  return reservePaidLookup(ctx, orgId, TREG_EMAIL_ENDPOINT);
 }
 
-export async function settlePaidLookupSpend(ctx: MutationCtx, reservationId: PaidLookupReservationId, hit: boolean): Promise<void> {
+/** Close a reservation. A miss gives the hold back; `mayHaveCharged` keeps the shared part when nothing proves the provider didn't bill. */
+export async function settlePaidLookupSpend(ctx: MutationCtx, reservationId: PaidLookupReservationId, hit: boolean, mayHaveCharged = false): Promise<void> {
   const reservation = await ctx.db.get(reservationId);
   if (!reservation || reservation.count !== 1 || !reservation.key.startsWith("lookup:month:") || !reservation.key.includes(":reservation:")) return;
   if (!hit) {
-    const key = reservation.key.split(":reservation:")[0];
-    const monthly = await ctx.db.query("moduleRateLimits").withIndex("by_key", (q) => q.eq("key", key)).unique();
-    if (monthly) await ctx.db.patch(monthly._id, { count: Math.max(0, monthly.count - 1) });
+    const [monthKey, held] = reservation.key.split(":reservation:") as [string, string];
+    await giveBack(ctx, monthKey, 1);
+    // Only a reservation that holds some of the shared budget names its endpoint and day.
+    const [endpoint, day] = held.split(":");
+    if (!mayHaveCharged && endpoint && day && endpoint in HIT_CENTS) await giveBack(ctx, sharedKey(day), HIT_CENTS[endpoint as PaidEndpoint]);
   }
   await ctx.db.patch(reservationId, { count: 0 });
+}
+
+async function giveBack(ctx: MutationCtx, key: string, amount: number): Promise<void> {
+  const row = await ctx.db.query("moduleRateLimits").withIndex("by_key", (q) => q.eq("key", key)).unique();
+  if (row) await ctx.db.patch(row._id, { count: Math.max(0, row.count - amount) });
 }

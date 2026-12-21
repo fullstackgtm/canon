@@ -26,9 +26,9 @@ import { HANDOVER_CONTRACT, isHandedOver } from "./lib/objects/registerKept";
 // objects.ts imports this module too; these run only inside handlers, after both have loaded.
 import { fakeRowsWithStreams, handoverRefusal, KEPT_BY_REGISTER, partyFieldErrors } from "./objects";
 import { PHONE_LOOKUP_MAX_COST_USD, TREG_PHONE_ENDPOINT } from "./lib/phoneFinder";
-import { paidLookupReservationId, reservePhoneLookupSpend, reservePaidEmailLookupSpend, settlePaidLookupSpend, type PhoneLookupReservation } from "./lib/spendLimits";
+import { paidLookupReservationId, reservePhoneLookupSpend, reservePaidEmailLookupSpend, reserveEmailChecks, settlePaidLookupSpend, type PaidLookupLimit, type PaidLookupReservation } from "./lib/spendLimits";
 import { TregRefusal } from "./lib/treg";
-import { EmailLookupLimit, findWorkEmail, type FoundEmail } from "./lib/providers/emailFind";
+import { EmailLookupLimit, findWorkEmail, limitPeriod, lookupLimitMessage, type FoundEmail } from "./lib/providers/emailFind";
 import { findPhone as findPhoneOn } from "./lib/providers/phoneFind";
 import { meter, resolveFor } from "./lib/providers/meter";
 import { EMAIL_LOOKUPS_PER_DAY, ProviderUnavailable } from "./lib/providers/registry";
@@ -934,16 +934,17 @@ export const paidEmailHitsThisMonth = internalQuery({
 
 export const reserveEmailLookup = internalMutation({
   args: { orgId: v.string() },
-  handler: async (ctx, args): Promise<boolean> => {
+  handler: async (ctx, args): Promise<PaidLookupLimit | null> => {
     const day = new Date().toISOString().slice(0, 10);
     const row = await ctx.db
       .query("emailLookups")
       .withIndex("by_orgId_and_day", (q) => q.eq("orgId", args.orgId).eq("day", day))
       .unique();
-    if (row && row.count >= EMAIL_LOOKUPS_PER_DAY) return false;
+    if (row && row.count >= EMAIL_LOOKUPS_PER_DAY) return "daily";
+    if (!await reserveEmailChecks(ctx, args.orgId)) return "shared";
     if (row) await ctx.db.patch(row._id, { count: row.count + 1 });
     else await ctx.db.insert("emailLookups", { orgId: args.orgId, day, count: 1 });
-    return true;
+    return null;
   },
 });
 
@@ -1116,17 +1117,17 @@ export const phoneLookupUsage = internalQuery({
 
 export const reservePhoneLookup = internalMutation({
   args: { orgId: v.string() },
-  handler: async (ctx, { orgId }): Promise<PhoneLookupReservation> => reservePhoneLookupSpend(ctx, orgId),
+  handler: async (ctx, { orgId }): Promise<PaidLookupReservation> => reservePhoneLookupSpend(ctx, orgId),
 });
 
 export const reservePaidEmailLookup = internalMutation({
   args: { orgId: v.string() },
-  handler: async (ctx, { orgId }) => reservePaidEmailLookupSpend(ctx, orgId),
+  handler: async (ctx, { orgId }): Promise<PaidLookupReservation> => reservePaidEmailLookupSpend(ctx, orgId),
 });
 
 export const settlePaidLookup = internalMutation({
-  args: { reservationId: paidLookupReservationId, hit: v.boolean() },
-  handler: async (ctx, { reservationId, hit }) => settlePaidLookupSpend(ctx, reservationId, hit),
+  args: { reservationId: paidLookupReservationId, hit: v.boolean(), mayHaveCharged: v.optional(v.boolean()) },
+  handler: async (ctx, { reservationId, hit, mayHaveCharged }) => settlePaidLookupSpend(ctx, reservationId, hit, mayHaveCharged),
 });
 
 export type FindPhoneOutcome =
@@ -1161,7 +1162,7 @@ export async function findPhoneAs(ctx: ActionCtx, caller: ActionCaller, args: { 
   const resolution = await resolveFor(ctx, caller.orgId, "phone.find");
   if (!resolution.chain.length) throw new ConvexError("Phone lookup is not configured on this deployment.");
   const reservation = await ctx.runMutation(internal.records.reservePhoneLookup, { orgId: caller.orgId });
-  if ("limit" in reservation) return { status: "limit_reached", phone: null, limit: reservation.limit, message: `${reservation.limit === "daily" ? "Daily" : "Monthly"} phone lookup limit reached.` };
+  if ("limit" in reservation) return { status: "limit_reached", phone: null, limit: limitPeriod(reservation.limit), message: lookupLimitMessage("phone", reservation.limit) };
   const day = new Date().toISOString().slice(0, 10);
   let result;
   try {
@@ -1174,10 +1175,10 @@ export async function findPhoneAs(ctx: ActionCtx, caller: ActionCaller, args: { 
       idempotencyKey: `find-phone:${caller.orgId}:${contact.id}:${day}`,
     });
   } catch (err) {
-    await ctx.runMutation(internal.records.settlePaidLookup, { reservationId: reservation.reservationId, hit: false });
+    await ctx.runMutation(internal.records.settlePaidLookup, { reservationId: reservation.reservationId, hit: false, mayHaveCharged: !(err instanceof TregRefusal) });
     throw err instanceof TregRefusal ? new ConvexError(`Phone lookup unavailable: ${err.message}`) : err;
   }
-  await ctx.runMutation(internal.records.settlePaidLookup, { reservationId: reservation.reservationId, hit: Boolean(result.phone) });
+  await ctx.runMutation(internal.records.settlePaidLookup, { reservationId: reservation.reservationId, hit: Boolean(result.phone), mayHaveCharged: result.charged });
   const call = result.call;
   if (result.phone) {
     // Enrichment the rep accepted: it fills the empty phone and loses to a CRM's.

@@ -10,7 +10,8 @@ import type { Id } from "../../_generated/dataModel";
 import { createDeeplineClient, DeeplineError, DEEPLINE_EMAIL_ENDPOINT } from "../deepline";
 import { findVerifiedWorkEmail, type EmailResult, type VerifiedEmail } from "../emailFinder";
 import { decryptFromStorage } from "../tokenHelpers";
-import type { PaidLookupReservationId } from "../spendLimits";
+import { TregRefusal } from "../treg";
+import type { PaidLookupLimit, PaidLookupReservation, PaidLookupReservationId } from "../spendLimits";
 import { runChain, type KeySource } from "./registry";
 import { meter, resolveFor } from "./meter";
 
@@ -20,9 +21,22 @@ export const GETLEADS_LOOKUPS_PER_DAY = 200;
 /** What a lookup found. `call` is the receipt that carries the answer, when the provider filed one; `paid` marks a Hunter hit. */
 export type FoundEmail = { email: string | null; emailStatus?: VerifiedEmail["emailStatus"]; provider: EmailResult["provider"]; paid: boolean; call: Id<"providerCalls"> | null };
 
-/** The daily or monthly allowance of the hosted lookup is used up; nothing was looked up. */
+/** What a person reads when a lookup is refused. */
+export const lookupLimitMessage = (kind: "email" | "phone", limit: PaidLookupLimit) =>
+  limit === "shared" ? "Free contact lookups are used up for today. Try again tomorrow, or buy credits in Settings → Billing to look people up now."
+    : limit === "monthly_free" ? `You've used this month's free ${kind} lookups. Buy credits in Settings → Billing for a higher limit.`
+      : `${limit === "daily" ? "Daily" : "Monthly"} ${kind} lookup limit reached.`;
+
+/** `limit` as callers report it: the shared budget is a daily limit, the free allowance a monthly one. */
+export const limitPeriod = (limit: PaidLookupLimit) => (limit === "monthly" || limit === "monthly_free" ? "monthly" : "daily");
+
+/** The daily or monthly allowance of the hosted lookup is used up, or the day's shared budget is; no paid lookup ran. */
 export class EmailLookupLimit extends Error {
-  constructor(readonly limit: "daily" | "monthly") { super(`${limit === "daily" ? "Daily" : "Monthly"} email lookup limit reached.`); }
+  readonly limit: "daily" | "monthly";
+  constructor(limit: PaidLookupLimit) {
+    super(lookupLimitMessage("email", limit));
+    this.limit = limitPeriod(limit);
+  }
 }
 
 /**
@@ -54,25 +68,32 @@ async function deeplineLookup(ctx: ActionCtx, a: { orgId: string; fullName: stri
 async function hostedLookup(ctx: ActionCtx, a: { orgId: string; fullName: string; domain: string }): Promise<VerifiedEmail> {
   const token = process.env.TREG_TOKEN;
   if (!token) throw new ConvexError("Email lookup is not configured on this deployment.");
-  if (!await ctx.runMutation(internal.records.reserveEmailLookup, { orgId: a.orgId })) throw new EmailLookupLimit("daily");
+  const refused: PaidLookupLimit | null = await ctx.runMutation(internal.records.reserveEmailLookup, { orgId: a.orgId });
+  if (refused) throw new EmailLookupLimit(refused);
   const knownPattern = await ctx.runQuery(internal.emailPatterns.read, { domain: a.domain });
   let paidReservation: PaidLookupReservationId | null = null;
   let paidHit = false;
+  // Until the paid finder answers without a charge, or refuses the call, it may have billed.
+  let mayHaveCharged = true;
   try {
     return await findVerifiedWorkEmail({ ...a, token, meta: { customer: a.orgId, feature: "find_email" }, baseUrl: process.env.TREG_BASE_URL, knownPattern: knownPattern ?? undefined,
       learn: async (pattern) => { await ctx.runMutation(internal.emailPatterns.learn, { domain: a.domain, pattern }); },
       allowFreeFinder: () => ctx.runMutation(internal.populateActions.takeDaily, { provider: "getleadsio", cap: GETLEADS_LOOKUPS_PER_DAY }),
       allowPaidFinder: async () => {
-        paidReservation = await ctx.runMutation(internal.records.reservePaidEmailLookup, { orgId: a.orgId });
-        if (!paidReservation) throw new EmailLookupLimit("monthly");
+        const reserved: PaidLookupReservation = await ctx.runMutation(internal.records.reservePaidEmailLookup, { orgId: a.orgId });
+        if ("limit" in reserved) throw new EmailLookupLimit(reserved.limit);
+        paidReservation = reserved.reservationId;
         return true;
       },
       receipt: async (endpoint, r, hit = r.status === 200) => {
-        if (endpoint === "hunter.people.email.find") paidHit = hit;
+        if (endpoint === "hunter.people.email.find") { paidHit = hit; mayHaveCharged = hit || Boolean(r.costMicro); }
         await meter(ctx, { orgId: a.orgId, provider: "treg", capability: "email.find", endpoint, callId: r.callId, costMicro: r.costMicro ?? 0, outcome: hit ? "hit" : "miss" });
       },
     });
+  } catch (error) {
+    if (error instanceof TregRefusal && !paidHit) mayHaveCharged = false;
+    throw error;
   } finally {
-    if (paidReservation) await ctx.runMutation(internal.records.settlePaidLookup, { reservationId: paidReservation, hit: paidHit });
+    if (paidReservation) await ctx.runMutation(internal.records.settlePaidLookup, { reservationId: paidReservation, hit: paidHit, mayHaveCharged });
   }
 }
