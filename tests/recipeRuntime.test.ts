@@ -5,7 +5,7 @@ import { ConvexError } from "convex/values";
 import { BUNDLES_FILE, generate } from "../scripts/build-recipes.ts";
 import { dealPageBatch } from "../scripts/recipe-check.ts";
 import { RECIPE_BUNDLES } from "../recipes/_bundles.generated.ts";
-import { runPlays, runSettled } from "../convex/lib/recipeRuntime.ts";
+import { runModuleCall, runPlays, runSettled } from "../convex/lib/recipeRuntime.ts";
 import { handle, type Loader } from "../services/recipe-runtime/src/index.ts";
 import * as runtimeEntry from "../services/recipe-runtime/src/index.ts";
 import { SIGNATURE_HEADER, TIMESTAMP_HEADER, bundleHash, sign } from "../services/recipe-runtime/src/protocol.ts";
@@ -122,7 +122,7 @@ export function run(_settings, calls) {
   const b1 = await runSettled({ id: "@acme/custom", isolate: "orgB:@acme/custom", settings: {}, installed: { hash, code: async () => code } }, [{ fn: "get", input: [] } as never]);
   assert.deepEqual(a1, [{ ok: true, value: ["tenant-a-secret"] }]);
   assert.deepEqual(b1, [{ ok: true, value: [] }]);
-  assert.deepEqual(seenIds, [`${hash}:orgA:@acme/custom`, `${hash}:orgB:@acme/custom`]);
+  assert.deepEqual(seenIds, [`run:${hash}:orgA:@acme/custom`, `run:${hash}:orgB:@acme/custom`]);
 
   // Verify services/recipe-runtime declares zod explicitly in dependencies.
   const pkg = JSON.parse(readFileSync("services/recipe-runtime/package.json", "utf8")) as { dependencies?: Record<string, string> };
@@ -152,9 +152,10 @@ test("the runtime refuses unsigned, oversized and short-secret requests before r
 });
 
 test("a module isolate keeps the clock setter and the module's code apart", async () => {
+  let loaderKey = "";
   let modules: Record<string, string> = {};
   const loader: Loader = {
-    get: (_id, code) => ({ getEntrypoint: () => ({ run: async () => [], call: async () => { modules = (await code()).modules; return { ok: true, value: {} }; } }) }),
+    get: (_id, code) => ({ getEntrypoint: () => ({ run: async () => [], call: async () => { loaderKey = _id; modules = (await code()).modules; return { ok: true, value: {} }; } }) }),
   };
   const secret = "test-secret-0123456789";
   const code = "export const calls = { get: () => ({}) };";
@@ -165,9 +166,37 @@ test("a module isolate keeps the clock setter and the module's code apart", asyn
   assert.deepEqual(Object.keys(modules).sort(), ["main.js", "module.js"], "no importable freeze module");
   assert.doesNotMatch(modules["main.js"], /export (const|function|let) /, "main.js exports only its entrypoint class");
   assert.match(modules["main.js"], /import\("\.\/module\.js"\)/, "the module loads after the freeze, not by a static import");
+  assert.equal(loaderKey, `module:${await bundleHash(code)}:org1:system`);
+  const { runInNewContext } = await import("node:vm");
+  const source = modules["main.js"]
+    .replace('import { WorkerEntrypoint } from "cloudflare:workers";', "class WorkerEntrypoint {}")
+    .replace("export default class", "class Entry")
+    .replace('import("./module.js")', 'Promise.resolve({ calls: { get: makeCall(Date.now()) } })');
+  const entry = runInNewContext(source + `
+    function makeCall(cold) {
+      return async () => { const before = Date.now(); await Promise.resolve(); return [cold, before, Date.now()]; };
+    }
+    new Entry();
+  `);
+  const results = await Promise.all([11, 22].map((now) => entry.call("get", { now }, {})));
+  assert.deepEqual(JSON.parse(JSON.stringify(results)), [{ ok: true, value: [11, 11, 11] }, { ok: true, value: [11, 22, 22] }]);
 });
 
 test("the runtime's entry module exports only handlers, because workerd refuses to start one that exports a value", () => {
   const values = Object.entries(runtimeEntry).filter(([, value]) => typeof value !== "function" && (typeof value !== "object" || value === null)).map(([name]) => name);
   assert.deepEqual(values, [], "keep constants unexported: self-hosted Canon runs this Worker in workerd, which exits on a non-handler export");
+});
+
+test("a cold module retry counts UTF-8 bundle bytes before sending", async (t) => {
+  process.env.RECIPE_RUNTIME_URL = "https://runtime.test";
+  process.env.RECIPE_RUNTIME_SECRET = "test-secret-0123456789";
+  t.after(() => { delete process.env.RECIPE_RUNTIME_URL; delete process.env.RECIPE_RUNTIME_SECRET; });
+  const post = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 409 }));
+  const code = "é".repeat(100_000);
+  const action = { storage: { get: async () => new Blob([code]) } } as never;
+  await assert.rejects(runModuleCall(action, { hash: await bundleHash(code), storageId: "s" }, {
+    isolate: "org:system", call: "get", ctx: { now: 1, caller: { userId: "u", role: "admin" }, args: {} },
+    reads: { text: "a".repeat(3_850_000) },
+  }), /exceeds 4 MB/);
+  assert.equal(post.mock.callCount(), 1);
 });

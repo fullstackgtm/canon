@@ -10,8 +10,9 @@
  *   Convex-table-backed store (see convex/records.ts) so dev edits persist.
  *   Its shared prospect index is the synthetic PDL fixture generated below.
  *
- * Pure module: no Convex or Node imports, so tests import it directly.
+ * No generated Convex or Node imports, so tests import it directly.
  */
+import { ConvexError } from "convex/values";
 import { fnv1a32 } from "../../engine/src/portable/hash.ts";
 import { LEGACY_CSV_WRITE_BATCH, CsvCompanyLookup, CsvCompanyReply, csvCompanyBatchIds } from "../../services/record-service/src/csvCompanyContacts.ts";
 import { matchInbound, type InboundMatch } from "./objects/inboundMatch.ts";
@@ -92,7 +93,7 @@ export type RecordClient = {
   getContact(ws: string, id: string): Promise<ContactRow | null>;
   /** System import only. Count all parsed data rows before filtering. Acceptance says nothing about the current company. */
   csvCompanyContacts(ws: string, importId: string, fileRows: number, provision?: "ifMissing" | "never"): Promise<string[]>;
-  upsertAccounts(ws: string, body: UpsertAccountsRequest): Promise<UpsertResponse>;
+  upsertAccounts(ws: string, body: UpsertAccountsRequest & { createOnly?: boolean }): Promise<UpsertResponse>;
   upsertContacts(ws: string, body: UpsertContactsRequest): Promise<UpsertResponse>;
   edit(ws: string, body: EditRequest): Promise<EditResponse>;
   countSegment(ws: string, filter: AccountsFilter): Promise<{ total: number }>;
@@ -422,6 +423,7 @@ export interface FakeRecordStore {
    */
   edit(ws: string, req: EditRequest, now: number): Promise<EditResponse>;
   /** Idempotency: returns the earlier response for a key, or records a new one. */
+  createAccounts?(ws: string, key: string, rows: AccountRow[]): Promise<UpsertResponse | null>;
   seenKey(ws: string, key: string): Promise<UpsertResponse | null>;
   rememberKey(ws: string, key: string, response: UpsertResponse): Promise<void>;
 }
@@ -503,9 +505,32 @@ export function createMemoryRecordStore(): FakeRecordStore {
       state.edits.set(req.idempotencyKey, { response, request });
       return response;
     },
+    async createAccounts(ws, key, rows) {
+      const state = wsOf(ws);
+      const seen = state.keys.get(key);
+      if (seen) return seen;
+      if (createConflict(rows, [...state.accounts.values()])) return null;
+      for (const row of rows) state.accounts.set(row.id, row);
+      const response = { upserted: rows.length, ids: rows.map(r => r.id) };
+      state.keys.set(key, response);
+      return response;
+    },
     async seenKey(ws, key) { return workspaces.get(ws)?.keys.get(key) ?? null; },
     async rememberKey(ws, key, response) { wsOf(ws).keys.set(key, response); },
   };
+}
+
+export class UpsertRejected extends ConvexError<string> {}
+
+export function createConflict(rows: AccountRow[], existing: AccountRow[]) {
+  const ids = new Set(existing.map(r => r.id));
+  const domains = new Set(existing.map(r => normalizeDomain(r.domain)));
+  for (const row of rows) {
+    if (ids.has(row.id) || domains.has(normalizeDomain(row.domain))) return true;
+    ids.add(row.id);
+    domains.add(normalizeDomain(row.domain));
+  }
+  return false;
 }
 
 export function createFakeRecordClient(opts: {
@@ -587,6 +612,13 @@ export function createFakeRecordClient(opts: {
       return [...ids];
     },
     async upsertAccounts(ws, body) {
+      if (body.createOnly) {
+        if (!store.createAccounts) throw new Error("This store cannot atomically create accounts");
+        const rows = body.records.map(input => mergeAccount(null, input, body.source, now(), body.fill));
+        const result = await store.createAccounts(ws, body.idempotencyKey, rows);
+        if (!result) throw new UpsertRejected("Already in the workspace. Your role adds new companies only.");
+        return result;
+      }
       const seen = await store.seenKey(ws, body.idempotencyKey);
       if (seen) return seen;
       const t = now();
@@ -903,6 +935,14 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
         return call<T>(path, ws, body, allow404, signal, "never");
       }
       if (allow404 && response.status === 404) return null;
+      if (path.endsWith("/upsert") && (response.status === 400 || response.status === 409)) {
+        let message = response.status === 409 ? "Record conflict" : "Invalid upsert request";
+        try {
+          const error = JSON.parse(detail)?.error;
+          if (typeof error === "string" && error.trim()) message = error.slice(0, 500);
+        } catch { /* Keep the safe message for non-JSON replies. */ }
+        throw new UpsertRejected(message);
+      }
       if (response.status !== 400) detail = detail.slice(0, 300);
       throw new Error(`record service ${path} failed: HTTP ${response.status}${detail ? ` ${detail}` : ""}`);
     }
@@ -1024,7 +1064,12 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
       }
       return reply.data.ids;
     },
-    upsertAccounts: async (ws, body) => (await call<UpsertResponse>(`${w(ws)}/accounts/upsert`, ws, body))!,
+    async upsertAccounts(ws, body) {
+      if (body.createOnly && !atLeastVersion(await contractVersion(true), "1.64.0")) {
+        throw new UpsertRejected("Create-only imports need a healthy record service 1.64.0 or newer.");
+      }
+      return (await call<UpsertResponse>(`${w(ws)}/accounts/upsert`, ws, body))!;
+    },
     upsertContacts: async (ws, body) => (await call<UpsertResponse>(`${w(ws)}/contacts/upsert`, ws, body))!,
     edit: async (ws, body) => (await call<EditResponse>(`${w(ws)}/records/edit`, ws, body))!,
     countSegment: async (ws, filter) => (await call<{ total: number }>(`${w(ws)}/segments/count`, ws, { filter: withFilterFit(filter) }))!,

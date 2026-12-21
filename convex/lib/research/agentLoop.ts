@@ -75,6 +75,8 @@ export const RUN_CAP = 100;
 export const RESEARCH_CONCURRENCY = 4;
 /** Accounts per page of a run: pages run one after another. */
 export const RESEARCH_PAGE = 10;
+export class PiEffectError extends Error {}
+
 export const ACCOUNT_MS = 90_000;
 /** Rounds in which the model may ask for more pages after the homepage. */
 export const MAX_READS = 2;
@@ -373,7 +375,10 @@ export async function researchCompany(
     if (!deps.search || searches.length >= maxSearches(spec) || !query.trim()) return;
     live();
     searches.push(query.trim().slice(0, 200));
-    const got = await deps.search(query.trim().slice(0, 200)).catch(() => ({ pages: [], links: [], calls: 0 }));
+    const got = await deps.search(query.trim().slice(0, 200)).catch((error) => {
+      if (error instanceof PiEffectError) throw error;
+      return { pages: [], links: [], calls: 0 };
+    });
     calls += got.calls;
     const read = got.pages.filter((p) => p.text);
     step({ kind: "search", query: query.trim().slice(0, 200), pages: read.length });
@@ -443,7 +448,10 @@ export async function researchCompany(
       const offered = new Set(links.map((l) => l.href));
       const urls = (Array.isArray(next.urls) ? next.urls : []).map(String).filter((u) => offered.has(u)).slice(0, MAX_PER_READ);
       live();
-      const got = await Promise.all(urls.map((u) => deps.fetchPage(u).catch(() => null)));
+      const got = await Promise.all(urls.map((u) => deps.fetchPage(u).catch((error) => {
+        if (error instanceof PiEffectError) throw error;
+        return null;
+      })));
       urls.forEach((u, i) => step({ kind: "read", url: got[i]?.url ?? u, ok: !!got[i]?.text }));
       // Unreadable picks stay on offer; the round count still runs out, then the model must answer.
       pages.push(...got.filter((p): p is FetchedPage => !!p?.text));
