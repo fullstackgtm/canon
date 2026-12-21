@@ -237,7 +237,7 @@ function hostedResult({ operationId, status, detail, providerData }: PatchOperat
   return result;
 }
 
-function executionPayload(base: object, ids: string[], run: PatchPlanRun): string {
+function executionPayload(base: object, ids: string[], run: PatchPlanRun): { body: string; compact?: () => string } {
   const { planId, provider, startedAt, finishedAt, status } = run;
   const metadata = { planId, provider, startedAt, finishedAt, status };
   const approved = new Set(ids);
@@ -247,13 +247,14 @@ function executionPayload(base: object, ids: string[], run: PatchPlanRun): strin
     providerData: result.providerData, updatedAt: Date.parse(finishedAt),
   }));
   const full = JSON.stringify({ ...base, runRecord: { ...metadata, results }, operationReceipts });
-  if (Buffer.byteLength(full) <= MAX_BODY_BYTES && boundedValue({ ...metadata, results })) return full;
-
-  // The approved IDs already fit in the ingested review. Send them once and
-  // let reconciliation rebuild results from the stored operation receipts.
-  const byId = new Map(operationReceipts.map(r => [r.packageOpId, r.status]));
-  const receiptStatuses = ids.map(id => byId.get(id) ?? "failed");
-  return JSON.stringify({ ...base, runRecord: { ...metadata, truncated: true }, receiptStatuses });
+  // Reuse the approved ID order so the route can rebuild receipts without repeating IDs.
+  const compact = () => {
+    const byId = new Map(operationReceipts.map(r => [r.packageOpId, r.status]));
+    const receiptStatuses = ids.map(id => byId.get(id) ?? "failed");
+    return JSON.stringify({ ...base, runRecord: { ...metadata, truncated: true }, receiptStatuses });
+  };
+  return Buffer.byteLength(full) <= MAX_BODY_BYTES && boundedValue({ ...metadata, results })
+    ? { body: full, compact } : { body: compact() };
 }
 
 export async function reportHostedPlanLifecycle(stored: StoredPlan, options: Options & { claimId?: string } = {}): Promise<HostedPlanResult> {
@@ -269,11 +270,15 @@ export async function reportHostedPlanLifecycle(stored: StoredPlan, options: Opt
     ...(options.claimId ? { claimId: options.claimId } : {}),
   };
   try {
-    const response = await (options.fetchImpl ?? fetch)(`${paired.baseUrl}${ENDPOINT}`, {
+    const payload = runRecord ? executionPayload(base, stored.approvedOperationIds, runRecord) : { body: JSON.stringify(base) };
+    const send = (body: string) => (options.fetchImpl ?? fetch)(`${paired.baseUrl}${ENDPOINT}`, {
       method: "POST", headers: { Authorization: `Bearer ${paired.token}`, "Content-Type": "application/json" },
-      body: runRecord ? executionPayload(base, stored.approvedOperationIds, runRecord) : JSON.stringify(base),
-      signal: AbortSignal.timeout(options.timeoutMs ?? TIMEOUT_MS),
+      body, signal: AbortSignal.timeout(options.timeoutMs ?? TIMEOUT_MS),
     });
+    let response = await send(payload.body);
+    if (payload.compact && response.status >= 400 && response.status < 600 && ![401, 403, 409].includes(response.status)) {
+      response = await send(payload.compact());
+    }
     if (!response.ok) return failure(response);
     const raw = await response.json() as Record<string, unknown>;
     const state = parseState({ ...raw, externalPlanId: stored.plan.id, documentSha256: hostedPlanDigest(stored.plan), approvedOperationIds: stored.approvedOperationIds, valueOverrides: stored.valueOverrides, updatedAt: Date.now() }, paired.baseUrl);

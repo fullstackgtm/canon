@@ -1,3 +1,4 @@
+import { boundedValue } from "../engine/src/patchPlanWire.ts";
 import { apply as configApply, empty as configEmpty, liveDocument as configLive, transition as configTransition } from "../convex/lib/configLedger/core.ts";
 import { verifiedPricing, websiteRefreshPatch } from "../convex/lib/offerings.ts";
 import { groundedThesisGrade } from "../convex/lib/conversations/facts.ts";
@@ -31,6 +32,20 @@ const settings = { profile: "ci", testCases: Number(process.env.CANONCRM_HEGEL_C
 const label = gs.text({ alphabet: "abcdefghijklmnopqrstuvwxyz", minSize: 1, maxSize: 12 });
 const amount = gs.integers({ minValue: 0, maxValue: 100_000 });
 const policy = defaultPolicy("2026-05-03");
+
+test("patch plan values accept only printable Convex keys through depth eight", () => {
+  hegel.test((tc) => {
+    const key = tc.draw(gs.sampledFrom([
+      tc.draw(gs.text({ maxSize: 20 })), tc.draw(label), " $~", "$foo", "café", "a\n", "", "x".repeat(200), "x".repeat(201),
+    ]));
+    const depth = tc.draw(gs.integers({ minValue: 1, maxValue: 10 }));
+    let value: unknown = { [key]: "café" };
+    for (let i = 1; i < depth; i++) value = i % 2 ? [value] : { nested: value };
+    const valid = key.length > 0 && key.length <= 200 && key[0] !== "$" &&
+      [...key].every(c => c.charCodeAt(0) >= 32 && c.charCodeAt(0) <= 126);
+    assert.equal(boundedValue(value), valid && depth <= 8);
+  }, settings);
+});
 
 test("adding an ICP selector can only narrow the active subjects of an automation", () => {
   hegel.test((tc) => {
