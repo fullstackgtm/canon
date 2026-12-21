@@ -48,6 +48,13 @@ async function storedRoleIn(ctx: Db, stored: Doc<"users">, orgId: Id<"organizati
   return home ? stored.role : null;
 }
 
+/** Whether `user` belonged to `orgId` and was turned off there, rather than never having joined. */
+export async function membershipEnded(ctx: Db, user: Doc<"users">, orgId: Id<"organizations">): Promise<boolean> {
+  if (await storedRoleIn(ctx, user, orgId) !== null) return false;
+  if (user.orgId === orgId) return true;
+  return (await ctx.db.query("orgMemberships").withIndex("by_userId_orgId", (q) => q.eq("userId", user._id).eq("orgId", orgId)).first()) !== null;
+}
+
 /** A stored principal acting with the role and active membership of this workspace. */
 export async function scopedMember(ctx: Db, stored: Doc<"users"> | null, orgId: Id<"organizations">): Promise<Doc<"users"> | null> {
   const role = stored ? await storedRoleIn(ctx, stored, orgId) : null;

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { UserButton } from "@clerk/nextjs";
 import { ViewerGate } from "@/components/shell/viewer-gate";
-import { ChevronRight, Menu, PanelLeftClose, Search } from "lucide-react";
+import { ChevronRight, LifeBuoy, Menu, PanelLeftClose, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { BackgroundActivityDock, MobileActivityLink } from "@/components/background-activity-tray";
 import { CustomizeProvider } from "@/components/customize/customize-mode";
@@ -32,6 +32,7 @@ import { WorkspaceTheme } from "@/components/shell/workspace-theme";
 import { DevUserButton } from "@/components/shell/dev-member-switcher";
 import { useOnboardingSteps } from "@/hooks/use-onboarding-steps";
 import { LOCAL_AUTH, CONVEX_AUTH } from "@/lib/authMode";
+import { SUPPORT_EMAIL } from "@/lib/support";
 import { ConvexUserButton } from "@/components/convex-sign-in";
 import { LocalInviteDialog, LocalOrgSwitcher, LocalUserButton } from "@/components/local-auth-controls";
 
@@ -77,6 +78,21 @@ function ShellUserButton({ collapsed }: { collapsed?: boolean }) {
 function ShellOrgSwitcher({ collapsed }: { collapsed?: boolean }) {
   if (LOCAL_AUTH || CONVEX_AUTH) return <LocalOrgSwitcher collapsed={collapsed} />;
   return DEV_MODE ? <DevOrgSwitcher collapsed={collapsed} /> : <OrgSwitcher collapsed={collapsed} />;
+}
+
+/** Hosted only: whoever runs a self-hosted install supports it. */
+function SupportLink({ collapsed }: { collapsed?: boolean }) {
+  if (LOCAL_AUTH || CONVEX_AUTH) return null;
+  return (
+    <a
+      href={`mailto:${SUPPORT_EMAIL}`}
+      aria-label="Get help by email"
+      title={`Email ${SUPPORT_EMAIL}`}
+      className={cn("mx-2 mb-2 flex items-center gap-2.5 px-2 py-1.5 text-sm text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground", collapsed && "justify-center px-0")}
+    >
+      <LifeBuoy className="size-4 shrink-0" />{!collapsed && "Get help"}
+    </a>
+  );
 }
 
 function SidebarNav({ collapsed }: { collapsed: boolean }) {
@@ -272,6 +288,7 @@ function Shell({ children }: { children: React.ReactNode }) {
             <div className="min-h-0 flex-1 overflow-y-auto">
               <SidebarNav collapsed={false} />
               <OnboardingChecklist steps={steps} />
+              <SupportLink />
             </div>
           </SheetContent>
         </Sheet>
@@ -320,6 +337,7 @@ function Shell({ children }: { children: React.ReactNode }) {
           <SidebarNav collapsed={collapsed} />
 
           <OnboardingChecklist steps={steps} collapsed={collapsed} />
+          <SupportLink collapsed={collapsed} />
 
           <div className={cn("border-t border-sidebar-border py-3", collapsed ? "flex justify-center" : "px-4")}>
             <ShellUserButton collapsed={collapsed} />

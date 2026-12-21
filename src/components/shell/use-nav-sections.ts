@@ -4,7 +4,7 @@ import { useCustomizeMode } from "@/components/customize/customize-mode";
 import { parseRecipe } from "../../../recipes/md/parse";
 import { House } from "lucide-react";
 import { useMemo } from "react";
-import { useQuery } from "convex/react";
+import { useOptionalQuery } from "@/lib/use-optional-query";
 import { api } from "../../../convex/_generated/api";
 import { useObjectLabels } from "../records/object-labels";
 import { MODULE_ICONS, moreToolsSection, withoutHidden, homeHref, visibleSections, withObjectLabels, withRecordObjects, type NavSection } from "./nav";
@@ -15,13 +15,13 @@ import { MODULE_ICONS, moreToolsSection, withoutHidden, homeHref, visibleSection
  * Records group of the org's own objects (CP7d), and an item for each module on in the workspace. `home` is where /dashboard opens; null until the nav has loaded.
  */
 export function useNav(): { sections: readonly NavSection[]; home: string | null; tools: NavSection | null } {
-  const available = useQuery(api.integrationsAvailable.status);
-  const objects = useQuery(api.customObjects.list);
-  const nav = useQuery(api.recipes.nav);
-  const storedPages = useQuery(api.recipes.workspacePages);
+  const available = useOptionalQuery(api.integrationsAvailable.status);
+  const objects = useOptionalQuery(api.customObjects.list);
+  const nav = useOptionalQuery(api.recipes.nav);
+  const storedPages = useOptionalQuery(api.recipes.workspacePages);
   const workflow = useCustomizeMode()?.workflow;
   const pages = useMemo(() => [...new Map([...(storedPages ?? []), ...(workflow?.targets.flatMap((t) => (parseRecipe(t.markdown).recipe.workspacePages ?? []).filter((p) => p.slug === t.target)) ?? [])].map((p) => [p.slug, p])).values()], [storedPages, workflow]);
-  const modules = useQuery(api.modules.list);
+  const modules = useOptionalQuery(api.modules.list);
   const names = useObjectLabels();
   return useMemo(() => {
     const named = withObjectLabels(visibleSections(nav?.hidden ?? [], modules ?? [], nav?.shown ?? []), (o) => names(o)?.pluralLabel);

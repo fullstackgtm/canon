@@ -30,6 +30,8 @@ const stubs: Record<string, unknown> = {
   "next/navigation": { usePathname: () => "/dashboard/integrations" },
   "@clerk/nextjs": {},
   "@/lib/utils": { cn: require("clsx").clsx },
+  "@/lib/use-optional-query": { useOptionalQuery: () => undefined },
+  "@/lib/support": { SUPPORT_EMAIL: "support@example.test" },
   "@/components/background-activity-tray": { BackgroundActivityDock: empty, MobileActivityLink: () => createElement("a", { href: "/dashboard/home#activity" }, "Activity") },
   "@/components/icps/signup-market-banner": { SignupMarketBanner: empty },
   "@/components/shell/access-preview-banner": { AccessPreviewBanner: empty },

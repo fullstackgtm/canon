@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { Component, type ReactNode } from "react";
-import { useQuery } from "convex/react";
+import { useOptionalQuery } from "@/lib/use-optional-query";
 import { CheckCircle2, CircleAlert, Clock3, History, Loader2, LoaderCircle, RefreshCw } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import { cn } from "@/lib/utils";
@@ -86,7 +86,7 @@ export function MobileActivityLink({ onNavigate }: { onNavigate: () => void }) {
 }
 
 function ActivityLink({ onNavigate }: { onNavigate: () => void }) {
-  const activity = useQuery(api.activity.background, {});
+  const activity = useOptionalQuery(api.activity.background, {});
   const { active, recent } = partitionBackgroundActivity(activity ?? []);
   const failed = recent.filter((entry) => entry.status === "failed").length;
   return (
@@ -101,7 +101,7 @@ function ActivityLink({ onNavigate }: { onNavigate: () => void }) {
 /** A quiet, global home for long-running work and its recent history (from QuotaQueue). */
 function BackgroundActivityTray() {
   const { open, setOpen, triggerProps, contentProps } = useHoverTray();
-  const activity = useQuery(api.activity.background, {});
+  const activity = useOptionalQuery(api.activity.background, {});
   const { active, recent } = partitionBackgroundActivity(activity ?? []);
   const activeCount = active.length;
 
@@ -133,11 +133,11 @@ function BackgroundActivityTray() {
         <div className="border-b border-border px-4 py-3">
           <p className="text-sm font-semibold">Background activity</p>
           <p className="text-xs text-muted-foreground">
-            {activeCount > 0 ? `${activeCount} ${activeCount === 1 ? "process is" : "processes are"} running on your behalf` : "Nothing is running right now"}
+            {activeCount > 0 ? `${activeCount} ${activeCount === 1 ? "process is" : "processes are"} running on your behalf` : activity === null ? "Couldn't load background activity. Refresh to try again." : "Nothing is running right now"}
           </p>
         </div>
         <div className="max-h-[min(500px,calc(100vh-9rem))] overflow-y-auto p-2">
-          {!activity ? (
+          {activity === null ? null : !activity ? (
             <div className="flex items-center justify-center px-3 py-8"><Loader2 className="size-4 animate-spin" aria-label="Loading activity" /></div>
           ) : activity.length === 0 ? (
             <div className="px-4 py-8 text-center">

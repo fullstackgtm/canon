@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { makeFunctionReference } from "convex/server";
+import { getFunctionName, makeFunctionReference, type FunctionReference } from "convex/server";
 import { parseHTML } from "linkedom";
 import { act, createElement as h, StrictMode, useLayoutEffect, useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { FULL_PERMISSION } from "../convex/lib/access.ts";
 import { useViewerSession, ViewerSessionProvider } from "../src/components/shell/viewer-session.ts";
+import { viewerObserver } from "../src/components/shell/viewer-observer.ts";
 import { classifyViewer } from "../src/lib/viewer-identity.ts";
 import { createViewerSession, type ViewerSession, type ViewerTransport } from "../src/lib/viewer-session.ts";
 
@@ -93,6 +94,26 @@ test("dashboard operations cannot import a raw Convex dispatcher or send a notic
     "components/shell/viewer-gate.tsx useConvex",
     "components/shell/viewer-toaster.tsx sonner",
   ]);
+});
+
+test("a new Clerk workspace waits for its webhook instead of refusing, and someone who lost access is refused", () => {
+  let results: Record<string, unknown> = { "users:me": null, "permissions:mine": null, "organizations:current": null };
+  const updates = new Set<() => void>();
+  const client = { watchQuery: (ref: FunctionReference<"query">) => ({
+    localQueryResult: () => results[getFunctionName(ref)],
+    onUpdate: (update: () => void) => { updates.add(update); return () => updates.delete(update); },
+  }) };
+  const clerk = { addListener: () => () => {} };
+  const store = viewerObserver(client as never, { mode: "clerk", userId: "ada", sessionId: "s", organizationId: "workspace", clerk: clerk as never }, () => () => {});
+  const off = store.subscribe(() => {});
+  const seen = [store.getSnapshot().kind];
+  for (const next of [{ "users:me": me, "permissions:mine": mine, "organizations:current": current }, { "users:me": null, "permissions:mine": null, "organizations:current": null }]) {
+    results = next;
+    for (const update of [...updates]) update();
+    seen.push(store.getSnapshot().kind);
+  }
+  off();
+  assert.deepEqual(seen, ["joining", "ready", "unavailable"]);
 });
 
 test("caller identity survives access changes but a viewer needs a matching user, workspace and grants", () => {

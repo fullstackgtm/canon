@@ -24,7 +24,9 @@ export type DashboardViewer = {
 
 const loading = { kind: "loading" } as const;
 const unavailable = { kind: "unavailable" } as const;
-type Snapshot = DashboardViewer | typeof loading | typeof unavailable;
+/** Signed in to a Clerk workspace Canon doesn't have yet: its webhook creates the workspace and the member moments after sign-up. */
+const joining = { kind: "joining" } as const;
+type Snapshot = DashboardViewer | typeof loading | typeof joining | typeof unavailable;
 
 /** Convex publishes a whole transition before promise continuations run. Observe it here,
  * including any intermediate identities that React batches out of the rendered tree. */
@@ -37,6 +39,7 @@ export function viewerObserver(
   let generation = 0;
   let lifetime: AbortController | undefined;
   let invalidated = false;
+  let wasReady = false;
 
   function subscribe(notify: () => void) {
     if (invalidated) return () => {};
@@ -75,6 +78,8 @@ export function viewerObserver(
         const mine = mineQuery.localQueryResult();
         const current = orgQuery?.localQueryResult();
         if (me === undefined || mine === undefined || (orgQuery && current === undefined)) return loading;
+        // Someone who had access and lost it is refused; only a first arrival waits.
+        if (!me && auth.mode === "clerk" && !wasReady) return joining;
         if (!me || typeof mine?.scope !== "string" || !mine.scope.trim() || mine.orgId !== me.orgId) return unavailable;
         const identity = classifyViewer({
           me, mine, auth: auth.mode === "clerk" ? { ...auth, current } : auth,
@@ -99,6 +104,7 @@ export function viewerObserver(
         if (next === previous) return;
         const expired = lifetime;
         if (next.kind === "ready") {
+          wasReady = true;
           lifetime = new AbortController();
           snapshot = { ...next, generation: ++generation, signal: lifetime.signal };
         } else {

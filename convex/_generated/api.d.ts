@@ -416,6 +416,7 @@ import type * as lib_objects_registry from "../lib/objects/registry.js";
 import type * as lib_objects_reportSpec from "../lib/objects/reportSpec.js";
 import type * as lib_objects_retiredTools from "../lib/objects/retiredTools.js";
 import type * as lib_objects_rules from "../lib/objects/rules.js";
+import type * as lib_objects_shardOrder from "../lib/objects/shardOrder.js";
 import type * as lib_objects_stageHistory from "../lib/objects/stageHistory.js";
 import type * as lib_objects_tail from "../lib/objects/tail.js";
 import type * as lib_objects_validators from "../lib/objects/validators.js";
@@ -1155,6 +1156,7 @@ declare const fullApi: ApiFromModules<{
   "lib/objects/reportSpec": typeof lib_objects_reportSpec;
   "lib/objects/retiredTools": typeof lib_objects_retiredTools;
   "lib/objects/rules": typeof lib_objects_rules;
+  "lib/objects/shardOrder": typeof lib_objects_shardOrder;
   "lib/objects/stageHistory": typeof lib_objects_stageHistory;
   "lib/objects/tail": typeof lib_objects_tail;
   "lib/objects/validators": typeof lib_objects_validators;

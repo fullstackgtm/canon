@@ -6,9 +6,9 @@ import { baseRole } from "./lib/roles";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
-import { getCurrentUser, requireUser } from "./lib";
+import { activeClerkOrgIdFromIdentity, getCurrentUser, requireUser } from "./lib";
 import { awaitsLogin, syncedRole } from "./lib/clerkRoles";
-import { clerkMayTurnOn, revokeMemberCredentials, turnOff, turnOn, type TurnedOffBy } from "./lib/membership";
+import { clerkMayTurnOn, membershipEnded, revokeMemberCredentials, turnOff, turnOn, type TurnedOffBy } from "./lib/membership";
 import { twinFetch } from "./lib/twins";
 
 /** A calendar day as YYYY-MM-DD that is a real date. */
@@ -138,6 +138,20 @@ export const me = query({
   args: {},
   handler: async (ctx) => {
     return getCurrentUser(ctx);
+  },
+});
+
+/** Whether `me` is null because the caller was turned off in the session's workspace, not because it is still being set up. */
+export const accessEnded = query({
+  args: {},
+  returns: v.boolean(),
+  handler: async (ctx) => {
+    const identity = await ctx.auth.getUserIdentity();
+    const clerkOrgId = identity && activeClerkOrgIdFromIdentity(identity);
+    if (!clerkOrgId) return false;
+    const org = await ctx.db.query("organizations").withIndex("by_clerkOrgId", (q) => q.eq("clerkOrgId", clerkOrgId)).first();
+    const user = await ctx.db.query("users").withIndex("by_clerkUserId", (q) => q.eq("clerkUserId", identity.subject)).first();
+    return Boolean(org && user && await membershipEnded(ctx, user, org._id));
   },
 });
 

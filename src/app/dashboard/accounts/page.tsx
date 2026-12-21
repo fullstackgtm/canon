@@ -5,6 +5,7 @@ import { Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useM
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useQueries, useQuery } from "convex/react";
+import { useOptionalQuery } from "@/lib/use-optional-query";
 import type { FunctionReturnType } from "convex/server";
 import { Building2, Loader2, RefreshCw } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
@@ -105,15 +106,15 @@ function AccountsView() {
   const q = useDebouncedFilter(state.q);
   // Raw presence distinguishes an explicit empty key from ordinary Add records.
   const fillIcp = useSearchParams().get("fill") ?? undefined;
-  const session = useQuery(api.researchSessions.forMyOrg);
+  const session = useOptionalQuery(api.researchSessions.forMyOrg);
   // What the workspace last scored with (icpVersions): its saved ICPs' gates, or older weights, so the explanation matches the stored fit.
-  const scoredWith = useQuery(api.icpVersions.list)?.at(-1) ?? null;
+  const scoredWith = useOptionalQuery(api.icpVersions.list)?.at(-1) ?? null;
   const icpResult = useQueries(ICP_QUERIES).icps as FunctionReturnType<typeof api.icpsInterface.list> | undefined | Error;
   const icps = (icpResult instanceof Error ? null : icpResult)?.icps ?? [];
   const icpName = (id: string) => icps.find((i) => i.key === id)?.name ?? "an ICP";
   const team = useQuery(api.users.list);
   // Priority needs gates: fit is the gate, so a workspace scored on older weights has no tiers.
-  const strong = useQuery(api.signalBacktest.strong);
+  const strong = useOptionalQuery(api.signalBacktest.strong);
   const tierOf = (row: AccountRow): PriorityTier | null =>
     scoredWith?.gates && strong ? priorityTier((row.fit ?? 0) > 0, heat[signalDomain(row.domain)]?.classes ?? [], strong.classes) : null;
 

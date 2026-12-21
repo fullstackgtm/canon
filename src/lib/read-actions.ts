@@ -1,0 +1,24 @@
+import { getFunctionName } from "convex/server";
+import { api } from "../../convex/_generated/api";
+
+/**
+ * Actions that only load what a page shows. Leaving the page while one runs loses nothing, so the browser doesn't ask
+ * first (components/convex-auth-lifetime.ts). An action missing here is treated as unsaved work, the safe mistake.
+ */
+const READS = [
+  api.activityTargets.forRecord, api.askCanon.read, api.associations.related, api.associations.relatedBatch,
+  api.audienceActions.preview, api.audienceActions.previewDefinition, api.canonEntities.findScoped,
+  api.canonGate.entityReceiptsScoped, api.canonGate.myBatchStatusScoped, api.canonGate.reviewQueueScoped,
+  api.companyPeople.read, api.companySystems.cachedForAccount, api.companyWebFacts.cachedForAccount,
+  api.conversationView.forRecord, api.dealCommittee.forCompany, api.dealCommittee.forDeal, api.dealPlays.get,
+  api.dealPlays.list, api.deals.forCompanyScoped, api.duplicates.list, api.icps.sizes, api.icpTree.counts,
+  api.icpWinners.read, api.linkedinWarmPaths.forContact, api.marketSize.facets, api.marketSources.read,
+  api.modules.pacing, api.modules.readiness, api.modules.records, api.modules.report, api.objects.groups,
+  api.objects.historyScoped, api.objects.job, api.objects.list, api.objects.read, api.objects.search,
+  api.records.chart, api.records.count, api.records.get, api.records.list, api.records.listContacts,
+  api.reportPacing.run, api.reports.run, api.reports.runBatch, api.researchAgents.answersScoped,
+  api.researchAgents.contactAnswersScoped, api.signals.heatByDomainScoped, api.staging.countSelection,
+  api.tam.facets, api.targets.history,
+];
+
+export const READ_ACTIONS: ReadonlySet<string> = new Set(READS.map((ref) => getFunctionName(ref)));

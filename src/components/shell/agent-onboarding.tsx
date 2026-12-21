@@ -2,7 +2,7 @@
 
 import { AgentPermissions } from "@/components/agent-permissions";
 import { useEffect, useState } from "react";
-import { useQuery } from "convex/react";
+import { useOptionalQuery } from "@/lib/use-optional-query";
 import { Check, Copy, TerminalSquare } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -25,7 +25,7 @@ const UNGATED_PREFIXES = ["/dashboard/cli-auth", "/dashboard/settings/approvals"
  */
 export function useAgentGate(pathname: string): { locked: boolean; domain: string | null } {
   const session = useViewerSession();
-  const agent = useQuery(api.agentConnections.mine, {});
+  const agent = useOptionalQuery(api.agentConnections.mine, {});
   const [mcpLive, setMcpLive] = useState(false);
   useEffect(() => {
     if (!AGENT_GATE_ENABLED) return;

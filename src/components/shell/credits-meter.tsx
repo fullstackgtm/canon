@@ -3,7 +3,7 @@
 import { IntegrationGate } from "@/components/integration-gate";
 
 import Link from "next/link";
-import { useQuery } from "convex/react";
+import { useOptionalQuery } from "@/lib/use-optional-query";
 import { cn } from "@/lib/utils";
 import { api } from "../../../convex/_generated/api";
 
@@ -17,7 +17,7 @@ const compact = (n: number) => (n >= 10_000 ? `${Math.floor(n / 1000)}k` : n >= 
  * that's left, then bought credits, out of the allowance plus bought credits.
  */
 function CreditsMeterEnabled({ collapsed = false }: { collapsed?: boolean }) {
-  const credits = useQuery(api.credits.summary);
+  const credits = useOptionalQuery(api.credits.summary);
   if (!credits) return null;
 
   const { free, balance, spendable } = credits;

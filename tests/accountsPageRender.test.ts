@@ -23,6 +23,7 @@ function renderAccounts(query = "") {
     "next/link": { default: childrenOnly },
     "next/navigation": { useRouter: () => ({}), useSearchParams: () => new URLSearchParams(currentQuery) },
     "convex/react": { useQuery: (ref: unknown) => ref === "describe" ? { canCreate: false } : null, useQueries: () => ({}) },
+    "@/lib/use-optional-query": { useOptionalQuery: () => null },
     "../../../../convex/_generated/api": { api: {
       objects: { describe: "describe" }, records: {}, researchSessions: {}, icpVersions: {}, icpsInterface: {}, users: {}, signals: {}, signalBacktest: {},
     } },

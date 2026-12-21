@@ -69,6 +69,7 @@ function workspace(role = "admin") {
 const { checklistSteps } = loadTsx<Pick<typeof import("../src/hooks/use-onboarding-steps.ts"), "checklistSteps">>("src/hooks/use-onboarding-steps.ts", {
   "@/components/shell/agent-onboarding": {},
   "@/components/shell/use-nav-sections": {},
+  "@/lib/use-optional-query": {},
   "@/lib/agentOnboarding": agentOnboarding,
   "@/lib/authMode": { LOCAL_AUTH: true },
   "../../convex/_generated/api": {},

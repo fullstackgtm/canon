@@ -1,7 +1,7 @@
 "use client";
 
 import { Component, useEffect, type ReactNode } from "react";
-import { useQuery } from "convex/react";
+import { useOptionalQuery } from "@/lib/use-optional-query";
 import { api } from "../../../convex/_generated/api";
 
 /**
@@ -10,7 +10,7 @@ import { api } from "../../../convex/_generated/api";
  * dashboard, and if the query fails, the page shows Ledger from globals.css.
  */
 function ThemeVars() {
-  const vars = useQuery(api.recipes.theme, {});
+  const vars = useOptionalQuery(api.recipes.theme, {});
   useEffect(() => {
     if (!vars) return;
     const style = document.body.style;

@@ -50,6 +50,7 @@ test("Ask Canon waits for a click to connect and opens palette questions as edit
     "convex/react": {
       useQuery: (ref: string) => ref === "status" ? { status: connected ? "connected" : "signed-out" } : null,
     },
+    "@/lib/use-optional-query": { useOptionalQuery: (ref: string) => ref === "status" ? { status: connected ? "connected" : "signed-out" } : null },
     "./viewer-session": { useViewerSession: () => viewer },
     "./viewer-snapshot": { useViewerSnapshot: () => ({ signal: lifetime.signal, mine: { orgId: "org", scope: "viewer", preview: null } }) },
     "@/lib/viewer-toast": { viewerToast: () => ({ error: assert.fail }) },
