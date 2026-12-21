@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import type { DuckDBConnection } from "@duckdb/node-api";
 import { project, type FoldState } from "./core/objects/fold.ts";
 import type { ResolvedObjectDef } from "./core/objects/registry.ts";
-import { applyPrimaryAssociations } from "./associations.ts";
+import { queueProjectedContacts } from "./associations.ts";
 import { REGISTER_COLUMNS } from "./core/objects/listSpec.ts";
 import { all, lit } from "./db.ts";
 import { accountIdFor, linkContactsByDomain, normDomain, refitAccountsOfContacts, refitSql, parseFua, writeChanges, writeHistory } from "./upsert.ts";
@@ -184,7 +184,6 @@ export async function writeBackRegister(
   // Contacts whose buyer inputs (title, deletedAt; gateBuyers) changed here, and each written contact's company
   // as this loop left it: linking below may still move it.
   const buyerChanged = new Set<string>();
-  const accountAt = new Map<string, string>();
   // Domains an account row took here: the contacts waiting for them link once the loop is done.
   const domains: string[] = [];
   for (const st of states) {
@@ -332,23 +331,13 @@ export async function writeBackRegister(
       refit.push(id);
     }
     if (object === "contact") {
-      accountAt.set(id, String(row.accountId ?? ""));
       const deletedBefore = row.deletedAt == null ? null : Number(row.deletedAt);
       if (changed.includes("title") || deletedBefore !== deletedAt) buyerChanged.add(id);
     }
     written.set(st.streamId, id);
   }
   if (object === "contact") {
-    await applyPrimaryAssociations(c, [...written.values()], now);
-    await linkContactsByDomain(c, now, { contactIds: [...written.values()] });
-    // A company these steps moved a person to can gain a buyer (the edge write-back refits the one they left).
-    const ids = [...written.values()];
-    if (ids.length) {
-      for (const r of await all(c, `SELECT id, accountId FROM contacts WHERE id IN (${ids.map(lit).join(", ")})`)) {
-        const id = String(r.id);
-        if (accountAt.has(id) && accountAt.get(id) !== String(r.accountId ?? "")) buyerChanged.add(id);
-      }
-    }
+    await queueProjectedContacts(c, [...written.values()]);
     await refitAccountsOfContacts(c, [...buyerChanged]);
   } else {
     const landed = await retryPendingDomains(c, now, refit);

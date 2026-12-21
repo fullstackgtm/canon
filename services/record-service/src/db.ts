@@ -219,6 +219,11 @@ export const MIGRATIONS: Array<Array<string | (() => string)>> = [
   // no company or one guessed from its email domain. Marking the association build stale makes the projector rebuild
   // it once, which writes every edge back now that the contacts exist.
   [REAPPLY_ASSOCIATIONS],
+  // 19: repair primary links resolved from incomplete shard pages, even on idle workspaces.
+  [
+    `CREATE TABLE pending_association_contacts (contact_id VARCHAR PRIMARY KEY)`,
+    REAPPLY_ASSOCIATIONS,
+  ],
 ];
 
 /**

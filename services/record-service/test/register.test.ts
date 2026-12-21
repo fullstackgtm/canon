@@ -586,6 +586,22 @@ describe("one register of accounts and contacts", () => {
     assert.deepEqual(history.map((h) => [h.field, h.newValue, h.source]), [["accountId", acme, "link:domain"], ["accountId", later, "link:domain"]].sort((a, b) => String(a[1]).localeCompare(String(b[1]))));
   });
 
+  it("links by domain without an association build and preserves the link when that build arrives", async () => {
+    const w = "domain-no-edges";
+    const [company] = (await upsert(w, [{ domain: "a.example", name: "A" }], "company")).json.ids;
+    ledger.set(w, "contact", "ann", { fullName: "Ann", email: "ann@a.example" }, 1000);
+    const defs = ledger.defs.bind(ledger);
+    ledger.defs = (org) => defs(org).filter((d) => org !== w || d.apiName !== "association");
+    try {
+      await ctx.app.projector.catchUp(w);
+      assert.deepEqual(await sql(w, "SELECT accountId FROM contacts"), [{ accountId: company }]);
+    } finally {
+      ledger.defs = defs;
+    }
+    await ctx.app.projector.catchUp(w);
+    assert.deepEqual(await sql(w, "SELECT accountId FROM contacts WHERE accountLedger IS NOT TRUE"), [{ accountId: company }]);
+  });
+
   it("records an explicit confirmation of a domain match exactly once without emitting a move", async () => {
     const w = "confirmed-domain";
     const [accountId] = (await upsert(w, [{ domain: "north.test", name: "North" }], "north")).json.ids;
@@ -611,14 +627,15 @@ describe("one register of accounts and contacts", () => {
     assert.deepEqual(await changes(w), before);
   });
 
+  const streamAt = (prefix: string, shard: number) => {
+    for (let i = 0; ; i++) if (shardOf(`${prefix}${i}`) === shard) return `${prefix}${i}`;
+  };
+
   it("applies primary company edges before domain guesses regardless of projection order, including rebuilds", async () => {
-    const streamAt = (prefix: string, shard: number) => {
-      for (let i = 0; ; i++) if (shardOf(`${prefix}${i}`) === shard) return `${prefix}${i}`;
-    };
     for (const [mode, contactShard, edgeShard, edgeFirst] of [
       ["edge-shard-first", 1, 0, true], ["contact-shard-first", 0, 1, false],
       ["edge-batch-first", 0, 0, true], ["contact-batch-first", 0, 0, false],
-      ["rebuild", 1, 0, true],
+      ["rebuild", 1, 0, true], ["contact-before-delete", 0, 1, false],
     ] as const) {
       const w = `edge-order-${mode}`;
       const [company] = (await upsert(w, [{ domain: "chosen.example", name: "Chosen" }, { domain: "guess.example", name: "Guess" }], "companies")).json.ids;
@@ -629,6 +646,8 @@ describe("one register of accounts and contacts", () => {
       const contact = () => ledger.set(w, "contact", contactStream, { fullName: "Ann", email }, 1000);
       const edge = () => ledger.set(w, "association", edgeStream, { association: "contact_account", fromId: contactId, toId: company, primary: true }, 1000);
       if (edgeFirst) { edge(); contact(); } else { contact(); edge(); }
+      const deleted = mode === "contact-before-delete";
+      if (deleted) ledger.append(w, "association", edgeStream, { kind: "lifecycle", op: "delete" }, 1100);
       if (mode === "rebuild") {
         const defs = ledger.defs.bind(ledger);
         ledger.defs = (org) => defs(org).filter((d) => org !== w || d.apiName !== "contact");
@@ -636,7 +655,11 @@ describe("one register of accounts and contacts", () => {
         ledger.defs = defs;
       }
       assert.equal((await nudge(w)).status, 200);
-      assert.deepEqual((await sql(w, `SELECT accountId, accountLedger FROM contacts WHERE id = '${contactId}'`)).map((r) => [r.accountId, r.accountLedger]), [[company, true]], mode);
+      assert.deepEqual((await sql(w, `SELECT accountId, accountLedger FROM contacts WHERE id = '${contactId}'`)).map((r) => [r.accountId, r.accountLedger]), [[deleted ? "" : company, true]], mode);
+      assert.deepEqual(await sql(w, `SELECT oldValue, newValue FROM field_history WHERE id = '${contactId}' AND field = 'accountId'`),
+        deleted ? [] : [{ oldValue: "", newValue: company }], mode);
+      assert.deepEqual((await changes(w)).filter((r) => r.id === contactId && r.op === "edit").map((r) => r.origin),
+        deleted ? [] : ["user"], mode);
     }
   });
 
@@ -660,9 +683,6 @@ describe("one register of accounts and contacts", () => {
     const [a, b] = (await upsert(w, [{ domain: "a.example", name: "A" }, { domain: "b.example", name: "B" }], "companies")).json.ids;
     const email = "ann@a.example";
     const id = contactIdFor("", { fullName: "Ann", email });
-    const streamAt = (prefix: string, shard: number) => {
-      for (let i = 0; ; i++) if (shardOf(`${prefix}${i}`) === shard) return `${prefix}${i}`;
-    };
     const contact = streamAt("contact-", 1), old = streamAt("old-", 15), next = streamAt("next-", 0);
     ledger.set(w, "contact", contact, { fullName: "Ann", email }, 1000);
     ledger.set(w, "association", old, { association: "contact_account", fromId: id, toId: a, primary: true }, 1000);
@@ -678,18 +698,88 @@ describe("one register of accounts and contacts", () => {
     const w = "edge-first-interleaved";
     const [a, b] = (await upsert(w, [{ domain: "a.example", name: "A" }, { domain: "b.example", name: "B" }], "companies")).json.ids;
     const email = "ann@a.example", id = contactIdFor("", { fullName: "Ann", email });
-    const streamAt = (prefix: string, shard: number) => {
-      for (let i = 0; ; i++) if (shardOf(`${prefix}${i}`) === shard) return `${prefix}${i}`;
-    };
     const contact = streamAt("person-", 1), old = streamAt("old-", 15), next = streamAt("next-", 0);
-    ledger.set(w, "contact", contact, { fullName: "Ann", email }, 1000);
     const edge = ledger.set(w, "association", old, { association: "contact_account", fromId: id, toId: a, primary: true }, 1000);
     assert.equal((await ws(w).post("projector/nudge", { wait: true, heads: { [edge.shard]: edge.seq } })).status, 200);
     assert.equal((await sql(w, `SELECT id FROM contacts WHERE id = '${id}'`)).length, 0);
+    ledger.set(w, "contact", contact, { fullName: "Ann", email }, 1000);
     ledger.set(w, "association", next, { association: "contact_account", fromId: id, toId: b, primary: true }, 1100);
     ledger.set(w, "association", old, { primary: false }, 1100);
     assert.equal((await nudge(w)).status, 200);
     assert.deepEqual((await sql(w, `SELECT accountId, accountLedger FROM contacts WHERE id = '${id}'`)).map((r) => [r.accountId, r.accountLedger]), [[b, true]]);
+  });
+
+  it("settles tied primaries once after a page boundary splits seed and demotion", async () => {
+    const w = "edge-tied";
+    const person = { fullName: "Ann", email: "ann@a.example" };
+    const id = contactIdFor("", person);
+    const old = streamAt("a-", 0), next = streamAt("b-", 2);
+    const edge = { association: "contact_account", fromId: id, primary: true };
+    ledger.set(w, "association", old, { ...edge, toId: "A" }, 1000, { kind: "import", ref: `record:contact:${id}` });
+    ledger.set(w, "contact", streamAt("person-", 1), person, 1000);
+    ledger.set(w, "association", next, { ...edge, toId: "B" }, 1000);
+    ledger.set(w, "association", old, { primary: false }, 1000);
+    ledger.tailCap = 1;
+    try {
+      assert.equal((await nudge(w)).status, 200);
+    } finally {
+      ledger.tailCap = Infinity;
+    }
+    assert.deepEqual(await sql(w, "SELECT accountId FROM contacts"), [{ accountId: "B" }]);
+    assert.deepEqual(await sql(w, "SELECT oldValue, newValue FROM field_history WHERE field = 'accountId'"), [{ oldValue: "", newValue: "B" }]);
+    assert.deepEqual((await changes(w)).filter((r) => r.op === "edit").map((r) => r.fields), [["accountId"]]);
+  });
+
+  it("pulls the replacement primary outside a partial nudge before publishing a deletion", async () => {
+    const w = "edge-partial";
+    const person = { fullName: "Ann", email: "ann@a.example" };
+    const edge = { association: "contact_account", fromId: contactIdFor("", person), primary: true };
+    const old = streamAt("a-", 0);
+    ledger.set(w, "contact", "person", person, 900);
+    ledger.set(w, "association", old, { ...edge, toId: "A" }, 900);
+    assert.equal((await nudge(w)).status, 200);
+    ledger.set(w, "association", streamAt("b-", 2), { ...edge, toId: "B" }, 1000, { kind: "user", ref: "user:u1:edge:merge:m1" });
+    const deletion = ledger.append(w, "association", old, { kind: "lifecycle", op: "delete" }, 1100);
+    await ctx.app.projector.catchUp(w, { [deletion.shard]: deletion.seq });
+    assert.deepEqual(await sql(w, "SELECT accountId FROM contacts"), [{ accountId: "B" }]);
+    assert.deepEqual((await changes(w)).filter((r) => r.op === "edit" || r.op === "merge").map((r) => [r.op, r.fields]),
+      [["edit", ["accountId"]], ["merge", ["accountId"]]]);
+  });
+
+  it("reconciles both contacts when an edge changes owner", async () => {
+    const w = "edge-reassigned";
+    const ann = { fullName: "Ann", email: "ann@a.example" };
+    const bob = { fullName: "Bob", email: "bob@a.example" };
+    ledger.set(w, "contact", "ann", ann, 900);
+    ledger.set(w, "contact", "bob", bob, 900);
+    ledger.set(w, "association", "edge", { association: "contact_account", fromId: contactIdFor("", ann), toId: "A", primary: true }, 1000);
+    await ctx.app.projector.catchUp(w);
+    ledger.set(w, "association", "edge", { fromId: contactIdFor("", bob) }, 1100);
+    await ctx.app.projector.catchUp(w);
+    assert.deepEqual(await sql(w, "SELECT accountId FROM contacts ORDER BY email"), [{ accountId: "" }, { accountId: "A" }]);
+  });
+
+  it("blocks domain guesses for a deleted edge before or during contact arrival", async () => {
+    for (const earlier of [false, true]) {
+      const w = `edge-tombstone-${earlier}`;
+      const [company] = (await upsert(w, [{ domain: "a.example", name: "A" }], "companies")).json.ids;
+      const person = { fullName: "Ann", email: "ann@a.example" };
+      const id = contactIdFor("", person), old = streamAt("old-", 0);
+      ledger.set(w, "association", old, { association: "contact_account", fromId: id, toId: company, primary: true }, 1000);
+      ledger.append(w, "association", old, { kind: "lifecycle", op: "delete" }, 1100);
+      if (earlier) assert.equal((await nudge(w)).status, 200);
+      ledger.set(w, "contact", streamAt("person-", 1), person, 1200);
+      ledger.set(w, "contact", streamAt("other-", 2), { fullName: "Bob", email: "bob@a.example" }, 1200);
+      ledger.tailCap = 1;
+      try {
+        assert.equal((await nudge(w)).status, 200);
+      } finally {
+        ledger.tailCap = Infinity;
+      }
+      assert.deepEqual((await sql(w, "SELECT accountId, accountLedger FROM contacts ORDER BY email")).map((r) => [r.accountId, !!r.accountLedger]), [["", true], [company, false]]);
+      assert.deepEqual(await sql(w, `SELECT * FROM field_history WHERE id = '${id}' AND field = 'accountId'`), []);
+      assert.deepEqual((await changes(w)).filter((r) => r.id === id && r.op === "edit"), []);
+    }
   });
 
   it("rebuilds competing primaries by primary fact time, then stable stream ID, without transient company moves", async () => {
@@ -738,8 +828,12 @@ describe("one register of accounts and contacts", () => {
     assert.equal((await addAnn("c22b")).status, 200);
     assert.deepEqual(await accountOf(), [beta, true]);
 
-    // Removing her only company leaves her with none: her email's domain does not link her again.
+    ledger.append(w, "association", "s-e1", { kind: "lifecycle", op: "delete" }, 1150);
     ledger.set(w, "association", "s-e2", { primary: false }, 1200);
+    assert.equal((await nudge(w)).status, 200);
+    assert.deepEqual(await accountOf(), [beta, true], "demotion alone does not unlink the company");
+
+    // Removing her only company leaves her with none: her email's domain does not link her again.
     ledger.append(w, "association", "s-e2", { kind: "lifecycle", op: "delete" }, 1200);
     assert.equal((await nudge(w)).status, 200);
     assert.equal((await addAnn("c22c")).status, 200);

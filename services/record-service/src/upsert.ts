@@ -41,13 +41,14 @@ export async function linkContactsByDomain(c: DuckDBConnection, now: number, sco
       WHERE id IN (${scope.contactIds.map(lit).join(", ")}) AND accountId = '' AND email LIKE '%@%'`);
     for (const r of waiting) domains.add(String(r.d));
   }
-  if (!domains.size) return;
+  if (!domains.size) return [];
   const matches = domainMatchSql([...domains].map(lit).join(", "));
   const rows = await all(c, matches);
-  if (!rows.length) return;
+  if (!rows.length) return [];
   await c.run(`UPDATE contacts SET accountId = m.accountId, updatedAt = $now, version = version + 1 FROM (${matches}) m WHERE contacts.id = m.contactId`, { now });
   await writeHistory(c, rows.map((r) => ({ object: "contact", id: String(r.contactId), field: "accountId", oldValue: "", newValue: String(r.accountId) })), "domain", "link:domain", now);
   await writeChanges(c, rows.map((r) => ({ object: "contact", id: String(r.contactId), values: { accountId: String(r.accountId) } })), "edit", "domain", now);
+  return rows.map((r) => String(r.contactId));
 }
 
 // ---------- idempotency ----------

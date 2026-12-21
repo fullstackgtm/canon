@@ -18,13 +18,15 @@
 //   that each commit with a cursor, and then swaps the p_<object> view. A
 //   rebuild cut off partway resumes there, and before the swap re-folds every
 //   stream the mirror has moved past since it was built.
+// - Round-robin shares one workspace's serialized slot across its shards.
+//   Pulling the remaining shards for association reconciliation extends that slot.
 // - Runs for one workspace are serialized; nudges that arrive while one is
 //   queued merge into it. stop() refuses new runs and cuts running ones off at
 //   the next page or chunk; a later catch-up resumes from the committed cursors.
 import { createHash } from "node:crypto";
 import { fold, type FoldState, type LedgerEntry } from "./core/objects/fold.ts";
 import { ASSOCIATION_OBJECT, indexObjectDef, plainObjectDef, type ObjectDef, type ResolvedObjectDef } from "./core/objects/registry.ts";
-import { writeBackAssociations } from "./associations.ts";
+import { collectContact, flushPendingAssociations, hasPendingAssociations, queueAssociationBuild, queueContacts } from "./associations.ts";
 import type { DuckDBAppender, DuckDBConnection } from "@duckdb/node-api";
 import { all, lit } from "./db.ts";
 import { HttpError } from "./errors.ts";
@@ -253,7 +255,9 @@ export class Projector {
 
   /**
    * Catch a workspace up to `heads` (every shard behind it), or to Convex's
-   * current heads when omitted. Resolves once applied.
+   * current heads when omitted. Explicit targets stop there unless pending
+   * associations require the full heads snapshot. Later writes wait for
+   * their own nudges or the next poll.
    */
   catchUp(ws: string, heads?: Heads): Promise<void> {
     if (!this.source) return Promise.reject(new HttpError(503, "projector not configured"));
@@ -288,15 +292,25 @@ export class Projector {
 
   /** Rebuild one object from the mirror into new tables and swap its view, even if its columns did not change. */
   rebuild(ws: string, object: string): Promise<{ build: number; rows: number }> {
-    return this.serial(ws, () => this.registry.with(ws, async (w) => {
-      this.projected.delete(ws);
-      const current = (await loadBuilds(w)).get(object);
-      if (!current) throw new HttpError(404, `no projection of ${object}`);
-      const build = await this.rebuildObject(w, current.def, { force: true });
-      await w.checkpoint();
-      const [{ n }] = await w.read((c) => all(c, `SELECT count(*) AS n FROM ${ident(viewName(object))}`));
-      return { build, rows: Number(n) };
-    }));
+    return this.serial(ws, async () => {
+      const result = await this.registry.with(ws, async (w) => {
+        this.projected.delete(ws);
+        const current = (await loadBuilds(w)).get(object);
+        if (!current) throw new HttpError(404, `no projection of ${object}`);
+        const build = await this.rebuildObject(w, current.def, { force: true });
+        await w.checkpoint();
+        const [{ n }] = await w.read((c) => all(c, `SELECT count(*) AS n FROM ${ident(viewName(object))}`));
+        return { build, rows: Number(n) };
+      });
+      if ((object === ASSOCIATION_OBJECT || object === "contact") && this.source && this.source.ready?.() !== false) {
+        try {
+          await this.runCatchUp(ws, "all");
+        } catch (err) {
+          console.warn(JSON.stringify({ msg: "post-rebuild catch-up failed", ws, object, err: String(err).slice(0, 500) }));
+        }
+      }
+      return result;
+    });
   }
 
   private poll() {
@@ -354,7 +368,9 @@ export class Projector {
     const t0 = performance.now();
     const current = await source.heads(ws);
     this.checkStopping(ws);
-    const target = heads === "all" ? current.heads : heads;
+    const target = heads === "all" ? current.heads : Object.fromEntries(
+      Object.entries(heads).map(([s, seq]) => [s, Math.min(seq, current.heads[s] ?? 0)]),
+    );
     const defs = defsHash(current.defs);
     const known = this.projected.get(ws);
     // Only a closed workspace is skipped: opening it would evict another, while an open one costs a few reads.
@@ -365,28 +381,47 @@ export class Projector {
     this.projected.delete(ws);
     await this.registry.with(ws, async (w) => {
       const builds = await this.ensureDefs(w, current.defs, await loadBuilds(w));
-      const cursors = await readCursors(w);
-      const pending: Array<{ shard: number; after: number; target: number }> = [];
-      for (let shard = 0; shard < SHARDS; shard++) {
-        const after = cursors[String(shard)] ?? 0;
-        const goal = target[String(shard)] ?? 0;
-        if (goal > after) pending.push({ shard, after, target: goal });
-      }
-      while (pending.length > 0) {
-        for (let i = 0; i < pending.length;) {
-          const item = pending[i];
-          const next = await this.pullShardPage(w, item.shard, item.after, item.target, builds);
-          if (next === null) {
-            pending.splice(i, 1);
-          } else {
-            item.after = next;
-            i++;
-          }
+      let through = await this.pullTo(w, builds, await readCursors(w), target);
+      if (await w.read(hasPendingAssociations)) {
+        // The heads query reads all shards together. A nudge can name only
+        // the demotion, leaving the replacement primary on an unrequested shard.
+        const covered = () => Object.entries(current.heads).every(([s, seq]) => (through[s] ?? 0) >= seq);
+        if (!covered() && heads !== "all") through = await this.pullTo(w, builds, through, current.heads);
+        const association = builds.get(ASSOCIATION_OBJECT);
+        if (!covered()) {
+          console.warn(JSON.stringify({ msg: "association reconciliation deferred for incomplete shard snapshot", ws, through, heads: current.heads }));
+          return;
+        }
+        for (;;) {
+          this.checkStopping(ws);
+          if (!await w.write((c) => flushPendingAssociations(c, association), "exclusive")) break;
         }
       }
-      this.projected.set(ws, { through: await readCursors(w), defs });
+      this.projected.set(ws, { through, defs });
     }, true);
     metrics.projectorCatchUpMs.observe(performance.now() - t0);
+  }
+
+  private async pullTo(w: Workspace, builds: Map<string, Build>, cursors: Heads, target: Heads) {
+    const pending: Array<{ shard: number; after: number; target: number }> = [];
+    for (let shard = 0; shard < SHARDS; shard++) {
+      const after = cursors[String(shard)] ?? 0;
+      const goal = target[String(shard)] ?? 0;
+      if (goal > after) pending.push({ shard, after, target: goal });
+    }
+    while (pending.length > 0) {
+      for (let i = 0; i < pending.length;) {
+        const item = pending[i];
+        const next = await this.pullShardPage(w, item.shard, item.after, item.target, builds);
+        if (next === null) {
+          pending.splice(i, 1);
+        } else {
+          item.after = next;
+          i++;
+        }
+      }
+    }
+    return readCursors(w);
   }
 
   /**
@@ -408,6 +443,7 @@ export class Projector {
     const page = await source.tail(w.id, shard, after, limit);
     metrics.projectorTailMs.observe(performance.now() - t0);
     this.checkStopping(w.id);
+    if (page.entries.length > limit) throw new Error(`tail page for shard ${shard} exceeds limit ${limit}`);
     if (page.entries.length === 0) return null;
     page.entries.forEach((e, i) => {
       if (e.shard !== shard || e.seq !== after + i + 1) throw new Error(`tail page for shard ${shard} after ${after} is not contiguous at ${i}`);
@@ -466,6 +502,7 @@ export class Projector {
       mirrored.add(key);
       toMirror.push(e);
     };
+    const contacts = new Set<string>();
     const touched = new Map<string, Map<string, FoldState>>();
     // Streams a merge's undo reverted in this batch: what it puts back goes to the outbox as op `merge` (register.ts).
     const reverted = new Set<string>();
@@ -475,6 +512,8 @@ export class Projector {
       if (!builds.has(e.object)) continue;
       let st = states.get(e.streamId) ?? null;
       if (st && e.version <= st.version) continue;
+      const association = e.object === ASSOCIATION_OBJECT ? builds.get(e.object) : undefined;
+      if (association && st) collectContact(contacts, association.def, st);
       if (e.version !== (st?.version ?? 0) + 1) {
         const fetched = await this.source!.stream(w.id, e.streamId, (st?.version ?? 0) + 1);
         const gap = fetched.filter((m) => m.version < e.version);
@@ -482,10 +521,12 @@ export class Projector {
         for (const missing of gap) {
           mirror(missing);
           st = fold(st, missing);
+          if (association) collectContact(contacts, association.def, st);
           if (missing.body.kind === "revert") reverted.add(missing.streamId);
         }
       }
       st = fold(st, e);
+      if (association) collectContact(contacts, association.def, st);
       states.set(e.streamId, st);
       if (e.body.kind === "revert") reverted.add(e.streamId);
       const perObject = touched.get(e.object) ?? new Map<string, FoldState>();
@@ -495,9 +536,8 @@ export class Projector {
 
     const lastSeq = entries[entries.length - 1].seq;
     await w.write(async (c) => {
+      await queueContacts(c, contacts);
       for (const [object, changed] of touched) {
-        if (isRegisterObject(object)) await writeBackRegister(c, object, builds.get(object)!.def, [...changed.values()], Date.now(), reverted);
-        if (object === ASSOCIATION_OBJECT) await writeBackAssociations(c, builds.get(object)!.def, [...changed.values()], Date.now());
         const b = builds.get(object)!;
         const ids = [...changed.keys()].map(lit).join(", ");
         await c.run(`DELETE FROM ${ident(rowTable(object, b.build))} WHERE id IN (${ids})`);
@@ -505,6 +545,10 @@ export class Projector {
         await withAppenders(c, [rowTable(object, b.build), stateTable(object, b.build)], ([rows, states]) => {
           for (const st of changed.values()) appendRecord(rows, states, b.def, b.cols, st);
         });
+      }
+      // New contacts must see edges from this page regardless of object order.
+      for (const [object, changed] of touched) {
+        if (isRegisterObject(object)) await writeBackRegister(c, object, builds.get(object)!.def, [...changed.values()], Date.now(), reverted);
       }
       if (toMirror.length) {
         await withAppenders(c, ["ledger_mirror"], ([m]) => {
@@ -611,24 +655,10 @@ export class Projector {
       this.opts.onRebuildChunk?.(object, chunk);
     }
 
-    if (object === ASSOCIATION_OBJECT) {
-      await w.write(async (c) => {
-        for (const stmt of indexBuildTables(def, b)) await c.run(stmt.replace("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS "));
-      }, "exclusive");
-      let after = "";
-      for (;;) {
-        this.checkStopping(w.id);
-        const rows = await w.read((c) => all(c, `SELECT state FROM ${ident(stateTable(object, b))} WHERE id > $after ORDER BY id LIMIT ${this.opts.rebuildChunk}`, { after }));
-        if (!rows.length) break;
-        const states = rows.map((r) => JSON.parse(String(r.state)) as FoldState);
-        await w.write((c) => writeBackAssociations(c, def, states, Date.now(), b), "exclusive");
-        after = states[states.length - 1].streamId;
-      }
-    }
-
     const previous = (await loadBuilds(w)).get(object);
     await w.write(async (c) => {
-      if (object !== ASSOCIATION_OBJECT) for (const stmt of indexBuildTables(def, b)) await c.run(stmt);
+      for (const stmt of indexBuildTables(def, b)) await c.run(stmt.replace("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS "));
+      if (object === ASSOCIATION_OBJECT) await queueAssociationBuild(c, def, b);
       await c.run(`CREATE OR REPLACE VIEW ${ident(viewName(object))} AS SELECT * FROM ${ident(rowTable(object, b))}`);
       await c.run(`UPDATE projection_builds SET status = 'done', def = $d, finished_at = $t WHERE object = $o AND build_id = $b`, { o: object, b, d: storedDef(def), t: Date.now() });
       if (previous) {

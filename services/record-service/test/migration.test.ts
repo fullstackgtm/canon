@@ -3,7 +3,9 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { DuckDBInstance } from "@duckdb/node-api";
-import { MIGRATIONS } from "../src/db.ts";
+import { FakeLedger } from "./ledgerFake.ts";
+import { contactIdFor } from "../src/upsert.ts";
+import { all, MIGRATIONS } from "../src/db.ts";
 import { startApp, tempDir } from "./helpers.ts";
 
 // A workspace file written by contract 1.2/1.3 (schema_version 2) must open
@@ -55,3 +57,46 @@ describe("migration 3 on an existing workspace file", () => {
     check.closeSync();
   });
 });
+
+for (const scenario of ["v18 divergence", "interrupted flush"]) {
+  it(`repairs ${scenario} after restart with no new ledger entries`, async () => {
+    const ledger = new FakeLedger();
+    const projector = { sourceUrl: await ledger.listen(), pollMs: 0 };
+    const w = "recovery";
+    const person = { fullName: "Ann", email: "ann@a.example" };
+    const id = contactIdFor("", person);
+    let ctx = await startApp({ projector });
+    const run = (q: string) => ctx.app.registry.with(w, (db) => db.write((c) => c.run(q), "exclusive"));
+    const read = (q: string) => ctx.app.registry.with(w, (db) => db.read((c) => all(c, q)));
+    try {
+      ledger.set(w, "contact", "person", person, 900);
+      await ctx.app.projector.catchUp(w);
+      ledger.set(w, "association", "edge", { association: "contact_account", fromId: id, toId: "B", primary: true }, 1000);
+      if (scenario === "v18 divergence") {
+        await ctx.app.projector.catchUp(w);
+        await run("UPDATE contacts SET accountId = 'A'");
+        await run("DROP TABLE pending_association_contacts");
+        await run("DELETE FROM schema_version WHERE version = 19");
+      } else {
+        // Fail the outbox insert after the page commits. The move and history must roll back together.
+        await run("ALTER TABLE changes RENAME TO unavailable");
+        await assert.rejects(ctx.app.projector.catchUp(w), /changes/);
+        await run("ALTER TABLE unavailable RENAME TO changes");
+        assert.deepEqual(await read("SELECT contact_id FROM pending_association_contacts"), [{ contact_id: id }]);
+        assert.deepEqual(await read("SELECT accountId, accountLedger FROM contacts"), [{ accountId: "", accountLedger: true }]);
+        assert.deepEqual(await read("SELECT * FROM field_history WHERE field = 'accountId'"), []);
+      }
+      await ctx.app.shutdown();
+      ctx = await startApp({ dataDir: ctx.cfg.dataDir, projector });
+      let tails = 0;
+      ledger.onTail = () => { tails++; };
+      await ctx.app.projector.catchUp(w);
+      assert.equal(tails, 0);
+      assert.deepEqual(await read("SELECT accountId, accountLedger FROM contacts"), [{ accountId: "B", accountLedger: true }]);
+      assert.deepEqual(await read("SELECT * FROM pending_association_contacts"), []);
+    } finally {
+      await ctx.app.shutdown();
+      await ledger.close();
+    }
+  });
+}
