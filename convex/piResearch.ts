@@ -1,10 +1,10 @@
-import { ConvexError, v } from "convex/values";
+import { ConvexError, v, type ObjectType } from "convex/values";
 import { internalMutation, internalQuery, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { loadResearchRun } from "./researchAgents";
 import { ID } from "./lib/canon/identity";
-import { attributeFor, evidenceText, PROMPT_VERSION, RUN_CAP, type FetchedPage, type TraceStep } from "./lib/research/agentLoop";
+import { ACCOUNT_MS, attributeFor, evidenceText, PROMPT_VERSION, RUN_CAP, type FetchedPage, type TraceStep } from "./lib/research/agentLoop";
 import { piContextStamp, piEligible, piFinding, piSpecJson, piVerifiedFinding, type PiLanding } from "./lib/research/piProtocol";
 import { piFixtureRun, piResearchEnabled } from "./lib/research/piEnablement";
 
@@ -80,29 +80,90 @@ export const status = internalMutation({
   },
 });
 
-export const effect = internalMutation({
-  args: {
-    runId: v.id("researchRuns"), stepId: v.id("piResearchSteps"), stamp: v.string(), key: v.string(),
-    operation: v.union(v.literal("read"), v.literal("search"), v.literal("model")), request: v.string(), response: v.optional(v.string()), model: v.optional(v.string()),
-  },
+const effectKey = { stepId: v.id("piResearchSteps"), key: v.string() };
+const effectArgs = {
+  ...effectKey, runId: v.id("researchRuns"), stamp: v.string(),
+  operation: v.union(v.literal("read"), v.literal("search"), v.literal("model")), request: v.string(),
+};
+
+function findEffect(ctx: QueryCtx, args: ObjectType<typeof effectKey>) {
+  return ctx.db.query("piResearchEffects").withIndex("by_stepId_and_key", (q) => q.eq("stepId", args.stepId).eq("key", args.key)).unique();
+}
+
+type EffectArgs = ObjectType<typeof effectArgs>;
+
+async function checkEffect(ctx: QueryCtx, args: EffectArgs) {
+  const loaded = await active(ctx, args.runId, args.stamp);
+  const row = await ctx.db.get(args.stepId);
+  if (!row || row.runId !== args.runId || !row.record || row.landed || row.index !== (loaded.run.piStep ?? 0) || row.record.specJson !== piSpecJson(loaded.spec)) throw new ConvexError("Pi step unavailable");
+  if (!/^(read|model|search):[0-9]{1,2}$/.test(args.key) || !args.key.startsWith(`${args.operation}:`) || args.request.length > 80_000) throw new ConvexError("Pi effect exceeds its bounds");
+  const previous = await findEffect(ctx, args);
+  if (previous && (previous.operation !== args.operation || previous.request !== args.request)) throw new ConvexError("Pi effect identity changed");
+  return { previous, deadline: row.createdAt + ACCOUNT_MS };
+}
+
+async function checkBudget(ctx: QueryCtx, args: EffectArgs, deadline: number) {
+  if (Date.now() >= deadline) throw new ConvexError("Pi record deadline exceeded");
+  const effects = await ctx.db.query("piResearchEffects").withIndex("by_stepId_and_key", (q) => q.eq("stepId", args.stepId)).take(33);
+  const limit = { read: 20, search: 2, model: 5 }[args.operation];
+  const others = effects.filter((e) => e.key !== args.key);
+  if (others.length >= 32 || others.filter((e) => e.operation === args.operation).length >= limit) throw new ConvexError("Pi effect budget exhausted");
+}
+
+function reservation({ stepId, key, operation, request }: EffectArgs) {
+  return { stepId, key, operation, request };
+}
+
+export const claimEffect = internalMutation({
+  args: { ...effectArgs, owner: v.string() },
   handler: async (ctx, args) => {
-    const loaded = await active(ctx, args.runId, args.stamp);
-    const row = await ctx.db.get(args.stepId);
-    if (!row || row.runId !== args.runId || !row.record || row.landed || row.index !== (loaded.run.piStep ?? 0) || row.record.specJson !== piSpecJson(loaded.spec)) throw new ConvexError("Pi step unavailable");
-    if (!/^(read|model|search):[0-9]{1,2}$/.test(args.key) || !args.key.startsWith(`${args.operation}:`) || args.request.length > 80_000 || (args.response?.length ?? 0) > 180_000) throw new ConvexError("Pi effect exceeds its bounds");
-    const previous = await ctx.db.query("piResearchEffects").withIndex("by_stepId_and_key", (q) => q.eq("stepId", args.stepId).eq("key", args.key)).unique();
-    if (previous) {
-      if (previous.operation !== args.operation || previous.request !== args.request) throw new ConvexError("Pi effect identity changed");
-      if (previous.response !== undefined || args.response === undefined) return previous;
-      await ctx.db.patch(previous._id, { response: args.response, ...(args.model ? { model: args.model.slice(0, 120) } : {}) });
-      return { ...previous, response: args.response };
+    const { previous, deadline } = await checkEffect(ctx, args);
+    if (previous?.response !== undefined) return { state: "done", response: previous.response } as const;
+    await checkBudget(ctx, args, deadline);
+    if (previous?.owner && previous.owner !== args.owner && previous.leaseUntil && previous.leaseUntil > Date.now()) {
+      return { state: "in_flight", leaseUntil: previous.leaseUntil } as const;
     }
-    const effects = await ctx.db.query("piResearchEffects").withIndex("by_stepId_and_key", (q) => q.eq("stepId", args.stepId)).take(33);
-    const limit = { read: 20, search: 2, model: 5 }[args.operation];
-    if (effects.length >= 32 || effects.filter((e) => e.operation === args.operation).length >= limit) throw new ConvexError("Pi effect budget exhausted");
-    if (Date.now() - row.createdAt > 90_000) throw new ConvexError("Pi record deadline exceeded");
+    const lease = { owner: args.owner, leaseUntil: deadline };
+    if (previous) await ctx.db.patch(previous._id, lease);
+    else await ctx.db.insert("piResearchEffects", { ...reservation(args), ...lease });
+    return { state: "claimed" } as const;
+  },
+});
+
+export const pollEffect = internalQuery({
+  args: effectArgs,
+  handler: async (ctx, args) => {
+    const { previous } = await checkEffect(ctx, args);
+    if (previous?.response !== undefined) return { state: "done", response: previous.response } as const;
+    if (previous?.owner && previous.leaseUntil && previous.leaseUntil > Date.now()) return { state: "in_flight", leaseUntil: previous.leaseUntil } as const;
+    return { state: "available" } as const;
+  },
+});
+
+export const releaseEffect = internalMutation({
+  args: { ...effectKey, owner: v.string() },
+  handler: async (ctx, args) => {
+    const previous = await findEffect(ctx, args);
+    if (previous && previous.response === undefined && previous.owner === args.owner) {
+      await ctx.db.patch(previous._id, { owner: undefined, leaseUntil: undefined });
+    }
+  },
+});
+
+export const effect = internalMutation({
+  args: { ...effectArgs, response: v.optional(v.string()), model: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const { previous, deadline } = await checkEffect(ctx, args);
+    if ((args.response?.length ?? 0) > 180_000) throw new ConvexError("Pi effect exceeds its bounds");
+    if (previous) {
+      if (previous.response !== undefined || args.response === undefined) return previous;
+      const saved = { response: args.response, owner: undefined, leaseUntil: undefined, ...(args.model ? { model: args.model.slice(0, 120) } : {}) };
+      await ctx.db.patch(previous._id, saved);
+      return { ...previous, ...saved };
+    }
+    await checkBudget(ctx, args, deadline);
     if (args.response !== undefined) throw new ConvexError("Reserve a Pi effect before executing it");
-    const id = await ctx.db.insert("piResearchEffects", { stepId: args.stepId, key: args.key, operation: args.operation, request: args.request });
+    const id = await ctx.db.insert("piResearchEffects", reservation(args));
     return (await ctx.db.get(id))!;
   },
 });

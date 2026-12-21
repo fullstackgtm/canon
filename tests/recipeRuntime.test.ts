@@ -200,3 +200,42 @@ test("a cold module retry counts UTF-8 bundle bytes before sending", async (t) =
   }), /exceeds 4 MB/);
   assert.equal(post.mock.callCount(), 1);
 });
+
+test("queued module timeouts retire their shared isolate once and leave its replacement usable", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const keys: string[] = [];
+  const queued = Promise.withResolvers<void>();
+  const loader: Loader = {
+    get: (key) => ({ getEntrypoint: () => ({ run: async () => [], call: async () => {
+      keys.push(key);
+      if (keys.length === 2) queued.resolve();
+      if (key === keys[0]) return new Promise<never>(() => {});
+      return { ok: true, value: "fresh" };
+    } }) }),
+  };
+  const secret = "test-secret-0123456789";
+  const code = "export const calls = {};";
+  const hash = await bundleHash(code);
+  const body = JSON.stringify({ bundle: { hash, code }, isolate: "stall:system", call: "get", ctx: { now: 1, caller: { userId: "u1", role: "admin" }, args: {} }, reads: {} });
+  const ts = String(Date.now());
+  const headers = { [TIMESTAMP_HEADER]: ts, [SIGNATURE_HEADER]: await sign(secret, ts, body) };
+  const call = (moduleWallMs: number) => handle(new Request("https://runtime.test/module", { method: "POST", body, headers }), { LOADER: loader, RECIPE_RUNTIME_SECRET: secret, moduleWallMs });
+  const first = call(10);
+  const second = call(20);
+  await queued.promise;
+  t.mock.timers.tick(10);
+  const timeout = async (response: Response) => {
+    assert.equal(response.status, 200);
+    const { result } = await response.json();
+    assert.equal(result.ok, false);
+    assert.equal(result.error.kind, "timeout");
+  };
+  await timeout(await first);
+  assert.deepEqual(await (await call(10)).json(), { result: { ok: true, value: "fresh" } });
+  t.mock.timers.tick(10);
+  await timeout(await second);
+  await call(10);
+  assert.equal(keys[0], keys[1]);
+  assert.notEqual(keys[2], keys[0]);
+  assert.equal(keys[3], keys[2]);
+});
