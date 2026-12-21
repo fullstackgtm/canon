@@ -12,7 +12,7 @@ export const apply = action({
     const context = await ctx.runQuery(internal.patchPlans.getApplyContextInternal, {
       patchPlanId: args.patchPlanId,
     });
-    const { plan, deal, operations, document, valueOverrides } = context;
+    const { plan, deal, operations, document } = context;
 
     // Writes always go through an explicit approval, regardless of the plan's
     // approvalRequirement flag — a provider mutation never happens from a
@@ -25,18 +25,23 @@ export const apply = action({
       throw new ConvexError(decision.reason);
     }
 
-    const approvedIds = new Set(plan.approvedOperationIds ?? []);
-    const approvedOperations = (operations ?? []).filter((operation: any) =>
-      typeof operation.packageOpId === "string" && approvedIds.has(operation.packageOpId),
-    );
-    if (approvedOperations.length === 0) throw new ConvexError("This plan has no approved operations.");
-
     // Claim after the immutable document and approval have been validated.
     // Convex mutations serialize competing claims, so only one online replica
     // enters connector capability checks and the provider write path.
     const claim = await ctx.runMutation(internal.patchPlans.claimHostedApply, { patchPlanId: args.patchPlanId });
     if (claim.alreadyApplied) return { patchPlanId: args.patchPlanId, status: "applied", alreadyApplied: true };
     if (!claim.claimId) throw new ConvexError("Unable to claim patch plan apply.");
+
+    const { valueOverrides } = claim;
+    const approvedIds = new Set(claim.approvedOperationIds ?? []);
+    const approvedOperations = (operations ?? []).filter((operation: any) =>
+      typeof operation.packageOpId === "string" && approvedIds.has(operation.packageOpId),
+    );
+    if (!approvedOperations.length || approvedOperations.length !== approvedIds.size) {
+      const error = "The claimed operations do not match this plan.";
+      await ctx.runMutation(internal.patchPlans.recordApplyFailure, { ...args, claimId: claim.claimId, error });
+      throw new ConvexError(error);
+    }
 
     if (plan.operation === "cli.patch_plan") {
       try {
@@ -57,6 +62,7 @@ export const apply = action({
       } catch (error) {
         await ctx.runMutation(internal.patchPlans.recordApplyFailure, {
           patchPlanId: args.patchPlanId,
+          claimId: claim.claimId,
           error: error instanceof Error ? error.message : String(error),
         });
         throw error;
@@ -74,6 +80,7 @@ export const apply = action({
       } catch (error) {
         await ctx.runMutation(internal.patchPlans.recordApplyFailure, {
           patchPlanId: args.patchPlanId,
+          claimId: claim.claimId,
           error: error instanceof Error ? error.message : String(error),
         });
         throw error;
@@ -114,6 +121,7 @@ export const apply = action({
       } catch (error) {
         await ctx.runMutation(internal.patchPlans.recordApplyFailure, {
           patchPlanId: args.patchPlanId,
+          claimId: claim.claimId,
           error: error instanceof Error ? error.message : String(error),
         });
         throw error;

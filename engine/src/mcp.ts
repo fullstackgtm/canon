@@ -42,7 +42,7 @@ import { auditSnapshot, defaultPolicy } from "./audit.ts";
 import { assertCanonicalSnapshot } from "./cli/shared.ts";
 import { nearest } from "./cli/suggest.ts";
 import { loadConfig, mergePolicy, resolveConfiguredRules } from "./config.ts";
-import { applyPatchPlan } from "./connector.ts";
+import { applyStoredPlan } from "./hostedPatchPlan.ts";
 import { createHubspotConnector } from "./connectors/hubspot.ts";
 import { createSalesforceConnector } from "./connectors/salesforce.ts";
 import { createStripeConnector } from "./connectors/stripe.ts";
@@ -424,38 +424,7 @@ const toolDefinitions: ToolDefinition[] = [
       }
 
       const connector = await connectorFor(provider);
-      // Claim only after all preflight checks and credential resolution. The
-      // atomic store transition prevents a second CLI/MCP process from
-      // applying the same approval concurrently.
-      const claimed = await store.claimApply(planId, { provider, source: "mcp" });
-      const claimedVerification = verifyApprovalDigests(
-        claimed.stored.plan,
-        claimed.stored.approvedOperationIds,
-        claimed.stored.valueOverrides,
-        claimed.stored.approvalDigests,
-      );
-      if (!claimedVerification.ok) {
-        await store.abortApplyPreflight(
-          planId,
-          claimed.claimId,
-          "Approval integrity verification failed after the claim and before provider I/O.",
-        );
-        throw new Error(
-          `Refusing to apply plan ${planId}: the claimed plan differs from what was approved: ` +
-            `${claimedVerification.tampered.join(", ") || "signing key unavailable"}.`,
-        );
-      }
-      let run;
-      try {
-        run = await applyPatchPlan(connector, claimed.stored.plan, {
-          approvedOperationIds: claimed.stored.approvedOperationIds,
-          valueOverrides: claimed.stored.valueOverrides,
-        });
-      } catch (error) {
-        await store.markApplyUncertain(planId, claimed.claimId);
-        throw error;
-      }
-      await store.recordRun(claimed.stored.plan.id, run, claimed.claimId);
+      const run = await applyStoredPlan(store, stored, { provider, source: "mcp" }, connector);
       const governance = {
         planSource: "store" as const,
         approvalDigestsVerified: true,

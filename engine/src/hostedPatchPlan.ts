@@ -1,8 +1,12 @@
 /** Broker-authenticated mirror for locally governed patch plans. */
+import { isDeepStrictEqual } from "node:util";
+import { verifyApprovalDigests } from "./integrity.ts";
+import { applyPatchPlan, type ApplyPatchPlanOptions } from "./connector.ts";
 import { createHash } from "node:crypto";
 import { getCredential } from "./credentials.ts";
-import type { PlanStore, StoredPlan } from "./planStore.ts";
-import type { CrmProvider, PatchOperation, PatchOperationResult, PatchPlan, PatchPlanRun } from "./types.ts";
+import { boundedValue, MAX_BODY_BYTES, safeString } from "./patchPlanWire.ts";
+import { successfulApply, type ApplyAttempt, type PlanStore, type StoredPlan } from "./planStore.ts";
+import type { CrmProvider, GtmConnector, PatchOperation, PatchOperationResult, PatchPlan, PatchPlanRun } from "./types.ts";
 
 const ENDPOINT = "/api/cli/patch-plan";
 const TIMEOUT_MS = 5000;
@@ -15,6 +19,8 @@ export type HostedPlanState = {
   status: string;
   approvedOperationIds: string[];
   valueOverrides: Record<string, unknown>;
+  approvedAt?: number;
+  revocationVersion: number;
   updatedAt: number;
   runRecord?: PatchPlanRun;
   url: string;
@@ -86,6 +92,8 @@ function parseState(value: unknown, baseUrl: string): HostedPlanState | null {
     status: typeof row.status === "string" ? row.status : "pending_approval",
     approvedOperationIds,
     valueOverrides: row.valueOverrides && typeof row.valueOverrides === "object" && !Array.isArray(row.valueOverrides) ? row.valueOverrides as Record<string, unknown> : {},
+    approvedAt: typeof row.approvedAt === "number" ? row.approvedAt : undefined,
+    revocationVersion: typeof row.revocationVersion === "number" ? row.revocationVersion : 0,
     updatedAt: typeof row.updatedAt === "number" ? row.updatedAt : Date.now(),
     ...(runRecord ? { runRecord } : {}),
     url: `${baseUrl}/dashboard/patch-plans?plan=${encodeURIComponent(id)}`,
@@ -106,7 +114,7 @@ function parseRunRecord(value: unknown, receiptsValue: unknown, externalPlanId: 
     if (!operationId || !status) return [];
     return [{ operationId, status, ...(typeof receipt.detail === "string" ? { detail: receipt.detail } : typeof receipt.error === "string" ? { detail: receipt.error } : {}), ...(receipt.providerData !== undefined ? { providerData: receipt.providerData } : {}) }];
   });
-  if (results.length === 0) return undefined;
+  if (results.length === 0 && !row) return undefined;
   const timestamp = typeof updatedAt === "number" ? new Date(updatedAt).toISOString() : new Date().toISOString();
   const provider = typeof row?.provider === "string" ? row.provider as CrmProvider : "mock";
   const status = row?.status === "applied" || row?.status === "partial" || row?.status === "failed" || row?.status === "rejected"
@@ -120,8 +128,12 @@ function parseRunRecord(value: unknown, receiptsValue: unknown, externalPlanId: 
   };
 }
 
-function failure(status: number): HostedPlanResult {
-  if (status === 409) return { status: "conflict", reason: "hosted mirror has different immutable content" };
+async function failure(response: Response): Promise<{ status: "conflict" | "unavailable"; reason: string }> {
+  const { status } = response;
+  if (status === 409) {
+    const body = await response.json().catch(() => null);
+    return { status: "conflict", reason: /^CLI_PLAN_[A-Z_]+$/.test(body?.code) ? body.code : "hosted plan conflict" };
+  }
   if (status === 401 || status === 403) return { status: "unavailable", reason: "hosted authentication was rejected; pair the CLI again" };
   return { status: "unavailable", reason: `hosted plan request failed (HTTP ${status})` };
 }
@@ -147,7 +159,7 @@ export async function uploadHostedPatchPlan(stored: StoredPlan, options: Options
       }),
       signal: AbortSignal.timeout(options.timeoutMs ?? TIMEOUT_MS),
     });
-    if (!response.ok) return failure(response.status);
+    if (!response.ok) return failure(response);
     const raw = await response.json() as Record<string, unknown>;
     const state = parseState({ ...raw, externalPlanId: stored.plan.id, documentSha256: digest, approvedOperationIds: [], valueOverrides: {}, updatedAt: Date.now() }, paired.baseUrl);
     return state ? { status: "saved", state } : { status: "unavailable", reason: "hosted plan response was invalid" };
@@ -163,7 +175,7 @@ export async function readHostedPatchPlan(planId: string, options: Options = {})
       signal: AbortSignal.timeout(options.timeoutMs ?? TIMEOUT_MS),
     });
     if (response.status === 404) return { status: "missing" };
-    if (!response.ok) return failure(response.status);
+    if (!response.ok) return failure(response);
     const state = parseState(await response.json(), paired.baseUrl);
     return state ? { status: "found", state } : { status: "unavailable", reason: "hosted plan response was invalid" };
   } catch { return { status: "unavailable", reason: "hosted plan request was unavailable" }; }
@@ -178,7 +190,7 @@ export type HostedReconcileResult =
 export async function reconcileHostedPatchPlan(
   store: PlanStore,
   stored: StoredPlan,
-  options: Options = {},
+  options: Options & { adoptHostedApproval?: boolean } = {},
 ): Promise<HostedReconcileResult> {
   const hosted = await readHostedPatchPlan(stored.plan.id, options);
   if (hosted.status === "unpaired" || hosted.status === "missing") return { status: hosted.status };
@@ -186,13 +198,24 @@ export async function reconcileHostedPatchPlan(
   if (hosted.state.documentSha256 !== hostedPlanDigest(stored.plan)) {
     return { status: "conflict", reason: "hosted review content does not match the immutable local plan" };
   }
-  if (!(["approved", "rejected", "applied"] as string[]).includes(hosted.state.status)) return { status: "unchanged" };
+  const { status, revocationVersion, approvedOperationIds, runRecord, valueOverrides } = hosted.state;
+  if (stored.status === "applying" || stored.applyClaim) return { status: "conflict", reason: "plan is applying locally" };
+  if (stored.status === "approved" && status === "pending_approval" &&
+      revocationVersion === (stored.observedRevocationVersion ?? 0)) {
+    if (!verifyApprovalDigests(stored.plan, stored.approvedOperationIds, stored.valueOverrides, stored.approvalDigests).ok) {
+      return { status: "conflict", reason: "local approval signatures do not verify" };
+    }
+    const pushed = await reportHostedPlanLifecycle(stored, options);
+    if (pushed.status === "saved") return { status: "unchanged" };
+    return "reason" in pushed ? pushed : { status: "unavailable", reason: "approval sync failed" };
+  }
+  if (status !== "approved" && status !== "rejected" && status !== "applied" && status !== "failed" && status !== "pending_approval") {
+    return { status: "conflict", reason: "unknown hosted decision" };
+  }
   try {
     const reconciled = await store.reconcileReplica(stored.plan.id, {
-      status: hosted.state.status as "approved" | "rejected" | "applied",
-      approvedOperationIds: hosted.state.approvedOperationIds,
-      valueOverrides: hosted.state.valueOverrides,
-      ...(hosted.state.runRecord ? { run: hosted.state.runRecord } : {}),
+      status, revocationVersion, expectedRevision: stored.revision, preserveApproval: !options.adoptHostedApproval,
+      approvedOperationIds, valueOverrides, run: runRecord,
     });
     return reconciled.changed
       ? { status: "updated", stored: reconciled.stored, remoteStatus: hosted.state.status }
@@ -202,30 +225,56 @@ export async function reconcileHostedPatchPlan(
   }
 }
 
+function hostedResult({ operationId, status, detail, providerData }: PatchOperationResult): PatchOperationResult {
+  const result: PatchOperationResult = { operationId, status };
+  const message = detail?.slice(0, 1000);
+  if (safeString(message)) result.detail = message;
+  if (providerData !== undefined) {
+    // providerData sits three levels below runRecord, inside results[i].
+    result.providerData = boundedValue(providerData, 3) && Buffer.byteLength(JSON.stringify(providerData)) <= 4096
+      ? providerData : { truncated: true };
+  }
+  return result;
+}
+
+function executionPayload(base: object, ids: string[], run: PatchPlanRun): string {
+  const { planId, provider, startedAt, finishedAt, status } = run;
+  const metadata = { planId, provider, startedAt, finishedAt, status };
+  const approved = new Set(ids);
+  const results = run.results.map(hostedResult);
+  const operationReceipts = results.filter(r => approved.has(r.operationId)).map(result => ({
+    packageOpId: result.operationId, status: result.status, error: result.detail,
+    providerData: result.providerData, updatedAt: Date.parse(finishedAt),
+  }));
+  const full = JSON.stringify({ ...base, runRecord: { ...metadata, results }, operationReceipts });
+  if (Buffer.byteLength(full) <= MAX_BODY_BYTES && boundedValue({ ...metadata, results })) return full;
+
+  // The approved IDs already fit in the ingested review. Send them once and
+  // let reconciliation rebuild results from the stored operation receipts.
+  const byId = new Map(operationReceipts.map(r => [r.packageOpId, r.status]));
+  const receiptStatuses = ids.map(id => byId.get(id) ?? "failed");
+  return JSON.stringify({ ...base, runRecord: { ...metadata, truncated: true }, receiptStatuses });
+}
+
 export async function reportHostedPlanLifecycle(stored: StoredPlan, options: Options & { claimId?: string } = {}): Promise<HostedPlanResult> {
   const paired = broker();
   if (!paired) return { status: "unpaired" };
-  const status = stored.status === "applied" ? "applied" : stored.status === "rejected" ? "rejected" : "approved";
-  const runRecord = status === "applied" ? stored.runs.at(-1) : undefined;
-  // The hosted terminal transition is authority-bound to the exact approved
-  // subset. Local runs also record excluded operations as `skipped` for a
-  // complete human audit trail; those are not execution receipts and must not
-  // be echoed as though they were authorized provider work.
-  const approved = new Set(stored.approvedOperationIds);
-  const operationReceipts = runRecord?.results.filter((result) => approved.has(result.operationId)).map((result) => ({
-    packageOpId: result.operationId,
-    status: result.status,
-    ...(result.detail ? { error: result.detail.slice(0, 1000) } : {}),
-    ...(result.providerData !== undefined ? { providerData: result.providerData } : {}),
-    updatedAt: Date.parse(runRecord.finishedAt),
-  }));
+  const runRecord = options.claimId || stored.status === "applied" ? stored.runs.at(-1) : undefined;
+  const status = runRecord ? (successfulApply(runRecord, stored.approvedOperationIds) ? "applied" : "failed") : stored.status;
+  if (status !== "approved" && status !== "rejected" && !runRecord) return { status: "conflict", reason: "missing lifecycle decision" };
+  const base = {
+    action: "lifecycle", externalPlanId: stored.plan.id, documentSha256: hostedPlanDigest(stored.plan),
+    status, approvedOperationIds: stored.approvedOperationIds,
+    ...(status === "approved" ? { observedRevocationVersion: stored.observedRevocationVersion ?? 0, valueOverrides: stored.valueOverrides } : {}),
+    ...(options.claimId ? { claimId: options.claimId } : {}),
+  };
   try {
     const response = await (options.fetchImpl ?? fetch)(`${paired.baseUrl}${ENDPOINT}`, {
       method: "POST", headers: { Authorization: `Bearer ${paired.token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "lifecycle", externalPlanId: stored.plan.id, documentSha256: hostedPlanDigest(stored.plan), status, approvedOperationIds: stored.approvedOperationIds, ...(options.claimId ? { claimId: options.claimId } : {}), ...(runRecord ? { runRecord, operationReceipts } : {}) }),
+      body: runRecord ? executionPayload(base, stored.approvedOperationIds, runRecord) : JSON.stringify(base),
       signal: AbortSignal.timeout(options.timeoutMs ?? TIMEOUT_MS),
     });
-    if (!response.ok) return failure(response.status);
+    if (!response.ok) return failure(response);
     const raw = await response.json() as Record<string, unknown>;
     const state = parseState({ ...raw, externalPlanId: stored.plan.id, documentSha256: hostedPlanDigest(stored.plan), approvedOperationIds: stored.approvedOperationIds, valueOverrides: stored.valueOverrides, updatedAt: Date.now() }, paired.baseUrl);
     return state ? { status: "saved", state } : { status: "unavailable", reason: "hosted lifecycle response was invalid" };
@@ -234,11 +283,11 @@ export async function reportHostedPlanLifecycle(stored: StoredPlan, options: Opt
 
 export type HostedApplyClaimResult =
   | { status: "unpaired" }
-  | { status: "claimed"; claimId: string; expiresAt?: number }
+  | { status: "claimed"; claimId: string; expiresAt: number; documentSha256: string; approvedOperationIds: string[]; valueOverrides: Record<string, unknown> }
   | { status: "applied" }
   | { status: "conflict" | "unavailable"; reason: string };
 
-/** Coordinate online replicas before provider I/O; provider idempotency remains the offline fallback. */
+/** A paired executor needs an unambiguous approval snapshot before provider I/O. */
 export async function claimHostedPlanApply(stored: StoredPlan, options: Options = {}): Promise<HostedApplyClaimResult> {
   const paired = broker();
   if (!paired) return { status: "unpaired" };
@@ -248,11 +297,18 @@ export async function claimHostedPlanApply(stored: StoredPlan, options: Options 
       body: JSON.stringify({ action: "claim", externalPlanId: stored.plan.id, documentSha256: hostedPlanDigest(stored.plan) }),
       signal: AbortSignal.timeout(options.timeoutMs ?? TIMEOUT_MS),
     });
-    if (!response.ok) return failure(response.status) as HostedApplyClaimResult;
+    if (!response.ok) return failure(response);
     const row = await response.json() as Record<string, unknown>;
     if (row.alreadyApplied === true || row.status === "applied") return { status: "applied" };
-    if (row.status === "claimed" && typeof row.claimId === "string") {
-      return { status: "claimed", claimId: row.claimId, ...(typeof row.expiresAt === "number" ? { expiresAt: row.expiresAt } : {}) };
+    if (row.status === "claimed" && row.alreadyApplied === false && typeof row.claimId === "string" && row.claimId.trim() &&
+        typeof row.expiresAt === "number" && row.expiresAt > Date.now() && typeof row.documentSha256 === "string" &&
+        Array.isArray(row.approvedOperationIds) && row.approvedOperationIds.every(id => typeof id === "string") &&
+        row.valueOverrides && typeof row.valueOverrides === "object" && !Array.isArray(row.valueOverrides)) {
+      return { status: "claimed", claimId: row.claimId, expiresAt: row.expiresAt, documentSha256: row.documentSha256,
+        approvedOperationIds: row.approvedOperationIds, valueOverrides: row.valueOverrides as Record<string, unknown> };
+    }
+    if (typeof row.claimId === "string" && row.claimId.trim()) {
+      await releaseHostedPlanApply(stored, row.claimId, "Invalid claim snapshot before provider I/O.", options);
     }
     return { status: "unavailable", reason: "hosted apply claim response was invalid" };
   } catch { return { status: "unavailable", reason: "hosted apply claim request was unavailable" }; }
@@ -280,12 +336,82 @@ export async function releaseHostedPlanApply(
       }),
       signal: AbortSignal.timeout(options.timeoutMs ?? TIMEOUT_MS),
     });
-    if (!response.ok) return failure(response.status) as { status: "conflict" | "unavailable"; reason: string };
+    if (!response.ok) return failure(response);
     const row = await response.json() as Record<string, unknown>;
     return row.released === true
       ? { status: "released" }
       : { status: "unavailable", reason: "hosted apply claim release response was invalid" };
   } catch {
     return { status: "unavailable", reason: "hosted apply claim release was unavailable" };
+  }
+}
+
+/** All stored-plan executors enter provider I/O through this boundary. */
+export async function applyStoredPlan(
+  store: PlanStore,
+  expected: StoredPlan,
+  metadata: Pick<ApplyAttempt, "provider" | "source">,
+  connector: GtmConnector,
+  progress?: ApplyPatchPlanOptions["progress"],
+  options: Options = {},
+): Promise<PatchPlanRun> {
+  const id = expected.plan.id;
+  const paired = Boolean(broker());
+  if (!paired && getCredential("broker")) throw new Error("Invalid broker configuration. Pair again before applying.");
+  if (paired) {
+    let sync = await reconcileHostedPatchPlan(store, expected, options);
+    if (sync.status === "missing") {
+      const upload = await uploadHostedPatchPlan(expected, options);
+      if (upload.status !== "saved") throw new Error("Unable to mirror plan before apply.");
+      sync = await reconcileHostedPatchPlan(store, expected, options);
+    }
+    if (sync.status === "updated" && sync.stored.status === "approved") {
+      throw new Error("Hosted approval differs from local approval; review the updated plan before applying.");
+    }
+    if (sync.status !== "unchanged") {
+      throw new Error(`Refusing to apply plan ${id}: ${"reason" in sync ? sync.reason : "hosted decision changed or unavailable; review the plan again"}.`);
+    }
+  }
+  const { stored, claimId } = await store.claimApply(id, metadata);
+  let hostedId: string | undefined;
+  try {
+    if (stored.revision !== expected.revision + 1 || !stored.approvedOperationIds.length ||
+        !verifyApprovalDigests(stored.plan, stored.approvedOperationIds, stored.valueOverrides, stored.approvalDigests).ok) {
+      throw new Error(`Refusing to apply plan ${id}: approval changed while acquiring the apply claim.`);
+    }
+    const claim = await claimHostedPlanApply(stored, options);
+    if (claim.status === "claimed") {
+      hostedId = claim.claimId;
+      await store.recordHostedClaim(id, claimId, hostedId);
+      if (claim.documentSha256 !== hostedPlanDigest(stored.plan) ||
+          !isDeepStrictEqual([...claim.approvedOperationIds].sort(), [...stored.approvedOperationIds].sort()) ||
+          !isDeepStrictEqual(claim.valueOverrides, stored.valueOverrides)) {
+        throw new Error("Hosted approval changed while acquiring the apply claim.");
+      }
+    } else if (paired || claim.status !== "unpaired") {
+      throw new Error(`Refusing to apply plan ${id}: hosted claim ${"reason" in claim ? claim.reason : claim.status}.`);
+    }
+  } catch (error) {
+    if (hostedId) {
+      const release = await releaseHostedPlanApply(stored, hostedId, "Apply preflight aborted before provider I/O.", options);
+      if (release.status !== "released") console.error("Hosted claim may require manual recovery.");
+    }
+    await store.abortApplyPreflight(id, claimId, "Preflight aborted before provider I/O.");
+    throw error;
+  }
+
+  try {
+    const run = await applyPatchPlan(connector, stored.plan, {
+      approvedOperationIds: stored.approvedOperationIds, valueOverrides: stored.valueOverrides, progress,
+    });
+    const recorded = await store.recordRun(id, run, claimId);
+    if (hostedId) {
+      const result = await reportHostedPlanLifecycle(recorded, { ...options, claimId: hostedId });
+      if (result.status !== "saved") console.error("Hosted execution receipt pending. Run plans sync before retrying.");
+    }
+    return run;
+  } catch (error) {
+    await store.markApplyUncertain(id, claimId);
+    throw error;
   }
 }

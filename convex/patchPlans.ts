@@ -331,6 +331,8 @@ export const revokeApproval = mutation({
     const now = Date.now();
     await ctx.db.patch(args.patchPlanId, {
       status: "pending_approval",
+      approvedOperationIds: [],
+      valueOverrides: undefined,
       approvedBy: undefined,
       approvedAt: undefined,
       updatedAt: now,
@@ -405,7 +407,7 @@ export const claimHostedApply = internalMutation({
       applyClaim: { id: claimId, replica: "hosted", claimedAt: now, expiresAt: APPLY_CLAIM_SENTINEL_EXPIRY },
       updatedAt: now,
     });
-    return { status: "claimed" as const, alreadyApplied: false, claimId };
+    return { status: "claimed" as const, alreadyApplied: false, claimId, approvedOperationIds: plan.approvedOperationIds ?? [], valueOverrides: plan.valueOverrides };
   },
 });
 
@@ -458,7 +460,7 @@ export const apply = internalMutation({
     if (legacyForecast(plan) && (args.actor || args.alreadyDispatched || plan.applyClaim?.id !== args.claimId)) {
       throw new ConvexError("This Forecast submission requires a current hosted review.");
     }
-    if (plan.applyClaim && plan.applyClaim.id !== args.claimId) {
+    if (plan.applyClaim?.id !== args.claimId) {
       throw new ConvexError("This plan is claimed by another executor.");
     }
     const decision = applyDecision(plan);
@@ -468,102 +470,60 @@ export const apply = internalMutation({
     await requireForecastReady(ctx, plan, operations);
     const now = Date.now();
     const providerResult = args.providerResult ?? null;
-    try {
-      if (!args.alreadyDispatched) {
-        // Dispatch through the shared operation registry — every `set`
-        // operation the app supports is applyable, not just deal.next_step.
-        // `do` operations require an action context and are dispatched by
-        // patchPlanActions.apply before it calls this mutation.
-        const dispatchBlock = dispatchBlockReason(plan, false);
-        if (dispatchBlock) throw new ConvexError(dispatchBlock);
-        if (plan.operation === "deal.next_step") {
-          // deal.next_step is CRM-inherited: a CRM-backed deal must carry a
-          // matching provider writeback result before it can be marked applied.
-          const dealId = requiredString(plan.args, "dealId") as Id<"deals">;
-          const deal = await ctx.db.get(dealId);
-          if (!deal || deal.orgId !== user.orgId) throw new ConvexError("Deal not found");
-          const writebackBlock = providerWritebackBlockReason(deal, providerResult);
-          if (writebackBlock) throw new ConvexError(writebackBlock);
-        }
-        // A module proposal runs its op or transition again, as the person applying it, in this transaction.
-        if (isModuleProposal(plan.operation)) await applyModuleProposal(ctx, plan);
-        else await dispatchSetOperation(ctx, plan.operation, (plan.args ?? {}) as Record<string, unknown>);
+    if (!args.alreadyDispatched) {
+      // Dispatch through the shared operation registry — every `set`
+      // operation the app supports is applyable, not just deal.next_step.
+      // `do` operations require an action context and are dispatched by
+      // patchPlanActions.apply before it calls this mutation.
+      const dispatchBlock = dispatchBlockReason(plan, false);
+      if (dispatchBlock) throw new ConvexError(dispatchBlock);
+      if (plan.operation === "deal.next_step") {
+        // deal.next_step is CRM-inherited: a CRM-backed deal must carry a
+        // matching provider writeback result before it can be marked applied.
+        const dealId = requiredString(plan.args, "dealId") as Id<"deals">;
+        const deal = await ctx.db.get(dealId);
+        if (!deal || deal.orgId !== user.orgId) throw new ConvexError("Deal not found");
+        const writebackBlock = providerWritebackBlockReason(deal, providerResult);
+        if (writebackBlock) throw new ConvexError(writebackBlock);
       }
+      // A module proposal runs its op or transition again, as the person applying it, in this transaction.
+      if (isModuleProposal(plan.operation)) await applyModuleProposal(ctx, plan);
+      else await dispatchSetOperation(ctx, plan.operation, (plan.args ?? {}) as Record<string, unknown>);
+    }
 
-      // Plan-level outcome from the provider's aggregate counts (do-path
-      // handlers like the Stripe backfill return {applied, skipped, failed}).
-      // There is no "partial" plan status — any failed op fails the plan, and
-      // the per-op rows carry the detail.
-      const counts =
-        providerResult && typeof providerResult === "object" && !Array.isArray(providerResult)
-          ? (providerResult as Record<string, unknown>)
-          : null;
-      const failedCount = counts && typeof counts.failed === "number" ? counts.failed : 0;
-      const planFailed = failedCount > 0;
-      const totalOps =
-        counts && typeof counts.applied === "number" && typeof counts.skipped === "number" && typeof counts.failed === "number"
-          ? (counts.applied as number) + (counts.skipped as number) + (counts.failed as number)
-          : operations.length;
+    // Plan-level outcome from the provider's aggregate counts (do-path
+    // handlers like the Stripe backfill return {applied, skipped, failed}).
+    // There is no "partial" plan status — any failed op fails the plan, and
+    // the per-op rows carry the detail.
+    const counts =
+      providerResult && typeof providerResult === "object" && !Array.isArray(providerResult)
+        ? (providerResult as Record<string, unknown>)
+        : null;
+    const failedCount = counts && typeof counts.failed === "number" ? counts.failed : 0;
+    const planFailed = failedCount > 0;
+    const totalOps =
+      counts && typeof counts.applied === "number" && typeof counts.skipped === "number" && typeof counts.failed === "number"
+        ? (counts.applied as number) + (counts.skipped as number) + (counts.failed as number)
+        : operations.length;
 
-      // Only flip rows still pending: on the do-path the handler may already
-      // have written real per-op outcomes (applied/skipped/failed) — never
-      // blanket-overwrite them. When the aggregate reports failures, pending
-      // rows have no confirmed outcome, so they stay pending too.
-      if (!planFailed) {
-        const approvedIds = new Set(plan.approvedOperationIds ?? []);
-        for (const operation of operations) {
-          if (operation.status !== "pending") continue;
-          const approved = Boolean(operation.packageOpId && approvedIds.has(operation.packageOpId));
-          await ctx.db.patch(operation._id, approved
-            ? { status: "applied", updatedAt: now }
-            : { status: "skipped", providerData: { detail: "Excluded from the approved operation subset." }, updatedAt: now });
-        }
-      }
-
-      if (planFailed) {
-        const message = `${failedCount} of ${totalOps} operations failed — see operation rows`;
-        await ctx.db.patch(args.patchPlanId, { status: "failed", error: message, applyClaim: undefined, updatedAt: now });
-        await ctx.db.insert("operationAuditLog", {
-          orgId: user.orgId,
-          userId: user._id,
-          patchPlanId: args.patchPlanId,
-          verb: plan.verb,
-          operation: plan.operation,
-          status: "failed",
-          details: { operationCount: operations.length, providerResult, error: message },
-          createdAt: now,
-        });
-        await feedProposalOutcome(ctx, plan);
-        return { patchPlanId: args.patchPlanId, status: "failed", operationCount: operations.length, error: message };
-      }
-
-      await ctx.db.patch(args.patchPlanId, { status: "applied", appliedBy: user._id, appliedAt: now, lastExecutionReplica: plan.applyClaim?.replica ?? "hosted", applyClaim: undefined, updatedAt: now, error: undefined });
-      await ctx.db.insert("operationAuditLog", {
-        orgId: user.orgId,
-        userId: user._id,
-        patchPlanId: args.patchPlanId,
-        verb: plan.verb,
-        operation: plan.operation,
-        status: "applied",
-        details: {
-          operationCount: operations.length,
-          providerResult,
-          verification: {
-            status: "pending",
-            todo: "Read back provider deal.next_step and compare with expected value.",
-          },
-        },
-        createdAt: now,
-      });
-      await feedProposalOutcome(ctx, plan);
-      return { patchPlanId: args.patchPlanId, status: "applied", operationCount: operations.length };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      await ctx.db.patch(args.patchPlanId, { status: "failed", error: message, applyClaim: undefined, updatedAt: now });
+    // Only flip rows still pending: on the do-path the handler may already
+    // have written real per-op outcomes (applied/skipped/failed) — never
+    // blanket-overwrite them. When the aggregate reports failures, pending
+    // rows have no confirmed outcome, so they stay pending too.
+    if (!planFailed) {
+      const approvedIds = new Set(plan.approvedOperationIds ?? []);
       for (const operation of operations) {
         if (operation.status !== "pending") continue;
-        await ctx.db.patch(operation._id, { status: "failed", error: message, updatedAt: now });
+        const approved = Boolean(operation.packageOpId && approvedIds.has(operation.packageOpId));
+        await ctx.db.patch(operation._id, approved
+          ? { status: "applied", updatedAt: now }
+          : { status: "skipped", providerData: { detail: "Excluded from the approved operation subset." }, updatedAt: now });
       }
+    }
+
+    if (planFailed) {
+      const message = `${failedCount} of ${totalOps} operations failed — see operation rows`;
+      await ctx.db.patch(args.patchPlanId, { status: "failed", error: message, applyClaim: undefined, updatedAt: now });
       await ctx.db.insert("operationAuditLog", {
         orgId: user.orgId,
         userId: user._id,
@@ -571,11 +531,33 @@ export const apply = internalMutation({
         verb: plan.verb,
         operation: plan.operation,
         status: "failed",
-        details: { error: message, providerResult },
+        details: { operationCount: operations.length, providerResult, error: message },
         createdAt: now,
       });
-      throw error;
+      await feedProposalOutcome(ctx, plan);
+      return { patchPlanId: args.patchPlanId, status: "failed", operationCount: operations.length, error: message };
     }
+
+    await ctx.db.patch(args.patchPlanId, { status: "applied", appliedBy: user._id, appliedAt: now, lastExecutionReplica: plan.applyClaim?.replica ?? "hosted", applyClaim: undefined, updatedAt: now, error: undefined });
+    await ctx.db.insert("operationAuditLog", {
+      orgId: user.orgId,
+      userId: user._id,
+      patchPlanId: args.patchPlanId,
+      verb: plan.verb,
+      operation: plan.operation,
+      status: "applied",
+      details: {
+        operationCount: operations.length,
+        providerResult,
+        verification: {
+          status: "pending",
+          todo: "Read back provider deal.next_step and compare with expected value.",
+        },
+      },
+      createdAt: now,
+    });
+    await feedProposalOutcome(ctx, plan);
+    return { patchPlanId: args.patchPlanId, status: "applied", operationCount: operations.length };
   },
 });
 
@@ -634,9 +616,9 @@ export const recordApplyFailure = internalMutation({
   },
   handler: async (ctx, args) => {
     const plan = await ctx.db.get(args.patchPlanId);
-    if (plan && legacyForecast(plan)) {
+    if (!plan || plan.status === "applied" || !args.claimId || plan.applyClaim?.id !== args.claimId) return null;
+    if (legacyForecast(plan)) {
       // A lost review permission is not a failed write. Release only this attempt's claim.
-      if (!args.claimId || plan.applyClaim?.id !== args.claimId) return null;
       const reviewer = await unrestrictedUser(ctx);
       if (!reviewer || reviewer.orgId !== plan.orgId || !(await humanAdmin(ctx, reviewer)) || await forecastBlocker(ctx, plan)) {
         await ctx.db.patch(plan._id, { applyClaim: undefined });

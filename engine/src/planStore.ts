@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { chmodSync, mkdirSync, readdirSync } from "node:fs";
 import { withFileLock } from "./fileLock.ts";
 import { randomUUID } from "node:crypto";
@@ -28,11 +29,13 @@ export type StoredPlan = {
   approvalDigests?: Record<string, string>;
   /** Monotonic store revision used to make lifecycle changes explicit. */
   revision: number;
+  observedRevocationVersion?: number;
   /** Present only while one process owns the right to apply this plan. */
   applyClaim?: {
     id: string;
     claimedAt: string;
     revision: number;
+    observedRevocationVersion?: number;
     hostedClaimId?: string;
   };
   /** Durable journal of apply ownership. An unresolved entry must never be replayed automatically. */
@@ -75,11 +78,26 @@ export interface PlanStore {
 
 /** A validated lifecycle snapshot received from another plan replica. */
 export type ReplicaPlanState = {
-  status: "approved" | "rejected" | "applied";
+  status: "pending_approval" | "approved" | "rejected" | "applied" | "failed";
+  revocationVersion?: number;
+  expectedRevision?: number;
+  preserveApproval?: boolean;
   approvedOperationIds: string[];
   valueOverrides?: Record<string, unknown>;
   run?: PatchPlanRun;
 };
+
+export function successfulApply(run: PatchPlanRun, ids: readonly string[]): boolean {
+  if (run.status !== "applied" || !ids.length) return false;
+  const approved = new Set(ids);
+  const covered = new Set<string>();
+  for (const result of run.results) {
+    if (!approved.has(result.operationId)) continue;
+    if (covered.has(result.operationId) || (result.status !== "applied" && result.status !== "skipped")) return false;
+    covered.add(result.operationId);
+  }
+  return covered.size === approved.size;
+}
 
 /**
  * Plans as JSON files in a directory (default `$FSGTM_HOME/plans`), one file
@@ -267,6 +285,7 @@ export function createFilePlanStore(directory?: string): PlanStore {
           status: "applying",
           applyClaim: {
             id: claimId,
+            observedRevocationVersion: stored.observedRevocationVersion,
             claimedAt,
             revision: stored.revision ?? 0,
           },
@@ -290,7 +309,9 @@ export function createFilePlanStore(directory?: string): PlanStore {
         }
         return write({
           ...stored,
-          status: run.status === "applied" || run.status === "partial" ? "applied" : "approved",
+          status: stored.applyClaim.hostedClaimId
+            ? successfulApply(run, stored.approvedOperationIds) ? "applied" : "rejected"
+            : run.status === "applied" || run.status === "partial" ? "applied" : "approved",
           applyClaim: undefined,
           applyAttempts: (stored.applyAttempts ?? []).map((attempt) =>
             attempt.id === claimId
@@ -378,6 +399,19 @@ export function createFilePlanStore(directory?: string): PlanStore {
           throw new Error(`Plan ${planId} is applying locally; replica reconciliation will retry after it finishes.`);
         }
         if (stored.status === "rejected") return { stored, changed: false };
+        if (remote.expectedRevision !== undefined && stored.revision !== remote.expectedRevision) {
+          throw new Error("Local approval changed during reconciliation.");
+        }
+        const observedRevocationVersion = remote.revocationVersion ?? 0;
+        if (observedRevocationVersion < (stored.observedRevocationVersion ?? 0)) throw new Error("Stale hosted revocation version.");
+        if (remote.status === "pending_approval") {
+          if (stored.status === "applied" || observedRevocationVersion === (stored.observedRevocationVersion ?? 0)) {
+            return { stored, changed: false };
+          }
+          return { stored: write({
+            ...stored, observedRevocationVersion, status: "needs_approval", approvedOperationIds: [], valueOverrides: {}, approvalDigests: undefined,
+          }), changed: true };
+        }
         const known = new Set(stored.plan.operations.map((operation) => operation.id));
         const approvedOperationIds = Array.from(new Set(remote.approvedOperationIds));
         if (approvedOperationIds.some((id) => !known.has(id))) {
@@ -387,6 +421,15 @@ export function createFilePlanStore(directory?: string): PlanStore {
         // never roll an already-applied local replica backwards.
         if (stored.status === "applied" && remote.status !== "applied") {
           return { stored, changed: false };
+        }
+        if (remote.status === "failed") {
+          if (remote.run && (remote.run.planId !== planId || remote.run.results.some(r => !known.has(r.operationId)))) {
+            throw new Error("Invalid failed execution receipt.");
+          }
+          return { stored: write({
+            ...stored, status: "rejected", approvedOperationIds, valueOverrides: remote.valueOverrides ?? {},
+            approvalDigests: undefined, runs: remote.run ? [...stored.runs, remote.run] : stored.runs,
+          }), changed: true };
         }
         if (remote.status === "rejected") {
           return { stored: write({
@@ -398,16 +441,22 @@ export function createFilePlanStore(directory?: string): PlanStore {
           throw new Error(`Replica ${remote.status} state for ${planId} has no approved operations.`);
         }
         const valueOverrides = remote.valueOverrides ?? {};
+        if (remote.status === "approved") {
+          const unchanged = stored.status === "approved"
+            && observedRevocationVersion === (stored.observedRevocationVersion ?? 0)
+            && isDeepStrictEqual([...stored.approvedOperationIds].sort(), [...approvedOperationIds].sort())
+            && isDeepStrictEqual(stored.valueOverrides, valueOverrides);
+          if (unchanged) return { stored, changed: false };
+          if (remote.preserveApproval && stored.status === "approved") {
+            throw new Error("Hosted approval differs from local approval. Run plans sync to adopt the hosted decision or re-approve before applying.");
+          }
+        }
         const approvalDigests = computeApprovalDigests(
           stored.plan, approvedOperationIds, valueOverrides, loadOrCreateSigningKey(),
         );
         if (remote.status === "approved") {
-          const unchanged = stored.status === "approved"
-            && JSON.stringify(stored.approvedOperationIds) === JSON.stringify(approvedOperationIds)
-            && JSON.stringify(stored.valueOverrides) === JSON.stringify(valueOverrides);
-          if (unchanged) return { stored, changed: false };
           return { stored: write({
-            ...stored, status: "approved", approvedOperationIds, valueOverrides, approvalDigests,
+            ...stored, status: "approved", approvedOperationIds, valueOverrides, approvalDigests, observedRevocationVersion,
           }), changed: true };
         }
         if (!remote.run || remote.run.planId !== planId) {

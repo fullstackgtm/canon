@@ -173,7 +173,7 @@ export const applyGranted = internalAction({
       const providerResult = await applyRecordRows(ctx, { orgId: c.orgId, userId: c.actor, access }, { patchPlanId: a.patchPlanId, operations: c.operations, args: c.args });
       await ctx.runMutation(internal.patchPlans.apply, { patchPlanId: a.patchPlanId, providerResult, alreadyDispatched: true, claimId: c.claimId, actor: c.actor });
     } catch (error) {
-      await ctx.runMutation(internal.patchPlans.recordApplyFailure, { patchPlanId: a.patchPlanId, error: error instanceof Error ? error.message : String(error), actor: c.actor });
+      await ctx.runMutation(internal.patchPlans.recordApplyFailure, { patchPlanId: a.patchPlanId, claimId: c.claimId, error: error instanceof Error ? error.message : String(error), actor: c.actor });
     }
     return null;
   },

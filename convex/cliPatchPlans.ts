@@ -1,5 +1,6 @@
+import { canonicalJson } from "../modules/kernel/integrity.ts";
 import { ConvexError, v } from "convex/values";
-import { internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
+import { internalMutation, internalQuery, type QueryCtx, type MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { sameOperationSubset } from "./lib/patchPlanGuards";
 
@@ -17,12 +18,24 @@ const operation = v.object({
   rollback: v.optional(v.string()),
 });
 
+async function revocationVersion(ctx: QueryCtx, id: Id<"patchPlans">) {
+  let count = 0;
+  for await (const entry of ctx.db.query("operationAuditLog")
+    .withIndex("by_patchPlanId", q => q.eq("patchPlanId", id))
+    .order("desc")) {
+    if (entry.status === "approval_revoked") count++;
+  }
+  return count;
+}
+
 export const getByExternalId = internalQuery({
   args: { orgId: v.id("organizations"), externalPlanId: v.string() },
-  handler: async (ctx, args) =>
-    ctx.db.query("patchPlans")
+  handler: async (ctx, args) => {
+    const plan = await ctx.db.query("patchPlans")
       .withIndex("by_orgId_externalPlanId", (q) => q.eq("orgId", args.orgId).eq("externalPlanId", args.externalPlanId))
-      .unique(),
+      .unique();
+    return plan && { ...plan, revocationVersion: await revocationVersion(ctx, plan._id) };
+  },
 });
 
 export const getOperationReceipts = internalQuery({
@@ -155,7 +168,9 @@ export const reportLifecycle = internalMutation({
     userId: v.id("users"),
     externalPlanId: v.string(),
     documentSha256: v.string(),
-    status: v.union(v.literal("approved"), v.literal("rejected"), v.literal("applied")),
+    status: v.union(v.literal("approved"), v.literal("rejected"), v.literal("applied"), v.literal("failed")),
+    observedRevocationVersion: v.optional(v.number()),
+    valueOverrides: v.optional(v.record(v.string(), v.any())),
     approvedOperationIds: v.optional(v.array(v.string())),
     claimId: v.optional(v.string()),
     cliTokenId: v.id("cliTokens"),
@@ -172,62 +187,57 @@ export const reportLifecycle = internalMutation({
     const plan = await ctx.db.query("patchPlans")
       .withIndex("by_orgId_externalPlanId", (q) => q.eq("orgId", args.orgId).eq("externalPlanId", args.externalPlanId))
       .unique();
-    if (!plan || plan.documentSha256 !== args.documentSha256) throw new ConvexError("CLI plan mirror not found or content changed");
-    if (plan.applyClaim && args.status !== "applied") {
-      throw new ConvexError(`Apply is already in progress on ${plan.applyClaim.replica}`);
+    if (!plan || plan.documentSha256 !== args.documentSha256) throw new ConvexError({ code: "CLI_PLAN_CONFLICT" });
+    const terminal = args.status === "applied" || args.status === "failed";
+    const conflict = () => new ConvexError({ code: "CLI_PLAN_DECISION_CONFLICT", currentStatus: plan.status });
+    if (plan.status === "applied" || plan.status === "failed") {
+      if (args.status !== plan.status) throw conflict();
+      return { patchPlanId: plan._id, status: plan.status };
     }
-    if (args.status === "applied" && plan.status !== "approved" && plan.status !== "applied") {
-      throw new ConvexError(`Patch plan must be approved before apply (is ${plan.status})`);
+    if (plan.applyClaim && (!terminal || plan.applyClaim.replica !== "cli" ||
+        plan.applyClaim.id !== args.claimId || plan.applyClaim.cliTokenId !== args.cliTokenId)) {
+      throw new ConvexError({ code: "CLI_PLAN_CLAIMED", currentStatus: plan.status });
     }
-    if (args.status === "applied" && plan.applyClaim && plan.applyClaim.id !== args.claimId) {
-      throw new ConvexError("This plan is claimed by another executor");
+    if (terminal && (plan.status !== "approved" || !plan.applyClaim)) {
+      throw new ConvexError({ code: "CLI_PLAN_NOT_APPROVED", currentStatus: plan.status });
     }
-    if (args.status === "applied" && plan.applyClaim?.cliTokenId && plan.applyClaim.cliTokenId !== args.cliTokenId) {
-      throw new ConvexError("This apply claim belongs to another CLI replica");
-    }
-    if (
-      (plan.status === "applied" && args.status !== "applied") ||
-      (plan.status === "rejected" && args.status === "approved") ||
-      (plan.status === "approved" && args.status === "rejected")
-    ) {
-      throw new ConvexError({ code: "CLI_PLAN_DECISION_CONFLICT", currentStatus: plan.status });
+    if (!terminal && plan.status !== "pending_approval" && plan.status !== args.status) throw conflict();
+    if (args.status === "approved" && (args.observedRevocationVersion ?? 0) !== await revocationVersion(ctx, plan._id)) {
+      throw conflict();
     }
     const rows = await rowsForPlan(ctx, plan._id);
     const known = new Set(rows.map((row) => row.packageOpId).filter((id): id is string => Boolean(id)));
     const approved = args.approvedOperationIds ?? [];
-    if (approved.some((id) => !known.has(id))) throw new ConvexError("Unknown approved operation id");
-    if (args.status === "approved" && plan.status === "approved" && !sameOperationSubset(plan.approvedOperationIds ?? [], approved)) {
-      throw new ConvexError({ code: "CLI_PLAN_DECISION_CONFLICT", currentStatus: plan.status });
+    if (new Set(approved).size !== approved.length || approved.some(id => !known.has(id))) throw conflict();
+    if (args.status === "approved" && (!approved.length || Object.keys(args.valueOverrides ?? {}).some(id => !approved.includes(id)))) throw conflict();
+    if (plan.status === "approved") {
+      if (!sameOperationSubset(plan.approvedOperationIds ?? [], approved)) throw conflict();
+      if (!terminal) {
+        if (canonicalJson(plan.valueOverrides ?? {}) !== canonicalJson(args.valueOverrides ?? {})) throw conflict();
+        return { patchPlanId: plan._id, status: plan.status };
+      }
     }
     const now = Date.now();
     const receipts = args.operationReceipts ?? [];
-    if (receipts.some((receipt) => !known.has(receipt.packageOpId))) throw new ConvexError("Unknown operation receipt id");
-    if (args.status === "applied") {
-      const storedApproval = plan.approvedOperationIds ?? [];
-      if (!sameOperationSubset(storedApproval, approved)) {
-        throw new ConvexError("Applied operation subset does not match the approved revision");
-      }
-      const receiptIds = receipts.map((receipt) => receipt.packageOpId);
-      if (!sameOperationSubset(storedApproval, receiptIds)) {
-        throw new ConvexError("A terminal receipt is required for every approved operation, and only approved operations");
-      }
-      if (receipts.some((receipt) => receipt.status !== "applied" && receipt.status !== "skipped")) {
-        throw new ConvexError("A plan with failed or conflicting receipts cannot be reported as applied");
-      }
+    if (terminal) {
+      const ids = receipts.map(r => r.packageOpId);
+      if (new Set(ids).size !== ids.length || ids.some(id => !approved.includes(id))) throw conflict();
+      if (args.status === "applied" && (ids.length !== approved.length ||
+          receipts.some(r => r.status !== "applied" && r.status !== "skipped"))) throw conflict();
+      if (args.status === "failed" && !args.runRecord) throw conflict();
     }
     await ctx.db.patch(plan._id, {
       status: args.status,
-      approvedOperationIds: args.status === "approved" || args.status === "applied" ? approved : [],
-      approvedBy: args.status === "approved" || args.status === "applied" ? args.userId : undefined,
-      approvedAt: args.status === "approved" || args.status === "applied" ? now : undefined,
-      appliedBy: args.status === "applied" ? args.userId : undefined,
-      appliedAt: args.status === "applied" ? now : undefined,
-      lastExecutionReplica: args.status === "applied" ? "cli" : plan.lastExecutionReplica,
-      applyClaim: args.status === "applied" ? undefined : plan.applyClaim,
+      ...(terminal ? {
+        lastExecutionReplica: "cli" as const, applyClaim: undefined, runRecord: args.runRecord,
+        ...(args.status === "applied" ? { appliedBy: args.userId, appliedAt: now } : {}),
+      } : args.status === "approved" ? {
+        approvedOperationIds: approved, valueOverrides: args.valueOverrides,
+        approvedBy: plan.approvedBy ?? args.userId, approvedAt: plan.approvedAt ?? now,
+      } : { approvedOperationIds: [], valueOverrides: undefined, approvedBy: undefined, approvedAt: undefined }),
       updatedAt: now,
-      runRecord: args.runRecord ?? plan.runRecord,
     });
-    if (args.status === "applied") {
+    if (terminal) {
       const approvedSet = new Set(approved);
       const receiptById = new Map(receipts.map((receipt) => [receipt.packageOpId, receipt]));
       for (const row of rows) {
@@ -243,7 +253,7 @@ export const reportLifecycle = internalMutation({
         }
         const isApproved = Boolean(row.packageOpId && approvedSet.has(row.packageOpId));
         await ctx.db.patch(row._id, isApproved
-          ? { status: "applied", updatedAt: now }
+          ? { status: "failed", error: "No execution receipt returned", updatedAt: now }
           : { status: "skipped", providerData: { detail: "Excluded from the approved operation subset." }, updatedAt: now });
       }
     }
@@ -263,15 +273,19 @@ export const claimApply = internalMutation({
       .withIndex("by_orgId_externalPlanId", (q) => q.eq("orgId", args.orgId).eq("externalPlanId", args.externalPlanId))
       .unique();
     if (!plan || plan.documentSha256 !== args.documentSha256) {
-      throw new ConvexError("CLI plan mirror not found or content changed");
+      throw new ConvexError({ code: "CLI_PLAN_CONFLICT" });
     }
+    const snapshot = {
+      documentSha256: args.documentSha256, approvedOperationIds: plan.approvedOperationIds ?? [],
+      valueOverrides: plan.valueOverrides ?? {},
+    };
     if (plan.status === "applied") {
-      return { patchPlanId: plan._id, status: "applied" as const, alreadyApplied: true, claimId: null };
+      return { ...snapshot, patchPlanId: plan._id, status: "applied" as const, alreadyApplied: true, claimId: null };
     }
-    if (plan.status !== "approved") throw new ConvexError(`Patch plan must be approved before apply (is ${plan.status})`);
+    if (plan.status !== "approved") throw new ConvexError({ code: "CLI_PLAN_NOT_APPROVED", currentStatus: plan.status });
     const now = Date.now();
     if (plan.applyClaim) {
-      throw new ConvexError(`Apply is already in progress on ${plan.applyClaim.replica}.`);
+      throw new ConvexError({ code: "CLI_PLAN_CLAIMED", currentStatus: plan.status });
     }
     const claimId = `cli:${plan._id}:${now}`;
     const expiresAt = 8_640_000_000_000_000;
@@ -279,7 +293,7 @@ export const claimApply = internalMutation({
       applyClaim: { id: claimId, replica: "cli", claimedAt: now, expiresAt, cliTokenId: args.cliTokenId },
       updatedAt: now,
     });
-    return { patchPlanId: plan._id, status: "claimed" as const, alreadyApplied: false, claimId, expiresAt };
+    return { ...snapshot, patchPlanId: plan._id, status: "claimed" as const, alreadyApplied: false, claimId, expiresAt };
   },
 });
 
@@ -298,10 +312,10 @@ export const releaseApplyClaim = internalMutation({
     const plan = await ctx.db.query("patchPlans")
       .withIndex("by_orgId_externalPlanId", (q) => q.eq("orgId", args.orgId).eq("externalPlanId", args.externalPlanId))
       .unique();
-    if (!plan || plan.documentSha256 !== args.documentSha256) throw new ConvexError("CLI plan mirror not found or content changed");
+    if (!plan || plan.documentSha256 !== args.documentSha256) throw new ConvexError({ code: "CLI_PLAN_CONFLICT" });
     const claim = plan.applyClaim;
     if (!claim || claim.id !== args.claimId || claim.replica !== "cli" || claim.cliTokenId !== args.cliTokenId) {
-      throw new ConvexError("This apply claim belongs to another executor");
+      throw new ConvexError({ code: "CLI_PLAN_CLAIMED" });
     }
     const reason = args.reason.trim();
     if (reason.length < 10) throw new ConvexError("Provide a preflight release reason of at least 10 characters");

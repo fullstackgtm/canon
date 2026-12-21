@@ -5,7 +5,7 @@ import { loadConvex, memoryDb } from "./convexHandlers.ts";
 const convexRefusal = { name: "ConvexError" };
 
 const modules = loadConvex([
-  "accountHierarchy.ts", "agentGrants.ts", "callIntelligence.ts", "callSuggestions.ts", "cliArtifacts.ts", "competitive.ts",
+  "accountHierarchy.ts", "agentGrants.ts", "callIntelligence.ts", "callSuggestions.ts", "cliArtifacts.ts", "cliPatchPlans.ts", "competitive.ts",
   "conversations.ts", "customerHealth.ts", "dealCommittee.ts", "dealGaps.ts", "dealPlays.ts", "deals.ts", "gtm.ts", "healthSnapshots.ts", "hygiene.ts",
   "leadScoring.ts", "linkedinNetworkMap.ts", "marketSources.ts", "objects.ts", "opportunities.ts", "outbound.ts", "records.ts", "researchAgents.ts",
   "notifications.ts", "patchPlanActions.ts", "patchPlans.ts", "tam.ts", "tamSuggestions.ts", "users.ts",
@@ -514,4 +514,89 @@ test("routing rules accept active secondary members whose home workspace row is 
     call("leadScoring.updateRoutingRule", { ruleId, assignees: [{ userId: "sec-inactive" }] }),
     /Assignee not found/,
   );
+});
+
+test("only the claiming replica can settle a CLI plan and late failures cannot erase success", async () => {
+  for (const status of ["failed", "applied"]) {
+    const identity = { orgId: "org", externalPlanId: "cli", documentSha256: "hash", cliTokenId: "token" };
+    const approval = { approvedOperationIds: ["a"], valueOverrides: { a: "reviewed" } };
+    const { call, db } = fixture("admin", {
+      patchPlans: [{ _id: "p", ...identity, ...approval, status: "approved", approvedBy: "reviewer", approvedAt: 123 }],
+      patchOperations: [{ _id: "op", patchPlanId: "p", packageOpId: "a", status: "pending" }],
+    });
+    const claim = await call("cliPatchPlans.claimApply", identity);
+    assert.equal(claim.valueOverrides.a, "reviewed");
+    assert.equal(claim.approvedOperationIds[0], "a");
+    const report = { ...identity, ...approval, userId: "member", claimId: claim.claimId, status,
+      operationReceipts: [{ packageOpId: "a", status }], runRecord: { status } };
+    for (const change of [{ cliTokenId: "other" }, { claimId: "other" }, { status: "approved" }, { status: "rejected" }]) {
+      await assert.rejects(call("cliPatchPlans.reportLifecycle", { ...report, ...change }), (error: unknown) => {
+        const data = (error as { data?: { code: string; currentStatus: string } }).data;
+        return data?.code === "CLI_PLAN_CLAIMED" && data.currentStatus === "approved";
+      });
+    }
+    await call("patchPlans.recordApplyFailure", { patchPlanId: "p", claimId: "stale", error: "late" });
+    await call("cliPatchPlans.reportLifecycle", report);
+    await call("patchPlans.recordApplyFailure", { patchPlanId: "p", claimId: claim.claimId, error: "late" });
+    const plan = await db.get("p");
+    assert.deepEqual([plan?.status, plan?.applyClaim, plan?.approvedBy, plan?.approvedAt, (await db.get("op"))?.status],
+      [status, undefined, "reviewer", 123, status]);
+  }
+});
+
+test("hosted dispatch uses the approval at claim even when review changed after context load", async () => {
+  const { ctx, db, call } = fixture("admin", {
+    patchPlans: [{ _id: "p", orgId: "org", operation: "cli.patch_plan", verb: "do", status: "approved",
+      approvedOperationIds: ["a"], valueOverrides: { a: "old" } }],
+    patchOperations: ["a", "b"].map(packageOpId => ({ _id: packageOpId, patchPlanId: "p", packageOpId, status: "pending" })),
+  });
+  const run = ctx.runMutation;
+  ctx.runMutation = async (ref, args) => {
+    if (String(ref) === "internal.patchPlans.claimHostedApply") {
+      await db.patch("p", { approvedOperationIds: ["b"], valueOverrides: { b: "new" } });
+    }
+    return run(ref, args);
+  };
+  let dispatched: unknown;
+  Object.assign(ctx, { runAction: async (_ref: unknown, args: { operations: { packageOpId: string }[]; valueOverrides: unknown }) => {
+    dispatched = [Array.from(args.operations, op => op.packageOpId), args.valueOverrides];
+    throw new Error("provider failed");
+  } });
+  await assert.rejects(call("patchPlanActions.apply", { patchPlanId: "p" }), /provider failed/);
+  assert.deepEqual(dispatched, [["b"], { b: "new" }]);
+  assert.equal((await db.get("p"))?.status, "failed");
+});
+
+test("revocation clears the decision and prevents a delayed approval report from restoring it", async () => {
+  const identity = { orgId: "org", externalPlanId: "cli", documentSha256: "hash" };
+  const { call } = fixture("admin", {
+    patchPlans: [{ _id: "p", ...identity, operation: "cli.patch_plan", verb: "do", status: "approved",
+      approvedAt: 1, approvedOperationIds: ["a"], valueOverrides: { a: "old" } }],
+    patchOperations: [{ _id: "a", patchPlanId: "p", packageOpId: "a", status: "pending" }],
+  });
+  await call("patchPlans.revokeApproval", { patchPlanId: "p" });
+  const plan = await call("cliPatchPlans.getByExternalId", identity);
+  assert.equal(plan.revocationVersion, 1);
+  assert.equal(plan.approvedOperationIds.length, 0);
+  assert.equal(plan.valueOverrides, undefined);
+  await assert.rejects(call("cliPatchPlans.reportLifecycle", {
+    ...identity, userId: "member", cliTokenId: "token", status: "approved", observedRevocationVersion: 0, approvedOperationIds: ["a"],
+  }), /CLI_PLAN_DECISION_CONFLICT/);
+  const approval = { ...identity, userId: "member", cliTokenId: "token", status: "approved", observedRevocationVersion: 1, approvedOperationIds: ["a"] };
+  await call("cliPatchPlans.reportLifecycle", approval);
+  await assert.rejects(call("cliPatchPlans.reportLifecycle", {
+    ...approval, userId: "other", cliTokenId: "other-token", valueOverrides: { a: "injected" },
+  }), /CLI_PLAN_DECISION_CONFLICT/);
+  assert.equal((await call("cliPatchPlans.getByExternalId", identity)).valueOverrides, undefined);
+});
+
+test("recovering a stale hosted claim prevents its executor settling a later approval", async () => {
+  const { call, db } = fixture("admin", {
+    patchPlans: [{ _id: "p", orgId: "org", operation: "cli.patch_plan", verb: "do", status: "approved",
+      approvedOperationIds: ["a"], applyClaim: { id: "stale", claimedAt: 1, replica: "hosted" } }],
+  });
+  await call("patchPlans.recoverStaleApplyClaim", { patchPlanId: "p", reason: "Checked provider results" });
+  await db.patch("p", { approvedOperationIds: ["b"] });
+  await assert.rejects(call("patchPlans.apply", { patchPlanId: "p", claimId: "stale", alreadyDispatched: true }), /claimed by another executor/);
+  assert.equal((await db.get("p"))?.status, "approved");
 });
