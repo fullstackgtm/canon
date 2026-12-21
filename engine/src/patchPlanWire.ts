@@ -13,5 +13,6 @@ export function boundedValue(value: unknown, depth = 0): boolean {
   if (Array.isArray(value)) return value.length <= 2_000 && value.every((item) => boundedValue(item, depth + 1));
   if (!value || typeof value !== "object") return false;
   const entries = Object.entries(value as Record<string, unknown>);
-  return entries.length <= 500 && entries.every(([key, item]) => safeString(key, 200) && boundedValue(item, depth + 1));
+  return entries.length <= 500 && entries.every(([key, item]) =>
+    key.length <= 200 && !key.startsWith("$") && /^[\x20-\x7e]+$/.test(key) && boundedValue(item, depth + 1));
 }

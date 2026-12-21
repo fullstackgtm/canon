@@ -240,13 +240,27 @@ test("mixed applied and conflict receipts settle as failed even when the connect
     results: [{ operationId: "op_1", status: "applied" }, { operationId: "op_2", status: "conflict" }],
   }, claimId);
   assert.equal(recorded.status, "rejected");
-  let sent;
-  await reportHostedPlanLifecycle(recorded, { claimId: "hosted", fetchImpl: async (_, init) => {
-    const body = JSON.parse(String(init?.body));
-    sent = [body.claimId, body.status, ...body.operationReceipts.map((r: { status: string }) => r.status)];
-    return Response.json({ patchPlanId: "p", status: body.status });
-  } });
-  assert.deepEqual(sent, ["hosted", "failed", "applied", "conflict"]);
+  for (const status of [500, 409, 401, 403]) {
+    const sent: string[] = [];
+    const report = await reportHostedPlanLifecycle(recorded, { claimId: "hosted", fetchImpl: async (_, init) => {
+      sent.push(String(init?.body));
+      return sent.length === 1 ? new Response(null, { status }) : Response.json({ patchPlanId: "p", status: "failed" });
+    } });
+    const [full, compact] = sent.map(body => JSON.parse(body));
+    assert.deepEqual([full.claimId, full.status, ...full.operationReceipts.map((r: { status: string }) => r.status)],
+      ["hosted", "failed", "applied", "conflict"]);
+    if (status === 500) {
+      assert.equal(report.status, "saved");
+      assert.equal(sent.length, 2);
+      const { operationReceipts, runRecord, ...base } = full;
+      const { results, ...summary } = runRecord;
+      assert.equal(results.length, operationReceipts.length);
+      assert.deepEqual(compact, { ...base, receiptStatuses: ["applied", "conflict"], runRecord: { ...summary, truncated: true } });
+    } else {
+      assert.equal(sent.length, 1);
+      assert.equal(report.status, status === 409 ? "conflict" : "unavailable");
+    }
+  }
 }));
 
 test("all stored-plan execution surfaces use the shared claim and settlement boundary", () => {
@@ -271,7 +285,7 @@ test("terminal replicas with omitted overrides clear local values", isolated(asy
   }
 }));
 
-test("large and deeply nested receipts survive route validation and settle the claim without shrinking local history", isolated(async () => {
+test("large, deep and Convex-incompatible receipts survive route validation and settle the claim without shrinking local history", isolated(async () => {
   const previous = process.env.NEXT_PUBLIC_CONVEX_URL;
   const stub = await startConvexStub(() => ({ value: { patchPlanId: "p", status: "failed" } }));
   process.env.NEXT_PUBLIC_CONVEX_URL = stub.url;
@@ -279,7 +293,7 @@ test("large and deeply nested receipts survive route validation and settle the c
     storeCredential("broker", { kind: "broker", accessToken: "fsgtm_test", baseUrl: "https://app.example.test", createdAt: "now", updatedAt: "now" });
     const store = createFilePlanStore();
     const mutation = loadConvex(["cliPatchPlans.ts"])["cliPatchPlans.ts"].reportLifecycle;
-    for (const count of [2, 150]) {
+    for (const count of [4, 150]) {
       const operations = Array.from({ length: count }, (_, i) => ({ ...stored.plan.operations[0], id: `op_${i}` }));
       const plan = { ...stored.plan, id: `plan_${count}`, operations };
       const ids = operations.map(op => op.id);
@@ -287,13 +301,25 @@ test("large and deeply nested receipts survive route validation and settle the c
       await store.approveOperations(plan.id, ids);
       const { claimId } = await store.claimApply(plan.id);
       await store.recordHostedClaim(plan.id, claimId, "hosted");
+      const conflicts = [{ $foo: "raw" }, { nested: [{ "café": "raw" }] }];
       const results = ids.map((operationId, i) => ({
-        operationId, status: "failed" as const, detail: "invalid\u0000error",
-        providerData: i === 0 ? { raw: "x".repeat(800000) } : i === 1 ? [[[[[[["deep"]]]]]]] : { raw: "界".repeat(1100) },
+        operationId, status: conflicts[i] ? "conflict" as const : "failed" as const, detail: "invalid\u0000error",
+        providerData: conflicts[i] ?? (i === 2 ? { raw: "x".repeat(800000) } : i === 3 ? [[[[[[["deep"]]]]]]] : { raw: "界".repeat(1100) }),
       }));
       const recorded = await store.recordRun(plan.id, {
         planId: plan.id, provider: "mock", startedAt: plan.createdAt, finishedAt: plan.createdAt, status: "failed", results,
       }, claimId);
+      if (count === 4) {
+        for (const providerData of conflicts) {
+          const response = await POST(new Request("https://app.example.test/api/cli/patch-plan", {
+            method: "POST", headers: { Authorization: "Bearer fsgtm_test", "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "lifecycle", externalPlanId: plan.id, documentSha256: hostedPlanDigest(plan),
+              status: "failed", claimId: "hosted", approvedOperationIds: [ids[0]],
+              operationReceipts: [{ packageOpId: ids[0], status: "conflict", providerData }] }),
+          }));
+          assert.equal(response.status, 400);
+        }
+      }
       const report = await reportHostedPlanLifecycle(recorded, { claimId: "hosted", fetchImpl: async (input, init) => {
         const request = new Request(input, init);
         request.headers.set("content-length", String(Buffer.byteLength(String(init?.body))));
@@ -312,7 +338,7 @@ test("large and deeply nested receipts survive route validation and settle the c
       assert.equal((await db.get("p"))?.applyClaim, undefined);
       assert.equal((await db.get("p"))?.status, "failed");
       assert.equal((await db.get(ids.at(-1)!))?.status, "failed");
-      if (count === 2) {
+      if (count === 4) {
         for (const id of ids) assert.deepEqual((await db.get(id))?.providerData, { truncated: true });
       }
       assert.deepEqual((await store.get(plan.id))?.runs[0].results, results);
