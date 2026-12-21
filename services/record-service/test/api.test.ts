@@ -311,6 +311,60 @@ describe("record service API", () => {
     assert.ok(l.json.rows.every((r: any) => r.version === 1));
   });
 
+  it("replays create-only accounts before checking conflicts and leaves failed keys reusable", async () => {
+    const ws = ctx.client.ws("create-only");
+    await ws.post("provision");
+    const first = { domain: "first.example", name: "First", sfId: "001000000000001AAA" };
+    const next = { domain: "next.example", name: "Next" };
+    const create = (idempotencyKey: string, ...records: unknown[]) =>
+      ws.post("accounts/upsert", { createOnly: true, source: "test", idempotencyKey, records });
+    assert.equal((await create("one", first, { ...next, domain: "WWW.FIRST.example" })).status, 409);
+    assert.equal((await create("one", first, { ...next, sfId: first.sfId })).status, 409);
+    const made = await create("one", first);
+    assert.equal(made.json.created, 1);
+    const replay = await create("one", first);
+    assert.equal(replay.status, 200);
+    assert.deepEqual(replay.json, made.json);
+    assert.equal((await create("one", next)).status, 409);
+    assert.equal((await create("two", next, first)).status, 409);
+    assert.equal((await create("two", { ...next, sfId: first.sfId })).status, 409);
+    assert.equal((await create("two", next)).json.created, 1);
+
+    const move = (name: string) => ws.post("accounts/upsert", { source: "import", idempotencyKey: "move",
+      records: [{ ...first, name, domain: "moved.example" }] });
+    const moved = await move("Moved");
+    assert.deepEqual(moved.json.ids, made.json.ids);
+    assert.deepEqual((await move("Changed on retry")).json, moved.json);
+    const released = await create("three", { name: "Replacement", domain: first.domain });
+    assert.equal(released.json.created, 1);
+    assert.notEqual(released.json.ids[0], made.json.ids[0]);
+  });
+
+  it("matches legacy email case variants by primary then lowest id, including after a batch rekey", async () => {
+    const ws = ctx.client.ws("legacy-email");
+    await ws.post("provision");
+    const account = { domain: "old.example", name: "Old", sfId: "001000000000001AAA" };
+    const save = (domain: string) => ws.post("accounts/upsert", { source: "test", idempotencyKey: domain, records: [{ ...account, domain }] });
+    const [accountId] = (await save(account.domain)).json.ids;
+    await ctx.app.registry.with("legacy-email", (db) => db.write((c) => c.run(`INSERT INTO contacts
+      (id, accountId, fullName, sfId, email, additionalEmails, source, updatedAt) VALUES
+      ('a', '', 'Alias', NULL, 'alias@New.example', ['Same@New.example', 'Other@New.example'], 'test', 1),
+      ('b', '', 'First', '003000000000001AAA', 'Same@New.example', [], 'test', 1),
+      ('c', '', 'Second', '003000000000002AAA', 'SAME@new.example', [], 'test', 1)`)));
+    await save("new.example");
+    const linked = await ws.post("contacts/list", {});
+    assert.deepEqual(linked.json.rows.map((r: { accountId: string }) => r.accountId), [accountId, accountId, accountId]);
+    const contact = (email: string) => ({ accountId, fullName: "Person", email });
+    const match = (idempotencyKey: string, ...records: unknown[]) => ws.post("contacts/upsert", { source: "test", idempotencyKey, records });
+    const same = contact("same@new.example");
+    assert.deepEqual((await match("by-sf", { ...same, sfId: "003000000000002AAA" })).json.ids, ["c"]);
+    assert.deepEqual((await match("primary", same)).json.ids, ["b"]);
+    assert.deepEqual((await match("alias", contact("other@new.example"))).json.ids, ["a"]);
+    const batch = await match("move", { ...contact("moved@new.example"), sfId: "003000000000001AAA" }, same);
+    assert.deepEqual(batch.json.ids, ["b", "c"]);
+    assert.equal(batch.json.created, 0);
+  });
+
   it("fill: missing keeps existing values; a LinkedIn contact attaches to the same person stored by name", async () => {
     const ws = ctx.client.ws("fill");
     await ws.post("provision");

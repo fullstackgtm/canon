@@ -271,6 +271,41 @@ describe("one register of accounts and contacts", () => {
     assert.deepEqual([(await account(w, a)).domain, (await account(w, b)).domain], ["z.example", "c.example"]);
   });
 
+  it("lands one pending claimant, keeps the loser's dependents blocked and links waiting contacts", async () => {
+    const w = "contested";
+    await ws(w).post("provision");
+    for (const stream of ["a", "b", "c", "d", "holder"]) {
+      ledger.set(w, "account", stream, { name: stream, domain: `${stream}.example` }, 1000);
+    }
+    assert.equal((await nudge(w)).status, 200);
+    for (const stream of ["a", "c", "b"]) ledger.set(w, "account", stream, { domain: "holder.example" }, stream === "a" ? 1200 : 1100);
+    ledger.set(w, "account", "d", { domain: "c.example" }, 1300);
+    assert.equal((await nudge(w)).status, 200);
+    await ctx.app.registry.with(w, (db) => db.write((c) => c.run(`INSERT INTO contacts (id, accountId, fullName, email, source, updatedAt)
+      VALUES ('waiting', '', 'Waiting', 'person@holder.example', 'fixture', 1)`)));
+    ledger.set(w, "account", "holder", { domain: "released.example" }, 1400);
+    assert.equal((await nudge(w)).status, 200);
+    assert.deepEqual(await sql(w, "SELECT stream FROM accounts WHERE domain = 'holder.example'"), [{ stream: "b" }]);
+    assert.deepEqual(await sql(w, "SELECT stream FROM register_pending ORDER BY stream"), [{ stream: "a" }, { stream: "c" }, { stream: "d" }]);
+    assert.deepEqual(await sql(w, "SELECT a.stream FROM contacts c JOIN accounts a ON c.accountId = a.id WHERE c.id = 'waiting'"), [{ stream: "b" }]);
+  });
+
+  it("lets a swap free both domains even when an older outside claimant wants one", async () => {
+    const w = "contested-swap";
+    await ws(w).post("provision");
+    for (const stream of ["a", "b", "c"]) ledger.set(w, "account", stream, { name: stream, domain: `${stream}.example` }, 0);
+    assert.equal((await nudge(w)).status, 200);
+    ledger.set(w, "account", "c", { domain: "b.example" }, 1);
+    ledger.set(w, "account", "a", { domain: "b.example" }, 2);
+    assert.equal((await nudge(w)).status, 200);
+    ledger.set(w, "account", "b", { domain: "a.example" }, 3);
+    assert.equal((await nudge(w)).status, 200);
+    assert.deepEqual(await sql(w, "SELECT stream, domain FROM accounts ORDER BY stream"), [
+      { stream: "a", domain: "b.example" }, { stream: "b", domain: "a.example" }, { stream: "c", domain: "c.example" },
+    ]);
+    assert.deepEqual(await sql(w, "SELECT stream, domain FROM register_pending"), [{ stream: "c", domain: "b.example" }]);
+  });
+
   it("swaps two accounts' domains when the ledger swapped them before the projector caught up", async () => {
     const w = "r15";
     const [p, q] = (await upsert(w, [{ domain: "p.example", name: "P" }, { domain: "q.example", name: "Q" }], "u1")).json.ids;
