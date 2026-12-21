@@ -62,6 +62,7 @@ export class Registry {
       await this.closing.get(wsId);
       e = this.open.get(wsId);
     }
+    if (this.shuttingDown) throw new HttpError(503, "shutting down");
     if (!e) {
       if (!create && !existsSync(path)) throw new HttpError(404, "workspace not provisioned");
       e = { ws: Workspace.open(wsId, path, this.opts), refs: 0, lastUsed: Date.now() };

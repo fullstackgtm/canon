@@ -198,6 +198,39 @@ describe("contract 1.2.0 sync surface", () => {
     // Redefining an object (new field) keeps its records.
     await ws.post("objects/define", { objects: [{ ...def, fields: [...def.fields, { name: "Notes__c", type: "string" }] }] });
     assert.equal((await ws.post("objects/Project__c/edit", { id, fields: { Notes__c: "hi" }, actor: "u1", source: "fsgtm" })).json.version, 3);
+    const backfill = await ws.post("objects/Project__c/upsert", { source: "test", idempotencyKey: "keys",
+      records: ids.slice(0, 2).map((sfId) => ({ sfId, externalKey: "shared", fields: {} })) });
+    assert.deepEqual(backfill.json.ids, [up.json.ids[0]]);
+    assert.equal(backfill.json.rejected[0].index, 1);
+    const byKey = await ws.post("objects/Project__c/upsert", { source: "test", idempotencyKey: "lookup",
+      records: [{ externalKey: "shared", fields: {} }] });
+    assert.deepEqual(byKey.json.ids, [up.json.ids[0]]);
+    const other = await ws.post("objects/Project__c/upsert", { source: "test", idempotencyKey: "other",
+      records: [{ sfId: sf("a01", 500), externalKey: "other", fields: {} }] });
+    assert.equal(other.json.created, 1);
+    assert.ok((await ws.get("changes?after=0&limit=500")).json.changes.at(-1).fields.includes("externalKey"));
+    const conflicts = await ws.post("objects/Project__c/upsert", { source: "test", idempotencyKey: "conflicts",
+      records: ["other", "unused"].map((externalKey) => ({ sfId: ids[0], externalKey, fields: { Name: "Wrong" } })) });
+    assert.equal(conflicts.json.rejected.length, 2);
+    assert.deepEqual(conflicts.json.ids, []);
+  });
+
+  it("keeps the custom externalKey value separate from record identity in the change feed", async () => {
+    const ws = ctx.client.ws("custom-key");
+    await ws.post("provision");
+    const def = { name: "Item__c", label: "Item", fields: [{ name: "externalKey", type: "string" }] };
+    assert.equal((await ws.post("objects/define", { objects: [def] })).status, 200);
+    const save = (idempotencyKey: string, record: unknown) => ws.post("objects/Item__c/upsert", {
+      source: "test", idempotencyKey, records: [record],
+    });
+    const sfId = sf("a01", 1);
+    const created = await save("create", { sfId, fields: { externalKey: "initial" } });
+    const identity = await save("backfill", { sfId, externalKey: "identity", fields: {} });
+    assert.deepEqual(identity.json.ids, created.json.ids);
+    const updated = await save("update", { externalKey: "identity", fields: { externalKey: "edited" } });
+    assert.deepEqual(updated.json.ids, created.json.ids);
+    const changes = (await ws.get("changes?after=0")).json.changes;
+    assert.deepEqual(changes.map((change: { values: { externalKey: string } }) => change.values.externalKey), ["initial", "edited"]);
   });
 
   it("a 10k-account / 10k-contact import in full 5,000-row batches lands every row and re-runs as a no-op", async () => {

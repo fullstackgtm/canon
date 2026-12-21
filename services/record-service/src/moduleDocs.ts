@@ -43,11 +43,10 @@ async function fencedSync(c: DuckDBConnection, module: string, body: ModuleSyncB
   const sorted = [...new Set(p.collections)].sort();
   if (JSON.stringify(sorted) !== JSON.stringify(p.collections) || body.sweep) throw new HttpError(400, "a fenced sync needs a sorted, complete collection closure and versioned rebuilds");
   const old = await one(c, "SELECT * FROM module_projection WHERE module = $m", { m: module });
-  if (!projectionMatches(old, p)) {
+  const replacing = !projectionMatches(old, p);
+  if (replacing) {
     if (old && (old.package_id !== p.packageId || Number(old.epoch) > p.epoch || (old.epoch === p.epoch && Number(old.generation) >= p.generation))) return receipt(false);
     if (work.kind !== "rebuild") throw new HttpError(409, "initialize the projection with a rebuild first");
-    for (const table of ["module_docs", "module_doc_receipts", "module_collection_receipts", "module_projection"]) await c.run(`DELETE FROM ${table} WHERE module = $m`, { m: module });
-    await c.run("INSERT INTO module_projection VALUES ($m, $p, $e, $g, $cs)", { m: module, p: p.packageId, e: p.epoch, g: p.generation, cs: JSON.stringify(p.collections) });
   }
   const rows: Array<ModuleSyncBody["upserts"][number] | ModuleSyncBody["deletes"][number]> = [...body.upserts, ...body.deletes];
   const names = rows.map((r) => `${r.collection}|${r.key}`);
@@ -57,23 +56,30 @@ async function fencedSync(c: DuckDBConnection, module: string, body: ModuleSyncB
     || rows.some((r) => !work.keys.some((k) => k.collection === r.collection && k.key === r.key)))) throw new HttpError(400, "every sync row needs exactly one leased key receipt");
 
   if (work.kind === "rebuild") {
-    const prior = await one(c, "SELECT * FROM module_collection_receipts WHERE module = $m AND collection = $c", { m: module, c: work.collection });
+    const prior = replacing ? undefined : await one(c, "SELECT * FROM module_collection_receipts WHERE module = $m AND collection = $c", { m: module, c: work.collection });
     if (prior && (Number(prior.seq) > work.seq || (prior.seq === work.seq && prior.job !== work.job))) return receipt(false, Number(prior.seq));
     if (prior?.seq === work.seq && prior.job === work.job && prior.complete) return receipt(true);
-    await c.run("INSERT OR REPLACE INTO module_collection_receipts VALUES ($m, $c, $s, $j, false)", { m: module, c: work.collection, s: work.seq, j: work.job });
   }
   const apply: Array<{ row: (typeof rows)[number]; seq: number; job: string; seen: string | null }> = [];
   for (const row of rows) {
     const k = work.kind === "keys" ? work.keys.find((k) => k.collection === row.collection && k.key === row.key)! : work;
-    const prior = await one(c, "SELECT * FROM module_doc_receipts WHERE module = $m AND collection = $c AND key = $k", { m: module, c: row.collection, k: row.key });
+    const prior = replacing ? undefined : await one(c, "SELECT * FROM module_doc_receipts WHERE module = $m AND collection = $c AND key = $k", { m: module, c: row.collection, k: row.key });
     if (prior && prior.seq === k.seq && prior.job === k.job) continue;
-    const floor = await one(c, "SELECT seq FROM module_collection_receipts WHERE module = $m AND collection = $c", { m: module, c: row.collection });
+    const floor = replacing ? undefined : await one(c, "SELECT seq FROM module_collection_receipts WHERE module = $m AND collection = $c", { m: module, c: row.collection });
     if (prior && Number(prior.seq) > k.seq) {
       if (work.kind === "rebuild") continue;
       return receipt(false, Number(prior.seq));
     }
     if ((prior && prior.seq === k.seq) || (work.kind === "keys" && floor && k.seq <= Number(floor.seq))) return receipt(false, Math.max(Number(prior?.seq ?? 0), Number(floor?.seq ?? 0)));
     apply.push({ row, seq: k.seq, job: k.job, seen: work.kind === "rebuild" ? `${work.job}:${work.seq}` : null });
+  }
+  // A rejected receipt returns normally, so the workspace writer would commit any earlier writes.
+  if (replacing) {
+    for (const table of ["module_docs", "module_doc_receipts", "module_collection_receipts", "module_projection"]) await c.run(`DELETE FROM ${table} WHERE module = $m`, { m: module });
+    await c.run("INSERT INTO module_projection VALUES ($m, $p, $e, $g, $cs)", { m: module, p: p.packageId, e: p.epoch, g: p.generation, cs: JSON.stringify(p.collections) });
+  }
+  if (work.kind === "rebuild") {
+    await c.run("INSERT OR REPLACE INTO module_collection_receipts VALUES ($m, $c, $s, $j, false)", { m: module, c: work.collection, s: work.seq, j: work.job });
   }
   for (const { row, seq, job, seen } of apply) {
     await c.run("DELETE FROM module_docs WHERE module = $m AND collection = $c AND key = $k", { m: module, c: row.collection, k: row.key });

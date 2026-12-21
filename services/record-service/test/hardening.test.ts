@@ -141,6 +141,20 @@ describe("research commits", () => {
 });
 
 describe("registry", () => {
+  it("refuses a queued reopen when shutdown starts during removal", async () => {
+    const ctx = await startApp();
+    try {
+      await ctx.client.ws("closing").post("provision");
+      const registry = ctx.app.registry;
+      const removed = registry.remove("closing");
+      const reopen = registry.with("closing", async () => "opened", true);
+      await Promise.all([removed, registry.closeAll(), assert.rejects(reopen, { status: 503 })]);
+      assert.ok(!existsSync(registry.pathFor("closing")));
+    } finally {
+      await ctx.app.shutdown();
+    }
+  });
+
   it("closes a workspace once however often close() is called, and a remove is not raced by a request", async () => {
     const ctx = await startApp();
     try {

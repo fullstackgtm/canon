@@ -126,6 +126,14 @@ describe("module reports", () => {
     const count = () => request("aggregate", { projection, collection: "visits", fields, docScope: null, measures: [{ fn: "count" }] });
     await rebuild(100, true, ["keep", "gone"]);
     await put(200, "newer");
+    assert.equal((await rebuild(200, true, ["partial", "newer"])).receipt.accepted, false);
+    assert.equal((await count()).rows, 3, "a rejected rebuild leaves the ready projection intact");
+    await rebuild(120, false, ["abandoned"]);
+    assert.equal((await rebuild(200, false, ["newer"])).receipt.accepted, false);
+    assert.equal((await rebuild(120, false, ["abandoned"])).upserted, 0);
+    assert.equal((await rebuild(120, true)).receipt.accepted, true);
+    assert.equal((await count()).rows, 2);
+    await rebuild(140, false, ["superseded"]);
     await rebuild(150, false, ["keep"]);
     await rebuild(150, true);
     assert.equal((await count()).rows, 2, "the sweep removes unseen old rows, but preserves sequence 200");

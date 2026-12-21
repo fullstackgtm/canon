@@ -55,7 +55,9 @@ export async function linkContactsByDomain(c: DuckDBConnection, now: number, sco
 /**
  * The stored answer for a key. With `request` (a hash of what the call
  * applies), a key stored for a different request is a 409; keys stored
- * before hashes were kept answer as before.
+ * before hashes were kept answer as before. Only create-only account
+ * upserts bind a key to the payload. Ordinary account, contact and object
+ * imports replay by key even when a retry carries updated fields.
  */
 export async function priorResult<T>(c: DuckDBConnection, key: string, request?: string): Promise<T | undefined> {
   const r = (await all(c, `SELECT result, request FROM idempotency WHERE key = $k LIMIT 1`, { k: key }))[0];
@@ -108,8 +110,8 @@ const inList = (xs: Iterable<string>) => {
 
 // ---------- accounts ----------
 
-/** The account columns refitSql scores (with `custom`, which upserts never write). */
-const ACCOUNT_SCORED: ReadonlySet<string> = new Set(["industry", "country", "employees"]);
+/** Account fields that affect fit directly or through buyer links. */
+const ACCOUNT_SCORED: ReadonlySet<string> = new Set(["industry", "country", "employees", "domain"]);
 const ACCOUNT_FIELDS = ["name", "industry", "employees", "country", "linkedinUrl", "status", "ownerId", "segmentIds"] as const;
 const ACCOUNT_ALL = `id, sfId, domain, name, industry, employees, country, linkedinUrl, status, ownerId, segmentIds, fieldUpdatedAt, version, stream`;
 const ACCOUNT_SHAPE = JSON.stringify({
@@ -120,7 +122,9 @@ const ACCOUNT_SHAPE = JSON.stringify({
 /** Resolves records to target rows by matchBy keys, tracking pending rows so later records in a batch see earlier ones. */
 class Index {
   rows = new Map<string, Row>();
-  keys = new Map<string, Map<string, string>>(); // key name -> value -> id
+  private primaries = new Map<string, Set<string>>();
+  private aliases = new Map<string, string>();
+  private keys = new Map<string, Map<string, string>>(); // key name -> value -> id
   private keyNames: string[];
   constructor(keyNames: string[]) {
     this.keyNames = keyNames;
@@ -130,18 +134,38 @@ class Index {
     this.rows.set(r.id, r);
     for (const k of this.keyNames) {
       const v = this.norm(k, r[k]);
-      if (v) this.keys.get(k)!.set(v, r.id);
+      if (k === "email") {
+        if (v) this.addPrimary(v, r.id);
+        for (const alias of (r.additionalEmails as string[] | null) ?? []) {
+          const email = alias.toLowerCase();
+          const prior = this.aliases.get(email);
+          if (!prior || r.id < prior) this.aliases.set(email, r.id);
+        }
+      } else if (v) this.keys.get(k)!.set(v, r.id);
     }
+  }
+  private addPrimary(email: string, id: string) {
+    const ids = this.primaries.get(email) ?? new Set<string>();
+    this.primaries.set(email, ids.add(id));
   }
   /** Re-key a row after a key field changed. */
   rekey(r: Row, k: string, oldV: unknown) {
     const o = this.norm(k, oldV);
-    if (o && this.keys.get(k)!.get(o) === r.id) this.keys.get(k)!.delete(o);
     const v = this.norm(k, r[k]);
+    if (k === "email") {
+      if (o) this.primaries.get(o)?.delete(r.id);
+      if (v) this.addPrimary(v, r.id);
+      return;
+    }
+    if (o && this.keys.get(k)!.get(o) === r.id) this.keys.get(k)!.delete(o);
     if (v) this.keys.get(k)!.set(v, r.id);
   }
   find(k: string, v: unknown): Row | undefined {
     const n = this.norm(k, v);
+    if (n && k === "email") {
+      const id = [...(this.primaries.get(n) ?? [])].sort()[0] ?? this.aliases.get(n);
+      return id ? this.rows.get(id) : undefined;
+    }
     const id = n ? this.keys.get(k)?.get(n) : undefined;
     return id ? this.rows.get(id) : undefined;
   }
@@ -170,7 +194,8 @@ export async function upsertAccounts(ws: Workspace, body: UpsertAccountsBody): P
   const order = matchOrder(body.merge, ["domain"]);
   const recs = body.records.map((r) => ({ ...r, domain: normDomain(r.domain) }));
   return ws.write(async (c) => {
-    const prior = await priorResult<UpsertResult>(c, key);
+    const request = body.createOnly ? createHash("sha256").update(JSON.stringify(body)).digest("hex") : undefined;
+    const prior = await priorResult<UpsertResult>(c, key, request);
     if (prior) return prior;
     const now = Date.now();
     const sfIds = recs.map((r) => r.sfId).filter((x): x is string => !!x);
@@ -179,6 +204,13 @@ export async function upsertAccounts(ws: Workspace, body: UpsertAccountsBody): P
       WHERE sfId IN (${inList(sfIds)}) OR domain IN (${inList(domains)}) OR id IN (${inList(domains.map(accountIdFor))})`);
     const idx = new Index(["sfId", "domain"]);
     for (const r of existing) idx.add(toRow(r));
+    if (body.createOnly) {
+      // A computed ID can outlive the domain that generated it. Only current identities conflict.
+      const taken = recs.filter((r) => idx.find("domain", r.domain) || idx.find("sfId", r.sfId)).map((r) => r.domain);
+      if (taken.length) throw new HttpError(409, `Already in the workspace: ${taken.slice(0, 5).join(", ")}. Your role adds new companies only.`);
+      if (new Set(domains).size !== domains.length || new Set(sfIds).size !== sfIds.length)
+        throw new HttpError(409, "duplicate account in createOnly batch");
+    }
     const preexisting = new Set(idx.rows.keys());
     const touched = new Map<string, Set<string>>(); // id -> changed fields
     const history: HistoryRow[] = [];
@@ -271,11 +303,10 @@ export async function upsertAccounts(ws: Workspace, body: UpsertAccountsBody): P
           $src, $now, 1, fieldUpdatedAt::JSON
         FROM (SELECT unnest(from_json($j, '[${ACCOUNT_SHAPE}]'), recursive := true))`, { j: stage(newRows), src: body.source, now });
     }
-    // A new company takes the contacts already waiting for its domain.
-    await linkContactsByDomain(c, now, { domains: newRows.flatMap((r) => (r.domain ? [String(r.domain)] : [])) });
     const touchedIds = [...touched.keys()];
-    // Only a new company, or one whose scored fields changed, can change its fit (refitSql reads industry, country
-    // and employees; an upsert never writes custom). Contacts linked to a new company above are refit with it.
+    // A changed domain can bring in waiting contacts and change the company's buyer fit.
+    const acquired = touchedIds.filter((id) => touched.get(id)!.has("domain"));
+    await linkContactsByDomain(c, now, { domains: acquired.map((id) => String(idx.rows.get(id)!.domain)) });
     const rescored = touchedIds.filter((id) => !preexisting.has(id) || [...touched.get(id)!].some((f) => ACCOUNT_SCORED.has(f)));
     if (rescored.length) {
       await c.run(refitSql(`WHERE a.id IN (${inList(rescored)})`));
@@ -287,7 +318,7 @@ export async function upsertAccounts(ws: Workspace, body: UpsertAccountsBody): P
     }), "upsert", body.source, now);
     const ids = [...new Set(landed)];
     const result: UpsertResult = { upserted: ids.length, ids, created, merged, rejected };
-    await saveResult(c, key, result);
+    await saveResult(c, key, result, { request });
     return result;
   });
 }
@@ -444,10 +475,10 @@ export async function upsertContacts(ws: Workspace, body: UpsertContactsBody): P
     const loose = (r: (typeof recs)[number]) => !r.sfId && !r.email;
     const byNameAccounts = recs.flatMap((r, i) => (loose(r) && accIdsFor[i] ? [accIdsFor[i]!] : []));
     const byNameNames = recs.flatMap((r, i) => (loose(r) && accIdsFor[i] ? [r.fullName.toLowerCase()] : []));
-    const existing = await all(c, `SELECT ${CONTACT_ALL} FROM contacts
+    const existing = await all(c, `SELECT ${CONTACT_ALL}, additionalEmails FROM contacts
       WHERE sfId IN (${inList(recs.flatMap((r) => (r.sfId ? [r.sfId] : [])))})
-        OR email IN (${inList(recs.flatMap((r) => (r.email ? [r.email] : [])))})
-        OR list_has_any(coalesce(additionalEmails, []::VARCHAR[]), [${inList(recs.flatMap((r) => (r.email ? [r.email] : [])))}]::VARCHAR[])
+        OR lower(email) IN (${inList(recs.flatMap((r) => (r.email ? [r.email] : [])))})
+        OR list_has_any(list_transform(coalesce(additionalEmails, []::VARCHAR[]), x -> lower(x)), [${inList(recs.flatMap((r) => (r.email ? [r.email] : [])))}]::VARCHAR[])
         OR lower(linkedinUrl) IN (${inList(recs.flatMap((r) => (r.linkedinUrl ? [r.linkedinUrl.toLowerCase()] : [])))})
         OR id IN (${inList(candIds)})
         OR (accountId IN (${inList(byNameAccounts)}) AND lower(fullName) IN (${inList(byNameNames)}))`);
@@ -470,11 +501,6 @@ export async function upsertContacts(ws: Workspace, body: UpsertContactsBody): P
         .find((r) => r && !r.sfId && !r.email && !r.linkedinUrl);
     const idx = new Index(["sfId", "email", "linkedinUrl"]);
     for (const r of existing) idx.add(toRow(r));
-    // A person found by one of their other emails (1.28.0) is that person; a primary still wins its own key.
-    if (existing.length) {
-      const others = await all(c, `SELECT id, additionalEmails FROM contacts WHERE id IN (${inList(existing.map((r) => String(r.id)))}) AND len(additionalEmails) > 0`);
-      for (const o of others) for (const e of (o.additionalEmails as string[] | null) ?? []) if (!idx.find("email", e)) idx.keys.get("email")!.set(e.toLowerCase(), String(o.id));
-    }
     const preexisting = new Set(idx.rows.keys());
     const confirmed = new Set<string>();
     const touched = new Map<string, Set<string>>();
@@ -542,7 +568,7 @@ export async function upsertContacts(ws: Workspace, body: UpsertContactsBody): P
           if (holder && holder.id !== target.id) return reject(`Salesforce id ${rec.sfId} is already linked to ${holder.id}`);
           if (preexisting.has(target.id)) merged++;
         }
-        if (rec.email && rec.email !== target.email) {
+        if (rec.email && rec.email !== (typeof target.email === "string" ? target.email.toLowerCase() : null)) {
           const holder = idx.find("email", rec.email);
           if (holder && holder.id !== target.id) return reject(`email ${rec.email} belongs to another contact (${holder.id})`);
         }

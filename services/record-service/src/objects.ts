@@ -93,7 +93,19 @@ export async function upsertObjects(ws: Workspace, object: string, body: UpsertO
         fields: JSON.parse(String(r.fields)), fieldUpdatedAt: parseFua(r.fieldUpdatedAt), version: Number(r.version) });
     }
     const preexisting = new Set(rows.keys());
-    const touched = new Map<string, Set<string>>();
+    const dirtyIds = new Set<string>();
+    const changes = new Map<string, Map<string, unknown>>();
+    const recordChange = (row: Rec, field: string, value: unknown) => {
+      dirtyIds.add(row.id);
+      row.fieldUpdatedAt[field] = now;
+      const values = changes.get(row.id) ?? new Map<string, unknown>();
+      changes.set(row.id, values.set(field, value));
+    };
+    const recordIdentity = (row: Rec, field: "sfId" | "externalKey") => {
+      dirtyIds.add(row.id);
+      // A declared field owns its name in the feed and in fieldUpdatedAt.
+      if (!def.fields.has(field)) recordChange(row, field, row[field]);
+    };
     const history: Array<{ object: string; id: string; field: string; oldValue: string | null; newValue: string | null }> = [];
     const rejected: UpsertResult["rejected"] = [];
     const landed: string[] = [];
@@ -110,42 +122,45 @@ export async function upsertObjects(ws: Workspace, object: string, body: UpsertO
         vals[f] = r.value;
       }
       let target = (rec.sfId && rows.get(bySf.get(rec.sfId) ?? "")) || (rec.externalKey && rows.get(byKey.get(rec.externalKey) ?? "")) || undefined;
-      const changed = new Set<string>();
       if (target) {
         if (rec.sfId && target.sfId && target.sfId !== rec.sfId) return reject(`externalKey ${rec.externalKey} is linked to Salesforce id ${target.sfId}`);
+        if (rec.externalKey) {
+          const holder = byKey.get(rec.externalKey);
+          if (holder && holder !== target.id) return reject(`externalKey ${rec.externalKey} belongs to another record (${holder})`);
+          if (target.externalKey && target.externalKey !== rec.externalKey)
+            return reject(`sfId ${rec.sfId} is linked to externalKey ${target.externalKey}`);
+        }
         if (rec.sfId && !target.sfId) {
           target.sfId = rec.sfId;
           bySf.set(rec.sfId, target.id);
-          target.fieldUpdatedAt.sfId = now;
-          changed.add("sfId");
+          recordIdentity(target, "sfId");
           if (preexisting.has(target.id)) merged++;
         }
       } else {
         const id = rec.sfId ? recordIdFor(object, `sf:${rec.sfId}`) : rec.externalKey ? recordIdFor(object, `k:${rec.externalKey}`) : `cr_${randomUUID().replaceAll("-", "")}`;
-        target = { id, sfId: rec.sfId ?? null, externalKey: rec.externalKey ?? null, fields: {}, fieldUpdatedAt: {}, version: 0 };
-        if (rec.sfId) (target.fieldUpdatedAt.sfId = now), changed.add("sfId");
+        target = { id, sfId: rec.sfId ?? null, externalKey: null, fields: {}, fieldUpdatedAt: {}, version: 0 };
+        dirtyIds.add(id);
+        changes.set(id, new Map());
+        if (rec.sfId) recordIdentity(target, "sfId");
         add(target);
         created++;
+      }
+      if (rec.externalKey && !target.externalKey) {
+        target.externalKey = rec.externalKey;
+        byKey.set(rec.externalKey, target.id);
+        recordIdentity(target, "externalKey");
       }
       for (const [f, v] of Object.entries(vals)) {
         if (same(target.fields[f], v)) continue;
         if (preexisting.has(target.id)) history.push({ object, id: target.id, field: f, oldValue: str(target.fields[f]), newValue: str(v) });
         target.fields[f] = v;
-        target.fieldUpdatedAt[f] = now;
-        changed.add(f);
+        recordChange(target, f, v ?? null);
       }
-      if (rec.externalKey && !target.externalKey) (target.externalKey = rec.externalKey), byKey.set(rec.externalKey, target.id);
       landed.push(target.id);
-      // A brand-new row is always written, even with no fields.
-      if (changed.size || !preexisting.has(target.id)) {
-        const t = touched.get(target.id) ?? new Set<string>();
-        for (const f of changed) t.add(f);
-        touched.set(target.id, t);
-      }
     });
     const stage = (rs: Rec[]) => JSON.stringify(rs.map((r) => ({ ...r, fields: JSON.stringify(r.fields), fieldUpdatedAt: JSON.stringify(r.fieldUpdatedAt) })));
-    const upd = [...touched.keys()].filter((id) => preexisting.has(id)).map((id) => rows.get(id)!);
-    const ins = [...touched.keys()].filter((id) => !preexisting.has(id)).map((id) => rows.get(id)!);
+    const upd = [...dirtyIds].filter((id) => preexisting.has(id)).map((id) => rows.get(id)!);
+    const ins = [...dirtyIds].filter((id) => !preexisting.has(id)).map((id) => rows.get(id)!);
     if (upd.length) {
       await c.run(`CREATE OR REPLACE TEMP TABLE stage_custom AS SELECT * FROM (SELECT unnest(from_json($j, '[${REC_SHAPE}]'), recursive := true))`, { j: stage(upd) });
       await c.run(`UPDATE custom_records SET sfId = s.sfId, externalKey = s.externalKey, fields = s.fields::JSON, fieldUpdatedAt = s.fieldUpdatedAt::JSON,
@@ -159,10 +174,9 @@ export async function upsertObjects(ws: Workspace, object: string, body: UpsertO
         FROM (SELECT unnest(from_json($j, '[${REC_SHAPE}]'), recursive := true))`, { j: stage(ins), o: object, src: body.source, now });
     }
     await writeHistory(c, history, body.source, body.source, now);
-    await writeChanges(c, [...touched.keys()].sort().map((id) => {
-      const r = rows.get(id)!;
-      return { object, id, values: Object.fromEntries([...touched.get(id)!].map((f) => [f, f === "sfId" ? r.sfId : r.fields[f] ?? null])) };
-    }), "upsert", body.source, now);
+    await writeChanges(c, [...changes.keys()].sort().map((id) => ({
+      object, id, values: Object.fromEntries(changes.get(id)!),
+    })), "upsert", body.source, now);
     const ids = [...new Set(landed)];
     const result: UpsertResult = { upserted: ids.length, ids, created, merged, rejected };
     await saveResult(c, key, result);

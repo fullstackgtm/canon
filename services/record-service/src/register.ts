@@ -350,9 +350,10 @@ export async function writeBackRegister(
       }
     }
     await refitAccountsOfContacts(c, [...buyerChanged]);
+  } else {
+    const landed = await retryPendingDomains(c, now, refit);
+    await linkContactsByDomain(c, now, { domains: [...domains, ...landed] });
   }
-  else await linkContactsByDomain(c, now, { domains });
-  if (object === "account") await retryPendingDomains(c, now, refit);
   if (refit.length) {
     await c.run(refitSql(`WHERE a.id IN (${refit.map(lit).join(", ")})`));
   }
@@ -394,21 +395,39 @@ async function insertRow(
  */
 async function retryPendingDomains(c: DuckDBConnection, now: number, refit: string[]) {
   const pending = await all(c, `SELECT p.stream, p.domain, p.since, p.kind, p.actor, a.id, a.domain AS current, a.fieldUpdatedAt FROM register_pending p
-    JOIN accounts a ON a.stream = p.stream`);
-  if (!pending.length) return;
+    JOIN accounts a ON a.stream = p.stream
+    ORDER BY p.since, p.stream`);
+  if (!pending.length) return [];
   const holders = await all(c, `SELECT stream, domain FROM accounts WHERE domain IN (${pending.map((p) => lit(String(p.domain))).join(", ")})`);
-  // The largest set of moves whose every holder is a row in the set: shrink until nothing blocks.
-  const moving = new Set(pending.map((p) => String(p.stream)));
-  for (let shrunk = true; shrunk;) {
-    shrunk = false;
-    for (const p of pending) {
-      const stream = String(p.stream);
-      if (!moving.has(stream)) continue;
-      const blocked = holders.some((h) => h.domain === p.domain && h.stream !== stream && (h.stream == null || !moving.has(String(h.stream))));
-      if (blocked) (moving.delete(stream), (shrunk = true));
-    }
+  const owners = new Map<string, Array<string | null>>();
+  for (const h of holders) {
+    const domain = String(h.domain);
+    const streams = owners.get(domain) ?? [];
+    streams.push(h.stream == null ? null : String(h.stream));
+    owners.set(domain, streams);
   }
-  for (const r of pending.filter((p) => moving.has(String(p.stream)))) {
+  const shrinkFeasible = (moves: typeof pending) => {
+    const moving = new Set(moves.map((p) => String(p.stream)));
+    let previous;
+    do {
+      previous = moving.size;
+      for (const p of moves) {
+        if (owners.get(String(p.domain))?.some((h) => h === null || !moving.has(h))) moving.delete(String(p.stream));
+      }
+    } while (moving.size < previous);
+    return moves.filter((p) => moving.has(String(p.stream)));
+  };
+
+  let landed = shrinkFeasible(pending);
+  for (const domain of new Set(landed.map((p) => p.domain))) {
+    const claims = landed.filter((p) => p.domain === domain);
+    if (claims.length < 2) continue;
+    // An older outsider cannot take a domain if that would break the swap that frees it.
+    const others = landed.filter((p) => p.domain !== domain);
+    const winner = claims.find((claim) => shrinkFeasible([...others, claim]).includes(claim));
+    landed = shrinkFeasible(landed.filter((p) => p.domain !== domain || p === winner));
+  }
+  for (const r of landed) {
     const fua = { ...parseFua(r.fieldUpdatedAt), domain: Number(r.since) };
     await c.run(`UPDATE accounts SET domain = $d, fieldUpdatedAt = $fua::JSON, source = $src, updatedAt = $now, version = version + 1 WHERE id = $id`,
       { d: String(r.domain), fua: JSON.stringify(fua), src: `ledger:${r.kind}`, now, id: String(r.id) });
@@ -417,6 +436,7 @@ async function retryPendingDomains(c: DuckDBConnection, now: number, refit: stri
     await c.run(`DELETE FROM register_pending WHERE stream = $s`, { s: String(r.stream) });
     refit.push(String(r.id));
   }
+  return landed.map((r) => String(r.domain));
 }
 
 /**

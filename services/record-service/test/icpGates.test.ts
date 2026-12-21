@@ -212,7 +212,7 @@ describe("ICP buyers (contract 1.30.0)", () => {
       await ws.post("accounts/upsert", { records: [
         { domain: "revops.example.com", name: "RevOps Co", industry: "Software", country: "United States", employees: 120 },
         { domain: "sales.example.com", name: "Sales Co", industry: "Software", country: "United States", employees: 120 },
-        { domain: "empty.example.com", name: "Empty Co", industry: "Software", country: "United States", employees: 120 },
+        { domain: "empty.example.com", sfId: "001000000000001AAA", name: "Empty Co", industry: "Software", country: "United States", employees: 120 },
       ], source: "t", idempotencyKey: "a" });
       await ws.post("contacts/upsert", { records: [
         { accountDomain: "revops.example.com", fullName: "Ada", title: "VP RevOps" },
@@ -236,6 +236,12 @@ describe("ICP buyers (contract 1.30.0)", () => {
       // A title change alone decides it too: the refit skips only people whose title and company stayed.
       await ws.post("contacts/upsert", { records: [{ accountDomain: "empty.example.com", fullName: "Di", title: "Sales Intern", email: "di@x.io" }], source: "t", idempotencyKey: "c4" });
       assert.deepEqual((await fits())["empty.example.com"], []);
+
+      await app.registry.with("buyer", (db) => db.write((c) => c.run(`INSERT INTO contacts
+        (id, accountId, fullName, title, email, source, updatedAt) VALUES ('waiting', '', 'Ann', 'Head of Sales', 'ann@new.example.com', 'test', 1)`)));
+      await ws.post("accounts/upsert", { source: "t", idempotencyKey: "move",
+        records: [{ domain: "new.example.com", sfId: "001000000000001AAA", name: "Empty Co" }] });
+      assert.deepEqual((await fits())["new.example.com"], ["saas"], "a domain change links the waiting buyer before scoring");
     } finally {
       await app.shutdown();
     }
