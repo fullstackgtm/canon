@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { DuckDBConnection, DuckDBValue } from "@duckdb/node-api";
 import { all } from "../src/db.ts";
+import { Projector } from "../src/projector.ts";
+import { contactIdFor } from "../src/upsert.ts";
 import { Workspace } from "../src/workspace.ts";
 import { FakeLedger, shardOf } from "./ledgerFake.ts";
 import { writeFileSync } from "node:fs";
@@ -39,6 +41,22 @@ describe("object-layer projector", () => {
   const list = (ws: string, object: string, body: unknown = {}) => ctx.client.ws(ws).post(`p/${object}/list`, body);
   const sql = (ws: string, q: string) => ctx.app.registry.with(ws, (w) => w.read((c) => all(c, q)));
   const exec = (ws: string, q: string) => ctx.app.registry.with(ws, (w) => w.write((c) => c.run(q), "exclusive"));
+
+  it("rejects a contiguous response past the requested head before committing its page", async () => {
+    const w = "oversized";
+    const first = ledger.set(w, "lead", "stream", { lastName: "A" }, 1000);
+    const captured = ledger.heads(w);
+    const second = ledger.set(w, "lead", "stream", { lastName: "B" }, 1100);
+    const projector = new Projector(ctx.app.registry, {
+      heads: async () => ({ heads: captured, defs: ledger.defs(w) }),
+      tail: async () => ({ entries: [first, second], head: 2 }),
+      stream: async () => [],
+    }, { pollMs: 0 });
+    // Even an ahead-of-snapshot nudge cannot authorize the second entry.
+    await assert.rejects(projector.catchUp(w, { [first.shard]: 2 }), /exceeds limit/);
+    assert.deepEqual(await sql(w, "SELECT * FROM projector_cursor"), []);
+    assert.deepEqual(await sql(w, "SELECT id FROM p_lead"), []);
+  });
 
   it("round-trips ledger credit splits as typed rows and clears them with a later fact", async () => {
     const splits = [{ userId: "u1", percentage: 60, kind: "revenue" }, { userId: "u2", percentage: 40, kind: "revenue" }, { userId: "u1", percentage: 20, kind: "overlay" }];
@@ -603,6 +621,33 @@ describe("projector with a configured ledger source", () => {
 });
 
 describe("projector catch-ups of closed workspaces", () => {
+  it("keeps pending contacts when a shard stops short and retries an unchanged nudge", async (t) => {
+    const ledger = new FakeLedger();
+    const ctx = await startApp({ maxOpen: 1, projector: { sourceUrl: await ledger.listen(), pollMs: 0 } });
+    t.after(async () => {
+      await ctx.app.shutdown();
+      await ledger.close();
+    });
+    const sql = (ws: string, q: string) => ctx.app.registry.with(ws, (db) => db.read((c) => all(c, q)));
+    const w = "short-tail";
+    const person = { fullName: "Ann", email: "ann@a.example" };
+    ledger.set(w, "contact", "person", person, 900);
+    await ctx.app.projector.catchUp(w);
+    const edge = ledger.set(w, "association", "edge", { association: "contact_account", fromId: contactIdFor("", person), toId: "A", primary: true }, 1000);
+    const other = ledger.set(w, "lead", "other", { lastName: "B" }, 1100);
+    assert.notEqual(edge.shard, other.shard);
+    ledger.onTail = ({ shard }) => { ledger.tailCap = shard === other.shard ? 0 : Infinity; };
+    await ctx.app.projector.catchUp(w, { [edge.shard]: edge.seq });
+    ledger.onTail = undefined;
+    ledger.tailCap = Infinity;
+    assert.deepEqual(await sql(w, "SELECT accountId, accountLedger FROM contacts"), [{ accountId: "", accountLedger: true }]);
+    assert.deepEqual(await sql(w, "SELECT contact_id FROM pending_association_contacts"), [{ contact_id: contactIdFor("", person) }]);
+    await ctx.client.ws("evict").post("provision");
+    assert.equal(ctx.app.registry.isOpen(w), false);
+    await ctx.app.projector.catchUp(w, { [edge.shard]: edge.seq });
+    assert.deepEqual(await sql(w, "SELECT accountId FROM contacts"), [{ accountId: "A" }]);
+  });
+
   it("leaves a closed, caught-up workspace closed, and opens it once the ledger or its definitions move", async () => {
     const ledger = new FakeLedger();
     const sourceUrl = await ledger.listen();

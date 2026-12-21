@@ -23,5 +23,6 @@ export function domainMatchSql(domainsIn?: string, opts?: { beforeLedgerLinks?: 
             AND domain NOT IN (${PERSONAL_DOMAINS.map((d) => `'${d}'`).join(", ")})
           QUALIFY row_number() OVER (PARTITION BY domain ORDER BY id) = 1) a
       ON a.domain = lower(split_part(c.email, '@', 2))
-    WHERE c.accountId = '' AND c.deletedAt IS NULL${opts?.beforeLedgerLinks ? "" : " AND NOT coalesce(c.accountLedger, false)"}`;
+    WHERE c.accountId = '' AND c.deletedAt IS NULL${opts?.beforeLedgerLinks ? "" : ` AND c.accountLedger IS NOT TRUE
+      AND NOT EXISTS (SELECT 1 FROM pending_association_contacts p WHERE p.contact_id = c.id)`}`;
 }
