@@ -16,7 +16,7 @@ import { exportWorkspace, type Transport } from "../cli/workspaceArchive.ts";
 import { importWorkspace, planImport, type ImportTransport } from "../cli/workspaceImport.ts";
 import { appendHistory, save } from "../convex/lib/objects/write.ts";
 import { applyEdgeCommand } from "../convex/lib/objects/associations.ts";
-import { arrive, CENSUS, INERT, QUIET, SWITCH_FIELDS } from "../convex/lib/workspaceArchive/actors.ts";
+import { arrive, ARRIVALS, CENSUS, INERT, QUIET, SWITCH_FIELDS } from "../convex/lib/workspaceArchive/actors.ts";
 import { encodeRow, emptyStats } from "../convex/lib/workspaceArchive/rows.ts";
 import { decodeRow, DEFERRED, dependenciesOf, foreignLabel, importOrder, IMPORT_TABLES, registerIdOf, shapeOf, type Shape } from "../convex/lib/workspaceArchive/importRows.ts";
 import { ARCHIVE_TABLES, entryOf, exported } from "../convex/lib/workspaceArchive/tables.ts";
@@ -1085,4 +1085,12 @@ test("workspace import refuses hidden standard and custom titles and preserves r
       assert.deepEqual(JSON.parse(JSON.stringify(of(w.db, "rolePermissions", w.B)[0].rules)), [{ object, fields: [{ apiName, level: "readOnly" }] }]);
     }
   }
+});
+
+test("a pending audience addition cannot resume in the importing workspace", () => {
+  const turn = arrive("agentTurns", ARRIVALS.agentTurns!, {
+    status: "done", routing: { status: "pending", audienceId: "audiences:one" },
+  }, { now: 1, heads: {} });
+  assert.equal(turn.status, "done");
+  assert.equal((turn.routing as { status: string }).status, "skipped");
 });

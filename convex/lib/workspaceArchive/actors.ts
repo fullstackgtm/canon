@@ -28,6 +28,7 @@ export type Arrival = {
 /** A fact batch from the review queue (lib/canon/gate.ts CANON_PROPOSAL_OP): people decide its facts one by one there, never as a plan. */
 const PROPOSAL_OP = "canon.propose_facts";
 const UNAPPLIED = new Set(["draft", "pending_approval", "approved"]);
+const pendingRouting = (row: Row) => (row.routing as Row | undefined)?.status === "pending";
 const without = (row: Row, ...keys: string[]) => Object.fromEntries(Object.entries(row).filter(([k]) => !keys.includes(k)));
 
 export const IMPORTED_RULE = "Imported from another workspace. Turn it on to run it on changes from then on.";
@@ -86,8 +87,15 @@ export const ARRIVALS: Readonly<Record<string, Arrival>> = {
   },
   agentTurns: {
     why: "a turn that hadn't run arrives skipped, so resuming its agent never runs it",
-    fields: ["status", "skip", "dispatchedAt"],
-    apply: (row) => (row.status === "queued" || row.status === "running" ? { ...without(row, "dispatchedAt"), status: "skipped", skip: { reason: "imported", message: IMPORTED_TURN } } : row),
+    fields: ["status", "skip", "dispatchedAt", "routing"],
+    apply: (row) => {
+      const turn = pendingRouting(row)
+        ? { ...row, routing: { ...row.routing as Row, status: "skipped", message: "Pending routing was cancelled on import." } }
+        : row;
+      return row.status === "queued" || row.status === "running"
+        ? { ...without(turn, "dispatchedAt"), status: "skipped", skip: { reason: "imported", message: IMPORTED_TURN } }
+        : turn;
+    },
   },
   researchAgents: {
     why: "its scheduled refresh arrives off; turning it on here starts it a cadence from then",
@@ -344,10 +352,10 @@ export const CENSUS: readonly Mechanism[] = [
     imported: [
       { table: "agents", index: "by_orgId_and_slug", open: (r) => (!r.pause && r.archivedAt === undefined) || r.slack !== undefined,
         checklist: { lists: (r) => (r.pause as Row | undefined)?.reason === "imported" && r.archivedAt === undefined, name: (r) => text(r.label, "Agent"), turnOn: (r) => ({ kind: "call", call: "agents.setPaused", args: { agent: { agentId: r._id }, paused: false } }) } },
-      { table: "agentTurns", index: "by_agentId_and_createdAt", parent: "agents", open: (r) => r.status === "queued" || r.status === "running", checklist: { history: "a turn that hadn't run never runs" } },
+      { table: "agentTurns", index: "by_agentId_and_createdAt", parent: "agents", open: (r) => r.status === "queued" || r.status === "running" || pendingRouting(r), checklist: { history: "a turn that hadn't run never runs" } },
     ],
     here: [{ table: "agentGrants", index: "by_agentId", parent: "agents", open: (r) => r.revokedAt === undefined }, { table: "agentWebhooks", index: "by_agentId", parent: "agents" }],
-    runs: ["registerAgentWebhookRoutes", "registerPiRoute"],
+    runs: ["registerAgentWebhookRoutes", "registerPiRoute", "internal.agentTurns.sweepStale"],
   },
   {
     key: "research", does: "refresh AI fields and run research on a schedule, on a member's ChatGPT plan",

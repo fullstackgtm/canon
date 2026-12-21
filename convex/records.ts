@@ -41,7 +41,8 @@ import { accountCriteria } from "./lib/icpCriteria";
 import { insertProviderCall, paidLookupHits, phoneCallsToday } from "./lib/providerCallUsage";
 import { EMAIL_LOOKUP_MAX_COST_USD, TREG_EMAIL_ENDPOINT } from "./lib/emailFinder";
 import {
-  accountIdFor,
+  createConflict,
+  UpsertRejected,
   normalizeDomain,
   accountNamesFor,
   applyPatch,
@@ -222,6 +223,21 @@ export const fakeHistory = internalQuery({
   },
 });
 
+export const fakeCreateAccounts = internalMutation({
+  args: { ws: v.string(), key: v.string(), rows: v.array(v.any()) },
+  handler: async (ctx, { ws, key, rows }): Promise<UpsertResponse | null> => {
+    const seen = await ctx.db.query("fakeRecordKeys").withIndex("by_ws_key", q => q.eq("ws", ws).eq("key", key)).first();
+    if (seen) return seen.response;
+    const existing = await ctx.db.query("fakeRecordAccounts").withIndex("by_ws_recordId", q => q.eq("ws", ws)).take(FAKE_OBJECT_MAX + 1);
+    if (existing.length > FAKE_OBJECT_MAX) throw new Error("Use the record service for large workspaces");
+    if (createConflict(rows, existing.map(d => d.row))) return null;
+    for (const row of rows) await ctx.db.insert("fakeRecordAccounts", { ws, recordId: row.id, row });
+    const response = { upserted: rows.length, ids: rows.map(r => r.id) };
+    await ctx.db.insert("fakeRecordKeys", { ws, key, response });
+    return response;
+  },
+});
+
 export const fakePutAccounts = internalMutation({
   args: { ws: v.string(), rows: v.array(v.any()) },
   handler: async (ctx, args) => {
@@ -383,6 +399,7 @@ export function convexFakeStore(ctx: ActionCtx): FakeRecordStore {
       }
     },
     edit: (ws, req, now) => ctx.runMutation(internal.records.fakeEdit, { ws, req, now }),
+    createAccounts: (ws, key, rows) => ctx.runMutation(internal.records.fakeCreateAccounts, { ws, key, rows }),
     seenKey: (ws, key) => ctx.runQuery(internal.records.fakeSeenKey, { ws, key }),
     rememberKey: (ws, key, response) => ctx.runMutation(internal.records.fakeRememberKey, { ws, key, response }).then(() => undefined),
   };
@@ -630,19 +647,11 @@ export const upsert = action({
     if (!records?.length) throw new ConvexError(`Pass at least one ${args.object} in ${args.object}s`);
     if (records.length > UPSERT_MAX) throw new ConvexError(`Add at most ${UPSERT_MAX} records at a time`);
     const client = clientFor(ctx);
-    // An upsert fills the gaps of a record that already exists, which is an edit (CP14). A role that may not edit the
-    // object, or sees only some of its records, adds only new ones: a company is matched by its domain, as the
-    // service keys it; a person is matched by the service in ways only it can answer, so such a role adds people one
-    // by one from the People page instead.
     // A field the caller's role may not change is not supplied by them either (CP14).
     for (const r of records) refuseLockedWrite(caller.access, args.object, Object.keys(r).map((k) => k === "accountDomain" ? "accountId" : k));
     const p = permissionOf(caller.access, args.object);
-    if (!p.edit || p.visibility !== "all") {
-      if (args.object === "contact") throw new ConvexError("Your role adds people from the People page, not by import");
-      const existing = await Promise.all(args.accounts!.map((a) => client.get(caller.orgId, accountIdFor(a.domain))));
-      const taken = args.accounts!.filter((_, i) => existing[i] !== null).map((a) => a.domain);
-      if (taken.length) throw new ConvexError(`Already in the workspace: ${taken.slice(0, 5).join(", ")}. Your role adds new companies only.`);
-    }
+    const createOnly = !p.edit || p.visibility !== "all";
+    if (createOnly && args.object === "contact") throw new ConvexError("Your role adds people from the People page, not by import");
     const contacts = args.contacts?.map((contact) => ({ ...contact }));
     if (args.object === "contact") {
       const scoped = callerClient(ctx, caller);
@@ -656,11 +665,25 @@ export const upsert = action({
         contact.accountId = accountId;
       }
     }
-    // The record service replays the key; the claim refuses it sent again with other records.
-    await ctx.runMutation(internal.apiIdempotency.claim, { key: args.idempotencyKey, request: { op: "records.upsert", object: args.object, records } });
-    const body = { source: "api", idempotencyKey: `api:${caller.userId}:${args.idempotencyKey}`, fill: "missing" as const };
-    if (args.object === "contact") return client.upsertContacts(caller.orgId, { ...body, records: contacts! });
-    const result = await client.upsertAccounts(caller.orgId, { ...body, records: args.accounts! });
+    const key = args.idempotencyKey;
+    const attempt = crypto.randomUUID();
+    const pending = await ctx.runMutation(internal.apiIdempotency.claim, { key, attempt, request: { op: "records.upsert", object: args.object, records } });
+    const body = { source: "api", idempotencyKey: `api:${caller.userId}:${key}`, fill: "missing" as const };
+    let result: UpsertResponse;
+    try {
+      result = args.object === "contact"
+        ? await client.upsertContacts(caller.orgId, { ...body, records: contacts! })
+        : await client.upsertAccounts(caller.orgId, { ...body, records: args.accounts!, ...(createOnly ? { createOnly } : {}) });
+    } catch (error) {
+      // An ambiguous transport failure may already have committed. Keep its binding until expiry.
+      if (error instanceof UpsertRejected) {
+        if (pending) await ctx.runMutation(internal.apiIdempotency.settle, { key, attempt, committed: false });
+        throw new ConvexError(error.message);
+      }
+      throw error;
+    }
+    if (pending) await ctx.runMutation(internal.apiIdempotency.settle, { key, attempt, committed: true });
+    if (args.object === "contact") return result;
     if (result.upserted > 0) {
       // The register has already committed. A checklist outage must not report a failed save.
       await ctx.runMutation(internal.onboarding.markStep, { orgId: caller.orgId, stepId: "add_records" })

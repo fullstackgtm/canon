@@ -275,7 +275,7 @@ export const webhookSecret = internalQuery({
 
 type Admitted = { turnId: Id<"agentTurns">; status: Doc<"agentTurns">["status"]; duplicate: boolean };
 
-const turnsWith = (ctx: QueryCtx, agentId: Id<"agents">, status: "queued" | "running") =>
+const turnsWith = (ctx: QueryCtx, agentId: Id<"agents">, status: "queued" | "running" | "done") =>
   ctx.db.query("agentTurns").withIndex("by_agentId_and_status_and_createdAt", (q) => q.eq("agentId", agentId).eq("status", status));
 
 /** Start the agent's oldest queued turn. */
@@ -292,17 +292,69 @@ async function dispatchNext(ctx: MutationCtx, agentId: Id<"agents">): Promise<bo
  * failed; a queued turn that is waiting, or whose dispatch was lost, is
  * dispatched now, so a dead turn never blocks the queue for good.
  */
-async function inFlight(ctx: MutationCtx, agentId: Id<"agents">, now: number): Promise<boolean> {
+async function inFlight(ctx: MutationCtx, agentId: Id<"agents">, now: number, paused = false): Promise<boolean> {
   for (const t of await turnsWith(ctx, agentId, "running").take(5)) {
     if (t.updatedAt > now - STALE_MS) return true;
     await ctx.db.patch(t._id, { status: "failed", error: "The turn stopped without finishing.", updatedAt: now });
     await notifyTurn(ctx, t._id);
   }
+  if (paused) return false;
   const queued = await turnsWith(ctx, agentId, "queued").first();
   if (!queued) return false;
   if (queued.dispatchedAt !== undefined && queued.dispatchedAt > now - STALE_MS) return true;
   return dispatchNext(ctx, agentId);
 }
+
+async function scheduleRouting(ctx: MutationCtx, turnId: Id<"agentTurns">, audienceId: Id<"audiences">) {
+  await ctx.scheduler.runAfter(0, internal.agentTurnActions.routeFinishedTurn, { turnId, audienceId });
+  // A busy agent can finish enough turns to push this one outside the sweep's recent window.
+  await ctx.scheduler.runAfter(STALE_MS, internal.agentTurns.retryRouting, { turnId });
+}
+
+async function recoverRouting(ctx: MutationCtx, turn: Doc<"agentTurns">, now: number, fallback?: Id<"audiences">) {
+  if (turn.status !== "done" || turn.routing?.status !== "pending" || turn.updatedAt > now - STALE_MS) return;
+  const audienceId = turn.routing.audienceId ?? fallback;
+  if (!audienceId) {
+    await ctx.db.patch(turn._id, { updatedAt: now, routing: { status: "skipped", message: "The route has no audience." } });
+    await notifyTurn(ctx, turn._id);
+    return;
+  }
+  await ctx.db.patch(turn._id, { updatedAt: now });
+  await scheduleRouting(ctx, turn._id, audienceId);
+}
+
+export const retryRouting = internalMutation({
+  args: { turnId: v.id("agentTurns") },
+  handler: async (ctx, { turnId }): Promise<void> => {
+    const turn = await ctx.db.get(turnId);
+    if (turn?.routing?.audienceId) await recoverRouting(ctx, turn, Date.now());
+  },
+});
+
+export const sweepStale = internalMutation({
+  args: { cursor: v.optional(v.string()) },
+  handler: async (ctx, { cursor }): Promise<void> => {
+    const now = Date.now();
+    const agents = await ctx.db.query("agents").withIndex("by_ownerUserId").paginate({ cursor: cursor ?? null, numItems: 25 });
+    for (const agent of agents.page) {
+      if (agent.archivedAt !== undefined) continue;
+      let definition;
+      try {
+        definition = await withEventDefinition(ctx, agent);
+      } catch {
+        console.warn("Skipping invalid event definition during stale turn recovery", agent._id);
+        continue;
+      }
+      if (!definition.fieldSlugs) continue;
+      await inFlight(ctx, agent._id, now, Boolean(agent.pause));
+      if (agent.pause) continue;
+      for (const turn of await turnsWith(ctx, agent._id, "done").order("desc").take(5)) {
+        await recoverRouting(ctx, turn, now, definition.route?.audienceId);
+      }
+    }
+    if (!agents.isDone) await ctx.scheduler.runAfter(0, internal.agentTurns.sweepStale, { cursor: agents.continueCursor });
+  },
+});
 
 /**
  * Record an event as a turn: the existing turn when its key was seen, else a
@@ -537,7 +589,13 @@ export const finishTurn = internalMutation({
     // A routed turn that finished is announced by routeTurn, once its routing is known.
     const principal = await ctx.db.get(turn.agentId);
     const definition = principal ? await withEventDefinition(ctx, principal) : null;
-    if (status !== "done" || !definition?.route) await notifyTurn(ctx, turn._id);
+    if (status === "done" && definition?.route) {
+      const { audienceId } = definition.route;
+      await ctx.db.patch(turn._id, { routing: { status: "pending", message: "Routing contact...", audienceId } });
+      await scheduleRouting(ctx, turn._id, audienceId);
+    } else {
+      await notifyTurn(ctx, turn._id);
+    }
     await dispatchNext(ctx, turn.agentId);
     return { status, outputs };
   },
@@ -562,7 +620,7 @@ export const routeTurn = internalMutation({
   },
   handler: async (ctx, args) => {
     const turn = await ctx.db.get(args.turnId);
-    if (!turn || turn.status !== "done" || turn.routing) return null;
+    if (!turn || turn.status !== "done" || (turn.routing && turn.routing.status !== "pending")) return null;
     const principal = await ctx.db.get(turn.agentId);
     const agent = principal ? await withEventDefinition(ctx, principal) : null;
     const audience = await ctx.db.get(args.audienceId);

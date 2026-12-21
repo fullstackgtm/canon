@@ -9,6 +9,7 @@
  */
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import test from "node:test";
 import { ConvexError, convexToJson, jsonToConvex, type Value } from "convex/values";
@@ -954,4 +955,42 @@ test("records.list query lines cannot probe fields hidden by the caller's role",
       await runner("action")("records:list", { lines: [line] });
     }
   } finally { user = ADMIN; await db.patch("rolePermissions:rep", { rules: original }); }
+});
+
+test("create-only imports serialize competing domains, replay commits and release rejected keys", async () => {
+  const original = (await db.get("rolePermissions:rep"))!.rules;
+  await db.patch("rolePermissions:rep", { rules: [{ object: "account", visibility: "own", unowned: false }] });
+  user = REP;
+  try {
+    const add = (idempotencyKey: string, domain = "competing.example") => runner("action")("records:upsert", {
+      object: "account", accounts: [{ domain, name: "Competing" }], idempotencyKey,
+    });
+    const keys = ["compete-a", "compete-b"];
+    const results = await Promise.allSettled(keys.map(key => add(key)));
+    const winner = results.findIndex(r => r.status === "fulfilled");
+    assert.equal(results.filter(r => r.status === "fulfilled").length, 1);
+    const rejected = results[1 - winner];
+    // loadConvex loads the CommonJS copy of convex/values.
+    const { ConvexError } = createRequire(import.meta.url)("convex/values") as typeof import("convex/values");
+    assert.ok(rejected?.status === "rejected" && rejected.reason instanceof ConvexError);
+    assert.deepEqual(await Promise.allSettled([add(keys[winner]!)]), [results[winner]]);
+    await assert.rejects(add(keys[winner]!, "changed.example"), /different request/);
+    await add(keys[1 - winner]!, "corrected.example");
+  } finally {
+    user = ADMIN;
+    await db.patch("rolePermissions:rep", { rules: original });
+  }
+});
+
+test("a rejected attempt cannot unbind a concurrent or committed upsert", async () => {
+  const run = runner("mutation");
+  const key = "shared-reservation";
+  const claim = (attempt: string, request = "original") => run("apiIdempotency:claim", { key, request, attempt });
+  await claim("one");
+  await claim("two");
+  await run("apiIdempotency:settle", { key, attempt: "one", committed: false });
+  await assert.rejects(claim("three", "changed"), /different request/);
+  await run("apiIdempotency:settle", { key, attempt: "two", committed: true });
+  await run("apiIdempotency:settle", { key, attempt: "two", committed: false });
+  await assert.rejects(claim("four", "changed"), /different request/);
 });

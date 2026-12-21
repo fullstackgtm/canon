@@ -1,20 +1,48 @@
 /** The record creates' Idempotency-Keys (lib/idempotency.ts): the company and person claim, and the hourly purge. */
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
-import { internalMutation } from "./_generated/server";
+import { internalMutation, type MutationCtx } from "./_generated/server";
 import { requireUser } from "./lib";
 import { createOnce, purgeExpiredKeys } from "./lib/idempotency";
 
-/**
- * Bind a company or person upsert's key to its request before the record service runs it. The record service
- * replays a key itself and serializes a workspace's writes, so it answers a retry; this refuses the key sent again
- * with other records, which the record service would answer with the first ones.
- */
+const MAX_PENDING_ATTEMPTS = 32;
+
+// A null result binds a successful (including legacy) upsert for the TTL.
+// Pending attempts share the request hash, but each can withdraw only its own reservation.
+const reservation = async (ctx: MutationCtx, key: string) => {
+  const user = await requireUser(ctx);
+  return ctx.db.query("apiIdempotencyKeys")
+    .withIndex("by_orgId_and_userId_and_key", q => q.eq("orgId", user.orgId).eq("userId", user._id).eq("key", key))
+    .unique();
+};
+
 export const claim = internalMutation({
-  args: { key: v.string(), request: v.any() },
-  handler: async (ctx, args): Promise<null> => {
+  args: { key: v.string(), request: v.any(), attempt: v.string() },
+  handler: async (ctx, args): Promise<boolean> => {
     const user = await requireUser(ctx);
-    return createOnce(ctx, { orgId: user.orgId, userId: user._id }, args.key, args.request, async () => null);
+    const pending = await createOnce<{ attempts: string[] } | null>(
+      ctx, { orgId: user.orgId, userId: user._id }, args.key, args.request, async () => ({ attempts: [args.attempt] }),
+    );
+    if (!Array.isArray(pending?.attempts)) return false;
+    if (!pending.attempts.includes(args.attempt)) {
+      if (pending.attempts.length >= MAX_PENDING_ATTEMPTS) throw new ConvexError("Too many pending requests for this Idempotency-Key");
+      const row = await reservation(ctx, args.key);
+      await ctx.db.patch(row!._id, { result: { attempts: [...pending.attempts, args.attempt] } });
+    }
+    return true;
+  },
+});
+
+export const settle = internalMutation({
+  args: { key: v.string(), attempt: v.string(), committed: v.boolean() },
+  handler: async (ctx, args) => {
+    const row = await reservation(ctx, args.key);
+    const pending = row?.result as { attempts: string[] } | null;
+    if (!row || !Array.isArray(pending?.attempts) || !pending.attempts.includes(args.attempt)) return;
+    const attempts = pending.attempts.filter(id => id !== args.attempt);
+    if (args.committed) await ctx.db.patch(row._id, { result: null });
+    else if (attempts.length) await ctx.db.patch(row._id, { result: { attempts } });
+    else await ctx.db.delete(row._id);
   },
 });
 

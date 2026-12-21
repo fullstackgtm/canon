@@ -109,6 +109,9 @@ async function post<T>(url: string, path: string, bundle: Bundle, payload: Recor
   if (!secret) return fail("RECIPE_RUNTIME_URL is set but RECIPE_RUNTIME_SECRET isn't");
   const send = async (code?: string) => {
     const body = JSON.stringify({ bundle: { hash: bundle.hash, ...(code === undefined ? {} : { code }) }, ...payload });
+    if (path === "/module" && new TextEncoder().encode(body).byteLength > MODULE_BODY_MAX) {
+      return fail(`the module call including reads and bundle exceeds ${MODULE_BODY_MAX / 1e6} MB. Narrow its read plan or reduce the bundle size.`);
+    }
     const timestamp = String(Date.now());
     return fetch(new URL(path, url), {
       method: "POST", body, signal: AbortSignal.timeout(timeoutMs),
@@ -146,8 +149,6 @@ export const MODULE_TIMEOUT_MS = 15_000;
 export async function runModuleCall(ctx: ActionCtx, bundle: { hash: string; storageId: string }, body: Omit<ModuleBody, "bundle">): Promise<ModuleResult> {
   const url = integrationEnabled("recipeRuntime") ? process.env.RECIPE_RUNTIME_URL : undefined;
   if (!url) return fail("a module's code runs only in the customization runtime, and this deployment has no RECIPE_RUNTIME_URL.");
-  const size = JSON.stringify(body).length;
-  if (size > MODULE_BODY_MAX) return fail(`the call's reads are ${(size / 1e6).toFixed(1)} MB, more than the ${MODULE_BODY_MAX / 1e6} MB a call takes. Narrow its read plan.`);
   const out = await post<{ result?: ModuleResult }>(url, "/module", { hash: bundle.hash, code: () => storedCode(ctx, bundle.hash, bundle.storageId) }, body, MODULE_TIMEOUT_MS, `the module call ${body.call}`);
   return out.result ?? fail(`the module call ${body.call} answered without a result`);
 }

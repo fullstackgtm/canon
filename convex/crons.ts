@@ -3,6 +3,8 @@ import { internal } from "./_generated/api";
 
 const crons = cronJobs();
 
+crons.interval("recover stalled event turns", { minutes: 5 }, internal.agentTurns.sweepStale, {});
+
 crons.interval("refresh audience summaries", { minutes: 15 }, internal.audiences.refreshSummaries, {});
 // Deal page edits on /operatortools (convex/lib/pageEditsDashboard.ts); a refusal or error also refreshes it at once.
 crons.interval("seed default modules", { hours: 1 }, internal.moduleDefaults.sweep, {});

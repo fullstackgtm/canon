@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { ConvexError } from "convex/values";
 import {
   accountNamesByList,
   accountNamesFor,
@@ -513,4 +514,26 @@ test("large batches chunk in order, keep full validation errors and distinguish 
   await read();
   await read();
   assert.deepEqual(calls, ["list-batch:2", ...Array(4).fill("register/account/list")]);
+});
+
+test("create-only imports require a fresh healthy contract and surface service rejections", async () => {
+  let version = "1.63.0";
+  let failure = 0;
+  const writes: unknown[] = [];
+  const client = createHttpRecordClient({ baseUrl: "https://create-only.test", token: "fixture", fetchImpl: async (url, init) => {
+    if (String(url).endsWith("/healthz")) return Response.json({ ok: true, version });
+    writes.push(JSON.parse(String(init?.body)));
+    return failure ? Response.json({ error: "Rejected company" }, { status: failure }) : Response.json({ upserted: 1, ids: ["one"] });
+  } });
+  const body = { createOnly: true, source: "api", idempotencyKey: "key", records: [{ name: "One", domain: "one.example" }] };
+  const add = () => client.upsertAccounts("ws", body);
+  await assert.rejects(add, ConvexError);
+  assert.equal(writes.length, 0);
+  version = "1.64.0";
+  assert.equal((await add()).upserted, 1);
+  assert.deepEqual(writes, [body]);
+  for (failure of [400, 409]) await assert.rejects(add, e => e instanceof ConvexError && e.message === "Rejected company");
+  version = "1.63.0";
+  await assert.rejects(add, /1\.64\.0/);
+  assert.equal(writes.length, 3);
 });

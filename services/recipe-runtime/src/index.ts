@@ -64,18 +64,33 @@ for (const o of [c, c && Object.getPrototypeOf(c)]) if (o) { lock(o, "getRandomV
 const p = globalThis.performance;
 for (const o of [p, p && Object.getPrototypeOf(p)]) if (o) { lock(o, "now", () => 0); lock(o, "timeOrigin", 0); }
 const fail = (kind, message) => ({ ok: false, error: { kind, message: String(message).slice(0, 500) } });
+// Calls share clock.now across awaits. Keep the entire call, including serialization, exclusive.
+let queue = Promise.resolve();
 let loaded;
 export default class extends WorkerEntrypoint {
   async call(name, ctx, reads) {
-    loaded ??= import("./module.js");
-    const mod = await loaded;
-    const calls = mod.calls && typeof mod.calls === "object" ? mod.calls : {};
-    const fn = hasOwn(calls, name) ? calls[name] : undefined;
-    if (typeof fn !== "function") return fail("unknown_call", "the module's code has no call " + name);
-    clock.now = ctx.now;
-    try { return { ok: true, value: parse(stringify((await fn(freeze(ctx), reads)) ?? {})) }; }
-    catch (e) { return fail("threw", e instanceof Error ? e.message : e); }
+    const result = queue.then(() => invoke(name, ctx, reads));
+    queue = result.catch(() => {});
+    return result;
   }
+}
+async function invoke(name, ctx, reads) {
+  // Top-level code captures cold-start time. Read time inside calls for per-call timestamps.
+  clock.now = ctx.now;
+  let mod;
+  try {
+    loaded ??= import("./module.js");
+    mod = await loaded;
+  } catch (error) {
+    // ESM can cache evaluation failures for this isolate, even after clearing the promise.
+    loaded = undefined;
+    return fail("threw", "Module import failed: " + String(error));
+  }
+  const calls = mod.calls && typeof mod.calls === "object" ? mod.calls : {};
+  const fn = hasOwn(calls, name) ? calls[name] : undefined;
+  if (typeof fn !== "function") return fail("unknown_call", "the module's code has no call " + name);
+  try { return { ok: true, value: parse(stringify((await fn(freeze(ctx), reads)) ?? {})) }; }
+  catch (e) { return fail("threw", e instanceof Error ? e.message : e); }
 }
 `;
 
@@ -168,8 +183,13 @@ async function codeFor(bundle: { hash: string; code?: string }): Promise<string 
   if (bundle.code !== undefined) {
     if ((await bundleHash(bundle.code)) !== bundle.hash) return json(400, { error: "code doesn't match its hash" });
     remember(bundle.hash, bundle.code);
+    return bundle.code;
   }
-  return codes.get(bundle.hash) ?? json(409, { need: "code" });
+  const code = codes.get(bundle.hash);
+  if (code === undefined) return json(409, { need: "code" });
+  codes.delete(bundle.hash);
+  codes.set(bundle.hash, code);
+  return code;
 }
 
 /** A module call: the module's code in an isolate of its own for the bundle, the workspace and the principal. */
@@ -178,7 +198,7 @@ async function runModule(text: string, env: Env): Promise<Response> {
   if (!body) return json(400, { error: "body must be { bundle: { hash, code? }, isolate, call, ctx: { now, caller, args }, reads }" });
   const code = await codeFor(body.bundle);
   if (code instanceof Response) return code;
-  const worker = env.LOADER.get(`${body.bundle.hash}:${body.isolate}`, () => ({
+  const worker = env.LOADER.get(`module:${body.bundle.hash}:${body.isolate}`, () => ({
     compatibilityDate: COMPATIBILITY_DATE, mainModule: "main.js", modules: { "main.js": MODULE_MAIN, "module.js": code },
     globalOutbound: null, env: {}, limits: { cpuMs: MODULE_CPU_MS },
   }));
@@ -215,7 +235,7 @@ export async function handle(req: Request, env: Env): Promise<Response> {
   const known = await codeFor(body.bundle);
   if (known instanceof Response) return known;
   const hash = body.bundle.hash;
-  const worker = env.LOADER.get(`${hash}:${body.isolate}`, () => ({
+  const worker = env.LOADER.get(`run:${hash}:${body.isolate}`, () => ({
     compatibilityDate: COMPATIBILITY_DATE, mainModule: "main.js", modules: { "main.js": MAIN, "recipe.js": known },
     globalOutbound: null, env: {}, limits: { cpuMs: CPU_MS },
   }));

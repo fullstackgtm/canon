@@ -20,7 +20,7 @@ import { fetchPage } from "./researchAgentActions";
 import { isFactualField, evidenceText, researchCompany, saveBatches, type FetchedPage } from "./lib/research/agentLoop";
 import { runtimeExtractor } from "./lib/research/factualExtraction";
 import { BudgetExhausted, SKIP_REASONS, findAccount, turnMeter } from "./lib/agents/webhook";
-import { findContact, qualifies, type QualifyRule } from "./lib/agents/routing";
+import { findContact, qualifies } from "./lib/agents/routing";
 import { twinFetch } from "./lib/twins";
 
 type Output = { fieldSlug: string; label: string; status: string; value?: string | number | boolean; reason?: string };
@@ -47,23 +47,6 @@ export const runTurn = internalAction({
       ...(more.account ? { account: more.account } : {}), ...(more.budgetHit ? { budgetHit: more.budgetHit } : {}),
       spend: { ...spend, ms: Date.now() - started },
     });
-    /** The route's verdict on the finished turn; a lookup error is recorded on the turn, never fails it. */
-    const route = async (outputs: Output[], r: { audienceId: Id<"audiences">; rule?: QualifyRule }) => {
-      const record = (outcome: RouteOutcome) => ctx.runMutation(internal.agentTurns.routeTurn, { turnId: args.turnId, audienceId: r.audienceId, outcome });
-      try {
-        const verdict = qualifies(r.rule, outputs);
-        const email = turn.subject.email;
-        if (!verdict.ok) return await record({ kind: "not_qualified", message: verdict.message });
-        if (!email) return await record({ kind: "no_contact", message: "Qualified, but the event has no email to find the contact by." });
-        // Existing contacts only: creating one here would write a record outside the ledger's gates.
-        const contact = await findContact(client!, turn.orgId as string, email);
-        if (contact === "ambiguous") return await record({ kind: "no_contact", message: `Qualified, but several contacts have ${email}.` });
-        if (!contact) return await record({ kind: "no_contact", message: `Qualified, but no contact in this workspace has ${email}.` });
-        await record({ kind: "contact", contactId: contact.id, email, name: contact.fullName || email });
-      } catch (error) {
-        await record({ kind: "error", message: (error instanceof Error ? error.message : String(error)).slice(0, 300) });
-      }
-    };
     const skipped = (reason: keyof typeof SKIP_REASONS) => finish({ status: "skipped", skip: { reason, message: SKIP_REASONS[reason] } });
     try {
       const llm = await resolveLlm(ctx, ownerUserId);
@@ -118,13 +101,38 @@ export const runTurn = internalAction({
       spend.tokens = meter.spent.tokens;
       spend.pagesRead = pages.size;
       for (const batch of saveBatches([...pages.values()])) await ctx.runMutation(internal.researchAgents.savePages, { orgId: turn.orgId, pages: batch });
-      const finished = await finish({ status: "done" }, { account, outputs, facts, ...(budgetHit ? { budgetHit } : {}) });
-      if (finished?.status === "done" && loaded.route) await route(finished.outputs, loaded.route);
+      await finish({ status: "done" }, { account, outputs, facts, ...(budgetHit ? { budgetHit } : {}) });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error(`agent turn ${args.turnId} failed: ${message}`);
       await finish({ status: "failed", error: message });
     }
     return null;
+  },
+});
+
+export const routeFinishedTurn = internalAction({
+  args: { turnId: v.id("agentTurns"), audienceId: v.id("audiences") },
+  handler: async (ctx, args): Promise<null> => {
+    const evaluate = async (): Promise<RouteOutcome> => {
+      const loaded = await ctx.runQuery(internal.agentTurns.loadTurn, { turnId: args.turnId });
+      if (!loaded?.principals || loaded.route?.audienceId !== args.audienceId) {
+        return { kind: "error", message: "The route or its principals are no longer available." };
+      }
+      const { turn, route, principals } = loaded;
+      const verdict = qualifies(route.rule, turn.outputs ?? []);
+      if (!verdict.ok) return { kind: "not_qualified", message: verdict.message };
+      const email = turn.subject.email;
+      if (!email) return { kind: "no_contact", message: "Qualified, but the event has no email to find the contact by." };
+      const client = principalClient(ctx, turn.orgId, principals);
+      const contact = await findContact(client, turn.orgId, email);
+      if (contact === "ambiguous") return { kind: "no_contact", message: `Qualified, but several contacts have ${email}.` };
+      if (!contact) return { kind: "no_contact", message: `Qualified, but no contact in this workspace has ${email}.` };
+      return { kind: "contact", contactId: contact.id, email, name: contact.fullName || email };
+    };
+    const outcome = await evaluate().catch((error): RouteOutcome => ({
+      kind: "error", message: (error instanceof Error ? error.message : String(error)).slice(0, 300),
+    }));
+    return ctx.runMutation(internal.agentTurns.routeTurn, { ...args, outcome });
   },
 });
