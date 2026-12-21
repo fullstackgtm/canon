@@ -4831,6 +4831,8 @@ export default defineSchema({
   }).index("by_runId_and_index", ["runId", "index"]),
 
   piResearchEffects: defineTable({
+    owner: v.optional(v.string()),
+    leaseUntil: v.optional(v.number()),
     stepId: v.id("piResearchSteps"),
     key: v.string(),
     operation: v.union(v.literal("read"), v.literal("search"), v.literal("model")),

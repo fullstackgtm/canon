@@ -10,7 +10,7 @@ import { extract, EXTRACT_BODY_MAX, type ExtractionAI } from "./extraction.ts";
 type Entrypoint = { run(settings: unknown, calls: unknown[]): Promise<unknown[]>; call?(name: string, ctx: unknown, reads: unknown): Promise<ModuleResult> };
 type WorkerCode = { compatibilityDate: string; mainModule: string; modules: Record<string, string>; globalOutbound: null; env: Record<string, never>; limits?: { cpuMs?: number } };
 export type Loader = { get(id: string, code: () => WorkerCode | Promise<WorkerCode>): { getEntrypoint(name?: string | null, options?: { limits?: { cpuMs?: number } }): Entrypoint } };
-export type Env = { LOADER: Loader; AI?: ExtractionAI; RECIPE_RUNTIME_SECRET?: string };
+export type Env = { moduleWallMs?: number; LOADER: Loader; AI?: ExtractionAI; RECIPE_RUNTIME_SECRET?: string };
 
 /** A deal page's batch takes well under 10 ms of CPU; this stops a loop without cutting off a real batch. */
 const CPU_MS = 200;
@@ -192,18 +192,60 @@ async function codeFor(bundle: { hash: string; code?: string }): Promise<string 
   return code;
 }
 
+const MODULE_WALL_MS = 10_000;
+const isolateEpoch = new Map<string, number>();
+let nextEpoch = 0;
+let fallbackEpoch = 0;
+
+function moduleEpoch(key: string) {
+  const epoch = isolateEpoch.get(key);
+  if (epoch === undefined) return fallbackEpoch;
+  isolateEpoch.delete(key);
+  isolateEpoch.set(key, epoch);
+  return epoch;
+}
+
+function retire(key: string, used: number) {
+  if (moduleEpoch(key) !== used) return;
+  isolateEpoch.set(key, ++nextEpoch);
+  if (isolateEpoch.size > 1024) {
+    isolateEpoch.delete(isolateEpoch.keys().next().value!);
+    // After eviction an unknown key may already have stalled at epoch zero.
+    fallbackEpoch = ++nextEpoch;
+  }
+}
+
 /** A module call: the module's code in an isolate of its own for the bundle, the workspace and the principal. */
 async function runModule(text: string, env: Env): Promise<Response> {
   const body = parseModule(text);
   if (!body) return json(400, { error: "body must be { bundle: { hash, code? }, isolate, call, ctx: { now, caller, args }, reads }" });
   const code = await codeFor(body.bundle);
   if (code instanceof Response) return code;
-  const worker = env.LOADER.get(`module:${body.bundle.hash}:${body.isolate}`, () => ({
+  const key = `module:${body.bundle.hash}:${body.isolate}`;
+  const used = moduleEpoch(key);
+  const worker = env.LOADER.get(used ? `${key}:${used}` : key, () => ({
     compatibilityDate: COMPATIBILITY_DATE, mainModule: "main.js", modules: { "main.js": MODULE_MAIN, "module.js": code },
     globalOutbound: null, env: {}, limits: { cpuMs: MODULE_CPU_MS },
   }));
   try {
-    const result = await worker.getEntrypoint(null, { limits: { cpuMs: MODULE_CPU_MS } }).call!(body.call, body.ctx, body.reads);
+    // This includes time queued behind another MODULE_MAIN call. /run has a separate execution path.
+    const ms = env.moduleWallMs ?? MODULE_WALL_MS;
+    const entrypoint = worker.getEntrypoint(null, { limits: { cpuMs: MODULE_CPU_MS } });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let result: ModuleResult;
+    try {
+      result = await Promise.race([
+        entrypoint.call!(body.call, body.ctx, body.reads),
+        new Promise<ModuleResult>((resolve) => {
+          timer = setTimeout(() => {
+            retire(key, used);
+            resolve({ ok: false, error: { kind: "timeout", message: `Module call exceeded ${ms} ms` } });
+          }, ms);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
     const out = JSON.stringify({ result });
     if (out.length > MODULE_BODY_MAX) return json(413, { error: `the call returned ${out.length} bytes, more than ${MODULE_BODY_MAX}` });
     return new Response(out, { status: 200, headers: { "content-type": "application/json" } });

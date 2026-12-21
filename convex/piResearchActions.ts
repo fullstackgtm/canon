@@ -7,7 +7,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { principalClient } from "./records";
 import { normalizeDomain } from "./lib/recordClient";
 import { runScopeOf } from "./lib/scopeValidators";
-import { attributeFor, PAGE_CHARS, RUN_CAP, STEP_TOOL, stepSchema, type AgentSpec, type FetchedPage, type Subject } from "./lib/research/agentLoop";
+import { ACCOUNT_MS, attributeFor, PAGE_CHARS, RUN_CAP, STEP_TOOL, stepSchema, type AgentSpec, type FetchedPage, type Subject } from "./lib/research/agentLoop";
 import { piContextStamp, piFinding, piSpecJson, type PiLanding, type PiNext } from "./lib/research/piProtocol";
 import { fetchPage } from "./researchAgentActions";
 import { resolveLlm } from "./lib/llmResolver";
@@ -80,53 +80,83 @@ export const effect = internalAction({
   },
   handler: async (ctx, args): Promise<string> => {
     if (args.request.length > 80_000) throw new ConvexError("Pi request too large");
-    const loaded = await admitted(ctx, args.runId, args.stepId);
+    let loaded = await admitted(ctx, args.runId, args.stepId);
     const data = JSON.parse(args.request) as Record<string, unknown>;
-    const reserved: Doc<"piResearchEffects"> = await ctx.runMutation(internal.piResearch.effect, { ...args, stamp: loaded.stamp });
-    if (reserved.response !== undefined) return reserved.response;
-    const signal = AbortSignal.timeout(Math.max(1, 90_000 - (Date.now() - loaded.row.createdAt)));
-    let result: unknown;
-    let usedModel: string | undefined;
-    if (piFixtureRun(loaded.run)) {
-      const subject = JSON.parse(loaded.row.record!.subjectJson) as Subject;
-      const url = `https://${subject.domain}/`;
-      const quote = `${subject.name} sells a forecasting service for manufacturers.`;
-      if (args.operation === "read") result = data.url === url ? { url, text: quote, links: [] } : null;
-      else if (args.operation === "search") result = { pages: [], links: [], calls: 0 };
-      else { result = { action: "answer", answer: "Forecasting service", quote, sourceUrl: url, confidence: 0.95 }; usedModel = "fixture/research-step"; }
-    } else if (args.operation === "read") {
-      if (typeof data.url !== "string" || data.url.length > 2000) throw new ConvexError("Invalid Pi page URL");
-      result = boundedPage(await fetchPage(data.url));
-    } else {
-      const llm = await resolveLlm(ctx, loaded.run.createdBy);
-      if (!llm || llm.provider !== "chatgpt") throw new ConvexError("Connect ChatGPT before continuing this Pi run");
-      const modelId = llm.model ?? DEFAULT_MODELS.chatgpt;
-      if (args.operation === "search") {
-        if (typeof data.query !== "string" || data.query.length > 500) throw new ConvexError("Invalid Pi search query");
-        const search = makeWebSearch({ fetchPage: async (url) => boundedPage(await fetchPage(url)), chatgpt: (query) => chatgptWebSearch(query, modelId, { ...llm, signal }) });
-        result = await search(data.query);
+    const owner = crypto.randomUUID();
+    const deadline = loaded.row.createdAt + ACCOUNT_MS;
+    const request = { ...args, stamp: loaded.stamp };
+    let claim = await ctx.runMutation(internal.piResearch.claimEffect, { ...request, owner });
+    const waited = claim.state === "in_flight";
+    let backoff = 250;
+    while (claim.state === "in_flight") {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new ConvexError("Pi record deadline exceeded");
+      await new Promise((resolve) => setTimeout(resolve, Math.min(backoff, remaining)));
+      backoff = Math.min(backoff * 2, 1000);
+      const poll = await ctx.runQuery(internal.piResearch.pollEffect, request);
+      if (poll.state === "available") {
+        if (deadline - Date.now() < 2000) throw new ConvexError("Pi record deadline exceeded");
+        claim = await ctx.runMutation(internal.piResearch.claimEffect, { ...request, owner });
       } else {
-        if (typeof data.prompt !== "string" || data.prompt.length > 64_000 || data.tool !== STEP_TOOL || ![false, true].some((read) => [false, true].some((search) => JSON.stringify(stepSchema(loaded.spec, read, search)) === data.schemaJson))) throw new ConvexError("Invalid Pi model contract");
-        const [major, minor] = process.versions.node.split(".").map(Number);
-        if (major < 22 || (major === 22 && minor < 19)) throw new ConvexError("Pi model access requires Node >=22.19");
-        const models = createModels();
-        models.setProvider(openaiCodexProvider());
-        const model = models.getModel("openai-codex", modelId);
-        if (!model) throw new ConvexError("The configured ChatGPT model is unavailable in pinned pi-ai");
-        const response = await models.complete(model, {
-          messages: [{ role: "user", content: data.prompt, timestamp: Date.now() }],
-          tools: [{ name: STEP_TOOL, description: "Return the research step.", parameters: JSON.parse(data.schemaJson as string) as Tool["parameters"] }],
-        }, { apiKey: llm.apiKey, signal, transport: "sse", toolChoice: "required", maxTokens: 4096, maxRetryDelayMs: 1000 });
-        if (response.stopReason === "error" || response.stopReason === "aborted") throw new ConvexError("Pi model request failed");
-        const call = response.content.find((part) => part.type === "toolCall" && part.name === STEP_TOOL);
-        if (!call || call.type !== "toolCall") throw new ConvexError("Pi model returned no research step");
-        result = call.arguments;
-        usedModel = `pi-ai/openai-codex/${modelId}`;
+        claim = poll;
       }
     }
-    const admittedAtCommit = await admitted(ctx, args.runId, args.stepId);
-    const saved: Doc<"piResearchEffects"> = await ctx.runMutation(internal.piResearch.effect, { ...args, stamp: admittedAtCommit.stamp, response: JSON.stringify(result), ...(usedModel ? { model: usedModel } : {}) });
-    return saved.response!;
+    if (claim.state === "done") {
+      if (waited) await admitted(ctx, args.runId, args.stepId);
+      return claim.response;
+    }
+    try {
+      if (waited) loaded = await admitted(ctx, args.runId, args.stepId);
+      const remaining = deadline - Date.now();
+      if (remaining < 2000) throw new ConvexError("Pi record deadline exceeded");
+      const signal = AbortSignal.timeout(remaining);
+      let result: unknown;
+      let usedModel: string | undefined;
+      if (piFixtureRun(loaded.run)) {
+        const subject = JSON.parse(loaded.row.record!.subjectJson) as Subject;
+        const url = `https://${subject.domain}/`;
+        const quote = `${subject.name} sells a forecasting service for manufacturers.`;
+        if (args.operation === "read") result = data.url === url ? { url, text: quote, links: [] } : null;
+        else if (args.operation === "search") result = { pages: [], links: [], calls: 0 };
+        else { result = { action: "answer", answer: "Forecasting service", quote, sourceUrl: url, confidence: 0.95 }; usedModel = "fixture/research-step"; }
+      } else if (args.operation === "read") {
+        if (typeof data.url !== "string" || data.url.length > 2000) throw new ConvexError("Invalid Pi page URL");
+        result = boundedPage(await fetchPage(data.url, signal));
+      } else {
+        const llm = await resolveLlm(ctx, loaded.run.createdBy);
+        if (!llm || llm.provider !== "chatgpt") throw new ConvexError("Connect ChatGPT before continuing this Pi run");
+        const modelId = llm.model ?? DEFAULT_MODELS.chatgpt;
+        if (args.operation === "search") {
+          if (typeof data.query !== "string" || data.query.length > 500) throw new ConvexError("Invalid Pi search query");
+          const search = makeWebSearch({ fetchPage: async (url) => boundedPage(await fetchPage(url, signal)), chatgpt: (query) => chatgptWebSearch(query, modelId, { ...llm, signal }) });
+          result = await search(data.query);
+        } else {
+          if (typeof data.prompt !== "string" || data.prompt.length > 64_000 || data.tool !== STEP_TOOL || ![false, true].some((read) => [false, true].some((search) => JSON.stringify(stepSchema(loaded.spec, read, search)) === data.schemaJson))) throw new ConvexError("Invalid Pi model contract");
+          const [major, minor] = process.versions.node.split(".").map(Number);
+          if (major < 22 || (major === 22 && minor < 19)) throw new ConvexError("Pi model access requires Node >=22.19");
+          const models = createModels();
+          models.setProvider(openaiCodexProvider());
+          const model = models.getModel("openai-codex", modelId);
+          if (!model) throw new ConvexError("The configured ChatGPT model is unavailable in pinned pi-ai");
+          const response = await models.complete(model, {
+            messages: [{ role: "user", content: data.prompt, timestamp: Date.now() }],
+            tools: [{ name: STEP_TOOL, description: "Return the research step.", parameters: JSON.parse(data.schemaJson as string) as Tool["parameters"] }],
+          }, { apiKey: llm.apiKey, signal, transport: "sse", toolChoice: "required", maxTokens: 4096, maxRetryDelayMs: 1000 });
+          if (response.stopReason === "error" || response.stopReason === "aborted") throw new ConvexError("Pi model request failed");
+          const call = response.content.find((part) => part.type === "toolCall" && part.name === STEP_TOOL);
+          if (!call || call.type !== "toolCall") throw new ConvexError("Pi model returned no research step");
+          result = call.arguments;
+          usedModel = `pi-ai/openai-codex/${modelId}`;
+        }
+      }
+      signal.throwIfAborted();
+      const admittedAtCommit = await admitted(ctx, args.runId, args.stepId);
+      const saved: Doc<"piResearchEffects"> = await ctx.runMutation(internal.piResearch.effect, { ...args, stamp: admittedAtCommit.stamp, response: JSON.stringify(result), ...(usedModel ? { model: usedModel } : {}) });
+      return saved.response!;
+    } catch (error) {
+      await ctx.runMutation(internal.piResearch.releaseEffect, { stepId: args.stepId, key: args.key, owner }).catch(() => {});
+      throw error;
+    }
   },
 });
 

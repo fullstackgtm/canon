@@ -51,7 +51,6 @@ import {
   saveBatches,
   type FetchedPage,
   type Finding,
-  type PageFetcher,
   type Subject,
   type TraceStep,
 } from "./lib/research/agentLoop";
@@ -78,16 +77,34 @@ const direct = (url: string) =>
   }).then((r) => (r.status >= 200 && r.status < 300 ? { text: new TextDecoder().decode(r.body), finalUrl: r.finalUrl } : null)).catch(() => null);
 
 /** Plain fetch of any public page; the homepage also falls back to the fetch Worker (text only, no links). */
-export const fetchPage: PageFetcher = async (url) => {
-  const res = await direct(url);
+export const fetchPage = async (url: string, signal?: AbortSignal): Promise<FetchedPage | null> => {
+  // The DNS-pinned client has only a per-hop timeout. Stop waiting and prevent further fallbacks on abort.
+  const read = async (target: string) => {
+    if (!signal) return direct(target);
+    signal.throwIfAborted();
+    let abort: () => void;
+    const cancelled = new Promise<never>((_, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+    });
+    try {
+      return await Promise.race([direct(target), cancelled]);
+    } finally {
+      signal.removeEventListener("abort", abort!);
+    }
+  };
+  const res = await read(url);
   if (res) {
     const page = pageFromHtml(res.text, res.finalUrl || url);
     if (page.text.length >= MIN_TEXT || !isHomepage(url)) return page.text ? page : null;
   }
   if (!isHomepage(url)) return null;
   const home = await fetchHomepage(new URL(url).hostname, {
-    direct, workerUrl: process.env.FETCH_URL, workerToken: process.env.FETCH_TOKEN,
+    direct: read,
+    fetch: (input, init) => fetch(input, signal ? { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal } : init),
+    workerUrl: process.env.FETCH_URL, workerToken: process.env.FETCH_TOKEN,
   }).catch(() => null);
+  signal?.throwIfAborted();
   if (!home) return null;
   const page = home.via === "worker" ? { url: home.finalUrl, text: htmlText(home.text), links: [] } : pageFromHtml(home.text, home.finalUrl);
   return page.text ? page : null;
