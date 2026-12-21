@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { Suspense, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import Link from "next/link";
 import { CreateOrganization, OrganizationSwitcher, UserButton, useAuth, useClerk, useOrganization } from "@clerk/nextjs";
 import { useConvex, useConvexAuth } from "convex/react";
@@ -12,6 +12,10 @@ import { viewerObserver, type ViewerAuth } from "./viewer-observer";
 import { ViewerSessionProvider } from "./viewer-session";
 import { ViewerSnapshot } from "./viewer-snapshot";
 import { ViewerToaster } from "./viewer-toaster";
+import { api } from "../../../convex/_generated/api";
+import { CONVEX_AUTH, LOCAL_AUTH } from "@/lib/authMode";
+import { SUPPORT_EMAIL } from "@/lib/support";
+import { useOptionalQuery } from "@/lib/use-optional-query";
 
 type GateProps = { mode: ViewerAuth["mode"]; children: ReactNode };
 
@@ -19,11 +23,34 @@ function Loading() {
   return <p role="status" className="p-6 text-sm text-muted-foreground">Checking workspace access…</p>;
 }
 
+const SETUP_WAIT_MS = 60_000;
+
+/** The first seconds of a new workspace. The page opens by itself; past a minute something is wrong, so say so. */
+function Joining() {
+  const ended = useOptionalQuery(api.users.accessEnded);
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setLate(true), SETUP_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  // Someone turned off here can still have the workspace open in Clerk; nothing is on its way for them.
+  if (late || ended) return <Unavailable mode="clerk" />;
+  if (ended === undefined) return <Loading />;
+  return (
+    <main role="status" className="flex h-dvh flex-col items-center justify-center gap-2 bg-background p-6 text-center">
+      <h1 className="text-lg font-semibold">Setting up your workspace</h1>
+      <p className="text-sm text-muted-foreground">This usually takes a few seconds. The page opens by itself.</p>
+    </main>
+  );
+}
+
 function Unavailable({ mode }: { mode?: ViewerAuth["mode"] }) {
   return (
     <main className="mx-auto max-w-lg space-y-4 p-6 text-sm">
       <h1 className="font-semibold">We couldn't verify your workspace access</h1>
-      <p>Refresh this page or sign in again. If the problem continues on a self-hosted workspace, ask your administrator to upgrade Canon CRM.</p>
+      {LOCAL_AUTH || CONVEX_AUTH
+        ? <p>Refresh this page or sign in again. If that doesn't help, ask your administrator to upgrade Canon CRM.</p>
+        : <p>Refresh this page or sign in again. If that doesn't help, email <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.</p>}
       <div className="flex items-center gap-4">
         <button type="button" className="underline" onClick={() => window.location.reload()}>Refresh</button>
         {mode === "clerk" && <><OrganizationSwitcher afterSelectOrganizationUrl="/dashboard" /><UserButton /></>}
@@ -40,6 +67,7 @@ function ObservedViewer({ auth, children }: { auth: ViewerAuth; children: ReactN
   const store = useMemo(() => viewerObserver(client, auth, invalidate => observeConvexAuth(client, invalidate)), [client, auth]);
   const viewer = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
   if (viewer.kind === "loading") return <Loading />;
+  if (viewer.kind === "joining") return <Joining />;
   if (viewer.kind !== "ready") return <Unavailable mode={auth.mode} />;
 
   const caller = JSON.stringify([viewer.callerKey, viewer.me.role, [...new Set(viewer.me.capabilities)].sort()]);

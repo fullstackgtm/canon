@@ -195,6 +195,8 @@ test("the hosted provider never reconnects a pending action or mutation as anoth
     });
   });
   assert.deepEqual(results.sort(), ["ran", "saved"]);
+  // A page still loading its rows has nothing to lose, so the browser doesn't ask before leaving.
+  void primary.action(makeFunctionReference<"action">("records:count"), {}).catch(() => {});
   assert.equal(canLeave(), true);
 
   for (const next of [a, { ...a, userId: "two" }, { ...a, userId: "two", sessionId: "second" }, { ...a, orgId: null }]) {
@@ -203,7 +205,7 @@ test("the hosted provider never reconnects a pending action or mutation as anoth
     assert.equal(old.closed, true);
     await reconnect();
   }
-  assert.deepEqual(frames.splice(0), ["Auth one/a", "Auth two/a", "Auth two/a", "Auth one/none"]);
+  assert.deepEqual(frames.splice(0), ["Action undefined as one/b", "Auth one/a", "Auth two/a", "Auth two/a", "Auth one/none"]);
   assert.equal(warnings.length, 1);
   await render(null);
   assert.equal(document.body.textContent, "ready");

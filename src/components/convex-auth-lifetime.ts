@@ -1,5 +1,6 @@
 import { ConvexReactClient, type AuthTokenFetcher, type MutationOptions } from "convex/react";
-import type { ArgsAndOptions, FunctionArgs, FunctionReference, OptionalRestArgs } from "convex/server";
+import { getFunctionName, type ArgsAndOptions, type FunctionArgs, type FunctionReference, type OptionalRestArgs } from "convex/server";
+import { READ_ACTIONS } from "@/lib/read-actions";
 import { toast } from "@/lib/toast";
 
 type Viewer = { userId: string; sessionId: string; orgId: string | null };
@@ -62,6 +63,7 @@ class SessionClient extends ConvexReactClient {
   private authVersion = 0;
   private closing?: Promise<void>;
   private readonly pending = new Set<(reason: Error) => void>();
+  private readonly reads = new Set<(reason: Error) => void>();
 
   constructor(
     url: string,
@@ -149,11 +151,11 @@ class SessionClient extends ConvexReactClient {
   override mutation<M extends FunctionReference<"mutation">>(
     ref: M, ...args: ArgsAndOptions<M, MutationOptions<FunctionArgs<M>>>
   ) {
-    return this.track(() => super.mutation(ref, ...args));
+    return this.track(() => super.mutation(ref, ...args), this.pending);
   }
 
   override action<A extends FunctionReference<"action">>(ref: A, ...args: OptionalRestArgs<A>) {
-    return this.track(() => super.action(ref, ...args));
+    return this.track(() => super.action(ref, ...args), READ_ACTIONS.has(getFunctionName(ref)) ? this.reads : this.pending);
   }
 
   private readonly warnBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -161,14 +163,15 @@ class SessionClient extends ConvexReactClient {
     event.returnValue = true;
   };
 
-  private track<T>(start: () => Promise<T>): Promise<T> {
+  /** `pending` is work the person could lose, which warns before the page unloads and when the session ends; `reads` is not. */
+  private track<T>(start: () => Promise<T>, requests: Set<(reason: Error) => void>): Promise<T> {
     if (this.closing) return Promise.reject(new Error("This session has ended. The request was not sent."));
     const request = start();
     return new Promise<T>((resolve, reject) => {
-      if (!this.pending.size) window.addEventListener("beforeunload", this.warnBeforeUnload);
-      this.pending.add(reject);
+      if (requests === this.pending && !requests.size) window.addEventListener("beforeunload", this.warnBeforeUnload);
+      requests.add(reject);
       void request.finally(() => {
-        this.pending.delete(reject);
+        requests.delete(reject);
         if (!this.pending.size) window.removeEventListener("beforeunload", this.warnBeforeUnload);
       }).then(resolve, reject);
     });
@@ -184,6 +187,8 @@ class SessionClient extends ConvexReactClient {
     this.closing = super.close();
     this.auth?.abort();
     // Convex closes the socket but never settles the outstanding action and mutation promises.
+    for (const reject of this.reads) reject(new Error("This session has ended."));
+    this.reads.clear();
     if (this.pending.size) {
       window.removeEventListener("beforeunload", this.warnBeforeUnload);
       for (const reject of this.pending) reject(new Error(unconfirmed));

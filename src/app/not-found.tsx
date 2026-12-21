@@ -14,7 +14,7 @@ export default function NotFound() {
           Page not found
         </h1>
         <p className="mt-3 text-sm text-muted-foreground">
-          This workspace surface does not exist yet, or the route moved.
+          This page doesn&apos;t exist, or it has moved.
         </p>
         <Link
           href="/dashboard"

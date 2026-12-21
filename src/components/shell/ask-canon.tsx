@@ -6,7 +6,7 @@ import { IntegrationGate } from "@/components/integration-gate";
 import { Fragment, useCallback, useEffect, useRef, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useQuery } from "convex/react";
+import { useOptionalQuery } from "@/lib/use-optional-query";
 import { useViewerSession } from "./viewer-session";
 import { useViewerSnapshot } from "./viewer-snapshot";
 import type { ViewerClient, ViewerSession } from "@/lib/viewer-session";
@@ -248,7 +248,7 @@ function AskCanonEnabled() {
   const draft = thread?.draft ?? "";
   const setDraft = (text: string) => askThreads.setDraft(activeId ?? askThreads.create(), text);
   const session = useViewerSession();
-  const status = useQuery(api.chatgptAuth.status);
+  const status = useOptionalQuery(api.chatgptAuth.status);
   const send = useCallback<AskSend>((body) => askRequest<AskReply>(session, async (client) => {
     const response = await client.step((signal) => fetch("/api/ask", {
       method: "POST", signal, headers: { "content-type": "application/json" },
@@ -359,6 +359,8 @@ function AskCanonEnabled() {
 
         {status === undefined ? (
           <div className="flex flex-1 items-center justify-center"><Loader2 className="size-5 animate-spin text-muted-foreground" /></div>
+        ) : status === null ? (
+          <p role="alert" className="p-4 text-sm text-muted-foreground">Canon couldn&apos;t check your ChatGPT connection. Refresh the page to try again.</p>
         ) : !connected ? (
           <div className="flex-1 overflow-y-auto"><ConnectPrompt expired={lostPlan || status?.status === "error"} /></div>
         ) : listing ? (

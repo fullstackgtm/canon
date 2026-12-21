@@ -6,7 +6,7 @@ import { isCurrentSave } from "@/components/records/record-context";
 import { taskListFor } from "./task-list";
 
 import { useEffect } from "react";
-import { useQuery } from "convex/react";
+import { useOptionalQuery } from "@/lib/use-optional-query";
 import { api } from "../../../convex/_generated/api";
 import { useObjectList, type Save } from "@/components/records/use-object-list";
 import { useLocalDay } from "@/components/tasks/use-local-day";
@@ -17,7 +17,7 @@ export const TASKS_CHANGED = "canon:tasks-changed";
 export function useDueTaskCount(): number | null {
   const session = useViewerSession();
   const viewer = useViewerSnapshot();
-  const desc = useQuery(api.objects.describe, { object: "task", includeMethods: false });
+  const desc = useOptionalQuery(api.objects.describe, { object: "task", includeMethods: false });
   const today = useLocalDay();
   const request = taskListFor(viewer, desc, { dueBy: today });
   const ready = request.state === "ready";

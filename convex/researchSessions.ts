@@ -370,6 +370,9 @@ export const updateOnboarding = mutation({
   },
 });
 
+/** Bounds storage, not demand: each join needs its own research session, and those are limited per network and per hour. */
+const WAITLIST_PER_DAY = { limit: 10_000, windowMs: 86400000 };
+
 export const joinWaitlist = mutation({
   args: {
     token: v.string(),
@@ -412,7 +415,7 @@ export const joinWaitlist = mutation({
       !(await consume(
         ctx,
         "waitlist:global",
-        { limit: 500, windowMs: 86400000 },
+        WAITLIST_PER_DAY,
         now,
       ))
     ) {

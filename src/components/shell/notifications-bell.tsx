@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { useQuery } from "convex/react";
+import { useOptionalQuery } from "@/lib/use-optional-query";
 import { useOutboundAvailable } from "@/hooks/use-outbound-available";
 import { Bell, Check } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
@@ -21,7 +21,7 @@ import { cn, getErrorMessage } from "@/lib/utils";
  * lists the member previewed's, and marks nothing read.
  */
 export function NotificationsBell({ collapsed }: { collapsed?: boolean }) {
-  const feed = useQuery(api.notifications.list, {});
+  const feed = useOptionalQuery(api.notifications.list, {});
   const session = useViewerSession();
   const { mine } = useViewerSnapshot();
   const [open, setOpen] = useState(false);
@@ -54,7 +54,7 @@ export function NotificationsBell({ collapsed }: { collapsed?: boolean }) {
           {unread > 0 && viewingAs === null && <button type="button" className="text-xs text-muted-foreground underline" onClick={() => read()}>Mark all read</button>}
         </div>
         {viewingAs !== null && <p role="status" className="border-b border-border bg-amber-100 px-3 py-1.5 text-xs text-amber-950 dark:bg-amber-950 dark:text-amber-100">{viewingAs}&apos;s notifications. Viewing as them, marking read is off.</p>}
-        {!items.length ? <p className="px-3 py-6 text-center text-sm text-muted-foreground">Nothing yet.</p> : (
+        {!items.length ? <p className="px-3 py-6 text-center text-sm text-muted-foreground">{feed === null ? "Couldn't load your notifications. Refresh to try again." : "Nothing yet."}</p> : (
           <ul className="max-h-[28rem] divide-y divide-border overflow-y-auto">
             {items.map((n) => {
               const body = (
@@ -97,7 +97,7 @@ export function NotificationsBell({ collapsed }: { collapsed?: boolean }) {
 /** How the member wants each module's notices emailed (docs/modules.md, "Outbound"): as they happen, a daily digest, or not. */
 function EmailChoices() {
   const available = useOutboundAvailable();
-  const choices = useQuery(api.outbound.emailChoices, available ? {} : "skip");
+  const choices = useOptionalQuery(api.outbound.emailChoices, available ? {} : "skip");
   const session = useViewerSession();
   const { mine } = useViewerSnapshot();
   if (!choices?.length) return null;

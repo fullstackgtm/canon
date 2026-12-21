@@ -2,7 +2,8 @@
 
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
-import { useConvex, useQuery } from "convex/react";
+import { useConvex } from "convex/react";
+import { useOptionalQuery } from "@/lib/use-optional-query";
 import { useViewerSession } from "./viewer-session";
 import { useViewerSnapshot } from "./viewer-snapshot";
 import { Command, defaultFilter } from "cmdk";
@@ -182,7 +183,7 @@ function ViewerPalette({ orgId }: { orgId?: string }) {
   // The sidebar's sections, then the tools off the fixed nav, so every Canon page stays one search away.
   const sections = useMemo(() => (nav.tools ? [...nav.sections, nav.tools] : nav.sections), [nav.sections, nav.tools]);
   // An org's own objects are named in its registry, not in code: their plural labels head their search groups.
-  const customObjects = useQuery(api.customObjects.list);
+  const customObjects = useOptionalQuery(api.customObjects.list);
   const labels = useMemo(() => Object.fromEntries((customObjects ?? []).map((o) => [o.apiName, o.pluralLabel])), [customObjects]);
   const { state: searchState, retry } = useRecordSearch(open ? query : "", orgId, selectFirst, labels);
   const { state: activityState, retry: retryActivities } = useActivitySearch(open ? query : "", orgId);

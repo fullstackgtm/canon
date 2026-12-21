@@ -68,6 +68,7 @@ function render(available: boolean, mailboxGrants = false, role = "admin", email
     "../../../../modules/kernel/pacing": {},
     "../../../../modules/kernel/outbound": { OUTBOX_STATES: [] },
   };
+  stubs["@/lib/use-optional-query"] = { useOptionalQuery: (stubs["convex/react"] as { useQuery: unknown }).useQuery };
   function load(path: string): Record<string, ComponentType<any>> {
     const source = readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
     const { outputText } = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS } });

@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useAction, useQuery } from "convex/react";
+import { useAction } from "convex/react";
+import { useOptionalQuery } from "@/lib/use-optional-query";
 import type { FunctionReturnType } from "convex/server";
 import type { OnboardingStep } from "@/components/shell/onboarding-checklist";
 import type { NavItem } from "@/components/shell/nav";
@@ -50,9 +51,9 @@ function useExistingAccounts(scope?: string) {
 }
 
 export function useOnboardingSteps(): OnboardingStep[] {
-  const steps = useQuery(api.onboarding.getSteps, {});
-  const agent = useQuery(api.agentConnections.mine, {});
-  const permissions = useQuery(api.permissions.mine);
+  const steps = useOptionalQuery(api.onboarding.getSteps, {});
+  const agent = useOptionalQuery(api.agentConnections.mine, {});
+  const permissions = useOptionalQuery(api.permissions.mine);
   const origin = useOrigin();
   const { sections, tools, home } = useNav();
   const items = [...sections.flatMap((section) => section.items), ...(tools?.items ?? [])];
