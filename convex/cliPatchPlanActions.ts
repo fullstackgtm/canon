@@ -25,12 +25,12 @@ export const get = action({
   args: baseArgs,
   handler: async (ctx, args): Promise<{
     patchPlanId: Id<"patchPlans">; externalPlanId?: string; documentSha256?: string; status: string;
-    approvedOperationIds: string[]; valueOverrides: unknown; updatedAt: number;
+    approvedOperationIds: string[]; valueOverrides?: unknown; approvedAt?: number; revocationVersion: number; updatedAt: number;
     runRecord?: unknown;
     operationReceipts: Array<{ packageOpId: string; status: string; error?: string; providerData?: unknown; updatedAt: number }>;
   } | null> => {
     const token = await authenticate(ctx, args.cliToken);
-    const plan: Doc<"patchPlans"> | null = await ctx.runQuery(internal.cliPatchPlans.getByExternalId, { orgId: token.orgId, externalPlanId: args.externalPlanId });
+    const plan: (Doc<"patchPlans"> & { revocationVersion: number }) | null = await ctx.runQuery(internal.cliPatchPlans.getByExternalId, { orgId: token.orgId, externalPlanId: args.externalPlanId });
     if (!plan) return null;
     const operationReceipts = await ctx.runQuery(internal.cliPatchPlans.getOperationReceipts, {
       orgId: token.orgId,
@@ -43,6 +43,8 @@ export const get = action({
       status: plan.status,
       approvedOperationIds: plan.approvedOperationIds ?? [],
       valueOverrides: plan.valueOverrides ?? {},
+      approvedAt: plan.approvedAt,
+      revocationVersion: plan.revocationVersion,
       updatedAt: plan.updatedAt,
       runRecord: plan.runRecord,
       operationReceipts,
@@ -71,7 +73,9 @@ export const ingest = action({
 export const reportLifecycle = action({
   args: {
     ...baseArgs, documentSha256: v.string(),
-    status: v.union(v.literal("approved"), v.literal("rejected"), v.literal("applied")),
+    status: v.union(v.literal("approved"), v.literal("rejected"), v.literal("applied"), v.literal("failed")),
+    observedRevocationVersion: v.optional(v.number()),
+    valueOverrides: v.optional(v.record(v.string(), v.any())),
     approvedOperationIds: v.optional(v.array(v.string())),
     claimId: v.optional(v.string()),
     runRecord: v.optional(v.any()),
@@ -82,6 +86,7 @@ export const reportLifecycle = action({
     return ctx.runMutation(internal.cliPatchPlans.reportLifecycle, {
       orgId: token.orgId, userId: token.userId, externalPlanId: args.externalPlanId,
       documentSha256: args.documentSha256, status: args.status, approvedOperationIds: args.approvedOperationIds,
+      observedRevocationVersion: args.observedRevocationVersion, valueOverrides: args.valueOverrides,
       claimId: args.claimId,
       runRecord: args.runRecord,
       operationReceipts: args.operationReceipts,
@@ -97,7 +102,7 @@ export const claimApply = action({
     status: "applied" | "claimed";
     alreadyApplied: boolean;
     claimId: string | null;
-    expiresAt?: number;
+    expiresAt?: number; documentSha256: string; approvedOperationIds: string[]; valueOverrides: unknown;
   }> => {
     const token = await authenticate(ctx, args.cliToken);
     return ctx.runMutation(internal.cliPatchPlans.claimApply, {

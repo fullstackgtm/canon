@@ -4,10 +4,9 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { auditSnapshot, defaultPolicy } from "../audit.ts";
 import { loadConfig, mergePolicy, resolveConfiguredRules, rulePackageTrustFromCli } from "../config.ts";
-import { applyPatchPlan } from "../connector.ts";
+import { applyStoredPlan } from "../hostedPatchPlan.ts";
 import { patchPlanToMarkdown } from "../format.ts";
 import { createFilePlanStore } from "../planStore.ts";
-import { verifyApprovalDigests } from "../integrity.ts";
 import { resolveRecord, type ResolveCandidate } from "../resolve.ts";
 import { parseAssignmentPolicy } from "../assign.ts";
 import { buildLeadRoutePlan } from "../route.ts";
@@ -272,7 +271,7 @@ export async function fixCommand(args: string[]) {
     );
     return;
   }
-  await store.approveOperations(plan.id, approvedIds, overrides);
+  const expected = await store.approveOperations(plan.id, approvedIds, overrides);
 
   // `--confirm` is the standardized alias for the legacy `--yes`; `--dry-run`
   // wins over both and locks the stop-before-apply path.
@@ -291,22 +290,6 @@ export async function fixCommand(args: string[]) {
     return;
   }
   const connector = await connectorFor(provider, args);
-  const claimed = await store.claimApply(plan.id, { provider, source: "fix" });
-  const { claimId } = claimed;
-  const claimedVerification = verifyApprovalDigests(
-    claimed.stored.plan,
-    claimed.stored.approvedOperationIds,
-    claimed.stored.valueOverrides,
-    claimed.stored.approvalDigests,
-  );
-  if (!claimedVerification.ok) {
-    await store.abortApplyPreflight(
-      plan.id,
-      claimId,
-      "Approval integrity verification failed after the claim and before provider I/O.",
-    );
-    throw new Error(`Refusing to apply plan ${plan.id}: approval changed while acquiring the apply claim.`);
-  }
   // Live apply board on interactive terminals (stderr; inert otherwise); the
   // same emitter streams heartbeats to the paired hosted app on long runs.
   const renderer = createProgressRenderer(APPLY_STAGES);
@@ -315,18 +298,10 @@ export async function fixCommand(args: string[]) {
   );
   let run: PatchPlanRun;
   try {
-    run = await applyPatchPlan(connector, claimed.stored.plan, {
-      approvedOperationIds: claimed.stored.approvedOperationIds,
-      valueOverrides: claimed.stored.valueOverrides,
-      progress,
-    });
-  } catch (error) {
-    await store.markApplyUncertain(plan.id, claimId);
-    throw error;
+    run = await applyStoredPlan(store, expected, { provider, source: "fix" }, connector, progress);
   } finally {
     renderer.done();
   }
-  await store.recordRun(plan.id, run, claimId);
   const counts: Record<string, number> = { applied: 0, conflict: 0, skipped: 0, failed: 0 };
   for (const result of run.results) counts[result.status] = (counts[result.status] ?? 0) + 1;
   lines.push(

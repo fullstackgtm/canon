@@ -1,3 +1,4 @@
+import { boundedValue, safeString, MAX_BODY_BYTES, MAX_OPERATIONS } from "../../../../../engine/src/patchPlanWire.ts";
 import { createHash } from "node:crypto";
 import { ConvexError } from "convex/values";
 import { api } from "../../../../../convex/_generated/api.js";
@@ -5,19 +6,12 @@ import { publicGtmApi, readJsonBody } from "../../gtm/_lib.ts";
 import { agentTokenRejection } from "../../agents/_lib.ts";
 import { bearerToken, invalidCliTokenResponse, plainConvexClient } from "../_lib.ts";
 
-const MAX_BODY_BYTES = 750_000;
-const MAX_OPERATIONS = 2_000;
-
 function auth(request: Request): { token: string } | { response: Response } {
   const token = bearerToken(request);
   const rejection = agentTokenRejection(token, request);
   if (rejection) return { response: rejection };
   if (!token?.startsWith("fsgtm_")) return { response: Response.json({ error: "Missing CLI token" }, { status: 401 }) };
   return { token };
-}
-
-function safeString(value: unknown, max = 10_000): value is string {
-  return typeof value === "string" && value.length > 0 && value.length <= max && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value);
 }
 
 function nonnegativeInteger(value: unknown): value is number {
@@ -30,17 +24,6 @@ function finiteNumber(value: unknown): value is number {
 
 function validRisk(value: unknown): value is "low" | "medium" | "high" {
   return value === "low" || value === "medium" || value === "high";
-}
-
-function boundedValue(value: unknown, depth = 0): boolean {
-  if (depth > 8) return false;
-  if (value === null || typeof value === "boolean") return true;
-  if (typeof value === "number") return Number.isFinite(value);
-  if (typeof value === "string") return value.length <= 50_000;
-  if (Array.isArray(value)) return value.length <= 2_000 && value.every((item) => boundedValue(item, depth + 1));
-  if (!value || typeof value !== "object") return false;
-  const entries = Object.entries(value as Record<string, unknown>);
-  return entries.length <= 500 && entries.every(([key, item]) => safeString(key, 200) && boundedValue(item, depth + 1));
 }
 
 function validOperation(value: unknown): boolean {
@@ -77,7 +60,7 @@ export const POST = publicGtmApi(async (request) => {
   const contentLength = Number(request.headers.get("content-length") ?? 0);
   if (contentLength > MAX_BODY_BYTES) return Response.json({ error: "Plan payload is too large" }, { status: 413 });
   const body = await readJsonBody(request);
-  if (JSON.stringify(body).length > MAX_BODY_BYTES) return Response.json({ error: "Plan payload is too large" }, { status: 413 });
+  if (Buffer.byteLength(JSON.stringify(body)) > MAX_BODY_BYTES) return Response.json({ error: "Plan payload is too large" }, { status: 413 });
   const action = body.action === "lifecycle" ? "lifecycle" : body.action === "claim" ? "claim" : body.action === "release_claim" ? "release_claim" : "ingest";
   if (!safeString(body.externalPlanId, 200) || !safeString(body.documentSha256, 64) || !/^[a-f0-9]{64}$/.test(body.documentSha256)) {
     return Response.json({ error: "Invalid external plan identity" }, { status: 400 });
@@ -103,24 +86,37 @@ export const POST = publicGtmApi(async (request) => {
       }));
     }
     if (action === "lifecycle") {
-      if (body.status !== "approved" && body.status !== "rejected" && body.status !== "applied") {
+      if (body.status !== "approved" && body.status !== "rejected" && body.status !== "applied" && body.status !== "failed") {
         return Response.json({ error: "Invalid lifecycle status" }, { status: 400 });
       }
       const ids = Array.isArray(body.approvedOperationIds) ? body.approvedOperationIds : [];
       if (ids.length > MAX_OPERATIONS || !ids.every((id) => safeString(id, 200))) return Response.json({ error: "Invalid approved operations" }, { status: 400 });
       if (body.claimId !== undefined && !safeString(body.claimId, 500)) return Response.json({ error: "Invalid apply claim" }, { status: 400 });
-      const receipts = Array.isArray(body.operationReceipts) ? body.operationReceipts : [];
+      if (body.observedRevocationVersion !== undefined && !nonnegativeInteger(body.observedRevocationVersion)) return Response.json({ error: "Invalid revocation version" }, { status: 400 });
+      const overrides = body.valueOverrides;
+      if (overrides !== undefined && (!overrides || typeof overrides !== "object" || Array.isArray(overrides) ||
+          !boundedValue(overrides) || Object.keys(overrides).some(id => !ids.includes(id)))) {
+        return Response.json({ error: "Invalid approval overrides" }, { status: 400 });
+      }
+      let receipts = Array.isArray(body.operationReceipts) ? body.operationReceipts : [];
+      // Large runs send statuses in approval order to avoid repeating long operation IDs.
+      if (body.receiptStatuses !== undefined) {
+        if (body.operationReceipts !== undefined || !Array.isArray(body.receiptStatuses) || body.receiptStatuses.length !== ids.length) {
+          return Response.json({ error: "Invalid compact receipts" }, { status: 400 });
+        }
+        receipts = body.receiptStatuses.map((status, i) => ({ packageOpId: ids[i], status }));
+      }
       if (receipts.length > MAX_OPERATIONS || !receipts.every((receipt) => {
         if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) return false;
         const row = receipt as Record<string, unknown>;
-        return safeString(row.packageOpId, 200) && ["applied", "skipped", "failed", "conflict"].includes(String(row.status)) &&
+        return safeString(row.packageOpId, 200) && typeof row.status === "string" && ["applied", "skipped", "failed", "conflict"].includes(row.status) &&
           (row.error === undefined || safeString(row.error, 10_000)) && (row.providerData === undefined || boundedValue(row.providerData)) &&
           (row.updatedAt === undefined || finiteNumber(row.updatedAt));
       })) return Response.json({ error: "Invalid operation receipts" }, { status: 400 });
       if (body.runRecord !== undefined && !boundedValue(body.runRecord)) return Response.json({ error: "Invalid run record" }, { status: 400 });
       return Response.json(await plainConvexClient().action(api.cliPatchPlanActions.reportLifecycle, {
         cliToken: authorized.token, externalPlanId: body.externalPlanId, documentSha256: body.documentSha256,
-        status: body.status, approvedOperationIds: ids, claimId: body.claimId,
+        status: body.status, observedRevocationVersion: body.observedRevocationVersion, valueOverrides: overrides as Record<string, unknown> | undefined, approvedOperationIds: ids, claimId: body.claimId,
         runRecord: body.runRecord, operationReceipts: receipts,
       }));
     }
@@ -154,9 +150,9 @@ export const POST = publicGtmApi(async (request) => {
     const unauthorized = invalidCliTokenResponse(error);
     if (unauthorized) return unauthorized;
     if (error instanceof ConvexError) {
-      const code = (error.data as { code?: string })?.code;
-      if (code === "CLI_PLAN_CONFLICT" || code === "CLI_PLAN_DECISION_CONFLICT") {
-        return Response.json({ error: code === "CLI_PLAN_CONFLICT" ? "Hosted plan content conflicts with this immutable plan id" : "Hosted and local plan decisions conflict" }, { status: 409 });
+      const { code, currentStatus } = error.data ?? {};
+      if (typeof code === "string" && ["CLI_PLAN_CONFLICT", "CLI_PLAN_DECISION_CONFLICT", "CLI_PLAN_CLAIMED", "CLI_PLAN_NOT_APPROVED"].includes(code)) {
+        return Response.json({ error: "Hosted plan refused this transition", code, currentStatus }, { status: 409 });
       }
     }
     throw error;

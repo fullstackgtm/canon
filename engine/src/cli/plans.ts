@@ -15,7 +15,7 @@ import { createFilePlanStore, type StoredPlan } from "../planStore.ts";
 import { ENRICH_CONFIG_FILE_NAME, loadEnrichConfig, type EnrichConfig } from "../enrich.ts";
 import { loadMeter, recordConsumption, remaining } from "../acquireMeter.ts";
 import { progressReporter, reportCounts } from "../runReport.ts";
-import { claimHostedPlanApply, reconcileHostedPatchPlan, releaseHostedPlanApply, reportHostedPlanLifecycle, uploadHostedPatchPlan } from "../hostedPatchPlan.ts";
+import { applyStoredPlan, reconcileHostedPatchPlan, reportHostedPlanLifecycle, uploadHostedPatchPlan } from "../hostedPatchPlan.ts";
 import { APPLY_STAGES, composeListeners, createProgressEmitter } from "../progress.ts";
 import type { ValueSuggestion } from "../suggest.ts";
 import type { CanonicalGtmSnapshot, CreateRecordPayload, PatchOperation, PatchPlan, PatchPlanRun } from "../types.ts";
@@ -63,6 +63,7 @@ function planEffect(stored: StoredPlan): string {
     return `Completed ${applied} operation${applied === 1 ? "" : "s"}${skipped ? `; ${skipped} skipped` : ""}. No further writes will run.`;
   }
   if (stored.status === "approved") return `Apply will execute ${approved} selected operation${approved === 1 ? "" : "s"}; ${total - approved} will not run.`;
+  if (stored.status === "rejected" && stored.runs.length) return "Execution failed. Inspect the receipts before planning further writes.";
   if (stored.status === "rejected") return "Rejected. No provider writes can run.";
   return `No provider writes can run until operations are approved (0 of ${total} selected).`;
 }
@@ -250,6 +251,7 @@ export async function apply(args: string[]) {
   const planPath = option(args, "--plan");
   if (!planId && !planPath) throw new Error("apply requires --plan <path> or --plan-id <id>");
 
+  let expected: StoredPlan | undefined;
   let plan: PatchPlan;
   let approvedOperationIds: string[];
   let valueOverrides: Record<string, unknown>;
@@ -259,7 +261,7 @@ export async function apply(args: string[]) {
     let stored = await store.get(planId);
     if (!stored) throw new Error(`No stored plan with id ${planId}.`);
     const reconciliation = await reconcileHostedPatchPlan(store, stored);
-    if (reconciliation.status === "conflict") throw new Error(`Refusing to apply plan ${planId}: ${reconciliation.reason}.`);
+    if (reconciliation.status === "conflict" || reconciliation.status === "unavailable") throw new Error(`Refusing to apply plan ${planId}: ${reconciliation.reason}.`);
     if (reconciliation.status === "updated") {
       stored = reconciliation.stored;
       console.error(`Synced hosted ${reconciliation.remoteStatus} state for ${planId}.`);
@@ -273,6 +275,7 @@ export async function apply(args: string[]) {
         `Plan ${planId} is ${stored.status}; approve operations first with \`fullstackgtm plans approve ${planId} --operations <ids|all>\`.`,
       );
     }
+    expected = stored;
     plan = stored.plan;
     approvedOperationIds = stored.approvedOperationIds;
     // Downgrade guard: an approved plan with no signatures is either pre-0.26
@@ -359,58 +362,6 @@ export async function apply(args: string[]) {
   // A channel (e.g. outbox) renders approved ops to a local artifact and
   // transmits nothing; a CRM provider writes records. Same governed apply path.
   const connector = channel ? createChannelConnector(channel) : await connectorFor(provider!, args);
-  let applyClaimId: string | undefined;
-  let hostedApplyClaimId: string | undefined;
-  if (planId && store) {
-    const claimed = await store.claimApply(planId, { provider: provider ?? `channel:${channel}`, source: "cli" });
-    applyClaimId = claimed.claimId;
-    const hostedClaim = await claimHostedPlanApply(claimed.stored);
-    if (hostedClaim.status === "applied") {
-      await store.abortApplyPreflight(planId, claimed.claimId, "Another replica completed apply before provider I/O.");
-      const refreshed = await store.get(planId);
-      if (refreshed) await reconcileHostedPatchPlan(store, refreshed);
-      console.log(`Plan ${planId} was already applied by another replica. No provider writes were attempted.`);
-      return;
-    }
-    if (hostedClaim.status === "conflict") {
-      await store.abortApplyPreflight(planId, claimed.claimId, `Hosted execution claim failed: ${hostedClaim.reason}`);
-      throw new Error(`Refusing to apply plan ${planId}: could not coordinate with its hosted replica (${hostedClaim.reason}).`);
-    }
-    if (hostedClaim.status === "unavailable") {
-      console.error(`Hosted replica is unavailable (${hostedClaim.reason}); continuing local-first. Resolve-before-create and provider conflict guards remain active, and the execution receipt will sync on a later check-in.`);
-    }
-    if (hostedClaim.status === "claimed") {
-      hostedApplyClaimId = hostedClaim.claimId;
-      await store.recordHostedClaim(planId, claimed.claimId, hostedClaim.claimId);
-    }
-    const claimedVerification = verifyApprovalDigests(
-      claimed.stored.plan,
-      claimed.stored.approvedOperationIds,
-      claimed.stored.valueOverrides,
-      claimed.stored.approvalDigests,
-    );
-    if (!claimedVerification.ok) {
-      if (hostedApplyClaimId) {
-        const released = await releaseHostedPlanApply(
-          claimed.stored,
-          hostedApplyClaimId,
-          "Approval integrity verification failed after claim and before provider I/O.",
-        );
-        if (released.status === "conflict" || released.status === "unavailable") {
-          console.error(`Hosted apply claim may require recovery: ${released.reason}.`);
-        }
-      }
-      await store.abortApplyPreflight(
-        planId,
-        claimed.claimId,
-        "Approval integrity verification failed after the claim and before provider I/O.",
-      );
-      throw new Error(`Refusing to apply plan ${planId}: approval changed while acquiring the apply claim.`);
-    }
-    plan = claimed.stored.plan;
-    approvedOperationIds = claimed.stored.approvedOperationIds;
-    valueOverrides = claimed.stored.valueOverrides;
-  }
   // Interactive terminals get a live apply board on stderr while the run
   // executes (preflight → operations → results, with a per-op safety ticker);
   // piped runs render nothing. Either way the emitter streams heartbeats to
@@ -421,26 +372,11 @@ export async function apply(args: string[]) {
   );
   let run: PatchPlanRun;
   try {
-    run = await applyPatchPlan(connector, plan, {
-      approvedOperationIds,
-      valueOverrides,
-      progress,
-    });
-  } catch (error) {
-    // Once applyPatchPlan starts, an exception cannot prove that the provider
-    // performed no write. Keep the claim fail-closed for operator reconciliation.
-    if (planId && store && applyClaimId) await store.markApplyUncertain(planId, applyClaimId);
-    throw error;
+    run = store && expected
+      ? await applyStoredPlan(store, expected, { provider: provider ?? `channel:${channel}`, source: "cli" }, connector, progress)
+      : await applyPatchPlan(connector, plan, { approvedOperationIds, valueOverrides, progress });
   } finally {
     renderer.done();
-  }
-  if (planId && store) {
-    const recorded = await store.recordRun(planId, run, applyClaimId!);
-    const durableHostedClaimId = recorded.applyAttempts?.find((attempt) => attempt.id === applyClaimId)?.hostedClaimId;
-    const mirrored = await reportHostedPlanLifecycle(recorded, { claimId: durableHostedClaimId ?? hostedApplyClaimId });
-    if (mirrored.status === "unavailable" || mirrored.status === "conflict") {
-      console.error(`Hosted plan status is stale: ${mirrored.reason}. Local apply history remains authoritative.`);
-    }
   }
 
   // Charge the acquire meter for the creates that actually landed.
@@ -735,8 +671,11 @@ export async function plansCommand(args: string[]) {
       ...explicitOverrides,
     });
     const mirror = await reportHostedPlanLifecycle(updated);
-    if (mirror.status === "unavailable" || mirror.status === "conflict") {
-      console.error(`Hosted plan status is stale: ${mirror.reason}. Local approval remains authoritative.`);
+    if (mirror.status === "conflict") {
+      throw new Error(`Approval saved locally but conflicts with hosted review (${mirror.reason}). Review the plan before applying.`);
+    }
+    if (mirror.status === "unavailable") {
+      console.error(`Approval saved locally. Hosted sync failed (${mirror.reason}). Paired apply requires a matching hosted claim.`);
     }
     console.log(
       `Approved ${updated.approvedOperationIds.length} operation(s) on ${planId}. Apply with \`fullstackgtm apply --plan-id ${planId} --provider <name>\`.`,
@@ -750,7 +689,7 @@ export async function plansCommand(args: string[]) {
     const rejected = await store.reject(planId);
     const mirror = await reportHostedPlanLifecycle(rejected);
     if (mirror.status === "unavailable" || mirror.status === "conflict") {
-      console.error(`Hosted plan status is stale: ${mirror.reason}. Local rejection remains authoritative.`);
+      console.error(`Rejection saved locally. Hosted sync failed (${mirror.reason}). Check hosted review before proceeding.`);
     }
     console.log(`Rejected ${planId}.`);
     return;
@@ -796,13 +735,14 @@ export async function plansCommand(args: string[]) {
     const worker = async () => {
       while (next < plans.length) {
         const stored = plans[next++];
-        const result = await reconcileHostedPatchPlan(store, stored);
+        const result = await reconcileHostedPatchPlan(store, stored, { adoptHostedApproval: true });
         if (result.status === "updated") updated += 1;
         else if (result.status === "conflict" || result.status === "unavailable") warnings.push(`${stored.plan.id}: ${result.reason}`);
         // Historical local-only plans have no remote row to receive a receipt.
         // `backfill runs` is the explicit import path for that old history.
-        if (stored.status === "applied" && result.status !== "missing" && (stored.applyAttempts?.length ?? 0) > 0) {
-          const hostedClaimId = [...(stored.applyAttempts ?? [])].reverse().find((attempt) => attempt.hostedClaimId)?.hostedClaimId;
+        const attempt = stored.applyAttempts?.at(-1);
+        if (attempt?.status === "completed" && attempt.hostedClaimId && result.status === "unchanged") {
+          const hostedClaimId = attempt.hostedClaimId;
           const pushed = await reportHostedPlanLifecycle(stored, { claimId: hostedClaimId });
           if (pushed.status === "conflict" || pushed.status === "unavailable") warnings.push(`${stored.plan.id} receipt: ${pushed.reason}`);
         }
