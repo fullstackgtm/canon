@@ -78,7 +78,7 @@ type ApprovalPlanContext = Pick<PatchPlan, "id" | "filter" | "guards">;
 
 function canonicalApprovalContent(plan: ApprovalPlanContext, operation: PatchOperation, override: unknown): string {
   return JSON.stringify([
-    "patch-plan-approval-v2",
+    "patch-plan-approval-v3",
     plan.id,
     plan.filter ?? null,
     plan.guards ?? null,
@@ -100,6 +100,8 @@ function canonicalApprovalContent(plan: ApprovalPlanContext, operation: PatchOpe
     operation.preconditions ?? null,
     operation.forceArchiveDuplicate ?? false,
     operation.reason ?? null,
+    operation.sourceRuleOrPolicy ?? null,
+    operation.evidenceIds ?? null,
     override === undefined ? null : ["__override__", override],
   ]);
 }

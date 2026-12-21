@@ -21,9 +21,10 @@
  * draft plan (no guards/filter/irreversible ops → no snapshot needed).
  */
 
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { appendFileSync, closeSync, constants, fstatSync, openSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ensureSecureHomeDir, writeSecureFile } from "../credentials.ts";
+import { ensureSecureHomeDir } from "../credentials.ts";
+import { assertNoSymlinkComponents, readSecureRegularFile } from "../secureFile.ts";
 import { signalsOutboxDir } from "../signals.ts";
 import type { CanonicalGtmSnapshot, GtmConnector, PatchOperation, PatchOperationResult } from "../types.ts";
 
@@ -79,9 +80,10 @@ export function createOutboxChannelConnector(options: OutboxChannelOptions = {})
     const ids = new Set<string>();
     let raw: string;
     try {
-      raw = readFileSync(fileFor(channel), "utf8");
-    } catch {
-      return ids; // no file yet
+      raw = readSecureRegularFile(fileFor(channel));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return ids;
     }
     for (const line of raw.split("\n")) {
       const t = line.trim();
@@ -98,11 +100,22 @@ export function createOutboxChannelConnector(options: OutboxChannelOptions = {})
 
   function append(channel: string, entry: OutboxEntry): void {
     if (usingDefaultHome) ensureSecureHomeDir();
+    assertNoSymlinkComponents(dir);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
+    assertNoSymlinkComponents(dir);
     const path = fileFor(channel);
     // Owner-only like the signal store: outbox carries opener text + CRM ids.
-    if (!existsSync(path)) writeSecureFile(path, "");
-    appendFileSync(path, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+    const fd = openSync(path, constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_WRONLY, 0o600);
+    try {
+      const file = fstatSync(fd);
+      if (!file.isFile() || file.nlink !== 1 || (process.platform !== "win32" && (file.mode & 0o077) !== 0) ||
+          (process.getuid && file.uid !== process.getuid())) {
+        throw new Error("Outbox must be a private regular file owned by the current user.");
+      }
+      appendFileSync(fd, `${JSON.stringify(entry)}\n`);
+    } finally {
+      closeSync(fd);
+    }
   }
 
   async function applyOperation(operation: PatchOperation): Promise<PatchOperationResult> {
@@ -118,7 +131,7 @@ export function createOutboxChannelConnector(options: OutboxChannelOptions = {})
     }
     const channel = policy.slice(DRAFT_POLICY_PREFIX.length) || "task";
 
-    // Idempotent: a re-applied approved plan must not duplicate the row.
+    // The plan lock serializes existingIds through append across processes for this plan.
     if (existingIds(channel).has(operation.id)) {
       return {
         operationId: operation.id,

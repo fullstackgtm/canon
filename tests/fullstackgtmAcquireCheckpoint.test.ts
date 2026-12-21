@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { lstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { platform } from "node:process";
 import test from "node:test";
+import { advancesCheckpoint } from "../engine/src/acquireProgress.ts";
 import {
   acquireCheckpointId,
   acquireCheckpointsDir,
@@ -27,7 +28,9 @@ test("checkpoint store independently resumes each list and query", async () => {
     await store.put(key("list-b"), { offset: 25, exhausted: false }, new Date("2026-07-10T02:00:00Z"));
     await store.put(key("list-a", "sha256:query-b"), { offset: 5, exhausted: true }, new Date("2026-07-10T03:00:00Z"));
 
-    assert.equal((await store.get(key("list-a")))?.continuation.offset, 100);
+    await store.put(key("list-a"), { offset: 20, cursor: "stale", exhausted: false });
+    await store.put(key("list-a", "sha256:query-b"), { offset: 6, exhausted: false });
+    assert.deepEqual((await store.get(key("list-a")))?.continuation, { offset: 100, exhausted: false });
     assert.equal((await store.get(key("list-b")))?.continuation.offset, 25);
     assert.equal((await store.get(key("list-a", "sha256:query-b")))?.continuation.exhausted, true);
     assert.equal((await store.list()).length, 3);
@@ -45,6 +48,28 @@ test("checkpoint store independently resumes each list and query", async () => {
   }
 });
 
+test("a contending checkpoint writer retries against the winner without blocking other keys", async () => {
+  const home = mkdtempSync(join(tmpdir(), "fsgtm-checkpoint-lock-"));
+  try {
+    const store = createFileAcquireCheckpointStore(home);
+    const audience = key("list-a");
+    const initial = await store.put(audience, { offset: 20, exhausted: false });
+    const lock = join(acquireCheckpointsDir(home), `${initial.id}.json.lock`);
+    writeFileSync(lock, JSON.stringify({ pid: process.pid, createdAt: Date.now() }), { flag: "wx", mode: 0o600 });
+    const delayed = { ...initial, continuation: { offset: 40, exhausted: false } };
+    await assert.rejects(store.putRecord(delayed), /being updated by another process/);
+    assert.deepEqual(await store.get(audience), initial);
+    await store.put(key("list-b"), { offset: 10, exhausted: false });
+    unlinkSync(lock);
+
+    const winner = await store.put(audience, { offset: 60, exhausted: false });
+    assert.deepEqual(await store.putRecord(delayed), winner);
+    assert.deepEqual(await store.get(audience), winner);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("checkpoint records have a validated versioned sync format", async () => {
   const home = mkdtempSync(join(tmpdir(), "fsgtm-checkpoint-format-"));
   try {
@@ -52,6 +77,8 @@ test("checkpoint records have a validated versioned sync format", async () => {
     const saved = await store.put(key(null), { cursor: "opaque-next", exhausted: false }, new Date("2026-07-10T04:00:00Z"));
     const onDisk = JSON.parse(readFileSync(join(acquireCheckpointsDir(home), `${saved.id}.json`), "utf8"));
     assert.deepEqual(validateAcquireCheckpoint(onDisk), saved);
+    await store.putRecord({ ...saved, hostedVersion: 7 });
+    assert.equal((await store.get(key(null)))?.hostedVersion, 7);
     await assert.rejects(
       store.putRecord({ ...saved, id: "acqcp_wrong" }),
       /id does not match/,
@@ -84,4 +111,13 @@ test("checkpoint reads and writes reject symlinked managed paths", { skip: platf
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+test("a hosted conflict cannot rewind an offset, replace a tied opaque cursor or reopen exhaustion", () => {
+  const local = { offset: 20, cursor: "a", exhausted: false };
+  assert.equal(advancesCheckpoint(local, { ...local, offset: 10, exhausted: true }), false);
+  assert.equal(advancesCheckpoint(local, { ...local, cursor: "z" }), false);
+  assert.equal(advancesCheckpoint(local, { ...local, exhausted: true }), true);
+  assert.equal(advancesCheckpoint(local, { ...local, offset: 30 }), true);
+  assert.equal(advancesCheckpoint({ ...local, exhausted: true }, { ...local, offset: 30 }), false);
 });

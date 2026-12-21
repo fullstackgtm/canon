@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { advancesCheckpoint } from "../engine/src/acquireProgress.ts";
 import { storeCredential } from "../engine/src/credentials.ts";
 import {
   readHostedAcquireCheckpoint,
@@ -79,6 +80,10 @@ test("writes use compare-and-swap and surface a stale-writer conflict", isolated
   };
   const result = await writeHostedAcquireCheckpoint("linkedin:list-a", checkpoint, 7, { fetchImpl });
   assert.deepEqual(result, { status: "conflict", current });
+  const missing = await writeHostedAcquireCheckpoint("linkedin:list-a", checkpoint, 7, {
+    fetchImpl: async () => Response.json({}, { status: 409 }),
+  });
+  assert.equal(missing.status, "unavailable");
   assert.equal(requests[0]?.method, "POST");
   assert.deepEqual(await requests[0]!.json(), {
     key: "linkedin:list-a",
@@ -131,3 +136,10 @@ test("checkpoint transport fails closed on invalid records, keys, and insecure s
   });
   assert.deepEqual(result, { status: "unavailable", reason: "hosted checkpoint response was invalid" });
 }));
+
+test("hosted writes allow cursor handoff on equal progress but refuse to rewind or reopen", () => {
+  const current = { cursor: "b", offset: 40, exhausted: false };
+  assert.equal(advancesCheckpoint(current, { ...current, cursor: "a" }, true), true);
+  assert.equal(advancesCheckpoint(current, { ...current, offset: 20 }, true), false);
+  assert.equal(advancesCheckpoint({ ...current, exhausted: true }, current, true), false);
+});

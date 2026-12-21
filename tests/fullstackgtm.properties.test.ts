@@ -10,6 +10,7 @@ import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { forcedToolCall } from "../engine/src/llm.ts";
 import { auditSnapshot, defaultPolicy } from "../engine/src/audit.ts";
+import { buildBulkUpdatePlan } from "../engine/src/bulkUpdate.ts";
 import { applyPatchPlan } from "../engine/src/connector.ts";
 import { scoreProspectAgainstIcp } from "../engine/src/icp.ts";
 import { signApproval, verifyApprovalDigests } from "../engine/src/integrity.ts";
@@ -226,10 +227,55 @@ test("approval signatures bind the plan, guards, filter, operation and override"
     assert.notEqual(digest, signApproval({ ...plan, id: `${value}-other` }, candidate, value, key));
     assert.notEqual(digest, signApproval({ ...plan, filter: undefined }, candidate, value, key));
     assert.notEqual(digest, signApproval({ ...plan, guards: undefined }, candidate, value, key));
-    assert.notEqual(digest, signApproval(plan, { ...candidate, afterValue: `${value} changed` }, value, key));
+    const changes: Partial<PatchOperation>[] = [
+      { sourceRuleOrPolicy: `draft:${value}` }, { evidenceIds: [value] }, { field: "stage" },
+      { beforeValue: `old-${value}` }, { afterValue: `${value} changed` }, { reason: value },
+      { preconditions: [{ field: "stage", expectedValue: value }] }, { forceArchiveDuplicate: true },
+    ];
+    for (const change of changes) {
+      assert.notEqual(digest, signApproval(plan, { ...candidate, ...change }, value, key));
+    }
     assert.notEqual(digest, signApproval(plan, { ...candidate, objectId: `deal-${value}` }, value, key));
     assert.notEqual(digest, signApproval(plan, candidate, `${value} changed`, key));
     assert.equal(verifyApprovalDigests(plan, [candidate.id], {}, tc.draw(gs.booleans()) ? {} : undefined).ok, false);
+  }, settings);
+});
+
+test("grouped updates tolerate only their own filter changes and preserve sibling CAS", async () => {
+  await hegel.testAsync(async (tc) => {
+    const source = snapshot();
+    const deal = { id: "d1", name: tc.draw(label), stage: "prospecting", amount: 100, ownerId: "u1", nextStep: tc.draw(label) };
+    source.deals.push(deal);
+    const first = tc.draw(gs.sampledFrom(["stage", "amount", "nextStep"] as const));
+    const other = first === "nextStep" ? "name" : tc.draw(gs.sampledFrom(["name", "nextStep"] as const));
+    const drift = tc.draw(gs.sampledFrom(["none", other, first, "ownerId", "read-failure"] as const));
+    const next = { stage: "qualified", amount: "5000", nextStep: "" };
+    const plan = buildBulkUpdatePlan(source, {
+      objectType: "deal", where: [`${first}=${deal[first]}`, `${other}=${deal[other]}`],
+      set: { [first]: next[first], ownerId: "u2" },
+    });
+    let wroteFirst = false;
+    const result = await applyPatchPlan({
+      provider: source.provider,
+      fetchSnapshot: async () => source,
+      readField: async (_, __, field) => {
+        if (wroteFirst && drift === "read-failure") throw new Error("Provider unavailable");
+        return Reflect.get(deal, field);
+      },
+      applyOperation: async (op) => {
+        const value = op.field === "amount" ? Number(op.afterValue) : op.afterValue || undefined;
+        Reflect.set(deal, op.field!, value);
+        if (op.field === first) {
+          wroteFirst = true;
+          if (drift !== "none" && drift !== "read-failure") Reflect.set(deal, drift, "external-edit");
+        }
+        return { operationId: op.id, status: "applied" };
+      },
+    }, plan, { approvedOperationIds: plan.operations.map(op => op.id) });
+    const second = drift === "none" ? "applied" : drift === "read-failure" ? "failed" : "conflict";
+    assert.deepEqual(result.results.map(r => r.status), ["applied", second]);
+    if (drift === "read-failure") assert.equal(result.status, "partial");
+    assert.equal(deal.ownerId, drift === "none" ? "u2" : drift === "ownerId" ? "external-edit" : "u1");
   }, settings);
 });
 

@@ -1,4 +1,5 @@
-import { chmodSync, closeSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync } from "node:fs";
+import { withFileLock } from "./fileLock.ts";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { credentialsDir, ensureSecureHomeDir, writeSecureFile } from "./credentials.ts";
@@ -136,60 +137,9 @@ export function createFilePlanStore(directory?: string): PlanStore {
     return stored;
   }
 
-  function recoverStaleLock(lockPath: string): void {
-    const original = lstatSync(lockPath);
-    if (!original.isFile()) return;
-    const { pid, createdAt } = JSON.parse(readSecureRegularFile(lockPath)) as { pid: number; createdAt: number };
-    if (!Number.isSafeInteger(pid) || pid <= 0 || !Number.isFinite(createdAt) || Date.now() - createdAt < 60_000) return;
-    try {
-      process.kill(pid, 0);
-      return;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH") return;
-    }
-    // Serialize reapers for this inode so a late reaper cannot unlink a fresh lock.
-    const recoveryPath = `${lockPath}.recovery-${original.ino}`;
-    const recovery = openSync(recoveryPath, "wx", 0o600);
-    try {
-      const current = lstatSync(lockPath);
-      if (current.dev === original.dev && current.ino === original.ino && current.birthtimeMs === original.birthtimeMs) {
-        unlinkSync(lockPath);
-      }
-    } finally {
-      closeSync(recovery);
-      unlinkSync(recoveryPath);
-    }
-  }
-
   function withPlanLock<T>(planId: string, action: () => T): T {
     ensurePlanDirectory();
-    const lockPath = `${pathFor(planId)}.lock`;
-    const candidate = `${lockPath}.${randomUUID()}`;
-    writeFileSync(candidate, JSON.stringify({ pid: process.pid, createdAt: Date.now() }), { flag: "wx", mode: 0o600 });
-    try {
-      try {
-        linkSync(candidate, lockPath);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        try {
-          recoverStaleLock(lockPath);
-          linkSync(candidate, lockPath);
-        } catch {
-          throw new Error(`Plan ${planId} is being updated by another process; retry after it finishes.`);
-        }
-      }
-    } finally {
-      unlinkSync(candidate);
-    }
-    try {
-      return action();
-    } finally {
-      try {
-        unlinkSync(lockPath);
-      } catch {
-        // Lock was already removed; never mask action()'s error.
-      }
-    }
+    return withFileLock(pathFor(planId), `Plan ${planId}`, action);
   }
 
   return {
@@ -254,17 +204,22 @@ export function createFilePlanStore(directory?: string): PlanStore {
           }
         }
         const explicitlyApproved = new Set(operationIds);
-        const retained = stored.approvedOperationIds.filter((id) => !explicitlyApproved.has(id));
-        if (!verifyApprovalDigests(stored.plan, retained, stored.valueOverrides, stored.approvalDigests).ok) {
-          throw new Error(`Existing approvals for plan ${planId} no longer verify. Review and explicitly re-approve those operations.`);
-        }
-        const approvedOperationIds = Array.from(
-          new Set([...stored.approvedOperationIds, ...operationIds]),
+        const previous = verifyApprovalDigests(
+          stored.plan, stored.approvedOperationIds, stored.valueOverrides, stored.approvalDigests,
         );
-        const mergedOverrides = { ...stored.valueOverrides, ...valueOverrides };
-        // Bind the approval to the operation content so apply can detect a
-        // post-approval edit. Recompute over ALL approved ops (a later approve
-        // call may add overrides that change an earlier op's resolved value).
+        if (!previous.ok && !stored.approvedOperationIds.every(id => explicitlyApproved.has(id)) &&
+            !stored.plan.operations.every(op => explicitlyApproved.has(op.id))) {
+          throw new Error(`Plan ${planId} has legacy or invalid approvals. Review and explicitly re-approve all previously approved operations with their values, or use plans approve ${planId} --operations all.`);
+        }
+        const approvedOperationIds = previous.ok
+          ? Array.from(new Set([...stored.approvedOperationIds, ...operationIds]))
+          : [...explicitlyApproved];
+        // Never carry unsigned values from a legacy or edited file into a new approval.
+        const signedIds = new Set(previous.ok ? stored.approvedOperationIds : []);
+        const signedOverrides = Object.fromEntries(
+          Object.entries(stored.valueOverrides).filter(([id]) => signedIds.has(id)),
+        );
+        const mergedOverrides = { ...signedOverrides, ...valueOverrides };
         const approvalDigests = computeApprovalDigests(
           stored.plan,
           approvedOperationIds,

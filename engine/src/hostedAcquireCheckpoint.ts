@@ -30,7 +30,7 @@ export type HostedCheckpointReadResult =
 export type HostedCheckpointWriteResult =
   | { status: "unpaired" }
   | { status: "saved"; record: HostedAcquireCheckpoint }
-  | { status: "conflict"; current: HostedAcquireCheckpoint | null }
+  | { status: "conflict"; current: HostedAcquireCheckpoint }
   | { status: "unavailable"; reason: string };
 
 type Options = { fetchImpl?: typeof fetch; timeoutMs?: number };
@@ -143,7 +143,8 @@ export async function writeHostedAcquireCheckpoint(
       const current = body && typeof body === "object"
         ? parseRecord((body as Record<string, unknown>).current)
         : null;
-      return { status: "conflict", current };
+      return current ? { status: "conflict", current }
+        : { status: "unavailable", reason: "hosted conflict omitted a valid checkpoint" };
     }
     if (!response.ok) return { status: "unavailable", reason: reasonFor(response.status) };
     const record = parseRecord(await response.json());

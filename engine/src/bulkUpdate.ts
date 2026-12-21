@@ -40,6 +40,7 @@
  * `account.ownerId`, `account.contactCount`; accounts get `contactCount`
  * and `openDealCount`.
  */
+import { normalizeForComparison } from "./connector.ts";
 import { recoverableFields } from "./dedupe.ts";
 import { normalizeDomain } from "./merge.ts";
 import { stableHash } from "./rules.ts";
@@ -420,11 +421,22 @@ export function eligibleIds(
   objectType: BulkUpdateOptions["objectType"],
   where: string[],
   today: string = systemToday(),
+  appliedFieldsByRecord?: ReadonlyMap<string, ReadonlyMap<string, unknown>>,
 ): Set<string> {
   const clauses = where.map(parseWhere);
   const views = buildViews(snapshot, objectType);
   return new Set(
-    views.filter(({ view }) => clauses.every((c) => matches(view, c, today))).map(({ record }) => String(record.id)),
+    views.filter(({ view, record }) => {
+      const written = appliedFieldsByRecord?.get(String(record.id));
+      // The first snapshot matched every clause. Only an unchanged write
+      // from this run can account for a clause that now fails.
+      if (written) {
+        for (const [field, value] of written) {
+          if (normalizeForComparison(view[field]) !== normalizeForComparison(value)) return false;
+        }
+      }
+      return clauses.every((c) => written?.has(c.field) || matches(view, c, today));
+    }).map(({ record }) => String(record.id)),
   );
 }
 
