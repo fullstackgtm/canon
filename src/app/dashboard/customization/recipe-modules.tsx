@@ -72,7 +72,7 @@ function ModuleDrafts() {
     if (!session.isActive() || busy) return;
     setBusy(true);
     try {
-      await session.run((client) => client.mutation(api.moduleDrafts.discard, { module: d.module, savedAt: d.savedAt }), () => { void viewerToast(session).success(`${d.title} draft discarded`); }, (e) => { void viewerToast(session).error(getErrorMessage(e)); });
+      await session.run((client) => client.mutation(api.moduleDrafts.discard, { draft: d.draft, savedAt: d.savedAt }), () => { void viewerToast(session).success(`${d.title} draft discarded`); }, (e) => { void viewerToast(session).error(getErrorMessage(e)); });
     } finally { setBusy(false); }
   }
   return (

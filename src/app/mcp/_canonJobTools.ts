@@ -17,13 +17,16 @@ import type { CanonTool, ToolRisk } from "./_canonTools.ts";
 
 type Ref = FunctionReference<"query" | "mutation" | "action", "public">;
 type ConvexStep = { kind: "query" | "mutation" | "action"; ref: Ref; args: string; fixed?: Record<string, unknown>; result?: (value: unknown) => unknown; risk: ToolRisk };
-type Step = { kind: "server"; args: string; risk: ToolRisk } | ConvexStep;
+/** `local`: answered by this server alone, from what it ships. */
+type LocalStep = { kind: "local"; args: string; risk: "read"; run: (args: Record<string, unknown>) => unknown };
+type Step = { kind: "server"; args: string; risk: ToolRisk } | LocalStep | ConvexStep;
 
 export const q = (ref: Ref, args = "{}"): ConvexStep => ({ kind: "query", risk: "read", ref, args });
 export const m = (ref: Ref, args = "{}"): ConvexStep => ({ kind: "mutation", risk: "write", ref, args });
 export const a = (ref: Ref, args = "{}", fixed?: Record<string, unknown>): ConvexStep => ({ kind: "action", risk: "write", ref, args, fixed });
 
 export const readAction = (ref: Ref, args = "{}"): ConvexStep => ({ kind: "action", ref, args, risk: "read" });
+export const local = (run: LocalStep["run"], args = "{}"): LocalStep => ({ kind: "local", args, risk: "read", run });
 export const dangerous = (step: ConvexStep): ConvexStep => ({ ...step, risk: "dangerous" });
 
 async function call(convex: ConvexHttpClient, step: Step, args: Record<string, unknown>, request?: Request) {
@@ -36,6 +39,7 @@ async function call(convex: ConvexHttpClient, step: Step, args: Record<string, u
     if (!response.ok) throw new Error(out.error ?? "Research request refused");
     return out;
   }
+  if (step.kind === "local") return step.run(args);
   if (step.kind === "query") return convex.query(step.ref as never, args as never);
   if (step.kind === "mutation") return convex.mutation(step.ref as never, args as never);
   const value = await convex.action(step.ref as never, args as never);
@@ -59,7 +63,7 @@ export function groupTool(name: string, summary: string, actions: Record<string,
     run: async (convex, input, request) => {
       const step = actions[String(input.action)];
       if (!step) throw new Error(`Unknown action ${String(input.action)}`);
-      return call(convex, step, { ...(input.args ?? {}) as Record<string, unknown>, ...(step.kind === "server" ? {} : step.fixed) }, request);
+      return call(convex, step, { ...(input.args ?? {}) as Record<string, unknown>, ...("fixed" in step ? step.fixed : {}) }, request);
     },
   };
 }

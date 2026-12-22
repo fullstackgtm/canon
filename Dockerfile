@@ -13,7 +13,8 @@ ARG NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
 ARG NEXT_PUBLIC_CLERK_SIGN_IN_URL=/sign-in
 ARG NEXT_PUBLIC_CLERK_SIGN_UP_URL=/sign-up
 ARG NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY
-RUN ./node_modules/.bin/next build
+# canon_module authoring_guide and starter read the module contract at run time (next.config.ts).
+RUN ./node_modules/.bin/next build && test -s .next/standalone/docs/modules.md
 
 FROM base AS runner
 ARG RELEASE_GIT_SHA

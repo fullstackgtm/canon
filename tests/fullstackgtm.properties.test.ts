@@ -27,6 +27,7 @@ import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/regist
 import { aggregateRowsInMemory, compileAggregateRequest, GROUPS_MAX } from "../convex/lib/objects/reportSpec.ts";
 
 import { matchingIcps, type Condition } from "../modules/kernel/automation.ts";
+import { partsOf } from "../src/lib/moduleAuthoring.ts";
 import { resolveProvider } from "../modules/kernel/interfaces.ts";
 
 const settings = { profile: "ci", testCases: Number(process.env.CANONCRM_HEGEL_CASES ?? 150), seed: 42 };
@@ -45,6 +46,16 @@ test("patch plan values accept only printable Convex keys through depth eight", 
     const valid = key.length > 0 && key.length <= 200 && key[0] !== "$" &&
       [...key].every(c => c.charCodeAt(0) >= 32 && c.charCodeAt(0) <= 126);
     assert.equal(boundedValue(value), valid && depth <= 8);
+  }, settings);
+});
+
+test("a guide topic's parts join back to its text, each within the limit", () => {
+  hegel.test((tc) => {
+    const lines = Array.from({ length: tc.draw(gs.integers({ minValue: 0, maxValue: 12 })) }, () => tc.draw(gs.sampledFrom(["", "", "```", "a", "- one two three", "## Heading"])));
+    const text = lines.join("\n"), max = tc.draw(gs.integers({ minValue: 1, maxValue: 30 }));
+    const parts = partsOf(text, max);
+    assert.equal(parts.join(""), text);
+    assert.ok(parts.length >= 1 && parts.every((p) => p.length <= max));
   }, settings);
 });
 

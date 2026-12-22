@@ -388,3 +388,17 @@ test("prospect highlight settings are an ungated workspace read with no argument
   await tool.run(f.client, args);
   assert.deepEqual(f.calls, [{kind: "query", name: "prospectResearch:highlightSettings", args: {}}]);
 });
+
+test("canon_module's guide gives every topic whole, and names the topics when asked for one it lacks", async () => {
+  const tool = canonTools.find((t) => t.name === "canon_module")!;
+  const guide = (args: Record<string, unknown>) => tool.run(null as never, { action: "authoring_guide", args }) as Promise<{ topics: Array<{ topic: string; parts: number }>; parts: number; text: string }>;
+  const { topics } = await guide({});
+  assert.ok(["collections", "ops", "server-code", "pages"].every((t) => topics.some((x) => x.topic === t)));
+  const doc = readFileSync("docs/modules.md", "utf8");
+  for (const { topic, parts } of topics) {
+    const texts = await Promise.all(Array.from({ length: parts }, (_, i) => guide({ topic, part: i + 1 })));
+    assert.ok(doc.includes(texts.map((p) => p.text).join("")), topic);
+  }
+  await assert.rejects(guide({ topic: "nothing" }), /The topics: .*server-code/);
+  await assert.rejects(guide({ topic: "ops", part: 9 }), /one part/);
+});
