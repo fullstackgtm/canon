@@ -12,7 +12,7 @@ import { action, internalQuery, mutation, query, type MutationCtx, type QueryCtx
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireCap } from "./lib";
-import { cleanPointOfView } from "./icps";
+import { cleanPointOfView, icpsForCaller } from "./icps";
 import { modelSettings } from "./lib/recipes";
 import { fieldSlugs, formatQuery, parseQuery, type IcpQuery } from "../modules/kernel/icpQuery";
 import { treeRequest, type TreeRows } from "./lib/icpTree";
@@ -65,10 +65,10 @@ export const list = query({
     const user = await getCurrentUser(ctx);
     if (!user) return null;
     const moduleOwned = !!(await interfaceOwner(ctx, user.orgId));
-    const icps = await readIcps(ctx, user.orgId), nodes = await readIcpNodes(ctx, user.orgId);
+    const icps = await icpsForCaller(ctx, user), nodes = await readIcpNodes(ctx, user.orgId);
     return {
       canEdit: !moduleOwned && isManager(user), canViewQuery: user.role === "admin", moduleOwned,
-      icps: icps.map((i) => ({ ...i, description: i.description ?? undefined, pointOfView: i.pointOfView ?? undefined, offer: i.offer ?? undefined, _id: i.key as Id<"icps">, _creationTime: i.createdAt, orgId: user.orgId })),
+      icps,
       nodes: nodes.map((n) => ({ ...n, role: n.role ?? undefined, pointOfView: n.pointOfView ?? undefined, offer: n.offer ?? undefined, _id: n.key as Id<"icpNodes">, _creationTime: n.createdAt, orgId: user.orgId, icpId: n.icp as Id<"icps">, parentId: n.parent as Id<"icpNodes"> | undefined })),
     };
   },

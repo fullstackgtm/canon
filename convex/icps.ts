@@ -30,6 +30,8 @@ import { modelSettings } from "./lib/recipes";
 import { assertLegacyIcpsWritable, interfaceOwner } from "./lib/modules/interfaceOwnership";
 import { systemScope } from "./lib/modules/scope";
 import { specToQuery } from "../modules/kernel/icpQuery";
+import { requireOffering, resolveIcpOfferings } from "./offerings";
+import { accessFor } from "./permissions";
 import { readIcps } from "./lib/icpsInterface";
 import { researchTree, type ResearchTreeNode } from "../modules/kernel/icpResearchTree";
 import { cleanResearchSpec, cleanSpecStrings } from "../modules/kernel/icpResearchSpec";
@@ -102,6 +104,14 @@ async function claimedSession(ctx: QueryCtx, orgId: Id<"organizations">) {
   return ctx.db.query("researchSessions").withIndex("by_claimedByOrgId", (q) => q.eq("claimedByOrgId", orgId)).order("desc").first();
 }
 
+export async function icpsForCaller(ctx: QueryCtx, user: Doc<"users">) {
+  const icps = await resolveIcpOfferings(ctx, user.orgId, await accessFor(ctx, user), await readIcps(ctx, user.orgId));
+  return icps.map((i) => ({
+    ...i, description: i.description ?? undefined, pointOfView: i.pointOfView ?? undefined, offer: i.offer ?? undefined,
+    _id: i.key as Id<"icps">, _creationTime: i.createdAt, orgId: user.orgId,
+  }));
+}
+
 /** The workspace's ICPs (default first), whether the caller may edit them, and a claimed research ICP not saved yet. */
 export const list = query({
   args: {},
@@ -109,7 +119,7 @@ export const list = query({
     const user = await getCurrentUser(ctx);
     if (!user) return null;
     const moduleOwned = !!(await interfaceOwner(ctx, user.orgId));
-    const icps = (await readIcps(ctx, user.orgId)).map((i) => ({ ...i, description: i.description ?? undefined, pointOfView: i.pointOfView ?? undefined, offer: i.offer ?? undefined, _id: i.key as Id<"icps">, _creationTime: i.createdAt, orgId: user.orgId }));
+    const icps = await icpsForCaller(ctx, user);
     const session = await claimedSession(ctx, user.orgId);
     const research = session?.icp && !icps.some((i) => i.source === "research" && i.sourceDomain === session.domain)
       ? { domain: session.domain, heuristic: session.icpSource === "heuristic" }
@@ -126,18 +136,33 @@ async function specOf(ctx: QueryCtx, orgId: Id<"organizations">, args: { spec?: 
 }
 
 export const create = mutation({
-  args: { name: v.string(), description: v.optional(v.string()), pointOfView: v.optional(v.string()), offer: v.optional(v.string()), spec: v.optional(icpSpecValidator), query: v.optional(v.string()), active: v.optional(v.boolean()) },
+  args: { name: v.string(), offeringId: v.optional(v.string()), description: v.optional(v.string()), pointOfView: v.optional(v.string()), offer: v.optional(v.string()), spec: v.optional(icpSpecValidator), query: v.optional(v.string()), active: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const user = await requireCap(ctx, "strategy.edit");
     const spec = await specOf(ctx, user.orgId, args);
     if (!spec) throw new ConvexError("Give the ICP's criteria: a spec or a query.");
-    return insertIcp(ctx, { orgId: user.orgId, name: args.name, description: args.description?.trim() || undefined, pointOfView: cleanPointOfView(args.pointOfView), offer: cleanPointOfView(args.offer), spec, active: args.active, source: "manual", createdBy: user._id });
+    const offeringId = args.offeringId === undefined ? undefined : await requireOffering(ctx, user, args.offeringId);
+    return insertIcp(ctx, { orgId: user.orgId, offeringId, name: args.name, description: args.description?.trim() || undefined, pointOfView: cleanPointOfView(args.pointOfView), offer: cleanPointOfView(args.offer), spec, active: args.active, source: "manual", createdBy: user._id });
+  },
+});
+
+// Copy the stored choice in place, including an archived or hidden one, without accepting its id from the caller.
+export const duplicate = mutation({
+  args: { icpId: v.id("icps") },
+  handler: async (ctx, { icpId }) => {
+    const user = await requireCap(ctx, "strategy.edit");
+    const icp = await owned(ctx, icpId, user.orgId);
+    return insertIcp(ctx, {
+      orgId: user.orgId, name: `${icp.name} (copy)`, spec: icp.spec, pointOfView: icp.pointOfView,
+      offer: icp.offer, offeringId: icp.offeringId, source: "manual", createdBy: user._id,
+    });
   },
 });
 
 export const update = mutation({
   args: {
     icpId: v.id("icps"),
+    offeringId: v.optional(v.union(v.string(), v.null())),
     name: v.optional(v.string()),
     description: v.optional(v.string()),
     pointOfView: v.optional(v.string()),
@@ -151,6 +176,7 @@ export const update = mutation({
     const args = { ...rest, spec: await specOf(ctx, user.orgId, { spec: rest.spec, query: text }) };
     const icp = await owned(ctx, args.icpId, user.orgId);
     const patch: Partial<Doc<"icps">> = { updatedAt: Date.now() };
+    if (args.offeringId !== undefined) patch.offeringId = args.offeringId === null ? undefined : await requireOffering(ctx, user, args.offeringId);
     if (args.name !== undefined) patch.name = cleanName(args.name);
     if (args.description !== undefined) patch.description = args.description.trim() || undefined;
     if (args.pointOfView !== undefined) patch.pointOfView = cleanPointOfView(args.pointOfView);

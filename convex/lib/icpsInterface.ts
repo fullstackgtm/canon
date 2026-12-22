@@ -15,7 +15,7 @@ import { installedModule, isEnabled, manifestOf } from "./modules/packages";
 const NODES_MAX = 75;
 
 export type IcpRow = {
-  key: string; name: string; description: string | null; spec: IcpSpec; query: string; active: boolean; isDefault: boolean;
+  key: string; name: string; description: string | null; spec: IcpSpec; query: string; active: boolean; isDefault: boolean; offeringId: Id<"canonEntities"> | null;
   sourceDomain?: string; gapCheck?: Doc<"icps">["gapCheck"]; source: Doc<"icps">["source"]; pointOfView: string | null; offer: string | null; createdAt: number; updatedAt: number;
 };
 export type IcpNodeRow = {
@@ -25,7 +25,7 @@ export type IcpNodeRow = {
 
 const icpRow = (i: Doc<"icps">): IcpRow => ({
   key: i._id, name: i.name, description: i.description ?? null, spec: i.spec, query: specToQuery(i.spec), active: i.active,
-  isDefault: i.isDefault, ...(i.sourceDomain ? { sourceDomain: i.sourceDomain } : {}), ...(i.gapCheck ? { gapCheck: i.gapCheck } : {}), source: i.source, pointOfView: i.pointOfView ?? null, offer: i.offer ?? null, createdAt: i.createdAt, updatedAt: i.updatedAt,
+  offeringId: i.offeringId ?? null, isDefault: i.isDefault, ...(i.sourceDomain ? { sourceDomain: i.sourceDomain } : {}), ...(i.gapCheck ? { gapCheck: i.gapCheck } : {}), source: i.source, pointOfView: i.pointOfView ?? null, offer: i.offer ?? null, createdAt: i.createdAt, updatedAt: i.updatedAt,
 });
 const nodeRow = (n: Doc<"icpNodes">): IcpNodeRow => ({
   key: n._id, icp: n.icpId, parent: n.parentId ?? null, kind: n.kind, name: n.name, query: n.query, role: n.role ?? null,
@@ -53,6 +53,7 @@ export async function readIcps(ctx: QueryCtx, orgId: Id<"organizations">): Promi
   if (rows && rows.length > MAX_ICPS) throw new ConvexError("This workspace exceeds the 25 ICP limit. Resolve the existing definitions before continuing.");
   return (rows ? rows.map(icpRow) : owned!.map((d): IcpRow => ({
     key: d.key, name: String(d.data.name), description: d.data.description as string ?? null, spec: d.data.spec as IcpSpec, query: String(d.data.query),
+    offeringId: d.data.offering as Id<"canonEntities"> ?? null,
     active: d.data.active === true, isDefault: d.data.isDefault === true, source: d.data.source as IcpRow["source"],
     pointOfView: d.data.pointOfView as string ?? null, offer: d.data.offer as string ?? null,
     createdAt: Number(d.data.createdAt ?? d.createdAt), updatedAt: d.updatedAt,
