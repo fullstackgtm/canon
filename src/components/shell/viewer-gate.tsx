@@ -2,6 +2,7 @@
 
 import { Suspense, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { CreateOrganization, OrganizationSwitcher, UserButton, useAuth, useClerk, useOrganization } from "@clerk/nextjs";
 import { useConvex, useConvexAuth } from "convex/react";
 import { observeConvexAuth } from "@/components/convex-auth-lifetime";
@@ -84,6 +85,21 @@ function ObservedViewer({ auth, children }: { auth: ViewerAuth; children: ReactN
   );
 }
 
+/** Someone let off the waitlist opens the workspace made from their research; anyone else names an empty one. */
+function FirstWorkspace() {
+  const router = useRouter();
+  const invitation = useOptionalQuery(api.researchSessions.myInvitation);
+  useEffect(() => {
+    if (invitation) router.replace(`/start/${invitation.token}/claim`);
+  }, [invitation, router]);
+  if (invitation === undefined || invitation) return <Loading />;
+  return (
+    <div className="flex h-dvh items-center justify-center bg-background p-4">
+      <CreateOrganization afterCreateOrganizationUrl="/dashboard" skipInvitationScreen />
+    </div>
+  );
+}
+
 function ClerkViewer({ children }: { children: ReactNode }) {
   const clerk = useClerk();
   const { isLoaded, isSignedIn, userId, sessionId, orgId } = useAuth();
@@ -95,13 +111,7 @@ function ClerkViewer({ children }: { children: ReactNode }) {
 
   if (!isLoaded || !orgLoaded) return <Loading />;
   if (!isSignedIn) return <Unavailable />;
-  if (!organization && !orgId) {
-    return (
-      <div className="flex h-dvh items-center justify-center bg-background p-4">
-        <CreateOrganization afterCreateOrganizationUrl="/dashboard" skipInvitationScreen />
-      </div>
-    );
-  }
+  if (!organization && !orgId) return isLoading ? <Loading /> : <FirstWorkspace />;
   if (isLoading) return <Loading />;
   if (!isAuthenticated || !auth || organization?.id !== orgId) return <Unavailable mode="clerk" />;
   return <ObservedViewer auth={auth}>{children}</ObservedViewer>;

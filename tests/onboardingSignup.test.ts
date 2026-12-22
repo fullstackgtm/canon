@@ -81,6 +81,7 @@ function load(entry: string, invited: boolean | Error, cookie?: string) {
     module: compiled,
     exports,
     URL,
+    URLSearchParams,
     Response,
     Headers,
     process: { env: { NODE_ENV: "production" } },
@@ -118,6 +119,24 @@ test("invited signup persists authorization across Clerk steps without reopening
       error instanceof Redirect &&
       error.location === `/api/lead-magnet/invite?token=${token}`,
   );
+  // An emailed Clerk invitation keeps its ticket through the cookie step, and an existing account signs in to the claim.
+  await assert.rejects(
+    load(entry, true).default({
+      searchParams: Promise.resolve({ research: token, __clerk_ticket: "ticket", __clerk_status: "sign_up" }),
+    }),
+    (error) =>
+      error instanceof Redirect &&
+      error.location === `/api/lead-magnet/invite?token=${token}&__clerk_ticket=ticket&__clerk_status=sign_up`,
+  );
+  await assert.rejects(
+    load(entry, true, token).default({
+      searchParams: Promise.resolve({ research: token, __clerk_ticket: "ticket", __clerk_status: "sign_in" }),
+    }),
+    (error) =>
+      error instanceof Redirect &&
+      error.location.startsWith("/sign-in?") &&
+      new URLSearchParams(error.location.split("?")[1]).get("redirect_url") === `/start/${token}/claim`,
+  );
   const continued = await load(entry, true, token).default({
     searchParams: Promise.resolve({}),
   });
@@ -149,9 +168,10 @@ test("the invitation entry route sets an HTTP-only scoped cookie only after vali
     403,
   );
   const response = await load(entry, true).GET(
-    new Request(`http://localhost/api/lead-magnet/invite?token=${token}`),
+    new Request(`http://localhost/api/lead-magnet/invite?token=${token}&__clerk_ticket=ticket`),
   );
   assert.equal(response.status, 303);
+  assert.equal(new URL(response.headers.get("location")!).searchParams.get("__clerk_ticket"), "ticket");
   const cookie = response.headers.get("set-cookie") ?? "";
   for (const part of ["HttpOnly", "Path=/sign-up", "SameSite=Lax", "Secure"])
     assert.ok(cookie.includes(part));
@@ -199,15 +219,17 @@ test("only the verified account can open or claim a hosted invitation", async ()
   const back = `/start/${token}/claim`;
   const landing = "/dashboard/accounts?segment=best";
   async function visit({
-    mode = "clerk", claimed = false, allowed = false, orgId = "org",
+    mode = "clerk", claimed = false, allowed = false, orgId = "org", search = "",
   }: {
     mode?: string;
     claimed?: boolean;
     allowed?: boolean | "pending";
     orgId?: string | null;
+    search?: string;
   }) {
-    let signedIn = true;
     const actions: string[] = [];
+    Object.assign(window, { location: { search }, history: { replaceState: (_state: null, _title: string, href: string) => actions.push(href) } });
+    let signedIn = true;
     const router = { replace: (href: string) => actions.push(href) };
     const claim = async () => {
       actions.push("claim");
@@ -234,7 +256,7 @@ test("only the verified account can open or claim a hosted invitation", async ()
         },
         useOrganizationList: () => ({
           isLoaded: true,
-          userMemberships: { data: [] },
+          userMemberships: { data: orgId ? [{ organization: { id: orgId, name: "Mine" } }] : [] },
           createOrganization: () => {
             actions.push("create");
             return { id: "new" };
@@ -262,6 +284,8 @@ test("only the verified account can open or claim a hosted invitation", async ()
     runInNewContext(source, {
       module: compiled,
       exports: compiled.exports,
+      window,
+      URLSearchParams,
       process: { env: { NODE_ENV: "production" } },
       require: (id: string) =>
         id.endsWith("_generated/api")
@@ -273,7 +297,8 @@ test("only the verified account can open or claim a hosted invitation", async ()
     const render = () => act(async () => root.render(createElement(compiled.exports.default)));
     try {
       await render();
-      if (allowed === false || !orgId) {
+      if (allowed === true && !claimed && orgId && !search) await act(async () => { element.querySelector("button")?.click(); });
+      if (allowed === false || (claimed && !orgId)) {
         assert.ok(element.querySelector(`a[href="/start/${token}"]`));
         await act(async () => { element.querySelector("button")?.click(); });
       }
@@ -289,8 +314,13 @@ test("only the verified account can open or claim a hosted invitation", async ()
   }
   for (const claimed of [false, true]) {
     assert.deepEqual(await visit({ claimed }), [back]);
-    assert.deepEqual(await visit({ claimed, allowed: true }), ["claim", landing]);
+    assert.deepEqual(await visit({ claimed, allowed: true, search: "?workspace=org" }), ["claim", landing]);
   }
+  // A shared workspace never receives the research without being chosen.
+  assert.deepEqual(await visit({ allowed: true }), ["create", "?workspace=new", "activate"]);
+  // A new person is never asked: their workspace is created and marked, and the page it remounts as claims.
+  assert.deepEqual(await visit({ allowed: true, orgId: null }), ["create", "?workspace=new", "activate"]);
+  assert.deepEqual(await visit({ allowed: true, orgId: "new", search: "?workspace=new" }), ["claim", landing]);
   assert.deepEqual(await visit({ claimed: true, allowed: "pending" }), []);
   assert.deepEqual(await visit({ claimed: true, allowed: true, orgId: null }), []);
   for (const mode of ["convex", "local"])

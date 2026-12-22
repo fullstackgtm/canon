@@ -4154,6 +4154,10 @@ export default defineSchema({
     email: v.string(),
     role: v.optional(v.string()),
     teamSize: v.optional(v.string()),
+    // Set by an operator's invite (operatorToolsResearch.ts); who may claim the research is the session's invitedEmail.
+    invitedAt: v.optional(v.number()),
+    inviteSentAt: v.optional(v.number()),
+    clerkInvitationId: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
   }).index("by_sessionId", ["sessionId"]).index("by_email", ["email"]),
