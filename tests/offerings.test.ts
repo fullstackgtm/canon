@@ -85,13 +85,14 @@ test("TAM uses a typed price, then the first offering’s visible price, then th
   const ctx = { db, auth: { getUserIdentity: async () => ({ subject: "editor" }) } };
   const get = async () => structuredClone(await tam.get!.handler(ctx, {}));
   const set = (seatPriceUsd: number | null) => tam.setSeatPrice!.handler(ctx, { seatPriceUsd });
-  const add = (name: string, startingPrice: number, status = "active") => db.insert("recordRows", {
-    orgId, object: "offering", lifecycle: { status }, streamId: `canonEntities:${name}`, title: name,
+  const add = (name: string, startingPrice: number, createdAt: number, status = "active") => db.insert("recordRows", {
+    orgId, object: "offering", lifecycle: { status }, createdAt, streamId: `canonEntities:${name}`, title: name,
     values: { name, active: false, pricingModel: "per_seat", startingPrice, billingPeriod: "month" },
   });
-  await add("Old", 400, "archived");
-  const first = await add("Atlas", 0);
-  await add("Plus", 2000);
+  await add("Old", 400, 1, "archived");
+  // A workspace import writes rows out of order: the older offering is first, not the one written first.
+  await add("Plus", 2000, 3);
+  const first = await add("Atlas", 0, 2);
   const plus = { id: "canonEntities:Plus", name: "Plus", seatPriceUsd: 240 };
   const placeholder = { seatPriceUsd: 100, source: "placeholder", isDefault: true, firstOffering: null, canEdit: true, offeringPrices: {} };
   assert.deepEqual(await get(), { ...placeholder, offeringPrices: { [plus.id]: plus } });
