@@ -123,6 +123,11 @@ test("contact column filters and sorting respect ownership and cannot probe a hi
   const page = await client.listContacts(ORG, { sort: { field: "fullName", descending: false }, limit: 1 });
   assert.equal(page.total, 1);
   assert.equal(page.rows[0].id, "sam");
+  // Counts by seniority would tell what a hidden title says.
+  assert.equal((await client.listContacts(ORG, { levels: true })).levels, undefined);
+  const reader = scopedRecordClient(await workspace(), [accessOf({ userId: AVERY, role: "rep", rules: [ownOnly[1]] })], async () => null);
+  const { levels, total } = await reader.listContacts(ORG, { levels: true, limit: 1 });
+  assert.equal(Object.values(levels!).reduce((n, c) => n + c, 0), total);
   await assert.rejects(client.listContacts(ORG, { sort: { field: "title", descending: true } }), /hidden/);
   await assert.rejects(client.listContacts(ORG, { column: { field: "title", contains: "", missing: true } }), /hidden/);
 });

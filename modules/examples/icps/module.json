@@ -3,7 +3,7 @@
   "catalog": "hidden",
   "visibility": "open",
   "id": "@canon/icps",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "title": "ICPs",
   "description": "Ideal customer profiles with guarded editing, website research, challenges and free staged fills.",
   "author": {
@@ -49,7 +49,7 @@
               "type": "string"
             },
             "optional": true,
-            "label": "Offer"
+            "label": "First-touch offer"
           },
           "createdAt": {
             "fieldType": {
@@ -347,6 +347,13 @@
               }
             },
             "optional": true
+          },
+          "offering": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": true,
+            "label": "Offering"
           }
         }
       },
@@ -3063,6 +3070,19 @@
       "isWon",
       "closeDate",
       "currency"
+    ],
+    "offerings": [
+      "name",
+      "summary",
+      "category",
+      "website",
+      "pricingModel",
+      "startingPrice",
+      "billingPeriod",
+      "competitors",
+      "first",
+      "archived",
+      "path"
     ]
   },
   "provides": {
@@ -3124,6 +3144,13 @@
             "nodes": "nodes",
             "market": true
           }
+        },
+        "offerings": {
+          "canon": "offerings.all",
+          "limit": 1000,
+          "args": {
+            "includeArchived": true
+          }
         }
       },
       "writes": [],
@@ -3139,6 +3166,10 @@
           {
             "label": "Kind",
             "value": "{$row.kind}"
+          },
+          {
+            "label": "{$objects.offering.label}",
+            "value": "{$row.offeringName}"
           },
           {
             "label": "State",
@@ -3195,6 +3226,10 @@
         "fields": {
           "canon": "research.fields",
           "limit": 100
+        },
+        "offerings": {
+          "canon": "offerings.all",
+          "limit": 1000
         }
       },
       "writes": [
@@ -3228,6 +3263,13 @@
             },
             "optional": true,
             "label": "Turn on now"
+          },
+          "offering": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": true,
+            "label": "Offering"
           }
         }
       }
@@ -3878,6 +3920,10 @@
         "fields": {
           "canon": "research.fields",
           "limit": 100
+        },
+        "offerings": {
+          "canon": "offerings.all",
+          "limit": 1000
         }
       },
       "writes": [
@@ -3925,8 +3971,24 @@
               "maxLength": 400
             },
             "optional": true,
-            "label": "We'll offer",
+            "label": "First-touch offer",
             "widget": "textarea"
+          },
+          "offering": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": true,
+            "label": "Offering",
+            "help": "Leave it out to keep the ICP's offering. An empty string follows the workspace's first one."
+          },
+          "offeringShown": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": true,
+            "label": "Offering shown",
+            "help": "Set by the page's form: the offering its picker started on. With this set, leaving out offering clears it."
           }
         }
       }
@@ -4045,7 +4107,7 @@
               "maxLength": 400
             },
             "optional": true,
-            "label": "We'll offer",
+            "label": "First-touch offer",
             "widget": "textarea"
           }
         }
@@ -5411,6 +5473,10 @@
         "markets": {
           "view": "markets.all",
           "limit": 50
+        },
+        "offerings": {
+          "canon": "offerings.all",
+          "limit": 1000
         }
       },
       "body": [
@@ -5428,7 +5494,18 @@
                 "query": "",
                 "active": false
               },
-              "toast": "ICP saved."
+              "toast": "ICP saved.",
+              "fields": [
+                {
+                  "field": "offering",
+                  "label": "{$objects.offering.label}",
+                  "help": "None means your first {$objects.offering.label}, the oldest one that isn't archived.",
+                  "options": {
+                    "from": "offerings",
+                    "label": "{$item.name}"
+                  }
+                }
+              ]
             },
             {
               "call": "deriveFromWebsite",
@@ -5449,6 +5526,147 @@
               "pdf": "Download PDF"
             }
           ]
+        },
+        {
+          "c": "prose",
+          "text": "What you sell comes first. Each ICP below is for one of these {$objects.offering.pluralLabel}."
+        },
+        {
+          "c": "table",
+          "from": "offerings",
+          "columns": [
+            {
+              "label": "{$objects.offering.label}",
+              "value": "{$row.name}",
+              "empty": "Untitled",
+              "link": {
+                "path": "path"
+              },
+              "tooltip": "{$row.website}"
+            },
+            {
+              "label": "What it is",
+              "value": "{$row.summary}",
+              "empty": "Not set",
+              "tooltip": "{$row.category}",
+              "cases": [
+                {
+                  "when": {
+                    "field": "summary",
+                    "set": false
+                  },
+                  "value": "{$row.category}"
+                }
+              ]
+            },
+            {
+              "label": "Pricing",
+              "value": "{$row.pricingModel}",
+              "cases": [
+                {
+                  "when": {
+                    "field": "pricingModel",
+                    "in": [
+                      "per_seat"
+                    ]
+                  },
+                  "value": "Per seat"
+                },
+                {
+                  "when": {
+                    "field": "pricingModel",
+                    "in": [
+                      "usage"
+                    ]
+                  },
+                  "value": "Usage-based"
+                },
+                {
+                  "when": {
+                    "field": "pricingModel",
+                    "in": [
+                      "flat"
+                    ]
+                  },
+                  "value": "Flat fee"
+                },
+                {
+                  "when": {
+                    "field": "pricingModel",
+                    "in": [
+                      "tiered"
+                    ]
+                  },
+                  "value": "Tiered plans"
+                },
+                {
+                  "when": {
+                    "field": "pricingModel",
+                    "in": [
+                      "quote"
+                    ]
+                  },
+                  "value": "Custom quote"
+                },
+                {
+                  "when": {
+                    "field": "pricingModel",
+                    "in": [
+                      "free"
+                    ]
+                  },
+                  "value": "Free"
+                }
+              ],
+              "empty": "Not set"
+            },
+            {
+              "label": "Starting price",
+              "value": "{$row.startingPrice|money}",
+              "cases": [
+                {
+                  "when": {
+                    "field": "startingPrice",
+                    "set": false
+                  },
+                  "value": "Not set"
+                },
+                {
+                  "when": {
+                    "field": "billingPeriod",
+                    "in": [
+                      "month"
+                    ]
+                  },
+                  "value": "{$row.startingPrice|money} monthly"
+                },
+                {
+                  "when": {
+                    "field": "billingPeriod",
+                    "in": [
+                      "year"
+                    ]
+                  },
+                  "value": "{$row.startingPrice|money} yearly"
+                },
+                {
+                  "when": {
+                    "field": "billingPeriod",
+                    "in": [
+                      "one_time"
+                    ]
+                  },
+                  "value": "{$row.startingPrice|money} one-time"
+                }
+              ]
+            },
+            {
+              "label": "Competitors",
+              "value": "{$row.competitors}",
+              "empty": "Not set"
+            }
+          ],
+          "empty": "No {$objects.offering.pluralLabel} to show. You can add one from the {$objects.offering.pluralLabel} page."
         },
         {
           "c": "prose",
@@ -5720,6 +5938,10 @@
               "value": "{$row.kind}"
             },
             {
+              "label": "{$objects.offering.label}",
+              "value": "{$row.offeringName}"
+            },
+            {
               "label": "State",
               "value": "{$row.state}"
             },
@@ -5904,6 +6126,9 @@
                 },
                 "expect": {
                   "row": "definitionVersion"
+                },
+                "offeringShown": {
+                  "row": "offering"
                 }
               },
               "initial": {
@@ -5915,6 +6140,9 @@
                 },
                 "offer": {
                   "row": "offer"
+                },
+                "offering": {
+                  "row": "offering"
                 }
               },
               "when": {
@@ -5922,7 +6150,20 @@
                 "in": [
                   "ICP"
                 ]
-              }
+              },
+              "fields": [
+                {
+                  "field": "offering",
+                  "label": "{$objects.offering.label}",
+                  "help": "{$row.offeringHelp}",
+                  "options": {
+                    "from": "tree",
+                    "list": "offeringChoices",
+                    "value": "id",
+                    "label": "{$item.name}"
+                  }
+                }
+              ]
             },
             {
               "call": "segmentMessage",
@@ -6193,7 +6434,7 @@
                 "value": "{$row.pointOfView}"
               },
               {
-                "label": "We'll offer",
+                "label": "First-touch offer",
                 "value": "{$row.offer}"
               },
               {

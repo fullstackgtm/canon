@@ -24,10 +24,12 @@ import { ConvexError } from "convex/values";
 import { fiscalMonth } from "../../../modules/kernel/pacing";
 import type { Doc, Id } from "../../_generated/dataModel";
 import type { QueryCtx } from "../../_generated/server";
-import { dealVisible } from "../../permissions";
+import { activeOfferings } from "../../offerings";
+import { fromStored } from "../objects/validators";
+import { dealVisible, recordVisible } from "../../permissions";
 import { canSee } from "../../audiences";
 import { withRole } from "../../lib";
-import { fieldLevel, isRestricted, narrowsReads, permissionOf, type Access } from "../access";
+import { may, withoutHidden, fieldLevel, isRestricted, narrowsReads, permissionOf, type Access } from "../access";
 import { stateForReader } from "../plays/state";
 import { mayReadText } from "../conversations/intake";
 import { runsRead } from "../runs";
@@ -56,6 +58,7 @@ const CUSTOM_DEALS_MAX = 500;
 const DEALS_SCANNED_MAX = 8000;
 /** The most users and memberships a member read looks through. */
 const MEMBERS_SCANNED_MAX = 2000;
+const OFFERINGS_SCANNED_MAX = 1000;
 
 /** A deal's granted fields, by the name a module reads them with (`ownerId` and `splits` are Canon's names). */
 const DEAL_FIELDS: Record<string, (d: Doc<"deals">, access: Access) => unknown> = {
@@ -246,6 +249,35 @@ export async function canonRead(ctx: QueryCtx, orgId: Id<"organizations">, acces
     const teams = await ctx.db.query("teamGroups").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).take(limit + 1);
     if (teams.length > limit) over("teams");
     return teams.map((t) => ({ id: t._id as string, createdAt: t.createdAt, ...Object.fromEntries(fields.map((f) => [f, TEAM_FIELDS[f](t)])) }));
+  }
+
+  if (read === "offerings.all") {
+    if (!may(access, "offering", "read")) return [];
+    const fields = manifest.reads?.offerings ?? [];
+    const rows = await activeOfferings(ctx, orgId, OFFERINGS_SCANNED_MAX + 1);
+    // The workspace chooses the default before the caller's visibility rules apply.
+    const first = rows[0]?.streamId;
+    if (args.includeArchived === true && rows.length <= OFFERINGS_SCANNED_MAX) {
+      const archived = await ctx.db.query("recordRows")
+        .withIndex("by_orgId_object_parentStreamId_lifecycleStatus", (q) =>
+          q.eq("orgId", orgId).eq("object", "offering").eq("parentStreamId", undefined).eq("lifecycle.status", "deleted"))
+        .take(OFFERINGS_SCANNED_MAX + 1 - rows.length);
+      rows.push(...archived);
+      rows.sort((a, b) => a._creationTime - b._creationTime);
+    }
+    if (rows.length > OFFERINGS_SCANNED_MAX) refuse(`${read} looks through at most ${OFFERINGS_SCANNED_MAX} offerings.`);
+    const visible: Record<string, unknown>[] = [];
+    for (const row of rows) {
+      const values = fromStored<Record<string, unknown>>(row.values);
+      if (!await recordVisible(ctx, access, { streamId: row.streamId, object: "offering", values })) continue;
+      if (visible.length >= limit) over("offerings you can see");
+      const allowed = withoutHidden(access, "offering", values);
+      const data: Record<string, unknown> = row.lifecycle.status === "deleted"
+        ? { archived: true, name: allowed.name }
+        : { ...allowed, archived: false, first: row.streamId === first, path: `/dashboard/records/offering/${row.streamId}` };
+      visible.push({ id: row.streamId, createdAt: row.createdAt, ...Object.fromEntries(fields.filter((f) => data[f] !== undefined).map((f) => [f, data[f]])) });
+    }
+    return visible;
   }
 
   if (read === "audiences.all") {

@@ -16,6 +16,7 @@ import type { ModuleScope, AppliedIntent } from "../convex/lib/modules/scope.ts"
 import type { CallOutput, ReadDoc } from "../modules/kernel/calls.ts";
 
 const plain = (v: unknown) => JSON.parse(JSON.stringify(v));
+const previous = JSON.parse(readFileSync("tests/fixtures/modules/icps-0.8.0.json", "utf8"));
 const manifest = JSON.parse(readFileSync("modules/examples/icps/module.json", "utf8"));
 const fit = { base: 10, industryRanks: [70, 50, 30], countryRanks: [20], bands: { central: 20, inside: 10, adjacent: 0 }, unlistedBand: 0, buyerLevels: ["cxo", "vp", "head", "director"] };
 const spec = { ...emptySpec(), market: { industries: ["software development"], countries: ["us"], employeeBands: [] } };
@@ -64,7 +65,8 @@ function workspace(extra: Record<string, Array<Record<string, unknown>>> = {}) {
   const command = async (call: string, args: Record<string, unknown>, fields: Array<Record<string, unknown>> = []) => {
     const scope = await moduleScope();
     const definitions = await scope.view("icps.all", {}) as ReadDoc[], nodes = await scope.view("nodes.all", {}) as ReadDoc[];
-    const result = await calls[call]({ now: 100, caller: { userId: "admin", role: "admin" }, args }, { definitions, nodes, fields });
+    const offerings = manifest.calls[call].reads.offerings ? (await scope.canonRows("offerings.all", {}, 1000)).map((row) => row.data) : [];
+    const result = await calls[call]({ now: 100, caller: { userId: "admin", role: "admin" }, args }, { definitions, nodes, fields, offerings });
     await transaction(async (ctx) => (await moduleScope(ctx)).apply(call, (result.intents ?? []) as AppliedIntent[]));
     return result;
   };
@@ -147,19 +149,57 @@ test("editing validates queries without a version change and preserves whole-tre
   assert.equal((w.doc(copyKey).data as Record<string, unknown>).isDefault, true);
 });
 
+test("only visible current offerings can be chosen, and message edits preserve archived links without invalidating fit", async () => {
+  const record = (id: string, status = "active", orgId = "org") => ({
+    _id: id, streamId: id, object: "offering", orgId, createdAt: 1, lifecycle: { status }, values: { name: id },
+  });
+  const w = workspace({ recordRows: [record("first"), record("second"), record("old", "deleted"), record("foreign", "active", "elsewhere")] });
+  await w.cutOver();
+  const edit = (expect: number, offering?: string, offeringShown?: string) => w.command("icpMessage", { key: root._id, expect, description: "Updated", offering, offeringShown });
+  const saved = (key = root._id) => (w.doc(key).data as Record<string, unknown>).offering;
+  for (const id of ["unreadable", "old", "foreign"]) {
+    await assert.rejects(w.command("create", { name: "Invalid", offering: id }));
+    await assert.rejects(edit(1, id));
+  }
+  const revision = w.db.rows("fitReconciliations")[0].revision;
+  w.scheduled.length = 0;
+  await edit(1, "second");
+  assert.equal(saved(), "second");
+  await edit(2, undefined, "second");
+  assert.equal(saved(), undefined);
+  await edit(3, "second");
+  // Archived while the form was open, then opened archived and restored before the save: neither edit chose another.
+  await w.db.patch("second", { lifecycle: { status: "deleted", at: 2 } });
+  await edit(4, "second", "second");
+  await w.db.patch("second", { lifecycle: { status: "active" } });
+  await edit(5, undefined, "");
+  assert.equal(saved(), "second");
+  assert.deepEqual([w.scheduled.length, w.db.rows("fitReconciliations")[0].revision], [0, revision]);
+  const copy = await w.command("duplicate", { key: root._id, expect: 6 });
+  assert.equal(saved((copy.value as { key: string }).key), "second");
+});
+
 test("a table row action submits the definition version rather than a loaded row's metadata version", async () => {
   const w = workspace(); await w.cutOver();
   const scope = await w.moduleScope();
   const definitions = await scope.view("icps.all", {}) as ReadDoc[], nodes = await scope.view("nodes.all", {}) as ReadDoc[];
   const context = { now: 100, caller: { userId: "admin", role: "admin" as const }, args: {} };
-  const out = await calls.tree(context, { definitions, nodes, counts: { nodes: [...definitions, ...nodes].map((d) => ({ key: d.key, accounts: 1, people: 0 })), overlaps: [] } });
+  const counts = { nodes: [...definitions, ...nodes].map((d) => ({ key: d.key, accounts: 1, people: 0 })), overlaps: [] };
+  const out = await calls.tree(context, { definitions, nodes, counts });
   const row = rowsOfValue(out.value, "rows").find((r) => r.key === root._id)!;
   const action = manifest.pages[0].body.find((n: { c: string; from?: string }) => n.c === "table" && n.from === "tree").rowActions.find((a: { call: string }) => a.call === "icpMessage");
   const args = formArguments(action.args as Record<string, { row: string }>, (e) => valueAt(row, e.row));
-  assert.deepEqual(args, { key: root._id, expect: 1 });
+  assert.deepEqual(args, { key: root._id, expect: 1, offeringShown: "" });
   const edited = await calls.icpMessage({ ...context, args: { ...args, description: "From the table" } }, { definitions, nodes, fields: [] });
   await w.transaction(async (ctx) => (await w.moduleScope(ctx)).apply("icpMessage", (edited.intents ?? []) as AppliedIntent[]));
   assert.equal((w.doc(root._id).data as Record<string, unknown>).description, "From the table");
+  // The picker opens on the row's offering, so its choices come from the same read: one from another read can lack it.
+  const { options } = action.fields.find((f: { field: string }) => f.field === "offering");
+  const named = definitions.map((d) => ({ ...d, data: { ...d.data, offering: "second" } }));
+  const offerings = [["first", false], ["second", false], ["old", true]].map(([id, archived]) => ({ id, name: id, first: id === "first", archived }));
+  const read = { tree: (await calls.tree(context, { definitions: named, nodes, counts, offerings })).value };
+  assert.equal(rowsOfValue(read.tree, "rows").find((r) => r.key === root._id)!.data.offering, "second");
+  assert.deepEqual(rowsOfValue(read[options.from as "tree"], options.list).map((c) => valueAt(c, options.value)), ["first", "second"]);
 });
 
 test("message dialogs replace their fields, so omitted empty controls clear saved values", async () => {
@@ -402,12 +442,26 @@ test("native Accounts and Fill links preserve exact active root keys within the 
   }
 });
 
+test("the 0.8 upgrade adds only an optional offering and its read grant to stored data and interfaces", () => {
+  const plan = planUpgrade(previous, defaultSlots(previous), manifest);
+  assert.deepEqual([plan.problems, plan.dropped, plan.migrated, plan.reindexed], [[], [], [], []]);
+  assert.deepEqual(plan.rechecked, ["icps"]);
+  assert.deepEqual(plan.newReads, manifest.reads.offerings.map((field: string) => `offerings.${field}`));
+  assert.deepEqual(manifest.provides, previous.provides);
+  const collections = structuredClone(manifest.collections);
+  const fields = collections.icps.schema.value;
+  assert.equal(fields.offering.optional, true);
+  delete fields.offering;
+  fields.offer.label = previous.collections.icps.schema.value.offer.label;
+  assert.deepEqual(collections, previous.collections);
+});
+
 test("the 0.5 upgrade leaves frozen interfaces, existing docs and authority unchanged", () => {
   const prior = JSON.parse(readFileSync("tests/fixtures/modules/icps-0.5.0.json", "utf8"));
   const plan = planUpgrade(prior, defaultSlots(prior), manifest, prior.version);
   assert.deepEqual(plan.problems, []);
   assert.deepEqual(manifest.provides, prior.provides);
-  for (const collection of Object.keys(prior.collections)) assert.deepEqual(manifest.collections[collection], prior.collections[collection]);
+  for (const collection of Object.keys(prior.collections)) assert.deepEqual(previous.collections[collection], prior.collections[collection]);
   for (const name of ["editToken", "messageField"]) assert.deepEqual([manifest.calls[name].capability, manifest.calls[name].roles, manifest.calls[name].writes], ["strategy.edit", prior.calls.rename.roles, ["icps", "nodes"]]);
   for (const mutate of [
     (m: typeof manifest) => { m.pages[0].body.find((n: { c: string }) => n.c === "recordEditor").change.call = "missing"; },

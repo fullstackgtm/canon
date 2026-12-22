@@ -1,6 +1,6 @@
 # ICP editing and ownership
 
-`@canon/icps` 0.7.0 is source for the opt-in From Canon module. Every member reads its tree,
+`@canon/icps` 0.9.0 is source for the opt-in From Canon module. Every member reads its tree,
 map, and focus. The existing `strategy.edit` capability admits editing,
 including custom roles. Installation keeps Canon's legacy tables authoritative.
 The module is read-only until an explicit ownership cutover. This I5 source
@@ -12,7 +12,15 @@ doc's `key` must be its existing ICP or node id. `nodes.icp` and `nodes.parent`
 hold those unchanged string keys. Omit absent optional fields rather than storing
 null. Copy legacy `createdAt` into `data.createdAt` to preserve creation order.
 
-The table orders the default ICP first, then creation time, and walks each tree
+**What you sell** lists the caller's unarchived offerings independently of tree counts.
+New ICP and Edit message let editors choose one. The optional `offering` stores its
+stream id outside both v1 interfaces. With no choice, the ICP uses the workspace's
+oldest unarchived offering, even if its Active box is clear. A hidden offering
+leaves the cell blank. An archived choice stays marked until replaced.
+Changing the offering leaves fit and gap checks alone. Upgrading from 0.8.0
+requires approval for `reads.offerings`.
+
+The tree table orders the default ICP first, then creation time, and walks each tree
 in child creation order. It shows each definition's current gate counts even
 when the definition is off. This is a read preview, not a claim that an off ICP
 owns fit memberships. A persona's people count can exceed its account count.
@@ -24,6 +32,7 @@ The typed read plan is:
 
 ```json
 {
+  "offerings": { "canon": "offerings.all", "limit": 1000, "args": { "includeArchived": true } },
   "definitions": { "view": "icps.all", "limit": 25 },
   "nodes": { "view": "nodes.all", "limit": 75 },
   "counts": { "icpTree": { "icps": "definitions", "nodes": "nodes", "market": true } }

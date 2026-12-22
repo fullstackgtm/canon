@@ -24,6 +24,12 @@ const LEVEL: Record<string, string> = {
 
 /** How senior a title reads, from 1 (no level found) to 5 (C-level, founder, owner). */
 export const seniorityRank = (title: string | undefined) => RANK[seniorityOf(title)] ?? 1;
+/** How many people are at each rank, by `seniorityRank`, from counts per level (records.listContacts `levels`). */
+export function countsByRank(levels: Readonly<Record<string, number>>): Record<number, number> {
+  const out: Record<number, number> = {};
+  for (const [level, n] of Object.entries(levels)) { const rank = RANK[level] ?? 1; out[rank] = (out[rank] ?? 0) + n; }
+  return out;
+}
 /** The level a title names ("VP", "Director"), or "" when it names none. */
 export const seniorityLabel = (title: string | undefined) => LEVEL[seniorityOf(title)] ?? "";
 

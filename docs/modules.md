@@ -1044,6 +1044,7 @@ reclamation. This change does not add an orphan cleanup sweep.
   | `activities.forDeals` | `ids` (deals, at most 500), `since?` (ms) | The existing timeline read, with caller-scoped activity dates, source ids, notes and recorded-call content through `reads.activities` (`at`, `date`, `subject`, `text`, `transcript`). It refuses overflow. Email and LinkedIn conversation text is not available through this read. |
   | `observations.forPeople` | `people` (at most 500), `since?`, `until?` (ms), `types?` (`email`, `linkedin`, `room`, `hot_lead`) | what each person the caller sees did, oldest first: a row per touch with the granted `observations` fields (`personId`, `at`, `channel`, `event`, `direction`). Never what was said: no subject, body or reply. A bounce, an auto-reply and a Gmail hot lead (its received email counts) are none; a deal room visit counts only once the visitor was verified as the person. Reads each person's 500 newest observations recorded since `since`. |
   | `activities.forCompanies` | `ids` (companies, at most 500), `since`? (ms) | the same, about those companies |
+  | `offerings.all` (preview) | `includeArchived?` (boolean) | visible offerings in creation order, excluding archived ones by default |
   | `audiences.all` | | the Canon audiences the caller sees, as the Audiences page shows them |
   | `audiences.snapshot` | `audience` (an audience's id) | one record: the audience's people frozen now (see "Audiences") |
   | `audiences.members` | `snapshot`, `page` (from 0) | one page of 500 people of a snapshot, as people records |
@@ -1057,6 +1058,12 @@ reclamation. This change does not add an orphan cleanup sweep.
   | `runs.cli` | `run` | one CLI run with its `findings`, `events` and `crm` |
   | `runs.artifact` | `artifact` | one retained evidence or lead run with its `document` |
   | `facts.forRecords` (preview) | `object` (`deals`, `companies` or `people`), `ids` (at most 100), `attributes?`, `receipts?` (0 to 20) | each record's fields from the fact ledger, as the caller sees them. Needs the manifest's `facts`, not `reads`. See "Facts". |
+
+  `reads.offerings` grants `name`, `summary`, `category`, `website`, `pricingModel`, `startingPrice` (in cents),
+  `billingPeriod`, `competitors`, `path` (the record page), `archived` and `first`. A role's hidden fields are omitted.
+  Only the workspace's oldest unarchived offering has `first: true`, regardless of its Active checkbox.
+  If the caller cannot see it, no row is first. Archived rows have only `id`, `createdAt` and the granted
+  `name` and `archived`. The read refuses above 1,000 rows scanned or the requested limit of visible rows.
 
   A granted deal `products` field returns the distinct line-item names in line order when the deal has line items.
   With none, or when the caller cannot read line-item names, it returns the deal's stored product list.
@@ -1808,7 +1815,7 @@ deal company names, cannot bind live. A table uses the same `from` and
 `createdAt`, and its granted fields. More rows than `limit` refuses the read.
 List arguments read comma-separated URL parameters.
 
-`research.fields`, `research.runs` and `research.traces` can bind live.
+`offerings.all`, `research.fields`, `research.runs` and `research.traces` can bind live.
 Run samples and traces use the platform CP14 projection: the owner, starter,
 or a viewer whose role narrows no reads can see record details. Other viewers
 receive counters with no sample or traces. A selected run must belong to both
@@ -3973,7 +3980,7 @@ return { intents: [{ op: "propose", operation: "facts.propose", reason: "From th
 A read marked **preview** in `CANON_READS` (`stability: "preview"`, with the date it shipped in `since`) works and is
 supported, but its arguments and rows may still change before it is marked stable. A change to a preview read ships
 with a note here; a stable read changes only by adding. `facts.forRecords` is preview since 2026-11-09, and
-`companies.updatedSince` and `people.updatedSince` since 2026-11-10. On 2026-11-10 `facts.forRecords` added each
+`companies.updatedSince` and `people.updatedSince` since 2026-11-10. `offerings.all` is preview since 2026-12-21. On 2026-11-10 `facts.forRecords` added each
 field's `held` and `crm` (see "Facts"); nothing it returned before changed. A proposal
 operation is marked the same way in `PROPOSAL_OPERATIONS`: `facts.propose` is preview since 2026-11-09.
 
@@ -4194,7 +4201,7 @@ the existing shared market cache, using the same `icpMarketFilter` and `sizeBand
 provider-searchable part of the root spec, not its full gated membership. Segments and personas receive no market
 estimate. The organization, user and grant checks still guard the entire read; hidden criteria refuse it in full.
 
-`@canon/icps` 0.2.0 is the read-only map and focus example. Its docs retain legacy keys; installing it does not copy or take
+`@canon/icps` 0.9.0 lists offerings above the tree and map. Its docs retain legacy keys. Installing it does not copy or take
 ownership of Canon's definitions. Page text can use `{$objects.account.pluralLabel}` or another native or custom
 object's `label` or `pluralLabel` to follow workspace names. `objects` is reserved as a page binding name.
 

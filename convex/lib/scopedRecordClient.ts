@@ -228,7 +228,10 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
       refuse("contact", [req.column?.field, req.sort?.field, ...(req.filter?.q ? ["fullName", "title", "email"] : [])]);
       if ((req.filter?.accountId || req.filter?.accountIds?.length) && hidden("contact").has("accountId")) return { rows: [], nextCursor: null, total: 0 };
       const scope = await legacyScope(base, accesses, "contact");
-      const page = await base.listContacts(ws, scope ? { ...req, filter: { ...req.filter, scope } } : req);
+      // Counts by seniority would tell what hidden titles say.
+      const { levels, ...plain } = req;
+      const asked = levels && !hidden("contact").has("title") ? req : plain;
+      const page = await base.listContacts(ws, scope ? { ...asked, filter: { ...asked.filter, scope } } : asked);
       return { ...page, rows: page.rows.map((r) => stripLegacy("contact", r)) };
     },
     async countSegment(ws, filter) {

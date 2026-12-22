@@ -1122,7 +1122,7 @@ var pathId = (p) => `${p.has === void 0 ? "own" : `has${p.has}`}-${p.index}`;
 var addId = (a) => `${a.where.newHas ? `new${a.where.newHas.neg ? "Not" : "Has"}` : a.where.has !== void 0 ? `has${a.where.has}` : "own"}-${a.clause.neg ? "not-" : ""}${a.clause.key === "field" ? `field-${a.clause.slug}` : a.clause.key}`;
 function editorValue(kind, text, fields, data) {
   const parsed = parseQuery(text, kind);
-  const labels = { pointOfView: ["We believe", "What surprises them about their own problem"], offer: ["We'll offer", "One free thing a first email can send"], role: ["Role", "Champion, economic buyer…"] };
+  const labels = { pointOfView: ["We believe", "What surprises them about their own problem"], offer: ["First-touch offer", "One free thing a first email can send"], role: ["Role", "Champion, economic buyer…"] };
   const keys2 = kind === "icp" ? ["pointOfView", "offer"] : kind === "segment" ? ["pointOfView"] : ["offer", "role"];
   return {
     parts: parsed.errors.length ? ["Some saved conditions need review."] : sentence(kind, parsed.query, fields).map((p) => typeof p === "string" ? p : { id: pathId(p.path), text: p.text, negative: p.clause.neg || p.path.has !== void 0 && parsed.query.has[p.path.has].neg, control: control(p.clause, fields) }),
@@ -1905,6 +1905,7 @@ function edit(command) {
       return key2;
     };
     const a = ctx.args, row = all.find((d) => d.key === a.key);
+    const available = (id) => reads.offerings.some((o) => o.id === id && !o.archived);
     const collection = row && rootKeys.has(row.key) ? "icps" : "nodes";
     const kind = collection === "icps" ? "icp" : row?.data.kind;
     if (command !== "create" && (!row || row.version !== a.expect)) throw new Error("This definition changed. Reload and try again.");
@@ -1918,11 +1919,14 @@ function edit(command) {
     };
     const tree = () => all.map((d) => ({ id: d.key, parent: rootKeys.has(d.key) ? null : String(d.data.parent ?? d.data.icp), kind: rootKeys.has(d.key) ? "icp" : d.data.kind }));
     let key = row?.key;
+    if ((command === "create" || command === "icpMessage") && a.offering && a.offering !== row?.data.offering && !available(a.offering)) {
+      throw new Error("Choose an available offering.");
+    }
     switch (command) {
       case "create": {
         const q = queryOf(String(a.query ?? ""), "icp", fields);
         key = newKey();
-        put("icps", key, { name: nameOf(a.name), query: q.text, spec: q.spec, active: definitions.length === 0 || a.active === true, isDefault: definitions.length === 0, source: "manual", createdAt: ctx.now });
+        put("icps", key, { name: nameOf(a.name), ...a.offering ? { offering: a.offering } : {}, query: q.text, spec: q.spec, active: definitions.length === 0 || a.active === true, isDefault: definitions.length === 0, source: "manual", createdAt: ctx.now });
         break;
       }
       case "rename":
@@ -1954,6 +1958,10 @@ function edit(command) {
           const text = messageOf(a[f], f === "role" ? 40 : f === "description" ? 2e3 : 400);
           if (text) data[f] = text;
           else unset.push(f);
+        }
+        if (kind === "icp") {
+          if (a.offering) data.offering = a.offering;
+          else if (a.offering === "" || a.offeringShown) unset.push("offering");
         }
         patch2(row, data, unset);
         break;
@@ -2057,6 +2065,8 @@ var calls = {
     const nodes = [...reads.nodes].sort((a, b) => Number(a.data.createdAt ?? a.createdAt) - Number(b.data.createdAt ?? b.createdAt));
     const counts = reads.counts;
     const fields = accountFields(reads.fields ?? []);
+    const offerings = reads.offerings ?? [];
+    const first = offerings.find((o) => o.first);
     const graph = [...definitions.map((d) => ({ id: d.key, parent: null, kind: "icp" })), ...nodes.map((d) => ({ id: d.key, parent: String(d.data.parent || d.data.icp), kind: d.data.kind }))];
     const byKey = new Map(counts.nodes.map((n) => [n.key, n]));
     const names = new Map([...definitions, ...nodes].map((d) => [d.key, String(d.data.name)]));
@@ -2089,7 +2099,11 @@ var calls = {
       });
       const addChoices = kind !== "persona" && depth < 4 ? [{ value: "segment", label: "+ Add segment" }, { value: "persona", label: "+ Add persona" }] : [];
       const moveTargets = root ? [] : graph.filter((g) => treeMoveError(graph, d.key, g.id) === null).map((g) => ({ value: g.id, label: names.get(g.id) }));
+      const offering = root ? d.data.offering ? offerings.find((o) => o.id === d.data.offering) : first : void 0;
       rows.push({
+        offeringName: offering ? `${offering.name || "Untitled"}${offering.archived ? " (archived)" : ""}` : "",
+        offering: d.data.offering && offering && !offering.archived ? offering.id : "",
+        offeringHelp: offering?.archived ? "Leave this as None to keep the archived one, or pick a replacement." : "None means your first one, the oldest that isn't archived.",
         key: d.key,
         parent: root ? null : d.data.parent || d.data.icp,
         label: d.data.name,
@@ -2130,7 +2144,8 @@ var calls = {
     };
     for (const d of definitions) row(d, 0, d.data.active === true, true);
     if (rows.length !== definitions.length + nodes.length) throw new Error("Some ICP nodes have no readable parent");
-    return { value: { rows, sets, editOptions: editorOptions(fields), parentsByIcp: rows.map((r) => ({ key: r.key, options: r.moveTargets })), overlaps: counts.overlaps.map((o) => ({ a: o.a, b: o.b, count: o.accounts })) } };
+    const offeringChoices = offerings.filter((o) => !o.archived).map((o) => ({ id: o.id, name: o.name || "Untitled" }));
+    return { value: { rows, sets, offeringChoices, editOptions: editorOptions(fields), parentsByIcp: rows.map((r) => ({ key: r.key, options: r.moveTargets })), overlaps: counts.overlaps.map((o) => ({ a: o.a, b: o.b, count: o.accounts })) } };
   }
 };
 export {

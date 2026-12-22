@@ -7,6 +7,7 @@ import type {
 import { all, compact, lit, one, type Params } from "./db.ts";
 import { NONE, REGION_OF_COUNTRY, SIZE_BANDS } from "./core/kernel/dimensions.ts";
 import { industryFilterKeys, industryFilterSql, industryKey, industryKeySql } from "./core/kernel/industries.ts";
+import { SENIORITY, classifyTitleSql } from "./core/kernel/titles.ts";
 import { HttpError } from "./errors.ts";
 import { LEGACY_CSV_WRITE_BATCH, csvCompanyBatchIds, type CsvCompanyLookup, type CsvCompanyReply } from "./csvCompanyContacts.ts";
 import { accountSql } from "./icpTree.ts";
@@ -156,7 +157,11 @@ export async function listContacts(ws: Workspace, body: ListContactsBody): Promi
     const rows = await all(c, `SELECT ${CONTACT_COLS} FROM contacts ${where} ORDER BY ${order}, id ASC LIMIT ${limit} OFFSET ${offset}`, params);
     const total = Number((await one(c, `SELECT count(*) AS n FROM contacts ${where}`, params))!.n);
     const next = offset + rows.length;
+    const levels = body.levels
+      ? await all(c, `SELECT coalesce(${classifyTitleSql(SENIORITY, "lower(title)")}, '${NONE}') AS level, count(*) AS n FROM contacts ${where} GROUP BY 1`, params)
+      : null;
     return {
+      ...(levels ? { levels: Object.fromEntries(levels.map((r) => [String(r.level), Number(r.n)])) } : {}),
       rows: rows.map(toContact),
       nextCursor: rows.length === limit && next < total ? encodeCursor(next) : null,
       total,

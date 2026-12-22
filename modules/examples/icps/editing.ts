@@ -46,6 +46,8 @@ function queryOf(text: string, kind: NodeKind, fields: Array<Record<string, unkn
 const nameOf = (value: unknown) => { const name = String(value ?? "").trim(); if (!name || name.length > 80) throw new Error("Give a name of 1 to 80 characters."); return name; };
 const messageOf = (v: unknown, max: number) => { const text = String(v ?? "").trim(); if (text.length > max) throw new Error(`Keep this message within ${max} characters.`); return text; };
 
+export type Offering = { id: string; name?: string; first?: boolean; archived: boolean };
+
 function edit(command: string): CallFunctions[string] {
   return (ctx: CallContext, reads: Record<string, ReadValue>): CallOutput => {
     const definitions = reads.definitions as ReadDoc[], nodes = reads.nodes as ReadDoc[];
@@ -55,6 +57,7 @@ function edit(command: string): CallFunctions[string] {
     let sequence = 0;
     const newKey = () => { let key: string; do { key = `icp-${ctx.now.toString(36)}-${ctx.caller.userId}-${sequence++}`; } while (taken.has(key)); taken.add(key); return key; };
     const a = ctx.args, row = all.find((d) => d.key === a.key);
+    const available = (id: unknown) => (reads.offerings as Offering[]).some((o) => o.id === id && !o.archived);
     const collection = row && rootKeys.has(row.key) ? "icps" : "nodes";
     const kind: NodeKind = collection === "icps" ? "icp" : row?.data.kind as NodeKind;
     if (command !== "create" && (!row || row.version !== a.expect)) throw new Error("This definition changed. Reload and try again.");
@@ -65,11 +68,14 @@ function edit(command: string): CallFunctions[string] {
     const put = (collection: string, key: string, data: Record<string, unknown>) => { expect.push({ collection, key, version: null }); intents.push({ op: "put", collection, key, data }); };
     const tree = () => all.map((d) => ({ id: d.key, parent: rootKeys.has(d.key) ? null : String(d.data.parent ?? d.data.icp), kind: rootKeys.has(d.key) ? "icp" as const : d.data.kind as "segment" | "persona" }));
     let key = row?.key;
+    if ((command === "create" || command === "icpMessage") && a.offering && a.offering !== row?.data.offering && !available(a.offering)) {
+      throw new Error("Choose an available offering.");
+    }
     switch (command) {
       case "create": {
         const q = queryOf(String(a.query ?? ""), "icp", fields);
         key = newKey();
-        put("icps", key, { name: nameOf(a.name), query: q.text, spec: q.spec, active: definitions.length === 0 || a.active === true, isDefault: definitions.length === 0, source: "manual", createdAt: ctx.now });
+        put("icps", key, { name: nameOf(a.name), ...(a.offering ? { offering: a.offering } : {}), query: q.text, spec: q.spec, active: definitions.length === 0 || a.active === true, isDefault: definitions.length === 0, source: "manual", createdAt: ctx.now });
         break;
       }
       case "rename": patch(row!, { name: nameOf(a.name) }); break;
@@ -94,6 +100,11 @@ function edit(command: string): CallFunctions[string] {
         for (const f of fields[kind]) {
           const text = messageOf(a[f], f === "role" ? 40 : f === "description" ? 2000 : 400);
           if (text) data[f] = text; else unset.push(f);
+        }
+        if (kind === "icp") {
+          if (a.offering) data.offering = a.offering;
+          // A form omits the choice when it reads None. Only a choice it showed was cleared: an archived or unreadable one stays.
+          else if (a.offering === "" || a.offeringShown) unset.push("offering");
         }
         patch(row!, data, unset);
         break;

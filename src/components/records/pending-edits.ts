@@ -208,33 +208,40 @@ export const streamOfRow = (row: { id: string; stream?: string | null }, adopted
  * list filters or searches by, whose value the edit alone cannot place (the row may leave the list, or move). The live
  * row shows the value at once, so it cannot tell when the register passed the save; the list's own read can.
  */
-export type Reread = Timed & { id: string; version: number };
+// `counted`: the save changes a count over every record the search matches, listed on the loaded rows or not, so a read
+// that does not list the row says nothing about it.
+export type Reread = Timed & { id: string; version: number; counted?: true };
 /** The first read of a Reread: a projector usually writes a save back well within it. */
 export const REREAD_FIRST_MS = 1000;
 
-/** A Reread for each confirmed `edits` save, first due REREAD_FIRST_MS after `at`; a save at version 0 (the register took it) needs none. */
-export function addRereads(rereads: readonly Reread[], edits: readonly Pick<SavedEdit, "id" | "version">[], at: number): Reread[] {
-  const next = edits.filter((e) => e.version > 0).map((e) => ({ id: e.id, version: e.version, at, due: at + REREAD_FIRST_MS }));
+/**
+ * A Reread for each confirmed `edits` save, first due REREAD_FIRST_MS after `at`; a save at version 0 (the register took it)
+ * needs none. `counted` says which saves change a count; a later save of the same record keeps it.
+ */
+export function addRereads<E extends Pick<SavedEdit, "id" | "version">>(rereads: readonly Reread[], edits: readonly E[], at: number, counted?: (edit: E) => boolean): Reread[] {
+  const next = edits.filter((e) => e.version > 0).map((e): Reread => ({
+    id: e.id, version: e.version, at, due: at + REREAD_FIRST_MS,
+    ...(counted?.(e) || rereads.some((r) => r.id === e.id && r.counted) ? { counted: true as const } : {}),
+  }));
   return [...rereads.filter((r) => !next.some((n) => n.id === r.id && n.version >= r.version)), ...next];
 }
 
-/** Rereads a read already shows, due or not: the row as read is at the saved version, or the read no longer lists it. The same array when it shows none. */
+/** Whether a list read shows a save: its row is at the saved version, or is no longer listed (which settles no `counted` save). */
+const rereadShown = (r: Reread, row: { version: number } | undefined) => (row ? row.version >= r.version : !r.counted);
+
+/** Rereads a read already shows, due or not. The same array when it shows none. */
 export function settleRereads(rereads: Reread[], read: (id: string) => { version: number } | undefined): Reread[] {
-  const left = rereads.filter((r) => { const row = read(r.id); return row !== undefined && row.version < r.version; });
+  const left = rereads.filter((r) => !rereadShown(r, read(r.id)));
   return left.length === rereads.length ? rereads : left;
 }
 
 /**
  * Rereads after the list read its rows at `now`: one retires once the row as the register lists it reaches its version,
- * or the read no longer lists the row (it left the search). Any other is read again on a backoff from REREAD_FIRST_MS.
+ * or the read no longer lists the row (it left the search; a `counted` one then waits out PENDING_MAX_MS). Any other is read again on a backoff from REREAD_FIRST_MS.
  * `read` is null when the read failed: nothing retires.
  */
 export function afterReread(rereads: readonly Reread[], read: ((id: string) => { version: number } | undefined) | null, now: number): Reread[] {
-  return afterReadOf(rereads, (r) => {
-    if (!read) return false;
-    const row = read(r.id);
-    return !row || row.version >= r.version;
-  }, now, REREAD_FIRST_MS);
+  return afterReadOf(rereads, (r) => Boolean(read && rereadShown(r, read(r.id))), now, REREAD_FIRST_MS);
 }
 
 /**
