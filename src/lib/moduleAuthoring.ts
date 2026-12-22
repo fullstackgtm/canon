@@ -10,7 +10,7 @@ import { join } from "node:path";
 const PART_CHARS = 16_000;
 /** Canon's own workings and records of past work, which no module author needs. */
 const SKIPPED = new Set(["history", "not-yet", "the-choke-point", "modules-canon-ships"]);
-const START = "Start with canon_module starter. Save it with draft_save, whose problems name each path and what it takes. Then change it a piece at a time, reading the topic each piece is in.";
+const START = "Start with canon_module starter. Save it with draft_save, whose problems name each path and what it takes. Then change it a piece at a time, reading the topic each piece is in. Fields, refs, access and sharing are under collections. What a list shows is under views, and buttons, forms and layout under ops and pages. A call that reads and writes in one step is under server-code.";
 
 export const slugOf = (heading: string) => heading.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
