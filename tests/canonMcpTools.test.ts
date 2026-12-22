@@ -81,7 +81,7 @@ test("canon_call runs a method by its declared risk, holds its approval key, and
   assert.equal(canonCallTool.riskFor!(remove), "dangerous");
   assert.equal(canonCallTool.actionFor!(remove), "deal_remove_role");
   assert.equal(canonCallTool.riskFor!({ ...remove, method: "setRole" }), "write");
-  assert.deepEqual(canonCallTool.actionRisks, Object.fromEntries(allMethods().map((m) => [methodAction(m), m.decl.risk])));
+  assert.deepEqual(canonCallTool.actionRisks, { ...Object.fromEntries(allMethods().map((m) => [methodAction(m), m.decl.risk])), module_op: "dangerous", module_transition: "dangerous" });
   assert.equal(new Set(allMethods().map(methodAction)).size, allMethods().length);
   for (const action of Object.keys(canonCallTool.actionRisks!)) assert.match(action, /^[a-z_]+$/);
   const unknown = { object: "account", id: "acc_1", method: "setRole" };
@@ -113,6 +113,21 @@ test("canon_call runs a method by its declared risk, holds its approval key, and
   assert.deepEqual([canonCallTool.riskFor!(preview), canonCallTool.riskFor!(custom), canonCallTool.actionFor!(custom)], ["read", "write", "custom_log_activity"]);
   assert.ok(Object.hasOwn(canonCallTool.actionRisks!, canonCallTool.actionFor!(custom)));
   assert.equal(canonCallTool.riskFor!({ object: "deal", id: "s1", method: "replaceLineItems" }), "dangerous");
+});
+
+test("the record tools and canon_call send a module's object to the module, held as canon_module holds the same write", async () => {
+  const f = fakeConvex();
+  const object = "module.sequences.sequences";
+  const tool = (name: string) => canonTools.find((t) => t.name === name)!;
+  await tool("canon_describe_object").run(f.client, { object });
+  await tool("canon_list_records").run(f.client, { object, limit: 5 });
+  await tool("canon_get_record").run(f.client, { object, id: "k1" });
+  const launch = { object, id: "k1", method: "transition:sequence.launch", expectedVersion: 2 };
+  await canonCallTool.run(f.client, z.object(canonCallTool.inputSchema).parse(launch));
+  assert.deepEqual(f.calls.map((c) => c.name), ["moduleObjects:describe", "moduleObjects:list", "moduleObjects:read", "moduleObjects:call"]);
+  await assert.rejects(tool("canon_list_records").run(f.client, { object, filter: [] }), /take no filter/);
+  assert.deepEqual([canonCallTool.riskFor!(launch), canonCallTool.actionFor!(launch), canonCallTool.actionFor!({ ...launch, method: "op:sequences.update" })], ["dangerous", "module_transition", "module_op"]);
+  await assert.rejects(canonCallTool.run(f.client, { ...launch, method: "launch" }), /no method launch/);
 });
 
 test("record updates accept typed splits while fact proposals retain their scalar input contract", () => {

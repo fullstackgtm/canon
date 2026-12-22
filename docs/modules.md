@@ -4160,6 +4160,16 @@ transitions with their states, roles, guards and agent mode. The dashboard
 reads and writes module data only through `api.modules.page`, `view`, `op`,
 `transition` and `call`.
 
+**Records as objects.** Each collection is also a Canon object, `module.<slug>.<collection>`, so an agent works a
+module's record as it works a deal. `canon_describe_object` answers its fields as a JSON schema and its methods;
+`canon_get_record` (with `object` and `id`) and `canon_list_records` read what the module's scope admits, a set's docs
+under their `parent`; and `canon_call` runs a method: `op:<name>`, with the fields in `args.data`, or
+`transition:<machine>.<name>`, with the transition's own arguments. The methods come from the ops and transitions the
+manifest declares, so a module adds nothing for this. A method on a record needs `expectedVersion`: a record that moved
+on answers `conflict`, and a `propose` one answers `proposed` with the patch plan's id. For approvals these are the same
+actions as `canon_module`'s `op` and `transition`: a hold on either holds both. Server calls stay in `canon_module`.
+The code is `modules/kernel/objects.ts` and `convex/lib/objects/moduleObjects.ts`.
+
 **Proposals.** An agent's op or transition whose mode is `propose` checks
 everything a person's would (the role, the doc, the version, the args, the
 state and guards) and writes nothing. It returns `{ proposed: <patch plan id> }`:

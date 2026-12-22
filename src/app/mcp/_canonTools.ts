@@ -26,6 +26,7 @@ import { explainConvexError } from "../../lib/convexErrorText.ts";
 import { setRecordLifecycle } from "./_recordLifecycle.ts";
 import { editParty } from "./_partyEdit.ts";
 import { FILTER_OPS, type FilterOp } from "../../../modules/kernel/reportLanguage.ts";
+import { MODULE_OBJECT } from "../../../modules/kernel/objects.ts";
 
 export type ToolRisk = "read" | "write" | "dangerous";
 
@@ -96,6 +97,9 @@ const LEDGER_OBJECTS = ["lead", "task", "note", "call", "meeting", "offering", "
 /** An org's own object (CP7d): `custom_<slug>`, defined in Recipes, Data model; the workspace's registry says whether it exists. */
 const CUSTOM_OBJECT = z.string().regex(/^custom_[a-z][a-z0-9_]{0,39}$/).describe("A custom object's id, custom_<slug> (canon_describe_object lists its fields)");
 const listedObject = z.union([z.enum(LISTED_OBJECTS), CUSTOM_OBJECT]);
+/** A module's collection as an object (modules/kernel/objects.ts): described, listed, read by id, and called with canon_call. */
+const describedObject = z.union([z.enum(LISTED_OBJECTS), CUSTOM_OBJECT, z.string().regex(MODULE_OBJECT).describe("A module's collection, module.<slug>.<collection> (canon_module describe names each)")]);
+const isModuleObject = (object: unknown): object is string => typeof object === "string" && MODULE_OBJECT.test(object);
 const ledgerObject = z.union([z.enum(LEDGER_OBJECTS), CUSTOM_OBJECT]);
 const fieldValues = z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null(), z.array(z.string()), z.array(z.object({ userId: z.string(), percentage: z.number(), kind: z.enum(["revenue", "overlay"]) }).strict()).max(100)]))
   .describe("Field values keyed by field apiName (see canon_describe_object)");
@@ -276,17 +280,18 @@ export const canonRecordTools: CanonTool[] = [
   },
   {
     name: "canon_describe_object", title: "Describe object",
-    description: "An object's fields (apiName, type, picklist values) and what the caller may do with its records. Call before writing to an object. Add fields with canon_data_model.",
-    inputSchema: { object: listedObject },
+    description: "An object's fields (apiName, type, picklist values) and what the caller may do with its records. Call before writing to an object. Add fields with canon_data_model. A module's object answers its fields as a JSON schema, with its ops and transitions as methods for canon_call.",
+    inputSchema: { object: describedObject },
     risk: "read",
-    run: (convex, args) => convex.query(api.objects.describe, { object: String(args.object) }),
+    run: (convex, args) => isModuleObject(args.object) ? convex.query(api.moduleObjects.describe, { object: args.object }) : convex.query(api.objects.describe, { object: String(args.object) }),
   },
   {
     name: "canon_list_records", title: "List records",
     description:
-      "One page of an object's records with filters, sort and a keyset cursor; `total` counts all matches. Accounts and contacts list the whole register, worked or not, by record id; other objects by stream id. Field apiNames come from canon_describe_object.",
+      "One page of an object's records with filters, sort and a keyset cursor; `total` counts all matches. Accounts and contacts list the whole register, worked or not, by record id; other objects by stream id. Field apiNames come from canon_describe_object. A module's object lists by id: it takes only parent, limit (up to 100) and cursor, answers no total, and a page can be short or empty while nextCursor goes on; its views (canon_module view) filter and sort.",
     inputSchema: {
-      object: listedObject,
+      object: describedObject,
+      parent: z.string().optional().describe("A module's set records only: the id of the record they belong to"),
       filter: z.array(z.object({ field: z.string(), op: z.enum(FILTER_OPS as [FilterOp, ...FilterOp[]]), value: z.union([filterScalar, z.array(filterScalar)]).optional() })).optional(),
       sort: z.object({ field: z.string(), dir: z.enum(["asc", "desc"]) }).optional(),
       limit: z.number().int().min(1).max(200).optional(),
@@ -297,6 +302,13 @@ export const canonRecordTools: CanonTool[] = [
     // `registerVersion` tells the dashboard's record page that the register trails a write it just read ahead of
     // (objects.ts registerRowAsOf); it is no part of a record, and its value follows the projector's timing.
     run: async (convex, args) => {
+      if (isModuleObject(args.object)) {
+        const { object, parent, limit, cursor, ...other } = args;
+        const extra = Object.keys(other).filter((k) => other[k] !== undefined);
+        if (extra.length) throw new Error(`A module's records take no ${extra.join(", ")}; use one of the module's views (canon_module view)`);
+        return convex.query(api.moduleObjects.list, { object, ...(typeof parent === "string" ? { parent } : {}), ...(typeof limit === "number" ? { limit } : {}), ...(typeof cursor === "string" ? { cursor } : {}) });
+      }
+      if (args.parent !== undefined) throw new Error("parent is for a module's set records; filter other objects by their fields");
       const page = await convex.action(api.objects.list, args as never) as { rows?: unknown };
       return Array.isArray(page?.rows) ? { ...page, rows: (page.rows as Array<Record<string, unknown>>).map(({ registerVersion: _register, ...row }) => row) } : page;
     },
@@ -311,10 +323,14 @@ export const canonRecordTools: CanonTool[] = [
   {
     name: "canon_get_record", title: "Get record",
     description: "Current role-visible values, including custom fields, and version. id is an alias of streamId. streamId accepts a Canon entity/stream id or company/person register record id; accountRecordId accepts a company register id and preserves contacts, adding the ledger view as record. Worked records return values keyed by field id, including custom.<slug>; unworked records return register details. Use register ids for company/person edits and lookups, stream ids for other edits.",
-    inputSchema: { id: z.string().optional(), streamId: z.string().optional(), accountRecordId: z.string().optional() },
+    inputSchema: { id: z.string().optional(), streamId: z.string().optional(), accountRecordId: z.string().optional(), object: z.string().regex(MODULE_OBJECT).optional().describe("Only for a module's record, with its id: module.<slug>.<collection>") },
     risk: "read",
     run: async (convex, args) => {
       const id = args.streamId ?? args.id;
+      if (isModuleObject(args.object)) {
+        if (typeof args.id !== "string") throw new Error("Pass the module record's id");
+        return convex.query(api.moduleObjects.read, { object: args.object, id: args.id });
+      }
       if (typeof id === "string") return convex.action(api.objects.read, { id });
       if (typeof args.accountRecordId === "string") {
         const account = await convex.action(api.records.get, { id: args.accountRecordId });

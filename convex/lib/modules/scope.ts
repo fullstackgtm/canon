@@ -70,7 +70,7 @@ import type { ReportSpec } from "../../../modules/kernel/reportValidators";
 import { agentModeOf, dateToMs, dirtyKey, fiscalYearStart, holds, msToDate, namesArgs, namesArgsBeyond, namesFields, targetState, valueOf, type Env, type Subject } from "../../../modules/kernel/machines.ts";
 import { reviewOf, type TransitionReview } from "../../../modules/kernel/reviews.ts";
 import { defaultSlots, holdsWrites, migrates, type SlotMap } from "../../../modules/kernel/upgrade.ts";
-import { outputSchema, type AiDecl } from "../../../modules/kernel/ai.ts";
+import { outputSchema, textHash, type AiDecl } from "../../../modules/kernel/ai.ts";
 import { coreOf, fileFits, filesIn, holdsFile, isRecordRef, parentRefsIn, plainProblem, refsIn, valueProblems, type FieldSpec, type FileValidator, type RecordRefTo, type RefValidator, type Scalar } from "../../../modules/kernel/schema.ts";
 import { installedModule, isEnabled, manifestOf, pendingManifestOf, pendingManifestText, storePendingManifest, type ModuleBundle } from "./packages";
 import { initializeProjection } from "./projection";
@@ -257,6 +257,13 @@ export type ModuleScope = {
   opBlocked(name: string, at: { key?: string; parentKey?: string; data?: Record<string, unknown> }, asks?: readonly string[]): Promise<string | null>;
   /** A doc of `collection` the caller reads: its version and data; null when there is none they read. */
   peek(collection: string, key: string): Promise<{ version: number; createdAt: number; data: Record<string, unknown> } | null>;
+  /** The same doc as a view answers it. */
+  doc(collection: string, key: string): Promise<ModuleDoc | null>;
+  /**
+   * One page of the docs of `collection` the caller reads (a set's: of `parent`). It reads at most `limit` docs, so it
+   * can answer fewer, or none, with a cursor. The cursor is Convex's own, which names no doc the caller can't read.
+   */
+  page(collection: string, at: { parent?: string; cursor?: string; limit?: number }): Promise<{ docs: ModuleDoc[]; cursor: string | null }>;
   authorizeCanonCall(call: string, args: Record<string, unknown>): Promise<CanonCallAuthorization>;
   canonInput(call: string, args: Record<string, unknown>): Promise<Record<string, unknown>>;
   finishCanonCall(call: string, args: Record<string, unknown>, result: unknown): Promise<TransitionResult | null>;
@@ -417,8 +424,14 @@ export type AppliedIntent = Exclude<Intent, { op: "replaceSet" | "propose" }> | 
 export type Retired = { collection: string; parentKey: string; gen: number };
 
 const DATA_MAX_BYTES = 256 * 1024;
+/** What one page of docs reads before it ends early with a cursor: a full page of the largest docs would pass Convex's limit. */
+const PAGE_MAX_BYTES = 4_000_000;
 /** Rows a list reads past the ones it returns, when a read scope filters some out. */
 const SCAN_MAX = 1000;
+/** The most docs one page of `page` reads and answers. */
+const LIST_PAGE_MAX = 100;
+/** The most docs a page reads when each may take its whole set of members to judge. */
+const MEMBER_PAGE_MAX = 10;
 const CHILDREN_MAX = 1000;
 /** What a picker offers, and the records it looks through for them; the refs a page labels. */
 const PICK_MAX = 20;
@@ -454,7 +467,7 @@ type ListView = Extract<ViewDecl, { kind: "list" }>;
 type Range = { eq(field: string, value: unknown): Range; gte(field: string, value: unknown): Range; gt(field: string, value: unknown): Range; lte(field: string, value: unknown): Range; lt(field: string, value: unknown): Range };
 /** The write a notification or a send comes from: its doc (none for a call's), its verb, its cause and which effect. */
 type Cause = { collection: string; key: string; verb: string; cause: string; index: number };
-type Loose = { withIndex(name: string, fn: (q: Range) => Range): { order(o: "asc" | "desc"): AsyncIterable<Row> & { take(n: number): Promise<Row[]> } } };
+type Loose = { withIndex(name: string, fn: (q: Range) => Range): { order(o: "asc" | "desc"): AsyncIterable<Row> & { take(n: number): Promise<Row[]>; paginate(opts: { numItems: number; cursor: string | null; maximumBytesRead?: number }): Promise<{ page: Row[]; isDone: boolean; continueCursor: string }> } } };
 type Db = QueryCtx["db"];
 
 /** Refuse a computation when the installed package no longer matches its read plan. */
@@ -1589,6 +1602,43 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
     return row && (await readable(row)) ? { version: row.version, createdAt: row.sourceCreatedAt ?? row._creationTime, data: row.data } : null;
   }
 
+  async function doc(collection: string, key: string): Promise<ModuleDoc | null> {
+    const row = await getRow(collection, key);
+    return row && (await readable(row)) ? toDoc(row) : null;
+  }
+  async function page(collection: string, at: { parent?: string; cursor?: string; limit?: number }): Promise<{ docs: ModuleDoc[]; cursor: string | null }> {
+    const c = collectionOf(collection);
+    // Judging a doc read through its set of members reads that set, so a page of them is short.
+    const numItems = Math.min(Math.max(Math.floor(at.limit ?? 50), 1), memberSets(collection).length ? MEMBER_PAGE_MAX : LIST_PAGE_MAX);
+    const inCollection = (q: Range) => q.eq("orgId", orgId).eq("moduleId", moduleId).eq("collection", collection);
+    const set: Array<[string, Scalar]> = [];
+    if (c.setOf) {
+      if (at.parent === undefined) refuse(`${collection} belong to a ${c.setOf.parent} doc: list them with its id as parent.`);
+      const parent = await readableParent(c, at.parent);
+      if (!parent) return refuse(`${c.setOf.parent} has no ${at.parent} you can see.`);
+      set.push(["parentKey", parent.key], ["gen", liveGen(parent, collection)]);
+    } else if (at.parent !== undefined) refuse(`${collection} docs belong to no parent.`);
+    // A reader of their own docs alone pages by an index that leads with the owner, when the collection has one.
+    const own = !system && !memberSets(collection).length && normalizedReadScope(c) === "own" && c.owner !== undefined;
+    const index = own ? Object.entries(c.indexes).find(([, fields]) => fields[0] === c.owner)?.[0] : undefined;
+    const query = index !== undefined
+      ? docs().withIndex(slotIndexName(slotIndex(collection, index)), (q) => [...set.map(([, x]) => x), access.userId as Scalar].reduce((r, x, j) => r.eq(`s${slotIndex(collection, index)}${SLOT_COLUMNS[j]}`, x), inCollection(q)))
+      : docs().withIndex(set.length ? "by_orgId_moduleId_collection_parentKey_gen_key" : "by_orgId_moduleId_collection_key", (q) => set.reduce((r, [col, x]) => r.eq(col, x), inCollection(q)));
+    // Convex's cursor belongs to one query, so ours names the query it came from: another list's or reader's, or one from
+    // before the caller's role changed what they read, is refused instead of failing inside Convex.
+    const from = textHash(JSON.stringify([orgId, moduleId, collection, set.map(([, x]) => x), index === undefined ? null : [index, access.userId]]));
+    let cursor: string | null = null;
+    if (at.cursor !== undefined) {
+      const cut = at.cursor.indexOf("\n");
+      if (cut < 0 || at.cursor.slice(0, cut) !== from) refuse("This cursor is from another list. Start again without it.");
+      cursor = at.cursor.slice(cut + 1);
+    }
+    const read = await query.order("asc").paginate({ numItems, cursor, maximumBytesRead: PAGE_MAX_BYTES });
+    const out: ModuleDoc[] = [];
+    for (const row of read.page) if (await readable(row)) out.push(toDoc(row));
+    return { docs: out, cursor: read.isDone ? null : `${from}\n${read.continueCursor}` };
+  }
+
   // ── References: what a picker offers and what a ref shows as ──
 
   /** The workspace's currency once read, for a title that shows money. */
@@ -1827,7 +1877,7 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
         // An earlier effect may have moved it: read it again.
         const fresh = (await getRow(target.collection, target.key))!;
         if (fx.onlyFrom && !fx.onlyFrom.includes(String(fresh.data[tm.field]))) continue;
-        await move(db, fx.machine, fx.transition, fresh, {}, undefined, { ...run, cause, evidence: undefined });
+        await move(db, fx.machine, fx.transition, fresh, {}, undefined, { ...run, cause, evidence: undefined, review: undefined });
       }
     }
     // A seal covers the doc as this transition leaves it, and its sets as its effects left them (a lock's last note).
@@ -3473,7 +3523,7 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
     // Which of Canon's call records the caller reads (lib/modules/transcripts.ts): a system scope reads every one.
     callSeen: system ? async () => true : callReader(ctx, orgId, access).callSeen,
     sequenceVariables,
-    shareDocs, shareEvent, view, op: memberCaptured(op), transition: memberCaptured(transition), events, visited, blocked, sendPreview, opBlocked, peek, authorizeCanonCall, canonInput, finishCanonCall: captured(finishCanonCall), snapshot, completionSnapshot, complete: captured(complete), provide, peopleQuery, systemSetValues, stage: captured(stage), apply: memberCaptured(apply), proposeCall, dropGeneration: captured(dropGeneration), bulkStep: captured(bulkStep), bulks, retryBulk, failingRows, timedDue, pick, suggest, refLabels,
+    shareDocs, shareEvent, view, op: memberCaptured(op), transition: memberCaptured(transition), events, visited, blocked, sendPreview, opBlocked, peek, doc, page, authorizeCanonCall, canonInput, finishCanonCall: captured(finishCanonCall), snapshot, completionSnapshot, complete: captured(complete), provide, peopleQuery, systemSetValues, stage: captured(stage), apply: memberCaptured(apply), proposeCall, dropGeneration: captured(dropGeneration), bulkStep: captured(bulkStep), bulks, retryBulk, failingRows, timedDue, pick, suggest, refLabels,
     unadmitted: () => [...unadmitted.values()],
     dirty: dirtyKeyOf, pageRows, canonRows, enrich, exportRows, verify, reportPlan, activityPlan, reportDocs, activityDocs, memberRows, aggregateDocs, projectRows, projectPage, uploadUrl, fileUrl, fileInfo, joinedValues,
   };
