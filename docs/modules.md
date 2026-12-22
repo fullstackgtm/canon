@@ -527,9 +527,11 @@ its own it lets every member with that role read and write the totals of any tea
 - **Write only from a call that checks the shared doc.** A `one` read of a doc the caller can't see returns null and
   doesn't refuse, so the call throws on null. It also puts
   `expect: [{ "collection": "references", "key": key, "version": reference.version }]` on the write, which refuses if
-  the doc changed or stopped being shared since. Declare no op on this collection.
-- **Set `owner` to the shared doc's owner.** Left out, it is the caller.
-- **Read it by key.** A view with no key lists every doc the `or` admits, other teams' included. A member who has a
+  the doc changed or stopped being shared since. Let no op, transition or other call write this collection.
+- **Set `owner` to the shared doc's owner.** Left out, it is the caller, who could then still read the total after the
+  doc is no longer shared with them.
+- **Read it by key.** A view not narrowed to one shared doc lists every doc the `or` admits, other teams'
+  included. A member who has a
   key can still read that doc, so store nothing in it that they may not see.
 
 An index that leads with the field lists what is shared (`"eq": ["workspace"]`), and one that leads with the owner lists
