@@ -1021,6 +1021,7 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
   // scoring failure never fails the sync, and the capture action budgets its reads per table.
   progress.stage(CRM_SYNC_STAGES[5], 5, CRM_SYNC_STAGES.length); // health
   await ctx.scheduler.runAfter(0, internal.healthSnapshots.captureForOrg, { orgId });
+  await ctx.scheduler.runAfter(0, internal.hubspotImportActions.nameStages, { orgId });
   progress.flush();
 
   const counts = syncCounts(state);

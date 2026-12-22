@@ -23,7 +23,8 @@ export const factValue = v.union(v.string(), v.number(), v.boolean(), v.null(), 
 export const partyFieldValue = v.union(v.string(), v.number(), v.boolean(), v.null(), v.array(v.string()));
 export const fieldValue = v.union(factValue, v.array(v.string()));
 
-export const picklistOption = v.object({ value: v.string(), label: v.string(), active: v.boolean(), color: v.optional(v.string()) });
+export const picklistOption = v.object({ value: v.string(), label: v.string(), active: v.boolean(), color: v.optional(v.string()),
+  outcome: v.optional(v.object({ probability: v.number(), forecastCategory: v.union(...FORECAST_CATEGORIES.map((c) => v.literal(c))) })) });
 
 /** A custom field's rule (lib/objects/rules.ts). */
 export const fieldRule = v.union(

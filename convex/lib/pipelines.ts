@@ -49,8 +49,9 @@ export const DEFAULT_PIPELINE_NAME = "Sales pipeline";
 export const MAX_STAGES = 50;
 export const MAX_LABEL = 80;
 
-/** What an unconfigured stage starts with: won and lost by name, open stages spread 10 to 90 by position. */
+/** What an unconfigured stage starts with: what its CRM says it means, else won and lost by name, open stages spread 10 to 90 by position. */
 function defaultConfig(option: PicklistOption, openIndex: number, openCount: number): StageConfig {
+  if (option.outcome) return { value: option.value, ...option.outcome };
   const name = `${option.value} ${option.label}`.toLowerCase();
   if (name.includes("won")) return { value: option.value, probability: 100, forecastCategory: "closed_won" };
   if (name.includes("lost")) return { value: option.value, probability: 0, forecastCategory: "closed_lost" };

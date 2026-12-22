@@ -106,6 +106,9 @@ export function UniverseChart({ object, view, title, note, points, bins, rings, 
   const router = useRouter();
   const open = (id: string) => (inspection ? inspection.open({ object, id }) : router.push(recordHref(object, id)));
   const [now] = useState(() => Date.now());
+  const counts = rings.map((_, i) => bins && view === "fit" ? bins.bins.reduce((n, b) => n + (b.rings[i] ?? 0), 0) : points.filter((p) => p.ring === i).length);
+  // Only rings that hold a record get a lane, so a long pipeline with a few deals stays readable.
+  const lanes = counts.flatMap((count, ring) => count > 0 ? [{ ring, count }] : []);
   const Chevron = collapsed ? ChevronRight : ChevronDown;
 
   return (
@@ -130,20 +133,23 @@ export function UniverseChart({ object, view, title, note, points, bins, rings, 
       <div id={`universe-${object}`} hidden={collapsed} className="mt-2">
         {!collapsed && (active === extra?.id ? extra.node : (
           <>
-            <ul aria-label="Legend" className="mb-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-              {rings.map((r, i) => (
-                <li key={r.label} className="flex items-center gap-1.5">
-                  <span aria-hidden className="size-2.5 rounded-full" style={{ background: r.color }} />
-                  {r.label} <span className="tabular-nums">{(bins && view === "fit" ? bins.bins.reduce((n, b) => n + (b.rings[i] ?? 0), 0) : points.filter((p) => p.ring === i).length).toLocaleString()}</span>
-                </li>
-              ))}
-            </ul>
+            {/* Going cold names its lanes in place; the others key the rings that hold a record. */}
+            {view !== "cold" && (
+              <ul aria-label="Legend" className="mb-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                {rings.map((r, i) => ({ ...r, count: counts[i] })).filter((r) => r.count > 0).map((r) => (
+                  <li key={r.label} className="flex items-center gap-1.5">
+                    <span aria-hidden className="size-2.5 rounded-full" style={{ background: r.color }} />
+                    {r.label} <span className="tabular-nums">{r.count.toLocaleString()}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
             {note && <p className="mb-1 text-xs text-muted-foreground">{note}</p>}
-            <div ref={box} className="relative w-full" style={{ height: HEIGHT }}>
+            <div ref={box} className="relative w-full" style={{ height: view === "cold" ? coldLayout(width, lanes.length).height : HEIGHT }}>
               {width > 0 && (
                 view === "orbit" ? <Orbit {...{ points, rings, width, open }} />
                 : view === "fit" ? <Fit {...{ points, bins, rings, width, open, axis: axis ?? { label: "Heat", corners: ["Hot, poor fit", "Work now", "Let go", "Wake up"] } }} />
-                : <Cold {...{ points, rings, width, open, now, pickLane, time: time ?? { mode: "since", label: "last touch" } }} />
+                : <Cold {...{ points, rings, lanes, width, open, now, pickLane, time: time ?? { mode: "since", label: "last touch" } }} />
               )}
             </div>
           </>
@@ -251,11 +257,20 @@ function Fit({ points, bins, rings, width, open, axis }: DrawProps & { bins?: Fi
 const SINCE_BUCKETS: [number, number, string][] = [[0, 1, "under a day"], [1, 7, "1–7 days"], [7, 30, "7–30 days"], [30, 90, "30–90 days"], [90, 365, "90 days–1 year"], [365, Infinity, "over a year"]];
 const UNTIL_BUCKETS: [number, number, string][] = [[-Infinity, 0, "overdue"], [0, 7, "0–7 days"], [7, 30, "7–30 days"], [30, 90, "30–90 days"], [90, 365, "90 days–1 year"], [365, Infinity, "over a year"]];
 
-function Cold({ points, rings, width, open, now, time, pickLane }: DrawProps & { now: number; time: TimeAxis; pickLane?: (ring: number, days: { from?: number; to?: number } | null) => void }) {
-  // Only rings that hold a record get a lane, so a long pipeline with a few deals stays readable.
-  const used = rings.map((_, i) => i).filter((i) => points.some((p) => p.ring === i));
-  const laneOf = new Map(used.map((ring, lane) => [ring, lane]));
-  const label = Math.min(110, Math.max(70, width * 0.2)), r = 76, b = 20, lane = (HEIGHT - b) / Math.max(used.length, 1);
+/**
+ * Going cold's sizes. A lane names its ring beside its bubbles, or above them on a phone, where a stage's name would
+ * take half the width. Lanes keep a readable height, so a long pipeline makes the chart taller.
+ */
+function coldLayout(width: number, lanes: number) {
+  const stacked = width < 560, axis = 20;
+  const height = Math.max(stacked ? 0 : HEIGHT, lanes * (stacked ? 46 : 28) + axis);
+  return { stacked, axis, height, lane: (height - axis) / Math.max(lanes, 1), label: stacked ? 8 : Math.min(200, width * 0.24), name: stacked ? 18 : 0 };
+}
+
+function Cold({ points, rings, lanes, width, open, now, time, pickLane }: DrawProps & { lanes: { ring: number; count: number }[]; now: number; time: TimeAxis; pickLane?: (ring: number, days: { from?: number; to?: number } | null) => void }) {
+  const laneOf = new Map(lanes.map(({ ring }, lane) => [ring, lane]));
+  const { stacked, axis: b, height, lane, label, name } = coldLayout(width, lanes.length);
+  const r = 76;
   const span = width - label - r;
   const log = (d: number) => Math.log(Math.min(d, MAX_DAYS) + 1) / Math.log(MAX_DAYS + 1);
   // `until` keeps the first fifth for overdue (up to 90 days late), then today onward on the same log scale.
@@ -264,7 +279,7 @@ function Cold({ points, rings, width, open, now, time, pickLane }: DrawProps & {
   const none = width - r / 2;
   const marks: [number, string][] = time.mode === "since"
     ? [[1, "1d"], [7, "7d"], [30, "30d"], [90, "90d"], [365, "1y+"]]
-    : [[-60, "overdue"], [0, "today"], [7, "7d"], [30, "30d"], [90, "90d"], [365, "1y+"]];
+    : [[-60, stacked ? "late" : "overdue"], [0, "today"], [7, "7d"], [30, "30d"], [90, "90d"], [365, "1y+"]];
   const alarm = time.mode === "since" ? 90 : 0;
   // Due dates count whole calendar days from local midnight, so a deal closing today sits on the today line.
   const today = new Date(now).setHours(0, 0, 0, 0);
@@ -287,30 +302,35 @@ function Cold({ points, rings, width, open, now, time, pickLane }: DrawProps & {
     if (from === -Infinity) return X(-45);
     return (X(from) + X(Number.isFinite(to) ? to : MAX_DAYS)) / 2;
   };
-  const room = Math.min(lane / 2 - 2, 26);
+  const room = Math.min((lane - name) / 2 - 2, 26);
   return (
-    <svg width={width} height={HEIGHT} className="absolute inset-0" role="img" aria-label={`Days ${time.mode} ${time.label}, one lane per ring`}>
-      {time.mode === "until" && <rect x={label} y={0} width={span * 0.2} height={HEIGHT - b} fill="var(--destructive)" opacity={0.06} />}
+    <>
+    <ul aria-label="Legend" className="pointer-events-none absolute inset-0 z-10 text-xs">
+      {lanes.map(({ ring, count }, i) => (
+        <li key={rings[ring].label} className="absolute left-0 flex items-center gap-1.5 bg-background pr-1" style={{ top: lane * i + 1, height: (name || lane) - 2, maxWidth: stacked ? width : label - 8 }}>
+          <span aria-hidden className="size-2.5 shrink-0 rounded-full" style={{ background: rings[ring].color }} />
+          <span className="pointer-events-auto truncate" title={rings[ring].label}>{rings[ring].label}</span>
+          <span className="tabular-nums text-muted-foreground">{count.toLocaleString()}</span>
+        </li>
+      ))}
+    </ul>
+    <svg width={width} height={height} className="absolute inset-0" role="img" aria-label={`Days ${time.mode} ${time.label}, one lane per ring`}>
+      {time.mode === "until" && <rect x={label} y={0} width={span * 0.2} height={height - b} fill="var(--destructive)" opacity={0.06} />}
       {marks.map(([d, text]) => (
         <g key={d}>
-          {text !== "overdue" && <line x1={X(d)} y1={0} x2={X(d)} y2={HEIGHT - b} stroke={d === alarm ? "var(--destructive)" : "var(--border)"} strokeDasharray={d === alarm ? "3 3" : undefined} />}
-          <text x={X(d)} y={HEIGHT - 5} textAnchor="middle" className="fill-muted-foreground text-xs">{text}</text>
+          {d !== -60 && <line x1={X(d)} y1={0} x2={X(d)} y2={height - b} stroke={d === alarm ? "var(--destructive)" : "var(--border)"} strokeDasharray={d === alarm ? "3 3" : undefined} />}
+          <text x={X(d)} y={height - 5} textAnchor="middle" className="fill-muted-foreground text-xs">{text}</text>
         </g>
       ))}
-      <text x={none} y={HEIGHT - 5} textAnchor="middle" className="fill-muted-foreground text-xs">{time.mode === "since" ? "never" : "no date"}</text>
-      {used.map((ring, i) => (
-        <g key={rings[ring].label}>
-          <line x1={0} y1={lane * (i + 1)} x2={width} y2={lane * (i + 1)} stroke="var(--border)" opacity={0.5} />
-          <text x={0} y={lane * i + lane / 2 + 4} className="fill-foreground text-xs">{rings[ring].label}</text>
-        </g>
-      ))}
+      <text x={none} y={height - 5} textAnchor="middle" className="fill-muted-foreground text-xs">{time.mode === "since" ? "never" : "no date"}</text>
+      {lanes.map(({ ring }, i) => <line key={ring} x1={0} y1={lane * (i + 1)} x2={width} y2={lane * (i + 1)} stroke="var(--border)" opacity={0.5} />)}
       {[...cells.values()].sort((a, c) => c.members.length - a.members.length).map((c) => {
         const n = c.members.length;
         const when = c.bucket < 0 ? `no ${time.label}` : time.mode === "since" ? `${buckets[c.bucket][2]} since ${time.label}`
           : c.bucket === 0 ? `${time.label} date passed` : `${time.label} in ${buckets[c.bucket][2]}`;
         const names = c.members.slice(0, 5).map((p) => p.name).join(", ") + (n > 5 ? ` and ${n - 5} more` : "");
         const only = n === 1 ? c.members[0] : undefined;
-        return <Bubble key={`${c.ring}:${c.bucket}`} x={centre(c.bucket)} y={lane * (laneOf.get(c.ring) ?? 0) + lane / 2}
+        return <Bubble key={`${c.ring}:${c.bucket}`} x={centre(c.bucket)} y={lane * (laneOf.get(c.ring) ?? 0) + (lane + name) / 2}
           r={bubbleRadius(n, max, room)} count={n} color={rings[c.ring]?.color ?? "var(--muted-foreground)"}
           title={`${only ? only.name : `${n} · ${names}`} · ${rings[c.ring]?.label ?? ""} · ${when}${pickLane ? " · click to list them" : ""}`}
           onOpen={pickLane ? () => {
@@ -319,5 +339,6 @@ function Cold({ points, rings, width, open, now, time, pickLane }: DrawProps & {
           } : only ? () => open(only.id) : undefined} />;
       })}
     </svg>
+    </>
   );
 }

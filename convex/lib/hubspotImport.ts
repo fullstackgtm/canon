@@ -12,7 +12,7 @@
  */
 import type { HsAssociation, HsHistoryEntry, HsOwner, HsPipeline, HsProperty } from "../../engine/src/sync/hubspotImport/client.ts";
 import { resolvePipelines, type ForecastCategory, type PipelineWrite, type StageConfig, type StoredPipeline } from "./pipelines.ts";
-import type { DealRole, PicklistOption } from "./objects/registry.ts";
+import type { DealRole, PicklistOption, StageOutcome } from "./objects/registry.ts";
 
 /**
  * What a person picks on the import screen. `links`: every company per person, parents, people on deals.
@@ -152,6 +152,13 @@ export function stageConfig(stage: HsPipeline["stages"][number]): StageConfig {
   return { value: String(stage.id), probability, forecastCategory };
 }
 
+/** What HubSpot says a stage means, for a stage no Canon pipeline holds; nothing when HubSpot does not say. */
+export function stageOutcomeOf(stage: HsPipeline["stages"][number]): { outcome?: StageOutcome } {
+  if (stage.metadata?.isClosed === undefined && stage.metadata?.probability === undefined) return {};
+  const { probability, forecastCategory } = stageConfig(stage);
+  return { outcome: { probability, forecastCategory } };
+}
+
 /**
  * The deal stage options and pipeline rows that make Canon's pipelines HubSpot's: one Canon pipeline per HubSpot
  * pipeline, in HubSpot's order, each holding its stages by their HubSpot ids with HubSpot's labels. A Canon
@@ -168,9 +175,9 @@ export function planHubspotPipelines(options: readonly PicklistOption[], stored:
   // pipelines become Canon pipelines, so an archived pipeline's stages are labelled but inactive.
   for (const p of pipelines) {
     for (const s of p.stages) {
-      const option = { value: String(s.id), label: s.label.trim().slice(0, 80) || String(s.id), active: !s.archived && !p.archived };
+      const option = { value: String(s.id), label: s.label.trim().slice(0, 80) || String(s.id), active: !s.archived && !p.archived, ...stageOutcomeOf(s) };
       const i = next.findIndex((o) => o.value === option.value);
-      if (i >= 0) next[i] = { ...next[i], label: option.label, active: option.active };
+      if (i >= 0) next[i] = { ...next[i], ...option };
       else next.push(option);
     }
   }
@@ -195,6 +202,38 @@ export function planHubspotPipelines(options: readonly PicklistOption[], stored:
     writes.push({ kind: "replace", id: holder.id, name, stages: [...stages, ...kept] });
   }
   return { options: next, writes };
+}
+
+/** A stage id HubSpot made up (a number or a UUID), which says nothing to a person. Its named ones (`closedwon`) do. */
+const GENERATED_STAGE_ID = /^(\d{4,}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
+/** What a stage HubSpot can no longer name is called; the id's end tells two of them apart. */
+const unnamedStage = (id: string) => `Unnamed stage ·${id.slice(-4)}`;
+
+/**
+ * Stages registered from a deal's raw value that still show it as their name. `lookUp` are those only HubSpot can
+ * explain; `unnamed` are those it could not name before, to try again, as its search can miss a deal for a moment.
+ */
+export function rawStages(options: readonly PicklistOption[]): { any: boolean; lookUp: string[]; unnamed: string[] } {
+  const raw = options.filter((o) => o.label === o.value);
+  const unnamed = options.filter((o) => o.label === unnamedStage(o.value)).map((o) => o.value);
+  return { any: raw.length + unnamed.length > 0, lookUp: raw.filter((o) => GENERATED_STAGE_ID.test(o.value)).map((o) => o.value), unnamed };
+}
+
+/**
+ * The stage options with HubSpot's names, and what it says each means, on those that show a raw id. A name a person gave stays. `names` holds a
+ * null for a stage HubSpot gave no name for, which then reads as unnamed. Null when nothing changes.
+ */
+export function nameStages(options: readonly PicklistOption[], names: ReadonlyMap<string, { label: string; outcome?: StageOutcome } | null>): PicklistOption[] | null {
+  let changed = false;
+  const next = options.map((o) => {
+    if (!names.has(o.value) || (o.label !== o.value && o.label !== unnamedStage(o.value))) return o;
+    const named = names.get(o.value);
+    const label = named?.label.trim().slice(0, 80) || unnamedStage(o.value);
+    if (label === o.label && !named?.outcome) return o;
+    changed = true;
+    return { ...o, label, ...(named?.outcome ? { outcome: named.outcome } : {}) };
+  });
+  return changed ? next : null;
 }
 
 // Associations ---------------------------------------------------------------

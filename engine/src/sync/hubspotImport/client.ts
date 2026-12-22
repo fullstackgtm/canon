@@ -51,6 +51,8 @@ export interface HubspotImportClient {
   dealPipelines(): Promise<HsPipeline[]>;
   /** One deal stage by its pipeline and id, archived ones included; null when HubSpot has no such stage. */
   dealStage(pipelineId: string, stageId: string): Promise<HsStage | null>;
+  /** The pipeline of a deal in this stage, or null when no deal is: how a stage of an unlisted pipeline is found. */
+  dealPipelineOf(stageId: string): Promise<string | null>;
   /** One page of an object's records with these properties, and the history of `history` (HubSpot then pages by 50). */
   page(object: HsObject, opts: { after: string | null; properties: readonly string[]; history?: readonly string[]; associations?: readonly HsRecordObject[] }): Promise<HsPage>;
   /** An object's property definitions. */
@@ -136,6 +138,12 @@ export function createHubspotImportClient(o: HubspotClientOptions): HubspotImpor
         }
       }
       return null;
+    },
+    async dealPipelineOf(stageId) {
+      const found = await call<{ results?: HsRecord[] }>("deals", "/crm/v3/objects/deals/search", {
+        limit: 1, properties: ["pipeline"], filterGroups: [{ filters: [{ propertyName: "dealstage", operator: "EQ", value: stageId }] }],
+      });
+      return found.results?.[0]?.properties.pipeline?.trim() || null;
     },
     async page(object, opts) {
       const q = new URLSearchParams({ limit: String(opts.history?.length ? HISTORY_PAGE : PAGE), archived: "false" });

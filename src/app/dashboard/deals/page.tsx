@@ -157,6 +157,8 @@ const STAGE_OPEN = [1, 2, 3, 4, 5, 6].map((n) => `var(--stage-${n})`);
 const STAGE_WON = "var(--stage-won)";
 const STAGE_LOST = "var(--stage-lost)";
 const STAGE_NONE = "var(--stage-none)";
+/** A Stage filter on every stage of this name: a chart lane holds all pipelines' stages that share one. */
+const STAGE_NAMED = "name:";
 
 /** A cell's side padding: tighter below 1280px so a 1024px screen fits the owner's name whole. */
 const CELL_X = "px-2 xl:px-3";
@@ -262,7 +264,8 @@ function DealsView() {
   const stageStyle = useMemo((): SeriesStyle | undefined => (split === "stage" ? (key) => stageStyles.get(String(key)) : undefined), [split, stageStyles]);
   // The stages a Stage filter offers: the picked pipeline's, else every pipeline's (named by pipeline when there are several).
   const stageChoices = useMemo(() => (pipelines ?? []).filter((p) => !state.pipeline || p.name === state.pipeline)
-    .flatMap((p) => p.stages.map((st) => ({ value: st.value, label: (pipelines?.length ?? 0) > 1 && !state.pipeline ? `${p.name} · ${st.label}` : st.label }))), [pipelines, state.pipeline]);
+    .flatMap((p) => p.stages.map((st) => ({ value: st.value, label: (pipelines?.length ?? 0) > 1 && !state.pipeline ? `${p.name} · ${st.label}` : st.label })))
+    .concat(state.stage.startsWith(STAGE_NAMED) ? [{ value: state.stage, label: state.stage.slice(STAGE_NAMED.length) }] : []), [pipelines, state.pipeline, state.stage]);
   const sortKey = (state.sort.replace(/^-/, "") as SortKey);
   const descending = state.sort.startsWith("-");
 
@@ -280,7 +283,7 @@ function DealsView() {
         if (state.owner && (d.primaryRepId ?? "") !== state.owner) return false;
         if (state.type && d.dealType !== state.type) return false;
         if (state.pipeline && pipelineOf(d) !== state.pipeline) return false;
-        if (state.stage && (d.stage ?? "") !== state.stage) return false;
+        if (state.stage && (state.stage.startsWith(STAGE_NAMED) ? !d.stage || stageLabel(d.stage) !== state.stage.slice(STAGE_NAMED.length) : (d.stage ?? "") !== state.stage)) return false;
         // A close-date range (a pay period, "last quarter"): deals closing from `from` through `to`.
         if (state.from && d.closeDate < state.from) return false;
         if (state.to && d.closeDate > state.to) return false;
@@ -522,13 +525,13 @@ function DealsView() {
         // Going cold buckets by last touch, which the list can't filter on: those bubbles only open a single deal.
         pickLane={dealTime.touched ? undefined : (ring, days) => {
           const label = dealRings.rings[ring]?.label;
-          const stage = (pipelines ?? []).flatMap((p) => p.stages).find((st) => stageLabel(st.value) === label);
+          const stages = (pipelines ?? []).flatMap((p) => p.stages).filter((st) => stageLabel(st.value) === label);
           const day = (offset: number) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + offset); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
           const dates = days ? { from: days.from === undefined ? "" : day(days.from), to: days.to === undefined ? "" : day(days.to - 1), range: "" } : {};
           setState({
             ...(canSeeOutcome && label === "Closed won" ? { status: "won", stage: "" }
               : canSeeOutcome && label === "Closed lost" ? { status: "lost", stage: "" }
-              : stage ? { status: canSeeOutcome ? "open" : "all", stage: stage.value } : {}),
+              : stages.length ? { status: canSeeOutcome ? "open" : "all", stage: stages.length > 1 ? `${STAGE_NAMED}${label}` : stages[0].value } : {}),
             ...dates,
           });
           setShown(PAGE);
