@@ -16,6 +16,7 @@ test("agent endpoints that authenticate themselves are public", () => {
     "/api/oauth/device_authorization",
     "/api/oauth/token",
     "/api/v1/records/lead",
+    "/cli/canon.mjs",
   ]) {
     assert.equal(isPublicPath(path), true, `${path} must be public`);
   }
@@ -38,6 +39,8 @@ test("/ and /mcp are clerk-context-only: middleware runs but never session-gates
 
 test("the matcher is exact — no accidental broadening", () => {
   for (const path of [
+    "/cli",
+    "/cli/canon.mjs/extra",
     "/api/agents",
     "/api/agents/",
     "/api/agents/list",

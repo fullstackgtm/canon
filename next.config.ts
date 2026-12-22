@@ -9,6 +9,9 @@ const nextConfig: NextConfig = {
   output: "standalone",
   // canon_module authoring_guide and starter read the module contract (src/lib/moduleAuthoring.ts).
   outputFileTracingIncludes: { "/mcp": ["./docs/modules.md"], "/api/**": ["./docs/modules.md"] },
+  // The served canon CLI is bundled during the build (src/lib/cliBundle.ts); the running app never loads esbuild.
+  serverExternalPackages: ["esbuild"],
+  outputFileTracingExcludes: { "/cli/canon.mjs": ["./node_modules/esbuild/**", "./node_modules/@esbuild/**"] },
   async rewrites() {
     const { api, site } = SELFHOST_CONVEX_ORIGINS;
     return process.env.NEXT_PUBLIC_CANON_SELFHOST === "true" ? [

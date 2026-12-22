@@ -13,8 +13,8 @@ export type AgentClient = { id: string; label: string; steps: { text: string; co
 function pairingSteps(origin: string): AgentClient["steps"] {
   return [
     { text: "Use a private terminal with CANON_TOKEN unset so the CLI uses your new login. Choose one of the following methods." },
-    { text: "With Docker Compose, run these commands in the install directory. The host needs no Node installation.", code: "docker compose exec canoncrm npm run canon -- login &&\ndocker compose exec canoncrm npm run canon -- whoami &&\ndocker compose exec canoncrm npm run canon -- mcp-config" },
-    { text: "Without Compose, use a Canon checkout on your computer with Node.js 22.15 or newer.", code: `npm ci &&\nnpm run canon -- login --url ${origin} &&\nnpm run canon -- whoami --url ${origin} &&\nnpm run canon -- mcp-config --url ${origin}` },
+    { text: "With Docker Compose, run these commands in the install directory. The host needs no Node installation.", code: "docker compose exec canoncrm npm run canon -- login\ndocker compose exec canoncrm npm run canon -- whoami\ndocker compose exec canoncrm npm run canon -- mcp-config" },
+    { text: "On any computer with Node.js 22.15 or newer, download the CLI from this site. It is one file. In Windows PowerShell, type curl.exe instead of curl.", code: `curl -fsSL ${origin}/cli/canon.mjs -o canon.mjs\nnode canon.mjs login --url ${origin}\nnode canon.mjs whoami --url ${origin}\nnode canon.mjs mcp-config --url ${origin}` },
     { text: "Open the link from your terminal. Check the site address and sign in as the owner or a member who can manage API tokens. The agent will act as that member. If the dashboard opens instead, reopen the printed link." },
     { text: "Compare the code and reported device name with your terminal. Approve only a login you started. Choose Deny if either differs." },
     { text: "Check the member, role and workspace in whoami. The client setup hides the token. Only the person pairing the device should use --show-token in a private terminal to fill in private client JSON. Keep tokens out of commands, chat, logs and shared files." },
@@ -109,7 +109,7 @@ export function selfHostedAuthText(origin: string): string {
 ${instructions.join("\n\n")}
 
 The client sends Authorization: Bearer <token> to ${mcpUrl(origin)}. This install accepts paired tokens only.
-The CLI stores credentials with mode 0600 in /data/canon-cli/credentials.json on the persistent Compose volume or ~/.canon/credentials.json for a checkout. CANON_HOME overrides the directory.
+The CLI stores credentials with mode 0600 in /data/canon-cli/credentials.json on the persistent Compose volume or ~/.canon/credentials.json anywhere else. CANON_HOME overrides the directory.
 Tokens expire after 90 days. Logging out of the CLI only removes the local copy.
 `;
 }

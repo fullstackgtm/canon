@@ -78,8 +78,8 @@ After creating the owner, pair your agent from a private terminal. For Docker
 Compose, run these commands in the install directory. The host needs no Node.js.
 
 ```sh
-docker compose exec canoncrm npm run canon -- login &&
-docker compose exec canoncrm npm run canon -- whoami &&
+docker compose exec canoncrm npm run canon -- login
+docker compose exec canoncrm npm run canon -- whoami
 docker compose exec canoncrm npm run canon -- mcp-config
 ```
 

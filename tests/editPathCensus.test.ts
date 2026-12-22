@@ -6,7 +6,7 @@
  * the deleted Convex action: it reaches POST records/edit through salesforceSync.ts registerRecordPort, named below.
  */
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -14,7 +14,8 @@ const ROOT = join(import.meta.dirname, "..");
 /** The app's source: Convex functions, the dashboard, modules, the engine, recipes, the CLIs and scripts (not tests, docs or services). */
 const sources = () => ["convex", "src", "modules", "engine/src", "recipes", "cli", "scripts"].flatMap((dir) => existsSync(join(ROOT, dir))
   ? readdirSync(join(ROOT, dir), { recursive: true, encoding: "utf8" }).map((f) => `${dir}/${f}`)
-    .filter((f) => /\.(tsx?|mjs)$/.test(f) && !f.includes("/_generated/") && !f.includes("node_modules"))
+    .filter((f) => /\.(tsx?|mjs)$/.test(f) && !f.includes("/_generated/") && !f.includes("node_modules")
+      && statSync(join(ROOT, f)).isFile()) // a route folder can be named after its file (cli/canon.mjs)
   : []).map((path) => [path, readFileSync(join(ROOT, path), "utf8")] as const);
 
 /** A call's enclosing top-level function, as tests/writeReferences.test.ts names call sites. */

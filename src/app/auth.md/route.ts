@@ -69,8 +69,8 @@ A connected agent acts as the person who approved it, in their workspace, with
 their role. Two ways in:
 
 - **Your client can open a browser on this machine**: add the MCP server
-  \`${resource}/mcp\` (streamable HTTP) and sign in with OAuth. From a Canon
-  checkout, \`canon login --url ${resource}\` does the same.
+  \`${resource}/mcp\` (streamable HTTP) and sign in with OAuth.
+  \`canon login --url ${resource}\` does the same for the CLI below.
 - **It can't (a server, a container, a scheduled job)**: pair with the RFC 8628
   device flow. \`canon login --device --url ${resource}\` runs it, or:
 
@@ -94,6 +94,24 @@ The paired token lasts 90 days and works on both surfaces, header only
 Store it as a secret. The person can revoke it in Settings > Agents and API.
 
 - **Humans**: sign in at ${resource}/sign-in (Clerk).
+
+### The canon CLI
+
+One file for Node.js 22.15 or newer. It does the pairing above, keeps the token
+in \`~/.canon/credentials.json\` (0600), and calls every MCP tool:
+
+\`\`\`
+curl -fsSL ${resource}/cli/canon.mjs -o canon.mjs
+node canon.mjs login --device --url ${resource}
+node canon.mjs whoami --url ${resource}
+node canon.mjs help
+\`\`\`
+
+In Windows PowerShell, type \`curl.exe\` instead of \`curl\`. Setting \`CANON_URL\`
+to this address saves typing \`--url\`.
+
+Exit codes: 0 done, 1 refused or failed, 2 wrong usage, 3 waiting for a
+person's approval, 4 not signed in, 5 unreachable.
 
 ## Machine-readable discovery
 

@@ -430,20 +430,21 @@ If set, it takes precedence over the saved login.
 The container includes Node.js.
 
 ```sh
-docker compose exec canoncrm npm run canon -- login &&
-docker compose exec canoncrm npm run canon -- whoami &&
+docker compose exec canoncrm npm run canon -- login
+docker compose exec canoncrm npm run canon -- whoami
 docker compose exec canoncrm npm run canon -- mcp-config
 ```
 
-**Without Compose, including Render and Railway.** Use a Canon checkout on
-your computer with Node.js 22.15 or newer. Replace `https://crm.example.com`
-with your install's public URL.
+**Any other computer, including for Render and Railway.** Your install serves
+the CLI as one file for Node.js 22.15 or newer. Replace
+`https://crm.example.com` with your install's public URL. In Windows PowerShell, type
+`curl.exe` instead of `curl`.
 
 ```sh
-npm ci &&
-npm run canon -- login --url https://crm.example.com &&
-npm run canon -- whoami --url https://crm.example.com &&
-npm run canon -- mcp-config --url https://crm.example.com
+curl -fsSL https://crm.example.com/cli/canon.mjs -o canon.mjs
+node canon.mjs login --url https://crm.example.com
+node canon.mjs whoami --url https://crm.example.com
+node canon.mjs mcp-config --url https://crm.example.com
 ```
 
 Open the link printed by `login`. Check the site address before signing in.
@@ -483,7 +484,7 @@ after 90 days. `canon logout` only removes the CLI's local copy. The same token
 also works with the [record API](record-api.md).
 
 The CLI stores credentials with mode `0600` in `/data/canon-cli/credentials.json`
-on the persistent Compose volume or `~/.canon/credentials.json` in a checkout.
+on the persistent Compose volume or `~/.canon/credentials.json` anywhere else.
 `CANON_HOME` overrides the directory. Keep the volume and its backups private.
 
 Set `CANON_URL` to skip `--url`. Inside the container, the public address

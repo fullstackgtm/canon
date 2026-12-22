@@ -16,6 +16,8 @@ export function isPublicPath(pathname: string) {
     pathname === "/api/forms/submit" ||
     pathname === "/auth.md" ||
     pathname === "/llms.txt" ||
+    // The canon CLI as one file: a machine signs in with it, so it can't need a sign-in.
+    pathname === "/cli/canon.mjs" ||
     pathname === "/terms" ||
     pathname === "/privacy" ||
     pathname.startsWith("/pricing") ||
