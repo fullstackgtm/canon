@@ -1678,6 +1678,22 @@ export default defineSchema({
   }).index("by_userId_and_createdAt", ["userId", "createdAt"])
     .index("by_userId_and_orgId_and_mode_and_status_and_expiresAt", ["userId", "orgId", "mode", "status", "expiresAt"]),
 
+  // Failures people met in the app, grouped by where and how they failed (convex/appErrors.ts). No customer data, person or workspace.
+  appErrors: defineTable({
+    source: v.union(v.literal("browser"), v.literal("server")),
+    path: v.string(),
+    message: v.string(),
+    at: v.optional(v.string()),
+    release: v.optional(v.string()),
+    requestId: v.optional(v.string()),
+    count: v.number(),
+    firstSeenAt: v.number(),
+    lastSeenAt: v.number(),
+  })
+    .index("by_source_and_path_and_message", ["source", "path", "message"])
+    .index("by_source_and_firstSeenAt", ["source", "firstSeenAt"])
+    .index("by_lastSeenAt", ["lastSeenAt"]),
+
   agentFeedback: defineTable({
     orgId: v.id("organizations"),
     userId: v.id("users"),

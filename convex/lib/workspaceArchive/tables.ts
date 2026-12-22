@@ -140,6 +140,7 @@ export const ARCHIVE_TABLES = {
   oauthStates: secret("OAuth states and device-code hashes"),
   cliAuthRequests: secret("device-code hashes for CLI pairing"),
   cliTokens: secret("CLI token hashes"),
+  appErrors: local("app failures counted for this deployment’s operators; no workspace"),
   agentFeedback: local("agent feedback reports sent to this deployment’s operators"),
   mcpApprovalPolicy: data("by_orgId"),
   pendingActions: local("Approvals are bound to the original authenticated workspace and must never replay after import"),

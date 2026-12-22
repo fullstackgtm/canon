@@ -1,9 +1,10 @@
 "use client";
 
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { useQueries, type OptionalRestArgsOrSkip, type RequestForQueries } from "convex/react";
 import { getFunctionName, type FunctionReference, type FunctionReturnType } from "convex/server";
 import { convexToJson, jsonToConvex, type Value } from "convex/values";
+import { reportError } from "@/lib/report-error";
 
 /**
  * A query the page can do without: null when it failed, instead of throwing to the nearest error screen, and undefined
@@ -20,5 +21,8 @@ export function useOptionalQuery<Q extends FunctionReference<"query">>(query: Q,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [name, key]);
   const { value } = useQueries(queries) as { value?: FunctionReturnType<Q> | Error };
-  return value instanceof Error ? null : value;
+  const failure = value instanceof Error ? value : null;
+  // The page may show little or nothing of this failure, so operators have to hear about it.
+  useEffect(() => { if (failure) reportError(failure); }, [failure]);
+  return failure ? null : value as FunctionReturnType<Q>;
 }

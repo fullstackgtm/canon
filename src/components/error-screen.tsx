@@ -1,15 +1,18 @@
 "use client";
 
+import { useEffect } from "react";
 import { ConvexError } from "convex/values";
 import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { LOCAL_AUTH, CONVEX_AUTH } from "@/lib/authMode";
+import { reportError } from "@/lib/report-error";
 import { SUPPORT_EMAIL } from "@/lib/support";
 
 export type ErrorScreenProps = { error: Error & { digest?: string }; reset: () => void };
 
 /** What someone sees when a page fails. A ConvexError carries words written for them; anything else is for the logs. */
 export function ErrorScreen({ error, reset }: ErrorScreenProps) {
+  useEffect(() => reportError(error), [error]);
   const said = error instanceof ConvexError && typeof error.data === "string" ? error.data : null;
   // Convex puts its request ID in the message, which finds the failure in its logs.
   const ref = error.digest ?? /Request ID: ([a-f0-9]+)/.exec(error.message)?.[1];
