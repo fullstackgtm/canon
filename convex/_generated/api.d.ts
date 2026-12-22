@@ -365,6 +365,7 @@ import type * as lib_modules_icpTrees from "../lib/modules/icpTrees.js";
 import type * as lib_modules_importKeys from "../lib/modules/importKeys.js";
 import type * as lib_modules_imports from "../lib/modules/imports.js";
 import type * as lib_modules_intake from "../lib/modules/intake.js";
+import type * as lib_modules_interfaceChoices from "../lib/modules/interfaceChoices.js";
 import type * as lib_modules_interfaceOwnership from "../lib/modules/interfaceOwnership.js";
 import type * as lib_modules_jobs from "../lib/modules/jobs.js";
 import type * as lib_modules_packages from "../lib/modules/packages.js";
@@ -1110,6 +1111,7 @@ declare const fullApi: ApiFromModules<{
   "lib/modules/importKeys": typeof lib_modules_importKeys;
   "lib/modules/imports": typeof lib_modules_imports;
   "lib/modules/intake": typeof lib_modules_intake;
+  "lib/modules/interfaceChoices": typeof lib_modules_interfaceChoices;
   "lib/modules/interfaceOwnership": typeof lib_modules_interfaceOwnership;
   "lib/modules/jobs": typeof lib_modules_jobs;
   "lib/modules/packages": typeof lib_modules_packages;

@@ -1,9 +1,6 @@
 import { ConvexError } from "convex/values";
 
-export const superseded = () => new ConvexError({
-  kind: "module_superseded",
-  message: "This module was upgraded while the call was running. Retry the call.",
-});
+export const superseded = (message = "This module was upgraded while the call was running. Retry the call.") => new ConvexError({ kind: "module_superseded", message });
 
 export function isSuperseded(error: unknown): boolean {
   return error instanceof ConvexError && typeof error.data === "object" && error.data !== null && "kind" in error.data && error.data.kind === "module_superseded";

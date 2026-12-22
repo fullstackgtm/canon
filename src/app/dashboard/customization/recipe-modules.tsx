@@ -88,6 +88,8 @@ function ModuleList({ view, onInstall, onBrowse }: InstalledProps & { view: Inst
     );
   }
   return (
+    <div className="space-y-3">
+    <InterfaceSources canEdit={view.canEdit} busy={busy} onChoose={(name, moduleId, done) => void run((client) => client.mutation(api.modules.chooseProvider, { interface: name, moduleId }), done)} />
     <ul className="divide-y divide-border border border-border bg-card">
       {view.modules.map((m) => (
         <ModuleRow key={m.moduleId} m={m} status={moduleStatus(m, catalog?.examples ?? [])} canEdit={view.canEdit} busy={busy} onInstall={onInstall} onToggle={() => toggle(m)}
@@ -95,6 +97,39 @@ function ModuleList({ view, onInstall, onBrowse }: InstalledProps & { view: Inst
           onCancelUpgrade={() => void run((client) => client.mutation(api.modules.cancelUpgrade, { moduleId: m.moduleId }), "Upgrade cancelled")}
           onUninstall={() => void run((client) => client.mutation(api.modules.uninstall, { moduleId: m.moduleId }), `${m.title} uninstalled`)} />
       ))}
+    </ul>
+    </div>
+  );
+}
+
+const SOURCE_PROBLEM = { not_installed: "isn't installed", off: "is turned off", not_provided: "no longer provides this" } as const;
+/**
+ * Which module serves each shared interface an installed module reads (docs/modules.md, "Shared interfaces"). Shown
+ * only when there is something to choose: more than one source, or a choice someone made.
+ */
+function InterfaceSources({ canEdit, busy, onChoose }: { canEdit: boolean; busy: boolean; onChoose: (name: string, moduleId: string | null, done: string) => void }) {
+  const rows = useQuery(api.modules.interfaces)?.filter((r) => r.providers.length > 1 || r.chosen !== null) ?? [];
+  if (!rows.length) return null;
+  return (
+    <ul className="divide-y divide-border border border-border bg-card">
+      {rows.map((r) => {
+        const title = (id: string | null) => r.providers.find((p) => p.moduleId === id)?.title ?? id;
+        return (
+          <li key={r.name} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
+            <div>
+              <p className="font-medium">Where {r.label.toLowerCase()} come from</p>
+              <p className="text-xs text-muted-foreground">Read by {r.readers.join(", ")}.</p>
+              {r.chosen !== null && r.missing && <p role="alert" className="text-xs text-destructive">{title(r.chosen)} {SOURCE_PROBLEM[r.missing]}, so nothing is read. {r.missing === "off" ? "Turn it on or choose another source." : "Choose another source."}</p>}
+            </div>
+            <select aria-label={`Where ${r.label.toLowerCase()} come from`} className="border border-border bg-background px-2 py-1 text-xs disabled:opacity-50" disabled={!canEdit || busy} value={r.chosen ?? ""}
+              onChange={(e) => onChoose(r.name, e.target.value || null, e.target.value ? `${r.label} now come from ${title(e.target.value)}` : `${r.label} now come from the first module installed that is on`)}>
+              <option value="">Automatic{r.chosen === null && r.served ? `: ${title(r.served)}` : ""}</option>
+              {r.chosen !== null && !r.providers.some((p) => p.moduleId === r.chosen) && <option value={r.chosen}>{r.chosen}</option>}
+              {r.providers.map((p) => <option key={p.moduleId} value={p.moduleId}>{p.title}{p.on ? "" : " (off)"}</option>)}
+            </select>
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -554,6 +589,13 @@ export function InstallModuleSheet({ initial, development = false, onClose }: { 
                   <h4 className={cn(heading, "mb-1")}>What it reads of other modules</h4>
                   <p className="mb-1 text-xs text-muted-foreground">Each person reads only what that module lets them read. When it isn&apos;t installed or on, this module says so.</p>
                   <ul className="space-y-1">{preview.uses!.map((u) => <li key={`${u.module} ${u.name}`}><span className="font-medium">{u.module}</span> <span className="text-muted-foreground">{u.name}</span></li>)}</ul>
+                </section>
+              )}
+              {(preview.needs?.length ?? 0) > 0 && (
+                <section>
+                  <h4 className={cn(heading, "mb-1")}>What it reads from whichever module provides it</h4>
+                  <p className="mb-1 text-xs text-muted-foreground">An admin chooses the source here on Customization when more than one module provides it. Each person reads only what that module lets them read.</p>
+                  <ul className="space-y-1">{preview.needs!.map((n) => <li key={n.name}><span className="font-medium">{n.label}</span> <span className="text-muted-foreground">{n.name}</span></li>)}</ul>
                 </section>
               )}
               {(preview.provides?.length ?? 0) > 0 && (

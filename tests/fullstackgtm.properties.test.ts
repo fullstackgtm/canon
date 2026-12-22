@@ -27,6 +27,7 @@ import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/regist
 import { aggregateRowsInMemory, compileAggregateRequest, GROUPS_MAX } from "../convex/lib/objects/reportSpec.ts";
 
 import { matchingIcps, type Condition } from "../modules/kernel/automation.ts";
+import { resolveProvider } from "../modules/kernel/interfaces.ts";
 
 const settings = { profile: "ci", testCases: Number(process.env.CANONCRM_HEGEL_CASES ?? 150), seed: 42 };
 const label = gs.text({ alphabet: "abcdefghijklmnopqrstuvwxyz", minSize: 1, maxSize: 12 });
@@ -44,6 +45,24 @@ test("patch plan values accept only printable Convex keys through depth eight", 
     const valid = key.length > 0 && key.length <= 200 && key[0] !== "$" &&
       [...key].every(c => c.charCodeAt(0) >= 32 && c.charCodeAt(0) <= 126);
     assert.equal(boundedValue(value), valid && depth <= 8);
+  }, settings);
+});
+
+test("a shared interface is served by the admin's choice or nothing, and by nothing that is off or breaks the contract", () => {
+  hegel.test((tc) => {
+    const count = tc.draw(gs.integers({ minValue: 0, maxValue: 6 }));
+    const providers = Array.from({ length: count }, (_, i) => ({
+      moduleId: `@m/${i}`, on: tc.draw(gs.booleans()), conforms: tc.draw(gs.booleans()), since: tc.draw(gs.integers({ minValue: 0, maxValue: 3 })),
+    }));
+    const chosen = tc.draw(gs.booleans()) ? `@m/${tc.draw(gs.integers({ minValue: 0, maxValue: 7 }))}` : null;
+    const found = resolveProvider(providers, chosen);
+    assert.deepEqual(resolveProvider([...providers].reverse(), chosen), found, "the order the rows are read in never decides");
+    const able = providers.filter((p) => p.on && p.conforms && (chosen === null || p.moduleId === chosen));
+    assert.equal("moduleId" in found, able.length > 0);
+    if (!("moduleId" in found)) return;
+    const served = able.find((p) => p.moduleId === found.moduleId);
+    assert.ok(served);
+    assert.ok(able.every((p) => p.since >= served.since));
   }, settings);
 });
 

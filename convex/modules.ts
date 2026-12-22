@@ -104,6 +104,8 @@ import { issueShareLink, planShareLink, shareLinks, changeShareLink, previewShar
 import { resolveRoomAttribution } from "./lib/modules/roomAttribution";
 import { canonicalJson } from "../modules/kernel/integrity.ts";
 import { moduleObjectName } from "../modules/kernel/objects.ts";
+import { interfaceOf, isInterface, INTERFACES, resolveProvider, type InterfaceName } from "../modules/kernel/interfaces.ts";
+import { interfaceChoice, interfaceProviders, resolveInterface } from "./lib/modules/interfaceChoices";
 import { sha256 } from "./lib/modules/shares";
 
 const ERRORS_SHOWN = 8;
@@ -395,7 +397,7 @@ export const describe = query({
       calls: Object.fromEntries(Object.entries(m.calls ?? {}).map(([name, c]) => [name, {
         ...(c.canon ? { canon: c.canon, readOnly: false } : {}),
         label: c.label, args: jsonSchema(c.args ?? { type: "object", value: {} }), roles: c.roles, capability: c.capability ?? null, allowed: scope.admission(c, !readsOnly(c)) === null, agent: c.agent, ...(c.reason ? { reason: c.reason } : {}), ...(c.system ? { system: true } : {}),
-        reads: Object.fromEntries(Object.entries(c.reads).map(([k, r]) => [k, "view" in r ? r.view : "report" in r ? `report.${r.report.collection}` : "aggregate" in r ? `aggregate.${r.aggregate.collection}` : "module" in r ? `${r.module} ${r.provide}` : "tree" in r ? `tree.${r.tree.nodes}` : "icpTree" in r ? `icpTree.${r.icpTree.icps}` : `canon.${r.canon}`])), writes: c.writes, returns: c.returns,
+        reads: Object.fromEntries(Object.entries(c.reads).map(([k, r]) => [k, "view" in r ? r.view : "report" in r ? `report.${r.report.collection}` : "aggregate" in r ? `aggregate.${r.aggregate.collection}` : "module" in r ? `${r.module} ${r.provide}` : "interface" in r ? r.interface : "tree" in r ? `tree.${r.tree.nodes}` : "icpTree" in r ? `icpTree.${r.icpTree.icps}` : `canon.${r.canon}`])), writes: c.writes, returns: c.returns,
         ...(c.result ? { shownAs: c.result.kind } : {}),
       }])),
       exports: Object.fromEntries(Object.entries(m.exports ?? {}).map(([name, x]) => [name, {
@@ -745,12 +747,17 @@ export const stageSet = internalMutation({
 /** A call's writes, each checked as the caller's own would be, in one transaction: all or none. */
 const readAdmissionV = v.optional(v.object({ args: v.record(v.string(), v.any()), revision: v.string(), webPages: v.any(), canonFence: v.any(), fence: v.optional(v.string()) }));
 export const applyCall = internalMutation({
-  args: { module: v.string(), call: v.string(), epoch: v.number(), intents: v.array(v.any()), system: v.optional(v.id("organizations")), as: v.optional(personV), admit: admitV, readAdmission: readAdmissionV },
+  args: { module: v.string(), call: v.string(), epoch: v.number(), intents: v.array(v.any()), system: v.optional(v.id("organizations")), as: v.optional(personV), admit: admitV, readAdmission: readAdmissionV, served: v.optional(v.record(v.string(), v.union(v.string(), v.null()))) },
   handler: async (ctx, args) => {
     const scope = await scopeOrRefuse(ctx, args.module, args.system, args.as, args.epoch, args.admit, true);
     if (args.readAdmission) {
       const fresh = await scope.snapshot(args.call, args.readAdmission.args);
       if ((args.readAdmission.fence !== undefined && actionReadFence(fresh) !== args.readAdmission.fence) || fresh.revision !== args.readAdmission.revision || canonicalJson(fresh.webPages ?? {}) !== canonicalJson(args.readAdmission.webPages) || canonicalJson(fresh.canonFence ?? {}) !== canonicalJson(args.readAdmission.canonFence)) throw superseded();
+    }
+    // What a call read from one module, or found none to read from, isn't written once that changed while its code ran.
+    for (const [name, moduleId] of Object.entries(args.served ?? {})) {
+      const now = await resolveInterface(ctx, scope.orgId, name as InterfaceName);
+      if (("moduleId" in now ? now.moduleId : null) !== moduleId) throw superseded(`The module that provides ${interfaceOf(name as InterfaceName).label.toLowerCase()} changed while the call was running. Retry the call.`);
     }
     return written(scope, scope.apply(args.call, args.intents as AppliedIntent[]));
   },
@@ -863,7 +870,7 @@ async function runCall(ctx: ActionCtx, a: CallArgs, system?: Id<"organizations">
       modelReads = { ...Object.fromEntries(Object.entries(reads).filter(([name]) => !context.omit.includes(name))), ...output.value } as typeof reads;
     }
     return runAiStep(ctx, { call: a.call, label: snap.label, run: snap.ai, reads: modelReads, userId: snap.caller.userId, returns: snap.returns, credits: person ? person.credits : true },
-      (intents) => stageAndApply(ctx, { ...a, label: snap.label, epoch: snap.epoch }, system, intents, (applied, admit) => ctx.runMutation(internal.modules.applyCall, { module: a.module, call: a.call, epoch: snap.epoch, intents: applied, ...as, admit, ...(readAdmission ? { readAdmission } : {}) }), who));
+      (intents) => stageAndApply(ctx, { ...a, label: snap.label, epoch: snap.epoch }, system, intents, (applied, admit) => ctx.runMutation(internal.modules.applyCall, { module: a.module, call: a.call, epoch: snap.epoch, intents: applied, ...as, admit, ...(readAdmission ? { readAdmission } : {}), ...(snap.served ? { served: snap.served } : {}) }), who));
   }
   if (!snap.bundle) throw new ConvexError(`${snap.label}: the module has no server code installed.`);
   const result = await runModuleCall(ctx, snap.bundle, { isolate: snap.isolate, call: a.call, ctx: { now: Date.now(), caller: snap.caller, args: given, workspace: snap.workspace }, reads }).catch(async (error: unknown) => {
@@ -891,7 +898,7 @@ async function runCall(ctx: ActionCtx, a: CallArgs, system?: Id<"organizations">
   if (!out.intents?.length) await ctx.runQuery(internal.modules.callEpoch, { module: a.module, epoch: snap.epoch, ...as });
   // A call that returned no writes doesn't open a mutation: a read-only call runs in a "view as" preview, which none passes.
   const applied: Applied | null = !out.intents?.length ? { writes: 0, proposed: [], retired: [] }
-    : (await stageAndApply(ctx, { ...a, label: snap.label, epoch: snap.epoch }, system, await withProposedRows(ctx, a.module, snap.label, system, out.intents), (intents, admit) => ctx.runMutation(internal.modules.applyCall, { module: a.module, call: a.call, epoch: snap.epoch, intents, ...as, admit, ...(readAdmission ? { readAdmission } : {}) }), who));
+    : (await stageAndApply(ctx, { ...a, label: snap.label, epoch: snap.epoch }, system, await withProposedRows(ctx, a.module, snap.label, system, out.intents), (intents, admit) => ctx.runMutation(internal.modules.applyCall, { module: a.module, call: a.call, epoch: snap.epoch, intents, ...as, admit, ...(readAdmission ? { readAdmission } : {}), ...(snap.served ? { served: snap.served } : {}) }), who));
   if (!applied) throw superseded();
   return { writes: applied.writes, proposed: applied.proposed, ...(applied.factProposals ? { factProposals: applied.factProposals } : {}), ...(snap.returns === "value" && out.value !== undefined ? { value: out.value } : {}) };
 }
@@ -2924,6 +2931,8 @@ async function previewOf(fetched: Fetched) {
     ],
     // Other modules' interfaces it reads, and the ones it publishes (docs/modules.md, "Reading another module").
     uses: Object.entries(m.uses ?? {}).flatMap(([module, names]) => names.map((name) => ({ module, name }))),
+    // Shared interfaces it reads from whichever module serves them ("Shared interfaces").
+    needs: (m.needs ?? []).map((name) => ({ name, label: interfaceOf(name).label })),
     provides: Object.entries(m.provides ?? {}).map(([name, p]) => ({ name, fields: [...p.fields] })),
     server: code === null ? null : { path: m.server!, hash: codeHash!, bytes: code.length },
     calls: Object.entries(m.calls ?? {}).map(([name, c]) => ({ name, label: c.label, agent: c.agent, writes: c.writes, ...(c.canon ? { canon: c.canon } : {}) })),
@@ -3261,6 +3270,50 @@ export const cancelUpgrade = mutation({
     await storePendingManifest(ctx, row, null);
     return null;
   }),
+});
+
+/**
+ * The shared interfaces an installed module needs, each with the modules that provide it, the admin's choice and the
+ * one that serves now (docs/modules.md, "Shared interfaces"): what Customization offers.
+ */
+export const interfaces = query({
+  args: {},
+  handler: async (ctx) => {
+    const caller = await callerOf(ctx);
+    if (!caller) return [];
+    const orgId = caller.user.orgId;
+    const needed = new Map<InterfaceName, string[]>();
+    for (const { manifest } of await enabledModules(ctx, orgId)) for (const name of manifest.needs ?? []) needed.set(name, [...(needed.get(name) ?? []), manifest.title]);
+    return Promise.all([...needed].map(async ([name, readers]) => {
+      const choice = await interfaceChoice(ctx, orgId, name);
+      const providers = await interfaceProviders(ctx, orgId, name, choice?.moduleId ?? null);
+      const served = resolveProvider(providers, choice?.moduleId ?? null);
+      return {
+        name, label: interfaceOf(name).label, readers, chosen: choice?.moduleId ?? null, served: "missing" in served ? null : served.moduleId, missing: "missing" in served ? served.missing : null,
+        providers: providers.filter((p) => p.conforms || p.moduleId === choice?.moduleId).map(({ moduleId, title, on }) => ({ moduleId, title, on })),
+      };
+    }));
+  },
+});
+
+/** Choose the module that serves a shared interface, or none, which leaves it to the first installed that is on. A person's: an agent is refused. */
+export const chooseProvider = mutation({
+  args: { interface: v.string(), moduleId: v.union(v.string(), v.null()) },
+  handler: async (ctx, a): Promise<null> => {
+    const user = await requireDecider(ctx);
+    const name = a.interface;
+    if (!isInterface(name)) throw new ConvexError(`${name} is not a shared interface; Canon has ${Object.keys(INTERFACES).join(", ")}.`);
+    const row = await interfaceChoice(ctx, user.orgId, name);
+    if (a.moduleId === null) {
+      if (row) await ctx.db.delete(row._id);
+      return null;
+    }
+    const provider = (await interfaceProviders(ctx, user.orgId, name, a.moduleId)).find((p) => p.moduleId === a.moduleId);
+    if (!provider?.conforms) throw new ConvexError(`${a.moduleId} isn't installed here or doesn't provide ${interfaceOf(name).label.toLowerCase()}.`);
+    const choice = { orgId: user.orgId, interface: name, moduleId: provider.moduleId, chosenBy: user._id, chosenAt: Date.now() };
+    if (row) await ctx.db.replace(row._id, choice); else await ctx.db.insert("moduleInterfaceChoices", choice);
+    return null;
+  },
 });
 
 /** Turn an installed module on or off for the workspace: its nav entry and pages, for everyone its pages admit. */

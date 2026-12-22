@@ -13,6 +13,7 @@ import { parseDateRange } from "./dateRange.ts";
 import { roomRecordCollections, roomRecordFields, roomSource } from "./room.ts";
 import { memberPathValid } from "./memberAccess.ts";
 import { visitorDomain } from "./visitorIdentity.ts";
+import { INTERFACES, interfaceOf, interfaceProblems, isInterface, type InterfaceName } from "./interfaces.ts";
 import { TRANSITION_REVIEW_NAMES, reviewProblems, type TransitionReview } from "./reviews.ts";
 import { AI_INPUT_MAX, AI_PER_DAY_MAX, AI_PROMPT_MAX, aiProblems, stepProblems, type AiDecl } from "./ai.ts";
 import { PROPOSAL_OPERATION_NAMES, type ProposalOperation } from "./proposals.ts";
@@ -534,6 +535,11 @@ export type ReadDecl =
    * `{ missing }` when it isn't installed, on, or providing it.
    */
   | { module: string; provide: string; args?: Record<string, CallExpr>; limit?: number }
+  /**
+   * A shared interface (interfaces.ts), from whichever module serves it in this workspace: one `needs` names. Read as
+   * the caller under the provider's own read scopes, with only the contract's fields; `{ missing }` when none serves it.
+   */
+  | { interface: InterfaceName; args?: Record<string, CallExpr>; limit?: number }
   /**
    * A territory tree over the workspace's companies (docs/modules.md, "Territories"): an earlier read's docs as its
    * nodes, each a query line, counted by the record service as the caller sees companies, with precedence among
@@ -1480,6 +1486,8 @@ export type ModuleManifest = {
   provides?: Record<string, ProvideDecl>;
   /** The other modules' interfaces this one reads, by module id: the install screen lists them. */
   uses?: Record<string, readonly string[]>;
+  /** The shared interfaces it reads (interfaces.ts), whichever module serves them: the install screen lists them. */
+  needs?: readonly InterfaceName[];
   /** The server bundle's path in the package, as "dist/module.js" (modules/kernel/tools/build.ts). Required with `calls`. */
   server?: string;
   calls?: Record<string, CallDecl>;
@@ -2170,6 +2178,7 @@ const MANIFEST = obj({
   ), 30),
   provides: dict(obj({ view: str(1, 60, DOTTED, "a view name"), fields: list(str(1, 40, FIELD, "a field name"), 40, 1),
     people: obj({ filter: str(1, 40, FIELD, "a field name"), added: obj({ set: str(1, 40), field: str(1, 40, FIELD, "a field name") }) }, ["added"]) }, ["people"]), 20, PROVIDE_NAME),
+  needs: list(oneOf(Object.keys(INTERFACES)), 20, 1),
   uses: dict(list(str(1, 50, PROVIDE_NAME, "an interface name, as tallies.v1"), 20, 1), 10, /^@[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/),
   server: str(4, 200, /^(?!.*\.\.)[a-zA-Z0-9_][a-zA-Z0-9_./-]*\.js$/, "a path in the package to a .js file, as dist/module.js"),
   calls: dict(obj({
@@ -2182,6 +2191,7 @@ const MANIFEST = obj({
     reads: dict(either(
       obj({ view: str(1, 60, DOTTED, "a view name"), args: dict(callExpr, 10, FIELD), limit: num(1, MAX_READ_DOCS) }, ["args", "limit"]),
       obj({ canon: oneOf(Object.keys(CANON_READS)), args: dict(callExpr, 10, FIELD), limit: num(1, MAX_READ_DOCS), custom: oneOf([true]) }, ["args", "limit", "custom"]),
+      obj({ interface: oneOf(Object.keys(INTERFACES)), args: dict(callExpr, 10, FIELD), limit: num(1, MAX_READ_DOCS) }, ["args", "limit"]),
       obj({ module: str(1, 100), provide: str(1, 50, PROVIDE_NAME, "an interface name, as tallies.v1"), args: dict(callExpr, 10, FIELD), limit: num(1, MAX_READ_DOCS) }, ["args", "limit"]),
       obj({ tree: obj({
         nodes: str(1, 40, FIELD, "an earlier read"), query: fieldName, parent: fieldName, order: fieldName,
@@ -2250,7 +2260,7 @@ const MANIFEST = obj({
       link: obj({ label: text(60), path: str(1, 200) }),
     }, ["roles", "replaces", "bind", "link"]), MAX_PANELS, 1) })])),
   }, ["people", "deals", "team", ...PANEL_PAGES.map((p) => `${p}Page`)]),
-}, ["visibility", "catalog", "shares", "nav", "links", "default", "imports", "reports", "dashboards", "machines", "reads", "facts", "proposes", "outbound", "templates", "provides", "uses", "server", "calls", "jobs", "watches", "feeds", "schedules", "exports", "csvImports", "migrations", "upgrade", "contributes"]);
+}, ["visibility", "catalog", "shares", "nav", "links", "default", "imports", "reports", "dashboards", "machines", "reads", "facts", "proposes", "outbound", "templates", "provides", "uses", "needs", "server", "calls", "jobs", "watches", "feeds", "schedules", "exports", "csvImports", "migrations", "upgrade", "contributes"]);
 
 const fieldsOf = (c: CollectionDecl) => c.schema.value;
 
@@ -2807,6 +2817,7 @@ function callChecks(m: ModuleManifest, e: string[]) {
       if ("canon" in r && r.canon === "suppression.check") return ["id", "createdAt", "email", "linkedin", "voice"];
       if ("canon" in r) return ["id", "createdAt", ...(m.reads?.[CANON_READS[r.canon].object] ?? [])];
       // Another module's fields aren't known here: the provider's manifest names them, and the read checks them when it runs.
+      if ("interface" in r) return ["key", "owner", ...Object.keys(interfaceOf(r.interface).fields)];
       if ("module" in r || "tree" in r || "icpTree" in r) return [];
       const c = m.collections[m.views[r.view]?.collection];
       return c ? ["key", "owner", ...(c.setOf ? ["parentKey"] : []), ...Object.keys(c.schema.value)] : [];
@@ -2863,6 +2874,16 @@ function callChecks(m: ModuleManifest, e: string[]) {
         if (t.deals && !["amount", "isClosed", "isWon", "closedAt", "companyId"].every((f) => m.reads?.deals?.includes(f as never))) e.push(`${rat}.tree.deals needs reads.deals amount, isClosed, isWon, closedAt and companyId`);
         if (t.cells) expr(t.cells.node, `${rat}.tree.cells.node`);
         if (t.place !== undefined) expr(t.place, `${rat}.tree.place`);
+        earlier.set(key, r);
+        continue;
+      }
+      if ("interface" in r) {
+        if (!m.needs?.includes(r.interface)) e.push(`${rat} reads ${r.interface}, which needs doesn't name`);
+        if (call.agent === "propose") e.push(`${rat} reads ${r.interface} in a call an agent proposes; another module may serve it by the time a person approves`);
+        if (implicit) e.push(`${rat} reads ${r.interface} in a call Canon runs for ${implicit.by}; only a call a person or an agent runs reads a shared interface`);
+        const takes = interfaceOf(r.interface).args;
+        for (const [k, x] of Object.entries(r.args ?? {})) { if (!takes[k]) e.push(`${rat}.args.${k} is not an argument of ${r.interface}`); expr(x, `${rat}.args.${k}`); }
+        for (const k of Object.keys(takes)) if (!Object.hasOwn(r.args ?? {}, k)) e.push(`${rat}.args.${k} is missing`);
         earlier.set(key, r);
         continue;
       }
@@ -3552,6 +3573,8 @@ function crossChecks(declared: ModuleManifest, e: string[]) {
   for (const [name, p] of Object.entries(m.provides ?? {})) {
     const v = m.views[p.view];
     if (!v) { e.push(`provides.${name}.view names ${p.view}, which is not a view`); continue; }
+    if (isInterface(name)) e.push(...interfaceProblems(m, name));
+    if ((m.needs as readonly string[] | undefined)?.includes(name)) e.push(`provides.${name} is also in needs: a module reads its own docs with a view, not through the interface`);
     const c = m.collections[v.collection];
     const bad = p.fields.filter((f) => !c || !Object.hasOwn(c.schema.value, f));
     if (bad.length) e.push(`provides.${name}.fields names ${bad.join(", ")}, which ${v.collection} doesn't have`);

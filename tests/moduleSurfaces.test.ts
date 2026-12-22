@@ -65,12 +65,12 @@ const UPGRADES = {
   upgradeMigrate: /internal\.modules\.migrationRead[\s\S]*internal\.modules\.migrationApply/,
 };
 /**
- * The functions that read only modulePackages and recipeEnablements: no module docs. Readiness also counts Canon
+ * The functions that read only modulePackages, moduleInterfaceChoices and recipeEnablements: no module docs. Readiness also counts Canon
  * records through the caller's scoped client, never a module's own docs.
  */
 /** Uploads: the route's ticket check and record, through scope.ts's own functions (no caller: the ticket is the capability). */
 const UPLOADS = { uploadTicket: /\bticketOpen\(/, recordUpload: /\brecordUploadOf\(/ };
-const PACKAGE_ONLY = ["list", "examples", "installed", "installState", "previewInstall", "install", "installFromLocalBase", "previewDevelopment", "installDevelopment", "setEnabled", "uninstall", "cancelUpgrade", "readinessInputs", "readiness"];
+const PACKAGE_ONLY = ["list", "examples", "installed", "installState", "previewInstall", "install", "installFromLocalBase", "previewDevelopment", "installDevelopment", "setEnabled", "uninstall", "cancelUpgrade", "readinessInputs", "readiness", "interfaces", "chooseProvider"];
 
 function files(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {

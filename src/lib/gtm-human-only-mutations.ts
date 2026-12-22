@@ -124,6 +124,7 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.modules.previewDevelopment": "a development install reads module files from the admin's own machine, on a self-hosted Canon only; the admin chooses them in the app",
   "api.modules.installDevelopment": "installing a module's code from a local build is a self-hosted admin's decision on the install screen; agents never install code",
   "api.modules.setEnabled": "turning a module on or off adds or removes its nav entry and pages for the whole workspace; an admin's call",
+  "api.modules.chooseProvider": "choosing which module serves a shared interface decides where every reader's data comes from; an admin's call",
   "api.modules.uninstall": "uninstalling a module removes it from the workspace; an admin's call",
   "api.modules.cancelUpgrade": "cancelling a module's upgrade decides which version serves; an admin's call",
   "api.modules.uploadUrl": "a module's file field takes a file its person picks on their own machine; an agent downloads files (canon_module file) but doesn't attach them",
