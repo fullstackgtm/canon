@@ -7,8 +7,35 @@
  * carries a DeclaredLabel: the caller's name for its tool, never an identity.
  * So `actor.kind === "agent"` on a new fact always means a verified agent.
  */
-import { ConvexError } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "../../_generated/dataModel";
+
+/** The approved name and client, copied before a write leaves the agent's session. */
+export const agentVia = v.object({ client: v.string(), name: v.string() });
+
+/** Client identities Canon assigns itself. OAuth registrations cannot claim these names. */
+export const PAIRED_CLIENT_PREFIX = "canon-cli:";
+export const ASK_CLIENT_ID = "canon-ask";
+export const ASK_AGENT = "ask-canon";
+export const ROUTINE_IMPORT_AGENT = "routine-import";
+const INTERNAL_CLIENTS = new Set([ASK_CLIENT_ID, ASK_AGENT, ROUTINE_IMPORT_AGENT, "canon-cli-token", "canon-record-api", "unknown"]);
+
+export function internalClientId(client: string) {
+  return client.startsWith(PAIRED_CLIENT_PREFIX) || INTERNAL_CLIENTS.has(client);
+}
+
+/** Both a signed session and a direct token lookup end at the same instant, including cached query results. */
+export function pairingIsLive(token: Pick<Doc<"cliTokens">, "revokedAt" | "expiresAt">) {
+  return token.revokedAt === undefined && (token.expiresAt === undefined || Date.now() < token.expiresAt);
+}
+
+/** Normalize before review and when reading pairings made before labels were checked. */
+export function pairingLabel(raw?: string) {
+  const clean = raw?.normalize("NFKC").replace(/[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]+/gu, " ").trim();
+  const label = clean && Array.from(clean).slice(0, 120).join("").trimEnd();
+  if (!label || /^ask *canon$/i.test(label) || internalClientId(label.toLowerCase())) return "unknown device";
+  return label;
+}
 
 declare const acting: unique symbol;
 /** An agent that passed its standing check inside the current transaction. Never store it or pass it across a function boundary. */

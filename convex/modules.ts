@@ -30,7 +30,7 @@ import { admitResolution, resolveSubmissionInput, type ResolutionOwners } from "
 import { executeCanonOperation } from "./lib/modules/canonOperations";
 import { encryptForStorage } from "./lib/tokenHelpers";
 import type { CanonCallAuthorization } from "./lib/modules/scope";
-import { agentClientOf, isDevAuthBypassEnabled, requireUser, memberInOrg } from "./lib";
+import { agentClientOf, isDevAuthBypassEnabled, requireUser, memberInOrg, storedAgentName } from "./lib";
 import { callerOf, mayDecide, requireDecider } from "./recipes";
 import { accessFor, roleBasesOf, workspaceMembers } from "./permissions";
 import { baseRole } from "./lib/roles";
@@ -1528,14 +1528,18 @@ export const page = query({
       const kinds = Object.fromEntries(Object.entries(hit.page.bind ?? {}).map(([b, binding]) => [b, fieldKinds(m, viewOf(binding)?.collection, binding.join ?? [], Object.keys(binding.count ?? {}))]));
       // The audit trail of each doc a timeline shows.
       const body = prune(hit.page.body);
-      const events: Record<string, ModuleEvent[] | null> = {};
+      const events: Record<string, (ModuleEvent & { agentName?: string })[] | null> = {};
       const flat = (nodes: readonly Node[]): Node[] => nodes.flatMap((n) => (n.c === "tabs" ? [n, ...n.tabs.flatMap((t) => flat(t.body))] : [n]));
       const shown = flat(body);
       for (const n of shown) {
         if (n.c !== "timeline") continue;
         const doc = data[n.of] as { key: string } | null;
         const collection = viewOf(hit.page.bind?.[n.of])?.collection;
-        if (doc && collection && !events[n.of]) events[n.of] = await scope.events(collection, doc.key, n.limit);
+        if (doc && collection && !events[n.of]) {
+          const trail = await scope.events(collection, doc.key, n.limit);
+          events[n.of] = trail && await Promise.all(trail.map(async e => e.actor.kind === "agent" && e.actor.client
+            ? { ...e, agentName: await storedAgentName(ctx, scope.orgId, e.actor.userId, e.actor.client) } : e));
+        }
         // A timeline's `hide`: events by those actors aren't sent to the roles it names (System's backfills, from reps).
         const hide = n.hide;
         if (hide && events[n.of] && (!hide.roles || hide.roles.includes(scope.role))) events[n.of] = events[n.of]!.filter((e) => !timelineHides(hide, e));

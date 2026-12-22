@@ -123,12 +123,12 @@ test("the first owner registers only with the install's setup code", () => {
 
 test("paired CLI tokens resolve active members and remain agents in convex auth mode", async () => {
   const env = { CANON_AUTH: "convex", CANON_SERVICE_JWT_ISSUER: "https://crm.test/service" };
-  const loaded = loadConvex(["agentIdentity.ts", "agentIdentityData.ts", "lib.ts"], {}, { process: { env } });
+  const loaded = loadConvex(["agentIdentity.ts", "agentIdentityData.ts", "lib.ts", "apiIdempotency.ts", "cliRunsActions.ts"], {}, { process: { env } });
   const user = { _id: "user", clerkUserId: "member-key", orgId: "org", role: "admin", isActive: true };
   const db = memoryDb({ users: [user], organizations: [{ _id: "org", clerkOrgId: "workspace-key" }] });
   const token = `fsgtm_${"b".repeat(64)}`;
-  const tokenRow = { _id: "token", userId: "user", orgId: "org", lastUsedAt: Date.now() };
-  const resolved = await loaded["agentIdentity.ts"].resolveCliToken.handler({
+  const tokenRow = { _id: "token", userId: "user", orgId: "org", lastUsedAt: Date.now(), expiresAt: Date.now() + 60_000 };
+  const resolve = () => loaded["agentIdentity.ts"].resolveCliToken.handler({
     runQuery: async (ref: unknown, args: Record<string, unknown>) => {
       if (String(ref) === "internal.cliAuth.getTokenByHash") {
         assert.equal(args.tokenHash, Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))).toString("hex"));
@@ -137,12 +137,42 @@ test("paired CLI tokens resolve active members and remain agents in convex auth 
       return loaded["agentIdentityData.ts"].clerkIdentity.handler({ db }, args);
     },
   }, { cliToken: token });
-  assert.deepEqual(JSON.parse(JSON.stringify(resolved)), { clerkUserId: "member-key", clerkOrgId: "workspace-key" });
+  const resolved = await resolve();
+  assert.deepEqual(JSON.parse(JSON.stringify(resolved)), { clerkUserId: "member-key", clerkOrgId: "workspace-key", cliTokenId: "token", expiresAt: tokenRow.expiresAt });
+  tokenRow.expiresAt = 1;
+  assert.equal(await resolve(), null, "the action refuses a cached lookup after expiry");
+  await assert.rejects(loaded["cliRunsActions.ts"].recordRun.handler({ runQuery: async () => tokenRow }, { cliToken: token }), /Invalid or revoked CLI token/);
+  tokenRow.expiresAt = resolved.expiresAt;
   const lib = loaded["lib.ts"] as unknown as { getCurrentUser: (ctx: unknown) => Promise<typeof user | null>; agentClientOf: (ctx: unknown) => Promise<string | null> };
   const ctx = { db, auth: { getUserIdentity: async () => ({ issuer: env.CANON_SERVICE_JWT_ISSUER, subject: resolved.clerkUserId, org_id: resolved.clerkOrgId, azp: "canon-cli-token" }) } };
   assert.equal((await lib.getCurrentUser(ctx))?._id, "user");
   assert.equal(await lib.agentClientOf(ctx), "canon-cli-token");
-  await db.patch("user", { isActive: false });
+  const privateKeyPem = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const signed = signServiceJwt({ issuer: env.CANON_SERVICE_JWT_ISSUER, kid: "test", privateKeyPem }, { ...resolved, clientId: `canon-cli:${resolved.cliTokenId}` });
+  const claims = JSON.parse(Buffer.from(signed.split(".")[1], "base64url").toString());
+  assert.equal(claims.exp, Math.floor(tokenRow.expiresAt / 1000));
+  const call = (overrides = {}) => lib.getCurrentUser({ db, auth: { getUserIdentity: async () => ({ ...claims, issuer: claims.iss, subject: claims.sub, ...overrides }) } });
+  await db.insert("cliTokens", tokenRow);
+  await db.insert("cliTokens", { ...tokenRow, _id: "other" });
+  assert.equal(await call({ canon_cli_token: undefined }), null);
+  assert.equal(await call({ canon_cli_token: "other" }), null);
+  assert.equal((await call())?._id, user._id);
+  const keys = loaded["apiIdempotency.ts"];
+  const transaction = () => ({ db, auth: { getUserIdentity: async () => ({ ...claims, issuer: claims.iss, subject: claims.sub }) } });
+  const binding = await keys.claim.handler(transaction(), { key: "upsert", request: { object: "account" }, attempt: "first" });
+  await db.patch("token", { revokedAt: Date.now() });
+  assert.equal(await call(), null);
+  await keys.settle.handler(transaction(), { ...binding, committed: true });
+  assert.equal(db.rows("apiIdempotencyKeys")[0].result, null, "revocation cannot undo the register's commit");
+  await db.patch("token", { revokedAt: undefined });
+  await db.patch("user", { orgId: "home" });
+  await db.insert("orgMemberships", { userId: user._id, orgId: "org", role: "admin", isActive: true });
+  assert.equal((await call())?.orgId, "org", "compare with the active membership, not home");
+  for (const change of [{ userId: "another" }, { orgId: "home" }, { expiresAt: 1 }, { revokedAt: Date.now() }]) {
+    await db.patch("token", { userId: user._id, orgId: "org", expiresAt: undefined, ...change });
+    assert.equal(await call(), null);
+  }
+  await db.patch("user", { orgId: "org", isActive: false });
   assert.equal(await lib.getCurrentUser(ctx), null);
   assert.equal(await loaded["agentIdentityData.ts"].clerkIdentity.handler({ db }, { userId: "user", orgId: "org" }), null);
 });

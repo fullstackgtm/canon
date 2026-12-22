@@ -1,3 +1,4 @@
+import { ASK_CLIENT_ID } from "../../../../convex/lib/agents/attribution.ts";
 import { ConvexHttpClient } from "convex/browser";
 import { z } from "zod";
 import { api } from "../../../../convex/_generated/api.js";
@@ -22,8 +23,6 @@ const MAX_ROUNDS = 12;
 const MAX_PROMPT_CHARS = 64_000;
 /** Under the service token's 5-minute life, so every call in a turn carries a live token. */
 const TURN_MS = 240_000;
-/** The agent connection Ask Canon's /mcp tools run as (azp): held calls and the approvals list name it. */
-const ASK_CLIENT_ID = "canon-ask";
 
 export type AskRouteReply =
   /**

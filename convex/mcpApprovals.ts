@@ -1,13 +1,13 @@
 import { ConvexError, v } from "convex/values";
 import { internalMutation, query, mutation, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
-import { agentClientOf, requireCap, requireUser } from "./lib";
+import type { Doc, Id } from "./_generated/dataModel";
+import { agentClientOf, requireCap, requireUser, storedAgentName } from "./lib";
 import { approvalMode, retireOverrides, workspaceMode } from "./lib/mcpApproval";
 
 const mode = v.union(v.literal("automatic"), v.literal("agent"), v.literal("elicitation"), v.literal("browser"));
 const idArgs = { id: v.id("pendingActions") };
-async function policyFor(ctx: QueryCtx, orgId: Id<"organizations">) {
+export async function policyFor(ctx: QueryCtx, orgId: Id<"organizations">) {
   return ctx.db.query("mcpApprovalPolicy").withIndex("by_orgId", q => q.eq("orgId", orgId)).unique();
 }
 async function own(ctx: QueryCtx | MutationCtx, id: Id<"pendingActions">) {
@@ -85,17 +85,29 @@ export const restMode = query({ args: { tool: v.string(), action: v.optional(v.s
   const user = await requireUser(ctx);
   return workspaceMode(await policyFor(ctx, user.orgId), tool, action);
 } });
+async function visibleApproval(ctx: QueryCtx, { continuationHash: _proof, ...row }: Doc<"pendingActions">) {
+  return { ...row, agentName: await storedAgentName(ctx, row.orgId, row.userId, row.clientId) };
+}
 export const get = query({ args: idArgs, handler: async (ctx, { id }) => {
   const row = await own(ctx, id);
-  const { continuationHash: _proof, ...visible } = row;
-  return { ...visible, status: row.expiresAt <= Date.now() && ["pending", "approved"].includes(row.status) ? "expired" : row.status };
+  const clientId = await agentClientOf(ctx);
+  if (clientId && row.clientId !== clientId) throw new ConvexError("Approval not found for this user and workspace.");
+  return { ...await visibleApproval(ctx, row), status: row.expiresAt <= Date.now() && ["pending", "approved"].includes(row.status) ? "expired" : row.status };
 } });
 export const list = query({ args: { browserOnly: v.optional(v.boolean()) }, handler: async (ctx, { browserOnly }) => {
   const user = await requireUser(ctx);
   const modes = browserOnly ? ["browser"] as const : ["agent", "elicitation", "browser"] as const;
-  const rows = await Promise.all(modes.flatMap(mode => (["pending", "approved"] as const).map(status => ctx.db.query("pendingActions")
-    .withIndex("by_userId_and_orgId_and_mode_and_status_and_expiresAt", q => q.eq("userId", user._id).eq("orgId", user.orgId).eq("mode", mode).eq("status", status).gt("expiresAt", Date.now())).take(100))));
-  return rows.flat().map(({ continuationHash: _proof, ...row }) => row).sort((a, b) => b.createdAt - a.createdAt);
+  const clientId = await agentClientOf(ctx);
+  const now = Date.now();
+  const rows = await Promise.all(modes.flatMap(mode => (["pending", "approved"] as const).map(status => {
+    const calls = ctx.db.query("pendingActions");
+    const visible = clientId
+      ? calls.withIndex("by_member_client_mode_status_expiry", q => q.eq("userId", user._id).eq("orgId", user.orgId).eq("clientId", clientId).eq("mode", mode).eq("status", status).gt("expiresAt", now))
+      : calls.withIndex("by_userId_and_orgId_and_mode_and_status_and_expiresAt", q => q.eq("userId", user._id).eq("orgId", user.orgId).eq("mode", mode).eq("status", status).gt("expiresAt", now));
+    return visible.take(100);
+  })));
+  const visible = rows.flat().sort((a, b) => b.createdAt - a.createdAt);
+  return Promise.all(visible.map(row => visibleApproval(ctx, row)));
 } });
 export const decide = mutation({ args: { ...idArgs, approve: v.boolean() }, handler: async (ctx, { id, approve }) => {
   const row = await own(ctx, id);

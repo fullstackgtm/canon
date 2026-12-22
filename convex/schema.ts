@@ -18,6 +18,7 @@ import {
 import { companyFindingValidator, teamShapeValidator, onboardingAnswersValidator, startingPlanValidator, researchEventValidator } from "./lib/startingPlan";
 import { v } from "convex/values";
 import { marketSegmentsValidator } from "./lib/segments/validator";
+import { agentVia } from "./lib/agents/attribution";
 import { PAUSE_REASON_KEYS } from "./lib/agents/standing";
 import * as objectValidators from "./lib/objects/validators";
 import { listFilter, reportSpec } from "../modules/kernel/reportValidators";
@@ -1705,7 +1706,8 @@ export default defineSchema({
     continuationHash: v.optional(v.string()), decisionSource: v.optional(v.union(v.literal("browser"), v.literal("elicitation"))),
     result: v.optional(v.string()),
   }).index("by_userId_and_createdAt", ["userId", "createdAt"])
-    .index("by_userId_and_orgId_and_mode_and_status_and_expiresAt", ["userId", "orgId", "mode", "status", "expiresAt"]),
+    .index("by_userId_and_orgId_and_mode_and_status_and_expiresAt", ["userId", "orgId", "mode", "status", "expiresAt"])
+    .index("by_member_client_mode_status_expiry", ["userId", "orgId", "clientId", "mode", "status", "expiresAt"]),
 
   // Failures people met in the app, grouped by where and how they failed (convex/appErrors.ts). No customer data, person or workspace.
   appErrors: defineTable({
@@ -5356,6 +5358,7 @@ export default defineSchema({
     observedAt: v.number(),
     source: objectValidators.entrySource,
     actor: objectValidators.entryActor,
+    via: v.optional(agentVia),
     body: objectValidators.entryBody,
     redactedAt: v.optional(v.number()),
   })
@@ -5944,6 +5947,7 @@ export default defineSchema({
     subject: v.string(),
     state: v.union(v.literal("sending"), v.literal("sent"), v.literal("failed"), v.literal("unknown")),
 
+    via: v.optional(agentVia),
     outboxAttempt: v.optional(emailSendOutboxAttempt),
     receiptRevision: v.optional(v.number()),
     error: v.optional(v.string()),

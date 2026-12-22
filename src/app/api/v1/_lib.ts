@@ -11,7 +11,8 @@
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "../../../../convex/_generated/api.js";
 import { explainConvexError } from "../../../lib/convexErrorText.ts";
-import { serviceJwtConfig, signServiceJwt } from "../../../lib/canonServiceJwt.ts";
+import { PAIRING_UNAVAILABLE, serviceJwtConfig, signServiceJwt } from "../../../lib/canonServiceJwt.ts";
+import { PAIRED_CLIENT_PREFIX } from "../../../../convex/lib/agents/attribution.ts";
 import { AGENT_TOKEN_PREFIX } from "../agents/_lib.ts";
 import { apiLimiter, limitsFrom, rateHeaders, tokenKey, type Decision, type RateKind } from "./_rateLimit.ts";
 
@@ -64,9 +65,10 @@ export async function authorize(request: Request, env: Record<string, string | u
   if (token.startsWith("fsgtm_")) {
     const who = await client.action(api.agentIdentity.resolveCliToken, { cliToken: token });
     if (!who) throw new V1Error("unauthorized", "Unknown or revoked token");
+    if (!who.cliTokenId) throw new V1Error("not_configured", PAIRING_UNAVAILABLE.message, undefined, PAIRING_UNAVAILABLE.headers);
     const config = serviceJwtConfig(env);
     if (!config) throw new V1Error("not_configured", "CLI tokens are not enabled on this deployment");
-    client.setAuth(signServiceJwt(config, { clerkUserId: who.clerkUserId, clerkOrgId: who.clerkOrgId, clientId: "canon-record-api" }));
+    client.setAuth(signServiceJwt(config, { ...who, clientId: PAIRED_CLIENT_PREFIX + who.cliTokenId }));
   } else {
     client.setAuth(token);
   }

@@ -99,11 +99,14 @@ export function createCanonMcpHandler({ clientFor, budgetFor, requestedMode = "a
       const stored = await convex.mutation(api.mcpApprovals.claim, { id, requested: requestedMode,
         ...(typeof input.continuationHash === "string" ? { continuationHash: input.continuationHash, approve: input.approve === true } : {}) });
       if (!stored) return { status: "denied", pendingActionId: id };
+      // Claim already consumed the call. Losing the session while recording its receipt cannot change the outcome.
+      const finish = (result: string) => convex.mutation(api.mcpApprovals.finish, { id, result })
+        .catch(() => console.warn("Could not record the result of a claimed MCP call"));
       const target = canonTools.find(t => t.name === stored.tool);
       if (!target) {
         // A call held before its tool was retired: refused, never run as a method.
         const message = isRetiredTool(stored.tool) ? `This approval was for ${stored.tool}, which was retired before it ran. ${retiredToolAnswer(stored.tool)}` : "Stored tool is no longer available; nothing ran.";
-        await convex.mutation(api.mcpApprovals.finish, { id, result: `Not run: ${message}` });
+        await finish(`Not run: ${message}`);
         throw new Error(message);
       }
       try {
@@ -112,10 +115,10 @@ export function createCanonMcpHandler({ clientFor, budgetFor, requestedMode = "a
         const result = await execute(target, convex, args, request, ctx, true);
         const action = actionOf(target, args);
         if (action && result !== null && typeof result === "object") confirmedAs.set(result, action);
-        await convex.mutation(api.mcpApprovals.finish, { id, result: toolResultText(target, args, result) });
+        await finish(toolResultText(target, args, result));
         return result;
       } catch (error) {
-        await convex.mutation(api.mcpApprovals.finish, { id, result: `Execution failed: ${error instanceof Error ? error.message : String(error)}` });
+        await finish(`Execution failed: ${error instanceof Error ? error.message : String(error)}`);
         throw error;
       }
     },

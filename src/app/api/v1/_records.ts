@@ -303,7 +303,9 @@ async function lifecycle(client: V1Client, object: string, id: string, searchPar
     const message = result.errors.map((e) => e.message).join("; ");
     throw /not found/i.test(message) ? new V1Error("not_found", `No ${object} ${id}`) : new V1Error("validation_failed", message, { errors: result.errors });
   }
-  const record = await fetchRecord(client, def, object, id, op === "delete");
+  // The write already committed. As in saved(), a session ending during readback only omits the optional record.
+  const record = await fetchRecord(client, def, object, id, op === "delete").catch(() => undefined);
+  if (!record) return { status: 200, body: { status: result.status, id, version: result.version } };
   // The register row can trail the write (its projector wait failed and was logged): answer the version the write
   // returned, never an older one, so a client's next expectedVersion matches the record.
   const written = "version" in result && typeof result.version === "number" ? result.version : 0;

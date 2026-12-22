@@ -1,7 +1,9 @@
+import { generateKeyPairSync } from "node:crypto";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { GET as mcpGet, POST as mcpPost } from "../src/app/mcp/route.ts";
 import { GET as mcpResourceMetadata } from "../src/app/.well-known/oauth-protected-resource/mcp/route.ts";
+import { v1Route } from "../src/app/api/v1/_lib.ts";
 import { getLeaderboardText } from "../src/app/mcp/_tools.ts";
 
 /**
@@ -92,5 +94,64 @@ test("hosted MCP still challenges unauthenticated clients with OAuth discovery",
   } finally {
     globalThis.setInterval = interval;
     delete process.env.MCP_REMOTE_ENABLED;
+  }
+});
+
+test("paired MCP and REST clients keep their credentials while the pairing resolver rolls out", async t => {
+  const previous = process.env.NEXT_PUBLIC_CONVEX_URL;
+  process.env.NEXT_PUBLIC_CONVEX_URL = "http://127.0.0.1:3210";
+  process.env.MCP_REMOTE_ENABLED = "true";
+  t.after(() => {
+    delete process.env.MCP_REMOTE_ENABLED;
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_CONVEX_URL;
+    else process.env.NEXT_PUBLIC_CONVEX_URL = previous;
+  });
+  let member: { clerkUserId: string; clerkOrgId: string } | null = { clerkUserId: "ada", clerkOrgId: "acme" };
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    assert.equal(JSON.parse(String(init.body)).path, "agentIdentity:resolveCliToken");
+    return Response.json({ status: "success", value: member, logLines: [] });
+  });
+  const rest = v1Route(async () => assert.fail("A pairing without an id must never reach the handler"));
+  const request = mcpRequest("POST");
+  request.headers.set("Authorization", "Bearer fsgtm_rollout_fixture");
+  const responses = () => Promise.all([mcpPost(request.clone()), rest(new Request("http://localhost/api/v1", { headers: request.headers }), { params: Promise.resolve({}) })]);
+  for (const response of await responses()) {
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get("Retry-After"), "5");
+    assert.equal(response.headers.has("WWW-Authenticate"), false);
+  }
+  member = null;
+  for (const response of await responses()) assert.equal(response.status, 401);
+});
+
+test("MCP and REST never give Convex a session longer than the pairing", async t => {
+  const previous = process.env;
+  process.env = {
+    ...previous, MCP_REMOTE_ENABLED: "true", NEXT_PUBLIC_CONVEX_URL: "http://127.0.0.1:3210",
+    CANON_SERVICE_JWT_ISSUER: "https://service.test",
+    CANON_SERVICE_JWT_PRIVATE_KEY: generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+  };
+  t.after(() => { process.env = previous; });
+  const expiresAt = Date.now() + 60_000;
+  const expiries = new Map<string, number>();
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    const { path } = JSON.parse(String(init.body));
+    const answer = (value: unknown) => Response.json({ status: "success", value, logLines: [] });
+    if (path === "agentIdentity:resolveCliToken") return answer({ clerkUserId: "ada", clerkOrgId: "acme", cliTokenId: "paired", expiresAt });
+    const payload = new Headers(init.headers).get("authorization")?.split(".")[1];
+    if (payload) expiries.set(path, JSON.parse(Buffer.from(payload, "base64url").toString()).exp);
+    return answer(path === "users:me" ? { _id: "ada", orgId: "acme" } : null);
+  });
+  const headers = mcpRequest("POST").headers;
+  headers.set("Authorization", "Bearer fsgtm_expiry_fixture");
+  headers.set("MCP-Protocol-Version", "2025-11-25");
+  const response = await mcpPost(new Request("http://localhost/mcp?approval=agent", {
+    method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "canon_whoami", arguments: {} } }),
+  }));
+  await response.text();
+  const rest = v1Route(async () => ({ status: 200, body: {} }));
+  await rest(new Request("http://localhost/api/v1", { headers }), { params: Promise.resolve({}) });
+  for (const path of ["agentConnections:record", "agentIdentityData:whoami", "users:me"]) {
+    assert.equal(expiries.get(path), Math.floor(expiresAt / 1000), path);
   }
 });

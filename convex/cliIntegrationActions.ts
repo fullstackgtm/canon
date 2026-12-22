@@ -1,10 +1,9 @@
 "use node";
 
-import { createHash } from "node:crypto";
 import { ConvexError, v } from "convex/values";
 import { action } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { touchCliToken } from "./cliAuth";
+import { liveCliToken, touchCliToken } from "./cliAuth";
 import { hubspotTokenScopes, missingHubspotScopes } from "../engine/src/index.ts";
 import { twinFetch } from "./lib/twins";
 
@@ -28,8 +27,7 @@ export const connectFromCli = action({
     token: v.string(),
   },
   handler: async (ctx, args): Promise<{ ok: true; created: boolean }> => {
-    const tokenHash = createHash("sha256").update(args.cliToken).digest("hex");
-    const cliToken = await ctx.runQuery(internal.cliAuth.getTokenByHash, { tokenHash });
+    const cliToken = await liveCliToken(ctx, args.cliToken);
     if (!cliToken) throw new ConvexError("Invalid or revoked CLI token");
     await ctx.runQuery(internal.cliAuth.requireProviderPrincipal, { orgId: cliToken.orgId, userId: cliToken.userId });
     await ctx.runQuery(internal.permissions.requireUnrestrictedPrincipal, { orgId: cliToken.orgId, userId: cliToken.userId, what: "provider credentials" });

@@ -70,7 +70,7 @@ export type ConvertibleFact = Pick<StoredFact,
  * entry at `decidedAt` carrying a copy of the fact. Folding the result gives
  * every attribute the accepted facts `resolveAttribute` sees in `facts`.
  */
-export function factsToEntries(streamId: string, facts: readonly ConvertibleFact[], fromVersion = 1, copiesOut?: Map<string, Fact>): LedgerEntry[] {
+export function factsToEntries(streamId: string, facts: readonly ConvertibleFact[], fromVersion = 1, copiesOut?: Map<string, Fact>, proposal?: { id: string; version?: number }): LedgerEntry[] {
   const ordered = [...facts].sort((a, b) => a.observedAt - b.observedAt || (a._creationTime ?? 0) - (b._creationTime ?? 0));
   type Event =
     | { at: number; rank: 0; source: EntrySource; actor: EntryActor; status: "accepted" | "proposed"; facts: ConvertibleFact[] }
@@ -88,7 +88,8 @@ export function factsToEntries(streamId: string, facts: readonly ConvertibleFact
   for (const f of ordered) {
     const accepted = AUTO_ACCEPT.has(f.sourceKind) && f.status === "accepted";
     const source: EntrySource = { kind: f.sourceKind, ref: baseRef(f) };
-    const key = JSON.stringify(["assert", f.observedAt, source, f.actor, accepted]);
+    // A new proposal can have the same timestamp, source and actor as a historical fact.
+    const key = JSON.stringify(["assert", f.observedAt, source, f.actor, accepted, f._id === proposal?.id]);
     if (!run || run.key !== key || run.attributes.has(f.attribute)) run = { key, n: runs++, attributes: new Set() };
     run.attributes.add(f.attribute);
     add(`${key}#${run.n}`, () => ({ at: f.observedAt, rank: 0, source, actor: f.actor, status: accepted ? "accepted" : "proposed", facts: [] }), f);
@@ -108,6 +109,7 @@ export function factsToEntries(streamId: string, facts: readonly ConvertibleFact
       const decisions: Decision[] = e.facts.map((f) => ({ fact: copies.get(f._id)!, status: f.status === "accepted" ? "accepted" : "rejected" }));
       return { streamId, version, observedAt: e.at, ...e.meta, body: { kind: "decide", decisions } };
     }
+    if (proposal && e.facts[0]._id === proposal.id) proposal.version = version;
     const assertions = e.facts.map((f, index) => {
       const optional = { ...(f.validFrom !== undefined ? { validFrom: f.validFrom } : {}), ...(f.evidence !== undefined ? { evidence: f.evidence } : {}) };
       copies.set(f._id, {
@@ -140,6 +142,8 @@ export async function ensureStream(
     now: number;
     def: ResolvedObjectDef | ((facts: readonly StoredFact[]) => Promise<ResolvedObjectDef>);
     maxFacts?: number;
+    /** The proposal written just before conversion, the sole live fact among the copied entries. */
+    proposalId?: string;
     /** Who the create entry of a record with no history names; a person creating the record, else Canon. */
     creator?: { source: EntrySource; actor: FactActor };
   },
@@ -163,11 +167,13 @@ export async function ensureStream(
     budget.remaining -= facts.length;
   }
   const copies = new Map<string, Fact>();
+  const proposal: { id: string; version?: number } | undefined = a.proposalId ? { id: a.proposalId } : undefined;
   const entries: LedgerEntry[] = facts.length
-    ? factsToEntries(a.streamId, facts, 1, copies)
+    ? factsToEntries(a.streamId, facts, 1, copies, proposal)
     : [{ streamId: a.streamId, version: 1, observedAt: a.now, ...(a.creator ?? { source: { kind: "import", ref: "canon:stream" }, actor: { kind: "integration", id: "canon" } }), body: { kind: "lifecycle", op: "create" } }];
   const def = typeof a.def === "function" ? await a.def(facts) : a.def;
-  await appendHistory(s.objects, { orgId: a.orgId, def, now: a.now }, a.streamId, entries);
+  const liveVersion = !facts.length && a.creator ? 1 : proposal?.version;
+  await appendHistory(s.objects, { orgId: a.orgId, def, now: a.now }, a.streamId, entries, liveVersion);
   for (const f of facts) {
     const copy = f.status === "proposed" ? copies.get(f._id) : undefined;
     if (copy) await s.facts.setLedgerFactId(f._id, copy.factId);

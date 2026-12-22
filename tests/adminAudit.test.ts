@@ -24,17 +24,19 @@ test("adminAudit merges the three logs, scopes tenants, filters and omits sensit
     operationAuditLog: [
       { _id: "op1", orgId: "o1", userId: "u1", operation: "stop_sync", verb: "do", status: "applied", createdAt: 10, details: { token: "SECRET", body: "PRIVATE MESSAGE" } },
       { _id: "op2", orgId: "o2", operation: "foreign", createdAt: 40 },
+      { _id: "op3", orgId: "o1", operation: "conversation_intake.stop", details: { client: "canon-ask", body: "SECRET" }, createdAt: 5 },
     ],
     moduleEvents: [{ _id: "m1", orgId: "o1", at: 20, actor: { kind: "agent", userId: "u1", client: "Helper" }, verb: "approve", moduleId: "mod", collection: "items", key: "1", fields: ["state"], kind: "transition", args: { token: "SECRET" }, reason: "PRIVATE MESSAGE", evidence: { ip: "PRIVATE" } }],
-    dataModelChanges: [{ _id: "d1", orgId: "o1", at: 30, userId: "foreign", kind: "field.created", object: "account", summary: "SECRET" }],
+    dataModelChanges: [{ _id: "d1", orgId: "o1", at: 30, userId: "foreign", agent: "canon-ask", kind: "field.created", object: "account", summary: "SECRET" }],
   });
   const ctx = { db: onePaginate(db), user: admin };
   const first = await audit.list.handler(ctx, opts());
   assert.deepEqual(Array.from(first.page, (r: { id: string }) => r.id), ["d1", "m1"]);
-  assert.equal(first.page[0].actor, "Former member");
-  assert.match(first.page[1].actor, /Helper.*Admin/);
+  assert.equal(first.page[0].actor, "Former member, through Ask Canon");
+  assert.equal(first.page[1].actor, "Admin, through an agent");
   const second = await audit.list.handler(ctx, opts(first.continueCursor));
-  assert.deepEqual(Array.from(second.page, (r: { id: string }) => r.id), ["op1"]);
+  assert.deepEqual(Array.from(second.page, (r: { id: string }) => r.id), ["op1", "op3"]);
+  assert.equal(second.page[1].actor, "Former member, through Ask Canon");
   assert.equal(second.isDone, true);
   const filtered = await audit.list.handler(ctx, { ...opts(null, 50), actorId: "u1", operation: "stop_sync", start: 10, end: 20 });
   assert.deepEqual(Array.from(filtered.page, (r: { id: string }) => r.id), ["op1"]);

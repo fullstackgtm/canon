@@ -36,8 +36,14 @@ test("pending calls bind user, workspace and stored args; human decisions, expir
     issuer = "https://service.test";
     azp = "another-client";
     await assert.rejects(() => M.claim.handler(ctx, { id: held }), /original MCP client/);
+    const other = await M.hold.handler(ctx, input);
+    const pending = async () => new Set((await M.list.handler(ctx, { browserOnly: true })).map((row: { _id: string }) => row._id));
+    assert.deepEqual(await pending(), new Set([other]));
+    await assert.rejects(() => M.get.handler(ctx, { id: held }), /not found/);
     azp = "test-client";
     issuer = "https://clerk.test";
+    assert.deepEqual(await pending(), new Set([held, other]));
+    assert.equal((await M.get.handler(ctx, { id: other }))._id, other);
     await assert.rejects(() => M.decide.handler(ctx, { id: held, approve: true }));
     await M.decide.handler(ctx, { id: held, approve: false });
     await M.savePolicy.handler(ctx, { mode: "automatic", overrides: {} });
@@ -77,7 +83,33 @@ test("pending calls bind user, workspace and stored args; human decisions, expir
     await M.decide.handler(ctx, { id: enforced, approve: false });
     issuer = "https://service.test";
     await assert.rejects(() => M.claim.handler(ctx, { id: enforced }));
+    for (let i = 0; i < 100; i++) await db.insert("pendingActions", { userId: "ada", orgId: "acme", clientId: "sibling",
+      mode: "browser", status: "pending", createdAt: i, expiresAt: Date.now() + 60_000 });
+    const mine = await M.hold.handler(ctx, input);
+    assert.deepEqual(await pending(), new Set([mine]), "sibling calls cannot exhaust this client's page");
   } finally { if (old === undefined) delete process.env.CANON_SERVICE_JWT_ISSUER; else process.env.CANON_SERVICE_JWT_ISSUER = old; }
+});
+
+test("a person sees who asked even after revocation, without leaking another member's or workspace's pairing name", async () => {
+  const db = memoryDb({
+    users: [{ _id: "ada", clerkUserId: "user_ada", orgId: "acme", role: "admin", isActive: true }],
+    cliTokens: [
+      { _id: "named", userId: "ada", orgId: "acme", name: "nightly-sync", requesterLabel: "worker", revokedAt: 1 },
+      { _id: "device", userId: "ada", orgId: "acme", requesterLabel: "laptop" },
+      { _id: "foreign", userId: "ada", orgId: "elsewhere", requesterLabel: "private" },
+      { _id: "other", userId: "bob", orgId: "acme", requesterLabel: "private" },
+    ],
+  });
+  const ctx = { db, auth: { getUserIdentity: async () => ({ subject: "user_ada", issuer: "https://clerk.test" }) } };
+  for (const id of ["named", "device", "foreign", "other"]) {
+    await db.insert("pendingActions", { _id: `call-${id}`, clientId: `canon-cli:${id}`, userId: "ada", orgId: "acme",
+      mode: "browser", status: "pending", createdAt: 1, expiresAt: Date.now() + 60_000 });
+  }
+  const rows = await M.list.handler(ctx, { browserOnly: true });
+  assert.deepEqual(Object.fromEntries(rows.map((r: { _id: string; agentName: string }) => [r._id, r.agentName])), {
+    "call-named": "worker", "call-device": "laptop", "call-foreign": "an agent", "call-other": "an agent",
+  });
+  assert.equal((await M.get.handler(ctx, { id: "call-named" })).agentName, "worker");
 });
 
 test("an agent's dangerous record-API change is refused where the workspace holds it, by an old key not yet moved too; a person's session is not", async () => {

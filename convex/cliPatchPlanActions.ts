@@ -1,19 +1,15 @@
 "use node";
 
-import { createHash } from "node:crypto";
-import { ConvexError, v } from "convex/values";
+import { v } from "convex/values";
 import { action, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { touchCliToken } from "./cliAuth";
+import { requireCliToken } from "./cliAuth";
 import type { Doc, Id } from "./_generated/dataModel";
 
 type CliIdentity = { _id: Id<"cliTokens">; orgId: Id<"organizations">; userId: Id<"users"> };
 
 async function authenticate(ctx: ActionCtx, cliToken: string): Promise<CliIdentity> {
-  const tokenHash = createHash("sha256").update(cliToken).digest("hex");
-  const token: CliIdentity | null = await ctx.runQuery(internal.cliAuth.getTokenByHash, { tokenHash });
-  if (!token) throw new ConvexError("Invalid or revoked CLI token");
-  await touchCliToken(ctx, token);
+  const token = await requireCliToken(ctx, cliToken);
   // A plan audits and writes the whole CRM: only for a token whose user sees all of it (CP14).
   await ctx.runQuery(internal.permissions.requireUnrestrictedPrincipal, { orgId: token.orgId, userId: token.userId, what: "patch plans over the CRM" });
   return token;

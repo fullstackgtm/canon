@@ -26,7 +26,7 @@ function RecentChanges() {
       {changes.map((change) => <li key={change._id} className="flex flex-wrap items-baseline gap-x-2 gap-y-1 py-2">
         <time className="text-muted-foreground" dateTime={new Date(change.at).toISOString()}>{new Date(change.at).toLocaleString()}</time>
         <span>{change.memberName}</span>
-        {change.agent && <span title={change.agent} className="border border-border px-1 text-muted-foreground">agent</span>}
+        {change.agent && <span title={change.agent} className="border border-border px-1 text-muted-foreground">{change.agentName ?? "an agent"}</span>}
         <span>{change.summary}</span>
       </li>)}
     </ul>

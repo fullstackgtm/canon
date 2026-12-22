@@ -403,7 +403,7 @@ export async function submitProposalBatch(ctx: MutationCtx, args: {
       const factId = result.factIds[f.attribute];
       if (!factId) { unchanged++; continue; } // the same namespace already proposed this value with this evidence
       proposed++;
-      await mirrorGateProposal(ctx, factId, ownership);
+      await mirrorGateProposal(ctx, factId, ownership, p.cliTokenId);
       const read = args.reads?.[index];
       if (typeof read === "number" && Number.isFinite(read)) readScores.push({ factId: factId as Id<"facts">, score: Math.min(1, Math.max(0, read)) });
       else if (needsVerification({ sourceKind: args.sourceKind, attribute: f.attribute, evidence, entityType, sourceRef: proposalSourceRefBase(args.sourceKind, p, target.objectKey) + ":" }, rules)) toVerify++;

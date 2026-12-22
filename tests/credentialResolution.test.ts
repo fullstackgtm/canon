@@ -64,7 +64,7 @@ const CREDENTIAL_TABLES: Record<string, string> = {
 const NOT_A_CREDENTIAL: Record<string, string> = {
   "convex/cliAuth.ts#requireAuthBroker": "server broker identity, not a member",
   "convex/lib.ts#devBypassUser": "the local stack's demo sign-in (FSGTM_ENABLE_DEMO_DATA), off on every deployment",
-  "convex/lib.ts#agentClientOf": "names the agent client of a call already signed in",
+  "convex/lib.ts#serviceClient": "names the agent client of a call already signed in",
   "convex/localAuth.ts#requireBroker": "the self-hosted sign-in server itself, not a member",
   "convex/localAuth.ts#register": "a new login: the first admin, or an invitation that takes over its record",
   "convex/localAuth.ts#signOut": "deletes a session",
@@ -152,6 +152,11 @@ test("every lookup of a credential or a signed-in member goes through a gate or 
   const seen = new Set<string>();
   for (const file of SOURCES) {
     const text = read(file);
+    // A cached query cannot tell an action that time has passed. Only the broker revocation mutation takes a hash directly.
+    for (const m of text.matchAll(/internal\.cliAuth\.getTokenByHash\b/g)) {
+      const caller = file + "#" + declarationAt(text, m.index!).name;
+      assert.ok(["convex/cliAuth.ts#liveCliToken", "convex/cliAuth.ts#revokeFromServer"].includes(caller), caller + " must check expiry through liveCliToken");
+    }
     for (const pattern of LOOKUPS) {
       for (const m of text.matchAll(pattern)) {
         const { name, body } = declarationAt(text, m.index!);

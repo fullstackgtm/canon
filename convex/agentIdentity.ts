@@ -8,19 +8,19 @@
  * /api/v1 request with a CLI token runs this.
  */
 import { v } from "convex/values";
+import type { Id } from "./_generated/dataModel";
 import { action } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { touchCliToken } from "./cliAuth";
+import { liveCliToken, touchCliToken } from "./cliAuth";
 
 export const resolveCliToken = action({
   args: { cliToken: v.string() },
-  handler: async (ctx, args): Promise<{ clerkUserId: string; clerkOrgId: string | null } | null> => {
+  handler: async (ctx, args): Promise<{ clerkUserId: string; clerkOrgId: string | null; cliTokenId: Id<"cliTokens">; expiresAt?: number } | null> => {
     if (!args.cliToken.startsWith("fsgtm_") || args.cliToken.startsWith("fsgtm_agent_")) return null;
-    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(args.cliToken));
-    const tokenHash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-    const token = await ctx.runQuery(internal.cliAuth.getTokenByHash, { tokenHash });
+    const token = await liveCliToken(ctx, args.cliToken);
     if (!token) return null;
     await touchCliToken(ctx, token);
-    return ctx.runQuery(internal.agentIdentityData.clerkIdentity, { userId: token.userId, orgId: token.orgId });
+    const member = await ctx.runQuery(internal.agentIdentityData.clerkIdentity, { userId: token.userId, orgId: token.orgId });
+    return member && { ...member, cliTokenId: token._id, ...(token.expiresAt !== undefined ? { expiresAt: token.expiresAt } : {}) };
   },
 });

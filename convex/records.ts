@@ -701,12 +701,12 @@ export const upsert = action({
     } catch (error) {
       // An ambiguous transport failure may already have committed. Keep its binding until expiry.
       if (error instanceof UpsertRejected) {
-        if (pending) await ctx.runMutation(internal.apiIdempotency.settle, { key, attempt, committed: false });
+        if (pending) await ctx.runMutation(internal.apiIdempotency.settle, { ...pending, committed: false });
         throw new ConvexError(companyAdded ? `${newCompany!.name} was added, but the person wasn't: ${error.message}` : error.message);
       }
       throw error;
     }
-    if (pending) await ctx.runMutation(internal.apiIdempotency.settle, { key, attempt, committed: true });
+    if (pending) await ctx.runMutation(internal.apiIdempotency.settle, { ...pending, committed: true });
     if (companyAdded || (args.object === "account" && result.upserted > 0)) {
       // The register has already committed. A checklist outage must not report a failed save.
       await ctx.runMutation(internal.onboarding.markStep, { orgId: caller.orgId, stepId: "add_records" })

@@ -4,6 +4,7 @@
  * Applying it runs the write again as the person applying it (convex/lib/modules/scope.ts applyModuleProposal), with
  * every check, so an approval can't do what its approver couldn't.
  */
+import { storedAgentName } from "../../lib";
 import type { Id } from "../../_generated/dataModel";
 import type { MutationCtx } from "../../_generated/server";
 
@@ -37,7 +38,7 @@ export async function insertProposal(
   const now = Date.now();
   const rows = Array.isArray(row) ? row : [row as ProposalRow];
   const operation = args.kind === "transition" ? MODULE_TRANSITION : args.kind === "call" ? MODULE_CALL : MODULE_OP;
-  const reason = `${summary} (proposed by ${who.agent})`;
+  const reason = `${summary} (proposed by ${await storedAgentName({ db }, who.orgId, who.userId, who.agent)})`;
   const patchPlanId = await db.insert("patchPlans", {
     orgId: who.orgId, createdBy: who.userId, verb: "set", operation, args, reason,
     status: "pending_approval", riskLevel: "medium", approvalRequirement: "required", source: "hosted", createdAt: now, updatedAt: now,

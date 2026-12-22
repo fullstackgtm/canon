@@ -1510,7 +1510,7 @@ function Timeline({ n, ctx }: { n: Of<"timeline">; ctx: Ctx }) {
           <li key={i} className="text-sm">
             <p><span className="font-medium">{eventText(e, ctx)}</span></p>
             <p className="text-xs text-muted-foreground">
-              {e.actor.kind === "agent" ? `${who}'s agent (${e.actor.client})` : who} · {new Date(e.at).toLocaleString()}
+              {who}{e.actor.kind === "agent" && <span title={e.actor.client}>, through {e.agentName ?? "an agent"}</span>} · {new Date(e.at).toLocaleString()}
               {e.proposal && (e.kind === "propose" ? <> · <Link className="underline" href={`/dashboard/patch-plans?plan=${e.proposal}`}>Review</Link></> : " · approved proposal")}
             </p>
             {note && <p className="mt-0.5 text-xs">{note}</p>}

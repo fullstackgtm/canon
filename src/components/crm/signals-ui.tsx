@@ -165,6 +165,8 @@ function TimelineEntry({ item, userName, cadences }: { item: TimelineItem; userN
       );
     case "email": {
       const got = item.event.kind === "received" ? item.event : null;
+      const via = item.event.kind === "sent" && item.event.via;
+      const member = item.event.userId && userName(item.event.userId);
       const what = got?.reply === "bounce" ? `${got.hardBounce === false ? "Delivery delayed" : "Bounced"}${got.bounceStatus ? ` (${got.bounceStatus})` : ""}`
         : got?.reply === "auto_reply" ? `Out of office${got.returnOn ? ` until ${day(Date.parse(`${got.returnOn}T12:00:00Z`))}` : ""}`
         : got?.class ? REPLY_CLASS_LABEL[got.class] : null;
@@ -173,7 +175,7 @@ function TimelineEntry({ item, userName, cadences }: { item: TimelineItem; userN
           <span className="font-medium">{item.event.kind === "received" || (item.event.kind === "logged" && item.event.direction === "inbound") || (item.event.kind === "message" && item.event.direction === "in") ? "Email received" : "Email sent"}: {item.event.subject || "(no subject)"}</span>
           {what && <span className="ml-2 border border-border px-1.5 py-0.5 text-xs">{what}</span>}
           <span className="ml-2 text-xs text-muted-foreground">
-            {[item.event.userId && userName(item.event.userId), `from ${item.event.from}`, item.event.to && `to ${item.event.to}`, item.event.kind === "logged" && "logged in HubSpot"].filter(Boolean).join(" · ")}
+            {[via ? `${member || "A teammate"}, through ${via.name}` : member, `from ${item.event.from}`, item.event.to && `to ${item.event.to}`, item.event.kind === "logged" && "logged in HubSpot"].filter(Boolean).join(" · ")}
           </span>
           <LineText itemKey={item.key} text={"body" in item.event ? item.event.body : undefined} userName={userName} />
         </>

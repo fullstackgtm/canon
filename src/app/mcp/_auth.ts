@@ -1,3 +1,4 @@
+import { internalClientId } from "../../../convex/lib/agents/attribution.ts";
 import type { AuthInfo } from "@modelcontextprotocol/server";
 
 type ClerkOAuthAuth = {
@@ -11,19 +12,20 @@ type ClerkOAuthAuth = {
 export function verifyClerkToken(auth: ClerkOAuthAuth, token: string): AuthInfo | undefined {
   if (!token || !auth.isAuthenticated) return undefined;
   if (auth.tokenType !== "oauth_token") throw new Error("Expected Clerk OAuth authentication");
-  if (!auth.clientId || !auth.scopes || !auth.userId) return undefined;
+  if (!auth.clientId || internalClientId(auth.clientId) || !auth.scopes || !auth.userId) return undefined;
   return { token, clientId: auth.clientId, scopes: auth.scopes, extra: { userId: auth.userId } };
 }
 
 export function withMcpAuth(
   handler: (request: Request, options: { authInfo: AuthInfo }) => Promise<Response>,
-  verify: (request: Request, token?: string) => Promise<AuthInfo | undefined>,
+  verify: (request: Request, token?: string) => Promise<AuthInfo | Response | undefined>,
   options: { required: true; resourceMetadataPath?: string; resourceUrl?: string },
 ) {
   return async (request: Request) => {
     const token = request.headers.get("authorization")?.match(/^Bearer\s+(\S+)$/i)?.[1];
-    let info: AuthInfo | undefined;
+    let info: AuthInfo | Response | undefined;
     try { info = await verify(request, token); } catch { /* Invalid or rejected credentials receive the same challenge. */ }
+    if (info instanceof Response) return info;
     if (info) return handler(request, { authInfo: info });
     const origin = new URL(options.resourceUrl || request.url).origin;
     const metadata = new URL(options.resourceMetadataPath || "/.well-known/oauth-protected-resource/mcp", origin);

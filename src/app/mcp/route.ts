@@ -1,3 +1,4 @@
+import { PAIRED_CLIENT_PREFIX } from "../../../convex/lib/agents/attribution.ts";
 import { failedAuthLimit, rateLimitResponse } from "../../lib/failedAuthLimit.ts";
 import type { RateKind } from "../api/v1/_rateLimit.ts";
 
@@ -49,7 +50,7 @@ async function buildHandler(requestedMode: "automatic" | "agent" | "elicitation"
   };
 
   // Marks the user as agent-connected (it unlocks the dashboard). Never fails the request.
-  const recordConnection = async (who: { clerkUserId: string; clerkOrgId?: string | null }, clientId: string | undefined) => {
+  const recordConnection = async (who: { clerkUserId: string; clerkOrgId?: string | null; cliTokenId?: string; expiresAt?: number }, clientId: string | undefined) => {
     const key = `${who.clerkUserId}|${clientId ?? ""}`;
     const now = Date.now();
     if (now - (lastRecorded.get(key) ?? 0) < RECORD_INTERVAL_MS) return;
@@ -58,7 +59,7 @@ async function buildHandler(requestedMode: "automatic" | "agent" | "elicitation"
     lastRecorded.set(key, now);
     try {
       const convex = new ConvexHttpClient(convexUrl());
-      convex.setAuth(jwt.signServiceJwt(config, { clerkUserId: who.clerkUserId, clerkOrgId: who.clerkOrgId, clientId }));
+      convex.setAuth(jwt.signServiceJwt(config, { clerkUserId: who.clerkUserId, clerkOrgId: who.clerkOrgId, cliTokenId: who.cliTokenId, expiresAt: who.expiresAt, clientId }));
       await convex.mutation(api.agentConnections.record, {});
     } catch {
       lastRecorded.delete(key);
@@ -80,10 +81,10 @@ async function buildHandler(requestedMode: "automatic" | "agent" | "elicitation"
     budgetFor, requestedMode, dangerousTools,
     clientFor(caller) {
       const config = jwt.serviceJwtConfig();
-      const who = caller?.extra as { clerkUserId?: string; clerkOrgId?: string | null } | undefined;
+      const who = caller?.extra as { clerkUserId?: string; clerkOrgId?: string | null; cliTokenId?: string; expiresAt?: number } | undefined;
       if (!config || !who?.clerkUserId) throw new Error("Canon tools are not configured on this deployment.");
       const convex = new ConvexHttpClient(convexUrl());
-      convex.setAuth(jwt.signServiceJwt(config, { clerkUserId: who.clerkUserId, clerkOrgId: who.clerkOrgId, clientId: caller?.clientId }));
+      convex.setAuth(jwt.signServiceJwt(config, { clerkUserId: who.clerkUserId, clerkOrgId: who.clerkOrgId, cliTokenId: who.cliTokenId, expiresAt: who.expiresAt, clientId: caller?.clientId }));
       return convex;
     },
   });
@@ -99,8 +100,13 @@ async function buildHandler(requestedMode: "automatic" | "agent" | "elicitation"
         // Paired CLI token (headless agents).
         const who = await new ConvexHttpClient(convexUrl()).action(api.agentIdentity.resolveCliToken, { cliToken: token });
         if (!who) return undefined;
-        await recordConnection(who, "canon-cli-token");
-        return { token, clientId: "canon-cli-token", scopes: ["canon"], extra: { ...who, researchRequest: _request } };
+        if (!who.cliTokenId) return Response.json(
+          { error: "temporarily_unavailable", error_description: jwt.PAIRING_UNAVAILABLE.message },
+          { status: 503, headers: jwt.PAIRING_UNAVAILABLE.headers },
+        );
+        const clientId = PAIRED_CLIENT_PREFIX + who.cliTokenId;
+        await recordConnection(who, clientId);
+        return { token, clientId, scopes: ["canon"], extra: { ...who, researchRequest: _request } };
       }
       if (pairedTokensOnly()) return undefined;
       const [{ verifyClerkToken }, { auth }] = await Promise.all([import("./_auth.ts"), import("@clerk/nextjs/server")]);

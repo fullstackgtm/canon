@@ -369,7 +369,7 @@ function Drafts({ ws }: { ws: Workspace }) {
           </div>
           <div><p className="text-sm">{sentence(row.spec, ws)}</p><Reach object={row.spec.object} ws={ws} /></div>
           <p className="text-xs text-muted-foreground">
-            {row.author.agent ? `Written by ${row.author.name} · agent · ${row.author.agent}` : `Written by ${row.author.name}`}, {when(row.createdAt)}
+            Written by {row.author.name}{row.author.agent && <span title={row.author.agent}>, through {row.agentName ?? "an agent"}</span>}, {when(row.createdAt)}
             {row.note ? <>: “{row.note}”</> : null}
           </p>
           <div className="flex flex-wrap gap-2 empty:hidden">
@@ -1125,7 +1125,7 @@ function RuleHistory({ ruleId, ws }: { ruleId: Id<"automationRules">; ws: Worksp
   return <section className="space-y-3 border border-border bg-card p-4" aria-label="History">
     <h2 className="font-medium">History</h2>
     {versions.map(v => <div key={v.id} className="flex flex-wrap items-center gap-2 text-xs">
-      <span>Version {v.version} · {v.author.name}{typeof v.via === "object" ? ` · agent · ${v.via.agent}` : ""} · {when(v.createdAt)} · {v.status === "approved" ? "live" : v.status === "proposed" ? "draft" : v.status === "rejected" ? "discarded" : "superseded"}</span>
+      <span>Version {v.version} · {v.author.name}{typeof v.via === "object" && <span title={v.via.agent}>, through {v.agentName ?? "an agent"}</span>} · {when(v.createdAt)} · {v.status === "approved" ? "live" : v.status === "proposed" ? "draft" : v.status === "rejected" ? "discarded" : "superseded"}</span>
       <span>{v.note}</span>
       {v.status !== "proposed" && v.version !== detail.version && <button className={btn} disabled={busy} onClick={async () => {
         setBusy(true);
@@ -1146,5 +1146,5 @@ function RuleHistory({ ruleId, ws }: { ruleId: Id<"automationRules">; ws: Worksp
 }
 function RuleDrafts({ ruleId, ws }: { ruleId: Id<"automationRules">; ws: Workspace }) {
   const proposals = useQuery(api.automations.proposals);
-  return <>{proposals?.open.filter(p => p.ruleId === ruleId).map(p => <div key={p.id} className="border-t border-border pt-2"><p className="text-xs">Draft version {p.version} · {p.author.name}{typeof p.via === "object" ? ` · agent · ${p.via.agent}` : ""}</p><Changes row={p} ws={ws} /></div>)}</>;
+  return <>{proposals?.open.filter(p => p.ruleId === ruleId).map(p => <div key={p.id} className="border-t border-border pt-2"><p className="text-xs">Draft version {p.version} · {p.author.name}{typeof p.via === "object" && <span title={p.via.agent}>, through {p.agentName ?? "an agent"}</span>}</p><Changes row={p} ws={ws} /></div>)}</>;
 }

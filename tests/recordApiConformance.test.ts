@@ -593,7 +593,14 @@ test("archiving a company or person through the API is the dashboard's archive (
     } finally {
       user = ADMIN;
     }
-    assert.equal((await call([staticDoc], "post", `/records/${object}/${id}/restore`)).body.status, "applied");
+    STUBS["objects:list"] = () => { throw new Error("Session ended after restore"); };
+    try {
+      const receipt = (await call([staticDoc], "post", `/records/${object}/${id}/restore`)).body;
+      assert.equal(receipt.status, "applied");
+      assert.equal(receipt.data, undefined);
+    } finally {
+      delete STUBS["objects:list"];
+    }
     assert.equal((await call([staticDoc], "delete", `/records/${object}/${object === "account" ? "acc" : "con"}_missing`)).status, 404);
   }
   const dealId = ((await call([staticDoc], "post", "/records/deal", { body: { values: { name: "Admin deal", closeDate: "2026-12-31", stage: "prospecting" } } })).body as { id: string }).id;
@@ -1004,12 +1011,12 @@ test("a rejected attempt cannot unbind a concurrent or committed upsert", async 
   const run = runner("mutation");
   const key = "shared-reservation";
   const claim = (attempt: string, request = "original") => run("apiIdempotency:claim", { key, request, attempt });
-  await claim("one");
-  await claim("two");
-  await run("apiIdempotency:settle", { key, attempt: "one", committed: false });
+  const one = await claim("one") as object;
+  const two = await claim("two") as object;
+  await run("apiIdempotency:settle", { ...one, committed: false });
   await assert.rejects(claim("three", "changed"), /different request/);
-  await run("apiIdempotency:settle", { key, attempt: "two", committed: true });
-  await run("apiIdempotency:settle", { key, attempt: "two", committed: false });
+  await run("apiIdempotency:settle", { ...two, committed: true });
+  await run("apiIdempotency:settle", { ...two, committed: false });
   await assert.rejects(claim("four", "changed"), /different request/);
 });
 

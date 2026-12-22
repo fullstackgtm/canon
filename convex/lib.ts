@@ -1,3 +1,4 @@
+import { ASK_AGENT, ASK_CLIENT_ID, PAIRED_CLIENT_PREFIX, pairingIsLive, pairingLabel } from "./lib/agents/attribution";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { ConvexError } from "convex/values";
 import { isBuiltInRole } from "./lib/roles";
@@ -79,12 +80,16 @@ export async function scopeUserToActiveOrg(
  * so a gate a human must pass treats every such call as an agent.
  */
 export async function agentClientOf(ctx: QueryCtx | MutationCtx | ActionCtx): Promise<string | null> {
+  return serviceClient(ctx, "unknown");
+}
+
+async function serviceClient(ctx: QueryCtx | MutationCtx | ActionCtx, missingClient: "unknown" | null) {
   const identity = await ctx.auth.getUserIdentity();
   const serviceIssuer = process.env.CANON_SERVICE_JWT_ISSUER;
   if (!identity || !serviceIssuer || identity.issuer !== serviceIssuer) return null;
   if (process.env.CANON_AUTH === "local" && identity["canon_session"] === "local" && /^local_[a-f0-9-]{36}$/.test(identity.subject)) return null;
   const azp = (identity as Record<string, unknown>)["azp"];
-  return typeof azp === "string" && azp ? azp.slice(0, 200) : "unknown";
+  return typeof azp === "string" && azp ? azp.slice(0, 200) : missingClient;
 }
 
 /**
@@ -95,7 +100,7 @@ export async function agentClientOf(ctx: QueryCtx | MutationCtx | ActionCtx): Pr
  * (see scopeUserToActiveOrg), not necessarily the stored home org.
  */
 export async function getCurrentUser(ctx: QueryCtx | MutationCtx): Promise<(Doc<"users"> & { capabilities?: readonly string[] }) | null> {
-  return withRole(ctx, await findUser(ctx));
+  return withRole(ctx, (await findUser(ctx))?.user ?? null);
 }
 
 /** Resolve a forwarded action scope without widening the session credential's workspace. */
@@ -119,11 +124,65 @@ export async function withRole<U extends Doc<"users">>(ctx: QueryCtx | MutationC
   return { ...user, capabilities: row?.capabilities ?? [] };
 }
 
-async function findUser(ctx: QueryCtx | MutationCtx) {
+type Session = { user: Doc<"users">; token?: Doc<"cliTokens"> };
+
+/** Snapshot the name at write time. A connection currently records only its client id and timestamps. */
+export async function agentAttribution(ctx: QueryCtx) {
+  // The auth broker signs service calls with no client. Human-only gates still treat those calls as non-human.
+  const client = await serviceClient(ctx, null);
+  if (!client) return null;
+  const session = await findUser(ctx);
+  if (!session) throw new ConvexError("Not authenticated");
+  const { user, token } = session;
+  const name = agentName(client, token);
+  return { userId: user._id, orgId: user.orgId, via: { client, name } };
+}
+
+function agentName(client: string, token?: Doc<"cliTokens">) {
+  if (token) return pairingLabel(token.requesterLabel);
+  return client === ASK_CLIENT_ID || client === ASK_AGENT ? "Ask Canon" : "an agent";
+}
+
+// A Convex context lives for one transaction. Bulk saves and history pages can repeat the same pairing.
+type Reader = Pick<QueryCtx, "db">;
+const pairedRows = new WeakMap<Reader, Map<Id<"cliTokens">, Promise<Doc<"cliTokens"> | null>>>();
+function pairedRow(ctx: Reader, id: Id<"cliTokens">) {
+  let rows = pairedRows.get(ctx);
+  if (!rows) {
+    rows = new Map();
+    pairedRows.set(ctx, rows);
+  }
+  let pending = rows.get(id);
+  if (!pending) {
+    pending = ctx.db.get(id);
+    rows.set(id, pending);
+  }
+  return pending;
+}
+
+/** A CLI proposal arrives with its pairing already resolved by the action, without a user session. */
+export async function pairedAttribution(ctx: Reader, id: Id<"cliTokens">) {
+  const token = await pairedRow(ctx, id);
+  if (!token || !pairingIsLive(token)) {
+    throw new ConvexError("Not authenticated");
+  }
+  return { orgId: token.orgId, userId: token.userId, via: { client: PAIRED_CLIENT_PREFIX + id, name: pairingLabel(token.requesterLabel) } };
+}
+
+/** Display only. A revoked or expired pairing still identifies the author of an earlier request. */
+export async function storedAgentName(ctx: Reader, orgId: Id<"organizations">, userId: Id<"users"> | undefined, client: string) {
+  if (!userId || !client.startsWith(PAIRED_CLIENT_PREFIX)) return agentName(client);
+  const id = ctx.db.normalizeId("cliTokens", client.slice(PAIRED_CLIENT_PREFIX.length));
+  const token = id && await pairedRow(ctx, id);
+  return agentName(client, token && token.orgId === orgId && token.userId === userId ? token : undefined);
+}
+
+async function findUser(ctx: QueryCtx | MutationCtx): Promise<Session | null> {
   const identity = await ctx.auth.getUserIdentity();
   if (!identity) {
     if (!isDevAuthBypassEnabled()) return null;
-    return devBypassUser(ctx);
+    const user = await devBypassUser(ctx);
+    return user && { user };
   }
 
   if (process.env.CANON_AUTH === "convex") {
@@ -132,7 +191,8 @@ async function findUser(ctx: QueryCtx | MutationCtx) {
       const userId = await getAuthUserId(ctx);
       const user = userId ? await ctx.db.get(userId) : null;
       if (!user?.isActive) return null;
-      return scopeUserToActiveOrg(ctx, user, null, user.activeOrgId);
+      const scoped = await scopeUserToActiveOrg(ctx, user, null, user.activeOrgId);
+      return scoped && { user: scoped };
     }
     // Paired CLI JWTs use the legacy member key and the pairing's workspace claim.
   }
@@ -149,7 +209,19 @@ async function findUser(ctx: QueryCtx | MutationCtx) {
 
     if (user) {
       if ((process.env.CANON_AUTH === "local" || process.env.CANON_AUTH === "convex") && !user.isActive) return null;
-      return scopeUserToActiveOrg(ctx, user, activeClerkOrgIdFromIdentity(identity));
+      const scoped = await scopeUserToActiveOrg(ctx, user, activeClerkOrgIdFromIdentity(identity));
+      if (!scoped) return null;
+      const issuer = process.env.CANON_SERVICE_JWT_ISSUER;
+      if (!issuer || identity.issuer !== issuer) return { user: scoped };
+      const claim = identity["canon_cli_token"];
+      const client = identity["azp"];
+      if (claim === undefined) return typeof client === "string" && client.startsWith(PAIRED_CLIENT_PREFIX) ? null : { user: scoped };
+      const id = typeof claim === "string" && ctx.db.normalizeId("cliTokens", claim);
+      if (!id || client !== PAIRED_CLIENT_PREFIX + id) return null;
+      const token = await pairedRow(ctx, id);
+      if (!token || token._id !== id || !pairingIsLive(token)
+        || token.userId !== scoped._id || token.orgId !== scoped.orgId) return null;
+      return { user: scoped, token };
     }
   }
 

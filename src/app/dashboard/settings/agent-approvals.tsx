@@ -88,7 +88,7 @@ export function AgentApprovals({ actions }: { actions: string[] }) {
     const needsDecision = row.status === "pending";
     return <article key={row._id} className="space-y-2 border border-border p-4">
       <ApprovalReview call={row} />
-      <p className="break-all text-xs text-muted-foreground">{row.clientId} · Expires {new Date(row.expiresAt).toLocaleString()} · {row._id}</p>
+      <p className="break-all text-xs text-muted-foreground">Requested by <span title={row.clientId}>{row.agentName ?? "an agent"}</span> · Expires {new Date(row.expiresAt).toLocaleString()} · {row._id}</p>
       <div className="flex gap-3">
         {needsDecision && <button disabled={busy} className={button} onClick={() => review([row], true)}>Approve</button>}
         <button disabled={busy} className={button} onClick={() => review([row], false)}>{needsDecision ? "Deny" : "Revoke approval"}</button>

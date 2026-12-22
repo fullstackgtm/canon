@@ -1,10 +1,9 @@
 "use node";
 
-import { createHash } from "node:crypto";
-import { ConvexError, v } from "convex/values";
+import { v } from "convex/values";
 import { action } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { touchCliToken } from "./cliAuth";
+import { requireCliToken } from "./cliAuth";
 
 // "in_progress" = a streaming CLI heartbeat; the terminal report (success/
 // partial/error) upserts the same clientRunId row (see cliRuns.insertRun).
@@ -65,10 +64,7 @@ export const recordRun = action({
     ),
   },
   handler: async (ctx, args): Promise<{ runId: string }> => {
-    const tokenHash = createHash("sha256").update(args.cliToken).digest("hex");
-    const token = await ctx.runQuery(internal.cliAuth.getTokenByHash, { tokenHash });
-    if (!token) throw new ConvexError("Invalid or revoked CLI token");
-    await touchCliToken(ctx, token);
+    const token = await requireCliToken(ctx, args.cliToken);
 
     const { cliToken: _omit, ...run } = args;
     const runId = await ctx.runMutation(internal.cliRuns.insertRun, {
@@ -92,10 +88,7 @@ export const recordHealthEntries = action({
     entries: v.array(v.any()),
   },
   handler: async (ctx, args): Promise<{ inserted: number; deduped: number }> => {
-    const tokenHash = createHash("sha256").update(args.cliToken).digest("hex");
-    const token = await ctx.runQuery(internal.cliAuth.getTokenByHash, { tokenHash });
-    if (!token) throw new ConvexError("Invalid or revoked CLI token");
-    await touchCliToken(ctx, token);
+    const token = await requireCliToken(ctx, args.cliToken);
 
     // Sanitize before the typed mutation: drop malformed entries rather than
     // failing the whole chunk.

@@ -9,7 +9,7 @@ import { paginationOptsValidator } from "convex/server";
 import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { api, internal } from "./_generated/api";
-import { agentClientOf, currentMemberInOrg, getCurrentUser, memberInOrg, requireUser, userBelongsToOrg } from "./lib";
+import { agentAttribution, agentClientOf, pairedAttribution, currentMemberInOrg, getCurrentUser, memberInOrg, requireUser, userBelongsToOrg } from "./lib";
 import { accessFor, dealVisible, entitySight, principalAccess, recordVisible, requireWriteAccess, roleIn, sightJudge, workspaceMembers } from "./permissions";
 import { metadataFields } from "./lib/metadataFields";
 import { admitThenRead, visibleIds } from "./lib/scopedRecordClient";
@@ -244,7 +244,30 @@ export async function recordLabel(ctx: QueryCtx, streamId: string): Promise<stri
   return row?.title || entity.label || null;
 }
 
-export function convexObjectStore(ctx: MutationCtx, reads = { entries: 0 }): ObjectStore {
+// A bulk mutation can construct several stores. Resolve its caller once across all of them.
+const writers = new WeakMap<MutationCtx, ReturnType<typeof agentAttribution>>();
+function sessionWriter(ctx: MutationCtx) {
+  if (!ctx.auth) return null;
+  let pending = writers.get(ctx);
+  if (!pending) {
+    pending = agentAttribution(ctx);
+    writers.set(ctx, pending);
+  }
+  return pending;
+}
+
+/** Attribute this entry to its writer. A rule, a replay or a different member's work never inherits the caller. */
+async function entryVia(ctx: MutationCtx, orgId: string, entry: LedgerEntry, cliTokenId?: Id<"cliTokens">) {
+  if (entry.actor.kind !== "user" || entry.source.ref.startsWith("automation:")) return;
+  const writer = cliTokenId ? await pairedAttribution(ctx, cliTokenId) : await sessionWriter(ctx);
+  if (writer && writer.userId === entry.actor.id && writer.orgId === orgId) return writer.via;
+}
+
+type ArchiveMeta = Pick<Doc<"ledgerEntries">, "via" | "redactedAt">;
+export function convexObjectStore(ctx: MutationCtx, reads = { entries: 0 }, options: {
+  archiveMeta?: (streamId: string, version: number) => ArchiveMeta;
+  cliTokenId?: Id<"cliTokens">;
+} = {}): ObjectStore {
   const hotRowIds = new Map<string, Id<"recordRows">>();
   const heads = new Map<number, { _id: Id<"ledgerShardHeads">; seq: number }>();
   const org = (id: string) => id as Id<"organizations">;
@@ -289,10 +312,12 @@ export function convexObjectStore(ctx: MutationCtx, reads = { entries: 0 }): Obj
       await ctx.db.patch(head._id, { seq: head.seq });
       return head.seq;
     },
-    async appendEntry(orgId, e) {
+    async appendEntry(orgId, e, replay) {
+      const meta = replay ? options.archiveMeta?.(e.streamId, e.version) : { via: await entryVia(ctx, orgId, e, options.cliTokenId) };
       await ctx.db.insert("ledgerEntries", {
         orgId: org(orgId), streamId: e.streamId as Id<"canonEntities">, object: e.object, shard: e.shard, seq: e.seq,
         version: e.version, observedAt: e.observedAt, source: e.source, actor: e.actor, body: toStored(e.body),
+        ...meta,
       });
       // A CRM sync holds these and wakes the readers itself (lib/heldWakes.ts).
       if (wakesHeld(ctx)) return;
@@ -2275,7 +2300,7 @@ async function historyAs(ctx: QueryCtx, user: Doc<"users">, args: { streamId: Id
         const outward = outwardBody(e.object, stored, e.source);
         const body = outward && hidden.size ? withoutHiddenEntry(outward as Record<string, unknown>, hidden) : outward;
         if (!body) return [];
-        return [{ version: e.version, observedAt: e.observedAt, source: e.source, actor: e.actor, body: body === stored ? e.body : toStored(body), shard: e.shard, seq: e.seq }];
+        return [{ version: e.version, observedAt: e.observedAt, source: e.source, actor: e.actor, ...(e.via ? { via: e.via } : {}), body: body === stored ? e.body : toStored(body), shard: e.shard, seq: e.seq }];
       }),
     },
   };

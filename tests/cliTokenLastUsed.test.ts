@@ -31,7 +31,7 @@ test("requests with one token write its last-used time once a minute, not once e
   const resolve = () => M["agentIdentity.ts"]!.resolveCliToken!.handler(ctx, { cliToken: TOKEN });
   const validate = () => M["agentAuth.ts"]!.validate!.handler(ctx, { tokenHash: sha(AGENT) });
   const first = now;
-  assert.deepEqual({ ...await resolve() }, { clerkUserId: "user_ada", clerkOrgId: "org_acme" });
+  assert.deepEqual({ ...await resolve() }, { clerkUserId: "user_ada", clerkOrgId: "org_acme", cliTokenId: "token" });
   await Promise.all(Array.from({ length: 49 }, resolve));
   await Promise.all(Array.from({ length: 50 }, validate));
   assert.deepEqual(writes, ["token", "agent"]);
@@ -42,4 +42,8 @@ test("requests with one token write its last-used time once a minute, not once e
   await resolve(); await validate();
   assert.deepEqual(writes, ["token", "agent", "token", "agent"]);
   assert.equal((await db.get("token"))!.lastUsedAt, first + 60_000);
+  await db.patch("token", { expiresAt: now + 1000 });
+  assert.equal((await resolve()).expiresAt, now + 1000);
+  now += 1000;
+  assert.equal(await resolve(), null);
 });

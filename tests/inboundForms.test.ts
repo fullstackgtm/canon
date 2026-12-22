@@ -230,6 +230,11 @@ test('anonymous form responses reveal no email or company match outcome', async 
           },
         });
         assert.deepEqual({ status: response.status, body: await response.json(), redirect: response.headers.get('location') }, { status: 200, body: success, redirect: null }, name);
+        if (name === 'none') {
+          const entries = db.rows('ledgerEntries');
+          assert.ok(entries.some(entry => entry.object === 'lead'));
+          assert.ok(entries.every(entry => !entry.via), 'a broker submission has no agent');
+        }
         const submission: any = db.rows('moduleDocs').find(row => row.collection === 'submissions');
         assert.equal(submission.data.outcome, name === 'ambiguous' ? 'needs_review' : 'received', name);
         assert.equal(submission.data.matchUnavailable ?? false, name === 'unavailable', name);

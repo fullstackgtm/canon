@@ -98,7 +98,7 @@ const rowValue = (row: DealRow | null, attribute: string): FieldValue => {
 };
 
 /** Give a deal's stream its history before its first ledger write (see ensureStream), including a company link a deferred write left in `facts`. */
-export function ensureDealStream(s: DealStores, a: { orgId: string; def: ResolvedObjectDef; streamId: string; now: number; creator?: { source: EntrySource; actor: FactActor } }): Promise<StreamInit> {
+export function ensureDealStream(s: DealStores, a: { orgId: string; def: ResolvedObjectDef; streamId: string; now: number; proposalId?: string; creator?: { source: EntrySource; actor: FactActor } }): Promise<StreamInit> {
   return ensureStream(s, { ...a, attributes: DEAL_ROW_FIELDS });
 }
 
@@ -346,7 +346,7 @@ export async function mirrorProposal(
   s: DealStores,
   a: { orgId: string; def: ResolvedObjectDef; fact: StoredFact; ownership?: readonly OwnershipOverride[] },
 ): Promise<SaveResult | StreamInit> {
-  const init = await ensureDealStream(s, { orgId: a.orgId, def: a.def, streamId: a.fact.entityId, now: a.fact.observedAt });
+  const init = await ensureDealStream(s, { orgId: a.orgId, def: a.def, streamId: a.fact.entityId, now: a.fact.observedAt, proposalId: a.fact._id });
   return mirrorProposalToStream(s, { ...a, entityType: "opportunity" }, init);
 }
 

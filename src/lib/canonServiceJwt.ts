@@ -15,6 +15,12 @@ import { createPrivateKey, createPublicKey, createSign, type KeyObject } from "n
 export const SERVICE_JWT_AUDIENCE = "canon-service";
 const TTL_SECONDS = 300;
 
+// The app can roll out before Convex returns the pairing id. Keep the credential and retry.
+export const PAIRING_UNAVAILABLE = {
+  message: "Paired agent identity is temporarily unavailable. Retry with the same token.",
+  headers: { "Retry-After": "5" },
+};
+
 const b64url = (input: Buffer | string) => Buffer.from(input).toString("base64url");
 
 export type ServiceJwtConfig = { privateKeyPem: string; issuer: string; kid: string };
@@ -28,7 +34,7 @@ export function serviceJwtConfig(env: Record<string, string | undefined> = proce
 
 export function signServiceJwt(
   config: ServiceJwtConfig,
-  claims: { clerkUserId: string; clerkOrgId?: string | null; clientId?: string; localSession?: true },
+  claims: { clerkUserId: string; clerkOrgId?: string | null; clientId?: string; cliTokenId?: string; expiresAt?: number; localSession?: true },
   now = Math.floor(Date.now() / 1000),
 ): string {
   const header = { alg: "RS256", typ: "JWT", kid: config.kid };
@@ -37,9 +43,10 @@ export function signServiceJwt(
     aud: SERVICE_JWT_AUDIENCE,
     sub: claims.clerkUserId,
     iat: now,
-    exp: now + TTL_SECONDS,
+    exp: claims.expiresAt === undefined ? now + TTL_SECONDS : Math.min(now + TTL_SECONDS, Math.floor(claims.expiresAt / 1000)),
     ...(claims.clerkOrgId ? { org_id: claims.clerkOrgId } : {}),
     ...(claims.clientId ? { azp: claims.clientId } : {}),
+    ...(claims.cliTokenId ? { canon_cli_token: claims.cliTokenId } : {}),
     ...(claims.localSession ? { canon_session: "local" } : {}),
   };
   const input = `${b64url(JSON.stringify(header))}.${b64url(JSON.stringify(payload))}`;
