@@ -447,6 +447,7 @@ A collection is a set of documents of one shape.
   It also accepts the `where` form, but not `or`. Ordinary reports use the same
   resolved scope. Explicit team aggregates keep their separate owner threshold.
   `own`, `team`, `hier` and `ownerOrUnrestricted` need an `owner`.
+- **`sharing: "<field>"`** lets a doc's owner say who else reads it (see "Sharing").
 - **`retainedEvidence: { "deal": "deal" }`** fences collections that retain a deal's evidence or derived assessments.
   The named field must be a required deal ref. A member needs unrestricted CRM access and that deal must still
   exist, belong to this workspace and be visible and unarchived. A role restriction or view-as preview withholds
@@ -479,6 +480,38 @@ A collection is a set of documents of one shape.
   indexes have at most 2 fields: Canon puts the parent's key and generation
   first. Sets nest one level. Deleting a parent deletes its set docs (at most
   1,000).
+
+### Sharing
+
+A collection whose docs belong to someone can let that person share each one:
+
+```json
+"owner": "owner", "sharing": "sharing",
+"access": { "manager": "all", "rep": "own" }
+```
+
+The field is a choice of `person`, `team` and `workspace` (or `person` and one of the others), and `person` must be
+among them. Every module that shares uses these three, so sharing means the same thing everywhere:
+
+| Value | Who reads the doc besides those `access` admits |
+| --- | --- |
+| `person`, or no value | Nobody |
+| `team` | Members who share a team with its owner: the same people a `team` scope compares |
+| `workspace` | Every member whose role has a scope on the collection |
+
+- **It reads and never writes.** Someone a doc is shared with can't change it, share it on or delete it. An op on it
+  refuses, and its buttons don't show. The people `access` admits change the field, with an op guarded like any other:
+  `{ "any": [{ "caller": "isOwner" }, { "role": ["admin", "manager"] }] }`.
+- **It holds on every read:** views, pages, one doc, lists, pickers, joins, calls, exports, activity, Canon objects and
+  the interfaces the module provides. A set's docs are read with the doc they belong to.
+- **It needs** an `owner`, a top-level collection, and `access` written as plain scopes. A scope with `where`, `or` or
+  `members` says who reads a doc itself, so the two don't mix. A collection with `sharing` can't declare a `report`, and
+  neither can a set of it, until the record service applies sharing.
+
+An index that leads with the field lists what is shared (`"eq": ["workspace"]`), and one that leads with the owner lists
+the caller's own (`"eq": [{ "caller": "userId" }]`). Give each its own view: a view over every doc checks at most 1,000 of
+them for a caller, private ones of other people's included, so in a large collection it can miss some. Audiences does
+this.
 
 ## Views
 

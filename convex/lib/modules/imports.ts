@@ -19,7 +19,7 @@ type ImportIdentity = {
 export type ModuleImport = ImportIdentity & ({
   adopt(ctx: MutationCtx, orgId: Id<"organizations">, cursor: string | null): Promise<{ cursor: string | null; error?: string }>;
 } | {
-  batch(ctx: QueryCtx, orgId: Id<"organizations">, cursor: string | null, scope: Pick<ModuleScope, "view">): Promise<{ docs: ImportDoc[]; cursor: string | null }>;
+  batch(ctx: QueryCtx, orgId: Id<"organizations">, cursor: string | null, scope: Pick<ModuleScope, "view" | "manifest">): Promise<{ docs: ImportDoc[]; cursor: string | null }>;
 });
 
 import { audiencesImport, AUDIENCES_IMPORT } from "./audienceImport.ts";
