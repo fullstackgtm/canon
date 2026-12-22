@@ -941,6 +941,24 @@ test("contact imports admit company references and respect the accountId field r
       assert.equal(people.rows.find((p) => p.email === args.contacts[0].email)?.title, "Filled");
     }
     await assert.rejects(() => run("records:upsert", { object: "contact", contacts: [{ fullName: "No company" }], idempotencyKey: "no-company" }));
+    // A company sent with its person is written only once nothing about either is left to refuse.
+    const together = (i: number) => ({ object: "contact", company: { domain: "together.example", name: "Together" }, contacts: [{ fullName: "Ada", accountDomain: "together.example", email: "ada@together.example", title: "CEO" }], idempotencyKey: `together-${i}` });
+    user = REP;
+    for (const [i, rule] of [
+      { object: "contact", fields: [{ apiName: "title", level: "readOnly" }] }, { object: "contact", edit: false },
+      { object: "account", create: false }, { object: "account", fields: [{ apiName: "name", level: "readOnly" }] }, { object: "account", visibility: "own", unowned: false },
+    ].entries()) {
+      await db.patch("rolePermissions:rep", { rules: [rule] });
+      const before = db.checkpoint();
+      await assert.rejects(() => run("records:upsert", together(i)));
+      assert.deepEqual(db.checkpoint(), before);
+    }
+    await db.patch("rolePermissions:rep", { rules: [] });
+    const { ids } = await run("records:upsert", together(9)) as { ids: string[] };
+    const added = await run("records:list", { filter: { q: "together.example" } }) as { rows: Array<{ id: string; name: string }> };
+    const there = await run("records:listContacts", { accountId: added.rows[0]!.id }) as { rows: Array<{ id: string }> };
+    assert.equal(added.rows[0]!.name, "Together");
+    assert.equal(there.rows.map((p) => p.id).join(), ids.join());
   } finally { user = ADMIN; await db.patch("rolePermissions:rep", { rules: original }); }
 });
 

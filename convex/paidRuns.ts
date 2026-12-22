@@ -1,5 +1,5 @@
 /**
- * A paid source run on the whole market (Add records -> Paid sources): the
+ * A paid source run on the whole market (the paid choices of a search in Add accounts or Add people): the
  * population pipeline pages through one paid provider, holding credits before
  * each call and settling to treg's metered cost x1.1 after it (populateActions
  * + credits.ts). It stops at the cap the admin set, waits when the workspace

@@ -3,7 +3,7 @@
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { applyCsvStages, chooseCsvFile } from "./csv-operations";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "convex/react";
 import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import { Check, CircleAlert, FileText, Upload } from "lucide-react";
@@ -15,7 +15,7 @@ import { cn, getErrorMessage } from "@/lib/utils";
 import { SelectField } from "@/components/ui/select";
 import { announceRecordsSaved } from "./record-context";
 
-const btn = "inline-flex items-center gap-1 border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
+const btn = "inline-flex items-center justify-center gap-1 border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
 const n = (x: number) => x.toLocaleString("en-US");
 
 type Preview = FunctionReturnType<typeof api.csvImports.preview>;
@@ -52,23 +52,38 @@ const ADD_STAGE = "__add_stage__";
  */
 export function CsvImport({ object, label, kind, className = btn }: { object: string; label: string; kind?: string; className?: string }) {
   const permissions = useQuery(api.csvImports.permissions, { object });
+  const [open, setOpen] = useState(false);
+  if (!permissions && !open) return null;
+  return (
+    <>
+      <button type="button" className={className} onClick={() => setOpen(true)}><Upload className="h-3 w-3" /> Import CSV</button>
+      {open && <CsvImportDialog object={object} label={label} kind={kind} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+/** A file to start from. `review` opens it at the review step, for one whose columns Canon wrote and that may name new companies. */
+export type CsvStart = { file: File; review?: boolean };
+
+/** The import itself, from the file step, or from a file already chosen. `onStarted` runs when the rows start importing. */
+export function CsvImportDialog({ object, label, kind, start, onStarted, onClose }: { object: string; label: string; kind?: string; start?: CsvStart; onStarted?: () => void; onClose: () => void }) {
+  const permissions = useQuery(api.csvImports.permissions, { object });
   const session = useViewerSession();
   // Once started, the dialog follows the import to its end and says what it did.
   const [jobId, setJobId] = useState<Id<"backgroundJobs"> | null>(null);
-  const [open, setOpen] = useState(false);
   const [file, setFile] = useState<{ name: string; storageId: Id<"_storage"> } | null>(null);
   const job = useQuery(api.csvImports.job, jobId && file ? { jobId, storageId: file.storageId } : "skip");
   const [result, setResult] = useState<Preview | null>(null);
   // The first values of each column, read from the file here, so a mapping can be checked against what it holds.
   const [samples, setSamples] = useState<string[][]>([]);
   const [mapping, setMapping] = useState<(string | null)[]>([]);
-  const [createCompanies, setCreateCompanies] = useState(false);
+  const [createCompanies, setCreateCompanies] = useState(start?.review === true);
   const [allowUntargeted, setAllowUntargeted] = useState(false);
   const [ownerChoice, setUnknownOwners] = useState<UnknownOwners>("mine");
   const unknownOwners = ownerChoice === "add" && !permissions?.canAddMembers ? "mine" : ownerChoice;
   const [previewed, setPreviewed] = useState({ create: false, untargeted: false, skip: false });
   const skipUnknownOwners = unknownOwners === "skip";
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(start !== undefined);
   /** Mapping and review are separate steps once a file is read; a started import is the last step. */
   const [step, setStep] = useState<"map" | "review">("map");
   const at = jobId ? 4 : !file || !result ? 1 : step === "map" ? 2 : 3;
@@ -93,31 +108,34 @@ export function CsvImport({ object, label, kind, className = btn }: { object: st
     setResult(next);
     setPreviewed({ create: createCompanies, untargeted: allowUntargeted, skip: skipUnknownOwners });
   }
+  const read = (picked: File, next: "map" | "review" = "map") => chooseCsvFile(session, picked, options, ({ file, preview, samples }) => {
+    setSamples(samples);
+    setFile(file);
+    showPreview(preview);
+    setMapping([...preview.mapping]);
+    setStep(next);
+  }, failed);
   const choose = (picked: File) => {
     if (!session.isActive()) return;
     setBusy(true);
-    return chooseCsvFile(session, picked, options, ({ file, preview, samples }) => {
-      setSamples(samples);
-      setFile(file);
-      showPreview(preview);
-      setMapping([...preview.mapping]);
-      setStep("map");
-    }, failed);
+    return read(picked);
   };
+  // The file this opened with is read once, on opening.
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!start || opened.current) return;
+    opened.current = true;
+    void read(start.file, start.review ? "review" : "map");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Each step replaces the one before it, and whatever had focus in it.
+  const title = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { if (document.activeElement === document.body) title.current?.focus(); }, [at]);
 
   const close = () => {
     if (job?.status === "completed") announceRecordsSaved(session, []);
-    setOpen(false);
-    setFile(null);
-    setResult(null);
-    setSamples([]);
-    setCreateCompanies(false);
-    setAllowUntargeted(false);
-    setUnknownOwners("mine");
-    setJobId(null);
-    setStep("map");
-    setStageMap({});
-    setStageChoice({});
+    onClose();
   };
 
   /** Back to the drop zone with nothing read, to pick another file. */
@@ -183,249 +201,249 @@ export function CsvImport({ object, label, kind, className = btn }: { object: st
   const done = job?.status === "completed";
   const pct = job?.total ? Math.min(100, Math.round(((job.done ?? 0) / job.total) * 100)) : null;
 
-  if (!permissions && !jobId) return null;
+  if (permissions === null && !jobId) return null;
   return (
-    <>
-      <button type="button" className={className} onClick={() => setOpen(true)}><Upload className="h-3 w-3" /> Import CSV</button>
-      <Dialog open={open} onOpenChange={(next) => { if (!next) close(); }}>
-        <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto [&>*]:min-w-0">
-          <DialogHeader>
-            <DialogTitle>Import {label}</DialogTitle>
-            <DialogDescription>{MATCH_RULES[object] ?? RECORD_RULE} Empty cells never clear a value.</DialogDescription>
-          </DialogHeader>
-          <Steps at={at} />
+    <Dialog open onOpenChange={(next) => { if (!next) close(); }}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl [&>*]:min-w-0">
+        <DialogHeader>
+          <DialogTitle ref={title} tabIndex={-1} className="outline-none">Import {label}</DialogTitle>
+          <DialogDescription>{MATCH_RULES[object] ?? RECORD_RULE} Empty cells never clear a value.</DialogDescription>
+        </DialogHeader>
+        <Steps at={at} />
 
-          {at === 1 && (
-            <div className="space-y-2">
-              <DropZone busy={busy} onFile={(picked) => void choose(picked)} />
-              {SAMPLES[object] && <a className="text-xs underline" href={sampleHref(object)} download={`${object}-sample.csv`}>Download a sample CSV</a>}
-            </div>
-          )}
+        {at === 1 && (
+          <div className="space-y-2">
+            <DropZone busy={busy} onFile={(picked) => void choose(picked)} />
+            {SAMPLES[object] && <a className="text-xs underline" href={sampleHref(object)} download={`${object}-sample.csv`}>Download a sample CSV</a>}
+          </div>
+        )}
 
-          {(at === 2 || at === 3) && file && result && (
-            <div className="flex items-center gap-2 border border-border px-3 py-2 text-xs">
-              <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-              <span className="min-w-0 flex-1 truncate font-medium">{file.name}</span>
-              <span className="shrink-0 text-muted-foreground">{n(rows)} {rows === 1 ? "row" : "rows"} · {n(result.header.length)} columns</span>
-              <button type="button" className="shrink-0 underline" disabled={busy} onClick={replace}>Replace</button>
-            </div>
-          )}
+        {(at === 2 || at === 3) && file && result && (
+          <div className="flex items-center gap-2 border border-border px-3 py-2 text-xs">
+            <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+            <span className="min-w-0 flex-1 truncate font-medium">{file.name}</span>
+            <span className="shrink-0 text-muted-foreground">{n(rows)} {rows === 1 ? "row" : "rows"} · {n(result.header.length)} columns</span>
+            <button type="button" className="shrink-0 underline" disabled={busy} onClick={replace}>Replace</button>
+          </div>
+        )}
 
-          {at === 2 && result && (
-            <>
-              <table className="w-full text-xs">
-                <thead className="text-left text-xs font-medium text-muted-foreground">
-                  <tr><th className="py-1">Column</th><th className="py-1">First values</th><th className="py-1">Field</th></tr>
-                </thead>
-                <tbody>
-                  {result.header.map((h, i) => (
-                    <tr key={i} className="border-t border-border">
-                      <td className="py-1 pr-2">{h || `Column ${i + 1}`}</td>
-                      <td className="max-w-48 truncate py-1 pr-2 font-mono text-muted-foreground" title={samples.map((r) => r[i] ?? "").join("\n")}>
-                        {samples.map((r) => r[i] ?? "").filter(Boolean).join(" · ") || "Empty"}
-                      </td>
-                      <td className="py-1">
-                        <SelectField
-                          aria-label={`Field for ${h}`}
-                          value={mapping[i] ?? ""}
-                          onValueChange={(v) => setMapping((cur) => cur.map((m, j) => (j === i ? v || null : m)))}
-                          options={[{ value: "", label: "Skip" }, ...result.fields.map((f) => ({ value: f.apiName, label: f.label }))]}
-                        />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {missing.length > 0 && (
-                <p role="alert" className="border-l-2 border-destructive bg-destructive/5 px-2 py-1 text-xs">
-                  Missing required mappings: {missing.join(", ")}. Map them so new deals carry them; rows that match an existing deal by name still update it.
-                </p>
-              )}
-              {mapped.length > 0 && samples.length > 0 && (
-                <div className="min-w-0 max-w-full overflow-x-auto border border-border">
-                  <table className="w-full text-xs" aria-label="First rows">
-                    <caption className="px-2 py-1 text-left text-muted-foreground">The first {samples.length} {samples.length === 1 ? "row" : "rows"}, as mapped</caption>
-                    <thead className="bg-muted/50 text-left text-muted-foreground"><tr>{mapped.map((c) => <th key={c.i} className="whitespace-nowrap px-2 py-1 font-medium">{c.label}</th>)}</tr></thead>
-                    <tbody>
-                      {samples.map((r, j) => (
-                        <tr key={j} className="border-t border-border">{mapped.map((c) => <td key={c.i} className="max-w-40 truncate px-2 py-1 font-mono">{r[c.i] || <span className="text-muted-foreground">—</span>}</td>)}</tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-              {companyMapped && (
-                <label className="flex items-center gap-2 text-xs">
-                  <input type="checkbox" checked={createCompanies} onChange={(e) => setCreateCompanies(e.target.checked)} />
-                  Create companies that match none
-                </label>
-              )}
-              {object === "deal" && mapping.includes("owner") && (result.owners.unknown.length > 0 || unknownOwners !== "mine") && (
-                <fieldset className="grid gap-1 text-xs">
-                  <legend className="mb-1 font-medium">Owners no member has{result.owners.unknown.length ? `: ${result.owners.unknown.slice(0, 3).join(", ")}${result.owners.unknown.length > 3 ? ` and ${n(result.owners.unknown.length - 3)} more` : ""}` : ""}</legend>
-                  {([["mine", "Import their deals, owned by you"], ["add", "Add as team members (no login), then import"], ["skip", "Skip their deals"]] as const).filter(([v]) => v !== "add" || (permissions?.canAddMembers && result.newOwners.length > 0)).map(([v, text]) => (
-                    <label key={v} className="flex items-center gap-2">
-                      <input type="radio" name="unknown-owners" checked={unknownOwners === v} onChange={() => setUnknownOwners(v)} />{text}
-                    </label>
-                  ))}
-                </fieldset>
-              )}
-              {isActivity && (
-                <label className="flex items-center gap-2 text-xs">
-                  <input type="checkbox" checked={allowUntargeted} onChange={(e) => setAllowUntargeted(e.target.checked)} />
-                  Import rows that match no company, person or deal (they will not appear on a timeline)
-                </label>
-              )}
-            </>
-          )}
-
-          {at === 3 && result && (
-            <div className="flex flex-col gap-2">
-              {object === "deal" && result.unknownStages.length > 0 && (
-                <div className="space-y-2 border border-border p-3 text-xs">
-                  <p className="font-medium">Stages your pipeline doesn't have</p>
-                  <p className="text-muted-foreground">Rows with these stages can't import yet. Map each one to a stage you have, or add it to {target?.name ?? "your pipeline"}.</p>
-                  {result.unknownStages.map((u) => (
-                    <div key={u.value} className="flex flex-wrap items-center gap-2">
-                      <span className="min-w-28 font-medium">{u.value}</span>
-                      <span className="text-muted-foreground">{n(u.rows)} {u.rows === 1 ? "row" : "rows"}</span>
+        {at === 2 && result && (
+          <>
+            <table className="w-full text-xs">
+              <thead className="text-left text-xs font-medium text-muted-foreground">
+                <tr><th className="py-1">Column</th><th className="hidden py-1 sm:table-cell">First values</th><th className="py-1">Field</th></tr>
+              </thead>
+              <tbody>
+                {result.header.map((h, i) => {
+                  const values = samples.map((r) => r[i] ?? "").filter(Boolean).join(" · ") || "Empty";
+                  return <tr key={i} className="border-t border-border">
+                    <td className="py-1 pr-2">
+                      {h || `Column ${i + 1}`}
+                      <span className="block max-w-36 truncate font-mono text-muted-foreground sm:hidden">{values}</span>
+                    </td>
+                    <td className="hidden max-w-48 truncate py-1 pr-2 font-mono text-muted-foreground sm:table-cell" title={samples.map((r) => r[i] ?? "").join("\n")}>{values}</td>
+                    <td className="py-1">
                       <SelectField
-                        aria-label={`Stage for ${u.value}`}
-                        value={stageChoice[u.value] ?? ""}
-                        onValueChange={(v) => setStageChoice((c) => ({ ...c, [u.value]: v }))}
-                        options={[{ value: "", label: "Choose…" }, ...(permissions?.canEditPipeline ? [{ value: ADD_STAGE, label: `Add "${u.value}" as a new stage` }] : []), ...stageOptions.map((o) => ({ value: o.value, label: `Map to ${o.label}` }))]}
+                        aria-label={`Field for ${h}`}
+                        value={mapping[i] ?? ""}
+                        onValueChange={(v) => setMapping((cur) => cur.map((m, j) => (j === i ? v || null : m)))}
+                        options={[{ value: "", label: "Skip" }, ...result.fields.map((f) => ({ value: f.apiName, label: f.label }))]}
                       />
-                    </div>
-                  ))}
-                  <button type="button" className={btn} disabled={busy || !Object.values(stageChoice).some(Boolean)} onClick={applyStages}>{busy ? "Updating…" : "Apply"}</button>
-                </div>
-              )}
-              <div className="grid grid-cols-4 gap-2 font-mono text-xs">
-                {(["create", "update", "skip", "error"] as const).map((k) => (
-                  <div key={k} className={cn("border border-border px-2 py-1", k === "error" && result.counts.error > 0 && "border-destructive text-destructive")}>
-                    <div className="text-xs font-medium text-muted-foreground">{{ create: "Create", update: "Update", skip: "Skip", error: "Fail" }[k]}</div>
-                    <div className="text-base">{n(result.counts[k])}</div>
+                    </td>
+                  </tr>;
+                })}
+              </tbody>
+            </table>
+            {missing.length > 0 && (
+              <p role="alert" className="border-l-2 border-destructive bg-destructive/5 px-2 py-1 text-xs">
+                Missing required mappings: {missing.join(", ")}. Map them so new deals carry them; rows that match an existing deal by name still update it.
+              </p>
+            )}
+            {mapped.length > 0 && samples.length > 0 && (
+              <div className="min-w-0 max-w-full overflow-x-auto border border-border">
+                <table className="w-full text-xs" aria-label="First rows">
+                  <caption className="px-2 py-1 text-left text-muted-foreground">The first {samples.length} {samples.length === 1 ? "row" : "rows"}, as mapped</caption>
+                  <thead className="bg-muted/50 text-left text-muted-foreground"><tr>{mapped.map((c) => <th key={c.i} className="whitespace-nowrap px-2 py-1 font-medium">{c.label}</th>)}</tr></thead>
+                  <tbody>
+                    {samples.map((r, j) => (
+                      <tr key={j} className="border-t border-border">{mapped.map((c) => <td key={c.i} className="max-w-40 truncate px-2 py-1 font-mono">{r[c.i] || <span className="text-muted-foreground">—</span>}</td>)}</tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {companyMapped && (
+              <label className="flex items-center gap-2 text-xs">
+                <input type="checkbox" checked={createCompanies} onChange={(e) => setCreateCompanies(e.target.checked)} />
+                Create companies that match none
+              </label>
+            )}
+            {object === "deal" && mapping.includes("owner") && (result.owners.unknown.length > 0 || unknownOwners !== "mine") && (
+              <fieldset className="grid gap-1 text-xs">
+                <legend className="mb-1 font-medium">Owners no member has{result.owners.unknown.length ? `: ${result.owners.unknown.slice(0, 3).join(", ")}${result.owners.unknown.length > 3 ? ` and ${n(result.owners.unknown.length - 3)} more` : ""}` : ""}</legend>
+                {([["mine", "Import their deals, owned by you"], ["add", "Add as team members (no login), then import"], ["skip", "Skip their deals"]] as const).filter(([v]) => v !== "add" || (permissions?.canAddMembers && result.newOwners.length > 0)).map(([v, text]) => (
+                  <label key={v} className="flex items-center gap-2">
+                    <input type="radio" name="unknown-owners" checked={unknownOwners === v} onChange={() => setUnknownOwners(v)} />{text}
+                  </label>
+                ))}
+              </fieldset>
+            )}
+            {isActivity && (
+              <label className="flex items-center gap-2 text-xs">
+                <input type="checkbox" checked={allowUntargeted} onChange={(e) => setAllowUntargeted(e.target.checked)} />
+                Import rows that match no company, person or deal (they will not appear on a timeline)
+              </label>
+            )}
+          </>
+        )}
+
+        {at === 3 && result && (
+          <div className="flex flex-col gap-2">
+            {object === "deal" && result.unknownStages.length > 0 && (
+              <div className="space-y-2 border border-border p-3 text-xs">
+                <p className="font-medium">Stages your pipeline doesn't have</p>
+                <p className="text-muted-foreground">Rows with these stages can't import yet. Map each one to a stage you have, or add it to {target?.name ?? "your pipeline"}.</p>
+                {result.unknownStages.map((u) => (
+                  <div key={u.value} className="flex flex-wrap items-center gap-2">
+                    <span className="min-w-28 font-medium">{u.value}</span>
+                    <span className="text-muted-foreground">{n(u.rows)} {u.rows === 1 ? "row" : "rows"}</span>
+                    <SelectField
+                      aria-label={`Stage for ${u.value}`}
+                      value={stageChoice[u.value] ?? ""}
+                      onValueChange={(v) => setStageChoice((c) => ({ ...c, [u.value]: v }))}
+                      options={[{ value: "", label: "Choose…" }, ...(permissions?.canEditPipeline ? [{ value: ADD_STAGE, label: `Add "${u.value}" as a new stage` }] : []), ...stageOptions.map((o) => ({ value: o.value, label: `Map to ${o.label}` }))]}
+                    />
                   </div>
                 ))}
+                <button type="button" className={btn} disabled={busy || !Object.values(stageChoice).some(Boolean)} onClick={applyStages}>{busy ? "Updating…" : "Apply"}</button>
               </div>
-              {companyMapped && (
-                <p className="font-mono text-xs text-muted-foreground">
-                  Company: {n(result.companies.linked)} linked · {n(result.companies.created)} new · {n(result.companies.unmatched + result.companies.ambiguous)} unmatched
-                </p>
-              )}
-              {mapping.includes("owner") && (
-                <div className="space-y-1 text-xs">
-                  <p>Owner matches on {n(result.owners.matched)} rows.</p>
-                  {additions.size > 0 && (
-                    <details>
-                      <summary className="cursor-pointer">Add {n(additions.size)} team {additions.size === 1 ? "member" : "members"} before importing deals. No login or invitation. Members stay if the import stops.</summary>
-                      <p className="max-h-32 overflow-auto break-words">{[...additions].join(", ")}</p>
-                    </details>
-                  )}
-                  {result.owners.unknown.some(owner => !additions.has(owner.toLowerCase())) && (
-                    <p>Unmatched owners include {result.owners.unknown.filter(owner => !additions.has(owner.toLowerCase())).slice(0, 5).join(", ")}.
-                      {object === "deal" && (skipUnknownOwners ? " These rows will be skipped." : " Existing deals keep their owners. You own new deals.")}</p>
-                  )}
+            )}
+            <div className="grid grid-cols-4 gap-2 font-mono text-xs">
+              {(["create", "update", "skip", "error"] as const).map((k) => (
+                <div key={k} className={cn("border border-border px-2 py-1", k === "error" && result.counts.error > 0 && "border-destructive text-destructive")}>
+                  <div className="text-xs font-medium text-muted-foreground">{{ create: "Create", update: "Update", skip: "Skip", error: "Fail" }[k]}</div>
+                  <div className="text-base">{n(result.counts[k])}</div>
                 </div>
-              )}
-              {isActivity && (
-                <p className="font-mono text-xs text-muted-foreground">
-                  Targets: {n(result.targets.matched)} matched · {n(result.targets.unmatched)} unmatched
-                </p>
-              )}
-              {problems.length > 0 && (
-                <ul className="max-h-48 overflow-y-auto border border-border text-xs">
-                  {problems.map((p, i) => (
-                    <li key={i} className="border-t border-border px-2 py-1 first:border-t-0">
-                      <span className="font-mono">Row {p.row}</span> <span className={p.kind === "error" ? "text-destructive" : "text-muted-foreground"}>{p.kind === "warn" ? "Imports without this link: " : ""}{p.message}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
+              ))}
             </div>
-          )}
-
-          {at === 4 && (
-            <div role="status" className="space-y-3 text-sm">
-              {job?.sync === "processing" ? (
-                <>
-                  <p>{job.detail}</p>
-                  <p>You can close this dialog and follow progress in the activity tray.</p>
-                </>
-              ) : job === undefined || job === null || job.status === "pending" || job.status === "processing" ? (
-                <>
-                  <p>Importing{job?.total ? ` ${n(job.done ?? 0)} of ${n(job.total)} rows` : ""}… You can close this; progress stays in the activity tray.</p>
-                  {job?.detail && <p>{job.detail}</p>}
-                  <div className="h-1.5 bg-muted" role="progressbar" aria-label="Import progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct ?? undefined}>
-                    <div className={cn("h-full bg-primary transition-[width]", pct === null && "w-1/3 animate-pulse")} style={pct === null ? undefined : { width: `${pct}%` }} />
-                  </div>
-                </>
-              ) : job.status === "failed" ? (
-                <>
-                  <p className="text-destructive">Import stopped. {job.error}</p>
-                  <p>{job.detail}</p>
-                  {object === "deal" && <p>Completed changes remain. Review the file again to match existing members and deals before retrying.</p>}
-                </>
-              ) : job.sync === "failed" ? (
-                <>
-                  <p className="flex items-center gap-2 font-medium"><CircleAlert className="size-4 text-warning" aria-hidden /> Rows processed</p>
-                  <p>{job.detail}</p>
-                </>
-              ) : (
-                <>
-                  <p className="flex items-center gap-2 font-medium"><Check className="size-4 text-primary" aria-hidden /> Import done</p>
-                  <p className="font-mono text-xs text-muted-foreground">{job.detail}</p>
-                </>
-              )}
-            </div>
-          )}
-
-          <DialogFooter>
-            {at === 4 ? (
-              <>
-                {object === "deal" && job?.status === "failed" && (
-                  <button type="button" disabled={busy} className={btn} onClick={() => void review(true)}>Review and retry</button>
+            {companyMapped && (
+              <p className="font-mono text-xs text-muted-foreground">
+                Company: {n(result.companies.linked)} linked · {n(result.companies.created)} new · {n(result.companies.unmatched + result.companies.ambiguous)} unmatched
+              </p>
+            )}
+            {mapping.includes("owner") && (
+              <div className="space-y-1 text-xs">
+                <p>Owner matches on {n(result.owners.matched)} rows.</p>
+                {additions.size > 0 && (
+                  <details>
+                    <summary className="cursor-pointer">Add {n(additions.size)} team {additions.size === 1 ? "member" : "members"} before importing deals. No login or invitation. Members stay if the import stops.</summary>
+                    <p className="max-h-32 overflow-auto break-words">{[...additions].join(", ")}</p>
+                  </details>
                 )}
-                <button type="button" onClick={close} className={btn}>{done ? "Done" : "Close"}</button>
+                {result.owners.unknown.some(owner => !additions.has(owner.toLowerCase())) && (
+                  <p>Unmatched owners include {result.owners.unknown.filter(owner => !additions.has(owner.toLowerCase())).slice(0, 5).join(", ")}.
+                    {object === "deal" && (skipUnknownOwners ? " These rows will be skipped." : " Existing deals keep their owners. You own new deals.")}</p>
+                )}
+              </div>
+            )}
+            {isActivity && (
+              <p className="font-mono text-xs text-muted-foreground">
+                Targets: {n(result.targets.matched)} matched · {n(result.targets.unmatched)} unmatched
+              </p>
+            )}
+            {problems.length > 0 && (
+              <ul className="max-h-48 overflow-y-auto border border-border text-xs">
+                {problems.map((p, i) => (
+                  <li key={i} className="border-t border-border px-2 py-1 first:border-t-0">
+                    <span className="font-mono">Row {p.row}</span> <span className={p.kind === "error" ? "text-destructive" : "text-muted-foreground"}>{p.kind === "warn" ? "Imports without this link: " : ""}{p.message}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {at === 4 && (
+          <div role="status" className="space-y-3 text-sm">
+            {job?.sync === "processing" ? (
+              <>
+                <p>{job.detail}</p>
+                <p>You can close this dialog and follow progress in the activity tray.</p>
+              </>
+            ) : job === undefined || job === null || job.status === "pending" || job.status === "processing" ? (
+              <>
+                <p>Importing{job?.total ? ` ${n(job.done ?? 0)} of ${n(job.total)} rows` : ""}… You can close this; progress stays in the activity tray.</p>
+                {job?.detail && <p>{job.detail}</p>}
+                <div className="h-1.5 bg-muted" role="progressbar" aria-label="Import progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct ?? undefined}>
+                  <div className={cn("h-full bg-primary transition-[width]", pct === null && "w-1/3 animate-pulse")} style={pct === null ? undefined : { width: `${pct}%` }} />
+                </div>
+              </>
+            ) : job.status === "failed" ? (
+              <>
+                <p className="text-destructive">Import stopped. {job.error}</p>
+                <p>{job.detail}</p>
+                {object === "deal" && <p>Completed changes remain. Review the file again to match existing members and deals before retrying.</p>}
+              </>
+            ) : job.sync === "failed" ? (
+              <>
+                <p className="flex items-center gap-2 font-medium"><CircleAlert className="size-4 text-warning" aria-hidden /> Rows processed</p>
+                <p>{job.detail}</p>
               </>
             ) : (
               <>
-                {at === 3 ? <button type="button" disabled={busy} onClick={() => setStep("map")} className={btn}>Back</button> : <button type="button" onClick={close} className={btn}>Cancel</button>}
-                {at === 2 && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    className={cn(btn, "bg-primary text-primary-foreground hover:bg-primary/85")}
-                    onClick={() => void review()}
-                  >
-                    {busy ? "Checking rows…" : "Next: review"}
-                  </button>
-                )}
-                {at === 3 && result && (
-                  <button
-                    type="button"
-                    disabled={busy || result.counts.create + result.counts.update === 0}
-                    className={cn(btn, "bg-primary text-primary-foreground hover:bg-primary/85")}
-                    onClick={() => {
-                      if (!file || !session.isActive()) return;
-                      setBusy(true);
-                      void session.run((client) => client.action(api.csvImports.start, {
-                        ...options, storageId: file.storageId, mapping, stageMap, ...(additions.size ? { addOwners: [...additions] } : {}),
-                      }), (started) => {
-                        setBusy(false);
-                        setJobId(started.jobId);
-                      }, failed);
-                    }}
-                  >
-                    {busy ? "Working…" : `Import ${n(result.counts.create + result.counts.update)} ${result.counts.create + result.counts.update === 1 ? "row" : "rows"}`}
-                  </button>
-                )}
+                <p className="flex items-center gap-2 font-medium"><Check className="size-4 text-primary" aria-hidden /> Import done</p>
+                <p className="font-mono text-xs text-muted-foreground">{job.detail}</p>
               </>
             )}
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </>
+          </div>
+        )}
+
+        <DialogFooter className="max-sm:[&>button]:min-h-11 max-sm:[&>button]:text-sm">
+          {at === 4 ? (
+            <>
+              {object === "deal" && job?.status === "failed" && (
+                <button type="button" disabled={busy} className={btn} onClick={() => void review(true)}>Review and retry</button>
+              )}
+              <button type="button" onClick={close} className={btn}>{done ? "Done" : "Close"}</button>
+            </>
+          ) : (
+            <>
+              {at === 3 ? <button type="button" disabled={busy} onClick={() => setStep("map")} className={btn}>Back</button> : <button type="button" onClick={close} className={btn}>Cancel</button>}
+              {at === 2 && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  className={cn(btn, "bg-primary text-primary-foreground hover:bg-primary/85")}
+                  onClick={() => void review()}
+                >
+                  {busy ? "Checking rows…" : "Next: review"}
+                </button>
+              )}
+              {at === 3 && result && (
+                <button
+                  type="button"
+                  disabled={busy || result.counts.create + result.counts.update === 0}
+                  className={cn(btn, "bg-primary text-primary-foreground hover:bg-primary/85")}
+                  onClick={() => {
+                    if (!file || !session.isActive()) return;
+                    setBusy(true);
+                    void session.run((client) => client.action(api.csvImports.start, {
+                      ...options, storageId: file.storageId, mapping, stageMap, ...(additions.size ? { addOwners: [...additions] } : {}),
+                    }), (started) => {
+                      setBusy(false);
+                      setJobId(started.jobId);
+                      onStarted?.();
+                    }, failed);
+                  }}
+                >
+                  {busy ? "Working…" : `Import ${n(result.counts.create + result.counts.update)} ${result.counts.create + result.counts.update === 1 ? "row" : "rows"}`}
+                </button>
+              )}
+            </>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -449,17 +467,18 @@ export function Steps({ at, labels = STEPS }: { at: number; labels?: readonly st
 }
 
 /** The file step: drop a CSV on it or click (or press Enter) to browse. Anything that isn't a CSV is refused here. */
+/** Why a file can't be imported, or null when it is a CSV. */
+export const notCsv = (file: File) => (/\.csv$/i.test(file.name) || file.type === "text/csv" ? null : `${file.name} isn't a CSV file. Save it as .csv and try again.`);
+
 export function DropZone({ busy, onFile }: { busy: boolean; onFile: (file: File) => void }) {
   const session = useViewerSession();
   const [over, setOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const take = (picked: File | null | undefined) => {
     if (!picked) return;
-    if (!/\.csv$/i.test(picked.name) && picked.type !== "text/csv") {
-      void viewerToast(session).error(`${picked.name} isn't a CSV file. Save it as .csv and try again.`);
-      return;
-    }
-    onFile(picked);
+    const refusal = notCsv(picked);
+    if (refusal) void viewerToast(session).error(refusal);
+    else onFile(picked);
   };
   const browse = () => { if (!busy) input.current?.click(); };
   return (

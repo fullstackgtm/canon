@@ -418,7 +418,8 @@ function RowMenu({ row, onAdd, onCreated, onDeleted, moveTargets, onMove, moving
   const removeNode = useMutation(api.icpTree.removeNode);
   const [confirmDialog, ask] = useConfirm();
   const createAudience = useMutation(api.audiences.createFromIcp);
-  const [fill, setFill] = useState(false);
+  // Mounted from the first time it opens: closed, the dialog may still be importing a file chosen in it.
+  const [fill, setFill] = useState<boolean | null>(null);
   const run = (fn: () => Promise<unknown>, done?: string) => fn().then(() => done && void toast.success(done), (e) => void toast.error(getErrorMessage(e)));
   const del = async () => {
     const what = row.kind === "icp" ? `${row.name} and its segments and personas` : `${row.name}${row.kind === "segment" ? " and what sits under it" : ""}`;
@@ -454,7 +455,7 @@ function RowMenu({ row, onAdd, onCreated, onDeleted, moveTargets, onMove, moving
           <DropdownMenuItem onSelect={() => void del()} className="text-destructive">Delete</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      {fill && <AddRecordsDialog open={fill} onOpenChange={setFill} icpId={row.icp._id} />}
+      {fill !== null && <AddRecordsDialog open={fill} onOpenChange={setFill} icpId={row.icp._id} />}
     </>
   );
 }

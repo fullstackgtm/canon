@@ -10,6 +10,7 @@ import { excludeFromQuery, icpToQuickEnrich, type QuickEnrichQuery } from "./qui
 import { icpGeosToCountries } from "./researchPipeline.ts";
 import { normDomain } from "./peopleSources.ts";
 import type { IcpExclude } from "../../modules/kernel/icpSpec.ts";
+import type { ListFilter } from "./objects/listSpec.ts";
 
 /** Companies one run may name. */
 export const MAX_TARGET_ACCOUNTS = 1000;
@@ -57,6 +58,9 @@ export function marketQueries(market: Partial<Market>, persona: Partial<Persona>
   return withPersonLocations({ leadsforge: icpToLeadsforge(icp, icpGeosToCountries(icp.firmographics.geos)), quickenrich: excludeFromQuery(icpToQuickEnrich(icp), exclude) }, persona);
 }
 
+/** A list filter for the companies whose name starts with any of `names`. Clauses that share an `orGroup` must all hold, so each name has its own. */
+export const nameStartsWithAny = (names: readonly string[]): ListFilter[] => names.map((value, i) => ({ field: "name", op: "startsWith", value, orGroup: i + 1 }));
+
 /** A market search needs something to narrow it: an unfiltered search would pull every company in the index. */
 export function marketIsNarrow(market: Partial<Market>): boolean {
   return clean(market.industries).length > 0 || clean(market.countries).length > 0 || clean(market.employeeBands).length > 0;
@@ -76,10 +80,10 @@ export function accountQueries(domains: string[], persona: Partial<Persona>, exc
   return out;
 }
 
-const DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+export const DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
 /** One line's cells: split on commas, tabs or semicolons outside double quotes ("" is a literal quote). */
-function cells(line: string): string[] {
+export function cells(line: string): string[] {
   const out: string[] = [];
   let cur = "";
   let quoted = false;

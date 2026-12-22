@@ -80,7 +80,7 @@ test("contacts header keeps table controls without legacy discovery and explanat
   assert.ok(exports.default);
   const html = renderToStaticMarkup(createElement(exports.default));
   assert.match(html, /<h1>People<\/h1>/);
-  assert.match(html, /<button>Add records<\/button>/, "register creation stays available when ledger creation is disabled");
+  assert.match(html, /<button>Add people<\/button>/, "register creation stays available when ledger creation is disabled");
   assert.match(html, /aria-label="Search contacts"/);
   assert.match(html, /aria-label="Sort contacts"/);
   assert.match(html, /aria-label="Filter contacts by"/);

@@ -5,7 +5,7 @@
  * capability when it runs, and takes every other option as before. tests/providerCensus.test.ts fails on a caller
  * that goes round this.
  */
-import { companyNameFor, domainForName } from "../companyenrich";
+import { companiesNamed, companyNameFor, domainForName } from "../companyenrich";
 import { identifyCompanies, identifyCompanyDetails } from "../crustdata";
 import { leadsforgeTam, searchLeads } from "../leadsforge";
 import { quickEnrichPage, quickEnrichTam } from "../quickenrich";
@@ -50,6 +50,8 @@ export const leadsTam = keyed("people.search", leadsforgeTam);
 export const companyName = keyed("company.enrich", companyNameFor);
 /** The domain of a company by its name, from CompanyEnrich autocomplete (domainForName). */
 export const companyDomain = keyed("company.enrich", domainForName);
+/** The companies a name could mean, from CompanyEnrich autocomplete (companiesNamed). */
+export const companyMatches = keyed("company.enrich", companiesNamed);
 /** Domain to real name, from Crustdata identify (lib/crustdata.ts identifyCompanies). */
 export const identifyNames = keyed("company.enrich", identifyCompanies);
 /** Domain to firmographics, from Crustdata identify (identifyCompanyDetails). */

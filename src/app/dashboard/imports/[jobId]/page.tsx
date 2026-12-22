@@ -218,10 +218,10 @@ export default function StagedRunPage() {
               <div key={field} className="grid gap-2">
                 <h2 className="flex justify-between text-xs font-medium text-muted-foreground"><span>{name} keywords</span><span>{of}</span></h2>
                 <label className="grid gap-1 text-xs text-muted-foreground">Has any of
-                  <TagInput value={selection.keywords?.[field]?.include ?? []} onChange={(v) => setTerms(field, "include", v)} placeholder={field === "title" ? "VP, vice president… then Enter" : "bank, .io… then Enter"} />
+                  <TagInput label={`${name} has any of`} value={selection.keywords?.[field]?.include ?? []} onChange={(v) => setTerms(field, "include", v)} placeholder={field === "title" ? "VP, vice president… then Enter" : "bank, .io… then Enter"} />
                 </label>
                 <label className="grid gap-1 text-xs text-muted-foreground">Has none of
-                  <TagInput value={selection.keywords?.[field]?.exclude ?? []} onChange={(v) => setTerms(field, "exclude", v)} placeholder={field === "title" ? "assistant, intern… then Enter" : "staffing… then Enter"} />
+                  <TagInput label={`${name} has none of`} value={selection.keywords?.[field]?.exclude ?? []} onChange={(v) => setTerms(field, "exclude", v)} placeholder={field === "title" ? "assistant, intern… then Enter" : "staffing… then Enter"} />
                 </label>
               </div>
             ))}

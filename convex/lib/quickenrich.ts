@@ -55,6 +55,12 @@ const DEPT_WORDS: Array<[RegExp, string]> = [
   [/\bhr\b|people|talent/, "People"], [/\bit\b|information technology/, "IT"],
 ];
 
+/** Titles as the people search reads them: one that names a level ("VP Sales", "CRO") stands as it is, any other is a topic the levels are paired with. */
+export function splitTitles(titles: readonly string[]): { named: string[]; topics: string[] } {
+  const all = titles.map((t) => t.trim()).filter(Boolean);
+  return { named: all.filter((t) => seniorityOf(t) !== NONE), topics: all.filter((t) => seniorityOf(t) === NONE) };
+}
+
 /**
  * Title phrases for the ICP: level x topic ("VP Sales", "Head of Compensation"), where the
  * topics are its departments and its keywords. QuickEnrich ORs the phrases, so a bare keyword
@@ -62,17 +68,15 @@ const DEPT_WORDS: Array<[RegExp, string]> = [
  * those that name a level themselves ("VP Sales", "CRO") are kept as they are.
  */
 export function icpTitles(icp: Icp): string[] {
-  const out = new Set<string>();
+  const titles = splitTitles(icp.persona.titleKeywords ?? []);
+  const out = new Set<string>(titles.named);
   const levels = (icp.persona.jobLevels?.length ? icp.persona.jobLevels : ["cxo", "vp", "head", "director"]).flatMap((l) => LEVEL_TITLES[l.toLowerCase()] ?? []);
   const topics = new Set<string>();
   for (const d of icp.persona.departments ?? []) {
     const hit = DEPT_WORDS.find(([re]) => re.test(d.toLowerCase()));
     if (hit) topics.add(hit[1]);
   }
-  for (const keyword of (icp.persona.titleKeywords ?? []).map((t) => t.trim()).filter(Boolean)) {
-    if (seniorityOf(keyword) !== NONE) out.add(keyword);
-    else topics.add(keyword);
-  }
+  for (const topic of titles.topics) topics.add(topic);
   // Bare levels only when nothing narrows them: a keyword that names its own level already says who.
   const bare = !topics.size && !out.size;
   for (const level of levels) {

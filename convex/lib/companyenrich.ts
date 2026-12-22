@@ -36,15 +36,19 @@ export async function companyNameFor(opts: {
   return hit?.name ?? null;
 }
 
-/** The domain of the company named `name`: the first autocomplete result with exactly that name, or null. */
-export async function domainForName(opts: { token: string; name: string; meta: TregMeta; baseUrl?: string; timeoutMs?: number; fetchImpl?: typeof fetch }): Promise<string | null> {
+/** Companies autocomplete finds for `name`, best match first. */
+export async function companiesNamed(opts: { token: string; name: string; meta: TregMeta; baseUrl?: string; timeoutMs?: number; fetchImpl?: typeof fetch }): Promise<Array<{ name: string; domain: string }>> {
   const res = await tregCall({
     token: opts.token, endpoint: COMPANYENRICH_AUTOCOMPLETE, query: { query: opts.name.trim() }, meta: opts.meta, free: true,
     baseUrl: opts.baseUrl, timeoutMs: opts.timeoutMs, fetchImpl: opts.fetchImpl,
   });
-  if (res.status !== 200) return null;
+  if (res.status !== 200) return [];
   const rows = Array.isArray(res.body) ? (res.body as Array<{ domain?: string; name?: string }>) : [];
+  return rows.flatMap((r) => (r.domain && r.name ? [{ name: r.name.trim(), domain: normDomain(r.domain) }] : []));
+}
+
+/** The domain of the company named `name`: the first autocomplete result with exactly that name, or null. */
+export async function domainForName(opts: Parameters<typeof companiesNamed>[0]): Promise<string | null> {
   const want = opts.name.trim().toLowerCase();
-  const hit = rows.find((r) => r.domain && r.name?.trim().toLowerCase() === want);
-  return hit?.domain ? normDomain(hit.domain) : null;
+  return (await companiesNamed(opts)).find((r) => r.name.toLowerCase() === want)?.domain ?? null;
 }

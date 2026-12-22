@@ -1,5 +1,5 @@
 /**
- * Paid provider catalog and capped test runs (Add records -> Paid sources).
+ * Paid provider catalog and capped test runs (the paid choices of a search in Add accounts or Add people).
  * A manager picks a paid people search (convex/lib/paidProviders.ts) and
  * runs it once against the market: up to TEST_SIZE records, scored against
  * the acceptable-record bar, the persona, and the accounts already in the CRM.
@@ -14,7 +14,7 @@ import { action, internalMutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser } from "./lib";
-import { clientFor } from "./records";
+import { admitCaller, callerOf, clientFor } from "./records";
 import { paidCallsAllowed, TregRefusal } from "./lib/treg";
 import { tregFor, tregKey } from "./lib/providers/treg";
 import { acceptable, onTarget, PAID_PROVIDERS, paidProvider, TEST_SIZE, type PaidPerson } from "./lib/paidProviders";
@@ -73,7 +73,7 @@ export const catalog = query({
         minRunCapCredits: minCapCredits(p), creditsPerRecord: creditsPerRecord(p.usdPerRecord),
       })),
       tests: recent.map((t) => ({
-        id: t._id, provider: t.provider, status: t.status === "running" && now - t.startedAt >= STALE_MS ? ("failed" as const) : t.status,
+        id: t._id, provider: t.provider, market: t.market, persona: t.persona, status: t.status === "running" && now - t.startedAt >= STALE_MS ? ("failed" as const) : t.status,
         startedAt: t.startedAt, returned: t.returned, acceptable: t.acceptable, onTarget: t.onTarget, known: t.known, available: t.available,
         costUsd: t.costMicro !== undefined ? t.costMicro / 1e6 : undefined, sample: t.sample ?? [], error: t.error,
       })),
@@ -87,6 +87,8 @@ export const reserve = internalMutation({
   handler: async (ctx, args): Promise<{ testId: Id<"providerTests">; orgId: Id<"organizations"> }> => {
     const user = await getCurrentUser(ctx);
     if (!user) throw new ConvexError("Not authenticated");
+    // A test spends and is recorded, so a "view as" preview can't start one.
+    admitCaller(await callerOf(ctx));
     if (!isManager(user)) throw new ConvexError("Only admins and managers can test paid sources.");
     const provider = paidProvider(args.provider);
     if (!provider) throw new ConvexError(`Unknown source "${args.provider}".`);

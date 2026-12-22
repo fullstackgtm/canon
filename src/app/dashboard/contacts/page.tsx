@@ -24,7 +24,6 @@ import { storedContactColumn, contactTableRows, contactQuickTestIds, type Contac
 import { BulkRevealDialog } from "./bulk-reveal-dialog";
 import { ArchiveSelected, ArchivedLink } from "@/components/records/archive-records";
 import { AddRecordsDialog, useFillTick } from "@/components/crm/add-records-dialog";
-import { CsvImport } from "@/components/records/csv-import";
 import { useListPageBlocks } from "@/components/records/list-page-blocks";
 import { RecordLink, RecordQuickView, useRecordsSaved } from "@/components/records/record-context";
 import { UniverseChart } from "@/components/records/universe-chart";
@@ -309,8 +308,8 @@ function ContactsView() {
     <ViewFrame title={plural} actions={[
       { id: "people-refresh", label: "Refresh", onClick: () => void load(true), disabled: read.kind === "loading" },
       { id: "people-ai-field", label: "Add AI column / tag", onClick: () => setFieldOpen(true) },
-      { id: "people-add", label: "Add records", onClick: () => setAdding(true), primary: true },
-    ]} secondaryActions={<CsvImport object="contact" label={plural.toLowerCase()} className="view-action" />} filterReset={{ onClick: () => setState(DEFAULT_FILTERS), disabled: !state.q && !controls.field && !controls.sort }} controls={(clearFilters) => (
+      { id: "people-add", label: `Add ${plural.toLowerCase()}`, onClick: () => setAdding(true), primary: true },
+    ]} filterReset={{ onClick: () => setState(DEFAULT_FILTERS), disabled: !state.q && !controls.field && !controls.sort }} controls={(clearFilters) => (
       listBlocks.toolbar({
         search: { label: "Search contacts", value: state.q, onChange: (q) => setState({ q }) },
         actions: <ArchivedLink object="contact" />,
@@ -350,7 +349,7 @@ function ContactsView() {
       {changing || rows === null || (aiFields.length > 0 && answers === undefined) ? (
         read.kind === "failed" ? null : <LoadingRows />
       ) : rows.length === 0 ? (
-        <EmptyState icon={Users} title={state.q || request.column ? "No people match" : "No people yet"} description={state.q || request.column ? "Change your search or clear the filters to see everyone." : "Add people or find buyers at your accounts."} />
+        <EmptyState icon={Users} title={state.q || request.column ? "No people match" : "No people yet"} description={state.q || request.column ? "Change your search or clear the filters to see everyone." : "Add someone by name, email or LinkedIn URL."} />
       ) : (
         <>
           <SelectionBar count={selectedRows.length} summary={`${visibleRows.length} shown · ${rows.length} loaded of ${total} people in search`} onClear={() => setSelected(new Set())}>
