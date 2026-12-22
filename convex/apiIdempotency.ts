@@ -1,5 +1,6 @@
 /** The record creates' Idempotency-Keys (lib/idempotency.ts): the company and person claim, and the hourly purge. */
 import { ConvexError, v } from "convex/values";
+import type { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { internalMutation, type MutationCtx } from "./_generated/server";
 import { requireUser } from "./lib";
@@ -9,34 +10,36 @@ const MAX_PENDING_ATTEMPTS = 32;
 
 // A null result binds a successful (including legacy) upsert for the TTL.
 // Pending attempts share the request hash, but each can withdraw only its own reservation.
-const reservation = async (ctx: MutationCtx, key: string) => {
-  const user = await requireUser(ctx);
+type Reservation = { orgId: Id<"organizations">; userId: Id<"users">; key: string; attempt: string };
+const reservation = async (ctx: MutationCtx, { orgId, userId, key }: Reservation) => {
   return ctx.db.query("apiIdempotencyKeys")
-    .withIndex("by_orgId_and_userId_and_key", q => q.eq("orgId", user.orgId).eq("userId", user._id).eq("key", key))
+    .withIndex("by_orgId_and_userId_and_key", q => q.eq("orgId", orgId).eq("userId", userId).eq("key", key))
     .unique();
 };
 
 export const claim = internalMutation({
   args: { key: v.string(), request: v.any(), attempt: v.string() },
-  handler: async (ctx, args): Promise<boolean> => {
+  handler: async (ctx, args): Promise<Reservation | null> => {
     const user = await requireUser(ctx);
+    const binding = { orgId: user.orgId, userId: user._id, key: args.key, attempt: args.attempt };
     const pending = await createOnce<{ attempts: string[] } | null>(
       ctx, { orgId: user.orgId, userId: user._id }, args.key, args.request, async () => ({ attempts: [args.attempt] }),
     );
-    if (!Array.isArray(pending?.attempts)) return false;
+    if (!Array.isArray(pending?.attempts)) return null;
     if (!pending.attempts.includes(args.attempt)) {
       if (pending.attempts.length >= MAX_PENDING_ATTEMPTS) throw new ConvexError("Too many pending requests for this Idempotency-Key");
-      const row = await reservation(ctx, args.key);
+      const row = await reservation(ctx, binding);
       await ctx.db.patch(row!._id, { result: { attempts: [...pending.attempts, args.attempt] } });
     }
-    return true;
+    return binding;
   },
 });
 
+// The external write may already have committed. Settle only this attempt, even if its session has since ended.
 export const settle = internalMutation({
-  args: { key: v.string(), attempt: v.string(), committed: v.boolean() },
+  args: { orgId: v.id("organizations"), userId: v.id("users"), key: v.string(), attempt: v.string(), committed: v.boolean() },
   handler: async (ctx, args) => {
-    const row = await reservation(ctx, args.key);
+    const row = await reservation(ctx, args);
     const pending = row?.result as { attempts: string[] } | null;
     if (!row || !Array.isArray(pending?.attempts) || !pending.attempts.includes(args.attempt)) return;
     const attempts = pending.attempts.filter(id => id !== args.attempt);

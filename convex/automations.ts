@@ -40,7 +40,7 @@ import { ConvexError, v, type Infer } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { agentClientOf, getCurrentUser, memberInOrg, requireUser } from "./lib";
+import { agentClientOf, getCurrentUser, memberInOrg, requireUser, storedAgentName } from "./lib";
 import { accessFor, entitySight, principalAccess, requireWriteAccess, roleIn, workspaceMembers } from "./permissions";
 import { lockedFields, refuseNarrowed, type Access } from "./lib/access";
 import { callerClient, principalClient, requireCaller } from "./records";
@@ -736,6 +736,7 @@ const versionView = async (ctx: QueryCtx, access: Access, row: configVersions.Ve
   replay: row.replay ? { ...row.replay, by: await nameOf(ctx, row.replay.by), runs: await seenRuns(ctx, access, row.replay.runs) } : null,
   id: row._id, ruleId: row.ruleId ?? null, version: row.version, parent: row.parent, spec: row.spec, note: row.note, status: row.status,
   author: { name: await nameOf(ctx, row.author.userId), agent: row.author.agent ?? null }, via: row.via,
+  agentName: row.author.agent ? await storedAgentName(ctx, row.orgId, row.author.userId, row.author.agent) : null,
   // A proposal written against a version that is no longer in force can't be approved.
   stale: row.status === "proposed" && row.ruleId !== undefined && (head?.version || null) !== row.parent,
   ruleGone: row.ruleId !== undefined && !head,

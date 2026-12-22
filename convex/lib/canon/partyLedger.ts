@@ -291,12 +291,12 @@ function customFieldValues(facts: readonly StoredFact[]): Record<string, unknown
  * from a single agent fact still has a name. A converted history keeps every
  * field it already resolves: the seed fills only the others.
  */
-export async function ensurePartyStream(s: PartyStores, t: PartyTarget, seed?: () => Promise<PartySeed | null>): Promise<StreamInit> {
+export async function ensurePartyStream(s: PartyStores, t: PartyTarget & { proposalId?: string }, seed?: () => Promise<PartySeed | null>): Promise<StreamInit> {
   if ((await s.objects.readEntries(t.streamId, 0, 1)).length) return { status: "existing", factsRead: 0 };
   const attributes = await s.factAttributes(t.streamId, PARTY_ATTRIBUTES_MAX + 1);
   if (attributes.length > PARTY_ATTRIBUTES_MAX) return { status: "deferred", factsRead: 0, oversized: true };
   const init = await ensureStream(s, {
-    orgId: t.orgId, streamId: t.streamId, now: t.now, attributes, maxFacts: PARTY_CONVERSION_FACTS_MAX,
+    orgId: t.orgId, streamId: t.streamId, now: t.now, proposalId: t.proposalId, attributes, maxFacts: PARTY_CONVERSION_FACTS_MAX,
     def: (facts) => s.defWith(t.orgId, t.object, customFieldValues(facts)),
   });
   if ((init.status === "converted" || init.status === "created") && seed) {
@@ -522,7 +522,7 @@ export async function mirrorPartyProposal(
   t: Omit<PartyTarget, "streamId" | "now"> & { fact: StoredFact; ownership?: readonly OwnershipOverride[] },
   seed?: () => Promise<PartySeed | null>,
 ): Promise<SaveResult | StreamInit> {
-  const init = await ensurePartyStream(s, { orgId: t.orgId, object: t.object, streamId: t.fact.entityId, now: t.fact.observedAt }, seed);
+  const init = await ensurePartyStream(s, { orgId: t.orgId, object: t.object, streamId: t.fact.entityId, now: t.fact.observedAt, proposalId: t.fact._id }, seed);
   const def = await s.defWith(t.orgId, t.object, { [t.fact.attribute]: t.fact.value });
   return mirrorProposalToStream(s, { orgId: t.orgId, def, entityType: t.object, fact: t.fact, ownership: t.ownership }, init);
 }

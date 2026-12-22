@@ -11,7 +11,7 @@ import { ConvexError, v } from "convex/values";
 import { internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
-import { getCurrentUser, requireUser, logDataModelChange } from "./lib";
+import { getCurrentUser, requireUser, logDataModelChange, storedAgentName } from "./lib";
 import { scheduleNudge } from "./ledgerFeed";
 import {
   addField, archiveField, builderOwns, MODELED_OBJECTS, restoreField, updateField, type ComputeSpec, type FieldPatch, type RelatedDefs,
@@ -279,6 +279,9 @@ export const history = query({
     const limit = args.limit ?? 50;
     if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new ConvexError("Limit must be an integer from 1 to 200");
     const rows = await ctx.db.query("dataModelChanges").withIndex("by_orgId_and_at", (q) => q.eq("orgId", user.orgId)).order("desc").take(limit);
-    return Promise.all(rows.map(async (row) => ({ ...row, memberName: (await ctx.db.get(row.userId))?.name ?? "Former member" })));
+    return Promise.all(rows.map(async (row) => ({
+      ...row, memberName: (await ctx.db.get(row.userId))?.name ?? "Former member",
+      agentName: row.agent ? await storedAgentName(ctx, row.orgId, row.userId, row.agent) : null,
+    })));
   },
 });

@@ -1,37 +1,21 @@
 "use node";
 
-import { createHash } from "node:crypto";
-import { ConvexError, v } from "convex/values";
+import { v } from "convex/values";
 import { action } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { touchCliToken } from "./cliAuth";
-import type { Id } from "./_generated/dataModel";
+import { requireCliToken } from "./cliAuth";
 
 const keyArgs = {
   cliToken: v.string(),
   key: v.string(),
 };
 
-type AuthenticatedCli = {
-  _id: Id<"cliTokens">;
-  orgId: Id<"organizations">;
-  userId: Id<"users">;
-};
-
 type CheckpointResult = { checkpoint: unknown; version: number; updatedAt: number };
-
-async function authenticate(ctx: any, cliToken: string): Promise<AuthenticatedCli> {
-  const tokenHash = createHash("sha256").update(cliToken).digest("hex");
-  const token: AuthenticatedCli | null = await ctx.runQuery(internal.cliAuth.getTokenByHash, { tokenHash });
-  if (!token) throw new ConvexError("Invalid or revoked CLI token");
-  await touchCliToken(ctx, token);
-  return token;
-}
 
 export const get = action({
   args: keyArgs,
   handler: async (ctx, args): Promise<CheckpointResult | null> => {
-    const token = await authenticate(ctx, args.cliToken);
+    const token = await requireCliToken(ctx, args.cliToken);
     const row = await ctx.runQuery(internal.acquisitionCheckpoints.get, {
       orgId: token.orgId,
       key: args.key,
@@ -52,7 +36,7 @@ export const upsert = action({
     checkpoint: v.any(),
   },
   handler: async (ctx, args): Promise<CheckpointResult> => {
-    const token = await authenticate(ctx, args.cliToken);
+    const token = await requireCliToken(ctx, args.cliToken);
     const checkpoint = {
       key: args.key,
       expectedVersion: args.expectedVersion,

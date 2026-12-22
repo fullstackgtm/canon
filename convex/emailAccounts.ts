@@ -12,7 +12,7 @@ import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { getCurrentUser, requireUser, userBelongsToOrg } from "./lib";
+import { agentAttribution, getCurrentUser, requireUser, userBelongsToOrg } from "./lib";
 import { DAILY_SEND_CAP } from "./lib/email/compose";
 import { readMailboxDailyCapacity } from "./lib/outbound/mailboxCapacity";
 import { statusFromUnipile } from "./lib/linkedin/unipile";
@@ -167,7 +167,11 @@ export const claimSend = internalMutation({
     if ((await readMailboxDailyCapacity(ctx, account._id, now)).count >= DAILY_SEND_CAP) {
       throw new ConvexError(`${account.address} has sent ${DAILY_SEND_CAP} emails in the last 24 hours, Canon's cap. Try again later.`);
     }
+    // The provider can accept the email before the session ends. Finish from the claim, without authenticating again.
+    const agent = await agentAttribution(ctx);
+    if (agent && (agent.orgId !== args.orgId || agent.userId !== args.userId)) throw new ConvexError("Not authenticated");
     const sendId = await ctx.db.insert("emailSends", {
+      ...(agent && { via: agent.via }),
       orgId: args.orgId, accountId: account._id, userId: args.userId, contactId: args.contactId, to: args.to, subject: args.subject, state: "sending", at: now,
     });
     return { sendId, account: { unipileAccountId: account.unipileAccountId, address: account.address } };
@@ -210,7 +214,7 @@ export const finishSend = internalMutation({
       body: {
         type: "email",
         key: `email:${send._id}`,
-        event: { kind: "sent", userId: send.userId, from: account?.address ?? "", to: send.to, subject: send.subject, body: args.body },
+        event: { kind: "sent", userId: send.userId, ...(send.via && { via: send.via }), from: account?.address ?? "", to: send.to, subject: send.subject, body: args.body },
       },
     }]);
   },

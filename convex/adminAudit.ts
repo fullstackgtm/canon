@@ -1,7 +1,7 @@
 import { paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import { query } from "./_generated/server";
-import { requireUser } from "./lib";
+import { requireUser, storedAgentName } from "./lib";
 import { can, refusal } from "./lib/capabilities";
 import { adminEvents } from "./lib/modules/scope";
 import { activeRoleIn } from "./lib/membership";
@@ -44,9 +44,11 @@ export const list = query({
     const start = args.start ?? 0, end = Math.min(args.end ?? Number.MAX_SAFE_INTEGER, cursor?.at ?? Number.MAX_SAFE_INTEGER);
     // One more than a page needs, past the rows already returned at the cursor's time, shows whether more remain.
     const take = n + seen.size + 1;
-    const memberName = async (id: Id<"users"> | undefined) => {
+    const memberName = async (id: Id<"users"> | undefined, client?: string) => {
+      if (!id && !client) return "System";
       const member = id ? await ctx.db.get(id) : null;
-      return member && await activeRoleIn(ctx, member, user.orgId) ? member.name : id ? "Former member" : "System";
+      const name = member && await activeRoleIn(ctx, member, user.orgId) ? member.name : "Former member";
+      return client ? `${name}, through ${await storedAgentName(ctx, user.orgId, id, client)}` : name;
     };
     const scopedActorId = async (id: Id<"users"> | undefined) => {
       const member = id ? await ctx.db.get(id) : null;
@@ -58,13 +60,17 @@ export const list = query({
       ctx.db.query("dataModelChanges").withIndex("by_orgId_and_at", q => q.eq("orgId", user.orgId).gte("at", start).lte("at", end)).order("desc").take(take),
     ]);
     const candidates: Array<{ id: string; source: Source; at: number; row: () => Promise<AuditRow> }> = [
-      ...operations.map(r => ({ id: r._id as string, source: "operations" as const, at: r.createdAt, row: async (): Promise<AuditRow> => ({ id: r._id, source: "operations", at: r.createdAt, actorId: await scopedActorId(r.userId), actor: await memberName(r.userId), operation: r.operation, target: r.patchPlanId ?? r.agentId ?? "Workspace", fields: { verb: r.verb, status: r.status } }) })),
+      ...operations.map(r => ({ id: r._id as string, source: "operations" as const, at: r.createdAt, row: async (): Promise<AuditRow> => {
+        const client = r.operation === "automation_rule.propose" ? r.details?.agent : r.operation === "conversation_intake.stop" ? r.details?.client : undefined;
+        return { id: r._id, source: "operations", at: r.createdAt, actorId: await scopedActorId(r.userId), actor: await memberName(r.userId, typeof client === "string" ? client : undefined), operation: r.operation, target: r.patchPlanId ?? r.agentId ?? "Workspace", fields: { verb: r.verb, status: r.status } };
+      } })),
       ...modules.map(r => ({ id: r._id as string, source: "modules" as const, at: r.at, row: async (): Promise<AuditRow> => {
         const actorId = r.actor.kind === "user" || r.actor.kind === "agent" ? r.actor.userId : null;
-        const name = await memberName(actorId ?? undefined);
-        return { id: r._id, source: "modules", at: r.at, actorId: await scopedActorId(actorId ?? undefined), actor: r.actor.kind === "agent" ? `${r.actor.client ?? "Agent"} (${name})` : r.actor.kind === "visitor" ? "Visitor" : name, operation: r.verb, target: `${r.moduleId}/${r.collection}/${r.key}`, fields: { kind: r.kind, fields: r.fields, ...(r.fromVersion === undefined ? {} : { fromVersion: r.fromVersion }), ...(r.toVersion === undefined ? {} : { toVersion: r.toVersion }) } };
+        const client = r.actor.kind === "agent" ? r.actor.client ?? "Agent" : undefined;
+        const actor = r.actor.kind === "visitor" ? "Visitor" : await memberName(actorId ?? undefined, client);
+        return { id: r._id, source: "modules", at: r.at, actorId: await scopedActorId(actorId ?? undefined), actor, operation: r.verb, target: `${r.moduleId}/${r.collection}/${r.key}`, fields: { kind: r.kind, fields: r.fields, ...(r.fromVersion === undefined ? {} : { fromVersion: r.fromVersion }), ...(r.toVersion === undefined ? {} : { toVersion: r.toVersion }) } };
       } })),
-      ...dataModel.map(r => ({ id: r._id as string, source: "dataModel" as const, at: r.at, row: async (): Promise<AuditRow> => ({ id: r._id, source: "dataModel", at: r.at, actorId: await scopedActorId(r.userId), actor: `${r.agent ? `${r.agent} (` : ""}${await memberName(r.userId)}${r.agent ? ")" : ""}`, operation: r.kind, target: r.object, fields: { ...(r.fieldId ? { fieldId: r.fieldId } : {}), ...(r.registryVersion === undefined ? {} : { registryVersion: r.registryVersion }) } }) })),
+      ...dataModel.map(r => ({ id: r._id as string, source: "dataModel" as const, at: r.at, row: async (): Promise<AuditRow> => ({ id: r._id, source: "dataModel", at: r.at, actorId: await scopedActorId(r.userId), actor: await memberName(r.userId, r.agent), operation: r.kind, target: r.object, fields: { ...(r.fieldId ? { fieldId: r.fieldId } : {}), ...(r.registryVersion === undefined ? {} : { registryVersion: r.registryVersion }) } }) })),
     ].filter(c => !seen.has(c.id));
     candidates.sort((a, b) => b.at - a.at || sources.indexOf(a.source) - sources.indexOf(b.source) || (a.id < b.id ? -1 : 1));
     const selected = candidates.slice(0, n);

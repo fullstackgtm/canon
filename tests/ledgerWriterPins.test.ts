@@ -19,9 +19,9 @@ class TickingDate extends Date {
   static now() { return (clock += 1000); }
 }
 let signedIn: unknown = null;
-const files = loadConvex(["hubspot.ts", "canon.ts", "objects.ts", "crmDisagreements.ts", "lib/canon/dealLedger.ts", "lib/fieldClaimStore.ts"], {
+const files = loadConvex(["hubspot.ts", "canon.ts", "canonGate.ts", "objects.ts", "crmDisagreements.ts", "lib/canon/dealLedger.ts", "lib/fieldClaimStore.ts"], {
   "lib.ts": (real) => ({ ...real, getCurrentUser: async () => signedIn, requireUser: async () => signedIn }),
-}, { Date: TickingDate });
+}, { Date: TickingDate, process: { env: { CANON_SERVICE_JWT_ISSUER: "https://service.test" } } });
 const canon = files["canon.ts"] as any;
 const objects = files["objects.ts"] as any;
 const hubspot = files["hubspot.ts"] as any;
@@ -165,10 +165,90 @@ test("a custom object: unique, reference and version rules hold, and an unchange
   assert.deepEqual(await cost(w, () => write(w, { object: "custom_kit", streamId: first.streamId, values: { "custom.name": "First" } })), { writes: 0, entries: 0 });
 });
 
+test("a paired agent adds only history attribution to deal, company and custom saves, never to a rule", async () => {
+  const run = async (paired: boolean) => {
+    const w = world();
+    const ctx = w.ctx();
+    await w.db.patch("users:admin", { clerkUserId: "ada" });
+    await w.db.insert("cliTokens", { _id: "nightly", userId: "users:admin", orgId: "org", requesterLabel: "nightly-sync", name: "unreviewed" });
+    if (paired) ctx.auth.getUserIdentity = async () => ({ issuer: "https://service.test", subject: "ada", azp: "canon-cli:nightly", canon_cli_token: "nightly" });
+    await PARTY.account.sync(w);
+    const company = w.db.rows("ledgerEntries").find(e => e.object === "account")!;
+    await editFixture(canon)(ctx, {
+      orgId: "org", userId: "users:admin", object: "account", recordId: "acc_1", streamId: company.streamId,
+      patch: { name: "Our company" }, idempotencyKey: "company",
+    });
+    const syncDeal = (name: string) => hubspot.upsertDeals.handler(w.ctx(), { orgId: "org", deals: [{
+      crmId: "D", name, closeDate: "2026-12-01", dealType: "new_business", revenueType: "one_time", isClosed: false, isWon: false, stage: "prospecting", amount: 1000,
+    }] });
+    await syncDeal("Big deal");
+    const deal = w.db.rows("ledgerEntries").find(e => e.object === "deal")!;
+    await objects.write.handler(ctx, { object: "deal", streamId: deal.streamId, values: { name: "Our deal" } });
+    await PARTY.account.sync(w, { name: "CRM company" });
+    await syncDeal("CRM deal");
+    assert.deepEqual(claims(w), ["account.name:hubspot", "deal.name:hubspot"]);
+    const made = await objects.saveDealAsCaller(ctx, signedIn, undefined, { name: "New deal", closeDate: "2026-12-31", stage: "prospecting" });
+    const created = plain(w.db.rows("ledgerEntries").filter(e => e.streamId === made.streamId));
+    assert.equal(created[0].body.kind, "lifecycle");
+    assert.equal(created[0].body.op, "create");
+    assert.ok(created.every((entry: { via?: unknown }) => Boolean(entry.via) === paired));
+    const kit = await objects.write.handler(ctx, { object: "custom_kit", values: { "custom.name": "First" } });
+    await objects.saveAsCaller(ctx, signedIn, "custom_kit", { op: "update", streamId: kit.streamId, values: { "custom.name": "From rule" } }, { automation: { ruleId: "rule", depth: 1 } });
+    return plain({ entries: w.db.rows("ledgerEntries"), records: w.db.rows("recordRows"), holds: w.db.rows("parentDisagreements") });
+  };
+  const start = clock;
+  const human = await run(false);
+  clock = start;
+  const agent = await run(true);
+  const attributed = agent.entries.filter((e: { via?: unknown }) => e.via);
+  assert.deepEqual(attributed.map((e: { object: string }) => e.object), ["account", "deal", "deal", "deal", "custom_kit"]);
+  for (const entry of attributed) {
+    assert.deepEqual(entry.via, { client: "canon-cli:nightly", name: "nightly-sync" });
+    delete entry.via;
+  }
+  assert.match(agent.entries.at(-1).source.ref, /^automation:/);
+  assert.deepEqual(agent, human);
+
+  // An action can have admitted the member before a later mutation sees the revocation.
+  const w = world();
+  await w.db.patch("users:admin", { clerkUserId: "ada" });
+  await w.db.insert("cliTokens", { _id: "nightly", userId: "users:admin", orgId: "org", revokedAt: 1 });
+  const ctx = w.ctx();
+  ctx.auth.getUserIdentity = async () => ({ issuer: "https://service.test", subject: "ada", azp: "canon-cli:nightly", canon_cli_token: "nightly" });
+  await assert.rejects(objects.saveAsCaller(ctx, signedIn, "custom_kit", { op: "create", values: { "custom.name": "Late" } }), /Not authenticated/);
+  assert.equal(w.db.rows("ledgerEntries").length, 0);
+});
+
+test("only the new proposal names the agent when a record first acquires a stream", async () => {
+  for (const cli of [false, true]) {
+    const w = world();
+    const ctx = w.ctx();
+    const userId = "users:admin", orgId = "org";
+    await w.db.patch(userId, { clerkUserId: "ada" });
+    const cliTokenId = await w.db.insert("cliTokens", { userId, orgId, requesterLabel: "nightly-sync" });
+    const dealId = await w.db.insert("deals", { orgId, name: "Deal", closeDate: "2026-12-01", dealType: "new_business", isClosed: false, isWon: false, currency: "USD" });
+    const entityId = await w.db.insert("canonEntities", { orgId, entityType: "opportunity", projectionTable: "deals", projectionId: dealId, createdAt: 1 });
+    await w.db.insert("facts", {
+      orgId, entityId, entityType: "opportunity", attribute: "name", value: "Deal", actor: { kind: "user", id: userId },
+      sourceKind: "user", sourceRef: "manual:name", observedAt: 1, confidence: 1, status: "accepted",
+    });
+    if (!cli) ctx.auth.getUserIdentity = async () => ({ issuer: "https://service.test", subject: "ada", azp: "oauth" });
+    const gate = files["canonGate.ts"];
+    const batch = { agentId: "research", sourceKind: "agent_run", title: "Forecast", facts: [{ dealId, attribute: "closeDate", value: "2026-12-31" }] };
+    const result = await gate.submitProposals.handler(ctx, { ...batch, orgId, userId, admitted: [], ...(cli ? { cliTokenId } : {}) });
+    assert.equal(result.proposed, 1, JSON.stringify(result.rejected));
+    const entries = plain(w.db.rows("ledgerEntries"));
+    assert.equal(entries.length, 2);
+    assert.equal(entries[0].via, undefined);
+    assert.equal(entries[1].body.status, "proposed");
+    assert.deepEqual(entries[1].via, cli ? { client: `canon-cli:${cliTokenId}`, name: "nightly-sync" } : { client: "oauth", name: "an agent" });
+  }
+});
+
 test("a deal and a company written to facts only hold a person's value against a CRM the same way", async () => {
   const w = world();
   // A deal with no stream, in a transaction with no conversion budget left: its writes go to `facts` only.
-  const { writeDeal } = files["lib/canon/dealLedger.ts"] as any;
+  const { writeDeal, ensureDealStream } = files["lib/canon/dealLedger.ts"] as any;
   const facts = canon.convexLedgerStore(w.ctx());
   const dealId = await w.db.insert("deals", { orgId: "org", name: "Big deal", closeDate: "2026-12-01", dealType: "new_business", isClosed: false, isWon: false, currency: "USD" });
   const streamId = await w.db.insert("canonEntities", { orgId: "org", entityType: "opportunity", projectionTable: "deals", projectionId: dealId, createdAt: 1 });
@@ -192,4 +272,15 @@ test("a deal and a company written to facts only hold a person's value against a
   await PARTY.account.sync(w, { name: "Acme Corp" });
   const named = await w.db.query("canonFieldState").withIndex("by_entityId_attribute", (q: any) => q.eq("entityId", company).eq("attribute", "name")).first();
   assert.deepEqual(plain([edited.status, named.value, w.db.rows("ledgerEntries").length, claims(w)]), ["deferred", "Ours", 0, ["account.name:hubspot", "deal.name:hubspot"]]);
+
+  // Conversion under the same member's agent must not credit the agent for the member's old facts.
+  const ctx = w.ctx();
+  await w.db.patch("users:admin", { clerkUserId: "ada" });
+  ctx.auth.getUserIdentity = async () => ({ issuer: "https://service.test", subject: "ada", azp: "oauth" });
+  const init = await ensureDealStream({ ...stores(), objects: objects.convexObjectStore(ctx), conversionBudget: { remaining: 100 } },
+    { orgId: "org", def, streamId, now: TickingDate.now() });
+  assert.equal(init.status, "converted");
+  const entries = w.db.rows("ledgerEntries");
+  assert.ok(entries.some(e => (e.actor as { id: string }).id === "users:admin"));
+  assert.ok(entries.every(e => !e.via));
 });

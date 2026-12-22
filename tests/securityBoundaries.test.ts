@@ -29,7 +29,7 @@ test("a person approves only the pending CLI request they reviewed, even when a 
   const ctx = { db, auth: { getUserIdentity: async () => ({ subject: "ada|session", issuer: "https://convex.test" }) } };
   const userCode = "ABCD-2345";
   const start = (deviceCodeHash: string, provider?: string) => auth.start.handler(ctx, {
-    deviceCodeHash, userCode, provider, registrationIpHash: "test", requesterLabel: deviceCodeHash,
+    deviceCodeHash, userCode, provider, registrationIpHash: "test", requesterLabel: deviceCodeHash === "first" ? "  Nightly\u0000\u200b  sync  " : "Ａsk\u202e Canon",
   });
   const first = await start("first");
   await assert.rejects(auth.approve.handler(ctx, { userCode, decision: "approved" }), "an old tab can submit before the requester loads");
@@ -37,7 +37,9 @@ test("a person approves only the pending CLI request they reviewed, even when a 
   const review = await auth.describe.handler(ctx, { userCode });
   assert.equal(review.requestId, first.cliAuthRequestId);
   assert.equal(review.userCode, userCode);
+  assert.equal(review.requesterLabel, "Nightly sync");
   const next = await start("second");
+  assert.equal((await auth.describe.handler(ctx, { userCode })).requesterLabel, "unknown device");
   const approve = { requestId: review.requestId, userCode, decision: "approved" };
   const agent = { db, auth: { getUserIdentity: async () => ({ subject: "member", issuer: env.CANON_SERVICE_JWT_ISSUER, org_id: "workspace", azp: "canon-cli-token" }) } };
   assert.equal(await auth.describe.handler(agent, { userCode }), null);
@@ -46,6 +48,10 @@ test("a person approves only the pending CLI request they reviewed, even when a 
   await auth.approve.handler(ctx, approve);
   assert.equal((await db.get(first.cliAuthRequestId))?.status, "approved");
   await assert.rejects(auth.approve.handler(ctx, approve));
+  await auth.claim.handler(ctx, { deviceCodeHash: "first", tokenHash: "fake", name: "Ask Canon" });
+  const [issued] = db.rows("cliTokens");
+  assert.equal(issued.requesterLabel, review.requesterLabel);
+  assert.equal(issued.name, undefined);
   assert.equal((await db.get(next.cliAuthRequestId))?.status, "pending");
   await auth.approve.handler(ctx, { requestId: next.cliAuthRequestId, userCode, decision: "denied" });
   assert.equal((await auth.poll.handler(ctx, { deviceCodeHash: "second" })).status, "denied");

@@ -989,6 +989,7 @@ test("a rule Ask Canon wrote waits as the ask-canon agent's proposal, with its r
   const out = await automations.proposeAsked.handler(w.ctx, { doc: { ...TAG, conditions: [] }, note: "A tag for new leads." });
   assert.match(out.sentence, /^When a lead is created/);
   assert.deepEqual(plain([rules(w).length, versions(w).map((v) => [v.status, v.author.agent, v.author.userId])]), [0, [["proposed", "ask-canon", RILEY]]]);
+  assert.equal((await automations.proposals.handler(w.ctx, {})).open[0].agentName, "Ask Canon");
   assert.ok(w.scheduled.some((s) => s.ref === "internal.automations.replayVersion"));
 });
 

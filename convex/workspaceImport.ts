@@ -753,7 +753,11 @@ async function sequenceObservation(ctx: MutationCtx, orgId: Id<"organizations">,
 async function replayLedger(ctx: MutationCtx, imp: Doc<"workspaceImports">, rows: Record<string, unknown>[]) {
   const byStream = new Map<string, Record<string, unknown>[]>();
   for (const r of rows) byStream.set(r.streamId as string, [...(byStream.get(r.streamId as string) ?? []), r]);
-  const store = convexObjectStore(ctx);
+  const metadata = new Map(rows.map(row => {
+    const { via, redactedAt } = row as Pick<Doc<"ledgerEntries">, "via" | "redactedAt">;
+    return [`${row.streamId}@${row.version}`, { via, redactedAt }];
+  }));
+  const store = convexObjectStore(ctx, undefined, { archiveMeta: (stream, version) => metadata.get(`${stream}@${version}`) ?? {} });
   let written = 0;
   for (const [streamId, entries] of byStream) {
     const entity = await ctx.db.get(streamId as Id<"canonEntities">);
@@ -772,12 +776,6 @@ async function replayLedger(ctx: MutationCtx, imp: Doc<"workspaceImports">, rows
     if (!def) throw new ConvexError(`The archive has ${object} records, and no ${object} object is defined here.`);
     const state = await appendHistory(store, { orgId: imp.orgId, def, now: Date.now() }, streamId, fresh.map((e) => asEntry(e as unknown as Doc<"ledgerEntries">)));
     written += fresh.length;
-    // An entry erased at the source stays erased: its body arrives erased, and readers skip it by redactedAt.
-    for (const e of fresh) {
-      if (typeof e.redactedAt !== "number") continue;
-      const stored = await ctx.db.query("ledgerEntries").withIndex("by_streamId_version", (q) => q.eq("streamId", entity._id).eq("version", e.version as number)).unique();
-      if (stored) await ctx.db.patch(stored._id, { redactedAt: e.redactedAt });
-    }
     if (def.apiName === ASSOCIATION_OBJECT && state) {
       const row = project(def, state);
       const edge = edgeOf(row.values, row.deletedAt);

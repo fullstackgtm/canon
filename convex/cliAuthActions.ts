@@ -1,10 +1,9 @@
 "use node";
 
-import { createHash } from "node:crypto";
 import { ConvexError, v } from "convex/values";
 import { action } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { touchCliToken } from "./cliAuth";
+import { liveCliToken, touchCliToken } from "./cliAuth";
 
 export type MintedProviderConnection = {
   accessToken: string;
@@ -23,8 +22,7 @@ export const mintProviderToken = action({
     provider: v.union(v.literal("hubspot"), v.literal("salesforce")),
   },
   handler: async (ctx, args): Promise<MintedProviderConnection> => {
-    const tokenHash = createHash("sha256").update(args.cliToken).digest("hex");
-    const token = await ctx.runQuery(internal.cliAuth.getTokenByHash, { tokenHash });
+    const token = await liveCliToken(ctx, args.cliToken);
     if (!token) throw new ConvexError("Invalid or revoked CLI token");
 
     await ctx.runQuery(internal.cliAuth.requireProviderPrincipal, { orgId: token.orgId, userId: token.userId });

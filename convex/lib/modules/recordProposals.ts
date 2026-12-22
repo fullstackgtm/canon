@@ -15,7 +15,7 @@ import { permissionOf, type Access } from "../access";
 import { dealVisible, roleIn, sightJudge } from "../../permissions";
 import { moduleDealTarget } from "./dealTarget";
 import { canonicalJson } from "../../../modules/kernel/integrity.ts";
-import { userRowBelongsToOrg } from "../../lib";
+import { storedAgentName, userRowBelongsToOrg } from "../../lib";
 import { markDirty } from "./jobs";
 import { systemScope } from "./scope";
 import { treeSpecOf } from "./territories";
@@ -158,7 +158,7 @@ async function insertPlan<R extends ProposalRow>(
   rows: readonly R[], rowReason: (r: R) => string, summary: string,
 ): Promise<Id<"patchPlans">> {
   const now = Date.now();
-  const reason = `${module.title}: ${proposal.reason} (${summary})${who.agent ? ` (proposed by ${who.agent})` : ""}`;
+  const reason = `${module.title}: ${proposal.reason} (${summary})${who.agent ? ` (proposed by ${await storedAgentName({ db }, who.orgId, who.userId, who.agent)})` : ""}`;
   const args: RecordProposalArgs = { module: module.id, operation: proposal.operation, args: proposal.args, ...(proposal.stamp ? { stamp: proposal.stamp } : {}), ...(proposal.outcome ? { outcome: proposal.outcome } : {}) };
   const patchPlanId = await db.insert("patchPlans", {
     orgId: who.orgId, createdBy: who.userId, verb: "do", operation: MODULE_RECORDS, args, reason,

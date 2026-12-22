@@ -1,17 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { withMcpAuth } from "../src/app/mcp/_auth.ts";
+import { verifyClerkToken, withMcpAuth } from "../src/app/mcp/_auth.ts";
 import { getFunctionName } from "convex/server";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import { createCanonMcpHandler } from "../src/app/mcp/_handler.ts";
 import { RETIRED_TOOLS, retiredToolAnswer } from "../convex/lib/objects/retiredTools.ts";
+
+test("OAuth cannot claim a Canon client id", () => {
+  const auth = { isAuthenticated: true, tokenType: "oauth_token", userId: "user_1", scopes: ["canon"] };
+  assert.ok(verifyClerkToken({ ...auth, clientId: "normal" }, "test"));
+  for (const clientId of ["canon-cli:row", "canon-ask", "ask-canon", "routine-import", "canon-cli-token", "canon-record-api", "unknown"]) {
+    assert.equal(verifyClerkToken({ ...auth, clientId }, "test"), undefined);
+  }
+});
 
 for (const revision of ["2026-07-28", "2025-11-25", "2025-06-18"]) test(`streamable HTTP ${revision} advertises action risks and returns schema-valid structured results`, async () => {
   const interval = globalThis.setInterval;
   globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => interval(...args).unref()) as typeof setInterval;
   try {
     const budgets: string[] = [];
-    const me = { _id: "u1", _creationTime: 1, orgId: "o1", clerkUserId: "user_1", name: "Ada", email: "ada@example.test", role: "admin", isActive: true, createdAt: 1, title: "Engineer" };
+    const me = { _id: "u1", _creationTime: 1, orgId: "o1", clerkUserId: "user_1", name: "Ada", email: "ada@example.test", role: "admin", isActive: true, createdAt: 1, title: "Engineer", workspaceName: "Acme", agentName: "nightly-sync", approvalMode: "browser" };
     const deals = [{ _id: "d1", name: "Renewal", amount: 12345, currency: "USD", closeDate: "2026-12-01", isClosed: false, isWon: false }];
     let missing = false;
     const convexCalls: string[] = [];
@@ -19,7 +27,7 @@ for (const revision of ["2026-07-28", "2025-11-25", "2025-06-18"]) test(`streama
       clientFor(caller) {
         assert.equal(caller?.extra?.clerkUserId, "user_1");
         return {
-          query: async (ref: never) => (convexCalls.push(getFunctionName(ref)), getFunctionName(ref) === "users:me" ? (missing ? null : me) : deals),
+          query: async (ref: never) => (convexCalls.push(getFunctionName(ref)), getFunctionName(ref) === "agentIdentityData:whoami" ? (missing ? null : me) : deals),
           action: async (ref: never) => (convexCalls.push(getFunctionName(ref)), null),
           mutation: async (ref: never) => (convexCalls.push(getFunctionName(ref)), null),
         } as never;
@@ -113,6 +121,7 @@ test("all registered calls pass the dangerous gate, and confirm executes only st
           if (args.requested === "automatic") return null;
           held = { ...args, mode: "agent" }; consumed = false; return "pending1";
         }
+        if (name.endsWith(":finish")) throw new Error("Revoked after execution");
         if (name.endsWith(":claim")) { if (consumed || !held) throw new Error("Already consumed"); consumed = true; return held; }
         return null;
       },

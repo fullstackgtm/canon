@@ -147,7 +147,7 @@ export const canonRecordTools: CanonTool[] = [
   },
   {
     name: "canon_whoami", title: "Current user",
-    description: "The authenticated Canon user and organization this connection acts as, and their role.",
+    description: "The member, role, workspace and agent for this connection. approvalMode is the workspace default for dangerous calls. Only automatic runs without waiting, and individual tools can have overrides.",
     inputSchema: {},
     outputSchema: z.looseObject({
       _id: z.string().optional(), _creationTime: z.number().optional(),
@@ -155,10 +155,12 @@ export const canonRecordTools: CanonTool[] = [
       email: z.string().optional(), name: z.string().optional(), role: z.string().optional(),
       isActive: z.boolean().optional(), createdAt: z.number().optional(),
       capabilities: z.array(z.string()).optional(),
+      workspaceName: z.string().nullable().optional(), agentName: z.string().nullable().optional(),
+      approvalMode: z.enum(["automatic", "agent", "elicitation", "browser"]).optional(),
       found: z.literal(false).optional(), note: z.string().optional(),
     }),
     risk: "read",
-    run: (convex) => convex.query(api.users.me, {}),
+    run: (convex) => convex.query(api.agentIdentityData.whoami, {}),
   },
   {
     name: "canon_list_deals", title: "List deals",

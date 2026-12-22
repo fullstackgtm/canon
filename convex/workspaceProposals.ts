@@ -11,10 +11,10 @@ import { read as readAutomationVersion } from "./lib/configLedger/automations";
  * capability its own path checks. A "view as" preview changes nothing (requireUser).
  */
 import { ConvexError, v } from "convex/values";
-import { action, internalMutation, mutation, query, type ActionCtx, type QueryCtx } from "./_generated/server";
+import { action, internalMutation, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { agentClientOf, getCurrentUser, requireUser } from "./lib";
+import { agentClientOf, getCurrentUser, requireUser, storedAgentName } from "./lib";
 import { can } from "./lib/capabilities";
 import { objectForTarget } from "./lib/pageLayers";
 import { methodOf } from "./lib/objects/methods";
@@ -53,6 +53,25 @@ async function proposalIn(ctx: Db, user: Doc<"users">, id: Id<"workspaceProposal
 /** Who may read a change set: its creator, or a decider of the workspace. */
 const mayRead = (user: Doc<"users">, row: Proposal) => row.createdBy === user._id || isDecider(user);
 
+/** A reviewer can see the calls shared with them. An agent stays bound to its own member and client. */
+async function heldCallFor(ctx: Db, user: Doc<"users">, agent: string | null, id: Id<"pendingActions">) {
+  const call = await ctx.db.get(id);
+  if (!call || call.orgId !== user.orgId) return null;
+  if (agent && (call.userId !== user._id || call.clientId !== agent)) return null;
+  return call;
+}
+
+async function editableProposal(ctx: MutationCtx, user: Doc<"users">, id: Id<"workspaceProposals">) {
+  const row = await proposalIn(ctx, user, id);
+  const agent = await agentClientOf(ctx);
+  if (agent) {
+    for (const item of row.items) {
+      if (item.kind === "mcp_approval" && !await heldCallFor(ctx, user, agent, item.approvalId)) throw new ConvexError("Change set not found");
+    }
+  }
+  return row;
+}
+
 /** The risk and cost /mcp names for a held canon_call, from its method's declaration. */
 function heldMethod(row: Pick<Doc<"pendingActions">, "tool" | "args">) {
   if (row.tool !== "canon_call") return null;
@@ -72,7 +91,7 @@ const itemInput = v.union(
 /**
  * Make a change set of changes that already exist in this workspace. A member names only their own: their personal
  * page versions, their automation proposals and their held calls. A decider may also wrap a teammate's page version or
- * proposal. A held call is always its owner's, since only they can approve it (mcpApprovals.decide).
+ * proposal. A person can share any of their held calls for review. An agent can share only the calls it made.
  */
 export const create = mutation({
   args: {
@@ -85,6 +104,7 @@ export const create = mutation({
     const title = clip(args.title, TITLE_MAX);
     if (!title) throw new ConvexError("Give the change set a title.");
     const decider = isDecider(user);
+    const agent = await agentClientOf(ctx);
     const seen = new Set<string>();
     const items: ProposalItem[] = [];
     for (const [i, input] of args.items.entries()) {
@@ -109,8 +129,10 @@ export const create = mutation({
         seen.add(input.versionId);
         items.push({ ...base, kind: "automation_version", versionId: row._id, summary: summaryOr(`Automation rule: ${row.spec.name}`), risk: "write" });
       } else {
-        const row = await ctx.db.get(input.approvalId);
-        if (!row || row.orgId !== user.orgId || row.userId !== user._id) throw new ConvexError("That held call isn't yours in this workspace.");
+        const row = await heldCallFor(ctx, user, agent, input.approvalId);
+        if (!row || row.userId !== user._id) {
+          throw new ConvexError("That held call isn't yours in this workspace.");
+        }
         if (seen.has(input.approvalId)) throw new ConvexError("A change set names each change once.");
         seen.add(input.approvalId);
         const method = heldMethod(row);
@@ -135,7 +157,7 @@ export const toggleItem = mutation({
   args: { id: v.id("workspaceProposals"), itemId: v.string(), selected: v.boolean() },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
-    const row = await proposalIn(ctx, user, args.id);
+    const row = await editableProposal(ctx, user, args.id);
     const creator = row.createdBy === user._id;
     const decider = isDecider(user) && !(await agentClientOf(ctx)) && row.status === "submitted";
     if (!OPEN.has(row.status) || (!creator && !decider)) throw new ConvexError("This change set can't be edited now.");
@@ -151,7 +173,7 @@ export const submit = mutation({
   args: { id: v.id("workspaceProposals") },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
-    const row = await proposalIn(ctx, user, args.id);
+    const row = await editableProposal(ctx, user, args.id);
     if (row.createdBy !== user._id || row.status !== "draft") throw new ConvexError("Only its creator sends a draft change set.");
     if (!row.items.some((i) => i.selected)) throw new ConvexError("Select at least one change to send.");
     await ctx.db.patch(row._id, { status: "submitted", updatedAt: Date.now() });
@@ -164,7 +186,7 @@ export const discard = mutation({
   args: { id: v.id("workspaceProposals") },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
-    const row = await proposalIn(ctx, user, args.id);
+    const row = await editableProposal(ctx, user, args.id);
     if (row.createdBy !== user._id || !OPEN.has(row.status)) throw new ConvexError("Only its creator discards an open change set.");
     await ctx.db.patch(row._id, { status: "discarded", updatedAt: Date.now() });
     return null;
@@ -196,7 +218,7 @@ export const list = query({
 });
 
 /** Each item as it stands now, read from the change it wraps. */
-async function hydrate(ctx: QueryCtx, viewer: Doc<"users">, item: ProposalItem) {
+async function hydrate(ctx: QueryCtx, viewer: Doc<"users">, agent: string | null, item: ProposalItem) {
   if (item.kind === "page_layer") {
     const layer = await ctx.db.get(item.layerId);
     const team = item.promoteTarget?.kind === "team" ? await ctx.db.get(item.promoteTarget.teamId) : null;
@@ -210,14 +232,16 @@ async function hydrate(ctx: QueryCtx, viewer: Doc<"users">, item: ProposalItem) 
     const row = await readAutomationVersion(ctx, item.versionId);
     return { ...item, live: row && row.orgId === viewer.orgId ? { exists: true as const, ...(await versionBrief(ctx, row)) } : { exists: false as const } };
   }
-  const row = await ctx.db.get(item.approvalId);
-  if (!row || row.orgId !== viewer.orgId) return { ...item, live: { exists: false as const } };
+  const row = await heldCallFor(ctx, viewer, agent, item.approvalId);
+  if (!row && agent) return null;
+  if (!row) return { ...item, live: { exists: false as const } };
   const expired = row.expiresAt <= Date.now() && (row.status === "pending" || row.status === "approved");
   const args = JSON.stringify(row.args ?? {}, null, 2);
   return {
     ...item,
     live: {
       exists: true as const, status: expired ? "expired" : row.status, tool: row.tool, action: row.action ?? null, ownerName: await nameOf(ctx, row.userId),
+      agentName: await storedAgentName(ctx, row.orgId, row.userId, row.clientId),
       mayDecide: row.userId === viewer._id, method: heldMethod(row), args: args.length > ARGS_SHOWN ? `${args.slice(0, ARGS_SHOWN)}\n…` : args,
     },
   };
@@ -234,12 +258,13 @@ export const get = query({
     const agent = await agentClientOf(ctx);
     const creator = row.createdBy === user._id;
     const decider = isDecider(user) && !agent;
+    const items = await Promise.all(row.items.map((item) => hydrate(ctx, user, agent, item)));
     return {
       ...row, creatorName: await nameOf(ctx, row.createdBy), decidedByName: row.decidedBy ? await nameOf(ctx, row.decidedBy) : null,
-      items: await Promise.all(row.items.map((item) => hydrate(ctx, user, item))),
+      items: items.filter(item => item !== null),
       viewer: {
         isCreator: creator, mayDecide: decider && OPEN.has(row.status),
-        mayEdit: OPEN.has(row.status) && (creator || (decider && row.status === "submitted")),
+        mayEdit: !items.includes(null) && OPEN.has(row.status) && (creator || (decider && row.status === "submitted")),
         mayApproveOwn: !agent && creator && OPEN.has(row.status) && row.items.every((i) => !i.selected || i.status !== "pending" || i.kind === "mcp_approval"),
       },
     };

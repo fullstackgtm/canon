@@ -213,10 +213,10 @@ function conversionBudgetFor(ctx: MutationCtx) {
   return budget;
 }
 
-function dealStores(ctx: MutationCtx): DealStores {
+function dealStores(ctx: MutationCtx, objects = convexObjectStore(ctx)): DealStores {
   return {
     facts: convexLedgerStore(ctx),
-    objects: convexObjectStore(ctx),
+    objects,
     conversionBudget: conversionBudgetFor(ctx),
     queueMirror: (job) => queuePartyMirror(ctx, job),
     fieldClaims: fieldClaimStore(ctx),
@@ -361,14 +361,6 @@ async function dealOfEntity(ctx: MutationCtx, entityId: string) {
   const id = ctx.db.normalizeId("deals", entity.projectionId);
   const deal = id ? await ctx.db.get(id) : null;
   return deal ? { entity, deal } : null;
-}
-
-/** Mirror a proposed deal fact the gate just stored into the deal's stream. Facts about accounts and contacts are skipped. */
-async function mirrorDealProposal(ctx: MutationCtx, factId: string, ownership: readonly OwnershipOverride[]) {
-  const fact = await convexLedgerStore(ctx).getFact(factId);
-  const target = fact && (await dealOfEntity(ctx, fact.entityId));
-  if (!fact || !target) return null;
-  return mirrorProposal(dealStores(ctx), { orgId: target.deal.orgId, def: await dealDef(ctx, target.deal.orgId), fact, ownership });
 }
 
 /** Apply the gate's decisions to each decided deal's stream and re-project its row. Facts about accounts and contacts are skipped. */
@@ -630,10 +622,10 @@ export const ensureCustomFields = internalMutation({
 });
 
 /** `reads.entries` counts the ledger entries the stores read, for a batch that stops before Convex's read limit. */
-export function partyStores(ctx: MutationCtx, reads = { entries: 0 }): PartyStores {
+export function partyStores(ctx: MutationCtx, reads = { entries: 0 }, objects = convexObjectStore(ctx, reads)): PartyStores {
   return {
     facts: convexLedgerStore(ctx),
-    objects: convexObjectStore(ctx, reads),
+    objects,
     conversionBudget: conversionBudgetFor(ctx),
     queueMirror: (job) => queuePartyMirror(ctx, job),
     async factAttributes(entityId, limit) {
@@ -1149,14 +1141,19 @@ export async function normalizeProposal(ctx: MutationCtx, orgId: Id<"organizatio
 }
 
 /** Mirror a proposed fact the gate just stored into its deal's, account's or contact's stream. */
-export async function mirrorGateProposal(ctx: MutationCtx, factId: string, ownership: readonly OwnershipOverride[]) {
+export async function mirrorGateProposal(ctx: MutationCtx, factId: string, ownership: readonly OwnershipOverride[], cliTokenId?: Id<"cliTokens">) {
   const fact = await convexLedgerStore(ctx).getFact(factId);
   if (!fact) return null;
   const entity = await ctx.db.get(fact.entityId as Id<"canonEntities">);
   if (!entity) return null;
-  if (entity.projectionTable === "deals") return mirrorDealProposal(ctx, factId, ownership);
+  const objects = convexObjectStore(ctx, undefined, { cliTokenId });
+  if (entity.projectionTable === "deals") {
+    const target = await dealOfEntity(ctx, fact.entityId);
+    if (!target) return null;
+    return mirrorProposal(dealStores(ctx, objects), { orgId: target.deal.orgId, def: await dealDef(ctx, target.deal.orgId), fact, ownership });
+  }
   if (!isPartyEntity(entity)) return null;
-  return mirrorPartyProposal(partyStores(ctx), { orgId: entity.orgId, object: entity.entityType, fact, ownership }, () => identitySeed(ctx, entity._id));
+  return mirrorPartyProposal(partyStores(ctx, undefined, objects), { orgId: entity.orgId, object: entity.entityType, fact, ownership }, () => identitySeed(ctx, entity._id));
 }
 
 /** Apply the gate's decisions to each decided record's stream; a deal's row is re-projected. */

@@ -553,6 +553,9 @@ export function decodeRow(table: string, shape: Shape, raw: Record<string, unkno
 
   const rewrite = (s: string, path: readonly string[]): string => {
     const at = fieldPath(path);
+    // Historical agent names and client ids are snapshots, even when they resemble local row ids.
+    if ((table === "ledgerEntries" || table === "emailSends") && path[0] === "via") return s;
+    if (table === "observations" && at.startsWith("body.event.via.")) return s;
     if (under(at, prose) && !labels.includes(at)) return rewriteProse(s);
     const json = jsonIn(s);
     if (json !== undefined) return JSON.stringify(walkAny(json, path));

@@ -157,7 +157,9 @@ export function RecordActivity({ object, id, companyId, email, team, section, co
         <ul>
           {rows.map(({ item, at, date }) => {
             const owner = activityOwner(item);
-            const details = [kindLabel(activityKind(item)), activityDetail(item), owner && (team?.find((member) => member._id === owner)?.name ?? "A teammate")];
+            const member = owner && (team?.find((m) => m._id === owner)?.name ?? "A teammate");
+            const via = item.kind === "email" && item.event.kind === "sent" && item.event.via;
+            const details = [kindLabel(activityKind(item)), activityDetail(item), via ? `${member || "A teammate"}, through ${via.name}` : member];
             const when = new Date(at);
             return <li key={item.kind === "email" ? item.key : item.id} className="flex flex-wrap justify-between gap-x-3 record-field-row border-b border-border last:border-b-0">
               <div className="min-w-0 break-words record-value">

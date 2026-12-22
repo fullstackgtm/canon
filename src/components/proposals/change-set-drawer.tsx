@@ -192,10 +192,11 @@ function LiveDetail({ item }: { item: Item }) {
     );
   }
   if (item.kind === "mcp_approval" && item.live.exists) {
-    const { status, tool, action, ownerName, mayDecide, method, args } = item.live;
+    const { status, tool, action, ownerName, agentName, mayDecide, method, args } = item.live;
     return (
       <>
         <p>{tool}{action ? ` ${action}` : ""} · {status}{method ? ` · ${method.label} (${method.risk})` : ""}</p>
+        {agentName && <p>Requested by {agentName}</p>}
         {!mayDecide && <p>Only {ownerName} can approve this held call.</p>}
         <details>
           <summary className="cursor-pointer">Arguments</summary>

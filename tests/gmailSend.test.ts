@@ -78,3 +78,23 @@ test("an Outlook account links, sends under the same daily cap, and unlinks like
   assert.equal((await db.get(row._id))?.status, "disconnected");
   assert.deepEqual(scheduled, ["internal.linkedinActions.deleteRemote"]);
 });
+
+test("a confirmed send keeps its agent on the timeline even after the pairing is revoked", async () => {
+  const issuer = "https://service.test";
+  const mail = loadConvex(["emailAccounts.ts"], {}, { process: { env: { CANON_SERVICE_JWT_ISSUER: issuer } } })["emailAccounts.ts"];
+  const db = memoryDb({
+    organizations: [{ _id: "org" }],
+    users: [{ _id: "u", clerkUserId: "member", role: "admin", orgId: "org", isActive: true }],
+    cliTokens: [{ _id: "pair", userId: "u", orgId: "org", requesterLabel: "nightly-sync" }],
+    emailAccounts: [{ _id: "mail", userId: "u", orgId: "org", status: "ok", address: "sender@example.test", unipileAccountId: "local-test" }],
+  });
+  const ctx = () => ({ db, auth: { getUserIdentity: async () => ({ subject: "member", issuer, azp: "canon-cli:pair", canon_cli_token: "pair" }) } });
+  const input = { accountId: "mail", userId: "u", orgId: "org", contactId: "c", to: "someone@example.test", subject: "Hi" };
+  const { sendId } = await mail.claimSend.handler(ctx(), input);
+  await db.patch("pair", { revokedAt: 1 });
+  await mail.finishSend.handler(ctx(), { sendId, ok: true, body: "Hello" });
+  const event = JSON.parse(JSON.stringify(db.rows("observations")[0].body)).event;
+  assert.equal(event.userId, "u");
+  assert.deepEqual(event.via, { client: "canon-cli:pair", name: "nightly-sync" });
+  await assert.rejects(mail.claimSend.handler(ctx(), input), /Not authenticated/);
+});

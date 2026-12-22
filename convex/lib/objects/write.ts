@@ -65,7 +65,7 @@ export interface ObjectStore extends ObjectReader {
   externalIdsOf(streamId: string, limit: number): Promise<Array<{ provider: string; externalId: string }>>;
   /** Bump the (org, shard) head and return the new `seq`. */
   nextSeq(orgId: string, shard: number): Promise<number>;
-  appendEntry(orgId: string, entry: StoredEntry): Promise<void>;
+  appendEntry(orgId: string, entry: StoredEntry, replay?: "history"): Promise<void>;
   putHotRow(orgId: string, def: ResolvedObjectDef, state: FoldState, row: ProjectedRow, now: number): Promise<void>;
   addProposal(orgId: string, p: Proposal): Promise<void>;
   removeProposal(orgId: string, factId: string): Promise<void>;
@@ -724,6 +724,7 @@ export async function appendHistory(
   ctx: Pick<SaveContext, "orgId" | "def" | "now">,
   streamId: string,
   entries: readonly LedgerEntry[],
+  liveVersion?: number,
 ): Promise<FoldState | null> {
   const before = (await store.getHotRow(streamId)) ?? (await foldStream(store, streamId));
   let after = before;
@@ -731,7 +732,7 @@ export async function appendHistory(
     const shard = shardOf(streamId);
     const stored: StoredEntry = { ...e, streamId, object: ctx.def.apiName, shard, seq: await store.nextSeq(ctx.orgId, shard) };
     after = fold(after, stored);
-    await store.appendEntry(ctx.orgId, stored);
+    await store.appendEntry(ctx.orgId, stored, e.version === liveVersion ? undefined : "history");
   }
   if (!after || after === before) return after;
   const row = project(ctx.def, after);

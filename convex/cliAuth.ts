@@ -1,3 +1,4 @@
+import { pairingIsLive, pairingLabel } from "./lib/agents/attribution";
 import { rateLimitHit } from "./lib/rateLimit";
 import { ConvexError, v } from "convex/values";
 import { can, refusal } from "./lib/capabilities";
@@ -76,7 +77,7 @@ export const start = internalMutation({
       deviceCodeHash: args.deviceCodeHash,
       userCode: args.userCode,
       status: "pending",
-      requesterLabel: args.requesterLabel?.trim().slice(0, 120) || undefined,
+      requesterLabel: pairingLabel(args.requesterLabel),
       provider: args.provider,
       createdAt: now,
       expiresAt: now + ttlMs,
@@ -107,7 +108,7 @@ export const describe = query({
       requestId: request._id,
       userCode: request.userCode,
       provider: request.provider ?? null,
-      requesterLabel: request.requesterLabel?.trim() || "unknown device",
+      requesterLabel: pairingLabel(request.requesterLabel),
       createdAt: request.createdAt,
     };
   },
@@ -196,8 +197,8 @@ export const claim = mutation({
       orgId: request.orgId,
       userId: request.userId,
       tokenHash: args.tokenHash,
-      name: args.name,
-      requesterLabel: request.requesterLabel,
+      // Older clients still send name at claim time. Only the label shown for approval counts.
+      requesterLabel: pairingLabel(request.requesterLabel),
       createdAt: now,
       expiresAt: now + TOKEN_TTL_MS,
     });
@@ -247,11 +248,11 @@ export const list = query({
     return Promise.all(
       tokens.map(async (token) => {
         const owner = await ctx.db.get(token.userId);
-        const expired = token.expiresAt !== undefined && Date.now() > token.expiresAt;
+        const expired = token.expiresAt !== undefined && Date.now() >= token.expiresAt;
         return {
           _id: token._id,
           userName: owner?.name ?? "Unknown user",
-          requesterLabel: token.requesterLabel?.trim() || null,
+          requesterLabel: pairingLabel(token.requesterLabel),
           createdAt: token.createdAt,
           lastUsedAt: token.lastUsedAt ?? null,
           expiresAt: token.expiresAt ?? null,
@@ -283,15 +284,29 @@ export const getTokenByHash = internalQuery({
       .query("cliTokens")
       .withIndex("by_tokenHash", (q) => q.eq("tokenHash", args.tokenHash))
       .unique();
-    if (!token || token.revokedAt) return null;
-    if (token.expiresAt !== undefined && Date.now() > token.expiresAt) return null;
+    if (!token || !pairingIsLive(token)) return null;
     // Bound to the workspace it was paired in: its member must be active there now, and still hold what pairing took
     // (approve's tokens.manage, or the CRM OAuth's integrations.manage), read now and not when it was paired.
     const member = await withRole(ctx, await credentialMember(ctx, await ctx.db.get(token.userId), token.orgId));
     if (!member || !(can(member, "tokens.manage") || can(member, "integrations.manage"))) return null;
-    return { _id: token._id, orgId: token.orgId, userId: token.userId, lastUsedAt: token.lastUsedAt ?? null };
+    return { _id: token._id, orgId: token.orgId, userId: token.userId, expiresAt: token.expiresAt, lastUsedAt: token.lastUsedAt ?? null };
   },
 });
+
+/** The query tracks revocation and membership. A cached result can outlive its expiry, so check the action's clock too. */
+export async function liveCliToken(ctx: ActionCtx, raw: string) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
+  const tokenHash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const token = await ctx.runQuery(internal.cliAuth.getTokenByHash, { tokenHash });
+  return token && pairingIsLive(token) ? token : null;
+}
+
+export async function requireCliToken(ctx: ActionCtx, raw: string) {
+  const token = await liveCliToken(ctx, raw);
+  if (!token) throw new ConvexError("Invalid or revoked CLI token");
+  await touchCliToken(ctx, token);
+  return token;
+}
 
 export const revokeFromServer = mutation({
   args: { tokenHash: v.string() },

@@ -6,6 +6,7 @@
  * Pure and free of Node imports: the schema, mutations and the UI query use it.
  */
 import { v, type Infer } from "convex/values";
+import { agentVia } from "../agents/attribution.ts";
 
 export const boardValidator = v.union(v.literal("greenhouse"), v.literal("lever"), v.literal("ashby"));
 
@@ -41,7 +42,7 @@ export const linkedinEventValidator = v.union(
 );
 
 export const emailEventValidator = v.union(
-  v.object({ kind: v.literal("sent"), userId: v.id("users"), from: v.string(), to: v.string(), subject: v.string(), body: v.string() }),
+  v.object({ kind: v.literal("sent"), userId: v.id("users"), via: v.optional(agentVia), from: v.string(), to: v.string(), subject: v.string(), body: v.string() }),
   // An email a CRM logged (a HubSpot import, CP12): which way it went, as the CRM kept it. `userId` is its owner, when one maps.
   v.object({
     kind: v.literal("logged"), provider: v.literal("hubspot"), direction: v.union(v.literal("inbound"), v.literal("outbound")),

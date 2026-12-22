@@ -455,6 +455,12 @@ test("an exported workspace imports into an empty one and exports back the same,
   const w = world();
   const a = await buildA(w);
   const { db, A, B, rex } = w;
+  const via = { client: `canon-cli:${mint()}`, name: a.note.streamId };
+  const original = of(db, "ledgerEntries", A).find(e => e.streamId === a.note.streamId && e.version === 1)!;
+  await db.patch(original._id, { via, redactedAt: 12_345 });
+  await obs.appendObservations(ctxOf(db), A, { object: "contact", contactId: a.pat.recordId }, { kind: "user", ref: rex }, [{
+    observedAt: 6_600, body: { type: "email", key: "email:sent", event: { kind: "sent", userId: rex, via, from: "rex@acme.example", to: "pat@acme.example", subject: "Hi", body: "Hello" } },
+  }]);
   const before = await exportOf(db, "clerk_ada");
   assert.ok(of(db, "ledgerEntries", A).filter((e) => e.streamId === a.note.streamId).length > 1000, "a stream longer than the fold cap");
 
@@ -524,6 +530,9 @@ test("an exported workspace imports into an empty one and exports back the same,
   assert.deepEqual(lifecycles(B), lifecycles(A));
   assert.ok(lifecycles(A).includes("account:merged") && lifecycles(A).includes("task:deleted"));
 
+  const importedEntry = of(db, "ledgerEntries", B).find(e => e.streamId === map.get(a.note.streamId) && e.version === 1);
+  assert.deepEqual(plain(importedEntry?.via), via, "an id-like label is display text and survives remapping");
+  assert.equal(importedEntry?.redactedAt, 12_345);
   // 2. Every stream has the same versions, and folds and projects to the same values.
   for (const ra of of(db, "recordRows", A)) {
     const rb = of(db, "recordRows", B).find((r) => r.streamId === map.get(ra.streamId as string));
@@ -572,8 +581,25 @@ test("an exported workspace imports into an empty one and exports back the same,
   // 8. Nothing sends: no connections or grants arrive, and every switch the archive brought is off.
   for (const t of ["linkedinEnrollments", "integrations", "emailAccounts", "emailSends", "agentGrants", "moduleGrants"]) assert.equal(of(db, t, B).length, 0, t);
   assert.deepEqual(plain(report.gates?.filter((g) => g.open)), []);
-  // 9. No source id is left anywhere in B's archive.
-  const text = [...after.files].filter(([p]) => p.startsWith("sections/")).map(([, b]) => gunzipSync(b).toString("utf8")).join("\n");
+  // 9. The literal label must survive both histories unchanged. No source id may remain anywhere else.
+  let labels = 0;
+  const withoutLedgerLabel = tamper(after.files, "ledgerEntries", row => {
+    if (row.via?.client !== via.client) return;
+    assert.equal(row.via.name, via.name);
+    labels++;
+    delete row.via.name;
+  });
+  assert.equal(labels, 1);
+  const withoutLabel = tamper(withoutLedgerLabel, "observations", row => {
+    const event = row.body.event;
+    if (event?.via?.client !== via.client) return;
+    assert.equal(event.via.name, via.name);
+    assert.deepEqual(event.userId, { $ref: "users", id: owner._id });
+    labels++;
+    delete event.via.name;
+  });
+  assert.equal(labels, 2);
+  const text = [...withoutLabel].filter(([p]) => p.startsWith("sections/")).map(([, b]) => gunzipSync(b).toString("utf8")).join("\n");
   const left = [...map.keys()].filter((old) => old !== map.get(old) && text.includes(old));
   assert.deepEqual(left, [], "source ids in the imported workspace");
   console.log(`round trip: ${Object.values(before.manifest.sections).reduce((n, s) => n + s.count, 0)} rows in ${seconds.toFixed(2)} s`);
