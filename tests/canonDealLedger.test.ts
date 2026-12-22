@@ -185,8 +185,8 @@ test("a user edit lands as one ledger entry, is mirrored as a fact, and patches 
 test("archiving a deal deletes its stream and stamps the row; a sync can't edit it until it is restored", async () => {
   const m = memory();
   const d = await newDeal(m);
-  const archive = (op: "delete" | "restore", now: number) => writeDealLifecycle(m.stores, { orgId: ORG, def, dealId: d.dealId, streamId: d.streamId, op, userId: "u1", now });
-  const stale = await writeDealLifecycle(m.stores, { orgId: ORG, def, dealId: d.dealId, streamId: d.streamId, op: "delete", userId: "u1", now: 900, expectedVersion: 99 });
+  const archive = (op: "delete" | "restore", now: number) => writeDealLifecycle(m.stores, { orgId: ORG, def, dealId: d.dealId, streamId: d.streamId, op, by: { userId: "u1" }, now });
+  const stale = await writeDealLifecycle(m.stores, { orgId: ORG, def, dealId: d.dealId, streamId: d.streamId, op: "delete", by: { userId: "u1" }, now: 900, expectedVersion: 99 });
   assert.equal(stale.status, "conflict", "a page that saw an older version doesn't archive over a newer change");
   assert.equal(m.rows.get("deal1")?.archivedAt, undefined);
   assert.equal((await archive("delete", 1000)).status, "applied");

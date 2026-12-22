@@ -697,6 +697,29 @@ export const nameStages = internalAction({
   },
 });
 
+/**
+ * After a sync: archive the deals it did not find in HubSpot (hubspot.dealTotalsPage) once HubSpot confirms it no
+ * longer has them, then turn off the unnamed stages no other deal is in. Archived deals can be restored.
+ */
+export const archiveGone = internalAction({
+  args: { orgId: v.id("organizations"), crmIds: v.array(v.string()), sync: v.object({ fullSyncAt: v.number(), connectedAt: v.number() }) },
+  handler: async (ctx, { orgId, crmIds, sync }): Promise<null> => {
+    const gone = crmIds.length ? await (await importClient(ctx, orgId)).client.missing("deals", crmIds) : [];
+    let archived = 0;
+    if (gone.length) {
+      const wakes = bulkWaker(ctx, orgId);
+      try {
+        for (const batch of chunk(gone, DEAL_BATCH)) archived += await wakes.write(() => ctx.runMutation(internal.hubspotImport.archiveGoneDeals, { orgId, crmIds: batch, sync }));
+      } finally {
+        await wakes.finish();
+      }
+      console.log(`hubspot sync: archived ${archived} deals HubSpot no longer has`);
+    }
+    await ctx.runMutation(internal.hubspotImport.retireStages, { orgId, connectedAt: sync.connectedAt });
+    return null;
+  },
+});
+
 /** How many records the portal holds of each object, read from the first pages' totals (HubSpot's search total). */
 export const portalCounts = action({
   args: {},

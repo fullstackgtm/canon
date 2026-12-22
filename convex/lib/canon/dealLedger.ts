@@ -105,16 +105,18 @@ export function ensureDealStream(s: DealStores, a: { orgId: string; def: Resolve
 /**
  * Archive (`delete`) or restore a deal: its stream takes a lifecycle entry, as any record's does, and the deals row's
  * `archivedAt` follows it, so the readers of the deals table leave an archived deal out. A deal whose history can't be
- * converted in this transaction is left as it was.
+ * converted in this transaction is left as it was. `by` is a person, or the CRM record that no longer exists.
  */
 export async function writeDealLifecycle(
   s: DealStores,
-  a: { orgId: string; def: ResolvedObjectDef; dealId: string; streamId: string; op: "delete" | "restore"; userId: string; now: number; expectedVersion?: number },
+  a: { orgId: string; def: ResolvedObjectDef; dealId: string; streamId: string; op: "delete" | "restore"; by: { userId: string } | { provider: "hubspot"; crmId: string }; now: number; expectedVersion?: number },
 ): Promise<SaveResult> {
   const init = await ensureDealStream(s, { orgId: a.orgId, def: a.def, streamId: a.streamId, now: a.now });
   if (init.status === "deferred") return { status: "invalid", errors: [{ field: "streamId", message: "This deal's history is still being converted. Try again in a minute." }] };
   const result = await save(s.objects, {
-    orgId: a.orgId, def: a.def, source: { kind: "user", ref: `user:${a.userId}:${a.dealId}` }, actor: { kind: "user", id: a.userId }, now: a.now,
+    orgId: a.orgId, def: a.def, now: a.now,
+    ...("userId" in a.by ? { source: { kind: "user", ref: `user:${a.by.userId}:${a.dealId}` }, actor: { kind: "user", id: a.by.userId } }
+      : { source: { kind: a.by.provider, ref: `${a.by.provider}:${a.by.crmId}` }, actor: { kind: "integration", id: a.by.provider } }),
   }, { op: a.op, streamId: a.streamId, ...(a.expectedVersion !== undefined ? { expectedVersion: a.expectedVersion } : {}) });
   // An unchanged result still settles the row, so a row and its stream that disagree agree again.
   if (result.status === "applied" || result.status === "unchanged") {

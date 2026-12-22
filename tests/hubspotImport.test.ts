@@ -3,7 +3,7 @@ import test from "node:test";
 import { createHubspotImportClient, HubspotScopeError } from "../engine/src/sync/hubspotImport/client.ts";
 import { fakeHubspotFetch, northwindPortal } from "../engine/src/sync/hubspotImport/testing/fakeHubspot.ts";
 import { hubspotContact } from "../engine/src/connectors/hubspot.ts";
-import { attachmentText, customSpecs, customValues, historyFacts, companiesOf, compareRecord, contactExtras, dealRoleOf, engagementOf, lanesFor, matchOwners, nameStages, nextPhase, planHubspotPipelines, rawStages, sampleOf, stageOf } from "../convex/lib/hubspotImport.ts";
+import { attachmentText, customSpecs, customValues, goneDealsMax, historyFacts, companiesOf, compareRecord, contactExtras, dealRoleOf, engagementOf, lanesFor, retireUnnamedStages, unseenDeal, matchOwners, nameStages, nextPhase, planHubspotPipelines, rawStages, sampleOf, stageOf } from "../convex/lib/hubspotImport.ts";
 import { STANDARD_OBJECTS, withPicklistOption } from "../convex/lib/objects/registry.ts";
 import { resolvePipelines } from "../convex/lib/pipelines.ts";
 import { chunkKeeping } from "../convex/lib/batchWrites.ts";
@@ -86,6 +86,30 @@ test("a stage a sync registered by its raw id takes HubSpot's name; a person's n
   assert.equal(nameStages(named, new Map([["1495328623", { label: "Pilot" }]]))![1].label, "Pilot");
   // HubSpot says what the stage means; its name does not decide it.
   assert.deepEqual(resolvePipelines(named, [])[0].stages[0], { value: "1495328624", label: "Won't proceed without approval", active: true, ...open });
+});
+
+test("an unnamed stage no live deal is in is turned off; one in use, named or already off stays", () => {
+  const stage = (value: string, label: string, active = true) => ({ value, label, active });
+  const options = [stage("1495328624", "Unnamed stage ·8624"), stage("1495328625", "Unnamed stage ·8625"), stage("1495328626", "Pilot"), stage("proposal", "Proposal")];
+  assert.deepEqual(retireUnnamedStages(options, new Set(["1495328625"]))!.map((o) => o.active), [false, true, true, true]);
+  assert.equal(retireUnnamedStages(options, new Set(["1495328624", "1495328625"])), null);
+});
+
+test("a deal looks gone only when this connection synced it and the last full sync did not; HubSpot then confirms it", async () => {
+  const DAY = 86_400_000;
+  const sync = { connectedAt: 10 * DAY, fullSyncAt: 40 * DAY };
+  const deal = { crmProvider: "hubspot", crmId: "1", lastSyncAt: 20 * DAY };
+  assert.equal(unseenDeal(deal, sync), true);
+  for (const seen of [{ lastSyncAt: 39.5 * DAY }, { lastSyncAt: 5 * DAY }, { lastSyncAt: undefined }, { crmProvider: "salesforce" }, { archivedAt: 1 }, { crmGoneAt: 1 }]) assert.equal(unseenDeal({ ...deal, ...seen }, sync), false, JSON.stringify(seen));
+  assert.deepEqual([goneDealsMax(100), goneDealsMax(14_000)], [25, 700]);
+  assert.deepEqual(await client().missing("deals", ["4001", "999999", "4002"]), ["999999"]);
+  // A batch that failed to read a live deal says nothing about it: only a 404 for the deal itself does.
+  const answers = (status: number) => createHubspotImportClient({
+    getAccessToken: () => "t", maxRetries: 0,
+    fetchImpl: (async (url: string) => String(url).includes("batch/read") ? Response.json({ results: [], errors: [{ category: "RATE_LIMITS" }] }, { status: 207 }) : Response.json({ id: "4001" }, { status })) as typeof fetch,
+  });
+  assert.deepEqual(await answers(200).missing("deals", ["4001"]), []);
+  await assert.rejects(answers(429).missing("deals", ["4001"]), /429/);
 });
 
 test("owners match members by email; a placeholder or a deactivated owner is not a member", () => {

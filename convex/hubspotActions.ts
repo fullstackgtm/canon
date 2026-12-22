@@ -21,6 +21,7 @@ import { prefetchPages, writeInOrder } from "./lib/pagePrefetch";
 import { mergeSlice, planSlices, readSlicePage, SliceCursorUnsupported, sliceRanks, type SyncSlice } from "./lib/hubspotSlices";
 import { crmContactLinks, linkCrmContacts } from "./lib/crmLinks";
 import { clientFor } from "./records";
+import { goneDealsMax } from "./lib/hubspotImport";
 import { mirrorAccount, mirrorContact, mirrorDeal } from "./lib/hubspotMirror";
 import { mappingsKey, planHubspotSync } from "./lib/hubspotSyncPlan";
 import { nextRate, RATE_MIN_INTERVAL_MS, type RateSample } from "./lib/syncObjectProgress";
@@ -1000,10 +1001,16 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
   // scanning 10k+ rows. A full sync saw every company and person; an incremental one adds those it created. Deal
   // totals change with any deal, so they are summed from the mirror. Amounts are cents.
   const deals = { deals: 0, openDeals: 0, openPipeline: 0, wonRevenue: 0, unownedDeals: 0 };
+  const baseline: { cursors: { fullSyncAt?: number } | null; connectedAt: number | null } = await ctx.runQuery(internal.hubspot.syncBaseline, { orgId });
+  // Deals the last full sync (this one, or the one before it) did not find in HubSpot.
+  const fullSyncAt = state.mode === "full" ? state.until : baseline.cursors?.fullSyncAt;
+  const sync = fullSyncAt !== undefined && baseline.connectedAt !== null ? { fullSyncAt, connectedAt: baseline.connectedAt } : undefined;
+  const gone: string[] = [];
   let cursor: string | null = null;
   do {
-    const page: { totals: typeof deals; cursor: string | null } = await ctx.runQuery(internal.hubspot.dealTotalsPage, { orgId, cursor });
+    const page: { totals: typeof deals; gone: string[]; cursor: string | null } = await ctx.runQuery(internal.hubspot.dealTotalsPage, { orgId, cursor, ...(sync ? { sync } : {}) });
     for (const k of Object.keys(deals) as Array<keyof typeof deals>) deals[k] += page.totals[k];
+    gone.push(...page.gone);
     cursor = page.cursor;
   } while (cursor);
   const error = totals.skippedDeals > 0 ? `${totals.skippedDeals} deal rows skipped (owner belongs to another org)` : undefined;
@@ -1022,6 +1029,9 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
   progress.stage(CRM_SYNC_STAGES[5], 5, CRM_SYNC_STAGES.length); // health
   await ctx.scheduler.runAfter(0, internal.healthSnapshots.captureForOrg, { orgId });
   await ctx.scheduler.runAfter(0, internal.hubspotImportActions.nameStages, { orgId });
+  if (sync && gone.length > goneDealsMax(deals.deals)) console.warn(`hubspot sync: ${gone.length} of ${deals.deals} deals were not in HubSpot's list; none archived`);
+  else if (sync) await ctx.scheduler.runAfter(0, internal.hubspotImportActions.archiveGone, { orgId, crmIds: gone, sync });
+  await ctx.scheduler.runAfter(0, internal.deals.seedOwners, { orgId });
   progress.flush();
 
   const counts = syncCounts(state);

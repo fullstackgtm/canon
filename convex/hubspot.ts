@@ -18,6 +18,7 @@ import { crmDealValues, type DealValues } from "./lib/canon/dealLedger";
 import { syncPartyBatch } from "./lib/canon/partyLedger";
 import { NOT_WRITTEN, SYNC_STAMP_MS } from "./lib/syncUnchanged";
 import { holdWakes } from "./lib/heldWakes";
+import { unseenDeal } from "./lib/hubspotImport";
 import { syncAccountRow, syncContactRow, syncDealRow, accountSyncValue, contactSyncValue, dealSyncHash, dealSyncValue, dealSyncValues, accountUnchanged, contactUnchanged, dealUnchanged } from "./lib/hubspotSyncValue";
 import { decryptFromStorage, encryptForStorage } from "./lib/tokenHelpers";
 
@@ -103,7 +104,7 @@ export const syncBaseline = internalQuery({
       .withIndex("by_orgId_provider", (q) => q.eq("orgId", args.orgId).eq("provider", PROVIDER))
       .first();
     const org = await ctx.db.get(args.orgId);
-    return { cursors: integration?.syncCursors ?? null, counts: org?.crmCounts ?? null };
+    return { cursors: integration?.syncCursors ?? null, counts: org?.crmCounts ?? null, connectedAt: integration?.connectedAt ?? null };
   },
 });
 
@@ -169,13 +170,18 @@ export const accountsByCrmIds = internalQuery({
   },
 });
 
-/** One page of the org's HubSpot deals, totalled for organizations.crmCounts (rows carry rawData, so pages stay small). */
+/**
+ * One page of the org's HubSpot deals, totalled for organizations.crmCounts (rows carry rawData, so pages stay small).
+ * With `sync`, also the deals that look gone from HubSpot (`gone`).
+ */
 export const dealTotalsPage = internalQuery({
-  args: { orgId: v.id("organizations"), cursor: v.union(v.string(), v.null()) },
+  args: { orgId: v.id("organizations"), cursor: v.union(v.string(), v.null()), sync: v.optional(v.object({ fullSyncAt: v.number(), connectedAt: v.number() })) },
   handler: async (ctx, args) => {
     const page = await ctx.db.query("deals").withIndex("by_orgId", (q) => q.eq("orgId", args.orgId)).paginate({ cursor: args.cursor, numItems: 500 });
     const totals = { deals: 0, openDeals: 0, openPipeline: 0, wonRevenue: 0, unownedDeals: 0 };
+    const gone: string[] = [];
     for (const deal of page.page) {
+      if (args.sync && unseenDeal(deal, args.sync)) gone.push(deal.crmId!);
       if (deal.crmProvider !== PROVIDER || deal.archivedAt !== undefined || deal.lastSyncAt === NOT_WRITTEN) continue;
       totals.deals++;
       if (!deal.isClosed) {
@@ -185,7 +191,7 @@ export const dealTotalsPage = internalQuery({
       if (deal.isWon) totals.wonRevenue += deal.amount ?? 0;
       if (!deal.primaryRepId) totals.unownedDeals++;
     }
-    return { totals, cursor: page.isDone ? null : page.continueCursor };
+    return { totals, gone, cursor: page.isDone ? null : page.continueCursor };
   },
 });
 

@@ -30,6 +30,7 @@ import type { FactValue } from "./lib/canon/policy";
 import { companyDeals, companyLinkOf, readableCrmAccount } from "./lib/dealCompany";
 import { ID, normalizeDomain } from "./lib/canon/identity";
 import { createOnce } from "./lib/idempotency";
+import { holdWakes } from "./lib/heldWakes";
 
 const COMPANY_DEALS_MAX = 100;
 const CRM_PROVIDERS = ["hubspot", "salesforce"] as const;
@@ -608,6 +609,49 @@ export const backfillOrigin = internalMutation({
     }
     if (!page.isDone) await ctx.scheduler.runAfter(0, internal.deals.backfillOrigin, { cursor: page.continueCursor });
     return { patched, done: page.isDone };
+  },
+});
+
+/** 1970: a CRM dates its values by its own clock, which can be earlier than when Canon first stored the deal. */
+const SEEDED_AT = 1;
+
+/**
+ * Put each deal's owner on its ledger stream, once per workspace: a deal a CRM sync wrote before owners went through
+ * the ledger holds it on the row only, so the record service (lists, groups, reports) reads it as unowned. Dated
+ * before any CRM record (SEEDED_AT), so whatever a CRM or a person says of the owner, a clear included, wins. Runs after a sync, page by page.
+ * A page with more history to convert than one transaction holds runs again for the rest.
+ */
+export const seedOwners = internalMutation({
+  args: { orgId: v.id("organizations"), cursor: v.optional(v.string()) },
+  handler: async (ctx, { orgId, cursor }): Promise<null> => {
+    const org = await ctx.db.get(orgId);
+    if (!org || org.dealOwnersSeededAt !== undefined) return null;
+    holdWakes(ctx);
+    const page = await ctx.db.query("deals").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).paginate({ cursor: cursor ?? null, numItems: 25 });
+    const heldOwner = async (deal: Doc<"deals">) => {
+      const streamId = await dealStream(ctx, deal);
+      const row = streamId && (await ctx.db.query("recordRows").withIndex("by_orgId_streamId", (q) => q.eq("orgId", orgId).eq("streamId", streamId)).first());
+      return Boolean(row && row.meta.ownerId?.factId);
+    };
+    /** Deals whose stream has an owner after this run, so the next run passes over them. */
+    let seeded = 0;
+    let deferred = 0;
+    for (const deal of page.page) {
+      if (!deal.primaryRepId || deal.archivedAt !== undefined) continue;
+      if (await heldOwner(deal)) continue;
+      const { result } = await saveDealValues(ctx, deal, { kind: "csv", ref: `import:deal-owner:${deal._id}`, actorId: "backfill", validFrom: SEEDED_AT }, { ownerId: deal.primaryRepId }, { deferMirror: true });
+      if (result.status === "deferred") deferred++;
+      // `unchanged` counts too: converting the deal's history can bring the owner an earlier deferred run left in it.
+      else if (await heldOwner(deal)) seeded++;
+    }
+    // Deferred with no other deal seeded: a history too large to convert, which running again would not change.
+    if (deferred && seeded) await ctx.scheduler.runAfter(0, internal.deals.seedOwners, { orgId, ...(cursor ? { cursor } : {}) });
+    else if (!page.isDone) await ctx.scheduler.runAfter(0, internal.deals.seedOwners, { orgId, cursor: page.continueCursor });
+    else {
+      await ctx.db.patch(orgId, { dealOwnersSeededAt: Date.now() });
+      await ctx.scheduler.runAfter(0, internal.objects.wakeHeldWrites, { orgId, drain: true });
+    }
+    return null;
   },
 });
 

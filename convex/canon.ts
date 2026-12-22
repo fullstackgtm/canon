@@ -325,11 +325,13 @@ export async function crmPartyTakenValues(ctx: MutationCtx, object: PartyObject,
   return crmGroupValues(partyStores(ctx), entityId, `${provider}:${object}:${crmId}`, values, object);
 }
 
-/** Archive or restore a deal as `userId` (see lib/canon/dealLedger.ts writeDealLifecycle). */
-export async function saveDealLifecycle(ctx: MutationCtx, deal: Doc<"deals">, op: "delete" | "restore", userId: Id<"users">, expectedVersion?: number) {
-  const streamId = await dealEntity(ctx, deal, { kind: "user", userId });
+/** Archive or restore a deal, by a person or by the CRM that no longer has it (see lib/canon/dealLedger.ts writeDealLifecycle). */
+export async function saveDealLifecycle(
+  ctx: MutationCtx, deal: Doc<"deals">, op: "delete" | "restore", by: { userId: Id<"users"> } | { provider: "hubspot"; crmId: string }, expectedVersion?: number,
+) {
+  const streamId = await dealEntity(ctx, deal, "userId" in by ? { kind: "user", userId: by.userId } : { kind: by.provider, crmId: by.crmId });
   return writeDealLifecycle(dealStores(ctx), {
-    orgId: deal.orgId, def: await dealDef(ctx, deal.orgId), dealId: deal._id, streamId, op, userId, now: Date.now(), ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+    orgId: deal.orgId, def: await dealDef(ctx, deal.orgId), dealId: deal._id, streamId, op, by, now: Date.now(), ...(expectedVersion !== undefined ? { expectedVersion } : {}),
   });
 }
 
