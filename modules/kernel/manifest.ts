@@ -332,6 +332,7 @@ export const CANON_FIELDS = {
   activities: ["kind", "activityKind", "source", "href", "at", "date", "ownerId", "dealId", "companyId", "personId", "subject", "status", "dueDate", "direction", "outcome", "durationSeconds", "text", "transcript", "insights"],
   /** A person's touches from their observations: email, LinkedIn, deal room visits and cold-email replies, never their text. */
   observations: ["personId", "at", "channel", "event", "direction"],
+  offerings: ["name", "summary", "category", "website", "pricingModel", "startingPrice", "billingPeriod", "competitors", "first", "archived", "path"],
   audiences: ["name", "size", "shared", "createdBy"],
   /**
    * Canon's recorded calls and meetings (docs/modules.md, "Calls"). `transcript` grants `calls.transcript`, one call's
@@ -433,6 +434,7 @@ export const CANON_READS = {
   "observations.forPeople": { object: "observations", args: { people: "string[]", since: "number", until: "number", types: "string[]" }, optional: ["since", "until", "types"] },
   "activities.forDeals": { object: "activities", args: { ids: "string[]", since: "number" }, optional: ["since"] },
   "activities.forCompanies": { object: "activities", args: { ids: "string[]", since: "number" }, optional: ["since"] },
+  "offerings.all": { object: "offerings", args: { includeArchived: "boolean" }, optional: ["includeArchived"], stability: "preview", since: "2026-12-21" },
   "audiences.all": { object: "audiences", args: {} },
   /** One record: a frozen copy of the audience's members now, as `{ id, createdAt, audience, count, pages }`. */
   "audiences.snapshot": { object: "audiences", args: { audience: "string" } },

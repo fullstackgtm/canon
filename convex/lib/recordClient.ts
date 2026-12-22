@@ -50,6 +50,7 @@ import type {
 import { editRequestKey, RECORDS_EDIT_FIELDS, reusedEditKeyMessage } from "./recordContract.ts";
 import type { AnnotateRecord, AnnotateResponse, FacetDimension, FacetGroup, FacetsRequest, FacetsResponse } from "./recordContract.ts";
 import { NONE, regionOf, sizeBandOf } from "../../modules/kernel/dimensions.ts";
+import { SENIORITY, classifyTitle } from "../../modules/kernel/titles.ts";
 import { industryFilterKeys, industryKey, industryWeight } from "../../modules/kernel/industries.ts";
 import { indexObjectDef, resolveObjectDef, STANDARD_OBJECTS, type ObjectDef } from "./objects/registry.ts";
 import {
@@ -592,7 +593,10 @@ export function createFakeRecordClient(opts: {
           const x = lower(a[sort.field]), y = lower(b[sort.field]);
           return Number(!x) - Number(!y) || (sort.descending ? -1 : 1) * (x < y ? -1 : x > y ? 1 : 0) || a.id.localeCompare(b.id);
         });
-      return pageOf(rows, req.cursor, req.limit);
+      if (!req.levels) return pageOf(rows, req.cursor, req.limit);
+      const levels: Record<string, number> = {};
+      for (const c of rows) { const level = classifyTitle(SENIORITY, c.title) ?? NONE; levels[level] = (levels[level] ?? 0) + 1; }
+      return { ...pageOf(rows, req.cursor, req.limit), levels };
     },
     async get(ws, id) {
       const account = await store.getAccount(ws, id);
@@ -1048,7 +1052,9 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
     },
     listContacts: async (ws, req) => {
       if ((req.column || req.sort) && !atLeastVersion(await contractVersion(), "1.59.0")) throw new Error("Contact column filters and sorting need record service 1.59.0 or newer.");
-      return (await call<ContactsListResponse>(`${w(ws)}/contacts/list`, ws, req))!;
+      // An older service refuses or ignores the counts: the list then comes without them.
+      const { levels, ...plain } = req;
+      return (await call<ContactsListResponse>(`${w(ws)}/contacts/list`, ws, levels && atLeastVersion(await contractVersion(), "1.65.0") ? req : plain))!;
     },
     get: async (ws, id) => {
       const r = await call<GetResponse>(`${w(ws)}/accounts/get`, ws, { id }, true);

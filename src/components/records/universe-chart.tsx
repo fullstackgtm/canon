@@ -55,7 +55,7 @@ function spin(id: string, salt = 0): number {
   return ((h >>> 0) % 10_000) / 10_000;
 }
 
-export function UniverseChart({ object, view, title, note, points = [], bins, lanes: laneBins = [], rings, axis, time, pickLane, extra }: {
+export function UniverseChart({ object, view, title, note, points = [], bins, counts: ringCounts = [], noun = "records", lanes: laneBins = [], rings, axis, time, pickLane, extra }: {
   object: "account" | "contact" | "deal";
   view: UniverseView;
   /** The chart's name, shown as its tab beside `extra`. */
@@ -65,6 +65,10 @@ export function UniverseChart({ object, view, title, note, points = [], bins, la
   points?: UniversePoint[];
   /** Fit only: the whole filtered list as cells; `points` is then ignored. */
   bins?: FitBins;
+  /** Orbit only: how many records of the whole filtered list are on each ring. */
+  counts?: number[];
+  /** What `counts` counts, for tooltips ("people"). */
+  noun?: string;
   /** Going cold only: the whole filtered list as cells, one bubble each. */
   lanes?: LaneBin[];
   rings: UniverseRing[];
@@ -107,6 +111,7 @@ export function UniverseChart({ object, view, title, note, points = [], bins, la
   const router = useRouter();
   const open = (id: string) => (inspection ? inspection.open({ object, id }) : router.push(recordHref(object, id)));
   const counts = rings.map((_, i) => bins && view === "fit" ? bins.bins.reduce((n, b) => n + (b.rings[i] ?? 0), 0)
+    : view === "orbit" ? ringCounts[i] ?? 0
     : view === "cold" ? laneBins.reduce((n, c) => n + (c.ring === i ? c.count : 0), 0) : points.filter((p) => p.ring === i).length);
   // Only rings that hold a record get a lane, so a long pipeline with a few deals stays readable.
   const lanes = counts.flatMap((count, ring) => count > 0 ? [{ ring, count }] : []);
@@ -149,7 +154,7 @@ export function UniverseChart({ object, view, title, note, points = [], bins, la
             {/* Its own stacking context: the lanes' names sit above the bubbles, never above the page's pinned footer. */}
             <div ref={box} className="relative isolate w-full" style={{ height: view === "cold" ? coldLayout(width, lanes.length).height : HEIGHT }}>
               {width > 0 && (
-                view === "orbit" ? <Orbit {...{ points, rings, width, open }} />
+                view === "orbit" ? <Orbit {...{ counts, rings, width, noun }} />
                 : view === "fit" ? <Fit {...{ points, bins, rings, width, open, axis: axis ?? { label: "Heat", corners: ["Hot, poor fit", "Work now", "Let go", "Wake up"] } }} />
                 : <Cold {...{ cells: laneBins, rings, lanes, width, pickLane, time: time ?? { mode: "since", label: "last touch" } }} />
               )}
@@ -179,20 +184,36 @@ function Dot({ p, x, y, r, color, open, opacity = 0.85, title }: { p: UniversePo
 
 function pct(v?: number) { return v === undefined ? "–" : String(Math.round(v * 100)); }
 
-function Orbit({ points, rings, width, open }: DrawProps) {
+/** About the most dots Orbit draws (rounding up can add one per ring); past that a dot stands for several records. */
+const ORBIT_DOTS = 400;
+
+function Orbit({ counts, rings, width, noun }: { counts: number[]; rings: UniverseRing[]; width: number; noun: string }) {
   const cx = width / 2, cy = HEIGHT / 2, R = Math.min(width, HEIGHT) / 2 - 8;
   const band = (R - 18) / Math.max(rings.length, 1);
+  const each = Math.ceil(counts.reduce((n, c) => n + c, 0) / ORBIT_DOTS);
   return (
-    <svg width={width} height={HEIGHT} className="absolute inset-0" role="img" aria-label="Orbit: closest records in the centre">
-      {rings.map((_, i) => <circle key={i} cx={cx} cy={cy} r={18 + band * (i + 1)} fill="none" stroke="var(--border)" />)}
-      {points.map((p) => {
-        const a = spin(p.id) * Math.PI * 2, rad = 18 + band * (p.ring + 0.15 + 0.7 * spin(p.id, 7));
-        return <Dot key={p.id} p={p} x={cx + Math.cos(a) * rad} y={cy + Math.sin(a) * rad} r={radius(p, 0.8)} color={rings[p.ring]?.color ?? "var(--muted-foreground)"}
-          opacity={p.fit === undefined ? 0.8 : 0.3 + 0.7 * p.fit} open={open} title={`${p.name} · ${rings[p.ring]?.label ?? ""}${p.fit === undefined ? "" : ` · fit ${pct(p.fit)}`}${p.detail ? ` · ${p.detail}` : ""}`} />;
-      })}
-      <circle cx={cx} cy={cy} r={12} fill="var(--foreground)" />
-      <text x={cx} y={cy + 3.5} textAnchor="middle" fontSize={10} fontWeight={700} fill="var(--background)">You</text>
-    </svg>
+    <>
+      <svg width={width} height={HEIGHT} className="absolute inset-0" role="img"
+        aria-label={`Orbit, centre outward: ${rings.map((r, i) => `${r.label} ${(counts[i] ?? 0).toLocaleString()}`).join(", ")}`}>
+        {rings.map((r, i) => {
+          const count = counts[i] ?? 0;
+          return (
+            <g key={r.label}>
+              <title>{`${r.label} · ${count.toLocaleString()} ${noun}`}</title>
+              <circle cx={cx} cy={cy} r={18 + band * (i + 1)} fill="none" stroke="var(--border)" />
+              {/* A ring holding anyone shows at least one dot. */}
+              {Array.from({ length: Math.ceil(count / Math.max(each, 1)) }, (_, n) => {
+                const a = spin(`${i}:${n}`) * Math.PI * 2, rad = 18 + band * (i + 0.15 + 0.7 * spin(`${i}:${n}`, 7));
+                return <circle key={n} cx={cx + Math.cos(a) * rad} cy={cy + Math.sin(a) * rad} r={3.5} fill={r.color} opacity={0.8} />;
+              })}
+            </g>
+          );
+        })}
+        <circle cx={cx} cy={cy} r={12} fill="var(--foreground)" />
+        <text x={cx} y={cy + 3.5} textAnchor="middle" fontSize={10} fontWeight={700} fill="var(--background)">You</text>
+      </svg>
+      {each > 1 && <p className="absolute bottom-0 right-0 text-xs text-muted-foreground">Each dot is about {each.toLocaleString()} {noun}</p>}
+    </>
   );
 }
 

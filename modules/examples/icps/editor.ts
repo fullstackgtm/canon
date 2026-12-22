@@ -57,7 +57,7 @@ const pathId = (p: ClausePath) => `${p.has === undefined ? "own" : `has${p.has}`
 const addId = (a: Addable) => `${a.where.newHas ? `new${a.where.newHas.neg ? "Not" : "Has"}` : a.where.has !== undefined ? `has${a.where.has}` : "own"}-${a.clause.neg ? "not-" : ""}${a.clause.key === "field" ? `field-${a.clause.slug}` : a.clause.key}`;
 export function editorValue(kind: NodeKind, text: string, fields: readonly AiField[], data: Record<string, unknown>): RecordEditorValue {
   const parsed = parseQuery(text, kind);
-  const labels = { pointOfView: ["We believe", "What surprises them about their own problem"], offer: ["We'll offer", "One free thing a first email can send"], role: ["Role", "Champion, economic buyer…"] };
+  const labels = { pointOfView: ["We believe", "What surprises them about their own problem"], offer: ["First-touch offer", "One free thing a first email can send"], role: ["Role", "Champion, economic buyer…"] };
   const keys = kind === "icp" ? ["pointOfView", "offer"] as const : kind === "segment" ? ["pointOfView"] as const : ["offer", "role"] as const;
   return {
     parts: parsed.errors.length ? ["Some saved conditions need review."] : sentence(kind, parsed.query, fields).map((p) => typeof p === "string" ? p : { id: pathId(p.path), text: p.text, negative: p.clause.neg || (p.path.has !== undefined && parsed.query.has[p.path.has].neg), control: control(p.clause, fields) }),

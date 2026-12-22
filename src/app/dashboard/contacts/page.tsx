@@ -28,7 +28,7 @@ import { CsvImport } from "@/components/records/csv-import";
 import { useListPageBlocks } from "@/components/records/list-page-blocks";
 import { RecordLink, RecordQuickView, useRecordsSaved } from "@/components/records/record-context";
 import { UniverseChart } from "@/components/records/universe-chart";
-import { seniorityRank } from "../../../../convex/lib/committee";
+import { countsByRank } from "../../../../convex/lib/committee";
 
 /**
  * Orbit rings, centre outward: how senior a title reads (lib/committee.ts). Titles arrive with the first import, so a
@@ -142,6 +142,8 @@ function ContactsView() {
   const shownRows = useMemo(() => liveRows?.map((row) => withPendingFlat(row, pending)) ?? null, [liveRows, pending]);
   const [names, setNames] = useState<Record<string, string>>({});
   const [total, setTotal] = useState(0);
+  // Everyone the search matches by seniority, counted by the record service with the list; null while unknown or hidden.
+  const [levels, setLevels] = useState<Record<string, number> | null>(null);
   const [read, setRead] = useState<{ kind: "loading" } | { kind: "ready" } | { kind: "failed"; message: string }>({ kind: "loading" });
   const [loadingMore, setLoadingMore] = useState(false);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -191,7 +193,7 @@ function ContactsView() {
     if (!quiet) setRead({ kind: "loading" });
     let shown: ContactRow[] | null = null;
     await viewer.run(
-      client => client.action(api.records.listContacts, { ...request, limit: inPlace ? refreshLimit(loaded.current?.length ?? 0) : 50 }),
+      client => client.action(api.records.listContacts, { ...request, levels: true, limit: inPlace ? refreshLimit(loaded.current?.length ?? 0) : 50 }),
       page => {
         if (id !== requestId.current) return;
         loadedFor.current = searchKey;
@@ -201,6 +203,7 @@ function ContactsView() {
         setRows(next.rows);
         setNames((current) => (inPlace ? { ...current, ...page.accountNames } : page.accountNames));
         setTotal(page.total);
+        setLevels(page.levels ?? null);
         setCursor(next.cursor);
         setRead({ kind: "ready" });
         shown = next.rows;
@@ -224,7 +227,7 @@ function ContactsView() {
   useEffect(() => { refreshList(false); return cancelRequests; }, [searchKey, cancelRequests]);
   // A person's edit in a quick view arrives when its save starts, in flight, and again when the save answers: shown at
   // once. A confirmed edit the list can show from its values needs no re-read before the projector has it; one that
-  // changes what the server lists (a company, an owner, a searched field) is read again quietly, the edit holding meanwhile.
+  // changes what the server lists or counts (a company, an owner, a searched field, a title) is read again quietly, the edit holding meanwhile.
   // Such a read can come before the record service has the save, so the row stays where the search no longer finds it:
   // the list reads again until the register has the saved version or drops the row (pending-edits.ts Reread).
   const [rereads, setRereads] = useState<Reread[]>([]);
@@ -238,8 +241,10 @@ function ContactsView() {
     const at = performance.now();
     setPending((p) => takeSaved(p, mine, "contact", at));
     setAdopted((a) => adoptStreams(a, mine, "contact"));
-    if (needsReread(mine, { searching: Boolean(q || request.column || request.sort) })) {
-      setRereads((r) => addRereads(r, mine, at));
+    // The seniority counts cover people past the loaded rows, so a title is read again until the register has it.
+    const retitled = (e: (typeof mine)[number]) => "title" in e.values;
+    if (mine.some(retitled) || needsReread(mine, { searching: Boolean(q || request.column || request.sort) })) {
+      setRereads((r) => addRereads(r, mine, at, retitled));
       // A save this read already shows needs no second one.
       void load(true, true, (rows) => {
         setRereads((r) => settleRereads(r, (rid) => { const row = rows.find((x) => x.id === rid); return row && { version: row.ledgerVersion ?? 0 }; }));
@@ -298,6 +303,8 @@ function ContactsView() {
     });
   }
 
+  const byRank = levels && countsByRank(levels);
+
   return (
     <ViewFrame title={plural} actions={[
       { id: "people-refresh", label: "Refresh", onClick: () => void load(true), disabled: read.kind === "loading" },
@@ -332,14 +339,13 @@ function ContactsView() {
       {((controls.field && !field) || (controls.sort && !sort)) && (
         <p className="mb-2 text-xs text-muted-foreground">Account and AI columns filter and sort loaded contacts only. Load more to include more people.</p>
       )}
-      {listBlocks.chart(!changing && rows?.length && (aiFields.length === 0 || answers !== undefined) ? <UniverseChart
+      {listBlocks.chart(!changing && rows?.length && byRank ? <UniverseChart
         object="contact"
         view="orbit"
         title="People by seniority"
         rings={SENIORITY_RINGS.map((r) => r.ring)}
-        points={visibleRows.map((c) => ({
-          id: c.id, name: c.fullName, ring: Math.max(0, SENIORITY_RINGS.findIndex((r) => r.rank === seniorityRank(c.title))), detail: c.title,
-        }))}
+        counts={SENIORITY_RINGS.map((r) => byRank[r.rank] ?? 0)}
+        noun={plural.toLowerCase()}
       /> : null)}
       {changing || rows === null || (aiFields.length > 0 && answers === undefined) ? (
         read.kind === "failed" ? null : <LoadingRows />

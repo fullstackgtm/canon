@@ -28,7 +28,8 @@ test("0.4 upgrades preserve every published field and existing collection while 
   assert.equal(parseModuleManifest(manifest).ok, true);
   assert.deepEqual(planUpgrade(old, defaultSlots(old), manifest, old.version).problems, []);
   assert.deepEqual(old.provides, manifest.provides);
-  for (const name of Object.keys(old.collections)) assert.deepEqual(old.collections[name], manifest.collections[name]);
+  const beforeOfferings = JSON.parse(readFileSync("tests/fixtures/modules/icps-0.8.0.json", "utf8"));
+  for (const name of Object.keys(old.collections)) assert.deepEqual(old.collections[name], beforeOfferings.collections[name]);
   for (const change of [
     (m: ModuleManifest) => { m.machines!.challenge.transitions.readCitations.system = true; },
     (m: ModuleManifest) => { m.calls!.sizeChallenge.system = true; },

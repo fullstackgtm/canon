@@ -11,6 +11,8 @@ let now = 0;
 class Clock extends Date { constructor(...a: unknown[]) { super(...((a.length ? a : [now]) as [number])); } static now() { return now; } }
 const ADMIN = { _id: "users:ada", orgId: "organizations:org", role: "admin", name: "Ada", email: "a@x", isActive: true };
 const M = loadConvex(["deals.ts", "objects.ts", "dealHistory.ts", "lib/modules/canonReads.ts", "permissions.ts"], {
+  // Exercise row visibility even though today's offering registry has no owner field.
+  "lib/access.ts": (real) => ({ ...real, hasOwnerField: (object: string) => object === "offering" || (real.hasOwnerField as (name: string) => boolean)(object) }),
   "lib.ts": (real) => ({ ...real, getCurrentUser: async () => ADMIN, requireUser: async () => ADMIN }),
 }, { Date: Clock });
 const reads = M["lib/modules/canonReads.ts"] as unknown as { canonRead: (...a: unknown[]) => Promise<Array<Record<string, unknown>>> };
@@ -117,4 +119,26 @@ test("module audience sizes hide system summaries from narrowed readers", async 
   const full = accessOf({ userId: ADMIN._id, role: "rep" });
   const rows = await reads.canonRead({ db }, ADMIN.orgId, full, { reads: { audiences: ["name", "size"] } }, "audiences.all", {}, 10);
   assert.equal(rows[0].size, 23);
+});
+
+test("offerings respect workspace, visibility and field grants without replacing a hidden first offering", async () => {
+  const { accessOf } = await import("../convex/lib/access.ts");
+  const orgId = ADMIN.orgId;
+  const row = (id: string, status = "active", org = orgId) => ({
+    _id: id, orgId: org, streamId: id, object: "offering", createdAt: 10, lifecycle: { status },
+    values: { name: id, ownerId: id === "first" ? "another" : ADMIN._id, active: false, startingPrice: 100, competitors: "Private", summary: "Summary" },
+  });
+  const db = memoryDb({ recordRows: [row("foreign", "active", "other"), row("old", "deleted"), row("first"), row("second"), row("gone", "erased")] });
+  const grant = { reads: { offerings: ["name", "startingPrice", "summary", "first", "archived", "path"] } };
+  const role = (read: boolean) => accessOf({ userId: ADMIN._id, role: "rep", rules: [{ object: "offering", read, fields: [{ apiName: "startingPrice", level: "hidden" }] }] });
+  const list = (read: boolean, includeArchived = false, limit = 3) => reads.canonRead({ db }, orgId, role(read), grant, "offerings.all", { includeArchived }, limit);
+  assert.equal((await list(false, true)).length, 0);
+  assert.deepEqual(structuredClone(await list(true)), ["first", "second"].map((id) => ({
+    id, createdAt: 10, name: id, summary: "Summary", first: id === "first", archived: false, path: `/dashboard/records/offering/${id}`,
+  })));
+  assert.deepEqual(structuredClone((await list(true, true))[0]), { id: "old", createdAt: 10, name: "old", archived: true });
+  await assert.rejects(list(true, true, 2));
+  const own = accessOf({ userId: ADMIN._id, role: "rep", rules: [{ object: "offering", visibility: "own" }] });
+  const rows = await reads.canonRead({ db }, orgId, own, grant, "offerings.all", {}, 1);
+  assert.deepEqual(Array.from(rows, (r) => [r.id, r.first]), [["second", false]]);
 });

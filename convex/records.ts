@@ -591,6 +591,8 @@ export const listContacts = action({
     q: v.optional(v.string()),
     cursor: v.optional(v.string()),
     limit: v.optional(v.number()),
+    /** Also count everyone the filters match by seniority, for the People chart. Absent when the caller's role hides titles. */
+    levels: v.optional(v.boolean()),
   },
   handler: async (ctx, args): Promise<ContactsListResponse & { accountNames: Record<string, string> }> => {
     const caller = await requireCaller(ctx, { read: true });
@@ -600,6 +602,7 @@ export const listContacts = action({
       column: args.column, sort: args.sort,
       cursor: args.cursor,
       limit: Math.min(args.limit ?? 50, 200),
+      ...(args.levels ? { levels: true } : {}),
     });
     // Resolve employer names for the visible page only.
     const accountNames = await accountNamesFor(client, caller.orgId, page.rows.map((r) => r.accountId));

@@ -196,9 +196,12 @@ export const ContactsListRequest = z.object({
   }).optional(),
   cursor: z.string().optional(),
   limit: z.number().int().positive().max(200).optional(),
+  /** Service 1.65.0+: also count every match by the seniority its title names. */
+  levels: z.boolean().optional(),
 });
 export type ContactsListRequest = z.infer<typeof ContactsListRequest>;
-export type ContactsListResponse = { rows: ContactRow[]; nextCursor: string | null; total: number };
+/** `levels`: contacts per seniority key (staging.ts seniorityOf), when asked for and the caller sees titles. */
+export type ContactsListResponse = { rows: ContactRow[]; nextCursor: string | null; total: number; levels?: Record<string, number> };
 
 export const UpsertAccountsRequest = z.object({
   records: z.array(AccountInput),

@@ -365,6 +365,12 @@ test("a reload that already shows a save retires its re-read before it is due, a
   assert.deepEqual(left.map((r) => r.id), ["acc_2"]);
   // A row the reload no longer lists left the filter: nothing to read again for it.
   assert.deepEqual(settleRereads(rereads, () => undefined), []);
+  // A save that changes a count is not settled by a page that does not list its row, and a later save keeps that.
+  const counted = addRereads(addRereads([], [{ id: "con_9", version: 2 }], 0, () => true), [{ id: "con_9", version: 3 }], 0);
+  assert.equal(settleRereads(counted, () => undefined), counted);
+  assert.equal(afterReread(counted, () => undefined, REREAD_FIRST_MS).length, 1);
+  assert.deepEqual(settleRereads(counted, () => ({ version: 3 })), []);
+  assert.deepEqual(afterReread(counted, () => undefined, PENDING_MAX_MS), []);
   // A reload that shows none of them leaves the same array, so the list does not render again for nothing.
   assert.equal(settleRereads(rereads, () => ({ version: 0 })), rereads);
 });

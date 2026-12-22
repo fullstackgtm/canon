@@ -72,6 +72,10 @@ export function readProblems(manifest: ModuleManifest, call: string, reads: Read
     rows.forEach((row, i) => {
       if (row === null || typeof row !== "object") return void problems.push(`${at}[${i}] is not a record`);
       for (const k of Object.keys(row)) if (!allowed.has(k)) problems.push(`${at}[${i}].${k}: reads.${object} doesn't grant ${k}`);
+      if (r.canon === "offerings.all" && row.archived === true) {
+        if (r.args?.includeArchived === undefined || r.args.includeArchived === false) problems.push(`${at} excludes archived offerings`);
+        for (const k of Object.keys(row)) if (!["id", "createdAt", "name", "archived"].includes(k)) problems.push(`${at}[${i}].${k} is unavailable on archived offerings`);
+      }
       if ("next" in row && i !== rows.length - 1) problems.push(`${at}[${i}].next: only a page's last row carries next`);
     });
   }

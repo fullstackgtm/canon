@@ -490,6 +490,11 @@ describe("record service API", () => {
     assert.equal((await ws.post("contacts/list", { sort, limit: 1 })).json.rows[0].fullName, "Ada");
     const filter = { scope: { field: "ownerId", owners: [], unowned: false } };
     assert.equal((await ws.post("contacts/list", { column, filter, sort })).json.total, 0);
+    // Seniority counts cover every match, not the page, and only what the filters and scope admit.
+    assert.equal(first.levels, undefined);
+    assert.deepEqual((await ws.post("contacts/list", { levels: true, limit: 1 })).json.levels, { director: 1, __none__: 50 });
+    assert.deepEqual((await ws.post("contacts/list", { levels: true, column })).json.levels, { director: 1 });
+    assert.deepEqual((await ws.post("contacts/list", { levels: true, filter })).json.levels, {});
   });
 
   it("edit is idempotent, versions, writes history, and shows in the 360 view", async () => {
