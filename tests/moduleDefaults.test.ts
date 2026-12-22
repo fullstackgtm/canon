@@ -188,7 +188,7 @@ test("Dialer defaults into its Activity slot, preserves opt-outs and automatical
 
   const previous = structuredClone(dialer);
   previous.version = "0.3.0";
-  delete previous.uses;
+  delete previous.needs;
   delete previous.calls.loadCallTasks;
   const header = previous.pages[0].body[0];
   header.actions = header.actions.filter((action: { call?: string }) => action.call !== "loadCallTasks");
@@ -199,10 +199,10 @@ test("Dialer defaults into its Activity slot, preserves opt-outs and automatical
   shipped.MODULE_EXAMPLES.dialer = catalog.dialer;
   await upgrades.run("sweep"); await upgrades.drain();
   const installed = (await upgrades.rows("modulePackages")).find((p) => p.orgId === "org")!;
-  assert.equal(installed.version, "0.4.0");
+  assert.equal(installed.version, "0.5.0");
   assert.ok(installed.autoUpgrade.newReads.length > 0);
   assert.deepEqual(visibleSections([], await upgrades.run("list") as never).flatMap((s) => s.items.filter((i) => i.id === "dialer").map((i) => [s.label, i.label, i.href])), expected);
-  assert.equal((await upgrades.rows("modulePackages")).find((p) => p.orgId === "org")!.version, "0.4.0");
+  assert.equal((await upgrades.rows("modulePackages")).find((p) => p.orgId === "org")!.version, "0.5.0");
 });
 
 test("default server bundles seed once per workspace, including workspace creation and an install race", async () => {

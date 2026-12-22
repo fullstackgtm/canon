@@ -63,6 +63,7 @@ export const ARCHIVE_TABLES = {
   githubRecipeConnections: local("an installation of this deployment's GitHub App; the other deployment connects its own"),
   githubRecipeSetupStates: local(),
   moduleInterfaceOwners: data("by_orgId_and_moduleId"),
+  moduleInterfaceChoices: data("by_orgId_and_interface"),
   // A private module's bundle must never leave in an archive; no module's code installs from one.
   modulePackages: withCode("by_orgId_and_moduleId"),
   moduleActivityHeads: local(),

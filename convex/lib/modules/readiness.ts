@@ -1,3 +1,4 @@
+import { interfaceOf } from "../../../modules/kernel/interfaces";
 import type { ModuleManifest } from "../../../modules/kernel/manifest";
 import { ACTIVITY_OBJECT } from "../../../modules/kernel/reportLanguage";
 
@@ -60,7 +61,7 @@ const sentenceCase = (name: string) => name.charAt(0).toUpperCase() + name.slice
 const words = (id: string) => id.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[-_]/g, " ");
 
 export function scoreReadiness(
-  manifest: Pick<ModuleManifest, "reads" | "uses" | "feeds">,
+  manifest: Pick<ModuleManifest, "reads" | "uses" | "needs" | "feeds">,
   data: Partial<Record<DataSource, DataCoverage>>,
   enabled: ReadonlySet<string>,
   received: ReadonlySet<string>,
@@ -71,6 +72,10 @@ export function scoreReadiness(
     const label = titles.get(source) ?? sentenceCase(words(source.split("/").at(-1) ?? source));
     const count = Number(enabled.has(source));
     entries.push({ row: { source, label, count, ok: count === 1, kind: "module" }, score: count, blocker: `Needs the ${label} module` });
+  }
+  for (const name of manifest.needs ?? []) {
+    const label = interfaceOf(name).label, count = Number(enabled.has(name));
+    entries.push({ row: { source: name, label, count, ok: count === 1, kind: "module" }, score: count, blocker: `Needs a module that provides ${label.toLowerCase()}` });
   }
   for (const [source, spec] of Object.entries(manifest.feeds ?? {})) {
     const name = FEED_NAMES[source] ?? words(source);

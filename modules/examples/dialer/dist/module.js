@@ -26,16 +26,18 @@ var calls = {
     return { intents, value: { count: snap.count } };
   },
   loadCallTasks(ctx, reads) {
-    const tasks = reads.tasks;
-    if (!Array.isArray(tasks)) {
+    const read = reads.tasks;
+    if (!Array.isArray(read)) {
       const reasons = {
-        not_installed: "Sequences is not installed.",
-        off: "Sequences is turned off.",
-        not_provided: "This version of Sequences does not provide call tasks. Upgrade Sequences to 0.6 or later."
+        not_installed: "No installed module provides call tasks. Install or update one that does, such as Sequences 0.6 or later.",
+        off: "The module that provides call tasks is turned off.",
+        not_provided: "The module chosen for call tasks does not provide them. An admin can choose another on Customization."
       };
-      return { value: { loaded: false, message: `${reasons[tasks.missing]} Your queue is unchanged.` } };
+      return { value: { loaded: false, message: `${reasons[read.missing]} Your queue is unchanged.` } };
     }
-    if (!tasks.length) return { value: { loaded: false, message: "No open call tasks are due through today UTC. Your queue is unchanged." } };
+    const cutoffDay = new Date(ctx.now).toISOString().slice(0, 10);
+    const tasks = read.filter((t) => t.data.dueDay <= cutoffDay);
+    if (!tasks.length) return { value: { loaded: false, message: `No open call tasks are due through today UTC.${read.length === 500 ? " Only the first 500 tasks were read." : ""} Your queue is unchanged.` } };
     const people = new Map(reads.people.map((p) => [p.id, p]));
     const grouped = /* @__PURE__ */ new Map();
     let withoutPhone = 0, unavailable = 0;
@@ -54,8 +56,7 @@ var calls = {
       grouped.set(person.id, item);
     }
     const duplicateTasks = tasks.length - unavailable - withoutPhone - grouped.size;
-    const cutoffDay = new Date(ctx.now).toISOString().slice(0, 10);
-    const summary = `${tasks.length} due tasks read, ${grouped.size} distinct people with a dialable phone, ${withoutPhone} tasks without a dialable phone, ${unavailable} tasks with unavailable people, ${duplicateTasks} repeated tasks for queued people. First 500 tasks only, due through ${cutoffDay} UTC.${tasks.length === 500 ? " More due tasks may exist." : ""}`;
+    const summary = `${tasks.length} due tasks read, ${grouped.size} distinct people with a dialable phone, ${withoutPhone} tasks without a dialable phone, ${unavailable} tasks with unavailable people, ${duplicateTasks} repeated tasks for queued people. First 500 tasks only, due through ${cutoffDay} UTC.${read.length === 500 ? " More due tasks may exist." : ""}`;
     if (!grouped.size) return { value: { loaded: false, message: `${summary} Your queue is unchanged.` } };
     const rep = ctx.caller.userId;
     const queue = reads.queue;

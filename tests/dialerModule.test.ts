@@ -58,6 +58,9 @@ test("due task loads preserve the existing queue when the provider or dialable p
     assert.deepEqual(out.intents ?? [], []);
     assert.equal((out.value as { loaded: boolean }).loaded, false);
   }
+  // The interface carries each task's day, so a provider may list ones that aren't due yet.
+  const early = await calls.loadCallTasks(rep, { tasks: [task("future", "con_a", "2999-01-01")], people: [{ id: "con_a", phone: "+442079460013" }], queue: null, items: [] });
+  assert.deepEqual([early.intents ?? [], (early.value as { loaded: boolean }).loaded], [[], false]);
 });
 
 test("due tasks use current people once in stable due order and fence queue replacement and requeue", async () => {
@@ -105,15 +108,15 @@ test("Dialer task reads require normal upgrade consent and keep audience and per
   const parsed = parseModuleManifest(raw);
   assert.ok(parsed.ok, JSON.stringify(parsed));
   const from = structuredClone(parsed.manifest);
-  delete from.uses;
+  delete from.needs;
   from.version = "0.3.0";
   const upgrade = planUpgrade(from, defaultSlots(from), parsed.manifest);
-  assert.deepEqual(upgrade.newReads, ["uses @canon/sequences callTasks.v1"]);
+  assert.deepEqual(upgrade.newReads, ["needs callTasks.v1"]);
   assert.deepEqual(upgrade.problems, []);
   assert.deepEqual(parsed.manifest.reads?.people, ["name", "phone"]);
   assert.equal(parsed.manifest.calls?.loadCallTasks.system, undefined);
   assert.equal(parsed.manifest.calls?.loadCallTasks.agent, "allowed");
-  assert.deepEqual(parsed.manifest.calls?.loadCallTasks.reads.tasks, { module: "@canon/sequences", provide: "callTasks.v1", limit: 500 });
+  assert.deepEqual(parsed.manifest.calls?.loadCallTasks.reads.tasks, { interface: "callTasks.v1", limit: 500 });
   const audienceRead = parsed.manifest.calls?.load.reads.snapshot;
   assert.equal(audienceRead && "canon" in audienceRead ? audienceRead.canon : null, "audiences.snapshot");
 });

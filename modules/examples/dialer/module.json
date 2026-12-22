@@ -2,9 +2,9 @@
   "kind": "module",
   "visibility": "open",
   "id": "@canon/dialer",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "title": "Dialer",
-  "description": "Work an audience or your due Sequences call tasks as a call queue: Canon rings your phone or this browser once, and each person you call is connected onto that line. Calls go through Canon's Telnyx numbers, with calling hours, do-not-call and recording consent checked on every dial, and each call is logged on the person's timeline.",
+  "description": "Work an audience or your due call tasks as a call queue: Canon rings your phone or this browser once, and each person you call is connected onto that line. Calls go through Canon's Telnyx numbers, with calling hours, do-not-call and recording consent checked on every dial, and each call is logged on the person's timeline.",
   "author": {
     "org": "canon"
   },
@@ -743,8 +743,7 @@
       "agent": "allowed",
       "reads": {
         "tasks": {
-          "module": "@canon/sequences",
-          "provide": "callTasks.v1",
+          "interface": "callTasks.v1",
           "limit": 500
         },
         "people": {
@@ -823,7 +822,7 @@
         {
           "c": "header",
           "title": "Dialer",
-          "subtitle": "Queue up to 500 people from an audience, or your first 500 open Sequences call tasks due through today UTC. Each visible person with a dialable phone is queued once. Sequences decides whether a call completes a task.",
+          "subtitle": "Queue up to 500 people from an audience, or your first 500 open call tasks due through today UTC. Each visible person with a dialable phone is queued once. The module the tasks come from decides whether a call completes one.",
           "actions": [
             {
               "call": "load",
@@ -975,9 +974,7 @@
       ]
     }
   ],
-  "uses": {
-    "@canon/sequences": [
-      "callTasks.v1"
-    ]
-  }
+  "needs": [
+    "callTasks.v1"
+  ]
 }

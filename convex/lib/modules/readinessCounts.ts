@@ -11,6 +11,7 @@ import { readBounded } from "../boundedRead";
 import { mayReadText } from "../conversations/intake";
 import { listColumns, listViewDef, OPS_OF } from "../objects/listSpec";
 import { ACTIVITY_TYPES, activityReportDef } from "../objects/reportSpec";
+import { resolveInterface } from "./interfaceChoices";
 import { installedModule, isEnabled } from "./packages";
 import { callReader } from "./transcripts";
 import { memberFieldsOf } from "./canonReads";
@@ -50,11 +51,15 @@ export async function workspaceReadiness(ctx: QueryCtx, orgId: Id<"organizations
   const has = (source: DataSource) => requested.some((reads) => reads[source] !== undefined);
   const fields: WorkspaceReadiness["fields"] = {};
   const data: WorkspaceReadiness["data"] = {};
+  const needed = [...new Set(manifests.flatMap((m) => m.needs ?? []))];
   const dependencies = [...new Set(manifests.flatMap((m) => Object.keys(m.uses ?? {})))];
   const feeds = [...new Set(manifests.flatMap((m) => Object.values(m.feeds ?? {}).map((spec) => spec.feed)))];
 
   const [enabled, received] = await Promise.all([
-    Promise.all(dependencies.map(async (id) => await installedModule(ctx, orgId, id) && await isEnabled(ctx, orgId, id) ? [id] : [])),
+    Promise.all([
+      ...dependencies.map(async (id) => await installedModule(ctx, orgId, id) && await isEnabled(ctx, orgId, id) ? [id] : []),
+      ...needed.map(async (name) => "missing" in await resolveInterface(ctx, orgId, name) ? [] : [name]),
+    ]),
     Promise.all(feeds.map(async (feed) => {
       const item = await ctx.db.query("feedItems").withIndex("by_orgId_and_feed_and_updatedAt", (q) => q.eq("orgId", orgId).eq("feed", feed)).first();
       return item ? [feed] : [];

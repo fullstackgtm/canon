@@ -127,6 +127,8 @@ export function planUpgrade(from: ModuleManifest, fromSlots: SlotMap, to: Module
   }
   const using = new Set(Object.entries(from.uses ?? {}).flatMap(([mod, names]) => names.map((n) => `uses ${mod} ${n}`)));
   newReads.push(...Object.entries(to.uses ?? {}).flatMap(([mod, names]) => names.map((n) => `uses ${mod} ${n}`)).filter((r) => !using.has(r)));
+  // A shared interface asks even in place of `uses` of a module that provides it: its source can now change.
+  newReads.push(...(to.needs ?? []).filter((n) => !from.needs?.includes(n)).map((n) => `needs ${n}`));
   return { slots, work, reindexed, rechecked, dropped, migrated: [...calls.keys()], newReads, problems };
 }
 

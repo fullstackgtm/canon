@@ -348,6 +348,14 @@ export default defineSchema({
     nodes: v.number(),
     at: v.number(),
   }).index("by_orgId_and_moduleId", ["orgId", "moduleId"]),
+  // An admin's choice of the module that serves a shared interface (modules/kernel/interfaces.ts), one per interface.
+  moduleInterfaceChoices: defineTable({
+    orgId: v.id("organizations"),
+    interface: v.string(),
+    moduleId: v.string(),
+    chosenBy: v.id("users"),
+    chosenAt: v.number(),
+  }).index("by_orgId_and_interface", ["orgId", "interface"]),
   modulePackages: defineTable({
     activityPublication: v.optional(v.id("moduleActivityPublications")),
     orgId: v.id("organizations"),

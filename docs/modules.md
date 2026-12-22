@@ -247,6 +247,7 @@ path, as `pages[2].body[1].rowLink`.
 | `reads` | Optional. The Canon records the module's calls read, and which fields: `{ "deals": ["amount", "closeDate", "ownerId"], "users": ["name"] }`. The install screen lists them. |
 | `facts` | Optional. The fact ledger attributes its calls read, by object: `{ "companies": { "read": ["industry", "custom.tier"] } }`. The install screen lists them. See "Facts". |
 | `provides`, `uses` | Optional. Interfaces other modules may read, and the ones it reads. See "Reading another module". |
+| `needs` | Optional. Shared interfaces it reads from whichever module provides them: `["callTasks.v1"]`. See "Shared interfaces". |
 | `proposes` | Optional. The writes to Canon's records its calls may propose, each held for a person. See "Writes to Canon records". |
 | `server`, `calls` | Optional. The server bundle's path (`dist/module.js`) and the calls it runs. See "Server code". |
 | `jobs`, `watches`, `feeds`, `schedules` | Optional. Background work Canon runs as the module's system principal. See "Jobs, watches and schedules". |
@@ -3972,7 +3973,7 @@ proposed.
 
 A module publishes what other modules may read of it, and reads theirs, as **versioned interfaces** (shared gap P9).
 In the open modules, Audiences publishes `audiences.v1` and ICPs publish `icps.v1`; Audiences reads `icps.v1`, and
-Dialer reads Sequences' `callTasks.v1`. The shape, for a module that publishes monthly tallies and one that reads them:
+Dialer reads call tasks from whichever module provides them ("Shared interfaces"). The shape, for a module that publishes monthly tallies and one that reads them:
 
 ```json
 "provides": { "tallies.v1": { "view": "tallies.forMonths", "fields": ["month", "rep", "won", "amount"] } }
@@ -4011,6 +4012,37 @@ module, Canon serves both from its own tables, installed or not, to every member
 
 The provider needn't be installed when the reader is, and either can be upgraded alone. Watching another module's
 interface for changes is not yet here (see "Not yet").
+
+### Shared interfaces
+
+`uses` names a module, so only that module can ever answer. A **shared interface** is a name the kernel defines
+(`modules/kernel/interfaces.ts`), with one contract of fields, types and arguments that several modules may provide.
+A module asks for the interface and Canon finds the provider:
+
+```json
+"needs": ["callTasks.v1"],
+"calls": { "tasks.plan": { "reads": { "tasks": { "interface": "callTasks.v1", "limit": 500 } } } }
+```
+
+| Interface | Lists | Fields |
+|---|---|---|
+| `callTasks.v1` | A person's open calls, each with the day it is due | `contact`, `dueDay`, `sequence`, and optionally `contactName` |
+
+- **Providing one** is a normal `provides` entry under that name. Install refuses one that isn't the contract: a
+  missing or optional required field, another type, a different argument, or a `one` view. It may hand over more
+  fields; a reader through `needs` gets only the contract's.
+- **Which module answers.** An admin chooses on Customization ("Where call tasks come from") once more than one
+  installed module provides it. A chosen module is the only source: if it is off or uninstalled the read is `missing`
+  with that reason, and Canon never reads another in its place. With no choice, the first installed that is on answers;
+  an upgrade, or uninstalling a module and installing it again, doesn't change which was first. Agents can't choose.
+- **Who may read one.** A call a person or an agent runs, not a job's, watch's, feed's or schedule's,
+  and not a call an agent proposes for approval. If the module that answers changes while the call runs, Canon applies
+  none of its writes and says to retry. A module can't both
+  need and provide one interface.
+- **What it may see.** The provider is read through its own scope as the same caller, as a `uses` read is.
+- **Approval.** A new `needs` in an upgrade needs approving, also when it replaces a `uses` of a module that provides
+  the interface, because the source can now change.
+- `icps.v1` and `icpNodes.v1` are not shared: exactly one source owns them. Read them with `uses`.
 
 **People queries.** An interface may say which people each of its docs names, so another module (or the
 providing module itself) can work them without rebuilding the query:
@@ -4365,8 +4397,8 @@ then Convex's stable creation order for equal dates. Each row retains its normal
 time zone. Queue eligibility compares that date with today's UTC date, as the existing Tasks overdue count does.
 Future snoozed tasks wait for that cutoff. A 500-row result may be truncated; consumers must not treat it as every task.
 
-Dialer 0.4.0 declares `uses: { "@canon/sequences": ["callTasks.v1"] }`. Existing workspaces approve the normal
-upgrade because this is a new read. **Load due call tasks** runs a public module call as the actual caller,
+Dialer 0.5.0 declares `needs: ["callTasks.v1"]` (0.4.0 used Sequences by name). Existing workspaces approve the
+upgrade because the source can now change. **Load due call tasks** runs a public module call as the actual caller,
 including when an agent prepares the queue. It reads the interface without arguments, then resolves its contacts
 through `people.byIds` with `ids: { "read": "tasks", "field": "contact" }` and limit 500 as that same caller.
 The existing people name and phone grants suffice. Calling controls and `dialContacts` remain human-only.

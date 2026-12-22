@@ -69,6 +69,8 @@ import type { ModuleDocRow, ModuleDocScope, ModuleWhere } from "../objects/modul
 import type { ReportSpec } from "../../../modules/kernel/reportValidators";
 import { agentModeOf, dateToMs, dirtyKey, fiscalYearStart, holds, msToDate, namesArgs, namesArgsBeyond, namesFields, targetState, valueOf, type Env, type Subject } from "../../../modules/kernel/machines.ts";
 import { reviewOf, type TransitionReview } from "../../../modules/kernel/reviews.ts";
+import { interfaceOf, type InterfaceName } from "../../../modules/kernel/interfaces.ts";
+import { resolveInterface } from "./interfaceChoices";
 import { defaultSlots, holdsWrites, migrates, type SlotMap } from "../../../modules/kernel/upgrade.ts";
 import { outputSchema, textHash, type AiDecl } from "../../../modules/kernel/ai.ts";
 import { coreOf, fileFits, filesIn, holdsFile, isRecordRef, parentRefsIn, plainProblem, refsIn, valueProblems, type FieldSpec, type FileValidator, type RecordRefTo, type RefValidator, type Scalar } from "../../../modules/kernel/schema.ts";
@@ -408,6 +410,8 @@ export type Snapshot = {
   webPages?: Record<string, WebPagesRequest & { orgId: string; userId: string }>;
   revision: string;
   canonFence?: Record<string, ReadValue>;
+  /** The module that served each shared interface read, null for none; the writes apply only while that holds (applyCall). */
+  served?: Record<string, string | null>;
   principalFence?: string;
   marketSamples?: Record<string, { queries: string[]; orgId: string; userId: string }>;
   dealCompanies?: Record<string, string[]>;
@@ -2278,8 +2282,16 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
    * scope for the same principal (a person's access and role, or Canon), so its read scopes hold; or why there is
    * none: not installed, off, or not providing that interface (a version it dropped, or never had).
    */
-  async function providerOf(module: string, provide: string): Promise<{ missing: "not_installed" | "off" | "not_provided" } | { scope: ModuleScope; types: Record<string, ArgType>; one: boolean } | { bridged: ModuleDoc[]; types: Record<string, ArgType>; one: false }> {
-    if (!(manifest.uses?.[module] ?? []).includes(provide)) return refuse(`${manifest.title} doesn't declare that it uses ${module}'s ${provide}.`);
+  type ProviderRead = { missing: "not_installed" | "off" | "not_provided" } | { scope: ModuleScope; types: Record<string, ArgType>; one: boolean } | { bridged: ModuleDoc[]; types: Record<string, ArgType>; one: false };
+  /** The module that serves a shared interface here, read as any other provider; the contract, not the module, is what the read names. */
+  async function servedBy(name: InterfaceName, served: Record<string, string | null>): Promise<ProviderRead> {
+    if (!manifest.needs?.includes(name)) return refuse(`${manifest.title} doesn't declare that it needs ${name}.`);
+    const found = await resolveInterface(ctx, orgId, name);
+    served[name] = "moduleId" in found ? found.moduleId : null;
+    return "missing" in found ? found : providerOf(found.moduleId, name, true);
+  }
+  async function providerOf(module: string, provide: string, needed = false): Promise<ProviderRead> {
+    if (!needed && !(manifest.uses?.[module] ?? []).includes(provide)) return refuse(`${manifest.title} doesn't declare that it uses ${module}'s ${provide}.`);
     if (module === ICPS_MODULE) {
       const bridged = await bridgedIcpsRead(ctx, orgId, provide);
       if (bridged !== null) return { bridged, types: {}, one: false };
@@ -2417,9 +2429,10 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
       return v === undefined || (typeof v === "object" && v !== null) ? null : (v as Scalar);
     };
     const ws = await workspace();
+    const served: Record<string, string | null> = {};
     for (const [key, r] of Object.entries(call.reads)) {
       // Another module's interface: its provider's scope as the same principal, or why there is none to read.
-      const other = "module" in r ? await providerOf(r.module, r.provide) : null;
+      const other = "module" in r ? await providerOf(r.module, r.provide) : "interface" in r ? await servedBy(r.interface, served) : null;
       if (other && "missing" in other) { reads[key] = { missing: other.missing }; continue; }
       if ("icpTree" in r) {
         try {
@@ -2442,7 +2455,7 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
         reads[key] = null;
         continue;
       }
-      const name = "view" in r ? r.view : "report" in r ? r.report.collection : "aggregate" in r ? r.aggregate.collection : "module" in r ? `${r.module} ${r.provide}` : r.canon;
+      const name = "view" in r ? r.view : "report" in r ? r.report.collection : "aggregate" in r ? r.aggregate.collection : "module" in r ? `${r.module} ${r.provide}` : "interface" in r ? r.interface : r.canon;
       const types: Record<string, ArgType> = "view" in r ? (manifest.views[r.view]?.args ?? {}) : "canon" in r ? CANON_READS[r.canon].args : other ? other.types : {};
       const value = (k: string, x: CallExpr): unknown =>
         x === null || typeof x !== "object" ? x : "arg" in x ? (args[x.arg] ?? null) : isClock(x) ? clockValue(x, Date.now())
@@ -2485,6 +2498,12 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
       if ("module" in r && other && "bridged" in other) {
         if (other.bridged.length > limit) refuse(`${r.module}'s ${r.provide} has more than ${limit} docs. Raise the read's limit.`);
         reads[key] = other.bridged;
+        continue;
+      }
+      if ("interface" in r) {
+        const fields = Object.keys(interfaceOf(r.interface).fields);
+        const rows = (await (other as { scope: ModuleScope }).scope.provide(r.interface, given, limit)) as ModuleDoc[];
+        reads[key] = rows.map((d) => ({ ...d, data: Object.fromEntries(fields.filter((f) => d.data[f] !== undefined).map((f) => [f, d.data[f]])) }));
         continue;
       }
       if ("module" in r) { reads[key] = await (other as { scope: ModuleScope }).scope.provide(r.provide, given, limit); continue; }
@@ -2597,6 +2616,7 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
           return (Array.isArray(value) ? value : value ? [value] : []).flatMap(d => d && typeof d === "object" && "data" in d ? [String((d.data as Record<string, unknown>)[field])] : []);
         }),
       } } : {}),
+      ...(Object.keys(served).length ? { served } : {}),
       label: call.label, returns: call.returns, caller: { userId: system ? "system" : access.userId, role: callerRole }, reads, reports, aggregates, companyNames, records, researchAnswers, markets, trees, icpTrees, meContexts, adLibraries, socialSearches, webWatches, webPages, webSearches, marketSamples, dealCompanies, principalFence: canonicalJson({ access, agent, capabilities: principal.kind === "user" ? principal.capabilities ?? [] : [] }), revision, ...(agent && call.agent === "propose" ? { propose: { summary: call.proposal?.summary ?? call.label } } : {}), bundle,
       canonFence: Object.fromEntries(Object.entries(call.reads).filter(([, r]) => "canon" in r && r.canon === "research.signup").map(([key]) => [key, reads[key]])),
       isolate: system ? `${orgId}:system` : `${orgId}:user:${access.userId}`, epoch, workspace: ws,

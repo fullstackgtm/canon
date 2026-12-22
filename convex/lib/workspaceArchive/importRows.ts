@@ -298,6 +298,7 @@ export const DEFERRED: Readonly<Record<string, { group: "C" | "code" | "rebuilt"
 
   modulePackages: { group: "C", why: "module code is never installed from an archive; a module installed here takes its documents" },
   moduleInterfaceOwners: { group: "rebuilt", why: "which installed package owns an interface (ICPs); the modules installed here decide it" },
+  moduleInterfaceChoices: { group: "C", why: "a choice names an installed module; choose again once the modules are installed here" },
   commissionPlans: { group: "C", why: "commissions are a module's plans" },
   planRules: { group: "C", why: "commissions are a module's plans" },
   planAssignments: { group: "C", why: "commissions are a module's plans" },
