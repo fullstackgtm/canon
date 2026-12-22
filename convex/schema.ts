@@ -1995,6 +1995,11 @@ export default defineSchema({
     archivedAt: v.optional(v.number()),
     // When a sync archived the deal because its CRM no longer has it: a person who restores it keeps it.
     crmGoneAt: v.optional(v.number()),
+    // The Salesforce deal this one was archived as a copy of (convex/dealCopies.ts). It stays when a person restores the
+    // deal, so no later sync archives it again.
+    copyOf: v.optional(v.id("deals")),
+    // On an archived copy: what HubSpot said last, for HubSpot's own totals. The row's columns stay as the ledger has them.
+    crmTotals: v.optional(v.object({ amount: v.optional(v.number()), isClosed: v.boolean(), isWon: v.boolean(), owned: v.boolean() })),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
@@ -2271,7 +2276,8 @@ export default defineSchema({
     bookedAt: v.optional(v.number()),
   })
     .index("by_orgId_and_stripeSubscriptionId", ["orgId", "stripeSubscriptionId"])
-    .index("by_orgId_and_customerDomain", ["orgId", "customerDomain"]),
+    .index("by_orgId_and_customerDomain", ["orgId", "customerDomain"])
+    .index("by_dealId", ["dealId"]),
 
   revenueInvoices: defineTable({
     orgId: v.id("organizations"),
@@ -3764,7 +3770,8 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_orgId", ["orgId"])
-    .index("by_partnerId", ["partnerId"]),
+    .index("by_partnerId", ["partnerId"])
+    .index("by_dealId", ["dealId"]),
 
   // ── Compensation Benchmarking (Phase 4) ──────────────────────
 

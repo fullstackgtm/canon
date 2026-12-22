@@ -96,6 +96,8 @@ import type * as dashboards from "../dashboards.js";
 import type * as dataModel from "../dataModel.js";
 import type * as dealChats from "../dealChats.js";
 import type * as dealCommittee from "../dealCommittee.js";
+import type * as dealCopies from "../dealCopies.js";
+import type * as dealCopiesActions from "../dealCopiesActions.js";
 import type * as dealGapActions from "../dealGapActions.js";
 import type * as dealGaps from "../dealGaps.js";
 import type * as dealHistory from "../dealHistory.js";
@@ -845,6 +847,8 @@ declare const fullApi: ApiFromModules<{
   dataModel: typeof dataModel;
   dealChats: typeof dealChats;
   dealCommittee: typeof dealCommittee;
+  dealCopies: typeof dealCopies;
+  dealCopiesActions: typeof dealCopiesActions;
   dealGapActions: typeof dealGapActions;
   dealGaps: typeof dealGaps;
   dealHistory: typeof dealHistory;

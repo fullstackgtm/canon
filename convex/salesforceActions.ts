@@ -1134,6 +1134,7 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
   progress.stage(CRM_SYNC_STAGES[5], 5, CRM_SYNC_STAGES.length); // health
   await ctx.scheduler.runAfter(0, internal.healthSnapshots.captureForOrg, { orgId });
   await ctx.scheduler.runAfter(0, internal.deals.seedOwners, { orgId });
+  await ctx.scheduler.runAfter(0, internal.dealCopiesActions.archiveCopies, { orgId });
   progress.flush();
 
   const counts = syncCounts(state);

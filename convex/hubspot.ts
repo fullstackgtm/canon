@@ -182,14 +182,16 @@ export const dealTotalsPage = internalQuery({
     const gone: string[] = [];
     for (const deal of page.page) {
       if (args.sync && unseenDeal(deal, args.sync)) gone.push(deal.crmId!);
-      if (deal.crmProvider !== PROVIDER || deal.archivedAt !== undefined || deal.lastSyncAt === NOT_WRITTEN) continue;
+      // A copy of a Salesforce deal (dealCopies.ts) still counts: crmCounts holds what the CRM that synced last has.
+      if (deal.crmProvider !== PROVIDER || (deal.archivedAt !== undefined && (deal.copyOf === undefined || deal.crmGoneAt !== undefined)) || deal.lastSyncAt === NOT_WRITTEN) continue;
+      const said = (deal.archivedAt !== undefined && deal.crmTotals) || { ...deal, owned: Boolean(deal.primaryRepId) };
       totals.deals++;
-      if (!deal.isClosed) {
+      if (!said.isClosed) {
         totals.openDeals++;
-        totals.openPipeline += deal.amount ?? 0;
+        totals.openPipeline += said.amount ?? 0;
       }
-      if (deal.isWon) totals.wonRevenue += deal.amount ?? 0;
-      if (!deal.primaryRepId) totals.unownedDeals++;
+      if (said.isWon) totals.wonRevenue += said.amount ?? 0;
+      if (!said.owned) totals.unownedDeals++;
     }
     return { totals, gone, cursor: page.isDone ? null : page.continueCursor };
   },
@@ -920,6 +922,15 @@ export const upsertDeals = internalMutation({
       const syncHash = dealSyncHash(deal, value, follows);
       if (existing && dealUnchanged(existing, deal, value, deal.extra, follows)) {
         if (now - (existing.lastSyncAt ?? 0) > SYNC_STAMP_MS) await ctx.db.patch(existing._id, { lastSyncAt: now });
+        results.updated++;
+        continue;
+      }
+      // An archived copy of a Salesforce deal (dealCopies.ts) takes no ledger writes, so what HubSpot's totals need of
+      // it is kept beside its values. The mark on the hash makes the next sync after a restore write it in full.
+      if (existing?.archivedAt !== undefined && existing.copyOf !== undefined) {
+        const copyHash = `copy:${syncHash}`;
+        const crmTotals = { amount: deal.amount, isClosed: deal.isClosed, isWon: deal.isWon, owned: Boolean(deal.primaryRepId) };
+        if (existing.syncHash !== copyHash || existing.crmGoneAt !== undefined || now - (existing.lastSyncAt ?? 0) > SYNC_STAMP_MS) await ctx.db.patch(existing._id, { ...value, crmTotals, crmGoneAt: undefined, syncHash: copyHash });
         results.updated++;
         continue;
       }
