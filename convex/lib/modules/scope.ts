@@ -1039,6 +1039,12 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
     const scope = normalizedReadScope(c);
     return typeof scope === "object" && "members" in scope ? scope.members : null;
   };
+  /** Whether the doc's owner shared it with the caller (`sharing`). Like a members grant, it reads and never writes. */
+  const sharedWith = (c: CollectionDecl, row: Row): boolean => {
+    if (!c.sharing || normalizedReadScope(c) === "none") return false;
+    const sharing = row.data[c.sharing];
+    return sharing === "workspace" || (sharing === "team" && row.ownerUserId !== undefined && access.teamOwners.includes(row.ownerUserId));
+  };
   const memberSets = (parent: string) => Object.entries(manifest.collections).filter(([, c]) => c.setOf?.parent === parent && memberPath(c) !== null);
   /** A members grant reads a doc and, from a live set doc, its parent. It never grants a write. */
   async function memberAdmits(row: Row): Promise<boolean> {
@@ -1061,7 +1067,7 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
   async function readable(row: Row, writing = false): Promise<boolean> {
     const c = collectionOf(row.collection);
     if (!(await evidenceReadAllowed(c, row.data))) return false;
-    if (!(await scopeAdmits(c, row.ownerUserId ?? null, row.data)) && (writing || !(await memberAdmits(row)))) return false;
+    if (!(await scopeAdmits(c, row.ownerUserId ?? null, row.data)) && (writing || !(sharedWith(c, row) || (await memberAdmits(row))))) return false;
     if (!c.setOf) return true;
     const parent = await readableParent(c, row.parentKey, writing);
     return parent !== null && liveGen(parent, row.collection) === (row.gen ?? 0);
@@ -1126,8 +1132,8 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
     const scope = normalizedReadScope(c);
     // An `own` reader's view by an index that leads with the owner reads only the caller's docs.
     // Not when a range bounds the owner field itself (no `eq`): pinning would move the range to the next field.
-    // A scope widened by `or` reads docs past its owners, so neither shortcut below applies to it.
-    const base = memberSets(view.collection).length ? "all" : typeof scope === "string" ? scope : "or" in scope || "members" in scope ? "all" : scope.scope;
+    // A scope widened by `or`, a members grant or sharing reads docs past its owners, so neither shortcut below applies.
+    const base = c.sharing || memberSets(view.collection).length ? "all" : typeof scope === "string" ? scope : "or" in scope || "members" in scope ? "all" : scope.scope;
     const pinOwner = scoped && !system && view.index !== undefined && base === "own" && fields[0] === c.owner && (Boolean(view.eq?.length) || !view.range);
     // A `team` reader's view by such an index reads one range per owner the scope admits, in the index's order, so a
     // wide workspace never leaves the page short of the team's docs.
@@ -1430,7 +1436,7 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
     const c = collectionOf(decl.collection);
     if (decl.kind !== "create") {
       const row = typeof input.key === "string" ? await getRow(decl.collection, input.key) : null;
-      if (!row || !(await readable(row, true))) return refuse(`${decl.collection} has no ${input.key ?? "doc"} you can see.`);
+      if (!row || !(await readable(row, true))) return refuse(row && (await readable(row)) ? "This doc is read only for you." : `${decl.collection} has no ${input.key ?? "doc"} you can see.`);
       return { row, subject: subjectOf(row), gen: row.gen ?? 0 };
     }
     let gen = 0;
@@ -1551,8 +1557,8 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
   }
 
   /**
-   * Why an op can't run now, before its form is filled: its guards on the doc an update or a delete names, or on a
-   * create's values given so far (`input.data`). A guard that reads a field the form asks for (`asks`; by default
+   * Why an op can't run now, before its form is filled: its guards on the doc a delete names, on the doc an update
+   * names with the values its action fixes (`input.data`) in, or on a create's values given so far. A guard that reads a field the form asks for (`asks`; by default
    * the op's fields `data` doesn't give, none for a delete) waits for the submit, which judges the values given.
    */
   async function opBlocked(name: string, input: { key?: string; parentKey?: string; data?: Record<string, unknown> }, asks?: readonly string[]): Promise<string | null> {
@@ -1569,7 +1575,8 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
     const asked = asks ?? (decl.kind === "delete" ? [] : (decl.fields ?? []).filter((f) => !Object.hasOwn(input.data ?? {}, f)));
     try {
       const at = await opSubject(decl, input);
-      return await failing(decl.guards, at.subject, envFor(at.subject, {}, Date.now()), false, asked);
+      const subject = decl.kind === "update" && input.data ? { ...at.subject, data: { ...at.subject.data, ...input.data } } : at.subject;
+      return await failing(decl.guards, subject, envFor(subject, {}, Date.now()), false, asked);
     } catch { return null; }
   }
   /**
@@ -1623,7 +1630,7 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
       set.push(["parentKey", parent.key], ["gen", liveGen(parent, collection)]);
     } else if (at.parent !== undefined) refuse(`${collection} docs belong to no parent.`);
     // A reader of their own docs alone pages by an index that leads with the owner, when the collection has one.
-    const own = !system && !memberSets(collection).length && normalizedReadScope(c) === "own" && c.owner !== undefined;
+    const own = !system && !c.sharing && !memberSets(collection).length && normalizedReadScope(c) === "own" && c.owner !== undefined;
     const index = own ? Object.entries(c.indexes).find(([, fields]) => fields[0] === c.owner)?.[0] : undefined;
     const query = index !== undefined
       ? docs().withIndex(slotIndexName(slotIndex(collection, index)), (q) => [...set.map(([, x]) => x), access.userId as Scalar].reduce((r, x, j) => r.eq(`s${slotIndex(collection, index)}${SLOT_COLUMNS[j]}`, x), inCollection(q)))
@@ -3179,6 +3186,7 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
       const unrestricted = scope === "all" || (typeof scope === "object" && "members" in scope && scope.scope === "all");
       if (!unrestricted && ((typeof scope === "object" && "members" in scope) || memberSets(collection).length)) return refuse(`${collection} grants member reads which reports can't apply yet.`);
       if (base === "none") return "none";
+      if (c.sharing && base !== "all") return refuse(`${collection} are shared doc by doc, which a report can't apply yet.`);
       // The manifest refuses `or` on a collection with a report: the record service applies owners and where together.
       if (typeof scope === "object" && "or" in scope) return refuse(`${collection} widens a role's reads with or, which a report can't apply yet.`);
       own = {

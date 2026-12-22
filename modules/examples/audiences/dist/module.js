@@ -1,8 +1,29 @@
+function migration(fn) {
+  return (ctx, reads) => {
+    const docs = reads.docs ?? [];
+    const at = { ...ctx.args, now: ctx.now };
+    const results = docs.map((doc) => {
+      try {
+        return { key: doc.key, ...fn(doc, at) };
+      } catch (e) {
+        return { key: doc.key, error: e instanceof Error ? e.message : String(e) };
+      }
+    });
+    return { value: { results } };
+  };
+}
+
 function icps(value) {
   if (!Array.isArray(value)) throw new Error("ICPs are unavailable. Try again when their interface is available.");
   return value;
 }
 var calls = {
+  /** The 0.5.0 migration (module.json `migrations`): an audience was shared with everyone or nobody; it now says with
+   * whom. `shared` stays for readers of `audiences.v1`, a frozen interface: true when it is shared with everyone. */
+  migrateAudiences: migration((doc) => {
+    const shared = doc.data.shared !== false;
+    return { data: { ...doc.data, shared, sharing: shared ? "workspace" : "person" } };
+  }),
   icps(_ctx, reads) {
     return { value: { icps: icps(reads.icps).filter((d) => d.data.active === true).map((d) => ({ key: d.key, name: d.data.name })) } };
   },

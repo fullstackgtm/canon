@@ -3,9 +3,9 @@
   "catalog": "hidden",
   "visibility": "open",
   "id": "@canon/audiences",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "title": "Audiences",
-  "description": "Saved sets of people for outbound: a contacts filter, plus people an agent adds one at a time. Each rep keeps their own and shares some with the team; admins and managers see every one.",
+  "description": "Saved sets of people for outbound: a contacts filter, plus people an agent adds one at a time. Each rep keeps their own and shares some with their team or everyone; admins and managers see every one.",
   "author": {
     "org": "canon"
   },
@@ -61,12 +61,31 @@
             "optional": false,
             "label": "Filter"
           },
-          "shared": {
+          "sharing": {
             "fieldType": {
-              "type": "boolean"
+              "type": "union",
+              "value": [
+                {
+                  "type": "literal",
+                  "value": "person"
+                },
+                {
+                  "type": "literal",
+                  "value": "team"
+                },
+                {
+                  "type": "literal",
+                  "value": "workspace"
+                }
+              ],
+              "labels": {
+                "person": "Only me",
+                "team": "My team",
+                "workspace": "Everyone"
+              }
             },
             "optional": false,
-            "label": "Shared with the team"
+            "label": "Shared with"
           },
           "owner": {
             "fieldType": {
@@ -91,6 +110,13 @@
             },
             "optional": true,
             "label": "Copied from Canon's audience as"
+          },
+          "shared": {
+            "fieldType": {
+              "type": "boolean"
+            },
+            "optional": false,
+            "label": "Shared with everyone"
           }
         }
       },
@@ -98,36 +124,21 @@
       "label": "Audience",
       "title": "name",
       "owner": "owner",
+      "sharing": "sharing",
       "indexes": {
         "byOwner": [
           "owner",
           "name"
         ],
-        "byShared": [
-          "shared",
+        "bySharing": [
+          "sharing",
           "name"
         ]
       },
       "access": {
         "manager": "all",
-        "rep": {
-          "scope": "own",
-          "or": {
-            "field": "shared",
-            "in": [
-              true
-            ]
-          }
-        },
-        "other": {
-          "scope": "own",
-          "or": {
-            "field": "shared",
-            "in": [
-              true
-            ]
-          }
-        }
+        "rep": "own",
+        "other": "own"
       }
     },
     "additions": {
@@ -244,18 +255,27 @@
     "audiences.shared": {
       "kind": "list",
       "collection": "audiences",
-      "index": "byShared",
+      "index": "bySharing",
       "eq": [
-        true
+        "workspace"
+      ],
+      "limit": 1000
+    },
+    "audiences.team": {
+      "kind": "list",
+      "collection": "audiences",
+      "index": "bySharing",
+      "eq": [
+        "team"
       ],
       "limit": 1000
     },
     "audiences.private": {
       "kind": "list",
       "collection": "audiences",
-      "index": "byShared",
+      "index": "bySharing",
       "eq": [
-        false
+        "person"
       ],
       "limit": 1000
     },
@@ -308,6 +328,7 @@
         "filter"
       ],
       "set": {
+        "sharing": "person",
         "shared": false
       },
       "roles": [
@@ -378,13 +399,16 @@
         }
       ]
     },
-    "audiences.setShared": {
-      "label": "Share with team",
+    "audiences.share": {
+      "label": "Share with a team or no one",
       "kind": "update",
       "collection": "audiences",
       "fields": [
-        "shared"
+        "sharing"
       ],
+      "set": {
+        "shared": false
+      },
       "roles": [
         "admin",
         "manager",
@@ -411,22 +435,67 @@
         },
         {
           "when": {
+            "field": "sharing",
+            "in": [
+              "person",
+              "team"
+            ]
+          },
+          "message": "Share with everyone by audiences.shareEveryone."
+        }
+      ]
+    },
+    "audiences.shareEveryone": {
+      "label": "Share with everyone",
+      "kind": "update",
+      "collection": "audiences",
+      "fields": [
+        "sharing"
+      ],
+      "set": {
+        "shared": true
+      },
+      "roles": [
+        "admin",
+        "manager",
+        "rep",
+        "other"
+      ],
+      "agent": "allowed",
+      "guards": [
+        {
+          "when": {
             "any": [
               {
-                "field": "shared",
-                "in": [
-                  false
-                ]
+                "caller": "isOwner"
               },
               {
-                "count": {
-                  "view": "audiences.shared"
-                },
-                "atMost": 99
+                "role": [
+                  "admin",
+                  "manager"
+                ]
               }
             ]
           },
-          "message": "Your team already shares 100 audiences; unshare one first."
+          "message": "Only the audience's creator, an admin or a manager can change it."
+        },
+        {
+          "when": {
+            "field": "sharing",
+            "in": [
+              "workspace"
+            ]
+          },
+          "message": "This shares with everyone: send sharing as workspace."
+        },
+        {
+          "when": {
+            "count": {
+              "view": "audiences.shared"
+            },
+            "atMost": 99
+          },
+          "message": "This workspace already shares 100 audiences with everyone; unshare one first."
         }
       ]
     },
@@ -471,6 +540,7 @@
         "name",
         "filter",
         "shared",
+        "sharing",
         "owner",
         "lastSentAt",
         "imported"
@@ -488,6 +558,7 @@
         "name",
         "filter",
         "shared",
+        "sharing",
         "owner",
         "lastSentAt",
         "imported"
@@ -567,6 +638,14 @@
     ]
   },
   "server": "dist/module.js",
+  "migrations": {
+    "audiences": [
+      {
+        "from": "<0.5.0",
+        "call": "migrateAudiences"
+      }
+    ]
+  },
   "calls": {
     "count": {
       "label": "People in it",
@@ -698,6 +777,9 @@
         "mine": {
           "view": "audiences.mine"
         },
+        "team": {
+          "view": "audiences.team"
+        },
         "shared": {
           "view": "audiences.shared"
         },
@@ -712,7 +794,7 @@
         {
           "c": "header",
           "title": "Audiences",
-          "subtitle": "A saved set of contacts for outbound. Your audiences are yours until you share them with the team; admins and managers see everyone's.",
+          "subtitle": "A saved set of contacts for outbound. Your audiences are yours until you share them with your team or everyone; admins and managers see everyone's.",
           "actions": [
             {
               "canon": "people",
@@ -762,8 +844,8 @@
                       "empty": "Not used yet"
                     },
                     {
-                      "label": "Shared",
-                      "value": "{$row.shared}"
+                      "label": "Shared with",
+                      "value": "{$row.sharing}"
                     }
                   ],
                   "sort": {
@@ -772,12 +854,44 @@
                   "search": [
                     "name"
                   ],
-                  "empty": "No audiences yet. Choose Build an audience, or use Modules \u2192 Audiences on the People list."
+                  "empty": "No audiences yet. Choose Build an audience, or use Modules → Audiences on the People list."
                 }
               ]
             },
             {
-              "label": "Shared with the team",
+              "label": "Shared with your team",
+              "body": [
+                {
+                  "c": "table",
+                  "from": "team",
+                  "rowLink": "audiences/:key",
+                  "columns": [
+                    {
+                      "label": "Name",
+                      "value": "{$row.name}"
+                    },
+                    {
+                      "label": "Owner",
+                      "value": "{$row.owner|user}"
+                    },
+                    {
+                      "label": "Last used",
+                      "value": "{$row.lastSentAt|time}",
+                      "empty": "Not used yet"
+                    }
+                  ],
+                  "sort": {
+                    "by": "name"
+                  },
+                  "search": [
+                    "name"
+                  ],
+                  "empty": "No one has shared an audience with your team yet."
+                }
+              ]
+            },
+            {
+              "label": "Shared with everyone",
               "body": [
                 {
                   "c": "table",
@@ -804,7 +918,7 @@
                   "search": [
                     "name"
                   ],
-                  "empty": "No one has shared an audience yet."
+                  "empty": "No one has shared an audience with everyone yet."
                 }
               ]
             },
@@ -950,34 +1064,67 @@
               "toast": "Renamed to {$doc.name}"
             },
             {
-              "op": "audiences.setShared",
+              "op": "audiences.share",
               "label": "Share with team",
               "target": "aud",
-              "fixed": {
-                "shared": true
-              },
               "when": {
-                "field": "shared",
+                "field": "sharing",
                 "in": [
-                  false
+                  "person",
+                  "workspace"
                 ]
               },
-              "toast": "{$doc.name} is shared with the team"
+              "toast": "{$doc.name} is shared with your team",
+              "fixed": {
+                "sharing": "team"
+              },
+              "dialog": {
+                "title": "Share {$aud.name} with your team?",
+                "description": "Everyone on a team with its owner can read and use it. Only its owner, an admin or a manager can change it.",
+                "submit": "Share with team"
+              }
             },
             {
-              "op": "audiences.setShared",
-              "label": "Make private",
+              "op": "audiences.shareEveryone",
+              "label": "Share with everyone",
               "target": "aud",
-              "fixed": {
-                "shared": false
-              },
               "when": {
-                "field": "shared",
+                "field": "sharing",
                 "in": [
-                  true
+                  "person",
+                  "team"
                 ]
               },
-              "toast": "{$doc.name} is private again"
+              "toast": "{$doc.name} is shared with everyone",
+              "fixed": {
+                "sharing": "workspace"
+              },
+              "dialog": {
+                "title": "Share {$aud.name} with everyone?",
+                "description": "Everyone in this workspace can read and use it. Only its owner, an admin or a manager can change it.",
+                "submit": "Share with everyone"
+              }
+            },
+            {
+              "op": "audiences.share",
+              "label": "Make private",
+              "target": "aud",
+              "when": {
+                "field": "sharing",
+                "in": [
+                  "team",
+                  "workspace"
+                ]
+              },
+              "toast": "{$doc.name} is private again",
+              "fixed": {
+                "sharing": "person"
+              },
+              "dialog": {
+                "title": "Make {$aud.name} private?",
+                "description": "Only its owner, admins and managers will see it.",
+                "submit": "Make private"
+              }
             },
             {
               "op": "audiences.create",
@@ -1021,8 +1168,8 @@
               "value": "{$aud.owner|user}"
             },
             {
-              "label": "Shared with the team",
-              "value": "{$aud.shared}"
+              "label": "Shared with",
+              "value": "{$aud.sharing}"
             },
             {
               "label": "Last used",
@@ -1044,8 +1191,8 @@
               "value": "{$aud.owner|user}"
             },
             {
-              "label": "Shared with the team",
-              "value": "{$aud.shared}"
+              "label": "Shared with",
+              "value": "{$aud.sharing}"
             },
             {
               "label": "Last used",

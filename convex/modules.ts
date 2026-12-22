@@ -1784,7 +1784,7 @@ async function blockedActions(scope: ModuleScope, nodes: readonly Node[], data: 
       if (!op?.guards?.length || scope.admission(op) !== null) return;
       const fixed = "fixed" in a ? fixedOf(a.fixed, doc) : {};
       const asks = op.kind === "delete" ? [] : (form ?? op.fields ?? []).filter((f) => !Object.hasOwn(fixed, f));
-      if (op.kind !== "create" && doc) note(doc.key, blockedId("op", a.op, "fixed" in a ? a.fixed : undefined), await scope.opBlocked(a.op, { key: doc.key }, asks));
+      if (op.kind !== "create" && doc) note(doc.key, blockedId("op", a.op, "fixed" in a ? a.fixed : undefined), await scope.opBlocked(a.op, { key: doc.key, data: fixed }, asks));
       const parent = a.parent === undefined ? null : value(a.parent);
       if (op.kind === "create" && typeof parent === "string") note(`parent:${parent}`, blockedId("op", a.op, "fixed" in a ? a.fixed : undefined), await scope.opBlocked(a.op, { parentKey: parent, data: fixed }, asks));
     }

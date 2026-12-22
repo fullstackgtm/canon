@@ -125,6 +125,11 @@ export type CollectionDecl = {
   indexes: Record<string, readonly string[]>;
   /** Per role. Admins always read every doc; a role left out reads none. */
   access: Partial<Record<Role, ReadScope>>;
+  /**
+   * The field that says who reads a doc besides those its `access` admits (docs/modules.md, "Sharing"): one of
+   * SHARING. It never lets anyone change a doc.
+   */
+  sharing?: string;
   retainedEvidence?: { deal: string };
   /** Company-scoped evidence is available only inside guarded module calls, never raw query surfaces. */
   companyAccess?: string;
@@ -149,6 +154,9 @@ export type CollectionDecl = {
   /** What one doc of it is called in words ("Team group"): a picker's "Pick a team group". Its name, split, when left out. */
   label?: string;
 };
+/** Who a doc is shared with: nobody more, the members who share a team with its owner, or every member whose role reads the collection. */
+export const SHARING = ["person", "team", "workspace"] as const;
+export type Sharing = (typeof SHARING)[number];
 export type ActivityDecl = {
   kind: string;
   subject: string;
@@ -2129,6 +2137,7 @@ const MANIFEST = obj({
     owner: str(1, 40),
     indexes: dict(list(str(1, 40), MAX_INDEX_FIELDS, 1), MAX_INDEXES),
     access: obj(Object.fromEntries(ROLES.map((r) => [r, scopeCheck])), ROLES),
+    sharing: fieldName,
     retainedEvidence: obj({ deal: fieldName }),
     companyAccess: fieldName,
     setOf: obj({ parent: str(1, 40) }),
@@ -2142,7 +2151,7 @@ const MANIFEST = obj({
     label: text(40),
     report: obj({ dimensions: list(str(1, 81, /^[a-zA-Z][a-zA-Z0-9_]{0,39}(?:\.[a-zA-Z][a-zA-Z0-9_]{0,39})?$/, "a field, or a ref field's record's field (deal.stage)"), MAX_DIMENSIONS, 1), measures: list(fieldName, MAX_MEASURES, 1), members: fieldName,
       memberLatest: obj({ by: fieldName, fields: list(fieldName, 10, 1), upTo: oneOf(["today"]), where: list(obj({ field: fieldName, op: oneOf(REPORT_READ_OPS), value: either(scalar, list(scalar, 50)) }, ["value"]), 5, 1) }, ["upTo", "where"]) }, ["measures", "members", "memberLatest"]),
-  }, ["max", "owner", "companyAccess", "retainedEvidence", "setOf", "title", "activity", "integrity", "report", "label"]), MAX_COLLECTIONS),
+  }, ["max", "owner", "sharing", "companyAccess", "retainedEvidence", "setOf", "title", "activity", "integrity", "report", "label"]), MAX_COLLECTIONS),
   views: dict(either(
     obj({
       kind: oneOf(["list"]), collection: str(1, 40), args: dict(oneOf(ARG_TYPES), 10), parent: expr,
@@ -3408,6 +3417,15 @@ function crossChecks(declared: ModuleManifest, e: string[]) {
       const t = fields[c.owner]?.fieldType;
       const users = (x: ValidatorJSON) => x.type === "ref" && x.to === "users";
       if (!t || !(users(t) || (t.type === "union" && t.value.some(users) && t.value.every((x) => users(x) || x.type === "null")))) e.push(`${at}.owner must name a field of type ref users`);
+    }
+    if (c.sharing !== undefined) {
+      const values = fields[c.sharing] && literalChoices(coreOf(fields[c.sharing].fieldType));
+      if (!values?.includes("person") || !values.every((v) => (SHARING as readonly unknown[]).includes(v))) e.push(`${at}.sharing must name a choice field of ${SHARING.join(", ")}, with person among its values`);
+      if (!c.owner) e.push(`${at}.sharing needs an owner field: a doc is its owner's to share`);
+      if (c.setOf) e.push(`${at}.sharing is for a top-level collection: a set's docs are read with their ${c.setOf.parent}`);
+      if (Object.values(c.access).some((s) => typeof s === "object")) e.push(`${at}.sharing needs plain access scopes: a scope with where, or or members says who reads a doc itself`);
+      // The record service filters a report by owner alone, for the collection and for the sets under it.
+      if (c.report || Object.values(m.collections).some((x) => x.report && x.setOf?.parent === name)) e.push(`${at}.sharing can't be used with a report, on it or on a set of it, yet`);
     }
     if (c.companyAccess) {
       const f = fields[c.companyAccess];
