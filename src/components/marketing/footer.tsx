@@ -19,8 +19,9 @@ export function Footer() {
           <div className="footer-col">
             <p className="footer-heading">Product</p>
             <Link href="/#data">Built-in data</Link>
+            <Link href="/#clean">Clean data</Link>
             <Link href="/#how-it-works">How it works</Link>
-            <Link href="/#receipts">Field sources</Link>
+            <Link href="/#customize">Customization</Link>
             <Link href="/pricing">Pricing</Link>
             <Link href="/llms.txt">For agents</Link>
           </div>

@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: { absolute: "CanonCRM: a CRM that fills itself and stays clean" },
-  description: "Canon builds your market from your website when you sign up, and every field shows where it came from.",
+  description: "Canon builds your market from your website, keeps your edits when a CRM syncs, and changes its pages to fit how you work.",
 };
 
 export default async function HomePage() {
@@ -26,9 +26,9 @@ export default async function HomePage() {
         <div className="container">
           <h1>A CRM that fills itself and stays clean.</h1>
           <p className="home-hero-copy">
-            Enter your website. Canon works out who you sell to and fills your CRM with the accounts
-            and people that fit. Agents can make routine edits. By default, Canon asks you to review
-            risky actions like merging accounts or archiving deals.
+            Canon reads your website, works out who you sell to and fills your CRM with the companies
+            and people that fit. Your edits hold when Salesforce or HubSpot syncs, and you can change
+            the pages by describing how you work.
           </p>
           <DomainStartForm />
         </div>

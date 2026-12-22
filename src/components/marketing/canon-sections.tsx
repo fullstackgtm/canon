@@ -1,52 +1,97 @@
 import { DomainStartForm } from "./domain-start-form";
 
-const fillPoints = [
-  ["Built from your website.", "Canon reads your public site and works out who you sell to: industries, company sizes, regions and buyer titles."],
-  ["Accounts and the people at them.", "Companies that fit, ranked by fit, with the contacts at each and their titles."],
-  ["Several sources, one record.", "Canon searches several data sources and merges what they find, so a person found twice is one contact."],
-  ["No data vendor to sign.", "Filling your market doesn't need a separate data contract."],
+type Point = [lead: string, body: string];
+type Row = [label: string, value: string];
+
+const fillPoints: Point[] = [
+  ["Built from your website.", "Canon reads your public site and works out who you sell to: industries, company sizes, regions and job titles."],
+  ["Companies and the people at them.", "Each person comes with a name and company, plus the title, seniority and LinkedIn profile Canon finds. Look up emails and phone numbers with credits when you need them."],
+  ["New buyers when you want them.", "Turn on Auto-import and Canon searches again every day, then holds the new matches for your review."],
+  ["Updates from your conversations.", "Let Canon read your email, LinkedIn messages or Granola notes on your ChatGPT plan, and it suggests next steps, close dates and new contacts."],
 ];
 
-const fillExample = [
-  ["Website", "northwind.example"],
-  ["Sells to", "Operations leaders at US logistics companies, 50 to 500 staff"],
-  ["Sources searched", "4"],
-  ["Accounts", "38,000"],
-  ["Contacts", "205,000"],
+// Counts from a real workspace. Replace them only with another real fill's counts.
+const fillExample: Row[] = [
+  ["Filled on", "2026-10-16"],
+  ["Companies", "17,560"],
+  ["People", "86,257"],
+  ["People found in", "11 minutes"],
+];
+
+const cleanPoints: Point[] = [
+  ["Your edits hold through a sync.", "When Salesforce or HubSpot sends a different value for a field you edited, Canon keeps yours, shows you both and lets you switch."],
+  ["New records are checked against the ones you have.", "Companies match by domain. People match by email, LinkedIn profile, or name at the same company."],
+  ["Canon finds the duplicates already in your CRM.", "It lists likely matches for you to merge, and you can undo a merge."],
+  ["One deal from two CRMs.", "A deal that HubSpot copied from Salesforce shows up once."],
+  ["Changes have a history.", "Open a record to see who or what changed it, and when."],
+];
+
+const conflict: Row[] = [
+  ["Deal", "Northwind Robotics renewal"],
+  ["Field", "Close date"],
+  ["You entered", "2027-03-31"],
+  ["Salesforce says", "2027-03-15"],
+  ["Canon keeps", "2027-03-31"],
+  ["You can click", "Use Salesforce's close date"],
 ];
 
 const steps = [
   {
-    title: "A source suggests a change",
-    body: "An agent, an import or an enrichment tool sends it in, with the page or record it came from.",
+    title: "Canon finds a change",
+    body: "A buyer mentions a new signing date in an email, and Canon suggests updating the deal.",
   },
   {
-    title: "Canon checks it",
-    body: "It confirms the quote appears in the source, matches the change to the right company or person, and holds anything that disagrees with what it already has.",
+    title: "You see the evidence",
+    body: "The suggested date comes with the buyer's exact words.",
   },
   {
-    title: "You approve, then it's saved",
-    body: "You approve the batch, or a rule you set does. The record keeps the source, so anyone can see why a field says what it says.",
+    title: "You decide what gets saved",
+    body: "Accept it yourself, or let an admin's rule accept suggestions once a separate check confirms the quote supports them. The record keeps the quote.",
   },
 ];
 
-const receipt = [
-  ["Field", "contact.employer"],
-  ["Value", "Northwind Robotics"],
-  ["Source", "northwind.example/team"],
-  ["Quote", "“Priya Shah, VP Revenue Operations”"],
-  ["Suggested by", "Research agent"],
-  ["Approved by", "Rule: employer from team page"],
-  ["Learned", "2026-09-12"],
-  ["Last checked", "2026-10-05"],
+const customPoints: Point[] = [
+  ["Ask for the page you want.", "Click the pencil on a company, person or deal and describe how you work. Canon rearranges the page or builds a new one, on your own ChatGPT plan. It stays your own version until an admin or manager shares it."],
+  ["Turn on the modules you need.", "Reports, Forecast, Commissions, Deal rooms and Customer success are modules. An admin switches each one on or off."],
+  ["Shape the data too.", "Add your own objects, fields and pipelines, or have Claude Code or Codex set them up for you."],
+  ["Bring your own modules.", "Install one from a public or private GitHub repository, or write one with Canon's open-source kit."],
 ];
 
-const proofs = [
-  ["Sources on every field.", "The quote, who suggested it, and when it was learned and last checked."],
-  ["You control risky actions.", "Admins can require review for specific actions or let trusted automations run them directly."],
-  ["Conflicts wait for you.", "When two sources disagree, you see both values and pick one."],
-  ["Duplicates caught first.", "Each company is keyed by its domain, so a second copy is matched before it's saved."],
+const customExample: Row[] = [
+  ["You ask for", "“Open deals with no next step, biggest first”"],
+  ["Canon builds", "Deals to unblock: company, owner, amount, close date"],
+  ["Saved as", "Your own version"],
+  ["Modules on", "Reports, Forecast, Deal rooms"],
+  ["Your object", "Renewals"],
 ];
+
+function Points({ points }: { points: Point[] }) {
+  return (
+    <ul className="canon-proofs">
+      {points.map(([lead, body]) => (
+        <li key={lead}>
+          <strong>{lead}</strong> {body}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Card({ caption, rows }: { caption: string; rows: Row[] }) {
+  return (
+    <figure className="canon-figure">
+      <dl className="canon-receipt">
+        {rows.map(([name, value]) => (
+          <div key={name}>
+            <dt>{name}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <figcaption>{caption}</figcaption>
+    </figure>
+  );
+}
 
 export function CanonSections() {
   return (
@@ -56,25 +101,25 @@ export function CanonSections() {
           <div>
             <h2>Your CRM fills itself</h2>
             <p className="canon-lede">
-              Most CRMs start empty, and filling them means buying from a data vendor. Canon comes
-              with the data.
+              Most CRMs start empty and leave you to find the data. Canon comes with the companies
+              and people in your market.
             </p>
-            <ul className="canon-proofs">
-              {fillPoints.map(([title, body]) => (
-                <li key={title}>
-                  <strong>{title}</strong> {body}
-                </li>
-              ))}
-            </ul>
+            <Points points={fillPoints} />
           </div>
-                      <dl className="canon-receipt" aria-label="Example of a filled market">
-              {fillExample.map(([label, value]) => (
-                <div key={label}>
-                  <dt>{label}</dt>
-                  <dd>{value}</dd>
-                </div>
-              ))}
-            </dl>
+          <Card caption="A real workspace that Canon filled." rows={fillExample} />
+        </div>
+      </section>
+
+      <section id="clean" className="canon-section">
+        <div className="container canon-receipt-grid">
+          <div>
+            <h2>Your CRM stays clean</h2>
+            <p className="canon-lede">
+              Canon checks what comes in against what you already have, and your own edits win.
+            </p>
+            <Points points={cleanPoints} />
+          </div>
+          <Card caption="Example: Salesforce disagrees with your edit." rows={conflict} />
         </div>
       </section>
 
@@ -82,7 +127,8 @@ export function CanonSections() {
         <div className="container">
           <h2>How a suggested change gets into Canon</h2>
           <p className="canon-lede">
-            Agents can make routine edits within your permissions. For changes submitted as proposals, you can check the evidence before accepting them.
+            When Canon suggests a new value from its research or a conversation you connect, the
+            evidence comes with it.
           </p>
           <ol className="canon-steps">
             {steps.map((step) => (
@@ -95,26 +141,17 @@ export function CanonSections() {
         </div>
       </section>
 
-      <section id="receipts" className="canon-section">
+      <section id="customize" className="canon-section">
         <div className="container canon-receipt-grid">
           <div>
-            <h2>Every field shows where it came from</h2>
-            <ul className="canon-proofs">
-              {proofs.map(([title, body]) => (
-                <li key={title}>
-                  <strong>{title}</strong> {body}
-                </li>
-              ))}
-            </ul>
+            <h2>Describe how you work. Canon builds the page.</h2>
+            <p className="canon-lede">
+              Canon starts with companies, people and deals. Add the modules your team needs and
+              change the pages in plain English.
+            </p>
+            <Points points={customPoints} />
           </div>
-          <dl className="canon-receipt" aria-label="Example field history">
-            {receipt.map(([label, value]) => (
-              <div key={label}>
-                <dt>{label}</dt>
-                <dd>{value}</dd>
-              </div>
-            ))}
-          </dl>
+          <Card caption="Example: a page and an object added to a workspace." rows={customExample} />
         </div>
       </section>
 
@@ -122,8 +159,8 @@ export function CanonSections() {
         <div className="container">
           <h2>See your market in Canon</h2>
           <p className="canon-lede">
-            Enter your website and Canon builds your CRM: the accounts that fit and the people at
-            them, each with its sources.
+            Enter your website to see who belongs in your CRM. When you open your workspace, Canon
+            fills it with the companies that fit and the people at them.
           </p>
           <DomainStartForm />
         </div>
