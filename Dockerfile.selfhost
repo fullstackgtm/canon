@@ -27,8 +27,8 @@ RUN mkdir .recipe-runtime && node_modules/.bin/esbuild services/recipe-runtime/s
   && cp services/recipe-runtime/node_modules/@cloudflare/workerd-linux-*/bin/workerd .recipe-runtime/workerd && strip .recipe-runtime/workerd \
   && rm -rf services/recipe-runtime/node_modules
 # The entrypoint runs the standalone server, with the app's own node_modules in place of its traced copy and the
-# static files and public/ it serves linked in.
-RUN node_modules/.bin/next build && rm -rf .next/cache .next/standalone/node_modules \
+# static files and public/ it serves linked in. canon_module authoring_guide and starter read docs/modules.md from it.
+RUN node_modules/.bin/next build && test -s .next/standalone/docs/modules.md && rm -rf .next/cache .next/standalone/node_modules \
   && ln -s ../../node_modules .next/standalone/node_modules && ln -s ../../static .next/standalone/.next/static \
   && ln -s ../../public .next/standalone/public && printf '%s\n' "$CANON_AUTH" > .canon-baked-auth && npm prune --omit=dev --no-audit --no-fund
 # The runtime serves the built app, so the raw app source and the Salesforce simulator stay out of the image. The one

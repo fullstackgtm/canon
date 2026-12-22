@@ -80,7 +80,7 @@ export const keep = internalMutation({
     const all = await ctx.db.query("moduleDrafts").withIndex("by_orgId_and_moduleId", (q) => q.eq("orgId", user.orgId)).take(MODULES_MAX * BUILDS_KEPT + 1);
     const builds = all.filter((r) => r.moduleId === a.moduleId).sort((x, y) => x.savedAt - y.savedAt);
     if (!builds.length && new Set(all.map((r) => r.moduleId)).size >= MODULES_MAX) throw new ConvexError(`This workspace has ${MODULES_MAX} drafts, the most it keeps. Discard one first.`);
-    // Always later than every build saved before, so a time names what a person had seen of this draft (discard).
+    // Always later than every build kept, so the latest build's id and time name what a person saw (discard).
     const saved = { savedBy: user._id, agent, savedAt: Math.max(Date.now(), (builds.at(-1)?.savedAt ?? 0) + 1) };
     const same = builds.find((r) => r.hash === a.hash);
     if (same) {
@@ -138,14 +138,19 @@ export const list = query({
   },
 });
 
-/** Delete one module's draft, every build of it, as `list` showed it: anything saved since `savedAt` refuses. The installed module, if a person published one, stays. */
+/**
+ * Delete one module's draft, every build of it, as `list` showed it: `draft` its latest build and when that was saved.
+ * Anything saved since refuses, also a draft made anew after this one was discarded: no two builds share an id. The
+ * installed module, if a person published one, stays.
+ */
 export const discard = mutation({
-  args: { module: v.string(), savedAt: v.number() },
+  args: { draft: v.id("moduleDrafts"), savedAt: v.number() },
   handler: async (ctx, a): Promise<{ discarded: number }> => {
     const { user } = await drafter(ctx);
-    const rows = await ctx.db.query("moduleDrafts").withIndex("by_orgId_and_moduleId", (q) => q.eq("orgId", user.orgId).eq("moduleId", a.module)).take(BUILDS_KEPT + 1);
-    if (!rows.length) throw new ConvexError(`This workspace has no draft ${a.module}.`);
-    if (rows.some((r) => r.savedAt > a.savedAt)) throw new ConvexError(`${a.module} was saved again since you looked. Look at it before you discard the draft.`);
+    const { moduleId } = await requireDraft(ctx, user.orgId, a.draft);
+    const rows = await ctx.db.query("moduleDrafts").withIndex("by_orgId_and_moduleId", (q) => q.eq("orgId", user.orgId).eq("moduleId", moduleId)).take(BUILDS_KEPT + 1);
+    const latest = rows.reduce((x, y) => (y.savedAt > x.savedAt ? y : x));
+    if (latest._id !== a.draft || latest.savedAt !== a.savedAt) throw new ConvexError(`${moduleId} was saved again since you looked. Look at it before you discard the draft.`);
     for (const row of rows) await removeBuild(ctx, row);
     return { discarded: rows.length };
   },

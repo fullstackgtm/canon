@@ -12,6 +12,7 @@
 !engine/src/**
 !modules/**
 !recipes/**
+!docs/modules.md
 !packages/**
 !scripts/selfhost/**
 !services/record-service/package.json

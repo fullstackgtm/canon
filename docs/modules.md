@@ -148,6 +148,20 @@ prints the bundle's path, size and hash:
 wrote dist/module.js (142 bytes, 44fa25e8ac4c08380bb134783bfee556)
 ```
 
+`hello/dist/module.js` is one ES module that exports `calls` and imports nothing:
+
+```js
+var calls = {
+  count(_ctx, reads) {
+    const notes = reads.notes;
+    return { value: { count: notes.length } };
+  }
+};
+export {
+  calls
+};
+```
+
 A failed check prints every problem with its path in `module.json`, for example
 `pages[0].body[1].from names count, whose call count declares no result to draw`.
 Commit `dist/module.js` beside the source. Install reads the committed bundle.
@@ -211,13 +225,16 @@ enable" has the details.
 
 An admin's or manager's agent can build a module in the workspace, with no repository. It works through `canon_module`:
 
-1. `draft_save` takes the text of `module.json` and, for a module with server code, of its built bundle. It runs every
+1. `authoring_guide` lists this page's topics, and gives one topic's text at a time. `starter` gives the smallest module
+   above as files to change.
+2. `draft_save` takes the text of `module.json` and, for a module with server code, of its built bundle. It runs every
    check an install runs, and names each problem by its path. A build that passes is saved, and the answer is what
-   installing it would add or change. The agent builds the bundle on its own machine with the kit's `build`.
-2. `draft_run` runs one of the draft's calls in the module sandbox, on reads the agent supplies. They are checked against
+   installing it would add or change. The agent builds the bundle on its own machine with the kit's `build`, or writes
+   it by hand.
+3. `draft_run` runs one of the draft's calls in the module sandbox, on reads the agent supplies. They are checked against
    `module.json` as the kit's `runCall` checks them. The answer is the call's value and the writes it would make. It
    reads nothing of the workspace and applies nothing.
-3. `drafts` lists what is saved, and `draft_discard` deletes a draft with all its builds, unless it was saved again since
+4. `drafts` lists what is saved, and `draft_discard` deletes a draft with all its builds, unless it was saved again since
    the caller listed it.
 
 A draft serves nobody: it has no page, record or job. Customization shows it under **Your workspace**, tagged
@@ -4213,7 +4230,7 @@ stored call. Module permissions and proposal requirements still apply.
 
 `canon_module` (`src/app/mcp/_canonModuleTools.ts`) has `list`, `describe`,
 `view`, `op`, `transition`, `call`, `export`, `verify`, `bulk_status`,
-`retry_bulk`, `pacing_context`, `pacing`, `report`, `retry_reports`, `saved_reports`, `dashboards`, `save_dashboard`, `remove_dashboard`, `pin_report`, `notifications`, `mark_read`, `export_file`, `pdf`, `file`, `readiness`, `preview_install`, `drafts`, `draft_save`, `draft_run` and `draft_discard`. They call the same
+`retry_bulk`, `pacing_context`, `pacing`, `report`, `retry_reports`, `saved_reports`, `dashboards`, `save_dashboard`, `remove_dashboard`, `pin_report`, `notifications`, `mark_read`, `export_file`, `pdf`, `file`, `readiness`, `preview_install`, `authoring_guide`, `starter`, `drafts`, `draft_save`, `draft_run` and `draft_discard`. They call the same
 `api.modules` functions a module page calls, as the agent's person, so read
 scopes, roles and agent modes apply unchanged. `describe` lists each machine's
 transitions with their states, roles, guards and agent mode. The dashboard

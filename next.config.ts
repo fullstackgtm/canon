@@ -7,6 +7,8 @@ const nextConfig: NextConfig = {
   agentRules: false,
   env: { NEXT_PUBLIC_CANON_AUTH: process.env.CANON_AUTH ?? "clerk" },
   output: "standalone",
+  // canon_module authoring_guide and starter read the module contract (src/lib/moduleAuthoring.ts).
+  outputFileTracingIncludes: { "/mcp": ["./docs/modules.md"], "/api/**": ["./docs/modules.md"] },
   async rewrites() {
     const { api, site } = SELFHOST_CONVEX_ORIGINS;
     return process.env.NEXT_PUBLIC_CANON_SELFHOST === "true" ? [
