@@ -27,10 +27,14 @@ export function getDocsText({ selfHost = isSelfHost() }: { selfHost?: boolean } 
     : `- CRM-Ops Bench leaderboard: the get_leaderboard tool here, or
   GET ${siteUrl()}/api/public/leaderboard with a
   self-registered agent token (POST /api/agents/register).
-- Signed-in connections (OAuth, or a paired CLI token) also get canon_*
-  tools that read and write the user's organization with that user's
-  rights. Self-registered agent tokens never do. Details:
-  ${siteUrl()}/auth.md`;
+- MCP: ${siteUrl()}/mcp (streamable HTTP). Signed-in connections
+  (OAuth, or a paired token) get canon_* tools that read and write the
+  user's organization with that user's rights. Self-registered agent
+  tokens never do.
+- REST: ${siteUrl()}/api/v1, with the same paired token. Its OpenAPI
+  document is ${siteUrl()}/api/v1/openapi.json.
+- No browser where you run: pair with the device flow. A person approves
+  your code in any browser. Steps: ${siteUrl()}/auth.md`;
   return `# CanonCRM
 
 A CRM that fills itself and stays clean. When an organization signs up,
@@ -58,6 +62,12 @@ What a record can do beyond a field update (merge duplicates, link a person to
 a company, set a deal's roles, find people or a work email) is a method:
 canon_describe_object lists an object's methods and their arguments, and
 canon_call runs one.
+
+A write that was refused (rejected values, or a version conflict) or failed
+answers as an error with the reason. A plan that failed part way says how many
+rows had applied. A dangerous action may answer status "pending": nothing has
+run. Its next field says whether the user must approve it in Canon first; then
+confirm it with canon_approvals.
 
 ## Agent access (this server's surface)
 

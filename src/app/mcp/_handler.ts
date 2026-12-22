@@ -9,9 +9,10 @@ import { createMcpHandler, McpServer, isInputRequiredResult, inputRequired, acce
 import type { ConvexHttpClient } from "convex/browser";
 import type { RateKind } from "../api/v1/_rateLimit.ts";
 import * as tools from "./_tools.ts";
+import { outcomeError } from "./_outcome.ts";
 import { actionOf, canonTools, structuredResult, toolResultText, toolResultValue, toolErrorMessage, toolRequiresApproval, type CanonTool } from "./_canonTools.ts";
 
-export const CANON_INSTRUCTIONS = `This connection acts as its authenticated user in their workspace; call canon_whoami to identify the user, organization and role. Money is in cents; dates are YYYY-MM-DD. Picklists take option values from canon_describe_object, not labels. Grouped tools take { action, args }; each action is tagged [read], [write] or [dangerous]. Reuse idempotencyKey when retrying writes that accept it. Automation saves default to drafts; admins and their agents can publish them. Customization proposals wait for a human to approve them in the app. If a tool error, unclear docs or a missing capability blocks you, report it with canon_feedback.
+export const CANON_INSTRUCTIONS = `This connection acts as its authenticated user in their workspace; call canon_whoami to identify the user, organization and role. Money is in cents; dates are YYYY-MM-DD. Picklists take option values from canon_describe_object, not labels. Grouped tools take { action, args }; each action is tagged [read], [write] or [dangerous]. Reuse idempotencyKey when retrying writes that accept it. A write that was refused or failed answers as an error; a plan that failed part way says how many rows had applied. A [dangerous] call may answer status pending with a pendingActionId: nothing has run yet, so follow its next field, which says whether the user must approve before you confirm it with canon_approvals. Automation saves default to drafts; admins and their agents can publish them. Customization proposals wait for a human to approve them in the app. If a tool error, unclear docs or a missing capability blocks you, report it with canon_feedback.
 Setting up a workspace: use canon_data_model to define objects, fields and pipelines (admin role), canon_members for owner ids, then record tools to create records. Set ownerId explicitly: only deals default to their creator. Save and publish workflow versions with canon_automations; build views and reports with canon_views and canon_reports. Merges, links between people and companies, deal roles and finding people are record methods: canon_describe_object lists them, canon_call runs them. See get_docs and docs/remote-mcp.md, "Setting up a workspace".`;
 
 type Caller = Partial<Pick<AuthInfo, "token" | "clientId" | "extra">>;
@@ -82,6 +83,8 @@ export function createCanonMcpHandler({ clientFor, budgetFor, requestedMode = "a
     }
     return tool.run(convex, args, request, ctx);
   };
+  /** The action a confirmed call's answer came from: outcomeError reads it as that action's, not as `confirm`'s. */
+  const confirmedAs = new WeakMap<object, string>();
   const approvals: CanonTool = {
     name: "canon_approvals", title: "Agent approvals", risk: "write",
     riskFor: args => args.action === "confirm" ? "write" : "read",
@@ -107,6 +110,8 @@ export function createCanonMcpHandler({ clientFor, budgetFor, requestedMode = "a
         if (createHash("sha256").update(approvalArgsJson(stored.args)).digest("hex") !== stored.argsHash) throw new Error("Stored arguments failed integrity verification.");
         const args = z.object(target.inputSchema).parse(stored.args);
         const result = await execute(target, convex, args, request, ctx, true);
+        const action = actionOf(target, args);
+        if (action && result !== null && typeof result === "object") confirmedAs.set(result, action);
         await convex.mutation(api.mcpApprovals.finish, { id, result: toolResultText(target, args, result) });
         return result;
       } catch (error) {
@@ -169,7 +174,9 @@ export function createCanonMcpHandler({ clientFor, budgetFor, requestedMode = "a
               const convex = await clientFor(ctx.http?.authInfo);
               const result = await execute(tool, convex, args, ctx.http?.authInfo?.extra?.researchRequest as Request | undefined, ctx);
               if (isInputRequiredResult(result)) return result;
-              return { content: [{ type: "text" as const, text: toolResultText(tool, args, result) }], structuredContent: structuredResult(toolResultValue(tool, args, result)) };
+              // A write refused by value (a conflict, rejected values) is an error to the caller, with the same body.
+              const refused = kind === "write" ? outcomeError(result, (result !== null && typeof result === "object" ? confirmedAs.get(result) : undefined) ?? actionOf(tool, args)) : null;
+              return { ...(refused ? { isError: true } : {}), content: [{ type: "text" as const, text: toolResultText(tool, args, result) }], structuredContent: structuredResult(toolResultValue(tool, args, result)) };
             } catch (error) {
               const data = error && typeof error === "object" && "data" in error ? error.data : undefined;
               if (data && typeof data === "object" && "kind" in data && data.kind === "connect_required" && "path" in data && typeof data.path === "string" && /^\/dashboard\//.test(data.path)) {

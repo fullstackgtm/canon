@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ask, type ToolCaller } from "../convex/lib/ask/askLoop.ts";
-import { argsHash, canonBridge, catalog, MAX_HELD, outcomeError, runHeld, type ClaimedCall } from "../src/lib/ask/canonBridge.ts";
+import { argsHash, canonBridge, catalog, MAX_HELD, runHeld, type ClaimedCall } from "../src/lib/ask/canonBridge.ts";
+import { outcomeError } from "../src/app/mcp/_outcome.ts";
 
 const ready = () => {};
 import { canonTools, type CanonTool } from "../src/app/mcp/_canonTools.ts";
@@ -130,10 +131,31 @@ test("a held call that throws once started may have applied, and refusals answer
   const threw = async () => { throw new Error("projector timed out"); };
   const done = await runHeld(canonTools, { ready, claim: store.claim("held1"), finish: store.finish("held1"), run: threw });
   assert.equal(done.status, "unknown");
+  // Nor did a plan that failed after two of its rows applied leave things as they were.
+  await store.hold({ tool: "canon_delete_record", args, argsHash: argsHash(args) });
+  store.decide("held2", true);
+  const partly = await runHeld(canonTools, { ready, claim: store.claim("held2"), finish: store.finish("held2"), run: async () => ({ status: "failed", providerResult: { applied: 2, skipped: 0, failed: 1 } }) });
+  assert.equal(partly.status, "unknown");
 
   assert.match(outcomeError({ status: "invalid", errors: ["record not found"] }) ?? "", /invalid: record not found/);
   assert.equal(outcomeError({ refused: "the approver left" }), "the approver left");
   assert.equal(outcomeError({ status: "applied", version: 2 }), null);
+  assert.equal(outcomeError({ status: "rejected" }, "reject"), null, "a rejection the caller asked for succeeded");
+  const stale = { streamId: "s1", result: { status: "conflict" } };
+  assert.match(outcomeError({ results: [stale], unprocessed: [] }) ?? "", /no row applied: conflict/);
+  assert.equal(outcomeError({ results: [stale, { streamId: "s2", result: { status: "applied" } }], unprocessed: [] }), null);
+  assert.match(outcomeError([{ status: "invalid", errors: ["name is required"] }]) ?? "", /no row applied: invalid/);
+  assert.equal(outcomeError({ imported: 4, refused: 0 }), null, "a count of refused rows is not a refusal");
+  // Facts all refused (canonGate.propose), against a repeat of facts already proposed.
+  assert.match(outcomeError({ proposed: 0, unchanged: 0, rejected: [{ index: 0, reason: "not_owned" }] }) ?? "", /every row was rejected/);
+  assert.equal(outcomeError({ proposed: 0, unchanged: 1, rejected: [{ index: 0, reason: "not_owned" }] }), null);
+  // A method's own answer inside { status: "done" }: a spent limit, a miss that did run, and a refresh where every record failed.
+  assert.equal(outcomeError({ status: "done", value: { status: "limit_reached", message: "Daily limit reached" } }), "Daily limit reached");
+  assert.equal(outcomeError({ status: "done", value: { status: "not_found", email: null } }), null);
+  assert.match(outcomeError({ status: "done", value: { records: 2, applied: 0, unchanged: 0, skipped: 0, failed: 2, error: "HTTP 500" } }) ?? "", /2 failed, 0 skipped \(HTTP 500\)/);
+  // A patch plan: every row changed since it was proposed, and one that failed after some rows applied.
+  assert.match(outcomeError({ status: "applied", providerResult: { applied: 0, skipped: 3, failed: 0 } }) ?? "", /no row applied/);
+  assert.match(outcomeError({ status: "failed", error: "1 of 3 operations failed", providerResult: { applied: 2, skipped: 0, failed: 1 } }) ?? "", /2 already applied/);
 });
 
 test("a turn holds several dangerous calls up to the cap, changes nothing else meanwhile, and each runs on its own approval", async () => {

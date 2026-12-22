@@ -65,15 +65,35 @@ idempotent; a claim token already claimed by another user returns 409.
 
 ## Tier 2 — human-approved pairing (organization access)
 
-- **CLI / agent pairing**: run \`canon login --url ${resource}\` — a
-  human-approved sign-in through the hosted MCP OAuth flow, or device pairing
-  on self-hosted deployments. Organization access requires operator approval.
-- **Standard RFC 8628 device flow** (same approval, standards-shaped):
-  \`POST ${resource}/api/oauth/device_authorization\`, send the user to
-  ${resource}/activate, then poll \`POST ${resource}/api/oauth/token\` with
-  \`grant_type=urn:ietf:params:oauth:grant-type:device_code\`.
+A connected agent acts as the person who approved it, in their workspace, with
+their role. Two ways in:
+
+- **Your client can open a browser on this machine**: add the MCP server
+  \`${resource}/mcp\` (streamable HTTP) and sign in with OAuth. From a Canon
+  checkout, \`canon login --url ${resource}\` does the same.
+- **It can't (a server, a container, a scheduled job)**: pair with the RFC 8628
+  device flow. \`canon login --device --url ${resource}\` runs it, or:
+
+\`\`\`
+POST ${resource}/api/oauth/device_authorization   (form: client_id=<a name the approver will recognize>)
+-> { device_code, user_code, verification_uri_complete, interval, ... }
+
+Ask a member who can manage API tokens to open verification_uri_complete and approve the code.
+
+POST ${resource}/api/oauth/token   (every \`interval\` seconds)
+  form: grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code=<device_code>
+-> { access_token, expires_in }
+\`\`\`
+
+The paired token lasts 90 days and works on both surfaces, header only
+(\`Authorization: Bearer <token>\`):
+
+- **MCP**: \`${resource}/mcp\`. Call \`canon_whoami\`, then \`get_docs\`.
+- **REST**: \`${resource}/api/v1\`. OpenAPI: \`${resource}/api/v1/openapi.json\`.
+
+Store it as a secret. The person can revoke it in Settings > Agents and API.
+
 - **Humans**: sign in at ${resource}/sign-in (Clerk).
-- **API requests**: send \`Authorization: Bearer <token>\` (header only).
 
 ## Machine-readable discovery
 
