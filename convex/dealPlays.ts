@@ -41,6 +41,7 @@ import { rankBuyers, rankingInput } from "./lib/plays/prospectSelection";
 import { JEV_MODEL, jevSystemOne } from "./lib/segments/jev";
 import { PEOPLE_RESEARCH_MAX, PEOPLE_RESEARCH_WAIT_MS } from "./lib/plays/peopleResearch";
 import { RESEARCH_STALL_MS } from "./lib/plays/runs";
+import { orgPlayRows } from "./lib/orgPlays";
 import { installedAndEnabled, isNoPlays, orgRecipe, playsFor, requirePlays } from "./lib/recipes";
 import type { Plays, RecipeRef } from "../recipes/index.ts";
 import { agentActions, type AgentAction } from "../recipes/actions.ts";
@@ -1071,8 +1072,6 @@ export const queueLinkedin = action({
 
 // ───────────────────────────── Plays list ─────────────────────────────
 
-const LIST_MAX = 200;
-
 /** Every play in the org with its keeper snapshot; `list` keeps those on deals the caller sees. Refuses (NO_PLAYS) like `load`. */
 export const orgPlays = internalQuery({
   args: { orgId: v.id("organizations"), cursor: v.union(v.string(), v.null()), limit: v.number() },
@@ -1112,16 +1111,7 @@ export const list = action({
   args: {},
   handler: async (ctx): Promise<PlayRow[]> => {
     const caller = await requireCaller(ctx, { read: true });
-    type Page = FunctionReturnType<typeof internal.dealPlays.orgPlays>;
-    const plays: Page["rows"] = [];
-    let cursor: string | null = null;
-    do {
-      const page: Page | null = await ctx.runQuery(internal.dealPlays.orgPlays, { orgId: caller.orgId as Id<"organizations">, cursor, limit: LIST_MAX - plays.length })
-        .catch((error) => { if (isNoPlays(error)) return null; throw error; });
-      if (!page) return [];
-      plays.push(...page.rows);
-      cursor = page.isDone ? null : page.cursor;
-    } while (cursor !== null && plays.length < LIST_MAX);
+    const plays = await orgPlayRows(ctx, caller.orgId);
     if (!plays.length) return [];
     // The deals as the caller may read them (CP14): a play on a deal they can't see is left out.
     const deals = new Map((await callerClient(ctx, caller).listObjects(caller.orgId, "deal", {

@@ -15546,6 +15546,14 @@
             ],
             "title": "Product family"
           },
+          "offeringId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-canon-lookup": "offering",
+            "title": "Offering"
+          },
           "unitPrice": {
             "type": [
               "number",
@@ -15676,6 +15684,15 @@
             ],
             "title": "Product family"
           },
+          "offeringId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-canon-lookup": "offering",
+            "description": "The id of a offering record you can see; anything else answers 422",
+            "title": "Offering"
+          },
           "unitPrice": {
             "type": [
               "number",
@@ -15730,6 +15747,15 @@
               "null"
             ],
             "title": "Product family"
+          },
+          "offeringId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-canon-lookup": "offering",
+            "description": "The id of a offering record you can see; anything else answers 422",
+            "title": "Offering"
           },
           "unitPrice": {
             "type": [

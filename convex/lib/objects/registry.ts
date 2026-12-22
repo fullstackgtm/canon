@@ -413,6 +413,7 @@ export const STANDARD_OBJECTS = {
       { apiName: "name", label: "Product name", type: "text", required: true },
       { apiName: "sku", label: "SKU", type: "text", unique: true },
       { apiName: "family", label: "Product family", type: "text" },
+      { apiName: "offeringId", label: "Offering", type: "lookup", lookupTo: "offering" },
       { apiName: "unitPrice", label: "Unit price", type: "currency" },
       { apiName: "active", label: "Active", type: "checkbox" },
       { apiName: "description", label: "Description", type: "text" },

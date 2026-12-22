@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { competitorFinding, offeringFromResearch, verifiedPricing, websiteRefreshPatch } from "../convex/lib/offerings.ts";
+import { loadConvex, memoryDb } from "./convexHandlers.ts";
+import { competitorFinding, offeringFromResearch, verifiedPricing, websiteRefreshPatch, yearlySeatPriceUsd } from "../convex/lib/offerings.ts";
 import { resolveObjectDef, STANDARD_OBJECTS, coerce } from "../convex/lib/objects/registry.ts";
 
 const evidence = [{ url: "https://acme.example/", quote: "Acme schedules field crews." }];
@@ -58,4 +59,54 @@ test("a website refresh fills blanks, preserves zero, and includes receipts only
   assert.deepEqual(overwrite.values, { startingPrice: 4900, billingPeriod: "month", competitors: "Rival A (rival.example)" });
   assert.match(overwrite.evidenceByField.competitors!, /Market competitor discovery:\nRival A \(rival\.example\)/);
   assert.deepEqual(websiteRefreshPatch({ ...existing, ...overwrite.values }, findings, true), { values: {}, evidenceByField: {} });
+});
+
+test("only recurring per-seat prices become annual dollars", () => {
+  for (const [pricingModel, startingPrice, billingPeriod, expected] of [
+    ["per_seat", 1299, "month", 155.88],
+    ["per_seat", 12345, "year", 123.45],
+    ["per_seat", 0, "year", null],
+    ["per_seat", -100, "month", null],
+    ["per_seat", 500, "one_time", null],
+    ["per_seat", 500, undefined, null],
+    ["flat", 500, "month", null],
+  ] as const) {
+    assert.equal(yearlySeatPriceUsd({ pricingModel, startingPrice, billingPeriod }), expected);
+  }
+});
+
+test("TAM uses a typed price, then the first offering’s visible price, then the placeholder", async () => {
+  const tam = loadConvex(["tamSettings.ts"])["tamSettings.ts"]!;
+  const orgId = "organizations:acme";
+  const db = memoryDb({
+    organizations: [{ _id: orgId, defaultCurrency: "USD" }],
+    users: [{ _id: "users:editor", orgId, role: "manager", clerkUserId: "editor", isActive: true }],
+  });
+  const ctx = { db, auth: { getUserIdentity: async () => ({ subject: "editor" }) } };
+  const get = async () => structuredClone(await tam.get!.handler(ctx, {}));
+  const set = (seatPriceUsd: number | null) => tam.setSeatPrice!.handler(ctx, { seatPriceUsd });
+  const add = (name: string, startingPrice: number, status = "active") => db.insert("recordRows", {
+    orgId, object: "offering", lifecycle: { status }, streamId: `canonEntities:${name}`, title: name,
+    values: { name, active: false, pricingModel: "per_seat", startingPrice, billingPeriod: "month" },
+  });
+  await add("Old", 400, "archived");
+  const first = await add("Atlas", 0);
+  await add("Plus", 2000);
+  const plus = { id: "canonEntities:Plus", name: "Plus", seatPriceUsd: 240 };
+  const placeholder = { seatPriceUsd: 100, source: "placeholder", isDefault: true, firstOffering: null, canEdit: true, offeringPrices: {} };
+  assert.deepEqual(await get(), { ...placeholder, offeringPrices: { [plus.id]: plus } });
+  await db.patch(first, { lifecycle: { status: "archived" } });
+  const priced = { seatPriceUsd: 240, source: "offering", isDefault: false, firstOffering: plus, canEdit: true, offeringPrices: { [plus.id]: plus } };
+  assert.deepEqual(await get(), priced);
+  await set(100);
+  assert.deepEqual(await get(), { ...priced, source: "typed", seatPriceUsd: 100 });
+  await set(null);
+  assert.deepEqual(await get(), priced);
+  const rule = await db.insert("rolePermissions", { orgId, role: "manager", rules: [{ object: "offering", read: false }] });
+  assert.deepEqual(await get(), placeholder);
+  await db.patch(rule, { rules: [{ object: "offering", fields: [{ apiName: "startingPrice", level: "hidden" }] }] });
+  assert.deepEqual(await get(), placeholder);
+  await db.patch(rule, { rules: [] });
+  await db.patch(orgId, { defaultCurrency: "EUR" });
+  assert.deepEqual(await get(), placeholder);
 });

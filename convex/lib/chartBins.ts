@@ -3,7 +3,7 @@
  * TAM draws as a few dozen bubbles instead of a page of dots. The record service counts the cells in one query
  * (account facets grouped by `fitChart`); this folds its groups into bubbles. Pure, shared by Convex and the page.
  */
-import { NONE, SIZE_BANDS as KERNEL_SIZE_BANDS } from "../../modules/kernel/dimensions";
+import { NONE, SIZE_BANDS as KERNEL_SIZE_BANDS } from "../../modules/kernel/dimensions.ts";
 
 /** One cell: where it sits on each axis (band index), how many records it holds, and how they split by ring. */
 export type ChartBin = { x: number; y: number; count: number; rings: number[] };
@@ -43,6 +43,12 @@ export function foldFitChart(groups: readonly { key: string; count: number }[], 
   }
   return { bins: [...cells.values()].sort((a, b) => a.x - b.x || a.y - b.y), total, unscored, unsized };
 }
+
+/** A run of days on a chart's time axis: from (inclusive), to (exclusive), and how it reads. */
+export type DayBucket = readonly [from: number, to: number, label: string];
+/** The deals chart's time buckets: days since the last touch, or days until the close date. */
+export const SINCE_BUCKETS: readonly DayBucket[] = [[0, 1, "under a day"], [1, 7, "1–7 days"], [7, 30, "7–30 days"], [30, 90, "30–90 days"], [90, 365, "90 days–1 year"], [365, Infinity, "over a year"]];
+export const UNTIL_BUCKETS: readonly DayBucket[] = [[-Infinity, 0, "overdue"], [0, 7, "0–7 days"], [7, 30, "7–30 days"], [30, 90, "30–90 days"], [90, 365, "90 days–1 year"], [365, Infinity, "over a year"]];
 
 /** The ring most of a cell's records are in (the lowest index on a tie). */
 export function majorityRing(bin: ChartBin): number {

@@ -154,38 +154,29 @@ test("Granola recent and outside owners use call visibility including a readable
   }
 });
 
-test("Deals pages continue through hidden rows and join references beyond organization samples", async (t) => {
+test("Opportunities row details describe only the deals the caller sees, in the order asked, and join references beyond organization samples", async (t) => {
   const previous = access;
   t.after(() => { access = previous; });
-  access = accessOf({ userId: "u", role: "rep", rules: [{ object: "deal", visibility: "own", unowned: true }] });
-  const rows = Array.from({ length: 201 }, (_, i) => ({ ...deal, _id: "d" + i, _creationTime: 201 - i, accountId: "late", name: i === 200 ? "Needle" : "Other" }));
+  const own = accessOf({ userId: "u", role: "rep", rules: [{ object: "deal", visibility: "own", unowned: false }] });
+  access = own;
+  const entity = (id: string, projectionId: string, orgId = "ws", projectionTable = "deals") => ({ _id: id, orgId, projectionTable, projectionId });
   const db = memoryDb({
     users: [user],
-    deals: [...rows, { ...deal, _id: "hidden", _creationTime: 300, primaryRepId: "peer", name: "Needle" }],
+    deals: [{ ...deal, _id: "mine", accountId: "late", crmUrl: "https://crm.example/1" }, { ...deal, _id: "peers", primaryRepId: "peer" }, { ...deal, _id: "foreign", orgId: "elsewhere" }],
+    canonEntities: [entity("s1", "mine"), entity("s2", "peers"), entity("s3", "foreign", "elsewhere"), entity("s4", "foreign"), entity("s5", "late", "ws", "crmAccounts")],
     crmAccounts: [...Array.from({ length: 500 }, (_, i) => ({ _id: "a" + i, orgId: "ws" })), { _id: "late", orgId: "ws", name: "Late account" }],
     commissionLineItems: [...Array.from({ length: 1000 }, (_, i) => ({ _id: "l" + i, orgId: "ws", dealId: "unrelated", commissionAmount: 1 })),
-      { _id: "earned", orgId: "ws", dealId: "d0", commissionAmount: 123 }, { _id: "foreign", orgId: "elsewhere", dealId: "d0", commissionAmount: 456 }],
+      { _id: "earned", orgId: "ws", dealId: "mine", commissionAmount: 123 }, { _id: "other", orgId: "elsewhere", dealId: "mine", commissionAmount: 456 }],
   });
-  const read = (cursor: string | null) => files["deals.ts"].page.handler({ db }, { paginationOpts: { cursor, numItems: 101 } });
-  const first = await read(null);
-  assert.equal(first.isDone, false);
-  assert.equal(first.page.length, 100);
-  const last = await read(first.continueCursor);
-  assert.equal(last.isDone, true);
-  const all = [...first.page, ...last.page];
-  assert.equal(new Set(all.map((d) => d._id)).size, 201);
-  assert.deepEqual(all.filter((d) => d.name === "Needle").map((d) => [d._id, d.accountName]), [["d200", "Late account"]]);
-  access = accessOf({ userId: "u", role: "rep", rules: [{ object: "deal", visibility: "own", unowned: false }] });
-  assert.equal((await read(null)).page.length, 101);
-  const [recent] = await files["deals.ts"].list.handler({ db }, {});
-  assert.equal(recent.totalCommission, 123);
-  assert.equal(recent.commissionLineItems, 1);
+  const ctx = { db };
+  const read = async () => plain(await files["deals.ts"].rowDetails.handler(ctx, { streamIds: ["s2", "s1", "s3", "s4", "s5"] }));
+  const mine = { dealId: "mine", crmUrl: "https://crm.example/1", accountName: "Late account", accountDomain: null };
+  assert.deepEqual(await read(), [null, mine, null, null, null]);
+  const [listed] = await files["deals.ts"].list.handler(ctx, {});
+  assert.equal(listed.totalCommission, 123);
+  assert.equal(listed.commissionLineItems, 1);
   await db.patch("late", { orgId: "elsewhere" });
-  assert.equal((await read(null)).page[0].accountName, null);
-  access = accessOf({ userId: "u", role: "rep", rules: [{ object: "deal", fields: [{ apiName: "ownerId", level: "hidden" }, { apiName: "companyId", level: "hidden" }] }] });
-  const masked = (await read(null)).page[0];
-  assert.equal(masked.primaryRepName, "");
-  assert.equal(masked.company.kind, "none");
+  assert.deepEqual(await read(), [null, { ...mine, accountName: null }, null, null, null]);
 });
 
 test("an oversized commission history leaves other deals and their exact amounts available", async (t) => {
