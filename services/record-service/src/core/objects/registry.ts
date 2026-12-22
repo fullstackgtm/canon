@@ -58,7 +58,9 @@ export const PICKLIST_COLORS = ["gray", "red", "orange", "yellow", "green", "tea
 export type PicklistColor = (typeof PICKLIST_COLORS)[number];
 
 /** `value` is stored and never changes; `label` and `color` may. An inactive option keeps its stored values but takes no new ones. Order is array order. */
-export type PicklistOption = { value: string; label: string; active: boolean; color?: string };
+export type PicklistOption = { value: string; label: string; active: boolean; color?: string; outcome?: StageOutcome };
+/** What a CRM says one of its deal stages means, so Canon does not guess it from the stage's name. */
+export type StageOutcome = { probability: number; forecastCategory: "omit" | "pipeline" | "best_case" | "commit" | "closed_won" | "closed_lost" };
 
 /** The per-type part of a field. Options exist only on picklists, a target only on lookups. */
 export type FieldShape =
@@ -641,13 +643,15 @@ export function matchPicklistOption(options: readonly PicklistOption[], raw: str
  * An org's extension with `value` added (or reactivated) as an option of the
  * standard picklist `apiName`, keeping every option it had. Null when the
  * value is already an active option. A system of record's own values, such
- * as a CRM's deal stages, are registered this way rather than rejected.
+ * as a CRM's deal stages, are registered this way rather than rejected. A
+ * reactivated option keeps its label: an archived HubSpot stage is named but
+ * inactive until a deal in it is written.
  */
 export function withPicklistOption(standard: StandardObjectSpec, extension: OrgObjectExtension | undefined, apiName: string, value: string): OrgObjectExtension | null {
   const field = resolveObjectDef(standard, extension).byApiName.get(apiName);
   if (!field || (field.type !== "picklist" && field.type !== "multipicklist")) throw new RegistryError(`${standard.apiName}.${apiName} is not a picklist`);
   if (field.options.some((o) => o.value === value && o.active)) return null;
-  const options = [...field.options.filter((o) => o.value !== value), { value, label: value, active: true }];
+  const options = [...field.options.filter((o) => o.value !== value), { label: value, ...field.options.find((o) => o.value === value), value, active: true }];
   return { registryVersion: extension?.registryVersion ?? 0, customFields: extension?.customFields ?? [], picklistOptions: { ...extension?.picklistOptions, [apiName]: options } };
 }
 

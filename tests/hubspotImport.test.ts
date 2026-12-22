@@ -3,7 +3,9 @@ import test from "node:test";
 import { createHubspotImportClient, HubspotScopeError } from "../engine/src/sync/hubspotImport/client.ts";
 import { fakeHubspotFetch, northwindPortal } from "../engine/src/sync/hubspotImport/testing/fakeHubspot.ts";
 import { hubspotContact } from "../engine/src/connectors/hubspot.ts";
-import { attachmentText, customSpecs, customValues, historyFacts, companiesOf, compareRecord, contactExtras, dealRoleOf, engagementOf, lanesFor, matchOwners, nextPhase, planHubspotPipelines, sampleOf, stageOf } from "../convex/lib/hubspotImport.ts";
+import { attachmentText, customSpecs, customValues, historyFacts, companiesOf, compareRecord, contactExtras, dealRoleOf, engagementOf, lanesFor, matchOwners, nameStages, nextPhase, planHubspotPipelines, rawStages, sampleOf, stageOf } from "../convex/lib/hubspotImport.ts";
+import { STANDARD_OBJECTS, withPicklistOption } from "../convex/lib/objects/registry.ts";
+import { resolvePipelines } from "../convex/lib/pipelines.ts";
 import { chunkKeeping } from "../convex/lib/batchWrites.ts";
 
 const client = (forbidden: string[] = []) =>
@@ -68,6 +70,22 @@ test("HubSpot pipelines become Canon pipelines by stage id, and a re-run replace
   const withOld = planHubspotPipelines(stock, [], [...portal.pipelines, old]);
   assert.deepEqual(withOld.options.find((o) => o.value === old.stages[0].id), { value: old.stages[0].id, label: "Contract Review", active: false });
   assert.equal(withOld.writes.length, first.writes.length);
+  // Writing a deal in that inactive stage reactivates it under the same name.
+  const written = withPicklistOption(STANDARD_OBJECTS.deal, { registryVersion: 0, customFields: [], picklistOptions: { stage: withOld.options } }, "stage", old.stages[0].id);
+  assert.deepEqual(written!.picklistOptions!.stage.find((o) => o.value === old.stages[0].id), { value: old.stages[0].id, label: "Contract Review", active: true });
+});
+
+test("a stage a sync registered by its raw id takes HubSpot's name; a person's name and a plain stage stay", () => {
+  const raw = (value: string, label = value) => ({ value, label, active: true });
+  const options = [raw("1495328624"), raw("1495328623"), raw("closedwon"), raw("Verbal"), raw("7001001", "Renewal talks")];
+  assert.deepEqual(rawStages(options), { any: true, lookUp: ["1495328624", "1495328623"], unnamed: [] });
+  const open = { probability: 40, forecastCategory: "pipeline" as const };
+  const named = nameStages(options, new Map<string, { label: string; outcome?: typeof open } | null>([["1495328624", { label: "Won't proceed without approval", outcome: open }], ["1495328623", null], ["closedwon", { label: "Closed won" }], ["7001001", { label: "Discovery" }]]))!;
+  assert.deepEqual(named.map((o) => o.label), ["Won't proceed without approval", "Unnamed stage ·8623", "Closed won", "Verbal", "Renewal talks"]);
+  assert.deepEqual(rawStages(named).unnamed, ["1495328623"]);
+  assert.equal(nameStages(named, new Map([["1495328623", { label: "Pilot" }]]))![1].label, "Pilot");
+  // HubSpot says what the stage means; its name does not decide it.
+  assert.deepEqual(resolvePipelines(named, [])[0].stages[0], { value: "1495328624", label: "Won't proceed without approval", active: true, ...open });
 });
 
 test("owners match members by email; a placeholder or a deactivated owner is not a member", () => {

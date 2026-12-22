@@ -17,10 +17,10 @@ import { clientFor } from "./records";
 import { chunk } from "./lib/collections";
 import { mirrorAccount, mirrorContact, mirrorDeal, hubspotTime } from "./lib/hubspotMirror";
 import {
-  CONTACT_IMPORT_PROPERTIES, CUSTOM_OBJECTS, ENGAGEMENTS, HISTORY_FIELDS, customSpecs, customValues, historyFacts, ENGAGEMENT_PROPERTIES, PHASE_RESULT, attachmentIds, attachmentText, engagementOf, SPOT_POOL, SPOT_SAMPLE, compareRecord, companiesOf, contactExtras, dealRoleOf, lanesFor, matchOwners, nextPhase, sampleOf, stageOf,
+  CONTACT_IMPORT_PROPERTIES, CUSTOM_OBJECTS, ENGAGEMENTS, HISTORY_FIELDS, customSpecs, customValues, historyFacts, ENGAGEMENT_PROPERTIES, PHASE_RESULT, attachmentIds, attachmentText, engagementOf, SPOT_POOL, SPOT_SAMPLE, compareRecord, companiesOf, contactExtras, dealRoleOf, lanesFor, matchOwners, nextPhase, sampleOf, stageOf, stageOutcomeOf,
   type CustomField, type Engagement, type ImportObject, type PartyOrDeal, type Mismatch, type OwnerMatch, type Phase, type SpotValue,
 } from "./lib/hubspotImport";
-import { createHubspotImportClient, HubspotScopeError, type HsAssociation, type HsObject, type HsOwner, type HsPipeline, type HsRecord, type HsRecordObject, type HubspotImportClient } from "../engine/src/sync/hubspotImport/client.ts";
+import { createHubspotImportClient, HubspotScopeError, type HsAssociation, type HsObject, type HsOwner, type HsPipeline, type HsRecord, type HsRecordObject, type HsStage, type HubspotImportClient } from "../engine/src/sync/hubspotImport/client.ts";
 import { concurrencyLimit, mapLimit } from "../engine/src/connectors/hubspotPacing.ts";
 import type { FunctionArgs } from "convex/server";
 import { shardLocks } from "./lib/shardLocks";
@@ -279,7 +279,7 @@ async function labelUnlistedStages(sc: StepCtx, listed: readonly HsPipeline[], r
   if (!found.length) return;
   await sc.write(() => sc.ctx.runMutation(internal.hubspotImport.writePipelines, {
     orgId: sc.run.orgId,
-    pipelines: found.map((p) => ({ id: p.id, label: p.label, archived: true, stages: p.stages.map((s) => ({ id: String(s.id), label: s.label, archived: s.archived })) })),
+    pipelines: found.map((p) => ({ id: p.id, label: p.label, archived: true, stages: p.stages.map((s) => ({ id: String(s.id), label: s.label, archived: s.archived, metadata: { probability: s.metadata?.probability, isClosed: s.metadata?.isClosed } })) })),
   }));
 }
 
@@ -663,6 +663,37 @@ export const step = internalAction({
       ...sum, ...(ownersChanged ? { owners: run.owners } : {}), ...(run.customFields !== stored.customFields ? { customFields: run.customFields } : {}),
       ...(error !== undefined ? { error } : {}),
     });
+    if (run.phase === "done" && error === undefined) await ctx.scheduler.runAfter(0, internal.hubspotImportActions.nameStages, { orgId: run.orgId });
+  },
+});
+
+/** Unlisted stages one run looks up in HubSpot, at up to three requests each; the next sync takes the rest. */
+const STAGE_LOOKUPS = 25;
+/** Of the stages HubSpot could not name before, how many one run tries again, picked at random so each gets a turn. */
+const UNNAMED_RETRIES = 5;
+
+/**
+ * Name the deal stages that show a raw HubSpot id. A sync registers a stage by the id its deals hold, so this runs
+ * after each sync and import: first from the pipelines HubSpot lists, then one by one for a stage in none of them (an
+ * archived pipeline's), found through a deal in it. Reads HubSpot only when a stage needs a name.
+ */
+export const nameStages = internalAction({
+  args: { orgId: v.id("organizations") },
+  handler: async (ctx, { orgId }): Promise<null> => {
+    const raw = await ctx.runQuery(internal.hubspotImport.unnamedStages, { orgId });
+    if (!raw.any) return null;
+    const { client } = await importClient(ctx, orgId);
+    const names = new Map((await client.dealPipelines()).flatMap((p) => p.stages.map((s) => [String(s.id), s as HsStage | null] as const)));
+    const unlisted = (ids: string[]) => ids.filter((id) => !names.has(id));
+    const retries = unlisted(raw.unnamed).map((id) => ({ id, at: Math.random() })).sort((a, b) => a.at - b.at).slice(0, UNNAMED_RETRIES);
+    for (const id of [...unlisted(raw.lookUp).slice(0, STAGE_LOOKUPS), ...retries.map((r) => r.id)]) {
+      const pipeline = await client.dealPipelineOf(id);
+      names.set(id, pipeline ? await client.dealStage(pipeline, id) : null);
+    }
+    await ctx.runMutation(internal.hubspotImport.writeStageNames, {
+      orgId, names: [...names].map(([id, s]) => ({ id, stage: s && { label: s.label, ...stageOutcomeOf({ ...s, id }) } })),
+    });
+    return null;
   },
 });
 

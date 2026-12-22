@@ -6,7 +6,7 @@ import { holdWakes } from "./lib/heldWakes";
 import { connectRequired } from "./lib/connectRequired";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
-import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import { internalMutation, internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireCap } from "./lib";
@@ -23,8 +23,8 @@ import { asEntry, asState, loadDef } from "./objects";
 import { appendObservations } from "./observations";
 import { save, type SaveCommand } from "./lib/objects/write";
 import { foldAll, project } from "./lib/objects/fold";
-import { fieldValue } from "./lib/objects/validators";
-import { IMPORT_OBJECTS, planHubspotPipelines, type CustomField, type ImportObject } from "./lib/hubspotImport";
+import { fieldValue, picklistOption } from "./lib/objects/validators";
+import { IMPORT_OBJECTS, nameStages, planHubspotPipelines, rawStages, type CustomField, type ImportObject } from "./lib/hubspotImport";
 import { addField, updateField } from "./lib/objects/fieldBuilder";
 import { RegistryError } from "./lib/objects/registry";
 import { scheduleNudge } from "./ledgerFeed";
@@ -267,6 +267,29 @@ export const writePipelines = internalMutation({
       else await ctx.db.patch(w.id as Id<"dealPipelines">, { name: w.name, stages: w.stages });
     }
     return { pipelines: a.pipelines.filter((p) => !p.archived).length };
+  },
+});
+
+async function stageOptions(ctx: QueryCtx, orgId: Id<"organizations">) {
+  const row = await ctx.db.query("objectDefs").withIndex("by_orgId_apiName", (q) => q.eq("orgId", orgId).eq("apiName", "deal")).unique();
+  const ext = row ? fromStored<OrgObjectExtension>(row) : undefined;
+  return { row, ext, options: ext?.picklistOptions?.stage ?? [] };
+}
+
+/** The org's deal stages that show a raw HubSpot id (rawStages). */
+export const unnamedStages = internalQuery({
+  args: { orgId: v.id("organizations") },
+  handler: async (ctx, a) => rawStages((await stageOptions(ctx, a.orgId)).options),
+});
+
+/** Put HubSpot's names on stages that show a raw id (nameStages). Pipelines, order and a person's own names stay. */
+export const writeStageNames = internalMutation({
+  args: { orgId: v.id("organizations"), names: v.array(v.object({ id: v.string(), stage: v.union(v.object({ label: v.string(), outcome: picklistOption.fields.outcome }), v.null()) })) },
+  handler: async (ctx, a) => {
+    const { row, ext, options } = await stageOptions(ctx, a.orgId);
+    const next = nameStages(options, new Map(a.names.map((n) => [n.id, n.stage])));
+    if (row && next) await ctx.db.patch(row._id, { picklistOptions: toStored({ ...ext?.picklistOptions, stage: next }), updatedAt: Date.now() });
+    return null;
   },
 });
 

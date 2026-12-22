@@ -97,7 +97,7 @@ export function editOptions(current: readonly PicklistOption[], edits: readonly 
     const value = e.value ?? unique(slugOf(label), (s) => byValue.has(s) || seen.has(s));
     if (seen.has(value)) throw new RegistryError(`Option ${JSON.stringify(value)} is listed twice`);
     seen.add(value);
-    out.push({ value, label, active: e.active ?? true, ...(e.color ? { color: e.color } : {}) });
+    out.push({ value, label, active: e.active ?? true, ...(e.color ? { color: e.color } : {}), ...(byValue.get(value)?.outcome ? { outcome: byValue.get(value)!.outcome } : {}) });
   }
   const dropped = current.filter((o) => !seen.has(o.value));
   if (dropped.length) throw new RegistryError(`Archive ${dropped.map((o) => o.label).join(", ")} instead of removing it: records still hold it`);
