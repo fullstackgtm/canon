@@ -40,6 +40,12 @@ function SwitchAccount({ token }: { token: string }) {
   );
 }
 
+/** Switching workspace remounts this page (HostedProvider), so the choice is kept in the URL. */
+const chosenWorkspace = () => new URLSearchParams(window.location.search).get("workspace");
+function chooseWorkspace(id: string) {
+  window.history.replaceState(null, "", `?workspace=${encodeURIComponent(id)}`);
+}
+
 function WorkspaceProvisioner({
   name,
   returnPath,
@@ -55,12 +61,21 @@ function WorkspaceProvisioner({
 }) {
   const { orgId } = useAuth();
   const { isLoaded, createOrganization, setActive, userMemberships } =
-    useOrganizationList({ userMemberships: true });
+    useOrganizationList({ userMemberships: { infinite: true } });
   const started = useRef(false);
   const [failed, setFailed] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [busy, setBusy] = useState(false);
+  // A claim is permanent, so someone who already has a workspace says where the research goes.
+  const mustChoose =
+    !claimed && !creating && (Boolean(orgId) || (userMemberships.data?.length ?? 0) > 0);
 
   useEffect(() => {
     if (!isLoaded) return;
+    if (mustChoose) {
+      if (orgId && chosenWorkspace() === orgId) onReady(true);
+      return;
+    }
     if (orgId) {
       onReady(true);
       return;
@@ -78,7 +93,9 @@ function WorkspaceProvisioner({
         onError("This research belongs to an existing workspace. Ask a member for access.");
         return;
       }
+      if (!existing) setCreating(true);
       const organization = existing ?? (await createOrganization({ name }));
+      chooseWorkspace(organization.id);
       await setActive({ organization: organization.id });
     })().catch(() => {
       if (claimed) onError("Could not open the workspace that claimed this research.");
@@ -93,9 +110,54 @@ function WorkspaceProvisioner({
     setActive,
     name,
     claimed,
+    mustChoose,
     onReady,
     onError,
   ]);
+
+  async function open(organization: () => Promise<string>) {
+    setBusy(true);
+    try {
+      const id = await organization();
+      chooseWorkspace(id);
+      if (id === orgId) onReady(true);
+      else await setActive!({ organization: id });
+    } catch {
+      onError("Could not open that workspace. Reload this page to try again.");
+    }
+  }
+
+  if (isLoaded && mustChoose && orgId && chosenWorkspace() === orgId) return null;
+  if (isLoaded && mustChoose)
+    return (
+      <div className="w-full space-y-3 text-sm">
+        <p className="font-medium">Where should this research go?</p>
+        <button
+          type="button"
+          disabled={busy}
+          className="block w-full border border-border px-4 py-3 text-left"
+          onClick={() => void open(async () => (await createOrganization({ name })).id)}
+        >
+          A new workspace for {name}
+        </button>
+        {userMemberships.data?.map(({ organization }) => (
+          <button
+            key={organization.id}
+            type="button"
+            disabled={busy}
+            className="block w-full border border-border px-4 py-3 text-left"
+            onClick={() => void open(async () => organization.id)}
+          >
+            Add it to {organization.name}
+          </button>
+        ))}
+        {userMemberships.hasNextPage && (
+          <button type="button" className="underline" onClick={() => userMemberships.fetchNext?.()}>
+            Show more workspaces
+          </button>
+        )}
+      </div>
+    );
 
   if (!orgId && (userMemberships.data?.length ?? 0) > 1)
     return (
@@ -272,13 +334,15 @@ export default function ClaimPage() {
         </>
       ) : (
         <>
-          <Loader2 className="mx-auto h-6 w-6 animate-spin" />
+          {workspaceReady && <Loader2 className="mx-auto h-6 w-6 animate-spin" />}
           <h1 className="mt-4 font-display text-2xl font-semibold">
-            Setting up your workspace…
+            {workspaceReady ? "Setting up your workspace…" : "Opening your workspace"}
           </h1>
-          <p className="mt-2 text-sm text-muted-foreground">
-            Copying your TAM in. You will land on your fit-sorted accounts.
-          </p>
+          {workspaceReady && (
+            <p className="mt-2 text-sm text-muted-foreground">
+              Copying your TAM in. You will land on your fit-sorted accounts.
+            </p>
+          )}
           {CLERK_HOSTED && ready && (
             <div className="mt-8 flex justify-center text-left">
               <WorkspaceProvisioner

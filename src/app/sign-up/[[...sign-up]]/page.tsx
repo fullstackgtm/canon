@@ -41,8 +41,15 @@ export default async function SignUpPage({
         </a>
       </main>
     );
-  if (session?.invited && research && inviteCookie !== research)
-    redirect(`/api/lead-magnet/invite?token=${encodeURIComponent(research)}`);
+  // The invite route sets the cookie and redirect_url, so a browser that drops the cookie isn't sent there again.
+  // Clerk's own parameters: the ticket in its emailed invitation, and what the browser's session makes of it.
+  const clerk = Object.fromEntries(
+    ["__clerk_ticket", "__clerk_status"].flatMap((key) => (typeof params[key] === "string" ? [[key, params[key]]] : [])),
+  );
+  if (session?.invited && research && inviteCookie !== research && !params.redirect_url)
+    redirect(`/api/lead-magnet/invite?${new URLSearchParams({ token: research, ...clerk })}`);
+  // They followed the emailed invitation while signed in: nothing to sign up for.
+  if (session?.invited && params.__clerk_status === "complete") redirect(`/start/${research}/claim`);
   if (!params.__clerk_ticket && !session?.invited)
     redirect(research ? `/start/${research}?phase=waitlist` : "/");
   if (DEV_MODE) {
@@ -56,6 +63,7 @@ export default async function SignUpPage({
         typeof v === "string" ? [[k, v]] : [],
       ),
     );
+    if (session?.invited && params.research === research) query.set("redirect_url", `/start/${research}/claim`);
     redirect(`/sign-in?${query}`);
   }
 

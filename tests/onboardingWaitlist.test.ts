@@ -167,7 +167,7 @@ test("waitlist validates, rate limits, retains research privately, and only a ve
     [{ email: "founder@vendor.example", domain: "vendor.example", role: "Founder", teamSize: "5" }],
     "waitlisting only posts the new signup to Slack once; no imports or contact lookups",
   );
-  await fn.inviteWaitlister.handler(ctx, { sessionId: "s" });
+  await db.patch("s", { invitedEmail: "founder@vendor.example" });
   for (const wrong of [
     null,
     { email: "other@vendor.example", emailVerified: true },

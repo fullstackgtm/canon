@@ -5,7 +5,8 @@ import { plainConvexClient, rateLimit, tooManyRequests } from "../../cli/_lib";
 export const runtime = "nodejs";
 export async function GET(request: Request) {
   if (!rateLimit(request, "/api/lead-magnet/invite", 20, 60_000)) return tooManyRequests();
-  const token = new URL(request.url).searchParams.get("token");
+  const query = new URL(request.url).searchParams;
+  const token = query.get("token");
   if (!token || !/^[a-f0-9]{32}$/.test(token))
     return Response.json({ error: "Invalid invitation." }, { status: 400 });
   let session;
@@ -25,6 +26,11 @@ export async function GET(request: Request) {
   const signup = new URL("/sign-up", publicOrigin(request));
   signup.searchParams.set("research", token);
   signup.searchParams.set("redirect_url", `/start/${token}/claim`);
+  // An emailed Clerk invitation arrives through /sign-up with its ticket, which admits them while sign-up is invite-only.
+  for (const key of ["__clerk_ticket", "__clerk_status"]) {
+    const value = query.get(key);
+    if (value) signup.searchParams.set(key, value);
+  }
   const response = Response.redirect(signup, 303);
   const headers = new Headers(response.headers);
   headers.set("Cache-Control", "no-store");

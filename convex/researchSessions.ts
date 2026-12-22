@@ -291,6 +291,27 @@ export const claimAccess = query({
   },
 });
 
+/**
+ * The research waiting for the signed-in person, or null. Someone who signs in without their invite link reaches
+ * their research through this instead of an empty new workspace (viewer-gate.tsx).
+ */
+export const myInvitation = query({
+  args: {},
+  returns: v.union(v.null(), v.object({ token: v.string() })),
+  handler: async (ctx) => {
+    const identity = await ctx.auth.getUserIdentity();
+    const email = identity?.emailVerified ? identity.email?.toLowerCase() : undefined;
+    if (!email) return null;
+    const entries = await ctx.db.query("researchWaitlist").withIndex("by_email", (q) => q.eq("email", email)).order("desc").take(200);
+    // Sessions can be near 1 MiB each, so only a few invited ones are read.
+    for (const entry of entries.filter((row) => row.invitedAt !== undefined).slice(0, 8)) {
+      const session = await ctx.db.get(entry.sessionId);
+      if (session?.invitedEmail === email && session.status === "ready" && !session.claimedByOrgId) return { token: session.token };
+    }
+    return null;
+  },
+});
+
 export const claim = mutation({
   args: { token: v.string() },
   returns: v.object({ orgId: v.id("organizations"), redirect: v.string(), alreadyClaimed: v.boolean() }),
@@ -425,6 +446,9 @@ export const joinWaitlist = mutation({
       .query("researchWaitlist")
       .withIndex("by_sessionId", (q) => q.eq("sessionId", session._id))
       .first();
+    // Sending an invite again must reach the person it was first sent to.
+    if (session.invitedEmail && session.invitedEmail !== parsed.data.email)
+      throw new ConvexError("This research already has an invitation. Open it from the address it was sent to.");
     const entry = { ...parsed.data, updatedAt: now };
     if (existing) await ctx.db.patch(existing._id, entry);
     else {
@@ -444,19 +468,6 @@ export const joinWaitlist = mutation({
       waitlistedAt: session.waitlistedAt ?? now,
     });
     return { saved: true };
-  },
-});
-
-export const inviteWaitlister = internalMutation({
-  args: { sessionId: v.id("researchSessions") },
-  handler: async (ctx, { sessionId }) => {
-    const lead = await ctx.db
-      .query("researchWaitlist")
-      .withIndex("by_sessionId", (q) => q.eq("sessionId", sessionId))
-      .first();
-    if (!lead) throw new ConvexError("No waitlist entry for this session.");
-    await ctx.db.patch(sessionId, { invitedEmail: lead.email });
-    return null;
   },
 });
 
