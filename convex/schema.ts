@@ -58,6 +58,8 @@ const moduleSource = v.union(
 /** Per collection, the moduleDocs slot (0 to 7) each named index fills (modules/kernel/upgrade.ts). */
 const moduleSlots = v.record(v.string(), v.record(v.string(), v.number()));
 
+const emailPosition = { cursor: v.optional(v.string()), after: v.optional(v.object({ fit: v.number(), id: v.string() })) };
+
 export default defineSchema({
   // ── Identity & Multi-Tenancy ─────────────────────────────────
 
@@ -113,6 +115,15 @@ export default defineSchema({
     // `creditUnit` marks a balance already converted from the old dollar unit (lib/creditPacks.ts).
     creditBalanceMicro: v.optional(v.number()),
     creditUnit: v.optional(v.literal("credits")),
+    nightlyEmailOwner: v.optional(v.id("users")),
+    nightlyEmailSignup: v.optional(v.boolean()),
+    memberVisitAt: v.optional(v.number()),
+    nightlyEmailScan: v.optional(v.object({
+      ...emailPosition, retry: v.boolean(), resumeRetries: v.optional(v.object(emailPosition)),
+    })),
+    nightlyEmailRun: v.optional(v.object({
+      startedAt: v.number(), lookups: v.number(), found: v.number(), failures: v.optional(v.number()), reason: v.optional(v.string()),
+    })),
     // The month's free allowance (FREE_CREDITS_PER_MONTH for the workspace), spent before purchased credits.
     freeCreditsMonth: v.optional(v.string()),
     freeCreditsUsedMicro: v.optional(v.number()),
@@ -156,6 +167,7 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
   })
+    .index("by_nightlyEmailOwner", ["nightlyEmailOwner"])
     .index("by_clerkOrgId", ["clerkOrgId"])
     .index("by_slug", ["slug"])
     .index("by_stripeCustomerId", ["stripeCustomerId"]),
@@ -818,6 +830,7 @@ export default defineSchema({
     ref: v.string(),
     note: v.optional(v.string()),
     at: v.number(),
+    background: v.optional(v.union(v.literal("email"), v.literal("people"))),
     // A paid run's spend: held before each call (pending), settled to the metered charge after it,
     // then reported to Metronome (meteredAt).
     jobId: v.optional(v.id("backgroundJobs")),
@@ -832,6 +845,7 @@ export default defineSchema({
   })
     .index("by_ref", ["ref"])
     .index("by_orgId_and_at", ["orgId", "at"])
+    .index("by_orgId_and_background_and_at", ["orgId", "background", "at"])
     .index("by_jobId_and_pending", ["jobId", "pending"])
     .index("by_jobId_and_meteredAt", ["jobId", "meteredAt"])
     .index("by_researchRunId_and_pending", ["researchRunId", "pending"])
@@ -6039,6 +6053,7 @@ export default defineSchema({
     liftedBy: v.optional(v.id("users")), liftedAt: v.optional(v.number()),
     legacyId: v.optional(v.id("dialerDoNotCall")),
   })
+    .index("by_orgId_and_contactId_and_state", ["orgId", "contactId", "state"])
     .index("by_orgId_and_kind_and_value_and_source", ["orgId", "kind", "value", "source"])
     .index("by_orgId_and_source_and_state", ["orgId", "source", "state"])
     .index("by_orgId_and_updatedAt", ["orgId", "updatedAt"]),
@@ -6367,6 +6382,11 @@ export default defineSchema({
     orgId: v.id("organizations"),
     storageId: v.id("_storage"),
   }).index("by_storageId", ["storageId"]),
+
+  nightlyEmailAttempts: defineTable({
+    orgId: v.id("organizations"), contactId: v.string(), at: v.number(),
+    outcome: v.union(v.literal("failed"), v.literal("miss"), v.literal("saved")),
+  }).index("by_orgId_contactId", ["orgId", "contactId"]),
 
   // On-demand work-email lookups per workspace per UTC day (cost guard for
   // records.findEmail; each found email is one paid treg/Hunter lookup).

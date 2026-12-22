@@ -45,11 +45,13 @@ const global = (why: string): ArchiveEntry => ({ class: "global", why });
 
 const MEMBER_FIELDS = ["email", "name", "role", "managerId", "title", "department", "isActive", "startDate", "endDate"] as const;
 
+export const NIGHTLY_EMAIL_FIELDS = ["nightlyEmailOwner", "nightlyEmailSignup", "memberVisitAt", "nightlyEmailRun", "nightlyEmailScan"] as const;
+
 export const ARCHIVE_TABLES = {
   // Sign-in, billing and the Clerk mapping stay with the deployment that issued them.
   organizations: {
     class: "data", scope: { by: "self" },
-    omit: ["clerkOrgId", "stripeCustomerId", "stripeSubscriptionId", "stripeSubscriptionStatus", "stripePriceId", "stripeCurrentPeriodEnd", "stripeCancelAtPeriodEnd",
+    omit: [...NIGHTLY_EMAIL_FIELDS, "clerkOrgId", "stripeCustomerId", "stripeSubscriptionId", "stripeSubscriptionStatus", "stripePriceId", "stripeCurrentPeriodEnd", "stripeCancelAtPeriodEnd",
       "creditBalanceMicro", "creditUnit", "freeCreditsMonth", "freeCreditsUsedMicro", "monthlyCreditCapMicro", "lowCreditAlertMicro", "creditCapAlertPercent", "creditSpendMonth", "creditSpendIncompleteMonth", "creditSpendMicro", "creditLowAlertMonth", "creditCapAlertMonth", "metronomeCustomerId", "metronomeContractId", "planTier"],
   },
   recipeRevisions: data("by_orgId_and_recipeId_and_revision"),
@@ -378,6 +380,7 @@ export const ARCHIVE_TABLES = {
   csvCompanyLists: data("by_orgId_importId_emailColumn"),
   csvFailurePages: local(),
   csvUploads: local(),
+  nightlyEmailAttempts: local(),
   emailLookups: local(),
   providerCallMonthlyUsage: local("monthly totals of deployment-local provider receipts"),
   providerCalls: local("metered provider calls billed by this deployment"),

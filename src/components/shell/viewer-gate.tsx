@@ -2,7 +2,7 @@
 
 import { Suspense, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { CreateOrganization, OrganizationSwitcher, UserButton, useAuth, useClerk, useOrganization } from "@clerk/nextjs";
 import { useConvex, useConvexAuth } from "convex/react";
 import { observeConvexAuth } from "@/components/convex-auth-lifetime";
@@ -10,7 +10,7 @@ import { ConvexUserButton } from "@/components/convex-sign-in";
 import { LocalUserButton } from "@/components/local-auth-controls";
 import { PreviewArrival, PreviewIntentProvider } from "./preview-intent";
 import { viewerObserver, type ViewerAuth } from "./viewer-observer";
-import { ViewerSessionProvider } from "./viewer-session";
+import { useViewerSession, ViewerSessionProvider } from "./viewer-session";
 import { ViewerSnapshot } from "./viewer-snapshot";
 import { ViewerToaster } from "./viewer-toaster";
 import { api } from "../../../convex/_generated/api";
@@ -63,6 +63,17 @@ function Unavailable({ mode }: { mode?: ViewerAuth["mode"] }) {
   );
 }
 
+function WorkspaceVisit() {
+  const session = useViewerSession();
+  const pathname = usePathname();
+  const org = useOptionalQuery(api.organizations.current);
+  useEffect(() => {
+    if (!org?.nightlyEmailOwner || Date.now() - (org.memberVisitAt ?? 0) < 3_600_000) return;
+    void session.run(client => client.mutation(api.nightlyEmails.visit, {}), () => undefined, () => undefined);
+  }, [session, pathname, org?.nightlyEmailOwner, org?.memberVisitAt]);
+  return null;
+}
+
 function ObservedViewer({ auth, children }: { auth: ViewerAuth; children: ReactNode }) {
   const client = useConvex();
   const store = useMemo(() => viewerObserver(client, auth, invalidate => observeConvexAuth(client, invalidate)), [client, auth]);
@@ -77,6 +88,7 @@ function ObservedViewer({ auth, children }: { auth: ViewerAuth; children: ReactN
       <ViewerSessionProvider client={client} signal={viewer.signal} viewerKey={viewer.viewerKey}>
         <ViewerSnapshot.Provider value={viewer}>
           <ViewerToaster />
+          <Suspense><WorkspaceVisit /></Suspense>
           <Suspense><PreviewArrival /></Suspense>
           <Suspense>{children}</Suspense>
         </ViewerSnapshot.Provider>

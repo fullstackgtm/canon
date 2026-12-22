@@ -33,6 +33,7 @@ export const EMAIL_LOOKUP_MAX_VERIFIED_ADDRESSES = 3;
 export const EMAIL_VERIFY_MAX_COST_USD = EMAIL_LOOKUP_MAX_VERIFIED_ADDRESSES * (VERIFY_COST_USD + CATCH_ALL_COST_USD);
 export const EMAIL_LOOKUP_MAX_COST_USD = EMAIL_VERIFY_MAX_COST_USD + HUNTER_COST_USD;
 
+export type EmailStep = "free" | "paid" | "verify";
 export type EmailPattern = typeof EMAIL_PATTERNS[number];
 export type VerifiedEmail = { email: string | null; emailStatus: "valid" | "catch_all" | "invalid" | "not_checked"; provider: EmailResult["provider"]; callId?: string; /** A Hunter hit: it spent a slot of the monthly allowance. */ paid?: boolean };
 const namePart = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z]/g, "");
@@ -62,6 +63,7 @@ export function emailGuesses(fullName: string, domain: string, known?: string) {
 export async function findVerifiedWorkEmail(opts: {
   token: string; fullName: string; domain: string; meta: TregMeta; knownPattern?: string;
   learn: (pattern: EmailPattern) => Promise<void>;
+  beforeCall?: (step: EmailStep, email?: string) => Promise<void>;
   allowFreeFinder: () => Promise<boolean>; allowPaidFinder: () => Promise<boolean>;
   receipt: (endpoint: string, receipt: TregReceipt, hit?: boolean) => Promise<void>;
   baseUrl?: string; fetchImpl?: typeof fetch;
@@ -73,11 +75,14 @@ export async function findVerifiedWorkEmail(opts: {
     if (remaining <= 0) throw new Error("Email lookup time budget reached.");
     return Math.min(20_000, remaining);
   };
+  let pending = false;
   const verifyWith = async (email: string, catchAll: boolean): Promise<VerifiedEmail> => {
     const endpoint = catchAll ? "bounceban.people.email.verify" : "millionverifier.people.email.verify";
+    await opts.beforeCall?.("verify", email);
     const res = await tregCall({ ...opts, endpoint, query: catchAll ? { email } : { email, timeout: "5" }, timeoutMs: timeout(), maxCostUsd: catchAll ? CATCH_ALL_COST_USD : VERIFY_COST_USD, onResponse: (r) => opts.receipt(endpoint, r) });
     if (res.status !== 200) throw new Error("Email verification unavailable.");
     const body = res.body as { result?: string; status?: string; is_accept_all?: boolean };
+    if (catchAll && body.status === "verifying") pending = true;
     const valid = catchAll ? body.status === "success" && body.result === "deliverable" : body.result === "ok";
     return { email: valid ? email : null, emailStatus: valid ? "valid" : body.result === "catch_all" || body.is_accept_all || (catchAll && body.status === "verifying") ? "catch_all" : "invalid", provider: catchAll ? "treg:bounceban" : "treg:millionverifier", ...(res.callId ? { callId: res.callId } : {}) };
   };
@@ -105,6 +110,7 @@ export async function findVerifiedWorkEmail(opts: {
   }
 
   if (await opts.allowFreeFinder()) {
+    await opts.beforeCall?.("free");
     const timeoutMs = timeout();
     let found: EmailResult | null = null;
     try { found = await findWorkEmailViaGetleads({ ...opts, timeoutMs }); }
@@ -124,6 +130,7 @@ export async function findVerifiedWorkEmail(opts: {
   }
 
   if (await opts.allowPaidFinder()) {
+    await opts.beforeCall?.("paid");
     const found = await findWorkEmailViaTreg({ ...opts, timeoutMs: timeout() });
     await opts.receipt(TREG_EMAIL_ENDPOINT, { status: 200, callId: found.callId ?? null, costMicro: found.costMicro }, Boolean(found.email));
     if (found.email) {
@@ -134,7 +141,7 @@ export async function findVerifiedWorkEmail(opts: {
       if (result.emailStatus === "valid") { await learnFrom(found.email); return { ...result, email: found.email, provider: "treg:hunter", paid: true }; }
     }
   }
-  return { email: null, emailStatus: catchAll ? "catch_all" : "invalid", provider: "treg:millionverifier" };
+  return { email: null, emailStatus: pending && opts.beforeCall ? "not_checked" : catchAll ? "catch_all" : "invalid", provider: "treg:millionverifier" };
 }
 
 export const TREG_EMAIL_ENDPOINT = "hunter.people.email.find";

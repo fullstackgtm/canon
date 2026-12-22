@@ -1,8 +1,8 @@
 import { v } from "convex/values";
 import type { Id } from "../_generated/dataModel";
-import { EMAIL_VERIFY_MAX_COST_USD, HUNTER_COST_USD, TREG_EMAIL_ENDPOINT } from "./emailFinder";
+import { EMAIL_VERIFY_MAX_COST_USD, HUNTER_COST_USD, TREG_EMAIL_ENDPOINT, type EmailStep } from "./emailFinder";
 import { PHONE_LOOKUP_MAX_COST_USD, TREG_PHONE_ENDPOINT } from "./phoneFinder";
-import { PHONE_LOOKUPS_PER_DAY } from "./providers/registry";
+import { EMAIL_LOOKUPS_PER_DAY, PHONE_LOOKUPS_PER_DAY } from "./providers/registry";
 import { freeLookupBudgetCents, lookupAllowance } from "./lookupAllowance";
 import { utcMonthWindow } from "./usage";
 import { paidLookupHits, phoneCallsToday } from "./providerCallUsage";
@@ -90,18 +90,55 @@ export async function reservePhoneLookupSpend(ctx: MutationCtx, orgId: string): 
 }
 
 /** Hold one paid hit against the workspace's month and, for a free one, the shared day, or say which is spent. Neither changes when it refuses. */
-async function reservePaidLookup(ctx: MutationCtx, orgId: string, endpoint: PaidEndpoint): Promise<PaidLookupReservation> {
+async function reservePaidLookup(ctx: MutationCtx, orgId: string, endpoint: PaidEndpoint, backgroundEmail?: boolean): Promise<PaidLookupReservation>;
+async function reservePaidLookup(ctx: MutationCtx, orgId: string, endpoint: PaidEndpoint, backgroundEmail: "check"): Promise<{ limit: PaidLookupLimit } | null>;
+async function reservePaidLookup(ctx: MutationCtx, orgId: string, endpoint: PaidEndpoint, backgroundEmail: boolean | "check" = false) {
   const now = Date.now();
   const month = utcMonthWindow(now);
   const key = `lookup:month:${endpoint}:${orgId}:${month.start}`;
   const bucket = await ctx.db.query("moduleRateLimits").withIndex("by_key", (q) => q.eq("key", key)).unique();
   const count = bucket?.count ?? await paidLookupHits(ctx, orgId, endpoint, now);
   const { emailHits, phoneHits, sharesBudget } = lookupAllowance(await orgOf(ctx, orgId));
-  if (count >= (endpoint === TREG_EMAIL_ENDPOINT ? emailHits : phoneHits)) return { limit: sharesBudget ? "monthly_free" : "monthly" };
-  if (sharesBudget && !await reserveShared(ctx, HIT_CENTS[endpoint], now)) return { limit: "shared" };
+  const cap = endpoint === TREG_EMAIL_ENDPOINT ? emailHits : phoneHits;
+  if (count >= (backgroundEmail ? Math.floor(cap / 2) : cap)) return { limit: sharesBudget ? "monthly_free" : "monthly" };
+  if (sharesBudget) {
+    const dayKey = sharedKey(utcDay(now)), half = Math.floor(freeLookupBudgetCents() / 2);
+    if (backgroundEmail === "check") {
+      const used = await ctx.db.query("moduleRateLimits").withIndex("by_key", q => q.eq("key", dayKey)).unique();
+      const checks = Math.ceil(EMAIL_VERIFY_MAX_COST_USD * 100);
+      if ((used?.count ?? 0) + checks + HIT_CENTS[endpoint] > half) return { limit: "shared" };
+    } else if (!(backgroundEmail ? await reserveDaily(ctx, dayKey, half, HIT_CENTS[endpoint], now)
+      : await reserveShared(ctx, HIT_CENTS[endpoint], now))) return { limit: "shared" };
+  }
+  if (backgroundEmail === "check") return null;
   if (bucket) await ctx.db.patch(bucket._id, { count: count + 1 });
   else await ctx.db.insert("moduleRateLimits", { key, windowStart: month.start, count: count + 1, expiresAt: month.resetsAt });
   return { reservationId: await ctx.db.insert("moduleRateLimits", { key: [key, "reservation", ...(sharesBudget ? [endpoint, utcDay(now)] : []), crypto.randomUUID()].join(":"), windowStart: month.start, count: 1, expiresAt: month.resetsAt }) };
+}
+
+async function reserveBackgroundEmail(ctx: MutationCtx, orgId: string): Promise<PaidLookupLimit | null> {
+  const day = utcDay(Date.now());
+  const row = await ctx.db.query("emailLookups").withIndex("by_orgId_and_day", q => q.eq("orgId", orgId).eq("day", day)).unique();
+  if ((row?.count ?? 0) >= Math.floor(EMAIL_LOOKUPS_PER_DAY / 2)) return "daily";
+  const refused = await reservePaidLookup(ctx, orgId, TREG_EMAIL_ENDPOINT, "check");
+  if (refused) return refused.limit;
+  if (row) await ctx.db.patch(row._id, { count: row.count + 1 });
+  else await ctx.db.insert("emailLookups", { orgId, day, count: 1 });
+  return null;
+}
+
+/** Reserve once, just before the first verifier. A finder alone costs no verification allowance. */
+async function reserveBackgroundChecks(ctx: MutationCtx, orgId: string) {
+  return !lookupAllowance(await orgOf(ctx, orgId)).sharesBudget ||
+    reserveDaily(ctx, sharedKey(utcDay(Date.now())), Math.floor(freeLookupBudgetCents() / 2), Math.ceil(EMAIL_VERIFY_MAX_COST_USD * 100));
+}
+
+export async function reserveBackgroundStep(ctx: MutationCtx, orgId: string, step: EmailStep, first: boolean, checked: boolean):
+    Promise<{ limit: PaidLookupLimit } | { reservationId?: PaidLookupReservationId }> {
+  const limit = first && await reserveBackgroundEmail(ctx, orgId);
+  if (limit) return { limit };
+  if (step === "verify" && !checked && !await reserveBackgroundChecks(ctx, orgId)) return { limit: "shared" };
+  return step === "paid" ? reservePaidLookup(ctx, orgId, TREG_EMAIL_ENDPOINT, true) : {};
 }
 
 export function reservePaidEmailLookupSpend(ctx: MutationCtx, orgId: string): Promise<PaidLookupReservation> {
