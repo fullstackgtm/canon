@@ -16,17 +16,18 @@
  */
 import { spawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { renameSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { renameSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs as parseOptions } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { OAuthClientInformationMixed, OAuthClientMetadata, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { exportWorkspace, httpTransport, readArchive, tarFileSink, verifyWorkspace, type LedgerPositionReport, type SectionCheck } from "./workspaceArchive.ts";
-import { httpImportTransport, ImportRefusedError, importWorkspace, printImportReport } from "./workspaceImport.ts";
+import { httpImportTransport, ImportRefusedError, importWorkspace, printImportReport, type ImportReport } from "./workspaceImport.ts";
 
 const DEFAULT_URL = "https://canoncrm.com";
 const CALLBACK_PORT = Number(process.env.CANON_CALLBACK_PORT ?? 8976);
@@ -339,6 +340,16 @@ export function heldCall(answer: ToolAnswer): Held | null {
   return !answer.isError && value?.status === "pending" && typeof value.pendingActionId === "string" ? value as Held : null;
 }
 
+/** What a command that calls no tool did: words for a person, or with --json the same facts as data. */
+function say(flags: Map<string, string>, data: object, ...lines: string[]): void {
+  console.log(flags.has("--json") ? JSON.stringify(data, null, 2) : lines.join("\n"));
+}
+
+/** What a person must know beside a result: with --json it goes to stderr, so stdout stays data and nothing is lost. */
+function advise(flags: Map<string, string>, ...lines: string[]): void {
+  if (lines.length) (flags.has("--json") ? console.error : console.log)(lines.join("\n"));
+}
+
 /** Print an answer and set the exit code it means. Data goes to stdout, even a refusal's; words for a person go to stderr. */
 function report(answer: ToolAnswer): void {
   const body = answerText(answer);
@@ -443,25 +454,25 @@ function printChecks(checks: SectionCheck[]) {
   }
 }
 
-function printLedgerPositions(report: LedgerPositionReport) {
+function printLedgerPositions(report: LedgerPositionReport, print: (line: string) => void) {
   const { status, entries, distinctPositions, duplicatePositions, collidingEntries } = report;
   if (status === "inconclusive") {
-    console.log("Ledger positions: inconclusive. The ledger section is missing or could not be checked in full.");
-    console.log("Keep the original backup and verify a fresh export if available.");
+    print("Ledger positions: inconclusive. The ledger section is missing or could not be checked in full.");
+    print("Keep the original backup and verify a fresh export if available.");
     if (!duplicatePositions) return;
-    console.log("Counts below cover only the readable entries.");
+    print("Counts below cover only the readable entries.");
   } else {
-    console.log(`Ledger positions: ${status}. Entries checked: ${entries}. Distinct positions: ${distinctPositions}.`);
+    print(`Ledger positions: ${status}. Entries checked: ${entries}. Distinct positions: ${distinctPositions}.`);
     if (status === "clean") {
-      console.log("No duplicate positions found in this archive. This does not check live lists or timelines.");
+      print("No duplicate positions found in this archive. This does not check live lists or timelines.");
       return;
     }
   }
-  console.log(`Warning: ${duplicatePositions} duplicate position${duplicatePositions === 1 ? "" : "s"}, ${collidingEntries} colliding entries by object and source:`);
-  for (const { object, source, count } of report.breakdown) console.log(`  ${object} (${source}): ${count}`);
-  console.log("Lists and timelines may omit saved activities or links. These counts cannot tell you which records are missing.");
-  console.log("Keep the archive and back up the source workspace before recovery. Do not blindly replay the import.");
-  console.log("Importing into a new workspace assigns new deal and activity IDs. It does not repair the source in place.");
+  print(`Warning: ${duplicatePositions} duplicate position${duplicatePositions === 1 ? "" : "s"}, ${collidingEntries} colliding entries by object and source:`);
+  for (const { object, source, count } of report.breakdown) print(`  ${object} (${source}): ${count}`);
+  print("Lists and timelines may omit saved activities or links. These counts cannot tell you which records are missing.");
+  print("Keep the archive and back up the source workspace before recovery. Do not blindly replay the import.");
+  print("Importing into a new workspace assigns new deal and activity IDs. It does not repair the source in place.");
 }
 
 async function workspaceCommand(base: string, sub: string | undefined, rest: string[], flags: Map<string, string>) {
@@ -477,9 +488,11 @@ async function workspaceCommand(base: string, sub: string | undefined, rest: str
       const manifest = await exportWorkspace(transport, sink).finally(() => sink.close());
       const rows = Object.values(manifest.sections).reduce((n, s) => n + s.count, 0);
       const { size } = statSync(out);
-      console.log(`Exported ${manifest.workspace.name}: ${rows} rows in ${Object.keys(manifest.sections).length} sections, ${size} bytes, ${((Date.now() - started) / 1000).toFixed(1)} s.`);
-      console.log(`  ${out}`);
-      console.log("The archive holds your CRM data in plain form. Keep it as you would the workspace itself.");
+      const seconds = Number(((Date.now() - started) / 1000).toFixed(1)), sections = Object.keys(manifest.sections).length;
+      say(flags, { workspace: manifest.workspace.name, archive: out, rows, sections, bytes: size, seconds },
+        `Exported ${manifest.workspace.name}: ${rows} rows in ${sections} sections, ${size} bytes, ${seconds.toFixed(1)} s.`,
+        `  ${out}`);
+      advise(flags, "The archive holds your CRM data in plain form. Keep it as you would the workspace itself.");
     } catch (error) {
       rmSync(out, { force: true });
       throw error;
@@ -491,9 +504,12 @@ async function workspaceCommand(base: string, sub: string | undefined, rest: str
     const files = readArchive(rest[0]);
     const key = process.env.CANON_EXPORT_KEY?.trim();
     const { checks, ok, ledger } = await verifyWorkspace(files, key ? httpTransport(requestBase(base), key) : undefined);
-    printChecks(checks);
-    console.log(ok ? "Archive verified." : "Archive does not match.");
-    printLedgerPositions(ledger);
+    if (flags.has("--json")) say(flags, { ok, checks, ledger });
+    else {
+      printChecks(checks);
+      console.log(ok ? "Archive verified." : "Archive does not match.");
+    }
+    printLedgerPositions(ledger, (line) => advise(flags, line));
     if (!ok) process.exitCode = 1;
     return;
   }
@@ -502,18 +518,24 @@ async function workspaceCommand(base: string, sub: string | undefined, rest: str
     if (!archive) throw usage("Usage: canon workspace import [--dry-run] <archive>   (with CANON_IMPORT_KEY, or paste the import key when asked)");
     const files = readArchive(archive);
     const key = await exportKey("CANON_IMPORT_KEY", "Import key");
+    const json = flags.has("--json");
+    const print = (report: ImportReport, refused: boolean) => json ? say(flags, { refused, ...report, dryRun: flags.has("--dry-run") }) : printImportReport(report);
     try {
-      const report = await importWorkspace(httpImportTransport(requestBase(base), key), files, { dryRun: flags.has("--dry-run"), log: (l) => console.log(l) });
-      printImportReport(report);
-      if (report.dryRun && (report.refusals.length || report.unmapped.length)) process.exitCode = 1;
+      const report = await importWorkspace(httpImportTransport(requestBase(base), key), files, { dryRun: flags.has("--dry-run"), log: json ? (l) => console.error(l) : (l) => console.log(l) });
+      const refused = report.dryRun && report.refusals.length + report.unmapped.length > 0;
+      print(report, refused);
+      if (refused) process.exitCode = 1;
     } catch (error) {
-      if (error instanceof ImportRefusedError) { printImportReport(error.report); process.exitCode = 1; return; }
+      if (error instanceof ImportRefusedError) { print(error.report, true); process.exitCode = 1; return; }
       throw error;
     }
     return;
   }
   throw usage("Usage: canon workspace export [--out <path>] | canon workspace verify <archive> | canon workspace import [--dry-run] <archive>");
 }
+
+/** The mcpServers entry clients share. */
+const clientConfig = (base: string, token?: string) => ({ mcpServers: { canon: { url: `${base}/mcp`, ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}) } } });
 
 /** Client setup after an OAuth login: the client signs in for itself, so the URL is all it needs. */
 function oauthMcpConfig(base: string): string {
@@ -527,7 +549,7 @@ Codex
 codex mcp add canon --url ${url}
 
 Cursor (~/.cursor/mcp.json) and other mcpServers clients
-${JSON.stringify({ mcpServers: { canon: { url } } }, null, 2)}
+${JSON.stringify(clientConfig(base), null, 2)}
 
 For an agent with no browser, run canon login --device --url ${base} and then this command again.`;
 }
@@ -548,7 +570,7 @@ function mcpConfig(base: string, token: string): string {
   return `Keep tokens out of commands, chat, logs and shared files. Use private user configuration only.
 
 Cursor (~/.cursor/mcp.json) and other mcpServers clients
-${JSON.stringify({ mcpServers: { canon: { url, headers: { Authorization: `Bearer ${token}` } } } }, null, 2)}
+${JSON.stringify(clientConfig(base, token), null, 2)}
 
 Claude Code (~/.claude.json)
 Merge the canon entry above into your user mcpServers. Add "type": "http" beside "url".
@@ -603,7 +625,8 @@ const USAGE = `canon ${VERSION} — Canon from the command line (talks to <url>/
                                        canon call canon_call --args '{"object":"deal","id":"<stream id>","method":"roles"}'
 
 Exit codes: 0 done, 1 refused or failed (the reason says so when some rows had already applied), 2 wrong usage,
-3 waiting for approval (nothing has run), 4 not signed in, 5 Canon could not be reached. Results are JSON on stdout.
+3 waiting for approval (nothing has run), 4 not signed in, 5 Canon could not be reached. A tool's answer is JSON on
+stdout, and --json makes every other result JSON too. Help is always text.
 
 Environment: CANON_URL (default ${DEFAULT_URL}; inside a self-hosted container, its SITE_URL);
 CANON_INTERNAL_URL overrides the request address only; CANON_HOME sets the credentials directory; CANON_TOKEN to use a paired CLI
@@ -643,11 +666,11 @@ const COMMANDS = new Map<string, Takes>([
   ["tools", { words: 0 }],
   ["describe", { words: 2 }],
 ]);
-/** --json changes only `tools` and `describe`; every other result is JSON already. */
+/** A tool's answer is JSON already; --json makes every other command's result JSON too. */
 const ANY_COMMAND = ["--url", "--json"];
 
 /** Refuse whatever the command would ignore, option or word: `logout --dry-run` must not log out. */
-function checkUsed(command: string | undefined, rest: string[], flags: Map<string, string>, twice?: string) {
+function checkUsed(command: string | undefined, rest: string[], flags: Map<string, string>, twice: string[]) {
   const sub = `${command} ${rest[0]}`;
   const name = COMMANDS.has(sub) ? sub : command;
   const takes: Takes | undefined = name === undefined ? { words: 0 } : COMMANDS.get(name);
@@ -655,14 +678,14 @@ function checkUsed(command: string | undefined, rest: string[], flags: Map<strin
   const options = [...(takes.options ?? []), ...ANY_COMMAND];
   const ignored = [...flags.keys()].find((flag) => !options.includes(flag)) ?? rest[takes.words];
   if (ignored !== undefined) throw usage(`Nothing ran: canon${name ? ` ${name}` : ""} does not take ${ignored}. Its options are ${options.join(", ")}.`);
-  if (twice) throw usage(`Nothing ran: --${twice} was given twice.`);
+  if (twice[0]) throw usage(`Nothing ran: --${twice[0]} was given twice.`);
 }
 
 function parse(argv: string[]) {
   try {
     const { positionals, values, tokens } = parseOptions({ args: argv, options: OPTIONS, allowPositionals: true, strict: true, tokens: true });
     const given = tokens.flatMap((token) => token.kind === "option" ? [token.name] : []);
-    const twice = given.find((name, i) => given.indexOf(name) !== i);
+    const twice: string[] = given.filter((name, i) => given.indexOf(name) !== i);
     return { twice, positional: positionals, flags: new Map(Object.entries(values).map(([name, value]) => [`--${name}`, String(value)])) };
   } catch (error) {
     // Node adds advice about positionals that no canon command needs.
@@ -704,11 +727,13 @@ export async function main(argv = process.argv.slice(2)) {
   // Help and the version never run the command beside them.
   if (flags.has("--help")) {
     if (command === undefined) console.log(USAGE);
+    // This help asks the site, so it must not pick one of two.
+    else if (command === "call" && rest[0] && twice.includes("url")) throw usage("Nothing ran: --url was given twice.");
     else if (command === "call" && rest[0]) console.log(describeTool((await listTools(base, rest[0]))[0]!));
     else console.log(commandHelp(command));
     return;
   }
-  if (flags.has("--version")) return console.log(VERSION);
+  if (flags.has("--version")) return say(flags, { version: VERSION }, VERSION);
   checkUsed(command, rest, flags, twice);
   switch (command) {
     case undefined:
@@ -716,8 +741,7 @@ export async function main(argv = process.argv.slice(2)) {
       console.log(rest[0] ? commandHelp(rest[0]) : USAGE);
       return;
     case "version":
-      console.log(VERSION);
-      return;
+      return say(flags, { version: VERSION }, VERSION);
     case "login": {
       if (flags.has("--device") && flags.has("--browser")) throw usage("Choose --device or --browser, not both.");
       const oauth = !flags.has("--device") && await offersOAuth(requestBase(base));
@@ -728,10 +752,13 @@ export async function main(argv = process.argv.slice(2)) {
       if (paired) await pairDevice(base, { check });
       else await check(null);
       // A paired token wins over OAuth in every command, so an earlier one would hide this sign-in.
-      if (!paired) updateCredentials(base, ({ cliToken: _replaced, ...signedIn }) => signedIn);
+      if (!paired) {
+        if (readCredentials()[base]?.cliToken) console.error(`Forgot the paired token this machine kept. It still works elsewhere until it is revoked in ${PAIRED_AGENTS}.`);
+        updateCredentials(base, ({ cliToken: _replaced, ...signedIn }) => signedIn);
+      }
       if (process.env.CANON_TOKEN) console.error("CANON_TOKEN is set, and every command uses it instead of this sign-in. Unset it to use this one.");
-      console.log(paired ? `Paired with ${base}. Revoke access in ${PAIRED_AGENTS}.` : `Signed in to ${base}.`);
-      if (paired) console.log("Using the same CLI and URL, run whoami to check your account, then mcp-config for client setup.");
+      say(flags, { url: base, signedIn: true, with: paired ? "paired token" : "OAuth" }, paired ? `Paired with ${base}.` : `Signed in to ${base}.`);
+      if (paired) advise(flags, `Revoke access in ${PAIRED_AGENTS}.`, "Using the same CLI and URL, run whoami to check your account, then mcp-config for client setup.");
       return;
     }
     case "mcp-config": {
@@ -739,18 +766,22 @@ export async function main(argv = process.argv.slice(2)) {
       const token = process.env.CANON_TOKEN || readCredentials()[base]?.cliToken;
       if (!token && readCredentials()[base]?.tokens) {
         if (showToken) throw new CliError(`This machine signed in with OAuth, which has no token to show. Run canon login --device --url ${base} for one.`, EXIT.auth);
-        console.log(oauthMcpConfig(base));
-        return;
+        return say(flags, clientConfig(base), oauthMcpConfig(base));
       }
       if (!token) throw new CliError(`Not signed in to ${base}. Run canon login --url ${base} first.`, EXIT.auth);
-      console.log(mcpConfig(base, showToken ? token : "<token>"));
-      if (!showToken) console.log(`Token hidden. Read from ${credentialsPath()} or CANON_TOKEN. Only use --show-token in a private terminal to fill in the JSON.`);
-      return;
+      const shown = showToken ? token : "<token>";
+      say(flags, clientConfig(base, shown), mcpConfig(base, shown));
+      return advise(flags, ...(flags.has("--json") ? ["Keep tokens out of commands, chat, logs and shared files."] : []),
+        ...(showToken ? [] : [`Token hidden. Read from ${credentialsPath()} or CANON_TOKEN. Only use --show-token in a private terminal to fill in the JSON.`]));
     }
     case "logout": {
       const paired = Boolean(readCredentials()[base]?.cliToken);
       updateCredentials(base, () => undefined);
-      console.log(paired ? `Forgot the token for ${base}. To end access, revoke it in ${PAIRED_AGENTS}.` : `Signed out of ${base}.`);
+      // Commands use CANON_TOKEN before anything stored, and forgetting it is not this command's to do.
+      const fromEnv = Boolean(process.env.CANON_TOKEN);
+      say(flags, { url: base, signedIn: fromEnv, tokenStillWorks: paired || fromEnv }, paired ? `Forgot the token for ${base}.` : `Signed out of ${base}.`);
+      if (paired) advise(flags, `To end access, revoke it in ${PAIRED_AGENTS}.`);
+      if (fromEnv) console.error("CANON_TOKEN is still set, and every command uses it. Unset it to sign out here.");
       return;
     }
     case "whoami":
@@ -821,7 +852,8 @@ export async function main(argv = process.argv.slice(2)) {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Compare real paths: run from a link, or a folder with a space in its name, this must not quietly do nothing.
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   main().catch((error: unknown) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(error instanceof CliError ? error.exit : EXIT.failed);

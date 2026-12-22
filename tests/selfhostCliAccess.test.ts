@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { execFileSync } from "node:child_process";
+import { bundleCli } from "../src/lib/cliBundle.ts";
 import { POST as mcpPost } from "../src/app/mcp/route.ts";
 import { GET as mcpResourceMetadata } from "../src/app/.well-known/oauth-protected-resource/mcp/route.ts";
 import { createServer } from "node:http";
@@ -176,7 +178,7 @@ test("CLI discovery and MCP requests use the internal address while configuratio
       assert.equal(await exitOf(["call", "canon_probe"], answer({ status: "conflict", version: 3 }, true)), EXIT.failed);
       assert.equal(await exitOf(["call", "canon_probe"], answer({ status: "pending", pendingActionId: "p1" })), EXIT.held);
       assert.equal(await exitOf(["approvals", "confirm", "p1", "--wait", "0.05"], answer({ status: "pending", mode: "browser" }), answer({ status: "approved", mode: "browser" }), answer({ status: "applied" })), EXIT.ok);
-      for (const args of [["whoami", "--url"], ["approvals", "confirm", "p1", "--wait", "-1"], ["whoami", "--jsn"], ["logout", "--help=true"], ["whoami", "--url", "-h"], ["mcp-config", "--show-token", "-x"], ["logout", "--dry-run"], ["--dry-run", "logout"], ["approvals", "confirm", "p1", "--dry-run"], ["call", "canon_probe", "--dry-run"], ["workspace", "export", "--dry-run"], ["logout", "--", "--dry-run"], ["workspace", "import", "a.tar", "--", "--dry-run"], ["logout", "--url", "https://a.example", "--url", "https://b.example"], ["login", "--device", "--browser"], ["constructor"], ["--dry-run"], ["describe", "probe", "typo", "--json"]]) await assert.rejects(main(args), (error: { exit?: number }) => error.exit === EXIT.usage);
+      for (const args of [["whoami", "--url"], ["approvals", "confirm", "p1", "--wait", "-1"], ["whoami", "--jsn"], ["logout", "--help=true"], ["whoami", "--url", "-h"], ["mcp-config", "--show-token", "-x"], ["logout", "--dry-run"], ["--dry-run", "logout"], ["approvals", "confirm", "p1", "--dry-run"], ["call", "canon_probe", "--dry-run"], ["workspace", "export", "--dry-run"], ["logout", "--", "--dry-run"], ["workspace", "import", "a.tar", "--", "--dry-run"], ["logout", "--url", "https://a.example", "--url", "https://b.example"], ["login", "--device", "--browser"], ["constructor"], ["--dry-run"], ["describe", "probe", "typo", "--json"], ["call", "canon_probe", "--url", "https://a.example", "--url", "https://b.example", "--help"]]) await assert.rejects(main(args), (error: { exit?: number }) => error.exit === EXIT.usage);
       answers.push(answer({ status: "denied", mode: "browser" }));
       await assert.rejects(main(["approvals", "confirm", "p1"]), (error: { exit?: number }) => error.exit === EXIT.failed);
       const before = toolCalls.length;
@@ -203,6 +205,19 @@ test("CLI discovery and MCP requests use the internal address while configuratio
     output.length = 0;
     await main(["mcp-config", "--url", "https://flag.example/"]);
     assert.ok(output.join("\n").includes("https://flag.example/mcp"));
+    output.length = 0;
+    const errors: string[] = [], error = console.error;
+    console.error = (text: string) => { errors.push(text); };
+    try {
+      await main(["mcp-config", "--json"]);
+      await main(["logout", "--json"]);
+    } finally { console.error = error; }
+    assert.deepEqual(output.map((text) => JSON.parse(text)), [
+      { mcpServers: { canon: { url: "https://env.example/mcp", headers: { Authorization: "Bearer <token>" } } } },
+      { url: "https://env.example", signedIn: true, tokenStillWorks: true },
+    ]);
+    // What a person must know is not lost to --json: it goes to stderr, and logout does not claim CANON_TOKEN is gone.
+    assert.match(errors.join("\n"), /Token hidden[\s\S]*CANON_TOKEN is still set/);
     delete process.env.CANON_INTERNAL_URL;
     assert.equal(requestBase("https://public.example"), "https://public.example");
   } finally {
@@ -222,4 +237,21 @@ test("canon_get_record accepts id as the streamId alias and preserves existing a
     await tool.run(client as never, args);
   }
   assert.deepEqual(ids, ["register", "stream", "preferred"]);
+});
+
+test("the CLI a site serves is one file that runs with Node alone, from a link and a folder with a space in its name", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "canon cli "));
+  try {
+    writeFileSync(join(dir, "canon.mjs"), await bundleCli());
+    symlinkSync(join(dir, "canon.mjs"), join(dir, "canon-link.mjs"));
+    const env = { PATH: process.env.PATH, HOME: dir, NODE_ENV: "test" as const };
+    for (const file of ["canon.mjs", "canon-link.mjs"]) {
+      assert.match(JSON.parse(execFileSync(process.execPath, [file, "version", "--json"], { cwd: dir, env, encoding: "utf8" })).version, /^\d/);
+    }
+    // The MCP client and its dependencies load too: with nothing listening, connecting answers "unreachable".
+    assert.throws(
+      () => execFileSync(process.execPath, ["canon.mjs", "whoami", "--url", "http://127.0.0.1:9"], { cwd: dir, env: { ...env, CANON_TOKEN: "none" }, stdio: "pipe" }),
+      (error: { status?: number }) => error.status === EXIT.unreachable,
+    );
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

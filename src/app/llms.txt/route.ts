@@ -18,6 +18,7 @@ export function GET() {
 ## Authentication
 
 - Agents: ${appOrigin()}/auth.md (self-registration for reads; human-approved pairing for org access)
+- CLI for scripts and servers (one file, Node.js 22.15 or newer): ${appOrigin()}/cli/canon.mjs
 - Machine-readable: ${appOrigin()}/.well-known/oauth-protected-resource and ${appOrigin()}/.well-known/oauth-authorization-server
 `;
   return new Response(body, {
