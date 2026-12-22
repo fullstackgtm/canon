@@ -59,6 +59,13 @@ export function offeringFromResearch(r: ResearchFindings): OfferingDraft | null 
   return { values, evidence };
 }
 
+export function yearlySeatPriceUsd({ pricingModel, startingPrice, billingPeriod }: Record<string, unknown>): number | null {
+  if (pricingModel !== "per_seat" || typeof startingPrice !== "number" || !Number.isSafeInteger(startingPrice) || startingPrice <= 0) return null;
+  if (billingPeriod === "month") return startingPrice * 12 / 100;
+  if (billingPeriod === "year") return startingPrice / 100;
+  return null;
+}
+
 export const PRICING_FIELDS = ["pricingModel", "startingPrice", "billingPeriod", "pricingNotes"] as const;
 type PricingField = (typeof PRICING_FIELDS)[number];
 export const REFRESH_FIELDS = [...PRICING_FIELDS, "competitors"] as const;

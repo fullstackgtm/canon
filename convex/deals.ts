@@ -8,7 +8,7 @@ import { getCurrentUser, requireUser, userRowBelongsToOrg, userBelongsToOrg } fr
 import { accessFor, dealForCaller, dealVisible, requireWriteAccess, unrestrictedUser, visibleDeals } from "./permissions";
 import { admitRegisterIds, referenceErrors } from "./lib/recordReferences";
 import { CRM_COMPANIES_PER_CALL, CRM_IDS_PER_CALL, CRM_ROWS_PER_COMPANY, type CrmContinuation } from "./lib/outbound/related";
-import { may, ownerScope, refuseHiddenUse, refuseLockedWrite, type Access } from "./lib/access";
+import { hiddenFields, isRestricted, may, ownerScope, refuseHiddenUse, refuseLockedWrite, type Access } from "./lib/access";
 
 /** Refuse an edit of a deal the caller's role may not edit or see, or of a field they may not change (CP14); a hidden deal reads as missing. */
 export function requireDealEdit(access: Access, deal: Doc<"deals">, fields: string[]) {
@@ -16,7 +16,10 @@ export function requireDealEdit(access: Access, deal: Doc<"deals">, fields: stri
   if (!dealVisible(access, deal)) throw new ConvexError("Deal not found");
   refuseLockedWrite(access, "deal", fields);
 }
-import { paginationOptsValidator } from "convex/server";
+import { listFilter } from "../modules/kernel/reportValidators";
+import { asListError } from "./objects";
+import { DEAL_GRAINS, DEAL_SPLITS, readDealOverview, type DealOverview } from "./lib/dealOverview";
+import { orgPlayRows } from "./lib/orgPlays";
 import { modelSettings } from "./lib/recipes";
 import { readDealDef, saveDeal, saveDealValues, type DealSource } from "./canon";
 import { coerce, resolveObjectDef, STANDARD_OBJECTS } from "./lib/objects/registry";
@@ -411,33 +414,93 @@ export const list = query({
   },
 });
 
-// Advance the index cursor even through a page containing only other owners.
-// Only admitted rows incur joins, and the dashboard needs no commission or custom data.
-export const page = query({
-  args: { paginationOpts: paginationOptsValidator },
-  handler: async (ctx, { paginationOpts }) => {
+/** Rows one rowDetails read describes. */
+const ROW_DETAILS_MAX = 100;
+
+/**
+ * What the Opportunities list shows beside a listed deal's own values: its deals row (module badges name it), its link
+ * in the CRM, and the account a CRM sync gave it. Aligned with `streamIds`; null for a deal the caller does not see.
+ */
+export const rowDetails = query({
+  args: { streamIds: v.array(v.id("canonEntities")) },
+  handler: async (ctx, { streamIds }) => {
+    if (streamIds.length > ROW_DETAILS_MAX) throw new ConvexError(`Read at most ${ROW_DETAILS_MAX} deals at a time`);
     const user = await getCurrentUser(ctx);
-    const empty = { page: [], isDone: true, continueCursor: "" };
-    if (!user) return empty;
+    if (!user || !streamIds.length) return streamIds.map(() => null);
     const access = await accessFor(ctx, user);
-    const scope = ownerScope(access, "deal", true);
-    if (scope && !scope.owners.length && !scope.unowned) return empty;
-    const owner = scope && !scope.unowned && scope.owners.length === 1
-      ? ctx.db.normalizeId("users", scope.owners[0]) : null;
-    const source = owner
-      ? ctx.db.query("deals").withIndex("by_orgId_and_primaryRepId", (q) => q.eq("orgId", user.orgId).eq("primaryRepId", owner))
-      : ctx.db.query("deals").withIndex("by_orgId_archivedAt", (q) => q.eq("orgId", user.orgId).eq("archivedAt", undefined));
-    const result = await source.order("desc")
-      .paginate({ ...paginationOpts, numItems: Math.min(300, paginationOpts.numItems), maximumRowsRead: 600, maximumBytesRead: 3_000_000 });
-    const rows = await relatedLabels(ctx, access, result.page.filter((deal) => deal.archivedAt === undefined && dealVisible(access, deal)));
-    const page = await Promise.all(rows.map(async (d) => ({
-      _id: d._id, name: d.name ?? "", amount: d.amount, currency: d.currency, stage: d.stage,
-      closeDate: d.closeDate ?? "", isClosed: d.isClosed, isWon: d.isWon, dealType: d.dealType ?? "",
-      primaryRepId: d.primaryRepId, primaryRepName: d.primaryRepName ?? "",
-      company: companyLinkOf(d), accountName: d.accountName, accountDomain: d.accountDomain,
-      crmUrl: d.crmUrl, streamId: await dealStream(ctx, d),
-    })));
-    return { ...result, page };
+    const deals = await Promise.all(streamIds.map(async (id) => {
+      const entity = await ctx.db.get(id);
+      const dealId = entity?.orgId === user.orgId && entity.projectionTable === "deals" ? ctx.db.normalizeId("deals", entity.projectionId) : null;
+      const deal = dealId && await ctx.db.get(dealId);
+      return deal && deal.orgId === user.orgId && dealVisible(access, deal) ? deal : null;
+    }));
+    const seen = deals.filter((d) => d !== null);
+    const labels = new Map((seen.length ? await relatedLabels(ctx, access, seen) : []).map((d) => [d._id, d]));
+    return deals.map((deal) => {
+      const d = deal && labels.get(deal._id);
+      return d ? { dealId: d._id, crmUrl: d.crmUrl ?? null, accountName: d.accountName, accountDomain: d.accountDomain } : null;
+    });
+  },
+});
+
+/** The Opportunities page's count, money and charts over every deal its filters match (lib/dealOverview.ts). */
+export const overview = action({
+  args: {
+    filter: v.array(listFilter), today: v.string(),
+    grain: v.union(...DEAL_GRAINS.map((g) => v.literal(g))), split: v.union(...DEAL_SPLITS.map((s) => v.literal(s))),
+  },
+  handler: async (ctx, args): Promise<DealOverview> => {
+    const caller = await requireCaller(ctx, { read: true });
+    if (Number.isNaN(Date.parse(`${args.today}T00:00:00Z`))) throw new ConvexError("today must be a date (YYYY-MM-DD)");
+    const hidden = new Set(hiddenFields(caller.access, "deal"));
+    const client = callerClient(ctx, caller);
+    // When each deal's play last recorded a touch; a role with restricted records does not see touches (dealPlays.list).
+    const touches = isRestricted(caller.access) ? [] : (await orgPlayRows(ctx, caller.orgId)).flatMap((p) => (p.keeper?.lastTouch ? [{ id: p.streamId as string, at: p.keeper.lastTouch.at }] : []));
+    return asListError(() => readDealOverview((requests) => client.aggregateBatch(caller.orgId, "deal", requests), { ...args, touches, now: Date.now() }, (field) => !hidden.has(field)));
+  },
+});
+
+/** Companies and deals one account search adds to a deal search; past either it says so (`partial`). */
+const SEARCH_COMPANIES = 200;
+const SEARCH_CRM_ACCOUNTS = 50;
+const SEARCH_CRM_DEALS = 500;
+
+/**
+ * The deals whose account's name holds `q`, for the Opportunities search: `companyIds` for deals linked to a company,
+ * `dealIds` for deals a CRM sync tied to its own account. Both as the caller sees them; none when the account is hidden.
+ */
+export const accountMatches = action({
+  args: { q: v.string() },
+  handler: async (ctx, args): Promise<{ companyIds: string[]; dealIds: string[]; partial: boolean }> => {
+    const caller = await requireCaller(ctx, { read: true });
+    const q = args.q.trim().slice(0, 200);
+    const accounts = new Set(hiddenFields(caller.access, "account"));
+    if (!q || accounts.has("name") || !may(caller.access, "account", "read") || hiddenFields(caller.access, "deal").includes("companyId")) return { companyIds: [], dealIds: [], partial: false };
+    const [companies, crm] = await Promise.all([
+      asListError(() => callerClient(ctx, caller).listRegister(caller.orgId, "account", { filter: [{ field: "name", op: "contains", value: q }], fields: [], limit: SEARCH_COMPANIES })),
+      ctx.runQuery(internal.deals.crmAccountDeals, { orgId: caller.orgId as Id<"organizations">, q, access: caller.access }),
+    ]);
+    return { companyIds: companies.rows.map((r) => r.id), dealIds: crm.dealIds, partial: crm.partial || companies.nextCursor !== null };
+  },
+});
+
+export const crmAccountDeals = internalQuery({
+  args: { orgId: v.id("organizations"), q: v.string(), access: v.any() },
+  handler: async (ctx, { orgId, q, ...args }): Promise<{ dealIds: string[]; partial: boolean }> => {
+    const access = args.access as Access;
+    const accounts = await ctx.db.query("crmAccounts").withSearchIndex("search_name", (s) => s.search("name", q).eq("orgId", orgId)).take(SEARCH_CRM_ACCOUNTS);
+    const dealIds: string[] = [];
+    let read = 0;
+    // Best match first, until the budget is spent: a deal row carries its CRM record, so few are read.
+    for (const account of accounts) {
+      if (!readableCrmAccount(access, account) || !account.name.toLowerCase().includes(q.toLowerCase())) continue;
+      const deals = await ctx.db.query("deals").withIndex("by_accountId", (d) => d.eq("accountId", account._id)).take(SEARCH_CRM_DEALS - read);
+      read += deals.length;
+      const streams = await Promise.all(deals.filter((d) => d.orgId === orgId && d.archivedAt === undefined && !d.companyId && dealVisible(access, d)).map((d) => dealStream(ctx, d)));
+      for (const id of streams) if (id) dealIds.push(id);
+      if (read >= SEARCH_CRM_DEALS) return { dealIds, partial: true };
+    }
+    return { dealIds, partial: accounts.length === SEARCH_CRM_ACCOUNTS };
   },
 });
 

@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+import { recordHref } from "@/components/records/record-target";
 import { IntegrationGate } from "@/components/integration-gate";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -65,13 +67,15 @@ export function TamExplorer({
   const cancelJob = useMutation(api.tam.cancelJob);
   const ensureJtbd = useMutation(api.tam.ensureJtbd);
   const settings = useQuery(api.tamSettings.get);
-  const seatPrice = settings?.seatPriceUsd ?? 0;
   // ICP overlay: one saved ICP drawn over the treemap (docs/tam-and-icps.md, step 1). Defaults to the default active ICP.
   const icpData = useQuery(api.icpsInterface.list);
   const activeIcps = useMemo(() => (icpData?.icps ?? []).filter((i) => i.active), [icpData]);
   const [overlayPick, setOverlayPick] = useState<string | null | undefined>(undefined);
   const overlayId = overlayPick === undefined ? (activeIcps.find((i) => i.isDefault) ?? activeIcps[0])?.key ?? null : overlayPick;
   const overlayIcp = activeIcps.find((i) => i.key === overlayId) ?? null;
+  const offering = settings?.offeringPrices?.[overlayIcp?.offering?.id ?? ""] ?? settings?.firstOffering;
+  const typed = settings?.source === "typed";
+  const seatPrice = offering && !typed ? offering.seatPriceUsd : settings?.seatPriceUsd ?? 0;
   const [inIcp, setInIcp] = useState<{ key: string; counts: Map<string, number>; total: number } | null>(null);
   const [saveOpen, setSaveOpen] = useState(false);
   // The market behind the view (docs/tam-and-icps.md, step 2): companies that exist per tile, cached across customers.
@@ -415,7 +419,9 @@ export function TamExplorer({
           <IntegrationGate feature="jev" note><ActionButton busy={busy} onClick={() => score(traitKey)}>Score {Math.min(unscored, RUN_CAP).toLocaleString()}</ActionButton></IntegrationGate>
         </Notice>
       )}
-      {wantsOpportunity && settings && <SeatPriceNotice seatPrice={settings.seatPriceUsd} isDefault={settings.isDefault} />}
+      {wantsOpportunity && settings && (
+        <SeatPriceNotice seatPrice={seatPrice} isDefault={settings.isDefault && !offering} offering={offering} typed={typed} canEdit={settings.canEdit ?? true} />
+      )}
 
       {/* About 200px on a 1024px screen up to 300px at 1440 and wider, so the first account rows show above the fold. */}
       <div ref={boxRef} className="relative h-[clamp(216px,calc(20vw+12px),300px)] border border-border bg-background p-[2px]">
@@ -568,18 +574,24 @@ function SetupCard({ title, body, action, onSkip }: { title: string; body: strin
 }
 
 /** The opportunity metric's assumption, editable in place. */
-function SeatPriceNotice({ seatPrice, isDefault }: { seatPrice: number; isDefault: boolean }) {
+function SeatPriceNotice({ seatPrice, isDefault, offering, typed, canEdit }: {
+  seatPrice: number;
+  isDefault: boolean;
+  offering?: { id: string; name: string; seatPriceUsd: number } | null;
+  typed: boolean;
+  canEdit: boolean;
+}) {
   const setSeatPrice = useMutation(api.tamSettings.setSeatPrice);
   const [draft, setDraft] = useState(String(seatPrice));
   const [saving, setSaving] = useState(false);
-  useEffect(() => setDraft(String(seatPrice)), [seatPrice]);
+  useEffect(() => setDraft(String(seatPrice)), [seatPrice, typed]);
   const parsed = Number(draft.replace(/[$,\s]/g, ""));
-  const dirty = Number.isFinite(parsed) && parsed > 0 && parsed !== seatPrice;
+  const dirty = canEdit && Number.isFinite(parsed) && parsed > 0 && parsed !== seatPrice;
 
-  async function save() {
+  async function save(seatPriceUsd: number | null) {
     setSaving(true);
     try {
-      await setSeatPrice({ seatPriceUsd: parsed });
+      await setSeatPrice({ seatPriceUsd });
     } catch (e) {
       toast.error(getErrorMessage(e));
     } finally {
@@ -589,21 +601,33 @@ function SeatPriceNotice({ seatPrice, isDefault }: { seatPrice: number; isDefaul
 
   return (
     <Notice>
-      <span className="flex-1">
-        Opportunity is each account&apos;s employees × an annual price per employee{isDefault ? " (a placeholder; set your own)" : ""}.
-        Accounts with no employee count add nothing.
+      <span className="min-w-56 flex-1">
+        Opportunity is each account&apos;s employees × an annual price per employee{isDefault ? " (a placeholder)" : ""}.
+        {" "}Accounts with no employee count add nothing.
+        {offering && (
+          <>
+            {typed ? " The workspace price overrides the yearly seat price from " : " The yearly seat price comes from "}
+            <Link href={recordHref("offering", offering.id)} className="underline">{offering.name}</Link>.
+            {typed && canEdit && (
+              <button type="button" disabled={saving} className="ml-2 underline" onClick={() => void save(null)}>
+                Use offering price (${offering.seatPriceUsd})
+              </button>
+            )}
+          </>
+        )}
       </span>
       <form
         className="flex items-center gap-2"
         onSubmit={(e) => {
           e.preventDefault();
-          if (dirty) void save();
+          if (dirty) void save(parsed);
         }}
       >
         <label className="flex items-center gap-1 text-xs">
           $
           <input
             aria-label="Annual price per employee (USD)"
+            disabled={!canEdit || saving}
             inputMode="decimal"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
@@ -611,7 +635,7 @@ function SeatPriceNotice({ seatPrice, isDefault }: { seatPrice: number; isDefaul
           />
           / employee / yr
         </label>
-        {dirty && <ActionButton busy={saving} onClick={save}>Save</ActionButton>}
+        {dirty && <ActionButton busy={saving} onClick={() => void save(parsed)}>Save</ActionButton>}
       </form>
     </Notice>
   );

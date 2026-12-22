@@ -72,7 +72,7 @@ describe("object-layer projector", () => {
     ledger.set("o1", "lead", "lead-ada", { lastName: "Lovelace", firstName: "Ada", company: "Analytical", status: "working" }, 1000);
     ledger.set("o1", "task", "task-1", { subject: "Call Ada", dueDate: "2026-10-07", priority: "high" }, 1100);
     ledger.set("o1", "lead", "lead-ada", { company: "Engines Ltd" }, 1200);
-    ledger.set("o1", "product", "prod-1", { name: "Seat", unitPrice: 49.5, active: true }, 1300);
+    ledger.set("o1", "product", "prod-1", { name: "Seat", offeringId: "plan-1", unitPrice: 49.5, active: true }, 1300);
 
     const n = await nudge("o1");
     assert.equal(n.status, 200, JSON.stringify(n.json));
@@ -82,7 +82,7 @@ describe("object-layer projector", () => {
       values: { firstName: "Ada", lastName: "Lovelace", company: "Engines Ltd", title: null, email: null, phone: null, status: "working", leadSource: null, ownerId: null, convertedAt: null, convertedAccountId: null, convertedContactId: null, convertedDealId: null },
     }]);
     assert.deepEqual((await list("o1", "task")).json.rows[0].values, { subject: "Call Ada", status: null, priority: "high", dueDate: "2026-10-07", description: null, ownerId: null, accountId: null, contactId: null, dealId: null });
-    assert.deepEqual((await list("o1", "product")).json.rows[0].values, { name: "Seat", sku: null, family: null, unitPrice: 49.5, active: true, description: null });
+    assert.deepEqual((await list("o1", "product")).json.rows[0].values, { name: "Seat", sku: null, family: null, offeringId: "plan-1", unitPrice: 49.5, active: true, description: null });
 
     const through = (await list("o1", "lead")).json.projectedThrough;
     assert.equal(Object.keys(through).length, 16);

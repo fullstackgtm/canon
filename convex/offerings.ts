@@ -20,7 +20,7 @@ import type { AutomationMark } from "./lib/automations";
 /** Offerings the ICPs page shows. A workspace sells a handful; the generic list pages the rest. */
 const LISTED_MAX = 25;
 
-async function activeOfferings(ctx: QueryCtx, orgId: Id<"organizations">, limit: number): Promise<Doc<"recordRows">[]> {
+export async function activeOfferings(ctx: QueryCtx, orgId: Id<"organizations">, limit: number): Promise<Doc<"recordRows">[]> {
   // Offerings keep a hot row for every record (residency "all"), so the active ones are one index range.
   return ctx.db.query("recordRows")
     .withIndex("by_orgId_object_parentStreamId_lifecycleStatus", (q) =>

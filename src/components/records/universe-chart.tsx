@@ -6,7 +6,7 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import { useRecordInspection } from "./record-context";
 import { recordHref } from "./record-target";
 import { cn } from "@/lib/utils";
-import { majorityRing, type Band, type ChartBin } from "../../../convex/lib/chartBins";
+import { majorityRing, SINCE_BUCKETS, UNTIL_BUCKETS, type Band, type ChartBin } from "../../../convex/lib/chartBins";
 
 /**
  * One list's records drawn as one picture (#universe-views): Orbit for people (rings from most to least senior),
@@ -24,8 +24,6 @@ export type UniversePoint = {
   fit?: number;
   /** 0–1, the Fit chart's vertical axis (heat, or size before any heat exists). */
   y?: number;
-  /** Epoch ms the Going cold axis measures from (`since`) or to (`until`). */
-  at?: number;
   /** Drives dot size on a log scale: employees, amount. */
   weight?: number;
   /** Extra tooltip text. */
@@ -35,6 +33,8 @@ export type UniversePoint = {
 export type FitAxis = { label: string; corners: [string, string, string, string] };
 /** Going cold's horizontal axis: days since a past time, or days until a due date (overdue on the left). */
 export type TimeAxis = { mode: "since" | "until"; label: string };
+/** Records on one lane in one time bucket (an index into the axis's buckets in lib/chartBins.ts; -1 for no such date). */
+export type LaneBin = { ring: number; bucket: number; count: number };
 type Extra = { id: string; label: string; node: ReactNode };
 /** A whole list already folded into cells (lib/chartBins.ts): Fit draws one bubble per cell instead of a dot per record. */
 export type FitBins = {
@@ -45,7 +45,6 @@ export type FitBins = {
   pick?: (x: number, y: number) => void;
 };
 
-const DAY = 86_400_000;
 const MAX_DAYS = 365;
 const HEIGHT = 300;
 
@@ -56,22 +55,24 @@ function spin(id: string, salt = 0): number {
   return ((h >>> 0) % 10_000) / 10_000;
 }
 
-export function UniverseChart({ object, view, title, note, points, bins, rings, axis, time, pickLane, extra }: {
+export function UniverseChart({ object, view, title, note, points = [], bins, lanes: laneBins = [], rings, axis, time, pickLane, extra }: {
   object: "account" | "contact" | "deal";
   view: UniverseView;
   /** The chart's name, shown as its tab beside `extra`. */
   title: string;
   /** One line under the legend: what the picture shows and what will change it. */
   note?: string;
-  points: UniversePoint[];
+  points?: UniversePoint[];
   /** Fit only: the whole filtered list as cells; `points` is then ignored. */
   bins?: FitBins;
+  /** Going cold only: the whole filtered list as cells, one bubble each. */
+  lanes?: LaneBin[];
   rings: UniverseRing[];
   axis?: FitAxis;
   time?: TimeAxis;
   /**
    * Going cold: filter the list to a bubble's records, by its ring and its time bucket as whole days from today
-   * (`from` inclusive, `to` exclusive; either open). Without it, a bubble of one record opens that record.
+   * (`from` inclusive, `to` exclusive; either open).
    */
   pickLane?: (ring: number, days: { from?: number; to?: number } | null) => void;
   extra?: Extra;
@@ -105,8 +106,8 @@ export function UniverseChart({ object, view, title, note, points, bins, rings, 
   const inspection = useRecordInspection();
   const router = useRouter();
   const open = (id: string) => (inspection ? inspection.open({ object, id }) : router.push(recordHref(object, id)));
-  const [now] = useState(() => Date.now());
-  const counts = rings.map((_, i) => bins && view === "fit" ? bins.bins.reduce((n, b) => n + (b.rings[i] ?? 0), 0) : points.filter((p) => p.ring === i).length);
+  const counts = rings.map((_, i) => bins && view === "fit" ? bins.bins.reduce((n, b) => n + (b.rings[i] ?? 0), 0)
+    : view === "cold" ? laneBins.reduce((n, c) => n + (c.ring === i ? c.count : 0), 0) : points.filter((p) => p.ring === i).length);
   // Only rings that hold a record get a lane, so a long pipeline with a few deals stays readable.
   const lanes = counts.flatMap((count, ring) => count > 0 ? [{ ring, count }] : []);
   const Chevron = collapsed ? ChevronRight : ChevronDown;
@@ -145,11 +146,12 @@ export function UniverseChart({ object, view, title, note, points, bins, rings, 
               </ul>
             )}
             {note && <p className="mb-1 text-xs text-muted-foreground">{note}</p>}
-            <div ref={box} className="relative w-full" style={{ height: view === "cold" ? coldLayout(width, lanes.length).height : HEIGHT }}>
+            {/* Its own stacking context: the lanes' names sit above the bubbles, never above the page's pinned footer. */}
+            <div ref={box} className="relative isolate w-full" style={{ height: view === "cold" ? coldLayout(width, lanes.length).height : HEIGHT }}>
               {width > 0 && (
                 view === "orbit" ? <Orbit {...{ points, rings, width, open }} />
                 : view === "fit" ? <Fit {...{ points, bins, rings, width, open, axis: axis ?? { label: "Heat", corners: ["Hot, poor fit", "Work now", "Let go", "Wake up"] } }} />
-                : <Cold {...{ points, rings, lanes, width, open, now, pickLane, time: time ?? { mode: "since", label: "last touch" } }} />
+                : <Cold {...{ cells: laneBins, rings, lanes, width, pickLane, time: time ?? { mode: "since", label: "last touch" } }} />
               )}
             </div>
           </>
@@ -253,10 +255,6 @@ function Fit({ points, bins, rings, width, open, axis }: DrawProps & { bins?: Fi
   );
 }
 
-/** Going cold's time buckets, as [from, to) in days; `null` is the no-date bucket at the right edge. */
-const SINCE_BUCKETS: [number, number, string][] = [[0, 1, "under a day"], [1, 7, "1–7 days"], [7, 30, "7–30 days"], [30, 90, "30–90 days"], [90, 365, "90 days–1 year"], [365, Infinity, "over a year"]];
-const UNTIL_BUCKETS: [number, number, string][] = [[-Infinity, 0, "overdue"], [0, 7, "0–7 days"], [7, 30, "7–30 days"], [30, 90, "30–90 days"], [90, 365, "90 days–1 year"], [365, Infinity, "over a year"]];
-
 /**
  * Going cold's sizes. A lane names its ring beside its bubbles, or above them on a phone, where a stage's name would
  * take half the width. Lanes keep a readable height, so a long pipeline makes the chart taller.
@@ -267,7 +265,10 @@ function coldLayout(width: number, lanes: number) {
   return { stacked, axis, height, lane: (height - axis) / Math.max(lanes, 1), label: stacked ? 8 : Math.min(200, width * 0.24), name: stacked ? 18 : 0 };
 }
 
-function Cold({ points, rings, lanes, width, open, now, time, pickLane }: DrawProps & { lanes: { ring: number; count: number }[]; now: number; time: TimeAxis; pickLane?: (ring: number, days: { from?: number; to?: number } | null) => void }) {
+function Cold({ cells, rings, lanes, width, time, pickLane }: {
+  cells: LaneBin[]; rings: UniverseRing[]; lanes: { ring: number; count: number }[]; width: number; time: TimeAxis;
+  pickLane?: (ring: number, days: { from?: number; to?: number } | null) => void;
+}) {
   const laneOf = new Map(lanes.map(({ ring }, lane) => [ring, lane]));
   const { stacked, axis: b, height, lane, label, name } = coldLayout(width, lanes.length);
   const r = 76;
@@ -281,21 +282,8 @@ function Cold({ points, rings, lanes, width, open, now, time, pickLane }: DrawPr
     ? [[1, "1d"], [7, "7d"], [30, "30d"], [90, "90d"], [365, "1y+"]]
     : [[-60, stacked ? "late" : "overdue"], [0, "today"], [7, "7d"], [30, "30d"], [90, "90d"], [365, "1y+"]];
   const alarm = time.mode === "since" ? 90 : 0;
-  // Due dates count whole calendar days from local midnight, so a deal closing today sits on the today line.
-  const today = new Date(now).setHours(0, 0, 0, 0);
   const buckets = time.mode === "since" ? SINCE_BUCKETS : UNTIL_BUCKETS;
-  // One bubble per lane and time bucket: a pipeline of hundreds of deals reads as a few dozen bubbles.
-  const cells = new Map<string, { ring: number; bucket: number; members: UniversePoint[]; weight: number }>();
-  for (const p of points) {
-    const days = p.at === undefined ? undefined : time.mode === "since" ? Math.max(0, (now - p.at) / DAY) : Math.round((p.at - today) / DAY);
-    const bucket = days === undefined ? -1 : buckets.findIndex(([from, to]) => days >= from && days < to);
-    const key = `${p.ring}:${bucket}`;
-    let cell = cells.get(key);
-    if (!cell) cells.set(key, cell = { ring: p.ring, bucket, members: [], weight: 0 });
-    cell.members.push(p);
-    cell.weight += p.weight ?? 0;
-  }
-  const max = Math.max(10, ...[...cells.values()].map((c) => c.members.length));
+  const max = Math.max(10, ...cells.map((c) => c.count));
   const centre = (bucket: number) => {
     if (bucket < 0) return none;
     const [from, to] = buckets[bucket];
@@ -324,19 +312,17 @@ function Cold({ points, rings, lanes, width, open, now, time, pickLane }: DrawPr
       ))}
       <text x={none} y={height - 5} textAnchor="middle" className="fill-muted-foreground text-xs">{time.mode === "since" ? "never" : "no date"}</text>
       {lanes.map(({ ring }, i) => <line key={ring} x1={0} y1={lane * (i + 1)} x2={width} y2={lane * (i + 1)} stroke="var(--border)" opacity={0.5} />)}
-      {[...cells.values()].sort((a, c) => c.members.length - a.members.length).map((c) => {
-        const n = c.members.length;
+      {[...cells].sort((a, c) => c.count - a.count).map((c) => {
+        const n = c.count;
         const when = c.bucket < 0 ? `no ${time.label}` : time.mode === "since" ? `${buckets[c.bucket][2]} since ${time.label}`
           : c.bucket === 0 ? `${time.label} date passed` : `${time.label} in ${buckets[c.bucket][2]}`;
-        const names = c.members.slice(0, 5).map((p) => p.name).join(", ") + (n > 5 ? ` and ${n - 5} more` : "");
-        const only = n === 1 ? c.members[0] : undefined;
         return <Bubble key={`${c.ring}:${c.bucket}`} x={centre(c.bucket)} y={lane * (laneOf.get(c.ring) ?? 0) + (lane + name) / 2}
           r={bubbleRadius(n, max, room)} count={n} color={rings[c.ring]?.color ?? "var(--muted-foreground)"}
-          title={`${only ? only.name : `${n} · ${names}`} · ${rings[c.ring]?.label ?? ""} · ${when}${pickLane ? " · click to list them" : ""}`}
+          title={`${n.toLocaleString()} · ${rings[c.ring]?.label ?? ""} · ${when}${pickLane ? " · click to list them" : ""}`}
           onOpen={pickLane ? () => {
             const [from, to] = c.bucket < 0 ? [undefined, undefined] : buckets[c.bucket];
             pickLane(c.ring, c.bucket < 0 ? null : { ...(Number.isFinite(from) ? { from } : {}), ...(Number.isFinite(to) ? { to } : {}) });
-          } : only ? () => open(only.id) : undefined} />;
+          } : undefined} />;
       })}
     </svg>
     </>

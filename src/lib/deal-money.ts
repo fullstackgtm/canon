@@ -21,11 +21,3 @@ export function formatExactDealAmount(deal: DealFields, currencyDisplay: "code" 
 export function formatWholeDealAmount({ cents, currency }: DealMoney): string {
   return new Intl.NumberFormat("en-US", { style: "currency", currency, maximumFractionDigits: 0, minimumFractionDigits: 0 }).format(cents / 100);
 }
-
-export function dealTotal(deals: ReadonlyArray<{ money: DealMoney | null }>): string {
-  const totals = new Map<string, number>();
-  for (const { money } of deals) {
-    if (money) totals.set(money.currency, (totals.get(money.currency) ?? 0) + money.cents);
-  }
-  return [...totals].map(([currency, cents]) => formatWholeDealAmount({ cents, currency })).join(" · ") || "—";
-}

@@ -28,7 +28,7 @@ const keyId = (key: Scalar | null) => JSON.stringify(key);
 export type RowContext = { lookupTitles: Record<string, string>; aiAnswers: ReturnType<typeof useContactAnswers> };
 
 function GroupSection({
-  object, def, group, groupKey, label, count, amount, filter, related, sort, watch, onStale, saves, columnCount, open, onToggle, lookupFields, aiFields, renderRow,
+  object, def, group, groupKey, label, count, amount, filter, related, sort, watch, onStale, saves, columnCount, open, onToggle, lookupFields, aiFields, renderRow, renderRows,
 }: {
   object: ListedObject;
   def: ResolvedObjectDef;
@@ -48,7 +48,9 @@ function GroupSection({
   onToggle: () => void;
   lookupFields: readonly FieldDescription[];
   aiFields: readonly AiField[];
-  renderRow: (row: ListRow, at: RowContext) => ReactNode;
+  renderRow?: (row: ListRow, at: RowContext) => ReactNode;
+  /** Draws an open group's rows together, when they read something as one; used in place of `renderRow`. */
+  renderRows?: (rows: readonly ListRow[]) => ReactNode;
 }) {
   // A closed group reads nothing; an open one lists its records with the group's own predicate added to the view's filters.
   const query = open ? { object, related, filter: [...filter, ...groupFilter(def, group, groupKey)], ...(sort ? { sort } : {}), limit: GROUP_ROWS } : null;
@@ -72,7 +74,7 @@ function GroupSection({
       </tr>
       {open && error && <tr><td colSpan={columnCount} className="px-3 py-2 text-xs text-destructive">{error}</td></tr>}
       {open && rows === null && !error && <tr><td colSpan={columnCount} className="px-3 py-2 text-xs text-muted-foreground">Loading…</td></tr>}
-      {open && rows?.map((row) => renderRow(row, { lookupTitles, aiAnswers }))}
+      {open && rows && (renderRows ? renderRows(rows) : rows.map((row) => renderRow?.(row, { lookupTitles, aiAnswers })))}
       {open && rows !== null && hasMore && (
         <tr>
           <td colSpan={columnCount} className="px-3 py-1.5">
@@ -92,7 +94,7 @@ function GroupSection({
  * scoped client, so neither shows a record the caller cannot see.
  */
 export function GroupedRows({
-  object, def, group, field, label, filter, related, sort, watch, onStale, team, saves, columnCount, header, lookupFields, aiFields, renderRow,
+  object, def, group, field, label, filter, related, sort, watch, onStale, team, saves, columnCount, header, lookupFields, aiFields, renderRow, renderRows,
 }: {
   object: ListedObject;
   def: ResolvedObjectDef;
@@ -111,7 +113,9 @@ export function GroupedRows({
   header: ReactNode;
   lookupFields: readonly FieldDescription[];
   aiFields: readonly AiField[];
-  renderRow: (row: ListRow, at: RowContext) => ReactNode;
+  renderRow?: (row: ListRow, at: RowContext) => ReactNode;
+  /** Draws an open group's rows together, when they read something as one; used in place of `renderRow`. */
+  renderRows?: (rows: readonly ListRow[]) => ReactNode;
 }) {
   const { res, error, reload } = useGroups({ object, filter, group, groupOrder: listGroupOrder(def, group.field) }, saves);
   // Which groups are open, by key; the first few open whenever the grouping or filters change.
@@ -167,6 +171,7 @@ export function GroupedRows({
                 lookupFields={lookupFields}
                 aiFields={aiFields}
                 renderRow={renderRow}
+                renderRows={renderRows}
               />
             );
           })}

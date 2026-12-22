@@ -994,3 +994,24 @@ test("a rejected attempt cannot unbind a concurrent or committed upsert", async 
   await run("apiIdempotency:settle", { key, attempt: "two", committed: false });
   await assert.rejects(claim("four", "changed"), /different request/);
 });
+
+test("HubSpot and Salesforce product updates preserve the offering set in Canon", async () => {
+  const create = async (object: string, values: Record<string, unknown>) => {
+    const result = await call([staticDoc], "post", `/records/${object}`, { body: { values } });
+    assert.equal(result.status, 201, JSON.stringify(result.body));
+    return (result.body as { id: string }).id;
+  };
+  const offeringId = await create("offering", { name: "Enterprise" });
+  const id = await create("product", { name: "Seat", offeringId });
+  for (const [route, prefix, path, body, status] of [
+    [await import("../src/app/hubspot/[...path]/route.ts"), "hubspot", `crm/v3/objects/products/${id}`, { properties: { price: "15.25" } }, 200],
+    [await import("../src/app/services/[...path]/route.ts"), "services", `data/v66.0/sobjects/Product2/${id}`, { ProductCode: "ENT" }, 204],
+  ] as const) {
+    const request = new Request(`http://canon.test/${prefix}/${path}`, { method: "PATCH", headers: { authorization: "Bearer fixture" }, body: JSON.stringify(body) });
+    const response = await route.PATCH(request, { params: Promise.resolve({ path: path.split("/") }) });
+    assert.equal(response.status, status, await response.text());
+  }
+  const result = await call([staticDoc], "get", `/records/product/${id}`);
+  const { values } = (result.body as { data: { values: Record<string, unknown> } }).data;
+  assert.deepEqual([values.sku, values.unitPrice, values.offeringId], ["ENT", 1525, offeringId]);
+});
