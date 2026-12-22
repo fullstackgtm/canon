@@ -147,7 +147,7 @@ function ChangeSetBody({ id, onClose }: { id: Id<"workspaceProposals">; onClose:
 function ItemRow({ item, editable, onToggle }: { item: Item; editable: boolean; onToggle: (selected: boolean) => void }) {
   const outcome = OUTCOME[item.status];
   const live = item.live;
-  const scope = item.kind === "page_layer" ? (item.promoteTarget?.kind === "role" ? `role: ${item.promoteTarget.roleKey}` : "everyone") : null;
+  const scope = item.kind === "page_layer" ? (item.promoteTarget?.kind === "role" ? `role: ${item.promoteTarget.roleKey}` : item.promoteTarget?.kind === "team" ? `team: ${item.teamName ?? "removed"}` : "everyone") : null;
   return (
     <li className="space-y-1.5 px-4 py-3" data-change-set-item={item.id}>
       <div className="flex items-start gap-2">

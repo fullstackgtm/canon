@@ -13,7 +13,7 @@ export const MAX_PROPOSAL_ITEMS = 20;
 
 export const proposalItemStatus = v.union(v.literal("pending"), v.literal("applied"), v.literal("skipped"), v.literal("failed"));
 const itemRisk = v.union(v.literal("write"), v.literal("dangerous"));
-export const proposalPromoteTarget = v.union(v.object({ kind: v.literal("everyone") }), v.object({ kind: v.literal("role"), roleKey: v.string() }));
+export const proposalPromoteTarget = v.union(v.object({ kind: v.literal("everyone") }), v.object({ kind: v.literal("role"), roleKey: v.string() }), v.object({ kind: v.literal("team"), teamId: v.id("teamGroups") }));
 
 /** What every item has: whether the decider applies it, what became of it, and why. */
 const common = {

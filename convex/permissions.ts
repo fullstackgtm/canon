@@ -18,7 +18,7 @@ import { accessOf, canSeeRecord, CONFIGURABLE_ROLES, hasOwnerField, hiddenFields
 import { loadOrgObject } from "./lib/objects/orgDefs";
 import { ID } from "./lib/canon/identity";
 import { STANDARD_OBJECTS } from "./lib/objects/registry";
-import { roleLayers } from "./lib/pageLayers";
+import { roleLayers, teamKey } from "./lib/pageLayers";
 
 /** Teams one workspace reads for visibility; Settings refuses a team past it. */
 export const MAX_TEAMS = 100;
@@ -578,6 +578,7 @@ export const removeTeam = mutation({
     const user = await requireAdmin(ctx);
     const team = await ctx.db.get(args.teamId);
     if (!team || team.orgId !== user.orgId) throw new ConvexError("Team not found");
+    for (const layer of await roleLayers(ctx, user.orgId, teamKey(team._id))) await ctx.db.delete(layer._id);
     await ctx.db.delete(team._id);
     return null;
   },
