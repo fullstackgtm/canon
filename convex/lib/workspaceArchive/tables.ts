@@ -374,6 +374,7 @@ export const ARCHIVE_TABLES = {
   dialerQueueItems: local(),
   backgroundJobs: local(),
   csvCompanyLists: data("by_orgId_importId_emailColumn"),
+  csvFailurePages: local(),
   csvUploads: local(),
   emailLookups: local(),
   providerCallMonthlyUsage: local("monthly totals of deployment-local provider receipts"),

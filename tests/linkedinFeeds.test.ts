@@ -9,7 +9,7 @@ const M = loadConvex(["linkedin.ts", "linkedinWorker.ts", "linkedinCadences.ts",
     ...real,
     requireUser: async (ctx: { db: ReturnType<typeof memoryDb> }) => ctx.db.get("users:sender"),
   }),
-}, { Date: Clock });
+}, { Date: Clock, process: { env: { UNIPILE_API_KEY: "fixture", UNIPILE_DSN: "fixture" } } });
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
 const steps = [{ kind: "invite", note: "private-note" }, { kind: "message", body: "private-message", delayDays: 1 }, { kind: "message", body: "private-followup", delayDays: 1 }];
 

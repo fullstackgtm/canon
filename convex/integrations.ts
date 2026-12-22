@@ -270,6 +270,7 @@ export const startSyncRun = internalMutation({
       .first();
 
     if (isCrmSync(args.provider)) {
+      if (!integration?.isActive) throw new ConvexError("Connect the CRM before starting a sync.");
       const now = Date.now();
       for (const run of await inFlightRuns(ctx, args.orgId, args.provider)) {
         if (now - lastAlive(run) < CRM_SYNC_STALE_MS) throw new ConvexError("A sync is already running");

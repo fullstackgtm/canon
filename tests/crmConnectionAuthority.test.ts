@@ -3,7 +3,7 @@ import test from "node:test";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
 const env: Record<string, string> = { CONVEX_SITE_URL: "http://localhost:3001", HUBSPOT_CLIENT_ID: "test", SALESFORCE_CLIENT_ID: "test", NEXT_PUBLIC_APP_URL: "http://localhost:3000", CANON_SERVICE_JWT_ISSUER: "https://service.test" };
-const files = ["hubspot.ts", "salesforce.ts", "hubspotActions.ts", "salesforceActions.ts", "users.ts", "hubspotImport.ts", "callProviders.ts", "callProviderActions.ts", "healthSnapshots.ts", "ownership.ts", "stripeActions.ts", "gtm.ts"];
+const files = ["records.ts", "hubspot.ts", "salesforce.ts", "hubspotActions.ts", "salesforceActions.ts", "users.ts", "hubspotImport.ts", "callProviders.ts", "callProviderActions.ts", "healthSnapshots.ts", "ownership.ts", "stripeActions.ts", "gtm.ts"];
 const modules = loadConvex(files, { "lib/tokenHelpers.ts": (real) => ({ ...real, encryptForStorage: async () => "sealed" }) }, { process: { env }, URLSearchParams });
 const call = (file: string, name: string, ctx: unknown, args = {}) => modules[file][name].handler(ctx, args);
 function context(role = "admin", identity: unknown = { subject: "user", issuer: "https://clerk.test" }) {
@@ -66,6 +66,15 @@ test("CRM actions resolve Convex, custom Clerk, paired CLI, built-in and demo ca
   await ctx.db.insert("orgMemberships", { userId: "user", orgId: "other", role: "manager", isActive: true });
   await assert.rejects(call("hubspotActions.ts", "patchDealNextStep", ctx, { orgId: "other", crmId: "deal", nextStep: "next" }), /reached integration/);
   await assert.rejects(call("hubspotActions.ts", "patchDealNextStep", ctx, { orgId: "org", crmId: "deal", nextStep: "next" }), /Organization not found/);
+});
+
+test("manual CRM sync refuses a rep and a read-only admin preview before starting a run", async () => {
+  const preview = context();
+  await preview.db.insert("accessPreviews", { userId: "user", orgId: "org", asUserId: "other", expiresAt: Date.now() + 60000 });
+  for (const file of ["hubspotActions.ts", "salesforceActions.ts"]) {
+    await assert.rejects(call(file, "syncAll", context("rep")), /Your role/);
+    await assert.rejects(call(file, "syncAll", preview), /preview/);
+  }
 });
 
 test("reconnection retains cursors only for a known matching CRM workspace", async () => {

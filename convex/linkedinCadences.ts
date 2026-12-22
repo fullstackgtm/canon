@@ -6,7 +6,8 @@
  */
 import { ACTIVE_WITHIN_DAYS_CHOICES, ACTIVE_WITHIN_DAYS_DEFAULT, validActiveWithinDays } from "./lib/linkedin/activity";
 import { suppressionFor } from "./lib/suppressions/store";
-import { can, refusal } from "./lib/capabilities";
+import { integrationEnabled } from "./lib/integrationsAvailable";
+import { can } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -39,6 +40,10 @@ const CHUNK = 200;
 
 /** Whether a member (with the capabilities of a workspace role, lib.ts withRole) holds shared.moderate. */
 const isAdmin = (who: { role: string; capabilities?: readonly string[] }) => can(who, "shared.moderate");
+
+function requireLinkedin() {
+  if (!integrationEnabled("unipile")) throw new ConvexError("LinkedIn is not configured on this deployment.");
+}
 
 async function senderFor(ctx: QueryCtx, user: Doc<"users">, accountId: Id<"linkedinAccounts">) {
   const account = await ctx.db.get(accountId);
@@ -161,6 +166,7 @@ export const create = mutation({
   args: { name: v.string(), senderAccountId: v.id("linkedinAccounts"), steps: v.array(stepValidator), template: v.optional(v.object({ recipeId: v.string(), key: v.string() })) },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
+    requireLinkedin();
     const account = await senderFor(ctx, user, args.senderAccountId);
     const name = args.name.trim();
     if (!name || name.length > NAME_MAX) throw new ConvexError(`A cadence name is 1 to ${NAME_MAX} characters`);
@@ -186,6 +192,7 @@ export const create = mutation({
 export const update = mutation({
   args: { cadenceId: v.id("linkedinCadences"), name: v.string(), steps: v.array(stepValidator), activeWithinDays: v.optional(v.number()) },
   handler: async (ctx, args) => {
+    requireLinkedin();
     if (args.activeWithinDays !== undefined && !validActiveWithinDays(args.activeWithinDays)) throw new ConvexError(`Activity window must be one of ${ACTIVE_WITHIN_DAYS_CHOICES.join(", ")} days`);
     const user = await requireUser(ctx);
     const { cadence, account } = await editableCadence(ctx, user, args.cadenceId);
@@ -213,6 +220,7 @@ export const setStatus = mutation({
     const user = await requireUser(ctx);
     const { cadence } = await editableCadence(ctx, user, args.cadenceId);
     if (cadence.status === "archived") throw new ConvexError("This cadence is archived");
+    if (args.status === "active") requireLinkedin();
     if (args.status === "archived") {
       // Archiving ends everyone still in it, one page at a time.
       await ctx.scheduler.runAfter(0, internal.linkedinCadences.stopAll, { cadenceId: cadence._id, reason: "Cadence archived" });
@@ -228,7 +236,8 @@ export const stopEnrollment = mutation({
     const user = await requireUser(ctx);
     const row = await ctx.db.get(args.enrollmentId);
     if (!row || row.orgId !== user.orgId) throw new ConvexError("Not found");
-    await editableCadence(ctx, user, row.cadenceId);
+    const { account } = await editableCadence(ctx, user, row.cadenceId);
+    if (!seesRunRecords(await accessFor(ctx, user), [account.userId])) throw new ConvexError("Not found");
     if (!isActive(row.state)) return;
     await ctx.db.patch(row._id, { state: "stopped", reason: "Stopped by hand", updatedAt: Date.now() });
     await publishEnrollment(ctx, row._id);
@@ -262,7 +271,10 @@ export const enrollContext = internalQuery({
     if (!user) return null;
     const { cadence, account } = await editableCadence(ctx, user, args.cadenceId);
     if (cadence.status === "archived") throw new ConvexError("This cadence is archived");
-    return { caller: { orgId: user.orgId, userId: user._id, role: user.role, access: await accessFor(ctx, user) } as Caller, steps: cadence.steps as Step[], tier: account.tier };
+    const access = await accessFor(ctx, user);
+    requireLinkedin();
+    const caller: Caller = { orgId: user.orgId, userId: user._id, role: user.role, access, ...(user.capabilities ? { capabilities: user.capabilities } : {}) };
+    return { caller, steps: cadence.steps as Step[], tier: account.tier };
   },
 });
 
@@ -289,8 +301,9 @@ const candidate = v.object({
 export const insertEnrollments = internalMutation({
   args: { cadenceId: v.id("linkedinCadences"), audienceId: v.optional(v.id("audiences")), userId: v.id("users"), candidates: v.array(candidate), at: v.number(), offset: v.optional(v.number()), skipped: v.optional(v.number()) },
   handler: async (ctx, args): Promise<{ inserted: number; raced: string[] }> => {
-    const cadence = await ctx.db.get(args.cadenceId);
-    if (!cadence || cadence.status === "archived") throw new ConvexError("Cadence not found");
+    const user = await requireUser(ctx);
+    const { cadence } = await editableCadence(ctx, user, args.cadenceId);
+    if (user._id !== args.userId || cadence.status === "archived") throw new ConvexError("Cadence not found");
     let inserted = 0;
     const raced: string[] = [];
     for (const [i, c] of args.candidates.entries()) {
@@ -351,6 +364,7 @@ export const enroll = action({
   args: { cadenceId: v.id("linkedinCadences"), audienceId: v.id("audiences"), expectToEnroll: v.number() },
   handler: async (ctx, args): Promise<{ enrolled: number; skipped: number }> => {
     const p = await plan(ctx, args.cadenceId, args.audienceId);
+    if (p.caller.access?.preview) throw new ConvexError("Exit the read-only preview before enrolling.");
     if (p.enroll.length !== args.expectToEnroll) throw new ConvexError(`The audience changed: ${p.enroll.length} contacts would join now, not ${args.expectToEnroll}. Preview again.`);
     const at = Date.now();
     let enrolled = 0;

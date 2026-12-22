@@ -21,6 +21,11 @@ import { getCurrentUser, requireCap } from "./lib";
 
 const MAX_COMPETITORS = 15;
 
+// Allow five minutes beyond Convex's ten-minute action limit for a final heartbeat.
+function activeUntil(run: Doc<"marketRuns">) {
+  return run.status === "in_progress" ? Math.max(run.startedAt, run.progress?.heartbeatAt ?? 0) + 15 * 60_000 : 0;
+}
+
 const competitorValidator = v.object({
   name: v.string(),
   domain: v.string(),
@@ -137,7 +142,7 @@ export const get = query({
       // Page content stays server-side; the UI needs status, not 50KB of text.
       captures: captures.map(({ content: _content, ...rest }) => rest),
       classifications,
-      runs,
+      runs: runs.map(run => ({ ...run, activeUntil: activeUntil(run) })),
     };
   },
 });
@@ -258,13 +263,23 @@ export const createRun = internalMutation({
     runLabel: v.string(),
   },
   handler: async (ctx, args) => {
+    const user = await requireCap(ctx, "strategy.edit");
+    if (user.orgId !== args.orgId) throw new ConvexError("Market map not found");
+    await mustGetOrgMap(ctx, args.mapId, user.orgId);
+    const recent = await ctx.db.query("marketRuns").withIndex("by_mapId", q => q.eq("mapId", args.mapId)).order("desc").take(10);
+    const now = Date.now();
+    for (const run of recent) {
+      if (run.status !== "in_progress") continue;
+      if (activeUntil(run) > now) throw new ConvexError("A run is already in progress on this map.");
+      await ctx.db.patch(run._id, { status: "error", finishedAt: now, error: "The run stopped responding." });
+    }
     return ctx.db.insert("marketRuns", {
       orgId: args.orgId,
       mapId: args.mapId,
       kind: args.kind,
       runLabel: args.runLabel,
       status: "in_progress",
-      startedAt: Date.now(),
+      startedAt: now,
     });
   },
 });
@@ -324,7 +339,7 @@ export const finishRun = internalMutation({
   },
   handler: async (ctx, args) => {
     const run = await ctx.db.get(args.runId);
-    if (!run) return;
+    if (run?.status !== "in_progress") return;
     await ctx.db.patch(args.runId, {
       status: args.status,
       finishedAt: Date.now(),

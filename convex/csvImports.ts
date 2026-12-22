@@ -103,16 +103,17 @@ async function requireImporter(ctx: QueryCtx, object: string | undefined, scope?
   return { actor, access };
 }
 
+async function importPermissions(ctx: QueryCtx, user: Awaited<ReturnType<typeof getCurrentUser>>, object?: string) {
+  if (!user || !can(user, "imports.run")) return null;
+  const access = await accessFor(ctx, user);
+  if (access.preview || narrowsReads(access)) return null;
+  if (object === "deal" && !canImportDeals(user, access)) return null;
+  return { canAddMembers: can(user, "members.manage"), canEditPipeline: can(user, "pipelines.edit") };
+}
+
 export const permissions = query({
   args: { object: v.optional(objectArg) },
-  handler: async (ctx, { object }) => {
-    const user = await getCurrentUser(ctx);
-    if (!user || !can(user, "imports.run")) return null;
-    const access = await accessFor(ctx, user);
-    if (access.preview || narrowsReads(access)) return null;
-    if (object === "deal" && !canImportDeals(user, access)) return null;
-    return { canAddMembers: can(user, "members.manage"), canEditPipeline: can(user, "pipelines.edit") };
-  },
+  handler: async (ctx, { object }) => importPermissions(ctx, await getCurrentUser(ctx), object),
 });
 
 type ImportRights = { access: Access; ownership: readonly OwnershipOverride[] };
@@ -348,25 +349,54 @@ export const existingParties = internalQuery({
   },
 });
 
+const FAILURE_PAGE_SIZE = 100;
+
+export const saveFailures = internalMutation({
+  args: {
+    orgId: v.id("organizations"), jobId: v.id("backgroundJobs"), page: v.number(),
+    failures: v.array(v.object({ row: v.number(), message: v.string() })),
+  },
+  handler: async (ctx, args) => {
+    const existing = await ctx.db.query("csvFailurePages")
+      .withIndex("by_jobId_page", q => q.eq("jobId", args.jobId).eq("page", args.page)).unique();
+    if (!existing) await ctx.db.insert("csvFailurePages", args);
+  },
+});
+
 /** An import's progress and, once it ends, what it did: the job `start` returned, in the caller's workspace. */
 export const job = query({
-  args: { jobId: v.id("backgroundJobs"), storageId: v.optional(v.id("_storage")) },
+  args: { jobId: v.id("backgroundJobs"), storageId: v.optional(v.id("_storage")), page: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const user = await getCurrentUser(ctx);
-    const job = user ? await ctx.db.get(args.jobId) : null;
-    if (!job || job.orgId !== user!.orgId) return null;
+    if (!user) return null;
+    const job = await ctx.db.get(args.jobId);
+    if (!job || job.orgId !== user.orgId) return null;
+    // Jobs queued before csvObject was added still drive open import dialogs.
+    const rows = job.phases.find(p => p.key === "rows");
+    if (!job.csvObject && (job.kind !== "contact_sweep" || job.userId || !rows)) return null;
+    const object = job.csvObject ?? (job.href === "/dashboard/deals" ? "deal" : undefined);
+    const failuresWithheld = !(await importPermissions(ctx, user, object));
+    const page = args.page ?? 0;
+    if (!Number.isSafeInteger(page) || page < 0) throw new ConvexError("Invalid failure page");
+    const pages = job.csvObject && !failuresWithheld ? await ctx.db.query("csvFailurePages")
+      .withIndex("by_jobId_page", q => q.eq("jobId", args.jobId).gte("page", page)).take(2) : [];
+    const results = {
+      failures: pages[0]?.failures ?? [], nextPage: pages[1]?.page ?? null,
+      failuresWithheld, failuresIncomplete: job.csvFailuresIncomplete ?? false,
+      // The tray summary can include the first five row errors.
+      detail: failuresWithheld ? null : job.detail ?? null,
+    };
     if (args.storageId && job.status === "processing") {
       const claim = await ctx.db.query("csvUploads").withIndex("by_storageId", q => q.eq("storageId", args.storageId!)).unique();
       if (claim?.jobId === job._id && claim.scheduledId) {
         const scheduled = await ctx.db.system.get(claim.scheduledId);
         if (!scheduled || scheduled.state.kind === "failed" || scheduled.state.kind === "canceled") {
-          return { status: "failed" as const, detail: job.detail, error: "The background import was interrupted.", done: null, total: null, sync: null, href: job.href };
+          return { ...results, status: "failed" as const, error: "The background import was interrupted.", done: null, total: null, sync: null, href: job.href };
         }
       }
     }
-    const rows = job.phases.find((p) => p.key === "rows");
     const sync = job.phases.find((p) => p.key === "sync");
-    return { status: job.status, detail: job.detail ?? null, error: job.error ?? null, done: rows?.done ?? null, total: rows?.total ?? null, sync: sync?.status ?? null, href: job.href };
+    return { ...results, status: job.status, error: failuresWithheld ? null : job.error ?? null, done: rows?.done ?? null, total: rows?.total ?? null, sync: sync?.status ?? null, href: job.href };
   },
 });
 
@@ -1030,7 +1060,7 @@ export const enqueue = internalMutation({
     const label = args.object === ACTIVITY ? "activities" : STANDARD_OBJECTS[args.object as StandardObjectName].pluralLabel.toLowerCase();
     const now = Date.now();
     const jobId = await ctx.db.insert("backgroundJobs", {
-      orgId: who.orgId, kind: "contact_sweep", title: `Import ${label}`, detail: "Reading the file…",
+      orgId: who.orgId, csvObject: args.object, kind: "contact_sweep", title: `Import ${label}`, detail: "Reading the file…",
       href: target.kind === "deal" ? "/dashboard/deals" : `/dashboard/records/${args.object === ACTIVITY ? args.kind ?? "task" : args.object}`,
       phases: [{ key: "rows", label: "Rows", status: "processing" }], status: "processing", startedAt: now, updatedAt: now,
     });
@@ -1458,11 +1488,14 @@ export const run = internalAction({
   handler: async (ctx, a) => {
     // Leave 30 seconds of the action's ten minutes to record the outcome and release the upload.
     const syncDeadline = Date.now() + 9.5 * 60_000;
+    const failuresByRow: { row: number; message: string }[] = [];
+    let completed = false;
     let added = 0;
     const update = ({ detail, done, total, sync }: { detail: string; done: number; total: number; sync?: "processing" | "completed" | "failed" }) =>
       ctx.runMutation(internal.backgroundJobs.update, {
         jobId: a.jobId, detail: (added ? `Added ${added} ${added === 1 ? "member" : "members"} without login · ` : "") + detail,
         status: sync && sync !== "processing" ? "completed" : "processing",
+        ...(sync && sync !== "processing" && failuresByRow.length ? { csvFailuresIncomplete: true } : {}),
         phases: [
           { key: "rows", label: "Rows", status: sync ? "completed" : "processing", done, total },
           ...(sync ? [{ key: "sync", label: "Record lists", status: sync }] : []),
@@ -1493,9 +1526,10 @@ export const run = internalAction({
       const total = plan.outcomes.length;
       const t = { created: 0, updated: 0, unchanged: 0, skipped: 0, failed: 0 };
       const firstFailures: string[] = [];
-      const fail = (row: number, message: string) => {
+      const fail = (row: number, message: string, showInTray = true) => {
         t.failed++;
-        if (firstFailures.length < 5) firstFailures.push(`row ${row}: ${message}`);
+        if (showInTray && firstFailures.length < 5) firstFailures.push(`row ${row}: ${message.slice(0, 500)}`);
+        failuresByRow.push({ row, message: message.slice(0, 500) });
       };
       const tally = (out: Tally) => {
         t.created += out.created;
@@ -1506,8 +1540,7 @@ export const run = internalAction({
       for (const o of plan.outcomes) {
         if (o.kind === "skip") t.skipped++;
         else if (o.kind === "error") {
-          if (o.errors[0]?.field === "permission") fail(o.row, o.errors[0].message);
-          else t.failed++;
+          fail(o.row, o.errors.map(e => e.message).join("; "), o.errors[0]?.field === "permission");
         }
       }
       const detail = () => `${t.created.toLocaleString("en-US")} created · ${t.updated.toLocaleString("en-US")} updated · ${t.unchanged.toLocaleString("en-US")} unchanged · ${t.skipped} skipped · ${t.failed} failed`;
@@ -1632,14 +1665,33 @@ export const run = internalAction({
         detail: confirmed ? summary : `Record lists may still be updating. Refresh the list in a moment. No need to import again. ${summary}`,
         sync: confirmed ? "completed" : "failed", done: total, total,
       });
-      await ctx.runMutation(internal.csvImports.releaseUpload, { storageId: a.storageId }).catch(() => {
-        console.warn("Completed CSV import could not release its upload", a.jobId);
-      });
+      completed = true;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       await ctx.runMutation(internal.backgroundJobs.update, {
-        jobId: a.jobId, status: "failed",
+        jobId: a.jobId, status: "failed", csvFailuresIncomplete: failuresByRow.length > 0,
         error: message.slice(0, 500), phases: [{ key: "rows", label: "Rows", status: "failed" }],
+      });
+    }
+
+    // Publish diagnostics only after the outcome is durable. Even a killed action
+    // leaves a completed import non-retryable and its partial list marked incomplete.
+    if (failuresByRow.length) {
+      try {
+        for (let i = 0; i < failuresByRow.length; i += FAILURE_PAGE_SIZE) {
+          await ctx.runMutation(internal.csvImports.saveFailures, {
+            orgId: a.orgId, jobId: a.jobId, page: i / FAILURE_PAGE_SIZE,
+            failures: failuresByRow.slice(i, i + FAILURE_PAGE_SIZE),
+          });
+        }
+        await ctx.runMutation(internal.backgroundJobs.update, { jobId: a.jobId, csvFailuresIncomplete: false });
+      } catch {
+        console.warn("Could not save CSV failures", a.jobId);
+      }
+    }
+    if (completed) {
+      await ctx.runMutation(internal.csvImports.releaseUpload, { storageId: a.storageId }).catch(() => {
+        console.warn("Completed CSV import could not release its upload", a.jobId);
       });
     }
   },

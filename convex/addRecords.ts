@@ -16,7 +16,7 @@
  */
 import { integrationEnabled } from "./lib/integrationsAvailable.ts";
 
-import { can, refusal } from "./lib/capabilities";
+import { can } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import { action, internalQuery, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -342,6 +342,16 @@ export const startAccounts = action({
       detail: buyers ? "Finding your accounts' buyers…" : "Checking your accounts…",
     }, { stage: true });
     return { jobId, accounts: accounts.length, invalid: invalid.slice(0, 20) };
+  },
+});
+
+export const recentFills = query({
+  args: {},
+  handler: async (ctx) => {
+    const user = await getCurrentUser(ctx);
+    if (!user || !isManager(user)) return [];
+    const runs = await ctx.db.query("stagedRuns").withIndex("by_orgId_and_createdAt", q => q.eq("orgId", user.orgId)).order("desc").take(20);
+    return runs.map(({ jobId, title, state, createdAt }) => ({ jobId, title, state, createdAt }));
   },
 });
 

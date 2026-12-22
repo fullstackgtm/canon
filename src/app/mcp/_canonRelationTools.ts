@@ -88,6 +88,10 @@ const relationTools: CanonTool[] = [
     "canon_market_investigations",
     "Map an ICP's market from public directories, employer title phrases and USAspending when relevant. Admins or managers with full workspace visibility can plan, start, read and stop. Plan is free and returns a run id. Read its estimate and sources before start. Start reserves min(estimate, cap), spends free monthly credits first and charges one credit per kept company. Default cap is 500. Read reports live events, found/duplicate/rejected/kept counts and source URLs with verbatim quotes. A paused run continues only by calling start with a larger capCredits. Kept companies wait in staged review at /dashboard/imports/<jobId>; nothing enters the CRM before approval.",
     {
+      maps: q(api.market.list, "{} -> competitor maps, use _id as mapId"),
+      map: q(api.market.get, "{ mapId } -> check recent runs before retrying capture or classify"),
+      capture: dangerous(a(api.marketActions.runCapture, "{ mapId } -> fetch competitor pages, then classify")),
+      classify: dangerous(a(api.marketActions.runClassify, "{ mapId } -> classify captures with a model, then map")),
       plan: m(api.tamInvestigations.plan, "{ icpId?, capCredits? } -> investigationId (free planning; read until awaiting_start)"),
       start: m(api.tamInvestigations.start, "{ investigationId, capCredits? } -> investigationId (starts the reviewed plan, or continues paused_at_cap with a raised cap)"),
       read: q(api.tamInvestigations.read, "{ investigationId? } -> { canMap, run: null | { plan, estimateCredits, capCredits, spentCredits, counts, events, jobId, candidates (up to 100) } }; omit id for latest"),

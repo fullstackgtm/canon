@@ -60,7 +60,7 @@ export type PopulateTask =
    * One page of a paid source run (lib/paidProviders.ts), spending the workspace's credits:
    * held before the call, settled to treg's metered cost x1.1 after it. `left`: pages the bar expects.
    */
-  | { kind: "people"; source: "paid"; provider: string; market: Market; persona: Persona; cursor?: string | null; page: number; left?: number };
+  | { kind: "people"; source: "paid"; provider: string; confirmedCreditsPerRecord?: number; market: Market; persona: Persona; cursor?: string | null; page: number; left?: number };
 
 const MAX_ATTEMPTS = 3;
 /** A paid run with no credits left checks again this often (until the job's deadline). */
@@ -213,6 +213,9 @@ async function taskBody(ctx: ActionCtx, args: TaskArgs): Promise<null> {
         const ref = `${args.jobId}:${task.provider}:${task.page}:${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         // A page holds what it would cost if every row were kept; it is charged for the rows that are.
         const perRecordMicro = creditsPerRecord(paid.usdPerRecord) * MICRO;
+        if (task.confirmedCreditsPerRecord !== undefined && task.confirmedCreditsPerRecord * MICRO !== perRecordMicro) {
+          throw new TregRefusal(400, "price_changed", "The provider price changed. Review the new price before starting again.", null);
+        }
         const amountMicro = perRecordMicro * paid.pageSize;
         const held = await withRetry(() => ctx.runMutation(internal.credits.hold, {
           orgId: job.orgId, spender: { jobId: args.jobId }, ref, amountMicro, note: `${paid.label}: page ${task.page}`,

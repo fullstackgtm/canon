@@ -22,7 +22,7 @@ import { prefetchPages, writeInOrder } from "./lib/pagePrefetch";
 import { mappingsKey, planHubspotSync } from "./lib/hubspotSyncPlan";
 import { nextRate, RATE_MIN_INTERVAL_MS, type RateSample } from "./lib/syncObjectProgress";
 import { crmContactLinks, linkCrmContacts } from "./lib/crmLinks";
-import { clientFor } from "./records";
+import { clientFor, requireCaller } from "./records";
 import { createHash, randomBytes } from "crypto";
 import {
   mintClientCredentialsToken,
@@ -502,12 +502,11 @@ async function refreshAccessTokenForOrg(
 
 export const syncAll = action({
   args: {},
-  handler: async (ctx): Promise<SyncCounts> => {
-    const user = await ctx.runQuery(internal.users.currentUser, {});
-    if (!user) throw new ConvexError("User not found");
+  handler: async (ctx): Promise<SyncCounts & { runId: Id<"integrationSyncRuns"> }> => {
+    const user = await requireCaller(ctx);
     if (!can(user, "integrations.manage")) throw new ConvexError(refusal("integrations.manage"));
 
-    return syncAllForOrg(ctx, user.orgId, "manual");
+    return syncAllForOrg(ctx, user.orgId as Id<"organizations">, "manual");
   },
 });
 
@@ -628,8 +627,8 @@ async function syncAllForOrg(
   ctx: any,
   orgId: Id<"organizations">,
   trigger: "manual" | "scheduled" | "oauth" | "system",
-): Promise<SyncCounts> {
-  const syncRunId = await ctx.runMutation(internal.integrations.startSyncRun, { orgId, provider: "salesforce", trigger });
+): Promise<SyncCounts & { runId: Id<"integrationSyncRuns"> }> {
+  const syncRunId: Id<"integrationSyncRuns"> = await ctx.runMutation(internal.integrations.startSyncRun, { orgId, provider: "salesforce", trigger });
   await ctx.runMutation(internal.salesforce.updateSyncStatus, { orgId, status: "in_progress" });
 
   const progress = syncRunProgressEmitter(ctx, syncRunId);
@@ -683,7 +682,7 @@ async function syncAllForOrg(
       totals: { owners: owners.length, accounts: 0, accountsCreated: 0, contacts: 0, contactsCreated: 0, createdDeals: 0, updatedDeals: 0, skippedDeals: 0 },
       step: 0,
     };
-    return await runSyncSteps(ctx, state, connector, instanceUrl, progress);
+    return { ...await runSyncSteps(ctx, state, connector, instanceUrl, progress), runId: syncRunId };
   } catch (error) {
     return failSync(ctx, syncRunId, orgId, error);
   }

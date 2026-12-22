@@ -40,7 +40,7 @@ export const ALLOWLIST: Record<string, string[]> = {
     "emailAccounts.mine", "linkedin.mine",
   ],
   "The caller's own cadence (editableCadence: its sender or an admin); returns nothing about its people": [
-    "linkedinCadences.setStatus", "linkedinCadences.stopEnrollment", "linkedinCadences.update",
+    "linkedinCadences.setStatus", "linkedinCadences.update",
   ],
   "A CLI token's own write (its checkpoint, artifact or run record); returns its id or revision": [
     "acquisitionCheckpointActions.upsert", "cliArtifactActions.upsert", "cliRunsActions.recordRun",

@@ -39,6 +39,7 @@ test("the sweep ends CRM runs older than any action, and frees the connection", 
 
 test("a new sync ends a stale run, but not a live one", async () => {
   const db = world([{ provider: "salesforce", startedAt: Date.now() - 20 * MIN }]);
+  await assert.rejects(integrations.startSyncRun.handler({ db, scheduler }, { orgId: "org1", provider: "hubspot", trigger: "manual" }), /Connect/);
   await integrations.startSyncRun.handler({ db, scheduler }, { orgId: "org1", provider: "salesforce", trigger: "manual" });
   assert.deepEqual(db.rows("integrationSyncRuns").map((r) => r.status), ["error", "in_progress"]);
   await assert.rejects(integrations.startSyncRun.handler({ db, scheduler }, { orgId: "org1", provider: "salesforce", trigger: "manual" }), /already running/);
@@ -102,4 +103,26 @@ test("agent cancellation requires the observed provider run set and never touche
     assert.equal((await integrations.stopSync.handler({ db, scheduler }, { provider: "salesforce", expectedRunIds: ["integrationSyncRuns:0"] })).stopped, 1);
     assert.equal(db.rows("integrationSyncRuns").filter((r) => r.status === "in_progress").length, 2);
   } finally { agent = null; }
+});
+
+test("a market run holds the map until both its start and last heartbeat are stale", async () => {
+  const { "market.ts": market } = loadConvex(["market.ts"], {
+    "lib.ts": real => ({ ...real, requireCap: async () => admin, getCurrentUser: async () => admin }),
+  });
+  const args = { orgId: "org1", mapId: "map", kind: "capture", runLabel: "next" };
+  const now = Date.now();
+  const db = memoryDb({
+    marketMaps: [{ _id: "map", orgId: "org1" }],
+    marketRuns: [{ ...args, _id: "old", status: "in_progress", startedAt: now - 30 * MIN, progress: { heartbeatAt: now - MIN } }],
+  });
+  const start = () => market.createRun.handler({ db }, args);
+  const detail = () => market.get.handler({ db }, { mapId: "map" });
+  assert.ok((await detail()).runs[0].activeUntil > now);
+  await assert.rejects(start(), /already in progress/);
+  await db.patch("old", { progress: { heartbeatAt: now - 20 * MIN } });
+  assert.ok((await detail()).runs[0].activeUntil < now);
+  await start();
+  await market.finishRun.handler({ db }, { runId: "old", status: "success" });
+  assert.deepEqual(db.rows("marketRuns").map(r => r.status), ["error", "in_progress"]);
+  await assert.rejects(start(), /already in progress/);
 });

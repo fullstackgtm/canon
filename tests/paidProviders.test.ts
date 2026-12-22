@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { loadConvex, memoryDb } from "./convexHandlers.ts";
+import { MICRO } from "../convex/lib/creditPacks.ts";
 import { acceptable, onTarget, paidProvider } from "../convex/lib/paidProviders.ts";
 
 const market = { industries: ["software development"], employeeBands: ["51-200"], countries: ["us"] };
@@ -38,4 +40,41 @@ test("a run pages through each source: its total and the next page's cursor", ()
   assert.equal(paidProvider("prospeo")!.page({ pagination: { current_page: 48, total_page: 48, total_count: 1198 } }).next, null);
   assert.deepEqual(paidProvider("crustdata")!.page({ profiles: [{}], next_cursor: "c2", total_count: 166325417 }), { total: null, next: "c2" }, "a ranked search's total is not a market size");
   assert.equal((paidProvider("prospeo")!.body(market, persona, 25, "7") as { page: number }).page, 7);
+});
+
+test("an agent can only stage a tested source at the confirmed price within its explicit credit cap", async () => {
+  const env = { CANON_SERVICE_JWT_ISSUER: "https://service.test", TREG_TOKEN: "fixture", TREG_PAID_CALLS: "on" };
+  const files = loadConvex(["paidRuns.ts", "addRecords.ts", "backgroundJobs.ts", "staging.ts", "populateActions.ts"], {}, { process: { env } });
+  const db = memoryDb({
+    users: [{ _id: "u", clerkUserId: "caller", role: "custom", isActive: true, orgId: "org" }],
+    orgRoles: [{ _id: "role", orgId: "org", key: "custom", capabilities: ["imports.run"] }],
+    providerTests: [{ _id: "test", orgId: "other", provider: "icypeas", status: "done", acceptable: 3, startedAt: 1 }],
+  });
+  const invoke = async (ref: unknown, args: unknown): Promise<unknown> => {
+    const [, file, name] = String(ref).split(".");
+    if (file === "credits" && name === "balanceOf") return { spendableMicro: 1000 * MICRO };
+    return files[file + ".ts"][name].handler(ctx, args);
+  };
+  const ctx = {
+    db, auth: { getUserIdentity: async () => ({ subject: "caller", issuer: env.CANON_SERVICE_JWT_ISSUER }) },
+    runQuery: invoke, runMutation: invoke, scheduler: { runAfter: async () => null },
+  };
+  const runs = files["paidRuns.ts"];
+  const start = (capCredits?: number, confirmedCreditsPerRecord?: number) =>
+    runs.start.handler(ctx, { provider: "icypeas", market, persona, capCredits, confirmedCreditsPerRecord });
+  await assert.rejects(start(500), /role/);
+  await db.patch("role", { capabilities: ["imports.run", "integrations.manage"] });
+  await assert.rejects(start(500), /test/);
+  await db.patch("test", { orgId: "org" });
+  const [{ creditsPerRecord: price, minRunCapCredits: min }] = await runs.sources.handler(ctx, {});
+  await assert.rejects(start(500), /Confirm/);
+  await assert.rejects(start(500, price + 1), /Confirm/);
+  for (const cap of [undefined, NaN, Infinity, min - 1, 1001]) await assert.rejects(start(cap, price));
+  assert.equal(db.rows("backgroundJobs").length, 0);
+  const { jobId } = await start(min, price);
+  const counters = (await db.get(jobId))!.counters as { cap_micro: number };
+  assert.equal(counters.cap_micro, min * MICRO);
+  assert.equal(db.rows("stagedRuns")[0].jobId, jobId);
+  await db.insert("providerTests", { orgId: "org", provider: "icypeas", status: "done", acceptable: 0, startedAt: 2 });
+  await assert.rejects(start(min, price), /test/);
 });
