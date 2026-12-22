@@ -8,6 +8,7 @@ import { safeDecode } from "@/lib/safeUrl";
 import { integrationNeeds } from "../../../convex/lib/integrationsAvailable.ts";
 
 import { SequenceLaunchReview } from "./sequence-launch-review";
+import type { TransitionReview } from "../../../modules/kernel/reviews";
 import { HierarchyAdd, HierarchyLabel, ModuleInlineInput, ModuleRecordEditor, rowChoices, type EditorAccess } from "./module-editors";
 import { ModuleCsvImport } from "./module-csv-import";
 import { hierarchyRows, visibleHierarchy, type EditorCall } from "../../../modules/kernel/editor";
@@ -68,6 +69,8 @@ type Ready = View & { page: NonNullable<View["page"]> };
 type OpInfo = Ready["ops"][string];
 type FieldInfo = OpInfo["fields"][number];
 type TransitionInfo = Ready["machines"][string]["transitions"][string];
+/** The dialog of each review a transition can name (modules/kernel/reviews.ts), in place of the transition's own. */
+const REVIEW_DIALOGS: Record<TransitionReview, typeof SequenceLaunchReview> = { "sequence.variables.v1": SequenceLaunchReview };
 type OpRef = Extract<ActionRef, { op: string }>;
 type TransitionRef = Extract<ActionRef, { transition: string }>;
 type CallRef = Extract<ActionRef, { call: string }>;
@@ -513,6 +516,8 @@ function Page({ view, query, setQuery, go, more, addWait, embedded, onDealPage, 
   view = useMemo(() => ({ ...view, labels }), [view, labels]);
   const [dialog, setDialog] = useState<{ ref: OpRef; row?: Doc; from?: Doc } | null>(null);
   const [moving, setMoving] = useState<{ ref: TransitionRef; doc: Doc; fields: FieldInfo[]; fixed: Record<string, unknown>; initial?: Record<string, unknown>; choices?: Choice[]; from?: { row?: Doc; rowLink?: string } } | null>(null);
+  const movingReview = moving && view.machines[moving.ref.machine]?.transitions[moving.ref.transition]?.review;
+  const MovingReview = movingReview ? REVIEW_DIALOGS[movingReview] : null;
   const [calling, setCalling] = useState<{ ref: CallRef; row?: Doc } | null>(null);
   const [confirming, setConfirming] = useState<Confirming | null>(null);
   const [exporting, setExporting] = useState<{ ref: ExportRef; format: ExportFormat; row?: Doc } | null>(null);
@@ -616,9 +621,9 @@ function Page({ view, query, setQuery, go, more, addWait, embedded, onDealPage, 
    * Run a transition; with `then`, open the doc its effects created (a Duplicate's copy) on the page `then` names, else
    * the row's link (`rowLink`) or this page, `:key` the new doc's and the other `:params` from the row or the route.
    */
-  async function transition(ref: TransitionRef, doc: Doc, args: Record<string, unknown>, from?: { row?: Doc; rowLink?: string }, close?: () => void) {
+  async function transition(ref: TransitionRef, doc: Doc, args: Record<string, unknown>, from?: { row?: Doc; rowLink?: string }, close?: () => void, review?: string) {
     const info = view.machines[ref.machine].transitions[ref.transition];
-    const input = { module: view.module.slug, machine: ref.machine, name: ref.transition, key: doc.key, expect: doc.version, args };
+    const input = { module: view.module.slug, machine: ref.machine, name: ref.transition, key: doc.key, expect: doc.version, args, ...(review ? { review } : {}) };
     // One that records where the person runs it goes through Canon's web server, which reads and signs it.
     await perform(async (client) => info.evidence?.length ? withEvidence(client, input) : client.mutation(api.modules.transition, input), (out) => {
       reloadAll();
@@ -737,7 +742,7 @@ function Page({ view, query, setQuery, go, more, addWait, embedded, onDealPage, 
       const from = { row, rowLink };
       // What its dialog's fields start from: a page value, the row's, or a text over them ("{$row.name} (Copy)").
       const initial = Object.fromEntries(Object.entries(a.initial ?? {}).flatMap(([k, x]) => { const v = initialValue(x, ctx, row); return v === undefined || v === null ? [] : [[k, v]]; }));
-      if (fields.length || choices.length || info.confirm || info.sends || view.module.id === "@canon/sequences" && a.machine === "sequence" && a.transition === "launch") return setMoving({ ref: a, doc, fields, fixed, initial, choices, from });
+      if (fields.length || choices.length || info.confirm || info.sends || info.review) return setMoving({ ref: a, doc, fields, fixed, initial, choices, from });
       return void transition(a, doc, fixed, from);
     }
     const target = isCallRow(row) || a.key !== undefined ? (a.key !== undefined ? docFor(a, row, judged) : null) : docFor(a, row);
@@ -845,9 +850,9 @@ function Page({ view, query, setQuery, go, more, addWait, embedded, onDealPage, 
           onClose={() => setExporting(null)}
           onSubmit={(args) => download(exporting.ref, args, exporting.format, exporting.row, () => setExporting(null))} />
       )}
-      {moving && view.module.id === "@canon/sequences" && moving.ref.machine === "sequence" && moving.ref.transition === "launch" ? (
-        <SequenceLaunchReview key={moving.doc.key} module={view.module.slug} sequenceKey={moving.doc.key} onClose={() => setMoving(null)}
-          onApprove={(token) => transition(moving.ref, moving.doc, { ...moving.fixed, __variableReview: token }, moving.from, () => setMoving(null))} />
+      {moving && MovingReview ? (
+        <MovingReview key={moving.doc.key} module={view.module.slug} docKey={moving.doc.key} onClose={() => setMoving(null)}
+          onApprove={(review) => transition(moving.ref, moving.doc, moving.fixed, moving.from, () => setMoving(null), review)} />
       ) : moving && (
         <TransitionDialog key={`${moving.ref.machine}.${moving.ref.transition}:${moving.doc.key}`} info={view.machines[moving.ref.machine].transitions[moving.ref.transition]} fields={moving.fields} choices={moving.choices ?? []} ctx={ctx} context={moving.fixed} initial={moving.initial ?? {}}
           preview={view.machines[moving.ref.machine].transitions[moving.ref.transition].sends ? <SendPreview module={view.module.slug} machine={moving.ref.machine} transition={moving.ref.transition} docKey={moving.doc.key} args={moving.fixed} /> : undefined}

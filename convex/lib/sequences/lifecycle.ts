@@ -9,9 +9,8 @@ import { installedModule, isEnabled, manifestOf } from "../modules/packages";
 import { senderReader } from "../modules/senders";
 import { sq1Launches, SQ1_MAX_LAUNCHES, type Sq1Projection } from "./bindings";
 import { plan, localDate } from "../../../modules/kernel/sequences.ts";
-import { requireVariableReview } from "./preflight";
+import { requireVariableReview, SEQUENCES_MODULE as SEQUENCES } from "./preflight";
 
-const SEQUENCES = "@canon/sequences";
 const MAX_STEPS = 100;
 const MAX_VARIANTS = 20;
 const LIVE = ["pending", "active", "paused"] as const;

@@ -68,6 +68,7 @@ import { recordSourcePlan } from "./recordSources";
 import type { ModuleDocRow, ModuleDocScope, ModuleWhere } from "../objects/moduleReport";
 import type { ReportSpec } from "../../../modules/kernel/reportValidators";
 import { agentModeOf, dateToMs, dirtyKey, fiscalYearStart, holds, msToDate, namesArgs, namesArgsBeyond, namesFields, targetState, valueOf, type Env, type Subject } from "../../../modules/kernel/machines.ts";
+import { reviewOf, type TransitionReview } from "../../../modules/kernel/reviews.ts";
 import { defaultSlots, holdsWrites, migrates, type SlotMap } from "../../../modules/kernel/upgrade.ts";
 import { outputSchema, type AiDecl } from "../../../modules/kernel/ai.ts";
 import { coreOf, fileFits, filesIn, holdsFile, isRecordRef, parentRefsIn, plainProblem, refsIn, valueProblems, type FieldSpec, type FileValidator, type RecordRefTo, type RefValidator, type Scalar } from "../../../modules/kernel/schema.ts";
@@ -171,7 +172,7 @@ export type OpInput = { key?: string; parentKey?: string; expect?: number; data?
 export type Proposed = { proposed: Id<"patchPlans"> };
 export type OpResult = { key: string; version: number } | { key: string; deleted: true } | Proposed;
 /** `evidence`: where the person ran it, as Canon's web server signed it (evidence.ts); only a transition that declares it keeps it. */
-export type TransitionInput = { key: string; expect: number; args?: Record<string, unknown>; reason?: string; evidence?: { ip?: string; userAgent?: string } };
+export type TransitionInput = { key: string; expect: number; args?: Record<string, unknown>; reason?: string; evidence?: { ip?: string; userAgent?: string }; review?: string };
 /** `created`: the keys of the docs its effects created, by their `as`. */
 export type TransitionResult = { key: string; version: number; state: string; created?: Record<string, string>; data?: Record<string, unknown> } | Proposed;
 /**
@@ -1676,7 +1677,7 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
   const machineOf = (name: string) => manifest.machines?.[name] ?? refuse(`${manifest.title} has no machine ${name}.`);
   const transitionOf = (machine: string, name: string) => machineOf(machine).transitions[name] ?? refuse(`${machine} has no transition ${name}.`);
 
-  type Run = { approval?: Approval; cause?: string; writes: { n: number }; dryRun?: boolean; variableReview?: string; evidence?: { ip?: string; userAgent?: string } };
+  type Run = { approval?: Approval; cause?: string; writes: { n: number }; dryRun?: boolean; review?: string; evidence?: { ip?: string; userAgent?: string } };
   const countWrite = (run: Run, label: string, n = 1) => { if ((run.writes.n += n) > WRITES_MAX) refuse(`${label} would write more than ${WRITES_MAX} docs. Bulk writes come with jobs.`); };
 
   /**
@@ -1738,9 +1739,8 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
     if (!t.from.includes(from)) refuse(`${t.label} needs ${mc.collection} ${row.key} to be ${t.from.join(" or ")}; it is ${from || "in no state"}.`);
     const now = Date.now();
     const env = { ...envFor(subjectOf(row), args, now), ...(run.evidence ? { evidence: run.evidence } : {}) };
-    if (moduleId === "@canon/sequences" && machine === "sequence" && name === "launch") {
-      await requireVariableReview(await sequenceVariables(row.key), run.variableReview);
-    }
+    const review = reviewOf(manifest, machine, name);
+    if (review) await REVIEWS[review](row.key, run.review);
     const blocked = await failing(t.guards, env.doc, env);
     if (blocked) refuse(blocked);
     const to = await targetState(mc, t, env.doc, env);
@@ -2011,6 +2011,11 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
     return plan;
   }
 
+  /** Canon's code behind each review a transition names (kernel/reviews.ts): it throws unless `proof` is that review's, of this doc as it is now. */
+  const REVIEWS: Record<TransitionReview, (key: string, proof: string | undefined) => Promise<void>> = {
+    "sequence.variables.v1": async (key, proof) => requireVariableReview(await sequenceVariables(key), proof),
+  };
+
   async function transition(machine: string, name: string, input: TransitionInput, approval?: Approval): Promise<TransitionResult> {
     if (!isMutation(ctx)) return refuse("Module transitions run in a mutation.");
     notMigrating();
@@ -2020,10 +2025,11 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
     const row = typeof input.key === "string" ? await getRow(mc.collection, input.key) : null;
     if (!row || !(await readable(row, true))) return refuse(`${mc.collection} has no ${input.key ?? "doc"} you can see.`);
     if (input.expect !== row.version) refuse("This doc changed since you loaded it. Reload and try again.");
+    // A page opened before reviews had their own argument sends the proof in args.__variableReview.
     const { __variableReview, ...rest } = input.args ?? {};
-    const sequenceLaunch = moduleId === "@canon/sequences" && machine === "sequence" && name === "launch";
-    const args = sequenceLaunch ? rest : input.args ?? {};
-    const variableReview = sequenceLaunch && typeof __variableReview === "string" ? __variableReview : undefined;
+    const reviewed = reviewOf(manifest, machine, name) !== null;
+    const args = reviewed ? rest : input.args ?? {};
+    const review = !reviewed ? undefined : input.review ?? (typeof __variableReview === "string" ? __variableReview : undefined);
     await checkValue(t.args ?? NO_ARGS, args, `what ${t.label} takes`);
     const reason = input.reason?.trim().slice(0, 500) || undefined;
     // Where the person ran it: only what the transition declares, and only as Canon's web server signed it.
@@ -2039,7 +2045,7 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
         `${t.label} ${mc.collection} ${row.key} in ${manifest.title}`,
         { verb: `${machine}.${name}`, fields: [mc.field], fromVersion: row.version, from, to: out.state, ...(Object.keys(args).length ? { args } : {}), ...(reason ? { reason } : {}) });
     }
-    const out = await move(db, machine, name, row, args, reason, { writes: { n: 0 }, ...(approval ? { approval } : {}), ...(evidence ? { evidence } : {}), variableReview });
+    const out = await move(db, machine, name, row, args, reason, { writes: { n: 0 }, ...(approval ? { approval } : {}), ...(evidence ? { evidence } : {}), ...(review ? { review } : {}) });
     // The doc as the move and its effects left it, while the caller still reads it: what a page's toast says of it.
     const after = await getRow(mc.collection, out.key);
     const data = after && (await readable(after)) ? after.data : undefined;

@@ -13,6 +13,7 @@ import { parseDateRange } from "./dateRange.ts";
 import { roomRecordCollections, roomRecordFields, roomSource } from "./room.ts";
 import { memberPathValid } from "./memberAccess.ts";
 import { visitorDomain } from "./visitorIdentity.ts";
+import { TRANSITION_REVIEW_NAMES, reviewProblems, type TransitionReview } from "./reviews.ts";
 import { AI_INPUT_MAX, AI_PER_DAY_MAX, AI_PROMPT_MAX, aiProblems, stepProblems, type AiDecl } from "./ai.ts";
 import { PROPOSAL_OPERATION_NAMES, type ProposalOperation } from "./proposals.ts";
 import { FACT_ATTRIBUTE, FACT_OBJECTS, FACTS_MAX_ATTRIBUTES, factsDeclProblems, type FactObject, type FactsDecl } from "./facts.ts";
@@ -784,6 +785,8 @@ export type TransitionDecl = {
    * e-signature's IP address and browser. On the doc's history row, and in `set` as `{ evidence }`. A person only.
    */
   evidence?: readonly Evidence[];
+  /** One of Canon's reviews (kernel/reviews.ts) a person completes before it runs: Canon draws it and checks its proof. */
+  review?: TransitionReview;
   /**
    * A field holding a time (ms) or a date: Canon runs this system transition on each doc in a `from` state once the
    * time has come. The collection needs an index that starts with the machine's field and this one.
@@ -1948,8 +1951,8 @@ const transitionCheck = obj({
   to: either(str(1, 40), obj({ restore: str(1, 40, FIELD), fallback: str(1, 40) }), obj({ cases: list(obj({ when: predicate(0), to: str(1, 40) }), 10, 1), else: str(1, 40) })),
   capability: oneOf(Object.keys(CAPABILITIES)), roles: list(oneOf(WRITE_ROLES), WRITE_ROLES.length), share: str(1, 40, NAME, "a share name"), system: oneOf([true]), agent: oneOf(AGENT_MODES), reason: text(300), confirm: text(300),
   guards, args: validator, set: dict(setExpr, 20, FIELD), seal: oneOf([true]), effects: list(effect, 10), dirties, at: fieldName,
-  evidence: list(oneOf(EVIDENCE), EVIDENCE.length, 1), ai: str(1, 60, DOTTED, "a call name"), run: str(1, 60, DOTTED, "a call name"),
-}, ["capability", "share", "to", "system", "reason", "confirm", "guards", "args", "set", "seal", "effects", "dirties", "at", "evidence", "ai", "run"]);
+  evidence: list(oneOf(EVIDENCE), EVIDENCE.length, 1), ai: str(1, 60, DOTTED, "a call name"), run: str(1, 60, DOTTED, "a call name"), review: oneOf(TRANSITION_REVIEW_NAMES),
+}, ["review", "capability", "share", "to", "system", "reason", "confirm", "guards", "args", "set", "seal", "effects", "dirties", "at", "evidence", "ai", "run"]);
 const machineCheck = obj({
   collection: str(1, 40), field: str(1, 40, FIELD), states: list(str(1, 40, STATE, "a state name (a-z first)"), 20, 1), initial: str(1, 40),
   transitions: dict(transitionCheck, 30),
@@ -3053,6 +3056,7 @@ function shareChecks(m: ModuleManifest, e: string[]) {
     if (d.capability && (d.system || d.share || d.roles.length !== ROLES.length || ROLES.some((r) => !d.roles.includes(r)))) e.push(`${at}.capability requires every built-in member role, no share and no system authority`);
   };
   for (const [name, call] of Object.entries(m.calls ?? {})) capabilityProblems(call, `calls.${name}`);
+  e.push(...reviewProblems(m));
   const declaredWrite = (d: OpDecl | TransitionDecl, name: string, at: string, kind: "ops" | "transitions") => {
     capabilityProblems(d, at);
     const usesVisitor = (x: unknown): boolean => x !== null && typeof x === "object" && (Array.isArray(x) ? x.some(usesVisitor) : "visitor" in x || Object.values(x).some(usesVisitor));

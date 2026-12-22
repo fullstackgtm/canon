@@ -4,14 +4,16 @@ import { internal } from "./_generated/api";
 import { moduleScope } from "./lib/modules/scope";
 import { callerClient, requireCaller } from "./records";
 import type { Id } from "./_generated/dataModel";
+import { namesReview } from "../modules/kernel/reviews.ts";
 import { renderVariables, variableFields } from "./lib/sequences/variables";
-import { signVariableReview, type SequenceVariablePlan, type SequencePreflight } from "./lib/sequences/preflight";
+import { SEQUENCES_MODULE, signVariableReview, type SequenceVariablePlan, type SequencePreflight } from "./lib/sequences/preflight";
 
 export const plan = internalQuery({
   args: { module: v.string(), key: v.string() },
   handler: async (ctx, a): Promise<SequenceVariablePlan> => {
     const scope = await moduleScope(ctx, a.module);
     if (!scope) throw new ConvexError("Sequence unavailable.");
+    if (!namesReview(scope.manifest, "sequence.variables.v1")) throw new ConvexError(`${scope.manifest.title} has no sequence to review.`);
     return scope.sequenceVariables(a.key);
   },
 });
@@ -47,7 +49,7 @@ export const review = action({
       if (problems.length) failures.push({ key: recipient.key, version: recipient.version, name: recipient.name, problems });
       checks.push({ contactId: contact.id, fullName: contact.fullName ?? "", address: (contact.email ?? "").trim().toLowerCase(), emailStatus: contact.emailStatus ?? "not_checked", companyId: contact.accountId, companyName: company?.account.name ?? "", companyDomain: company?.account.domain ?? "", ...(company?.account.ownerId ? { companyOwnerId: company.account.ownerId } : {}) });
     }
-    await ctx.runMutation(internal.sequenceVariables.saveChecks, { orgId: caller.orgId as Id<"organizations">, sequenceKey: plan.sequenceKey, checks });
+    if (plan.moduleId === SEQUENCES_MODULE) await ctx.runMutation(internal.sequenceVariables.saveChecks, { orgId: caller.orgId as Id<"organizations">, sequenceKey: plan.sequenceKey, checks });
     return { recipients: plan.recipients.length, samples, failures, ready: !failures.length, token: failures.length ? null : await signVariableReview(plan) };
   },
 });

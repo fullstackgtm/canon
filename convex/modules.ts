@@ -64,6 +64,7 @@ import { joinDocs, pdf, type PdfDoc } from "../modules/kernel/pdf.ts";
 import { blockedId, printDoc, timelineHides, type PrintView } from "../modules/kernel/document.ts";
 import { compareVersions, defaultSlots, holdsWrites, migrates, planUpgrade, type UpgradePlan } from "../modules/kernel/upgrade.ts";
 import { agentModeOf } from "../modules/kernel/machines.ts";
+import { reviewOf } from "../modules/kernel/reviews.ts";
 import { chunked, outputProblems, type AggregateReadValue, type CallOutput, type Intent, type ReadValue, type ReportReadValue } from "../modules/kernel/calls.ts";
 import { feedOf } from "./lib/connectors/registry";
 import { ensureActivityBaselines, ensureCursors, jobStatus, prefixStatus, type PrefixStatus } from "./lib/modules/jobs";
@@ -409,7 +410,7 @@ export const describe = query({
           return [tn, {
             label: t.label, from: t.from, roles: t.roles, capability: t.capability ?? null, allowed: scope.admission(t) === null, ...(t.system ? { system: true } : {}),
             to: t.to === undefined ? "the state it is in" : typeof t.to === "string" ? t.to : "restore" in t.to ? `the saved ${t.to.restore}, else ${t.to.fallback}` : `${t.to.cases.map((c) => c.to).join(" or ")} by case, else ${t.to.else}`,
-            agent: mode.mode, ...(mode.reason ? { reason: mode.reason } : {}), guards: (t.guards ?? []).map((g) => g.message), args: jsonSchema(t.args ?? { type: "object", value: {} }),
+            agent: mode.mode, ...(mode.reason ? { reason: mode.reason } : {}), guards: (t.guards ?? []).map((g) => g.message), ...(reviewOf(m, name, tn) ? { review: reviewOf(m, name, tn) } : {}), args: jsonSchema(t.args ?? { type: "object", value: {} }),
           }];
         })),
       }])),
@@ -649,12 +650,14 @@ export const transition = mutation({
     args: v.optional(v.record(v.string(), v.any())), reason: v.optional(v.string()),
     // Where the person ran it, signed by Canon's web server (lib/modules/evidence.ts): only its route sends one.
     evidence: v.optional(v.string()),
+    // The proof of the review the transition names (modules/kernel/reviews.ts).
+    review: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const scope = await scopeOrRefuse(ctx, args.module);
     const evidence = args.evidence === undefined ? undefined
       : await verifyEvidence(args.evidence, { module: args.module, machine: args.machine, name: args.name, key: args.key, expect: args.expect }, (await ctx.auth.getUserIdentity())?.subject ?? null);
-    return scope.transition(args.machine, args.name, { key: args.key, expect: args.expect, args: args.args, reason: args.reason, evidence });
+    return scope.transition(args.machine, args.name, { key: args.key, expect: args.expect, args: args.args, reason: args.reason, evidence, review: args.review });
   },
 });
 
@@ -1471,7 +1474,7 @@ export const page = query({
       const machines = Object.fromEntries(Object.entries(m.machines ?? {}).map(([name, mc]) => [name, {
         field: mc.field, states: mc.states, stateLabels: labelsOf(m, mc.collection)[mc.field] ?? null,
         transitions: Object.fromEntries(Object.entries(mc.transitions).map(([tn, t]) => [tn, {
-          label: t.label, from: t.from, allowed: scope.admission(t) === null, confirm: t.confirm ?? null, evidence: t.evidence ?? null,
+          label: t.label, from: t.from, allowed: scope.admission(t) === null, confirm: t.confirm ?? null, evidence: t.evidence ?? null, review: reviewOf(m, name, tn),
           sends: (t.effects ?? []).filter((fx) => "send" in fx).length,
           fields: t.args ? formFields(t.args, Object.keys(t.args.value)) : [],
         }])),
