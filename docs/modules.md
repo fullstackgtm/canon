@@ -233,7 +233,8 @@ An admin's or manager's agent can build a module in the workspace, with no repos
    it by hand.
 3. `draft_run` runs one of the draft's calls in the module sandbox, on reads the agent supplies. They are checked against
    `module.json` as the kit's `runCall` checks them. The answer is the call's value and the writes it would make. It
-   reads nothing of the workspace and applies nothing.
+   reads nothing of the workspace and applies nothing. So it can't say whether a person may make those writes:
+   try the published module as someone who isn't an admin or the doc's owner.
 4. `drafts` lists what is saved, and `draft_discard` deletes a draft with all its builds, unless it was saved again since
    the caller listed it.
 
@@ -507,6 +508,29 @@ among them. Every module that shares uses these three, so sharing means the same
 - **It needs** an `owner`, a top-level collection, and `access` written as plain scopes. A scope with `where`, `or` or
   `members` says who reads a doc itself, so the two don't mix. A collection with `sharing` can't declare a `report`, and
   neither can a set of it, until the record service applies sharing.
+
+**Letting the people a doc is shared with do something to it.** A teammate can read a shared reference but not write to
+it, nor to a set under it, so a call that counts its uses there works for the owner and refuses everyone else. No check
+catches this when you save. Keep what they write in a top-level collection of its own, keyed by the doc, with an `or`
+that opens it to those the doc is shared with:
+
+```json
+"totals": {
+  "key": { "from": ["reference"] }, "owner": "owner",
+  "access": { "rep": { "scope": "own", "or": { "ref": "reference", "collection": "references", "where": { "field": "sharing", "in": ["team", "workspace"] } } } }
+}
+```
+
+Give each role that reads the shared docs a scope here that admits the same docs. The `or` doesn't compare teams, so on
+its own it lets every member with that role read and write the totals of any team's shared docs. Three things narrow that:
+
+- **Write only from a call that checks the shared doc.** A `one` read of a doc the caller can't see returns null and
+  doesn't refuse, so the call throws on null. It also puts
+  `expect: [{ "collection": "references", "key": key, "version": reference.version }]` on the write, which refuses if
+  the doc changed or stopped being shared since. Declare no op on this collection.
+- **Set `owner` to the shared doc's owner.** Left out, it is the caller.
+- **Read it by key.** A view with no key lists every doc the `or` admits, other teams' included. A member who has a
+  key can still read that doc, so store nothing in it that they may not see.
 
 An index that leads with the field lists what is shared (`"eq": ["workspace"]`), and one that leads with the owner lists
 the caller's own (`"eq": [{ "caller": "userId" }]`). Give each its own view: a view over every doc checks at most 1,000 of

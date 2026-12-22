@@ -3,7 +3,7 @@
   "catalog": "hidden",
   "visibility": "open",
   "id": "@canon/audiences",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "title": "Audiences",
   "description": "Saved sets of people for outbound: a contacts filter, plus people an agent adds one at a time. Each rep keeps their own and shares some with their team or everyone; admins and managers see every one.",
   "author": {
@@ -1074,12 +1074,12 @@
                   "workspace"
                 ]
               },
-              "toast": "{$doc.name} is shared with your team",
+              "toast": "{$doc.name} is shared with its owner's team",
               "fixed": {
                 "sharing": "team"
               },
               "dialog": {
-                "title": "Share {$aud.name} with your team?",
+                "title": "Share {$aud.name} with its owner's team?",
                 "description": "Everyone on a team with its owner can read and use it. Only its owner, an admin or a manager can change it.",
                 "submit": "Share with team"
               }
