@@ -50,6 +50,8 @@ const moduleSource = v.union(
   v.object({ kind: v.literal("canon"), id: v.string(), ref: v.string(), sha: v.string() }),
   // A self-hosted admin's local build (convex/modules.ts developmentInstallsEnabled): its id, version and the hash of its files.
   v.object({ kind: v.literal("development"), id: v.string(), ref: v.string(), sha: v.string() }),
+  // A draft made in this workspace that a person published (convex/moduleDrafts.ts): its id, version and the hash of its files.
+  v.object({ kind: v.literal("workspace"), id: v.string(), ref: v.string(), sha: v.string() }),
 );
 /** Per collection, the moduleDocs slot (0 to 7) each named index fills (modules/kernel/upgrade.ts). */
 const moduleSlots = v.record(v.string(), v.record(v.string(), v.number()));
@@ -356,6 +358,22 @@ export default defineSchema({
     chosenBy: v.id("users"),
     chosenAt: v.number(),
   }).index("by_orgId_and_interface", ["orgId", "interface"]),
+  // A module made in the workspace and not published (convex/moduleDrafts.ts): one row per saved build. Serves nothing.
+  moduleDrafts: defineTable({
+    orgId: v.id("organizations"),
+    moduleId: v.string(),
+    title: v.string(),
+    version: v.string(),
+    // Of module.json as saved, and of it with the bundle: what a person's publish is bound to.
+    hash: v.string(),
+    manifestStorageId: v.id("_storage"),
+    bundleStorageId: v.optional(v.id("_storage")),
+    bundleHash: v.optional(v.string()),
+    savedBy: v.id("users"),
+    // The MCP client that saved it for them, or null for a person.
+    agent: v.union(v.string(), v.null()),
+    savedAt: v.number(),
+  }).index("by_orgId_and_moduleId", ["orgId", "moduleId"]),
   modulePackages: defineTable({
     activityPublication: v.optional(v.id("moduleActivityPublications")),
     orgId: v.id("organizations"),

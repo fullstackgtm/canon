@@ -21,7 +21,7 @@ import { stageHistoryReport } from "./lib/objects/stageHistory";
 import { readStageHistory } from "./stageHistory";
 import { logResearchFailure } from "./researchSessions";
 import { webPagesRequest } from "../modules/kernel/webPages.ts";
-import { ConvexError, v } from "convex/values";
+import { ConvexError, v, type Infer } from "convex/values";
 import { providedCollectionsReset } from "./lib/modules/providedChanges";
 import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -122,9 +122,14 @@ const AGENT_REFUSED = "An agent can't install, turn on or uninstall modules. An 
  * installed into their own instance without pushing it to GitHub. Only a self-hosted install (`CANON_AUTH=local`,
  * where the admin already runs the machine) or a local development stack takes one. A hosted deployment, where a
  * workspace's admin is not the deployment's operator, refuses: there a module's code comes from a pinned GitHub
- * commit or ships with Canon.
+ * commit, ships with Canon, or is a draft a person published where the operator allows it (draftsRun).
  */
 const developmentInstallsEnabled = () => process.env.CANON_AUTH === "local" || isDevAuthBypassEnabled();
+/**
+ * Whether this deployment runs and publishes a workspace's own drafts (moduleDrafts.ts): the operator's decision, by
+ * CANON_MODULE_DRAFTS. Unset, only where development installs are allowed: a self-hosted Canon or a local stack.
+ */
+export const draftsRun = () => { const set = process.env.CANON_MODULE_DRAFTS; return set === "on" || (set !== "off" && developmentInstallsEnabled()); };
 const DEVELOPMENT_REFUSED = "Development installs are for a self-hosted Canon. Here, install a module from GitHub.";
 /** How a development install's source reads wherever Canon names one: never a release. */
 const DEVELOPMENT_SOURCE = "development install (not a release)";
@@ -133,23 +138,27 @@ const pinnedSource = v.union(
   v.object({ kind: v.literal("github-public"), ...repoFields }), v.object({ kind: v.literal("github-app"), installationId: v.number(), ...repoFields }),
   v.object({ kind: v.literal("canon"), id: v.string(), ref: v.string(), sha: v.string() }),
   v.object({ kind: v.literal("development"), id: v.string(), ref: v.string(), sha: v.string() }),
+  v.object({ kind: v.literal("workspace"), id: v.string(), ref: v.string(), sha: v.string() }),
 );
 /** A first-party example Canon ships (modules/examples/): `id` its slug, `ref` its version, `sha` the hash of its files. */
 type CanonSource = { kind: "canon"; id: string; ref: string; sha: string };
 /** A self-hosted admin's local build (developmentInstallsEnabled): `id` the module's id, `ref` its version, `sha` the hash of its files. */
 type DevelopmentSource = { kind: "development"; id: string; ref: string; sha: string };
-type ModuleSource = PinnedSource | CanonSource | DevelopmentSource;
+/** A draft of this workspace a person published (moduleDrafts.ts): `id` the module's id, `ref` its version, `sha` the hash of its files. */
+type WorkspaceSource = { kind: "workspace"; id: string; ref: string; sha: string };
+type LocalSource = DevelopmentSource | WorkspaceSource;
+type ModuleSource = PinnedSource | CanonSource | LocalSource;
 const CANON_PREFIX = "canon:";
 const catalogVisible = (m: ModuleManifest) => m.catalog !== "hidden" || process.env.CANON_INTERNAL_MODULES === "1";
 const catalogManifests = () => Object.entries(MODULE_EXAMPLES)
   .map(([slug, ex]) => ({ slug, ex, manifest: JSON.parse(ex.manifest) as ModuleManifest }))
   .filter(({ manifest }) => catalogVisible(manifest));
 
-/** How a source reads: `github:owner/repo/path@ref`, `canon:<example>` for one Canon ships, or a development install. */
-const moduleSourceText = (s: ModuleSource) => (s.kind === "canon" ? `${CANON_PREFIX}${s.id}` : s.kind === "development" ? DEVELOPMENT_SOURCE : sourceText(s));
-/** Whether two sources are the same package: one repo and path, one example of Canon's, or a development install. */
-const sameSource = (a: ModuleSource, b: ModuleSource) => (a.kind === "canon" || b.kind === "canon" || a.kind === "development" || b.kind === "development"
-  ? a.kind === b.kind && (a as CanonSource | DevelopmentSource).id === (b as CanonSource | DevelopmentSource).id : sameRepo(a, b));
+const LOCAL_SOURCES = { development: DEVELOPMENT_SOURCE, workspace: "a draft made in this workspace" } as const;
+/** How a source reads: `github:owner/repo/path@ref`, `canon:<example>` for one Canon ships, a development install or a published draft. */
+const moduleSourceText = (s: ModuleSource) => (s.kind === "canon" ? `${CANON_PREFIX}${s.id}` : s.kind === "development" || s.kind === "workspace" ? LOCAL_SOURCES[s.kind] : sourceText(s));
+/** Whether two sources are the same package: one repo and path, or one id of the same other kind (Canon's, a development install, a draft). */
+const sameSource = (a: ModuleSource, b: ModuleSource) => ("id" in a || "id" in b ? "id" in a && "id" in b && a.kind === b.kind && a.id === b.id : sameRepo(a, b));
 const scalar = v.union(v.string(), v.number(), v.boolean(), v.null());
 
 const notOn = (module: string) => new ConvexError(`This workspace has no module ${module} turned on.`);
@@ -320,7 +329,7 @@ export const installed = query({
           return { version: (JSON.parse(ex.manifest) as ModuleManifest).version, source: `${CANON_PREFIX}${id}` };
         })(),
         moduleId: m.id, slug: pkg.slug, title: m.title, description: m.description, version: pkg.version, author: m.author.org,
-        source: moduleSourceText(pkg.source), development: pkg.source.kind === "development", sha: pkg.source.sha, enabled: await isEnabled(ctx, caller.user.orgId, m.id), nav: navOf(m), links: linksOf(m),
+        source: moduleSourceText(pkg.source), development: pkg.source.kind === "development", madeHere: pkg.source.kind === "workspace", sha: pkg.source.sha, enabled: await isEnabled(ctx, caller.user.orgId, m.id), nav: navOf(m), links: linksOf(m),
         ...(canEdit ? { toggleBlocked: Boolean(pkg.activityPublication) } : {}),
         collections: Object.keys(m.collections), pages: m.pages.length,
         imports: Object.entries(pkg.imports ?? {}).map(([name, state]) => ({ name, label: MODULE_IMPORTS[name]?.label ?? name, ...state })),
@@ -2787,9 +2796,9 @@ export async function checkModule(text: string): Promise<Checked> {
 
 type InstallState = {
   canDecide: boolean;
-  installed: Array<{ moduleId: string; source: ModuleSource; version: string; manifest: string; slots: Record<string, Record<string, number>> | null; upgrading: string | null }>;
+  installed: Array<{ moduleId: string; source: ModuleSource; version: string; epoch: number; manifest: string; slots: Record<string, Record<string, number>> | null; upgrading: string | null }>;
   /** Uninstalled modules whose data was kept: installing again upgrades that data in place. */
-  kept: Array<{ moduleId: string; version: string; manifest: string; slots: Record<string, Record<string, number>> | null }>;
+  kept: Array<{ moduleId: string; version: string; epoch: number; manifest: string; slots: Record<string, Record<string, number>> | null }>;
   connections: Connection[];
 };
 
@@ -2801,9 +2810,9 @@ export const installState = internalQuery({
     const rows = await ctx.db.query("modulePackages").withIndex("by_orgId_and_status", (q) => q.eq("orgId", caller.user.orgId).eq("status", "installed")).take(50);
     return {
       canDecide: mayDecide(caller),
-      installed: rows.map((r) => ({ moduleId: r.moduleId, source: r.source, version: r.version, manifest: r.manifest, slots: r.slots ?? null, upgrading: r.pending && !r.pending.error ? r.pending.version : null })),
+      installed: rows.map((r) => ({ moduleId: r.moduleId, source: r.source, version: r.version, epoch: r.epoch ?? 1, manifest: r.manifest, slots: r.slots ?? null, upgrading: r.pending && !r.pending.error ? r.pending.version : null })),
       kept: (await ctx.db.query("modulePackages").withIndex("by_orgId_and_status", (q) => q.eq("orgId", caller.user.orgId).eq("status", "uninstalled")).take(50))
-        .map((r) => ({ moduleId: r.moduleId, version: r.version, manifest: r.manifest, slots: r.slots ?? null })),
+        .map((r) => ({ moduleId: r.moduleId, version: r.version, epoch: r.epoch ?? 1, manifest: r.manifest, slots: r.slots ?? null })),
       connections: await orgConnections(ctx, caller.user.orgId),
     };
   },
@@ -2844,7 +2853,7 @@ async function fetchModule(ctx: ActionCtx, source: string, sha: string | null, b
 }
 
 type Consent = { approveReads?: boolean; drop?: string[] };
-const consentArgs = { approveReads: v.optional(v.boolean()), drop: v.optional(v.array(v.string())) };
+export const consentArgs = { approveReads: v.optional(v.boolean()), drop: v.optional(v.array(v.string())) };
 
 /**
  * A development install (docs/modules.md, "Change it and install again"): a self-hosted admin's local build, its
@@ -2853,8 +2862,14 @@ const consentArgs = { approveReads: v.optional(v.boolean()), drop: v.optional(v.
  */
 async function developmentModule(ctx: ActionCtx, files: { manifest: string; bundle?: string }) {
   if (!developmentInstallsEnabled()) throw new ConvexError(DEVELOPMENT_REFUSED);
+  const built = await localModule(ctx, files, "development");
+  if (!built.state.canDecide) throw new ConvexError(AGENT_REFUSED);
+  return built;
+}
+
+/** A module from the files themselves, checked as any install's: a development install's, or a draft's (moduleDrafts.ts). */
+export async function localModule(ctx: ActionCtx, files: { manifest: string; bundle?: string }, kind: LocalSource["kind"]) {
   const state: InstallState = await ctx.runQuery(internal.modules.installState, {});
-  if (!state.canDecide) throw new ConvexError(AGENT_REFUSED);
   if (files.manifest.length > MODULE_MAX_BYTES) throw new ConvexError(`module.json is larger than ${MODULE_MAX_BYTES} bytes.`);
   const checked = await checkModule(files.manifest);
   const code = checked.manifest.server ? files.bundle ?? null : null;
@@ -2862,8 +2877,8 @@ async function developmentModule(ctx: ActionCtx, files: { manifest: string; bund
   if (code !== null && code.length > BUNDLE_MAX_BYTES) throw new ConvexError(`${checked.manifest.server} is larger than ${BUNDLE_MAX_BYTES} bytes.`);
   const codeHash = code === null ? null : await bundleHash(code);
   const previewHash = codeHash === null ? checked.hash : await bundleHash(`${checked.hash}:${codeHash}`);
-  const pinned: DevelopmentSource = { kind: "development", id: checked.manifest.id, ref: checked.manifest.version, sha: previewHash };
-  return { state, checked, code, codeHash, previewHash, pinned: pinned as ModuleSource, source: DEVELOPMENT_SOURCE };
+  const pinned: LocalSource = { kind, id: checked.manifest.id, ref: checked.manifest.version, sha: previewHash };
+  return { state, checked, code, codeHash, previewHash, pinned: pinned as ModuleSource, source: LOCAL_SOURCES[kind] as string };
 }
 
 /** What installing `source` would add: the module at the commit its ref names now. Stores nothing. */
@@ -2885,7 +2900,7 @@ export const installDevelopment = action({
 });
 
 type Fetched = Awaited<ReturnType<typeof fetchModule>>;
-async function previewOf(fetched: Fetched) {
+export async function previewOf(fetched: Fetched) {
   const { state, checked: { manifest: m }, code, codeHash, previewHash, pinned, source } = fetched;
   const existing = state.installed.find((p) => p.moduleId === m.id) ?? null;
   // Installing over an installed version upgrades it in place: what that does to its data, and what it newly reads.
@@ -2902,6 +2917,8 @@ async function previewOf(fetched: Fetched) {
   }
   return {
     upgrade,
+    /** The stored version this plans over, installed or kept by an uninstall, or null for a first install: what a draft's publish is bound to. */
+    over: base ? { epoch: base.epoch, installed: existing !== null } : null,
     imports: importsOf(m),
     source, pinned, manifestHash: previewHash,
     // What the module reads of Canon's records, which installing grants, and its server code.
@@ -2952,12 +2969,12 @@ async function previewOf(fetched: Fetched) {
 }
 
 
-type Installed = { moduleId: string; version: string; slug: string; status: "installed" | "upgrading" };
+export type Installed = { moduleId: string; version: string; slug: string; status: "installed" | "upgrading" };
 async function installAt(ctx: ActionCtx, source: string, sha: string, manifestHash: string | null, consent: Consent, bases?: SourceBases): Promise<Installed> {
   return storeFetched(ctx, await fetchModule(ctx, source, sha, bases), manifestHash, consent);
 }
 
-async function storeFetched(ctx: ActionCtx, fetched: Fetched, manifestHash: string | null, consent: Consent): Promise<Installed> {
+export async function storeFetched(ctx: ActionCtx, fetched: Fetched, manifestHash: string | null, consent: Consent & { publishes?: Infer<typeof draftPublish> }): Promise<Installed> {
   const { state, checked, code, codeHash, previewHash, pinned } = fetched;
   if (!state.canDecide) throw new ConvexError(AGENT_REFUSED);
   if (manifestHash !== null && previewHash !== manifestHash) throw new ConvexError("The module at this commit isn't the one you previewed. Preview it again.");
@@ -3001,9 +3018,14 @@ export const installFromLocalBase = internalAction({
   },
 });
 
+/** What a preview planned over (previewOf `over`). */
+export const planBase = v.union(v.null(), v.object({ epoch: v.number(), installed: v.boolean() }));
+/** A draft's publish: the build a person reviewed, and what that review planned over. */
+const draftPublish = v.object({ draft: v.id("moduleDrafts"), over: planBase });
 const storeArgs = {
   moduleId: v.string(), source: pinnedSource, version: v.string(), manifest: v.string(), manifestHash: v.string(),
   bundleHash: v.optional(v.string()), bundleStorageId: v.optional(v.id("_storage")), ...consentArgs,
+  publishes: v.optional(draftPublish),
 };
 type ModuleInstall = {
   moduleId: string; source: ModuleSource; version: string; manifest: string; manifestHash: string;
@@ -3017,8 +3039,15 @@ type ModuleInstall = {
  */
 export const storeModule = internalMutation({
   args: storeArgs,
-  handler: async (ctx, args): Promise<"installed" | "upgrading"> => {
+  handler: async (ctx, { publishes, ...args }): Promise<"installed" | "upgrading"> => {
     const user = await requireDecider(ctx);
+    if (publishes) {
+      const { over } = publishes, draft = await ctx.db.get(publishes.draft);
+      if (draft?.orgId !== user.orgId || draft.moduleId !== args.moduleId || draft.hash !== args.source.sha) throw new ConvexError("This draft was discarded. Save it again to publish it.");
+      const row = await packageRow(ctx, user.orgId, args.moduleId);
+      if (row && row.source.kind !== "workspace") throw new ConvexError(`${args.moduleId} is a module this workspace has, or kept the data of, from another source. Save the draft under an id of its own.`);
+      if ((row?.epoch ?? (row ? 1 : null)) !== (over?.epoch ?? null) || (row?.status === "installed") !== (over?.installed ?? false)) throw new ConvexError(`${args.moduleId} changed here since you previewed this. Preview it again.`);
+    }
     return applyModule(ctx, user.orgId, args, user._id);
   },
 });
