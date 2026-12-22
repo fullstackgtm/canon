@@ -32,7 +32,7 @@ test("the rendered greeting falls back to the company team and fails closed on u
 test("approval requires a signed review of the same recipients and template versions", async () => {
   const graph = loadConvex(["lib/sequences/preflight.ts"], {}, { process: { env: { TOKEN_ENCRYPTION_KEY: "fixture-only" } } });
   const { signVariableReview, requireVariableReview } = graph["lib/sequences/preflight.ts"] as unknown as typeof import("../convex/lib/sequences/preflight");
-  const plan = { orgId: "org", userId: "user", sequenceKey: "seq", version: 1, templates: [{ step: 1, variant: "A", subject: "Hi", body: "Hello" }], recipients: [{ key: "enrolled", version: 1, contactId: "con_a", name: "John" }], senders: [], usesEmail: true };
+  const plan = { orgId: "org", moduleId: "@canon/sequences", userId: "user", sequenceKey: "seq", version: 1, templates: [{ step: 1, variant: "A", subject: "Hi", body: "Hello" }], recipients: [{ key: "enrolled", version: 1, contactId: "con_a", name: "John" }], senders: [], usesEmail: true };
   await assert.rejects(requireVariableReview(plan));
   const token = await signVariableReview(plan);
   await requireVariableReview(plan, token);

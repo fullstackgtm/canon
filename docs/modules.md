@@ -2990,6 +2990,23 @@ and its history row keeps them.
   of the doc see the row without them. A module that `set`s them into fields shows them to
   whoever reads those fields: declare it only for what needs it, such as an e-signature.
 
+## Reviews
+
+A transition may need a person to look at something Canon prepares before it runs. It names
+one of Canon's reviews: `"review": "sequence.variables.v1"`. The page opens that review in
+place of the transition's own dialog, and the review signs a proof the transition is run
+with (`review` of `modules.transition`). Without a proof of the doc as it is now, less than
+two minutes old, the transition refuses, whoever or whatever runs it.
+
+- `sequence.variables.v1` renders every recipient's message variables and refuses while one
+  fails. It reads the module's `steps.forSequence` and `enrollments.forSequence` views and
+  the `bySequenceState` index of `enrollments`, so a module that names it declares them, and
+  its machine is over `sequences`.
+- It needs `agent: "human"` and at least one role. The transition takes no `args` or
+  `evidence`, and can't be a page's `onOpen`.
+- `modules/kernel/reviews.ts` lists the reviews. Launching a sequence of `@canon/sequences`
+  is always reviewed, also by versions installed before `review` existed.
+
 ## Integrity
 
 A collection's `integrity` declares a seal: `field` (an optional text field Canon

@@ -3,8 +3,10 @@ import type { ModuleScope } from "../modules/scope";
 import { canonicalJson } from "../../../modules/kernel/integrity.ts";
 import type { VariableSample, VariableTemplate } from "./variables";
 
+/** The module whose sequences Canon itself sends (SQ1): the review's recipient checks are kept for it alone. */
+export const SEQUENCES_MODULE = "@canon/sequences";
 export type SequenceVariablePlan = {
-  orgId: string; userId: string; sequenceKey: string; version: number;
+  orgId: string; moduleId: string; userId: string; sequenceKey: string; version: number;
   templates: Array<VariableTemplate & { step: number; variant: string }>;
   recipients: Array<{ key: string; version: number; contactId: string; name: string }>;
   senders: Array<{ name: string; address: string }>;
@@ -13,11 +15,11 @@ export type SequenceVariablePlan = {
 export type SequencePreflight = { recipients: number; samples: Array<{ key: string; name: string; messages: Array<VariableSample & { step: number; variant: string }> }>; failures: Array<{ key: string; version: number; name: string; problems: string[] }>; ready: boolean; token: string | null };
 const text = (v: unknown) => typeof v === "string" ? v : "";
 export async function readSequenceVariablePlan(scope: Pick<ModuleScope, "orgId" | "moduleId" | "userId" | "peek" | "view">, key: string, senders: SequenceVariablePlan["senders"]): Promise<SequenceVariablePlan> {
-  if (scope.moduleId !== "@canon/sequences" || !scope.userId) throw new ConvexError("Open an installed sequence as a workspace member.");
+  if (!scope.userId) throw new ConvexError("Open an installed sequence as a workspace member.");
   const sequence = await scope.peek("sequences", key), steps = await scope.view("steps.forSequence", { sequence: key }), enrollments = await scope.view("enrollments.forSequence", { sequence: key });
   if (!sequence || !Array.isArray(steps) || !Array.isArray(enrollments) || enrollments.length >= 1000) throw new ConvexError("The complete sequence review is unavailable or exceeds 999 recipients.");
   const templates = steps.sort((a, b) => Number(a.data.position) - Number(b.data.position)).flatMap((s, i) => Array.isArray(s.data.variants) ? s.data.variants.flatMap((v: Record<string, unknown>) => v.paused === true ? [] : [{ step: i + 1, variant: text(v.id), subject: text(v.subject), body: text(v.body) }]) : []);
-  return { orgId: scope.orgId, userId: scope.userId, sequenceKey: key, version: sequence.version, templates, senders,
+  return { orgId: scope.orgId, moduleId: scope.moduleId, userId: scope.userId, sequenceKey: key, version: sequence.version, templates, senders,
     recipients: enrollments.filter((e) => e.data.state !== "finished").map((e) => ({ key: e.key, version: e.version, contactId: text(e.data.contact), name: text(e.data.contactName) || "Recipient" })),
     usesEmail: steps.some((s) => s.data.kind === "auto_email" || s.data.kind === "manual_email") };
 }

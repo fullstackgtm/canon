@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { getErrorMessage } from "@/lib/utils";
 
 const button = "border border-border px-3 py-1.5 text-sm disabled:opacity-50";
-export function SequenceLaunchReview({ module, sequenceKey, onClose, onApprove }: { module: string; sequenceKey: string; onClose: () => void; onApprove: (token: string) => Promise<void> }) {
+export function SequenceLaunchReview({ module, docKey: sequenceKey, onClose, onApprove }: { module: string; docKey: string; onClose: () => void; onApprove: (token: string) => Promise<void> }) {
   const session = useViewerSession();
   const [review, setReview] = useState<SequencePreflight | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
