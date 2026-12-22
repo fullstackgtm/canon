@@ -616,12 +616,57 @@ const OPTIONS = {
   help: { type: "boolean" as const, short: "h" },
 };
 
+type Takes = { words: number; options?: string[] };
+/** What each command takes: its options, and how many words may follow it. A subcommand with its own row comes first. */
+const COMMANDS = new Map<string, Takes>([
+  ["help", { words: 1 }],
+  ["version", { words: 0 }],
+  ["login", { words: 0, options: ["--device", "--browser"] }],
+  ["mcp-config", { words: 0, options: ["--show-token"] }],
+  ["logout", { words: 0 }],
+  ["whoami", { words: 0 }],
+  ["deals", { words: 0, options: ["--name", "--limit"] }],
+  ["deal", { words: 1, options: ["--known-at", "--valid-at"] }],
+  ["receipts", { words: 2 }],
+  ["propose", { words: 0, options: ["--in"] }],
+  ["status", { words: 1 }],
+  ["review", { words: 0 }],
+  ["audit", { words: 0, options: ["--rule"] }],
+  ["plans", { words: 1, options: ["--status"] }],
+  ...["automations", "records", "integrations", "tam", "audiences", "csv-upload", "call"].map((name): [string, Takes] => [name, { words: 1, options: ["--args"] }]),
+  ["workspace export", { words: 1, options: ["--out"] }],
+  ["workspace import", { words: 2, options: ["--dry-run"] }],
+  ["workspace", { words: 2 }],
+  ["approvals list", { words: 1 }],
+  ["approvals confirm", { words: 2, options: ["--wait"] }],
+  ["approvals", { words: 2 }],
+  ["tools", { words: 0 }],
+  ["describe", { words: 2 }],
+]);
+/** --json changes only `tools` and `describe`; every other result is JSON already. */
+const ANY_COMMAND = ["--url", "--json"];
+
+/** Refuse whatever the command would ignore, option or word: `logout --dry-run` must not log out. */
+function checkUsed(command: string | undefined, rest: string[], flags: Map<string, string>, twice?: string) {
+  const sub = `${command} ${rest[0]}`;
+  const name = COMMANDS.has(sub) ? sub : command;
+  const takes: Takes | undefined = name === undefined ? { words: 0 } : COMMANDS.get(name);
+  if (!takes) throw usage(`Unknown command: ${command}\n\n${USAGE}`);
+  const options = [...(takes.options ?? []), ...ANY_COMMAND];
+  const ignored = [...flags.keys()].find((flag) => !options.includes(flag)) ?? rest[takes.words];
+  if (ignored !== undefined) throw usage(`Nothing ran: canon${name ? ` ${name}` : ""} does not take ${ignored}. Its options are ${options.join(", ")}.`);
+  if (twice) throw usage(`Nothing ran: --${twice} was given twice.`);
+}
+
 function parse(argv: string[]) {
   try {
-    const { positionals, values } = parseOptions({ args: argv, options: OPTIONS, allowPositionals: true, strict: true });
-    return { positional: positionals, flags: new Map(Object.entries(values).map(([name, value]) => [`--${name}`, String(value)])) };
+    const { positionals, values, tokens } = parseOptions({ args: argv, options: OPTIONS, allowPositionals: true, strict: true, tokens: true });
+    const given = tokens.flatMap((token) => token.kind === "option" ? [token.name] : []);
+    const twice = given.find((name, i) => given.indexOf(name) !== i);
+    return { twice, positional: positionals, flags: new Map(Object.entries(values).map(([name, value]) => [`--${name}`, String(value)])) };
   } catch (error) {
-    throw usage(`${error instanceof Error ? error.message : String(error)}\n\`canon help\` lists the options.`);
+    // Node adds advice about positionals that no canon command needs.
+    throw usage(`${(error instanceof Error ? error.message : String(error)).split(". To specify a positional")[0]}\n\`canon help\` lists the options.`);
   }
 }
 
@@ -654,24 +699,27 @@ export function exportSlug(slug: string): string {
 }
 
 export async function main(argv = process.argv.slice(2)) {
-  const { positional: [command, ...rest], flags } = parse(argv);
+  const { positional: [command, ...rest], flags, twice } = parse(argv);
   const base = baseUrl(flags);
   // Help and the version never run the command beside them.
-  if (flags.has("--help") && command !== undefined) {
-    if (command === "call" && rest[0]) console.log(describeTool((await listTools(base, rest[0]))[0]!));
+  if (flags.has("--help")) {
+    if (command === undefined) console.log(USAGE);
+    else if (command === "call" && rest[0]) console.log(describeTool((await listTools(base, rest[0]))[0]!));
     else console.log(commandHelp(command));
     return;
   }
   if (flags.has("--version")) return console.log(VERSION);
+  checkUsed(command, rest, flags, twice);
   switch (command) {
     case undefined:
     case "help":
-      console.log(USAGE);
+      console.log(rest[0] ? commandHelp(rest[0]) : USAGE);
       return;
     case "version":
       console.log(VERSION);
       return;
     case "login": {
+      if (flags.has("--device") && flags.has("--browser")) throw usage("Choose --device or --browser, not both.");
       const oauth = !flags.has("--device") && await offersOAuth(requestBase(base));
       const paired = !oauth || (!flags.has("--browser") && noLocalBrowser());
       if (paired && oauth) console.error("No browser on this machine, so this pairs it. A member who can manage API tokens must approve; run canon login --browser to sign in with OAuth instead.");
@@ -687,7 +735,6 @@ export async function main(argv = process.argv.slice(2)) {
       return;
     }
     case "mcp-config": {
-      if (rest.length) throw usage(`canon mcp-config takes no ${rest[0]}. Leave out --show-token to hide the token.`);
       const showToken = flags.has("--show-token");
       const token = process.env.CANON_TOKEN || readCredentials()[base]?.cliToken;
       if (!token && readCredentials()[base]?.tokens) {
@@ -753,13 +800,14 @@ export async function main(argv = process.argv.slice(2)) {
     case "describe": {
       if (!rest[0]) throw usage("Usage: canon describe <tool> [<action>] [--json]");
       const tool = (await listTools(base, rest[0]))[0]!;
-      console.log(flags.has("--json") ? JSON.stringify(tool, null, 2) : describeTool(tool, rest[1]));
+      const text = describeTool(tool, rest[1]);
+      console.log(flags.has("--json") ? JSON.stringify(rest[1] ? { ...tool, description: text } : tool, null, 2) : text);
       return;
     }
     case "approvals": {
       const [action = "list", id] = rest;
       if (action === "list") return callTool(base, "canon_approvals", { action, args: {} });
-      if (!id || !["get", "confirm"].includes(action)) throw usage("Usage: canon approvals [list] | canon approvals <get|confirm> <id> [--wait <seconds>]");
+      if (!id || !["get", "confirm"].includes(action)) throw usage("Usage: canon approvals [list] | canon approvals get <id> | canon approvals confirm <id> [--wait <seconds>]");
       if (action === "get") return callTool(base, "canon_approvals", { action, args: { id } });
       const wait = num(flags.get("--wait")) ?? 0;
       if (wait < 0) throw usage("--wait takes 0 or more seconds.");
