@@ -359,7 +359,7 @@ test("deal and artifact reads apply CP14 to company links and workspace aggregat
     deals: [{ _id: "deal", orgId: "org", companyId: "acc_private", name: "Hidden account deal", closeDate: "2026-12-01" }],
     cliArtifacts: [{ _id: "artifact", orgId: "org", kind: "icp" }],
     cliArtifactRevisions: [{ _id: "rev", orgId: "org", artifactId: "artifact" }],
-    healthSnapshots: [{ _id: "snapshot", orgId: "org", score: 99 }],
+    healthSnapshots: [{ _id: "snapshot", orgId: "org", at: 1, score: 99 }],
   };
   const restricted = fixture("manager", {
     ...rows, rolePermissions: [{ _id: "rules", orgId: "org", role: "manager", rules: [{ object: "account", visibility: "own" }] }],
@@ -370,6 +370,7 @@ test("deal and artifact reads apply CP14 to company links and workspace aggregat
   assert.equal(await restricted("cliArtifacts.get", { artifactId: "artifact" }), null);
   assert.equal((await restricted("cliArtifacts.history", { artifactId: "artifact" })).length, 0);
   assert.equal(await restricted("healthSnapshots.timeline"), null);
+  assert.equal(await restricted("hygiene.auditOrg"), null);
 
   const hidden = fixture("manager", {
     ...rows, rolePermissions: [{ _id: "rules", orgId: "org", role: "manager", rules: [{ object: "deal", fields: [{ apiName: "companyId", level: "hidden" }] }] }],
@@ -442,6 +443,47 @@ test("team administration changes a secondary membership without writing the hom
   await assert.rejects(call("users.update", { userId: "secondary", name: "Other name" }), convexRefusal);
   assert.equal((await db.get("secondary"))?.role, "admin");
   assert.equal((await db.get("secondary-here"))?.role, "manager");
+});
+
+test("audit pages and first-sync counts stay in the caller's workspace and exclude windowed readings", async () => {
+  const { call, db } = fixture("admin", {
+    users: [{ _id: "other", orgId: "foreign" }],
+    crmAccounts: [{ _id: "company", orgId: "foreign", lastSyncAt: 1 }],
+    crmContacts: [{ _id: "person", orgId: "foreign", lastSyncAt: 1 }],
+    deals: [{ _id: "foreign", orgId: "foreign", updatedAt: 1 }, { _id: "archived", orgId: "org", archivedAt: 1 }],
+    healthSnapshots: [
+      { _id: "old", orgId: "org", findings: 999 },
+      { _id: "foreignReading", orgId: "foreign", coverage: { syncRunId: "run", complete: true }, findings: 500, byRule: {} },
+    ],
+  });
+  const orgId = await call("hygiene.auditOrg");
+  assert.equal(orgId, "org");
+  for (const table of ["deals", "contacts", "accounts", "users"]) {
+    const page = await call("hygiene.auditPage", { orgId, table, cursor: null, limit: 10 });
+    assert.deepEqual(JSON.parse(page.json).map((row: { id: string }) => row.id), table === "users" ? ["member"] : []);
+  }
+  const summary = () => call("healthSnapshots.forSync", { syncRunId: "run" });
+  assert.equal(await summary(), null);
+  for (const id of ["run", "otherRun"]) await db.insert("integrationSyncRuns", { _id: id, orgId, finishedAt: 10 });
+  await db.insert("healthSnapshots", { orgId, at: 8, source: "manual", coverage: { complete: true }, findings: 55 });
+  assert.match((await summary()).message, /No health check/);
+  await db.insert("healthSnapshots", { orgId, at: 11, source: "sync", coverage: { complete: false }, findings: 20 });
+  assert.match((await summary()).message, /checks were skipped/);
+  assert.deepEqual({ ...(await call("healthSnapshots.timeline")).current.byObjectType }, {});
+  const check = await db.insert("healthChecks", { orgId, attempt: 1 });
+  assert.match((await summary()).message, /Checking/);
+  await db.delete(check);
+  for (let i = 0; i < 31; i++) await db.insert("healthSnapshots", { orgId, at: 12 + i, score: i, source: "cli" });
+  assert.equal((await call("healthSnapshots.timeline")).scoreDelta, 1);
+  await db.insert("healthSnapshots", { orgId, at: 50, source: "manual", coverage: { complete: true }, score: 88, findings: 600, byRule: { "stale-deal": 600 } });
+  await db.insert("healthSnapshots", { orgId, at: Date.now() + 1_000_000, source: "cli", score: 0 });
+  assert.equal((await call("healthSnapshots.timeline")).current.score, 88);
+  for (const syncRunId of ["run", "otherRun"]) {
+    const result = await call("healthSnapshots.forSync", { syncRunId });
+    assert.equal(result.complete, true);
+    assert.equal(result.findings, 600);
+    assert.equal(result.categories, 1);
+  }
 });
 
 test("opportunity summaries count the selected provider and flag incomplete workspace totals", async () => {

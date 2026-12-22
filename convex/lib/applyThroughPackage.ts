@@ -2,6 +2,7 @@ import type { ActionCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { applyPatchPlan } from "../../engine/src/connector.ts";
+import { ALREADY_SET } from "../../modules/kernel/proposals.ts";
 import type { GtmConnector, PatchOperationResult, PatchPlan } from "../../engine/src/types.ts";
 
 export type ApplyThroughPackageRow = { _id?: Id<"patchOperations"> | string; packageOpId?: string };
@@ -54,7 +55,7 @@ export async function applyLegacyRowsThroughConnector(
     rows: ApplyThroughPackageRow[];
     afterResult?: (result: PatchOperationResult, row: ApplyThroughPackageRow | undefined) => Promise<void>;
   },
-): Promise<{ applied: number; skipped: number; failed: number; conflicts: number; firstErrors: string[] }> {
+): Promise<{ applied: number; skipped: number; unchanged: number; failed: number; conflicts: number; firstErrors: string[] }> {
   if (!args.connector.applyOperation) throw new Error(`Connector ${args.connector.provider} does not support patch operation apply.`);
   const persisted: PersistedResult[] = [];
   for (const [index, row] of args.rows.entries()) {
@@ -82,7 +83,26 @@ export async function applyLegacyRowsThroughConnector(
   const skipped = persisted.filter((result) => result.status === "skipped").length;
   const failedOnly = persisted.filter((result) => result.status === "failed").length;
   const conflicts = persisted.filter((result) => result.status === "conflict").length;
-  return { applied, skipped, failed: failedOnly + conflicts, conflicts, firstErrors: persisted.map((result) => result.error).filter((error): error is string => Boolean(error)).slice(0, 5) };
+  return { applied, skipped, unchanged: persisted.filter(heldAlready).length, failed: failedOnly + conflicts, conflicts, firstErrors: persisted.map((result) => result.error).filter((error): error is string => Boolean(error)).slice(0, 5) };
+}
+
+/** A skipped row whose record was already there: a connector's resolve-first create names it as `existing`. */
+const heldAlready = (row: { status: string; providerData?: unknown }) =>
+  row.status === "skipped" && (row.providerData as { providerData?: { existing?: unknown } } | undefined)?.providerData?.existing === true;
+
+/**
+ * What an applied plan's approved rows came to, read back from the rows. Applying it again changes nothing, and this
+ * tells the caller whether the first apply did. Null for a plan with no rows of its own.
+ */
+export function appliedTally(rows: ReadonlyArray<{ packageOpId?: string; status?: string; error?: string; providerData?: unknown }>, approvedIds: readonly string[]) {
+  const approved = rows.filter((row) => row.packageOpId && approvedIds.includes(row.packageOpId));
+  if (!approved.length) return null;
+  const having = (test: (row: (typeof approved)[number]) => boolean) => approved.filter(test).length;
+  return {
+    applied: having((r) => r.status === "applied"), skipped: having((r) => r.status === "skipped" || r.status === "conflict"),
+    unchanged: having((r) => heldAlready({ status: r.status ?? "", providerData: r.providerData }) || (r.status === "conflict" && r.error?.endsWith(`: ${ALREADY_SET}`) === true)),
+    failed: having((r) => r.status === "failed"),
+  };
 }
 
 export async function applyThroughPackage(
@@ -96,7 +116,7 @@ export async function applyThroughPackage(
     checkConflicts?: boolean;
     afterResult?: (result: PatchOperationResult, row: ApplyThroughPackageRow | undefined) => Promise<void>;
   },
-): Promise<{ applied: number; skipped: number; failed: number; conflicts: number; firstErrors: string[] }> {
+): Promise<{ applied: number; skipped: number; unchanged: number; failed: number; conflicts: number; firstErrors: string[] }> {
   const packageOperationIds = new Set(args.plan.operations.map((operation) => operation.id));
   const approvedOperationIds = args.rows
     .map((row) => row.packageOpId)
@@ -197,6 +217,7 @@ export async function applyThroughPackage(
   return {
     applied,
     skipped,
+    unchanged: persisted.filter(heldAlready).length,
     failed: failedOnly + conflicts,
     conflicts,
     firstErrors: persisted.map((result) => result.error).filter((error): error is string => Boolean(error)).slice(0, 5),

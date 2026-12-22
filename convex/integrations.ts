@@ -273,7 +273,7 @@ export const startSyncRun = internalMutation({
       if (!integration?.isActive) throw new ConvexError("Connect the CRM before starting a sync.");
       const now = Date.now();
       for (const run of await inFlightRuns(ctx, args.orgId, args.provider)) {
-        if (now - lastAlive(run) < CRM_SYNC_STALE_MS) throw new ConvexError("A sync is already running");
+        if (liveRun(run, now)) throw new ConvexError("A sync is already running");
         await endSyncRun(ctx, run, STALE_SYNC_ERROR);
       }
     }
@@ -383,14 +383,52 @@ const STALE_SWEEP_SCAN = 2000;
 /** When a run last showed it was alive: its latest heartbeat, or its start. */
 const lastAlive = (run: Doc<"integrationSyncRuns">) => Math.max(run.startedAt, run.progress?.heartbeatAt ?? 0);
 
-function inFlightRuns(ctx: QueryCtx, orgId: Id<"organizations">, provider: CrmSyncProvider) {
+const liveRun = (run: Doc<"integrationSyncRuns">, now: number) =>
+  run.status === "in_progress" && now - lastAlive(run) < CRM_SYNC_STALE_MS;
+
+function recentRuns(ctx: QueryCtx, orgId: Id<"organizations">, provider: CrmSyncProvider) {
   return ctx.db
     .query("integrationSyncRuns")
     .withIndex("by_orgId_provider_startedAt", (q) => q.eq("orgId", orgId).eq("provider", provider))
     .order("desc")
-    .take(20)
-    .then((runs) => runs.filter((run) => run.status === "in_progress"));
+    .take(20);
 }
+
+async function inFlightRuns(ctx: QueryCtx, orgId: Id<"organizations">, provider: CrmSyncProvider) {
+  return (await recentRuns(ctx, orgId, provider)).filter(run => run.status === "in_progress");
+}
+
+// Completeness describes the records held here. A partial import reached
+// the end of the mirror write, even when individual deals were skipped.
+export const auditSyncState = internalQuery({
+  args: { orgId: v.id("organizations") },
+  handler: async (ctx, { orgId }) => Promise.all(CRM_SYNC_PROVIDERS.map(async provider => {
+    const connection = await ctx.db.query("integrations")
+      .withIndex("by_orgId_provider", q => q.eq("orgId", orgId).eq("provider", provider)).first();
+    if (!connection?.isActive) return null;
+    const since = connection.connectedAt ?? 0;
+    const runs = (await recentRuns(ctx, orgId, provider)).filter(run =>
+      run.startedAt >= since && (!run.integrationId || run.integrationId === connection._id));
+    const latest = runs[0];
+    const syncing = runs.some(run => liveRun(run, Date.now()));
+    const imported = async (status: "success" | "partial") => {
+      const run = await ctx.db.query("integrationSyncRuns").withIndex("by_orgId_provider_status_startedAt", q =>
+        q.eq("orgId", orgId).eq("provider", provider).eq("status", status).gte("startedAt", since)).order("desc").first();
+      return run && (!run.integrationId || run.integrationId === connection._id);
+    };
+    const failed = !syncing && !(connection.syncCursors?.fullSyncAt && connection.syncCursors.fullSyncAt >= since)
+      && !await imported("success") && !await imported("partial");
+    const name = provider === "hubspot" ? "HubSpot" : "Salesforce";
+    const status = latest?.status ?? connection.lastSyncStatus;
+    let note: string | undefined;
+    if (!syncing && !failed && status && status !== "success") {
+      const date = new Date(latest?.finishedAt ?? latest?.startedAt ?? connection.lastSyncAt ?? since).toISOString().slice(0, 10);
+      note = status === "partial" ? `${name} skipped some records on ${date}.`
+        : `${name}'s last sync failed on ${date}, so newer changes are missing.`;
+    }
+    return { connection: connection._id, since, run: latest?._id, status, finishedAt: latest?.finishedAt, syncing, failed, note };
+  })),
+});
 
 /** Ends a run as an error, and its connection's "in progress" status with it unless another run is still going. */
 async function endSyncRun(ctx: MutationCtx, run: Doc<"integrationSyncRuns">, error: string) {

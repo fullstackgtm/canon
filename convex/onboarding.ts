@@ -138,7 +138,7 @@ export const getSteps = query({
       // The one-time register count may already have returned zero while this import was pending.
       const session = await ctx.db.query("researchSessions")
         .withIndex("by_claimedByOrgId", (q) => q.eq("claimedByOrgId", orgId)).order("desc").first();
-      if ((session?.importedAccounts ?? 0) > 0) flags.add("add_records");
+      if (session?.signupAddedRecords || (session?.importedAccounts ?? 0) > 0) flags.add("add_records");
     }
     if (ids.has("connect_agent") && !flags.has("connect_agent") && await hasAgentConnection(ctx, user)) flags.add("connect_agent");
     if (ids.has("review_icp") || ids.has("watch_signals") || (ids.has("add_records") && manual)) {

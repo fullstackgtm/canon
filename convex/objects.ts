@@ -585,7 +585,7 @@ const isParty = (object: string): object is Party => object === "account" || obj
  * fields they may change and the records the values name. Null access: the caller checked what it needed itself (lead
  * conversion, on the records it creates), so none of that is checked here.
  */
-type PartyWriter = { orgId: Id<"organizations">; userId: Id<"users">; access: Access | null };
+type PartyWriter = { personal?: boolean; orgId: Id<"organizations">; userId: Id<"users">; access: Access | null };
 
 /**
  * The register id a company or person id names (a register id or a stream id), and its stream when that stream has
@@ -605,7 +605,7 @@ async function partyStream(ctx: MutationCtx, orgId: Id<"organizations">, object:
 }
 
 /** The register id of a company's or person's stream: the `record:<object>` id it took, else the register row it was created from. */
-async function registerIdOf(ctx: QueryCtx, entity: Doc<"canonEntities">, object: Party): Promise<string | null> {
+export async function registerIdOf(ctx: QueryCtx, entity: Doc<"canonEntities">, object: Party): Promise<string | null> {
   const provider = object === "account" ? ID.recordAccount : ID.recordContact;
   const ids = await ctx.db.query("canonExternalIds").withIndex("by_entityId", (q) => q.eq("entityId", entity._id)).take(50);
   const table = object === "account" ? "recordAccounts" : "recordContacts";
@@ -738,7 +738,7 @@ async function writeParty(
   const errors = [...(checked.unnamed ?? []), ...checked.refused];
   if (errors.length) return { status: "invalid", errors };
   const { result, rejected, entityId } = await saveRecordEditIn(ctx, {
-    ...edit, userId, patch: checked.patch, ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}),
+    ...edit, userId, personal: who.personal, patch: checked.patch, ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}),
     ...(opts.found ? { found: opts.found } : {}), ...(opts.automation ? { automation: opts.automation } : {}), ...(opts.expect ? { expect: opts.expect } : {}), ...(opts.evidence !== undefined ? { evidence: opts.evidence } : {}),
   });
   if (result.status === "deferred") {
@@ -761,7 +761,7 @@ async function writeAs(ctx: MutationCtx, args: WriteArgs, admitted: ReadonlySet<
   if (isParty(args.object)) {
     const user = await requireUser(ctx);
     const access = await requireWriteAccess(ctx, user);
-    return writeParty(ctx, { orgId: user.orgId, userId: user._id, access }, args.object, args, admitted, party, rowChecked);
+    return writeParty(ctx, { orgId: user.orgId, userId: user._id, access, personal: !!ctx.auth && !(await agentClientOf(ctx)) }, args.object, args, admitted, party, rowChecked);
   }
   if (Object.keys(partyOpts(party)).length) throw new ConvexError("found, handedOver, row and expect apply to companies and people");
   if (args.id !== undefined) throw new ConvexError("id names a company or person; pass streamId");

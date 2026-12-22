@@ -93,7 +93,7 @@ export const accept = mutation({
     const session = await ctx.db.query("researchSessions").withIndex("by_claimedByOrgId", (q) => q.eq("claimedByOrgId", user.orgId)).order("desc").first();
     if (!session) throw new ConvexError("Set up your market first: there is no researched workspace to populate from.");
     await ctx.db.patch(run._id, { proposals: setState(run, args.index, { state: "accepted" }), updatedAt: Date.now() });
-    await ctx.scheduler.runAfter(0, internal.icpChallenge.populate, { runId: run._id, index: args.index, sessionId: session._id });
+    await ctx.scheduler.runAfter(0, internal.icpChallenge.populate, { starter: user._id, runId: run._id, index: args.index, sessionId: session._id });
     return null;
   },
 });
@@ -121,7 +121,7 @@ function setState(run: Doc<"icpChallengeRuns">, index: number, patch: { state: "
 
 /** Population for one accepted market: the free QuickEnrich search for its industries, size and countries. */
 export const populate = internalAction({
-  args: { runId: v.id("icpChallengeRuns"), index: v.number(), sessionId: v.id("researchSessions") },
+  args: { runId: v.id("icpChallengeRuns"), index: v.number(), starter: v.optional(v.id("users")), sessionId: v.id("researchSessions") },
   handler: async (ctx, args) => {
     try {
       const run = await ctx.runQuery(internal.icpChallenge.getRun, { runId: args.runId });
@@ -131,7 +131,7 @@ export const populate = internalAction({
       await startPopulation(ctx, args.sessionId, session.claimedByOrgId, [{ kind: "people", source: "quickenrich", query: proposalQuickEnrich(p, session.icp as Icp | undefined) }], {
         title: `Populate ${p.name}`,
         detail: `Searching ${p.industries.join(", ")}…`,
-      });
+      }, { starter: args.starter, strategy: true });
     } catch (error) {
       console.error(`icp challenge: could not start populating: ${error instanceof Error ? error.message : error}`);
       await ctx.runMutation(internal.icpChallenge.update, { runId: args.runId, reopen: args.index });

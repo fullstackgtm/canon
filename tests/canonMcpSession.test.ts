@@ -106,11 +106,12 @@ for (const revision of ["2026-07-28", "2025-11-25", "2025-06-18"]) test(`streama
 
 test("all registered calls pass the dangerous gate, and confirm executes only stored args once", async () => {
   const { canonTools } = await import("../src/app/mcp/_canonTools.ts");
+  const { saved } = await import("../src/app/mcp/_outcome.ts");
   const { z } = await import("zod/v4");
   const { readFileSync } = await import("node:fs");
   assert.equal((readFileSync("src/app/mcp/_handler.ts", "utf8").match(/tool\.run\(/g) ?? []).length, 1);
   let runs = 0, held: Record<string, unknown> | null = null, consumed = false;
-  canonTools.push({ name: "canon_gate_probe", title: "Probe", description: "Test dangerous gate", inputSchema: { value: z.string() }, risk: "dangerous", run: async (_convex, args) => { runs++; return args.value === "stale" ? { status: "conflict", version: 3 } : args; } });
+  canonTools.push({ name: "canon_gate_probe", title: "Probe", description: "Test dangerous gate", inputSchema: { value: z.string() }, risk: "dangerous", refused: saved, run: async (_convex, args) => { runs++; return args.value === "stale" ? { status: "conflict", version: 3 } : args; } });
   const interval = globalThis.setInterval;
   globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => interval(...args).unref()) as typeof setInterval;
   try {
@@ -140,7 +141,7 @@ test("all registered calls pass the dangerous gate, and confirm executes only st
     // A write refused by value is an error to the caller and still carries what it needs to retry.
     const stale = await call(auto, "tools/call", { name: "canon_gate_probe", arguments: { value: "stale" } });
     assert.equal(stale.isError, true);
-    assert.deepEqual(stale.structuredContent, { status: "conflict", version: 3 });
+    assert.deepEqual(stale.structuredContent, { status: "conflict", version: 3, refused: "conflict: the record is at version 3" });
     runs = 1;
     const agent = make("agent");
     const result = await call(agent, "tools/call", { name: "canon_gate_probe", arguments: { value: "original" } });
@@ -159,6 +160,35 @@ test("all registered calls pass the dangerous gate, and confirm executes only st
   } finally { canonTools.pop(); globalThis.setInterval = interval; }
 });
 
+
+test("a refused write is an error with its own answer on every protocol revision, whatever its output schema says", async () => {
+  const { canonTools } = await import("../src/app/mcp/_canonTools.ts");
+  const { saved } = await import("../src/app/mcp/_outcome.ts");
+  const { z } = await import("zod/v4");
+  canonTools.push({ name: "canon_refusal_probe", title: "Probe", description: "Test refusals", inputSchema: {}, outputSchema: { value: z.string() }, risk: "write", refused: saved, run: async () => ({ status: "conflict", version: 3 }) });
+  const handler = createCanonMcpHandler({ clientFor: () => ({}) as never, budgetFor: () => ({ allowed: true, limit: 100, resetSeconds: 60 }) });
+  const interval = globalThis.setInterval;
+  globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => interval(...args).unref()) as typeof setInterval;
+  try {
+    for (const version of ["2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"]) {
+      const modern = version === "2026-07-28";
+      const response = await handler.fetch(new Request("http://localhost/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "MCP-Protocol-Version": version, ...(modern ? { "Mcp-Method": "tools/call", "Mcp-Name": "canon_refusal_probe" } : {}) },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+          name: "canon_refusal_probe", arguments: {},
+          ...(modern ? { _meta: { "io.modelcontextprotocol/protocolVersion": version, "io.modelcontextprotocol/clientInfo": { name: "test", version: "1" }, "io.modelcontextprotocol/clientCapabilities": {} } } : {}),
+        } }),
+      }));
+      const text = await response.text();
+      const { result } = JSON.parse(text.includes("data: ") ? text.split("\n").find((line) => line.startsWith("data: "))!.slice(6) : text);
+      assert.equal(result?.isError, true, `${version}: ${text}`);
+      const body = { status: "conflict", version: 3, refused: "conflict: the record is at version 3" };
+      assert.deepEqual(result.structuredContent, body, version);
+      assert.deepEqual(JSON.parse(result.content[0].text), body, version);
+    }
+  } finally { canonTools.pop(); globalThis.setInterval = interval; }
+});
 
 test("modern tool context and input-required state survive the hosted boundary", async () => {
   const { inputRequired } = await import("@modelcontextprotocol/server");

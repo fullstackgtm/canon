@@ -1,9 +1,10 @@
 import { paginationOptsValidator } from "convex/server";
-import { can } from "./lib/capabilities";
+import { mayStopPopulation } from "./lib/populationStop";
 import { v } from "convex/values";
 import { query } from "./_generated/server";
 import type { Doc } from "./_generated/dataModel";
 import { getCurrentUser } from "./lib";
+import { importReader } from "./lib/csvImportAccess";
 import { accessFor, dealVisible } from "./permissions";
 import { artifactItem, auditItem, cliRunItem, crmSyncHref, healthItem, jobEntry, jobItem, jobShownTo, researchDetail, researchItem, syncItem, type JobPhase, type RunItem } from "./lib/runs";
 
@@ -50,8 +51,8 @@ export const feed = query({
         }
         case "jobs": {
           const p = await ctx.db.query("backgroundJobs").withIndex("by_orgId_and_startedAt", (q) => q.eq("orgId", orgId)).order("desc").paginate(opts);
-          const stops = can(user, "strategy.edit");
-          return { ...p, page: p.page.filter((j) => jobShownTo(j, user._id)).map((j) => { const item = jobItem(j, now); return { ...item, stoppable: stops && item.stoppable }; }) };
+          const mayRead = await importReader(ctx, user);
+          return { ...p, page: p.page.filter((j) => jobShownTo(j, user._id)).map((j) => { const item = jobItem(j, now, mayRead); return { ...item, stoppable: mayStopPopulation(user, j) && item.stoppable }; }) };
         }
       }
     })();
@@ -111,10 +112,11 @@ export const background = query({
       ctx.db.query("dealPlays").withIndex("by_orgId_and_researchStartedAt", (q) => q.eq("orgId", user.orgId)).order("desc").take(TRAY_RESEARCH),
       ctx.db.query("dealPlays").withIndex("by_orgId_and_peopleResearchStartedAt", (q) => q.eq("orgId", user.orgId)).order("desc").take(TRAY_RESEARCH),
     ]);
+    const mayRead = await importReader(ctx, user);
     const entries: BackgroundActivityEntry[] = [];
     for (const job of jobs) {
       if (!jobShownTo(job, user._id)) continue;
-      entries.push({ id: job._id, kind: job.kind, title: job.title, startedAt: job.startedAt, completedAt: job.completedAt, href: job.href, ...jobEntry(job, now) });
+      entries.push({ id: job._id, kind: job.kind, title: job.title, startedAt: job.startedAt, completedAt: job.completedAt, href: job.href, ...jobEntry(job, now, mayRead) });
     }
     const fresh = (startedAt: number, progress?: { heartbeatAt: number }) => now - (progress?.heartbeatAt ?? startedAt) < LIVE_RUN_MAX_AGE_MS;
     const latestSync = new Set<string>();

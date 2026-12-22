@@ -49,7 +49,7 @@ export const ALLOWLIST: Record<string, string[]> = {
     "organizations.updateSettings",
   ],
   "Aggregate counts or metadata with no record identity": [
-    "activity.feed", "audiences.history", "canonGate.settings", "cliRuns.listRuns",
+    "audiences.history", "canonGate.settings", "cliRuns.listRuns",
     "linkedinCadences.list", "marketSize.facets", "salesforceSync.getState", "usage.summary",
   ],
   "Settings and definitions (admins, or managers for routing and integrations); return no record": [

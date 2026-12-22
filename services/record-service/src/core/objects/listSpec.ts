@@ -678,7 +678,7 @@ export function registerListDef(object: RegisterObject, def: ResolvedObjectDef):
 export const listViewDef = (object: string, def: ResolvedObjectDef): ResolvedObjectDef => (isRegisterObject(object) ? registerListDef(object, def) : def);
 
 /** A register row as a list returns it: the row's own id, the stream it is linked to once worked, and a contact's account (service 1.12.0+). */
-export type RegisterListRow = ListRow & { stream: string | null; accountId?: string };
+export type RegisterListRow = ListRow & { stream: string | null; accountId?: string; viaAccountId?: string };
 export type RegisterListResponse = Omit<ListResponse, "rows"> & { rows: RegisterListRow[] };
 
 /** The register column a list column reads. The register keeps no creation time: `createdAt` reads as last modified. Custom fields read `custom` (registerCustomKey). */
@@ -735,6 +735,7 @@ export function registerListRow(object: RegisterObject, def: ResolvedObjectDef, 
   return {
     id: String(r.id), object, version: stream ? Number(r.ledgerVersion ?? 0) : 0, status: deletedAt === null ? "active" : "deleted",
     title: String(r[object === "account" ? "name" : "fullName"] ?? ""), createdAt: updatedAt, updatedAt, deletedAt, values, stream,
+    ...(object === "contact" && r.viaTargetId === r.accountId && typeof r.viaAccountId === "string" ? { viaAccountId: r.viaAccountId } : {}),
     ...(object === "contact" ? { accountId: typeof r.accountId === "string" ? r.accountId : "" } : {}),
   };
 }

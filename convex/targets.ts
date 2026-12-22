@@ -167,7 +167,7 @@ export const store = internalMutation({
     const user = await requireCap(ctx, "targets.set");
     const existing = await ctx.db.query("targetPlans").withIndex("by_orgId_and_year", (q) => q.eq("orgId", user.orgId).eq("year", args.year)).unique();
     if (expect !== undefined && (existing?.updatedAt ?? null) !== expect) throw new ConvexError(TARGET_CHANGED);
-    const doc = { ...args, orgId: user.orgId, updatedBy: user._id, updatedAt: Date.now() };
+    const doc = { ...args, orgId: user.orgId, updatedBy: user._id, updatedAt: Math.max(Date.now(), (existing?.updatedAt ?? 0) + 1) };
     if (existing) {
       await ctx.db.replace(existing._id, doc);
       return existing._id;

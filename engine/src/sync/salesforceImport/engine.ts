@@ -374,9 +374,9 @@ function partition<T>(object: string, rows: Record<string, string>[], map: (r: R
 }
 
 /**
- * Record which register row each accepted record landed on. The service
- * lists landed rows in request order, one per record when every record has
- * its own sfId; if two landed on one row the pairs are ambiguous and skipped.
+ * Remember the owner of each identity so undo restores its links. The service
+ * repeats shared destinations in landed. Older services only send distinct
+ * ids, so a shorter list is ambiguous and must be skipped.
  */
 async function remember(
   opts: RunOptions, object: string, okSfIds: Array<string | undefined>, sinkRejected: ReadonlySet<number>, ids: readonly string[], domains?: readonly string[],
@@ -424,7 +424,7 @@ async function importChunk(opts: RunOptions, caches: Caches, object: string, row
       caches.domains.add(a.domain);
       if (owners) countOwner(refs, p.okRows[i].OwnerId);
     });
-    await remember(opts, object, p.okSfIds, sinkRejected, res.ids, p.ok.map((a) => a.domain));
+    await remember(opts, object, p.okSfIds, sinkRejected, res.originals ?? res.landed ?? res.ids, p.ok.map((a) => a.domain));
     const parents = opts.canon ? await linkParents(opts.conn, opts.canon, p.okRows) : undefined;
     return { upserted: res.upserted, merged: res.merged, rejected: p.rejected, owners: refs, parents };
   }
@@ -568,7 +568,7 @@ async function upsertContactsChunk(
   if (!p.ok.length) return { upserted: 0, merged: 0, rejected: p.rejected };
   const res = await opts.sink.upsertContacts({ records: p.ok, source: SOURCE, idempotencyKey: key, merge: { matchBy: ["sfId", "email", "linkedinUrl"] } });
   for (const r of res.rejected) p.rejected.push({ object, sfId: r.sfId ?? p.okSfIds[r.index], reason: r.reason });
-  await remember(opts, object, p.okSfIds, new Set(res.rejected.map((r) => r.index)), res.ids);
+  await remember(opts, object, p.okSfIds, new Set(res.rejected.map((r) => r.index)), res.originals ?? res.landed ?? res.ids);
   return { upserted: res.upserted, merged: res.merged, rejected: p.rejected };
 }
 

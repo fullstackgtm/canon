@@ -182,6 +182,7 @@ export async function ensureStream(
 }
 
 export type StreamWrite = Omit<StreamTarget, "attributes"> & {
+  personal?: boolean;
   source: EntrySource;
   actor: FactActor;
   /** The source's snapshot time (a provider's last-modified stamp). */
@@ -254,7 +255,7 @@ export async function appendWrite(s: StreamStores, w: StreamWrite): Promise<Stre
   const parsed = coerce(w.def, values, { mode: "update", rules: ruleModeFor(w.source.kind), now: w.now });
   if (!parsed.ok) leaveOut(parsed.errors);
   const run = () => save(s.objects, {
-    orgId: w.orgId, def: w.def, source: w.source, actor: w.actor, now: w.now, ...(w.evidence !== undefined ? { evidence: w.evidence } : {}),
+    orgId: w.orgId, def: w.def, source: w.source, actor: w.actor, now: w.now, personal: w.personal, ...(w.evidence !== undefined ? { evidence: w.evidence } : {}),
     ...(w.mayWrite ? { mayWrite: w.mayWrite } : {}), ...(w.acceptedBy ? { acceptedBy: w.acceptedBy } : {}), ...(w.crmFollows ? { crmFollows: w.crmFollows } : {}),
     ...(s.fieldClaims ? { fieldClaims: s.fieldClaims } : {}),
   }, { op: "update", streamId: w.streamId, values, ...(w.validFrom !== undefined ? { validFrom: w.validFrom } : {}), ...(w.validFromOf ? { validFromOf: w.validFromOf } : {}), ...(w.partial || rejected.some((e) => e.retryable) ? { partial: true as const } : {}), ...(w.reassert ? { reassert: true as const } : {}) });

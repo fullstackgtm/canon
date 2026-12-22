@@ -96,14 +96,14 @@ async function settle(ctx: ActionCtx, rc: RecordClient, orgId: Id<"organizations
  * The register ids (`acc_…`, `con_…`) of HubSpot companies or people: the register row linked to each one's ledger
  * stream, found by its domain or email, else by the id the register gives a stream with neither.
  */
-async function registerIds(ctx: ActionCtx, rc: RecordClient, orgId: Id<"organizations">, object: "account" | "contact", crmIds: readonly string[]): Promise<Map<string, { id: string; accountId?: string; values: Record<string, unknown> }>> {
+async function registerIds(ctx: ActionCtx, rc: RecordClient, orgId: Id<"organizations">, object: "account" | "contact", crmIds: readonly string[]): Promise<Map<string, { id: string; accountId?: string; viaAccountId?: string; values: Record<string, unknown> }>> {
   const refs = crmIds.length ? await ctx.runQuery(internal.hubspotImport.partyRefs, { orgId, object, crmIds: [...new Set(crmIds)] }) : [];
   const byStream = new Map(refs.flatMap((r) => (r.streamId ? [[r.streamId, r.crmId] as const] : [])));
-  const out = new Map<string, { id: string; accountId?: string; values: Record<string, unknown> }>();
-  const take = (rows: ReadonlyArray<{ id: string; stream: string | null; accountId?: string; values: Record<string, unknown> }>) => {
+  const out = new Map<string, { id: string; accountId?: string; viaAccountId?: string; values: Record<string, unknown> }>();
+  const take = (rows: ReadonlyArray<{ id: string; stream: string | null; accountId?: string; viaAccountId?: string; values: Record<string, unknown> }>) => {
     for (const row of rows) {
       const crmId = row.stream ? byStream.get(row.stream) : undefined;
-      if (crmId && !out.has(crmId)) out.set(crmId, { id: row.id, ...(row.accountId ? { accountId: row.accountId } : {}), values: row.values });
+      if (crmId && !out.has(crmId)) out.set(crmId, { id: row.id, ...(row.accountId ? { accountId: row.accountId, viaAccountId: row.viaAccountId } : {}), values: row.values });
     }
   };
   const keys = [...new Set(refs.flatMap((r) => (r.streamId && r.key ? [r.key] : [])))];
@@ -366,7 +366,7 @@ const contactCompaniesRunner = (sc: StepCtx): PhaseRunner<Map<string, HsAssociat
       const person = people.get(p.contact);
       const companyIds = p.companies.flatMap((c) => (companies.has(c) ? [companies.get(c)!.id] : []));
       if (!person) miss(p.contact, "This person is not in Canon");
-      else if (companyIds.length) links.push({ kind: "companies", ref: p.contact, contactId: person.id, ...(person.accountId ? { seed: person.accountId } : {}), companyIds });
+      else if (companyIds.length) links.push({ kind: "companies", ref: p.contact, contactId: person.id, ...(person.accountId ? { seed: person.viaAccountId ?? person.accountId } : {}), companyIds });
       if (person && companyIds.length < p.companies.length) miss(p.contact, `${p.companies.length - companyIds.length} of this person's HubSpot companies are not in Canon`);
     }
     return writeLinkPage(sc, object, links, failures);
@@ -713,6 +713,7 @@ export const archiveGone = internalAction({
       } finally {
         await wakes.finish();
       }
+      if (archived) await ctx.scheduler.runAfter(0, internal.healthSnapshots.captureForOrg, { orgId });
       console.log(`hubspot sync: archived ${archived} deals HubSpot no longer has`);
     }
     await ctx.runMutation(internal.hubspotImport.retireStages, { orgId, connectedAt: sync.connectedAt });

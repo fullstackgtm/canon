@@ -21,7 +21,7 @@
  */
 import { foldAll, project, type FieldFold, type FoldState, type MergedRecord, type RevertedField } from "../objects/fold.ts";
 import { repointEdges, restoreEdges, type EdgeContext, type EdgeStore, type TouchedEdge } from "../objects/associations.ts";
-import { save, WRITE_FOLD_CAP, type SaveResult } from "../objects/write.ts";
+import { save, uniqueKeys, WRITE_FOLD_CAP, type SaveResult } from "../objects/write.ts";
 import type { FieldValue, ResolvedObjectDef } from "../objects/registry.ts";
 import { isCheckVerdict, resolveAttribute } from "./policy.ts";
 import { handoverPendingMessage, isHandedOver } from "../objects/registerKept.ts";
@@ -75,6 +75,7 @@ export type MergeUndo = {
   losers: Array<{ recordId: string; streamId: string; title: string }>;
   /** The source ref of the picked values' `assert` (and its facts, `<ref>:<attribute>`). */
   pickRef: string;
+  priorClaims?: string[];
   fields: Array<{ fieldId: string; before: FieldFold | null; after: FieldFold | null }>;
   edges: TouchedEdge[];
   deals: Array<{ dealId: string; companyId: string }>;
@@ -226,6 +227,7 @@ export async function mergeParties(s: MergeStores, c: MergeCommand): Promise<Mer
     version: 1, object: c.object,
     survivor: { recordId: c.survivor.recordId, streamId: survivorStream },
     losers: loserStreams.map((streamId, i) => ({ recordId: c.losers[i].recordId, streamId, title: from[i].title })),
+    priorClaims: uniqueKeys(def, project(def, after)),
     pickRef: `user:${c.userId}:${survivorStream}:${pickKey}`,
     fields: fieldIds.map((fieldId) => ({ fieldId, before: before.fields[fieldId] ?? null, after: after.fields[fieldId] ?? null })),
     edges, deals,
@@ -251,7 +253,7 @@ export async function unmergeParties(
   const ctx = { orgId: a.orgId, def, source: { kind: "user" as const, ref: `user:${a.userId}:unmerge:${a.mergeId}` }, actor, now: a.now };
 
   for (const loser of u.losers) {
-    fail(await save(s.objects, ctx, { op: "unmerge", streamId: loser.streamId }), "Not undone");
+    fail(await save(s.objects, ctx, { op: "unmerge", streamId: loser.streamId, priorClaims: u.priorClaims }), "Not undone");
     await s.setMergedInto(loser.streamId, null);
   }
 

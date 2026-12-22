@@ -1565,7 +1565,7 @@ export const runIcpImportJob = internalMutation({
       await ctx.db.patch(run._id, { steps, status: "waiting", resumeAt: at, leaseUntil: at });
       return true;
     }
-    const importJobId = await importIcpPeople(ctx, run.orgId, run.actsAs ?? actsAsOf(rule), run.icpKey, args);
+    const importJobId = await importIcpPeople(ctx, run.orgId, run.actsAs ?? actsAsOf(rule), run.icpKey, args, run.ruleId);
     return finishClaimedJob(ctx, run, index, { detail: args.review === "hold" ? "Started an import for review" : "Started an import", importJobId });
   },
 });

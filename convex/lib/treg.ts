@@ -68,6 +68,7 @@ export class TregRefusal extends Error {
   get temporary(): boolean {
     // Not `not_free`: that means a charge already happened despite the $0 ceiling,
     // so the cost guard failed and no call may be repeated.
+    if (this.code === "not_free") return false;
     return ["route_max_cost", "provider_capacity", "insufficient_balance", "rate_limited", "trial_allowance_reached", "platform_daily_cap_reached", "tag_budget_unavailable"].includes(this.code)
       || (this.status === 429 && this.code !== "tag_blocked");
   }
@@ -114,6 +115,7 @@ export function formatMeta(meta: TregMeta): string {
 
 /** treg errors that mean "do not retry, tell the caller": its own refusals, not a provider's. */
 const REFUSAL_CODES = new Set([
+  "not_free",
   "insufficient_balance",
   "route_max_cost",
   "tag_blocked",
@@ -182,6 +184,9 @@ export async function tregCall(opts: {
   const cost = res.headers.get("X-Treg-Cost-Micro");
   const costMicro = cost === null ? null : Number(cost);
   await opts.onResponse?.({ status: res.status, callId, costMicro });
+  if (opts.free && costMicro) {
+    throw new TregRefusal(res.status, "not_free", `treg charged ${costMicro} micro-USD for ${opts.endpoint}, which must be free`, callId);
+  }
   const text = await res.text();
   let body: unknown = text;
   try {
@@ -213,9 +218,6 @@ export async function tregCall(opts: {
   // The provider's own rate limit, relayed: a wait, not an answer.
   if (res.status === 429) {
     throw new TregRefusal(429, "rate_limited", `${opts.endpoint} is rate-limited`, callId, retryAtFrom(res, body));
-  }
-  if (opts.free && costMicro) {
-    throw new TregRefusal(res.status, "not_free", `treg charged ${costMicro} micro-USD for ${opts.endpoint}, which must be free`, callId);
   }
   return {
     status: res.status,

@@ -111,15 +111,19 @@ test("starts from won accounts, otherwise the first active ICP's fit-ranked acco
     runQuery: async () => ({ icpId: hasIcp ? "first" : null }),
     runMutation: async (_ref: unknown, args: { seeds: unknown; reason?: string }) => { saved.push(args); return "run"; },
   };
-  assert.equal(await handlers.start.handler(ctx, {}), "run");
+  assert.equal((await handlers.start.handler(ctx, {})).searchId, "run");
   won = false;
   await handlers.start.handler(ctx, {});
   hasIcp = false;
-  await handlers.start.handler(ctx, {});
+  const refused = (await handlers.start.handler(ctx, {})).refused;
   assert.deepEqual(JSON.parse(JSON.stringify(saved.map((r) => r.seeds))), [
     [{ name: "Winner", domain: "winner.com" }],
     [{ name: "Best fit", domain: "bestfit.com" }, { name: "Next fit", domain: "nextfit.com" }],
     [],
   ]);
-  assert.equal(typeof saved[2].reason, "string");
+  assert.equal(typeof refused, "string");
+  assert.equal(saved[2].reason, refused, "the caller hears why nothing was searched, not only the saved run");
+  // begin answers the search already running, so this caller has one too.
+  const joined = await handlers.start.handler({ ...ctx, runQuery: async (_ref: unknown, args: { runId?: string }) => (args.runId ? { status: "running" } : { icpId: null }) }, {});
+  assert.deepEqual({ ...joined }, { searchId: "run" });
 });

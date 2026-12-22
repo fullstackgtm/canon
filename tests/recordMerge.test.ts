@@ -7,7 +7,7 @@ import { writeParty, type PartyObject } from "../convex/lib/canon/partyLedger.ts
 import { applyEdgeCommand, type EdgeRow } from "../convex/lib/objects/associations.ts";
 import { project, type FoldState } from "../convex/lib/objects/fold.ts";
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
-import type { StoredEntry } from "../convex/lib/objects/write.ts";
+import { appendHistory, type StoredEntry } from "../convex/lib/objects/write.ts";
 
 const ORG = "org1";
 
@@ -138,10 +138,9 @@ test("a merge moves people, child companies, activities and deals to the survivo
     "account_parent:acc_child->acc_a",
     "activity_target:note_1->acc_a",
     "activity_target:note_1->acc_b",
-    "contact_account:con_1->acc_a*",
-    "contact_account:con_1->acc_b",
-    "contact_account:con_2->acc_a*",
-    "contact_account:con_2->acc_b",
+    "contact_account:con_1->acc_a",
+    "contact_account:con_1->acc_b*",
+    "contact_account:con_2->acc_b*",
   ]);
   assert.deepEqual(merged.deals, { deal_a: "acc_a", deal_b: "acc_a" });
   // The loser's values stay in the survivor's history, with their sources.
@@ -179,15 +178,29 @@ test("after a merge the loser's domain routes to the survivor, whose own domain 
   assert.equal(await ensureEntity(m.s.facts, { orgId: ORG, entityType: "account", projectionTable: "recordAccounts", projectionId: "csv:1:3", externalIds: accountExternalIds({ domain: "acme.io" }) }), sb);
 });
 
+test("an account domain without a page editor never blocks undo", async () => {
+  const m = memory();
+  const undo = await merge(m);
+  const streamId = undo.survivor.streamId;
+  const edit = (domain: string, now: number) => writeParty(m.s, {
+    orgId: ORG, object: "account", streamId, now, values: { domain }, source: { kind: "user", personal: true, userId: "u1" },
+  });
+  const restore = () => unmergeParties(m.s, { orgId: ORG, userId: "u1", now: 2_000, mergeId: "m1", undo });
+  assert.deepEqual((await edit("acme.io", 1500)).rejected, []);
+  assert.equal(m.view([streamId]).records[0].values.domain, "acme.io");
+  await restore();
+  assert.deepEqual(m.view([streamId, undo.losers[0].streamId]).records.map(r => r.values.domain), ["acme.io", "acme.io"]);
+});
+
 test("undo keeps a contact's companies as someone changed them after the merge, never with two primaries", async () => {
   const m = memory();
   await applyEdgeCommand(m.s.edges, user(10), { op: "link", fromId: "con_1", toId: "acc_b" });
   const undo = await merge(m);
-  // After the merge, con_1 is at acc_a (primary) and acc_b; then a person makes a third company its primary.
+  // The primary at acc_b shows at acc_a until a person makes a third company primary.
   await applyEdgeCommand(m.s.edges, user(1_500), { op: "link", fromId: "con_1", toId: "acc_c", primary: true });
   await unmergeParties(m.s, { orgId: ORG, userId: "u1", now: 2_000, mergeId: "m1", undo });
   const con1 = m.view([]).edges.filter((e) => e.startsWith("contact_account:con_1"));
-  assert.deepEqual(con1, ["contact_account:con_1->acc_a", "contact_account:con_1->acc_b", "contact_account:con_1->acc_c*"]);
+  assert.deepEqual(con1, ["contact_account:con_1->acc_b", "contact_account:con_1->acc_c*"]);
 });
 
 test("each field keeps its most recent value by default, but never an agent's over a person's, a CRM's or an import's", () => {
@@ -207,14 +220,34 @@ test("each field keeps its most recent value by default, but never an agent's ov
   ], "contact"), { emailStatus: "b" });
 });
 
+test("undo restores converted histories that already shared an email at the merge", async () => {
+  const m = memory();
+  const def = resolveObjectDef(STANDARD_OBJECTS.contact);
+  const records = ["con_a", "con_b"].map(recordId => ({ recordId, snapshot: { id: recordId, fullName: "Ada", updatedAt: 100 } }));
+  for (const { recordId } of records) {
+    const streamId = await ensureEntity(m.s.facts, { orgId: ORG, entityType: "contact", projectionTable: "recordContacts", projectionId: recordId, externalIds: contactExternalIds({ recordId }) });
+    await appendHistory(m.s.objects, { orgId: ORG, def, now: 100 }, streamId, Array.from({ length: recordId === "con_a" ? 1001 : 1 }, (_, i) => ({
+      streamId, version: i + 1, observedAt: 100, source: { kind: "import", ref: recordId }, actor: { kind: "integration", id: "import" },
+      body: { kind: "assert", status: "accepted", assertions: [{ fieldId: def.byApiName.get("email")!.fieldId, value: "ada@example.test" }] },
+    })));
+  }
+  const undo = await mergeParties(m.s, { orgId: ORG, object: "contact", userId: "u1", now: 1000, mergeId: "m",
+    survivor: records[0], losers: records.slice(1), picks: {}, seeds: [], activityIds: [] });
+  await unmergeParties(m.s, { orgId: ORG, userId: "u1", now: 2000, mergeId: "m", undo });
+  for (const { streamId } of [undo.survivor, ...undo.losers]) {
+    const row = project(def, (await m.s.objects.getHotRow(streamId))!);
+    assert.deepEqual([row.deletedAt, row.values.email], [null, "ada@example.test"]);
+  }
+});
+
 test("a merge that picks a person's emailStatus lands it over the survivor's, even one the record service's clock dated after the merge", async () => {
   const m = memory();
   const person = (recordId: string) => ensureEntity(m.s.facts, { orgId: ORG, entityType: "contact", projectionTable: "recordContacts", projectionId: recordId, externalIds: contactExternalIds({ recordId }) });
   const [a, b] = [await person("con_a"), await person("con_b")];
   // The survivor's status was copied from its register row, dated on the record service's clock, ahead of Convex's.
   await writeParty(m.s, { orgId: ORG, object: "contact", streamId: a, now: 40, values: { fullName: "Ada", emailStatus: "valid" }, source: { kind: "import", ref: "register:contact:con_a", actorId: "record-service", validFrom: 5_000 } });
-  await writeParty(m.s, { orgId: ORG, object: "contact", streamId: b, now: 50, values: { fullName: "Ada L.", emailStatus: "invalid" }, source: { kind: "user", userId: "u1", key: "k0" } });
-  await mergeParties(m.s, {
+  await writeParty(m.s, { orgId: ORG, object: "contact", streamId: b, now: 50, values: { fullName: "Ada L.", emailStatus: "invalid", email: "ada@example.test" }, source: { kind: "user", userId: "u1", key: "k0" } });
+  const undo = await mergeParties(m.s, {
     orgId: ORG, object: "contact", userId: "u1", now: 1_000, mergeId: "m2",
     survivor: { recordId: "con_a", snapshot: { id: "con_a", fullName: "Ada", updatedAt: 100 } },
     losers: [{ recordId: "con_b", snapshot: { id: "con_b", fullName: "Ada L.", updatedAt: 100 } }],
@@ -223,4 +256,32 @@ test("a merge that picks a person's emailStatus lands it over the survivor's, ev
   const def = resolveObjectDef(STANDARD_OBJECTS.contact);
   const state = (await m.s.objects.getHotRow(a))!;
   assert.equal(project(def, state).values.emailStatus, "invalid");
+
+  await writeParty(m.s, {
+    orgId: ORG, object: "contact", streamId: a, now: 5_500, values: { email: "ada@example.test", emailStatus: "valid" },
+    source: { kind: "enrichment", lookup: { provider: "test", callId: "auto" }, userId: "u1", automation: { ruleId: "rule", depth: 1 } },
+  });
+  assert.equal(project(def, (await m.s.objects.getHotRow(a))!).values.email ?? null, null);
+  assert.equal(project(def, (await m.s.objects.getHotRow(a))!).values.emailStatus, "invalid");
+  const found = await writeParty(m.s, {
+    orgId: ORG, object: "contact", streamId: a, now: 6_000, values: { email: "ada@example.test" },
+    source: { kind: "enrichment", personal: true, lookup: { provider: "test", callId: "lookup" }, userId: "u1" },
+  });
+  assert.deepEqual(found.rejected, []);
+  assert.equal(project(def, (await m.s.objects.getHotRow(a))!).values.email, "ada@example.test");
+  const restore = () => unmergeParties(m.s, { orgId: ORG, userId: "u1", now: 8_000, mergeId: "m2", undo });
+  await assert.rejects(restore());
+  delete undo.priorClaims; // A merge from before the snapshot included unique keys.
+  await assert.rejects(restore());
+  await writeParty(m.s, { orgId: ORG, object: "contact", streamId: a, now: 7_000, values: { email: null }, source: { kind: "user", userId: "u1" } });
+  await restore();
+});
+
+
+test("an integration acting as a user cannot take a merged alias", async () => {
+  const m = memory();
+  const undo = await merge(m);
+  const streamId = undo.survivor.streamId;
+  await writeParty(m.s, { orgId: ORG, object: "account", streamId, now: 1500, values: { domain: "acme.io" }, source: { kind: "user", userId: "u1", key: "module:run" } });
+  assert.equal(m.view([streamId]).records[0].values.domain, "acme.com");
 });

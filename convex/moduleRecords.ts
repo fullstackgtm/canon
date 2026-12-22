@@ -12,7 +12,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { clientFor, editRecord, requireCaller, waitForProjector } from "./records";
 import { EditConflictError } from "./lib/canon/partyLedger";
 import { chunked } from "../modules/kernel/calls.ts";
-import { judgeRow, MAX_PROPOSAL_ROWS, MAX_SKIPPED_NAMED, MODULE_RECORDS, type ProposalSetRow, type MeetingLogArgs, type TargetsSetArgs } from "../modules/kernel/proposals.ts";
+import { ALREADY_SET, judgeRow, judgeTarget, MAX_PROPOSAL_ROWS, MAX_SKIPPED_NAMED, MODULE_RECORDS, type ProposalSetRow, type MeetingLogArgs, type TargetsSetArgs } from "../modules/kernel/proposals.ts";
 import { canonicalMeetingArgs, meetingProposalRow, type AppliedOutcome, type RecordProposalArgs } from "./lib/modules/recordProposals";
 import type { Access } from "./lib/access";
 import { agentClientOf, requireUser } from "./lib";
@@ -27,7 +27,7 @@ type Result = { operationId: Id<"patchOperations">; status: "applied" | "failed"
 
 export const applyInternal = internalAction({
   args: { patchPlanId: v.id("patchPlans"), claimId: v.string() },
-  handler: async (ctx, args): Promise<{ applied: number; skipped: number; failed: number }> => {
+  handler: async (ctx, args): Promise<{ applied: number; skipped: number; unchanged: number; failed: number }> => {
     const approved = await ctx.runQuery(internal.moduleRecords.hostedRows, args);
     return applyRecordRows(ctx, await requireCaller(ctx), { ...args, ...approved });
   },
@@ -93,11 +93,13 @@ export const applyMeeting = internalMutation({
  * Each approved row written as `caller` (the person applying it, or the admin whose standing grant approved it), CAS on
  * its version; the per-row results and the outcome kept on the plan.
  */
-export async function applyRecordRows(ctx: ActionCtx, caller: { orgId: string; userId: string; access: Access }, args: { patchPlanId: Id<"patchPlans">; operations: unknown[]; args?: unknown; claimId?: string }): Promise<{ applied: number; skipped: number; failed: number }> {
+export async function applyRecordRows(ctx: ActionCtx, caller: { orgId: string; userId: string; access: Access }, args: { patchPlanId: Id<"patchPlans">; operations: unknown[]; args?: unknown; claimId?: string }): Promise<{ applied: number; skipped: number; unchanged: number; failed: number }> {
   const client = clientFor(ctx);
   const results: Result[] = [];
   const outcome: AppliedOutcome = { applied: 0, skipped: 0, failed: 0, skippedRows: [] };
   let unsettled = false;
+  // Of the skipped rows, those that already held the proposed value.
+  let unchanged = 0;
   for (const op of args.operations as Row[]) {
     const before = (op.beforeValue ?? {}) as { value?: string | null; version?: number; name?: string };
     const row: ProposalSetRow = { id: String(op.objectId), name: before.name ?? String(op.objectId), field: op.fieldOrAction, before: before.value ?? null, after: String(op.afterValue), version: Number(before.version) };
@@ -112,9 +114,10 @@ export async function applyRecordRows(ctx: ActionCtx, caller: { orgId: string; u
         // The year's plan, re-read: written only while it holds the total and version the proposal read.
         const proposed = ((args.args as { args?: TargetsSetArgs } | undefined)?.args ?? {}) as TargetsSetArgs;
         const now = await ctx.runQuery(internal.targets.planOf, { orgId: caller.orgId as Id<"organizations">, year: proposed.year });
-        const judged = judgeRow(row, now ? { version: now.updatedAt, value: String(now.total) } : row.version === 0 ? { version: 0, value: null } : null);
+        const judged = judgeTarget(row, proposed.months, now);
         if (judged.status === "conflict") {
           outcome.skipped++;
+          if (judged.why === ALREADY_SET) unchanged++;
           outcome.skippedRows.push({ id: row.id, name: row.name, why: judged.why });
           results.push({ operationId: op._id, status: "conflict", error: `${row.name}: ${judged.why}` });
           continue;
@@ -135,6 +138,7 @@ export async function applyRecordRows(ctx: ActionCtx, caller: { orgId: string; u
       const judged = judgeRow(row, account ? { version: account.updatedAt, value: account.ownerId ?? null } : null);
       if (judged.status === "conflict") {
         outcome.skipped++;
+        if (judged.why === ALREADY_SET) unchanged++;
         if (outcome.skippedRows.length < MAX_SKIPPED_NAMED) outcome.skippedRows.push({ id: row.id, name: row.name, why: judged.why });
         results.push({ operationId: op._id, status: "conflict", error: `${row.name}: ${judged.why}` });
         continue;
@@ -166,5 +170,5 @@ export async function applyRecordRows(ctx: ActionCtx, caller: { orgId: string; u
   // The projector writes each edit back to its account; wait once, so the accounts read next show them. The edits and
   // their results are committed: a wait that fails is logged, never reported as the plan failing.
   if (unsettled) await waitForProjector(ctx, client, caller.orgId).catch((e) => console.warn(`applyRecordRows: projector wait failed: ${e instanceof Error ? e.message.slice(0, 200) : e}`));
-  return { applied: outcome.applied, skipped: outcome.skipped, failed: outcome.failed };
+  return { applied: outcome.applied, skipped: outcome.skipped, unchanged, failed: outcome.failed };
 }

@@ -20,7 +20,7 @@ const ENTRIES = {
   deepline: /(?<!function )\bcreateDeeplineClient\(|\.findWorkEmail\(/,
   hostedEmail: /(?<!function )\b(findVerifiedWorkEmail|findWorkEmailViaTreg|findWorkEmailViaGetleads)\(/,
   hostedPhone: /(?<!function )\bfindPhoneViaTreg\(/,
-  peopleSearch: /(?<!function )\b(quickEnrichPage|quickEnrichTam|searchLeads|leadsforgeTam)\(/,
+  peopleSearch: /\b(quickEnrichPage|quickEnrichTam|searchLeads|leadsforgeTam|QUICKENRICH_SEARCH|LEADSFORGE_SEARCH)\b|["'`](quickenrich|leadsforge)\.people\.search["'`]/,
   companyLookup: /(?<!function )\b(companyNameFor|companiesNamed|domainForName|identifyCompanies|identifyCompanyDetails)\(/,
   unipile: /(?<!function )\bcreateUnipileClient\(/,
   telnyx: /(?<!function )\bcreateTelnyxClient\(/,
@@ -42,7 +42,7 @@ const LATER: Record<string, readonly Use[]> = { "convex/expleeActions.ts": ["peo
 const CENSUS: Record<string, Partial<Record<Entry, readonly Use[]>>> = {
   "convex/lib/providers/emailFind.ts": { deepline: ["email.find"], hostedEmail: ["email.find"] },
   "convex/lib/providers/phoneFind.ts": { hostedPhone: ["phone.find"] },
-  "convex/lib/providers/treg.ts": { treg: ["phone.find", "person.enrich", "company.enrich", "people.search"] },
+  "convex/lib/providers/treg.ts": { peopleSearch: ["people.search"], treg: ["phone.find", "person.enrich", "company.enrich", "people.search"] },
   "convex/lib/providers/meter.ts": { receipt: ["receipt"] },
   "convex/lib/providers/linkedin.ts": { unipile: ["linkedin.send", "linkedin.read"] },
   "convex/lib/emailFinder.ts": { treg: ["email.find", "email.verify"], hostedEmail: ["email.find"] },

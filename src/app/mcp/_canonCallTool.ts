@@ -13,6 +13,7 @@ import { allMethods, CORE_METHODS, CUSTOM, JOB_KINDS, callableMethodOf, methodAc
 import { AUTOMATION_OBJECTS } from "../../../modules/kernel/automation.ts";
 import { parseModuleMethod, parseModuleObject } from "../../../modules/kernel/objects.ts";
 import type { CanonTool } from "./_canonTools.ts";
+import { method } from "./_outcome.ts";
 
 /**
  * The dashboard function each method does the work of. The parity audit (scripts/fsgtm.ts interactionSurfaceAudit)
@@ -127,9 +128,10 @@ export const canonCallTool: CanonTool = {
     if (method && "apiSourceId" in method) return API_SOURCE_ACTION;
     return methodAction(method ?? { of: String(args.object), name: String(args.method) });
   },
+  refused: method,
   requiresApproval: (args) => {
-    const method = methodIn(args);
-    return method !== null && "ruleId" in method;
+    const found = methodIn(args);
+    return found !== null && "ruleId" in found;
   },
   run: async (convex, args) => {
     if (parseModuleObject(String(args.object))) {

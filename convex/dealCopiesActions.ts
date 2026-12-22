@@ -16,8 +16,8 @@ const RUN_MS = 4 * 60 * 1000;
 
 /** After a sync of either CRM: archive the HubSpot copies of Salesforce deals (dealCopies.ts). The opportunity ids are read from HubSpot each time, as it can tie a deal to another one. */
 export const archiveCopies = internalAction({
-  args: { orgId: v.id("organizations"), cursor: v.optional(v.string()) },
-  handler: async (ctx, { orgId, cursor }): Promise<null> => {
+  args: { orgId: v.id("organizations"), cursor: v.optional(v.string()), changed: v.optional(v.boolean()) },
+  handler: async (ctx, { orgId, cursor, changed }): Promise<null> => {
     const until = Date.now() + RUN_MS;
     const wakes = bulkWaker(ctx, orgId);
     let at: string | null = cursor ?? null;
@@ -30,7 +30,7 @@ export const archiveCopies = internalAction({
         const page: { connectedAt: number; deals: string[]; cursor: string | null } | null =
           await ctx.runQuery(internal.dealCopies.candidates, { orgId, cursor: at });
         // After a reconnect the client may read another portal; the new connection's own sync starts over.
-        if (!page || page.connectedAt !== (connectedAt ??= page.connectedAt)) return null;
+        if (!page || page.connectedAt !== (connectedAt ??= page.connectedAt)) { at = null; break; }
         if (page.deals.length) client ??= (await importClient(ctx, orgId)).client;
         const named = page.deals.length ? await client!.propertyOf("deals", page.deals, OPPORTUNITY_ID) : new Map<string, string>();
         tied += named.size;
@@ -45,7 +45,8 @@ export const archiveCopies = internalAction({
       await wakes.finish();
     }
     console.log(`deal copies: HubSpot ties ${tied} live deals to a Salesforce opportunity; archived ${archived} as copies`);
-    if (at) await ctx.scheduler.runAfter(0, internal.dealCopiesActions.archiveCopies, { orgId, cursor: at });
+    if (at) await ctx.scheduler.runAfter(0, internal.dealCopiesActions.archiveCopies, { orgId, cursor: at, changed: changed || archived > 0 });
+    else if (changed || archived) await ctx.scheduler.runAfter(0, internal.healthSnapshots.captureForOrg, { orgId });
     return null;
   },
 });

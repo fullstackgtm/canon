@@ -692,8 +692,10 @@ export const upsert = action({
         const added = await client.upsertAccounts(caller.orgId, { ...body, idempotencyKey: `${body.idempotencyKey}:company`, records: [newCompany], ...createOnly });
         const refused = added.rejected?.[0];
         if (refused) throw new UpsertRejected(refused.reason);
+        companyAdded = added.created !== 0 && !added.redirected;
+        if (!added.ids[0] || (!companyAdded && !await callerClient(ctx, caller).get(caller.orgId, added.ids[0])))
+          throw new UpsertRejected("Company must name a record you can see");
         for (const contact of contacts!) contact.accountId ??= added.ids[0];
-        companyAdded = true;
       }
       result = args.object === "contact"
         ? await client.upsertContacts(caller.orgId, { ...body, records: contacts! })

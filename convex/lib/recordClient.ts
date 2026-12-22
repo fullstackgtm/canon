@@ -1074,9 +1074,9 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
       if (body.createOnly && !atLeastVersion(await contractVersion(true), "1.64.0")) {
         throw new UpsertRejected("Create-only imports need a healthy record service 1.64.0 or newer.");
       }
-      return (await call<UpsertResponse>(`${w(ws)}/accounts/upsert`, ws, body))!;
+      return (await call<UpsertResponse>(`${w(ws)}/accounts/upsert`, ws, body.createOnly ? body : { ...body, followMerged: true }))!;
     },
-    upsertContacts: async (ws, body) => (await call<UpsertResponse>(`${w(ws)}/contacts/upsert`, ws, body))!,
+    upsertContacts: async (ws, body) => (await call<UpsertResponse>(`${w(ws)}/contacts/upsert`, ws, { ...body, followMerged: true }))!,
     edit: async (ws, body) => (await call<EditResponse>(`${w(ws)}/records/edit`, ws, body))!,
     countSegment: async (ws, filter) => (await call<{ total: number }>(`${w(ws)}/segments/count`, ws, { filter: withFilterFit(filter) }))!,
     rescore: async (ws, icp, version, gates) => (await call<{ rescored: number }>(`${w(ws)}/rescore`, ws, { icp, version, ...(gates ? { gates } : {}) }))!,

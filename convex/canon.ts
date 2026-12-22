@@ -952,6 +952,7 @@ export async function registerStream(ctx: QueryCtx, orgId: Id<"organizations">, 
 
 /** A person's edit of a register account or contact, as objects.ts writeParty hands it to saveRecordEditIn. */
 type RecordEditSave = {
+  personal?: boolean;
   orgId: Id<"organizations">; userId: Id<"users">; object: PartyObject; recordId: string; patch: RecordPatch;
   snapshot?: RecordAccountSnapshot | RecordContactSnapshot; idempotencyKey: string;
   /** The stream the register row is linked to (one register): the edit goes there, and the row's id becomes its identity. */
@@ -978,7 +979,7 @@ export async function saveRecordEditIn(ctx: MutationCtx, args: RecordEditSave) {
   const out = await writeRecordEdit(partyStores(ctx), {
     ...(args.expect ? { expect: args.expect } : {}), ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}),
     ...(args.evidence !== undefined ? { evidence: args.evidence } : {}), ...(streamId ? { streamId } : {}),
-    orgId: args.orgId, object: args.object, recordId: args.recordId, patch: args.patch, userId: args.userId, key: args.idempotencyKey,
+    orgId: args.orgId, object: args.object, recordId: args.recordId, patch: args.patch, userId: args.userId, key: args.idempotencyKey, personal: args.personal,
     now: Date.now(), ownership: await transactionOwnership(ctx, args.orgId), identitySeed: (entityId) => identitySeed(ctx, entityId as Id<"canonEntities">),
     ...(args.snapshot ? { snapshot: args.snapshot } : {}), ...(args.found ? { found: args.found } : {}), ...(args.automation ? { automation: args.automation } : {}),
   });

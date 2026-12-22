@@ -30,6 +30,7 @@ function workspace(rules: ObjectRule[] = [], file = "") {
     rolePermissions: [{ _id: "policy", orgId: "org", role: "manager", rules }],
   });
   let scheduled: unknown;
+  let closing: unknown;
   let background = false;
   const invoke = async (ref: unknown, args: unknown) => {
     const [, module, name] = String(ref).split(".");
@@ -39,7 +40,7 @@ function workspace(rules: ObjectRule[] = [], file = "") {
     db: { ...db, system: { get: async () => null } }, runQuery: invoke, runMutation: invoke,
     auth: { getUserIdentity: async () => background ? null : { subject: "caller", tokenIdentifier: "caller" } },
     storage: { get: async () => new Blob([file]), delete: async () => {} },
-    scheduler: { runAfter: async (_delay: number, _ref: unknown, args: unknown) => { scheduled = args; return "scheduled"; } },
+    scheduler: { runAfter: async (_delay: number, ref: unknown, args: unknown) => { if (String(ref).endsWith(".closeAbandoned")) closing = args; else scheduled = args; return "scheduled"; } },
     client: {
       mode: "http",
       getContact: async (_org: string, id: string) => {
@@ -72,7 +73,9 @@ function workspace(rules: ObjectRule[] = [], file = "") {
     background = false;
     return db.get(jobId);
   };
-  return { db, ctx, preview, run, register };
+  /** Runs the close scheduled when the import began to wait. */
+  const close = () => csv.closeAbandoned.handler(ctx, closing);
+  return { db, ctx, preview, run, register, close };
 }
 
 test("a planned company create that resolves to a ledger record requires edit before claiming the file identity", async () => {
@@ -1486,6 +1489,46 @@ test("a lost failure-page response never reopens committed CSV writes or duplica
   assert.equal(status.failuresIncomplete, true);
   assert.equal(db.rows("csvFailurePages").length, 1);
   assert.equal(status.nextPage, null);
+});
+
+test("an import whose action dies waiting for the record lists is finished, not interrupted, and never runs twice", async () => {
+  const { db, ctx, preview, run, close } = workspace([], "Email,Title\nnew@north.test,CEO\ninvalid,VP");
+  const plan = await preview("contact");
+  const identity = await ctx.auth.getUserIdentity();
+  const caller = { ...ctx, auth: { getUserIdentity: async () => identity } };
+  const job = () => db.rows("backgroundJobs")[0];
+  const read = async (args = {}) => {
+    const { status, sync, detail, error, failuresIncomplete } = await csv.job.handler(caller, { jobId: job()._id, ...args });
+    return { status, sync, error, failuresIncomplete, behind: /No need to import again.* 1 created/.test(detail) };
+  };
+  let dead: unknown;
+  // The scheduler lookup returns null, as it would once the action has died.
+  ctx.client.nudgeProjector = async (_org, heads) => {
+    const [byScheduler, waiting, stored] = [await read({ storageId: "file" }), await read(), structuredClone(job())];
+    await close();
+    const closed = await read();
+    await db.patch(stored._id, { ...stored });
+    const retry = await csv.enqueue.handler(caller, { object: "contact", mapping: plan.mapping, storageId: "file" });
+    dead = { byScheduler, waiting: [waiting.status, waiting.sync], closed, retry: retry.jobId === stored._id, stored: job().status, jobs: db.rows("backgroundJobs").length };
+    return heads;
+  };
+  // Nor does it depend on a progress update, on recording the wait at the first try, or on its own last word: the rows are
+  // saved, so none of them may leave a job that a retry would run again. The row failures are kept too.
+  const invoke = ctx.runMutation;
+  let waits = 0;
+  ctx.runMutation = async (ref, args) => {
+    if (String(ref).endsWith("backgroundJobs.update") && (args as { status?: string }).status) throw new Error("Outcome lost");
+    if (String(ref).endsWith(".waitForLists") && !waits++) throw new Error("Try again");
+    return invoke(ref, args);
+  };
+  await assert.rejects(run("contact", plan.mapping), /Outcome lost/);
+  const outcome = { status: "completed", sync: "failed", error: null, failuresIncomplete: true, behind: true };
+  assert.deepEqual(dead, { byScheduler: outcome, waiting: ["processing", "processing"], closed: outcome, retry: true, stored: "completed", jobs: 1 });
+  assert.deepEqual([job().csvFailuresIncomplete, db.rows("csvFailurePages").length, db.rows("csvUploads").length], [false, 1, 1]);
+  // An import that recorded its own outcome is left alone.
+  await db.patch(job()._id, { phases: [{ key: "sync", label: "Record lists", status: "completed" }] });
+  await close();
+  assert.deepEqual(job().phases, [{ key: "sync", label: "Record lists", status: "completed" }]);
 });
 
 test("a failed CSV import also records its outcome before publishing row failures", async () => {

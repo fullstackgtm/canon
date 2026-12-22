@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ask, type ToolCaller } from "../convex/lib/ask/askLoop.ts";
-import { argsHash, canonBridge, catalog, MAX_HELD, runHeld, type ClaimedCall } from "../src/lib/ask/canonBridge.ts";
-import { outcomeError } from "../src/app/mcp/_outcome.ts";
+import { argsHash, canonBridge, catalog, MAX_HELD, NotRun, runHeld, type ClaimedCall } from "../src/lib/ask/canonBridge.ts";
 
 const ready = () => {};
-import { canonTools, type CanonTool } from "../src/app/mcp/_canonTools.ts";
+import { answerOf, canonTools, type CanonTool } from "../src/app/mcp/_canonTools.ts";
 
 /** Ask Canon's /mcp bridge (docs/ask-canon.md, "Changing records"): writes run, dangerous calls are held and run once, only when approved. */
 function scripted(steps: Array<Record<string, unknown>>) {
@@ -105,10 +104,10 @@ test("arguments are checked with the tool's own schema, and tool help leads with
   assert.ok(catalog(canonTools).length < 16_000, "the catalog fits every step's prompt");
 });
 
-test("a call answered with a refusal is a failure, not a change, and an over-budget request leaves the approval unspent", async () => {
+test("a call answered with a refusal says why and may have applied, and an over-budget request leaves the approval unspent", async () => {
   const store = approvals();
   const args = { object: "task", streamId: "task_1", expectedVersion: 1 };
-  const conflict = async () => ({ status: "conflict", message: "the record changed" });
+  const conflict = async () => ({ status: "conflict", streamId: "task_1", version: 3, expectedVersion: 1 });
   const bridge = canonBridge(canonTools, { run: conflict, hold: async () => null });
   await bridge.tools[1].run({ tool: "canon_update_record", args: { object: "task", id: "task_1", values: { subject: "x" } } }, new Map());
   assert.match(bridge.changes()[0].error ?? "", /conflict/);
@@ -119,10 +118,10 @@ test("a call answered with a refusal is a failure, not a change, and an over-bud
   await assert.rejects(runHeld(canonTools, { ready: limited, claim: store.claim("held1"), finish: store.finish("held1"), run: conflict }), /Rate limited/);
   assert.equal(store.rows.get("held1")!.status, "approved", "still approved: a retry can run it");
   const done = await runHeld(canonTools, { ready, claim: store.claim("held1"), finish: store.finish("held1"), run: conflict });
-  assert.deepEqual([done.status, "error" in done && done.error], ["failed", "conflict: the record changed"]);
+  assert.deepEqual([done.status, "error" in done && done.error], ["unknown", "conflict: the record is at version 3"]);
 });
 
-test("a held call that throws once started may have applied, and refusals answered in other shapes count as not applied", async () => {
+test("a held call that throws once started, or a plan that failed part way, may have applied", async () => {
   const store = approvals();
   const args = { object: "task", streamId: "task_1" };
   await store.hold({ tool: "canon_delete_record", args, argsHash: argsHash(args) });
@@ -132,30 +131,71 @@ test("a held call that throws once started may have applied, and refusals answer
   const done = await runHeld(canonTools, { ready, claim: store.claim("held1"), finish: store.finish("held1"), run: threw });
   assert.equal(done.status, "unknown");
   // Nor did a plan that failed after two of its rows applied leave things as they were.
-  await store.hold({ tool: "canon_delete_record", args, argsHash: argsHash(args) });
+  const apply = { action: "apply_plan", args: { patchPlanId: "plan_1" } };
+  await store.hold({ tool: "canon_review", args: apply, argsHash: argsHash(apply) });
   store.decide("held2", true);
   const partly = await runHeld(canonTools, { ready, claim: store.claim("held2"), finish: store.finish("held2"), run: async () => ({ status: "failed", providerResult: { applied: 2, skipped: 0, failed: 1 } }) });
   assert.equal(partly.status, "unknown");
+  // The same when no approval was needed: the next turn is told a call did not run only when it never started. A refusal
+  // can follow a write: running an AI field may pause its agent, and drafting adds the people first.
+  const after = async (tool: string, action: string, run: () => Promise<unknown>) => {
+    const bridge = canonBridge(canonTools, { run, hold: async () => null });
+    await bridge.tools[1].run({ tool, args: { action, args: {} } }, new Map());
+    const [{ error, unknown }] = bridge.changes();
+    return [Boolean(error), unknown];
+  };
+  assert.deepEqual(await after("canon_deal_play", "first_touches", async () => ({ drafted: 0, error: "timed out" })), [true, true]);
+  assert.deepEqual(await after("canon_ai_fields", "run", async () => ({ runId: null, refused: "The agent is paused" })), [true, true]);
+  assert.deepEqual(await after("canon_ai_fields", "run", async () => { throw new NotRun("Changes are off here."); }), [true, undefined]);
+});
 
-  assert.match(outcomeError({ status: "invalid", errors: ["record not found"] }) ?? "", /invalid: record not found/);
-  assert.equal(outcomeError({ refused: "the approver left" }), "the approver left");
-  assert.equal(outcomeError({ status: "applied", version: 2 }), null);
-  assert.equal(outcomeError({ status: "rejected" }, "reject"), null, "a rejection the caller asked for succeeded");
-  const stale = { streamId: "s1", result: { status: "conflict" } };
-  assert.match(outcomeError({ results: [stale], unprocessed: [] }) ?? "", /no row applied: conflict/);
-  assert.equal(outcomeError({ results: [stale, { streamId: "s2", result: { status: "applied" } }], unprocessed: [] }), null);
-  assert.match(outcomeError([{ status: "invalid", errors: ["name is required"] }]) ?? "", /no row applied: invalid/);
-  assert.equal(outcomeError({ imported: 4, refused: 0 }), null, "a count of refused rows is not a refusal");
-  // Facts all refused (canonGate.propose), against a repeat of facts already proposed.
-  assert.match(outcomeError({ proposed: 0, unchanged: 0, rejected: [{ index: 0, reason: "not_owned" }] }) ?? "", /every row was rejected/);
-  assert.equal(outcomeError({ proposed: 0, unchanged: 1, rejected: [{ index: 0, reason: "not_owned" }] }), null);
-  // A method's own answer inside { status: "done" }: a spent limit, a miss that did run, and a refresh where every record failed.
-  assert.equal(outcomeError({ status: "done", value: { status: "limit_reached", message: "Daily limit reached" } }), "Daily limit reached");
-  assert.equal(outcomeError({ status: "done", value: { status: "not_found", email: null } }), null);
-  assert.match(outcomeError({ status: "done", value: { records: 2, applied: 0, unchanged: 0, skipped: 0, failed: 2, error: "HTTP 500" } }) ?? "", /2 failed, 0 skipped \(HTTP 500\)/);
-  // A patch plan: every row changed since it was proposed, and one that failed after some rows applied.
-  assert.match(outcomeError({ status: "applied", providerResult: { applied: 0, skipped: 3, failed: 0 } }) ?? "", /no row applied/);
-  assert.match(outcomeError({ status: "failed", error: "1 of 3 operations failed", providerResult: { applied: 2, skipped: 0, failed: 1 } }) ?? "", /2 already applied/);
+test("each write reads its own answer: what did nothing is refused with a reason, what ran is not", () => {
+  const refused = (name: string, args: Record<string, unknown>, answer: unknown) => answerOf(canonTools.find((t) => t.name === name)!, args, answer).refused;
+  const act = (name: string, action: string, answer: unknown) => refused(name, { action, args: {} }, answer);
+  const call = (value: unknown) => refused("canon_call", { object: "contact", method: "findEmail", id: "con_1" }, { status: "done", id: "con_1", value });
+  const did: unknown[] = [
+    refused("canon_update_record", { object: "deal" }, { status: "applied", version: 2 }),
+    // A record or a plan whose own state is rejected or failed is not a refused call.
+    act("canon_review", "decide_plan", { patchPlanId: "p", status: "rejected" }),
+    act("canon_prospect", "start_research", { runId: "r", status: "failed", deduplicated: true }),
+    act("canon_records", "update", { results: [{ result: { status: "conflict", version: 2 } }, { result: { status: "applied" } }], unprocessed: [] }),
+    refused("canon_propose_facts", {}, { proposed: 0, unchanged: 1, rejected: [{ index: 0, reason: "not_owned" }] }),
+    // Every row already held the value: the plan did what it was asked.
+    act("canon_review", "apply_plan", { status: "applied", providerResult: { applied: 0, skipped: 3, unchanged: 3, failed: 0 } }),
+    act("canon_icp", "suggest", "suggestion_1"),
+    call({ status: "not_found", email: null }),
+  ];
+  assert.deepEqual(did, did.map(() => null));
+  const not: Array<[string | null, RegExp]> = [
+    [refused("canon_create_deal", {}, { result: { status: "invalid", errors: [{ field: "name", message: "name is required" }] } }), /invalid: name is required/],
+    [act("canon_records", "archive", { results: [{ result: { status: "conflict", version: 2 } }], unprocessed: [] }), /no row applied: conflict/],
+    [refused("canon_upsert_accounts", {}, { upserted: 0, ids: [], rejected: [{ index: 0, reason: "bad domain" }] }), /no row applied: bad domain/],
+    [act("canon_review", "apply_plan", { status: "applied", alreadyApplied: true, providerResult: { applied: 0, skipped: 3, unchanged: 0, failed: 0 } }), /no row applied/],
+    [act("canon_review", "apply_plan", { status: "failed", error: "1 of 3 failed", providerResult: { applied: 2, skipped: 0, failed: 1 } }), /2 already applied/],
+    // Answers that read as success until their tool said otherwise.
+    [act("canon_icp", "suggest", null), /no suggestion started/],
+    [act("canon_tam", "start_job", { jobId: null }), /not set up/],
+    [act("canon_ai_fields", "run", { runId: null, refused: "No credits left" }), /No credits left/],
+    [act("canon_deal_play", "regenerate_state", { started: false, connected: false }), /connect ChatGPT/],
+    [act("canon_market_sources", "start", { searchId: "s1", refused: "Add accounts to an active ICP" }), /Add accounts/],
+    [act("canon_deal_play", "rank_prospects", { input: "", keys: [], note: "Jev ranking failed" }), /ranking failed/],
+    [act("canon_deal_play", "first_touches", { drafted: 0, error: "timed out" }), /timed out \(the people are on the deal.*only the drafts missing/],
+    [act("canon_deal_play", "check_now", { drafted: 1, error: "timed out" }), /its check ran and saved; 1 drafted, the rest missing/],
+    [act("canon_audiences", "push", { sent: 0, rejected: 1, unconfirmed: 1 }), /took 1 contacts without saying which/],
+    [act("canon_audiences", "push", { sent: 0, rejected: 2, unconfirmed: 0 }), /rejected all 2/],
+    // One row already so doesn't hide the one refused.
+    [act("canon_review", "apply_plan", { status: "applied", providerResult: { applied: 0, skipped: 2, unchanged: 1, failed: 0 } }), /0 failed, 1 skipped/],
+    [call({ connected: false }), /connect ChatGPT/],
+    [act("canon_deal_chat", "send", { status: "not_connected" }), /connect ChatGPT/],
+    [act("canon_market_investigations", "classify", { skipped: "no LLM available" }), /no LLM/],
+    [act("canon_signals", "check_now", false), /no check started/],
+    [call({ status: "limit_reached", message: "Daily limit reached" }), /Daily limit reached/],
+    [call({ records: 2, applied: 0, unchanged: 0, skipped: 2, failed: 0, skipReason: "Acme: amount not_owned" }), /not_owned/],
+  ];
+  for (const [why, says] of not) assert.match(why ?? "", says);
+  // A caller reads why, even where the function answered nothing.
+  assert.deepEqual(answerOf(canonTools.find((t) => t.name === "canon_signals")!, { action: "check_now" }, false).value,
+    { ok: false, refused: act("canon_signals", "check_now", false) });
 });
 
 test("a turn holds several dangerous calls up to the cap, changes nothing else meanwhile, and each runs on its own approval", async () => {

@@ -172,7 +172,7 @@ export const checkGap = internalAction({
     const jobId: Id<"backgroundJobs"> = await startPopulation(ctx, undefined, icp.orgId, [{ kind: "people", source: "quickenrich", query: q.quickenrich }], {
       title: `Fill ${icp.name}`,
       detail: `About ${decision.gap.toLocaleString("en-US")} companies in this ICP aren't in your CRM yet…`,
-    }, { stage: true });
+    }, { stage: true, icpKey: icp.key });
     await ctx.runMutation(internal.icpFills.record, { icpId: icp.key, orgId: icp.orgId, gapCheck: { ...base, market, tam, outcome: "filling", jobId } });
     return { market, tam, decision, jobId };
   },

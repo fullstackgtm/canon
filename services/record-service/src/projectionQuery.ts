@@ -392,7 +392,7 @@ async function listRegisterIn(
   let selection = dates.length ? `* REPLACE (${dates.join(", ")})` : "*";
   if (q.fieldIds) {
     const names = new Set(["id", "stream", "ledgerVersion", "updatedAt", "deletedAt", object === "account" ? "name" : "fullName"]);
-    if (object === "contact") names.add("accountId");
+    if (object === "contact") names.add("accountId").add("viaAccountId").add("viaTargetId");
     for (const col of listColumns(def).values()) {
       if (col.fieldId === null || !q.fieldIds.has(col.fieldId)) continue;
       const field = def.byFieldId.get(col.fieldId)!;

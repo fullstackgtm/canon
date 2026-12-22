@@ -394,7 +394,8 @@ export const runCapture = action({
         runId,
         status: "success",
         counts: { pages: result.entries.length, failed },
-        mapPatch: { lastCaptureAt: Date.now(), lastCaptureRunLabel: runLabel },
+        // Classify reads the last capture, so a run that read no page leaves the one before it in place.
+        ...(failed < result.entries.length ? { mapPatch: { lastCaptureAt: Date.now(), lastCaptureRunLabel: runLabel } } : {}),
       });
       return { runLabel, pages: result.entries.length, failed };
     } catch (error) {

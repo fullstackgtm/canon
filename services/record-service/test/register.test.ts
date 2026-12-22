@@ -28,7 +28,7 @@ describe("one register of accounts and contacts", () => {
   const provisioned = new Set<string>();
   const upsert = async (id: string, records: unknown[], key: string, extra: Record<string, unknown> = {}) => {
     if (!provisioned.has(id)) (provisioned.add(id), await ws(id).post("provision"));
-    return ws(id).post("accounts/upsert", { records, source: "pdl", idempotencyKey: key, ...extra });
+    return ws(id).post("accounts/upsert", { records, source: "pdl", idempotencyKey: key, followMerged: true, ...extra });
   };
   const listedVersion = async (id: string, accountId: string) =>
     (await ws(id).post("register/account/list", { filter: [{ field: "id", op: "eq", value: accountId }], limit: 1 })).json.rows[0].version;
@@ -82,6 +82,266 @@ describe("one register of accounts and contacts", () => {
     assert.equal((await account(w, id)).version, settled);
   });
 
+  for (const reversed of [false, true]) it("leaves every identity with its original row through import and undo, reversed=" + reversed, async () => {
+    const w = "owners-" + reversed;
+    const rows = ["a", "b"].map(name => ({ name, domain: name + ".example" }));
+    const [a, b] = (await upsert(w, rows, "seed")).json.ids;
+    const people = async (records: unknown[], idempotencyKey: string, followMerged = true) =>
+      (await ws(w).post("contacts/upsert", { records, source: "import", idempotencyKey, followMerged })).json;
+    const contacts = rows.map(r => ({ accountId: b, email: "person@" + r.domain, fullName: "Ada Lee" }));
+    const [x, y] = (await people(contacts, "seed")).ids;
+    const run = (query: string) => ctx.app.registry.with(w, (db) => db.write((conn) => conn.run(query), "exclusive"));
+    await run(`UPDATE accounts SET stream=id; UPDATE contacts SET stream=id;
+      UPDATE accounts SET deletedAt=1, mergedInto='${b}' WHERE id='${a}';
+      UPDATE contacts SET deletedAt=1, mergedInto='${y}' WHERE id='${x}'`);
+    const order = <T>(xs: T[]) => reversed ? [...xs].reverse() : xs;
+    const accounts = order(rows.map((r, i) => ({ ...r, sfId: "00100000000000" + (i+1) + "AAA" })));
+    const persons = order(contacts.map((r, i) => ({ ...r, sfId: "00300000000000" + (i+1) + "AAA", linkedinUrl: "https://linkedin.com/in/" + i })));
+    for (const merged of [true, false]) {
+      if (!merged) {
+        assert.deepEqual((await upsert(w, accounts, "importtrue")).json.landed, order([a,b]));
+        assert.deepEqual((await people(persons, "importtrue")).landed, order([x,y]));
+      }
+      const key = "import" + merged;
+      const companies = (await upsert(w, accounts, key, { followMerged: true })).json;
+      const imported = await people(persons, key);
+      assert.deepEqual([companies.rejected, imported.rejected], [[], []]);
+      assert.deepEqual([companies.merged, imported.merged], [1, 1]);
+      assert.deepEqual(companies.originals ?? companies.landed, order([a, b]));
+      assert.deepEqual(imported.originals ?? imported.landed, order([x, y]));
+      assert.deepEqual(companies.landed, merged ? [b,b] : order([a,b]));
+      assert.deepEqual(imported.landed, merged ? [y,y] : order([x,y]));
+      assert.equal((await account(w, b)).sfId, "001000000000002AAA");
+      assert.deepEqual(await sql(w, `SELECT sfId, linkedinUrl FROM contacts WHERE id='${y}'`), [{ sfId: "003000000000002AAA", linkedinUrl: null }]);
+      await run("UPDATE accounts SET mergedInto=NULL,deletedAt=NULL; UPDATE contacts SET mergedInto=NULL,deletedAt=NULL");
+    }
+  });
+
+  it("keeps old deployments on their own rows and matches archived people by name at a merged company", async () => {
+    const w = "compat";
+    const rows = ["a", "b"].map(name => ({ name, domain: name + ".example" }));
+    const [a,b] = (await upsert(w, rows, "seed")).json.ids;
+    const person = { fullName: "Ann", accountDomain: rows[0].domain };
+    const add = async (key: string, followMerged?: boolean) => (await ws(w).post("contacts/upsert", { source: "import", records: [person], idempotencyKey: key, followMerged })).json;
+    const [ann] = (await add("before")).ids;
+    await ctx.app.registry.with(w, db => db.write(c => c.run(`UPDATE contacts SET deletedAt = 1;
+      UPDATE accounts SET stream=id; UPDATE accounts SET deletedAt=1, mergedInto='${b}' WHERE id='${a}'`), "exclusive"));
+    assert.deepEqual((await add("archived", true)).ids, [ann]);
+    assert.deepEqual((await upsert(w, rows.slice(0,1), "legacy", { followMerged: undefined })).json.ids, [a]);
+  });
+
+  it("admits records created in this approval only, including repeats within a page", async () => {
+    const w = "approval";
+    const scope = { field: "ownerId", owners: ["u"], unowned: false };
+    const account = { name: "New", domain: "new.example" };
+    const accounts = (await upsert(w, [account, account], "a", { followMerged: true, accountScope: scope, approvalId: "first" })).json;
+    const person = { accountDomain: account.domain, fullName: "Ann" };
+    const add = async (approvalId: string) => (await ws(w).post("contacts/upsert", { source: "import", records: [person, person],
+      idempotencyKey: approvalId, accountScope: scope, contactScope: scope, followMerged: true, approvalId })).json;
+    const people = await add("first");
+    assert.deepEqual([accounts.created, people.created, accounts.rejected, people.rejected], [1, 1, [], []]);
+    assert.equal((await add("second")).rejected.length, 2);
+  });
+
+  it("refuses only the unresolved row, even for a cycle, and replays the original counts", async () => {
+    const w = "loop";
+    const records = Array.from({ length: 12 }, (_, i) => ({ domain: `site${i}.example`, name: "Company" }));
+    const ids = (await upsert(w, records, "seed")).json.ids;
+    await ctx.app.registry.with(w, db => db.write(conn => conn.run(`UPDATE accounts SET stream = domain, mergedInto =
+      CASE domain WHEN 'site11.example' THEN domain WHEN 'site10.example' THEN NULL
+        ELSE 'site'||(regexp_extract(domain, '[0-9]+')::INT+1)||'.example' END`), "exclusive"));
+    const res = (await upsert(w, [records[11], records[0]], "cycle")).json;
+    assert.deepEqual(res.ids, [ids[10]]);
+    assert.deepEqual(res.rejected.map((r: { index: number }) => r.index), [0]);
+    const replay = (await upsert(w, records, "seed")).json;
+    assert.deepEqual([replay.ids, replay.created, replay.upserted], [[ids[10]], 12, 12]);
+  });
+
+  for (const first of ["a", "b"]) it(`returns people through a merge chain when undoing ${first} first`, async () => {
+    const w = "chain-" + first;
+    const [a, b, c] = (await upsert(w, ["a", "b", "c"].map(name => ({ domain: name + ".example", name, industry: "Retail" })), "companies")).json.ids;
+    const add = async (email: string, accountId: string, key = email) => (await ws(w).post("contacts/upsert", {
+      source: "import", followMerged: true, idempotencyKey: key, records: [{ accountId, email, fullName: "Ann" }],
+    })).json.ids[0];
+    const ann = await add("ann@a.example", a);
+    const linked = await add("link@a.example", a);
+    const moved = await add("moved@a.example", a);
+    const legacy = await add("legacy@a.example", a);
+    const sa = streamAt("a-", 0), sb = streamAt("b-", 15), sc = streamAt("c-", 10);
+    const seed = (name: string, stream: string) => ledger.set(w, "account", stream, { name, domain: name + ".example", industry: "Retail" }, 1000);
+    seed("a", sa);
+    await nudge(w);
+    ledger.append(w, "account", sa, { kind: "lifecycle", op: "merge", into: sb }, 1100);
+    seed("b", sb);
+    const company = async (id: string) => (await sql(w, `SELECT accountId FROM contacts WHERE id = '${id}'`))[0].accountId;
+    assert.equal((await nudge(w)).status, 200);
+    assert.equal(await company(ann), b);
+    assert.equal((await changes(w)).filter(r => r.id === ann && r.op === "merge").length, 1);
+    const late = await add("late@a.example", a);
+    // A later merge seeds the original company even though the register displays its survivor.
+    const primary = (toId: string, value: boolean, at: number) => ledger.set(w, "association", "at-" + toId,
+      { association: "contact_account", fromId: late, toId, primary: value }, at, { kind: "user", ref: "user:u:merge:bc" });
+    primary(a, true, 1190);
+    ledger.set(w, "association", "edge", { association: "contact_account", fromId: linked, toId: a, primary: true }, 1150);
+    seed("c", sc);
+    ledger.append(w, "account", sb, { kind: "lifecycle", op: "merge", into: sc }, 1200);
+    await nudge(w);
+    await add("moved@a.example", c, "explicit");
+    // The previous service changes only accountId on an explicit move.
+    await ctx.app.registry.with(w, db => db.write(conn => conn.run(`UPDATE contacts SET accountId='${b}' WHERE id='${legacy}'`), "exclusive"));
+    const at = () => Promise.all([ann, linked, late, moved].map(company));
+    assert.deepEqual(await at(), [c, c, c, c]);
+    await ws(w).post("rescore", { icp: { industries: { retail: 30 } } });
+    for (const stream of first === "a" ? [sa, sb] : [sb, sa]) {
+      ledger.append(w, "account", stream, { kind: "lifecycle", op: "restore" }, 1300);
+      assert.equal((await nudge(w)).status, 200);
+      const expected = stream === sa || first === "a" ? a : b;
+      assert.deepEqual(await at(), [expected, expected, expected, c]);
+    }
+    assert.equal(await company(legacy), b);
+    assert.equal((await account(w, a)).fit, 30);
+    assert.equal((await sql(w, `SELECT count(*) n FROM field_history WHERE id = '${ann}' AND field = 'accountId'`))[0].n, first === "a" ? 3 : 4);
+  });
+
+  it("keeps each person's chosen company through generated merge, undo, import and move sequences", async () => {
+    const w = "link-property";
+    const names = ["one", "two", "three", "four", "five"];
+    const companies = names.map(name => ({ name, domain: name + ".example" }));
+    const ids: string[] = (await upsert(w, companies, "seed")).json.ids;
+    companies.forEach(row => ledger.set(w, "account", row.name, row, 100));
+    await nudge(w);
+    const parent = new Map<string, string>();
+    const home = new Map<string, string>();
+    const contact = new Map<string, string>();
+    const hidden = new Set<string>();
+    const worked = new Set<string>();
+    const survivor = (id: string): string => parent.has(id) ? survivor(parent.get(id)!) : id;
+    let seed = 1729;
+    const pick = (items: string[]) => items[(seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) % items.length];
+    let step = 0;
+    const check = async () => {
+      const rows = await sql(w, "SELECT email, accountId FROM contacts WHERE deletedAt IS NULL");
+      assert.equal(rows.length, home.size - hidden.size);
+      for (const row of rows) assert.equal(row.accountId, survivor(home.get(String(row.email))!), `step ${step}, ${row.email}`);
+    };
+    const change = async (from: string, into?: string) => {
+      if (into) parent.set(from, into);
+      else parent.delete(from);
+      ledger.append(w, "account", names[ids.indexOf(from)], into
+        ? { kind: "lifecycle", op: "merge", into: names[ids.indexOf(into)] }
+        : { kind: "lifecycle", op: "restore" }, 200 + ++step);
+      assert.equal((await nudge(w)).status, 200);
+    };
+    for (let i = 0; i < 72; i++) {
+      const roots = ids.filter(id => !parent.has(id));
+      const live = [...home.keys()].filter(email => !hidden.has(email));
+      const op = pick(["merge", "merge", "undo", "import", "move", "fill", "import", "edge", "archive", "person", "restore"]);
+      if (op === "merge" && roots.length > 1) {
+        const from = pick(roots);
+        await change(from, pick(roots.filter(id => id !== from)));
+      } else if (op === "undo" && parent.size) {
+        await change(pick([...parent.keys()]));
+      } else if (op === "edge" && live.length) {
+        const email = pick(live);
+        const toId = pick(ids);
+        const fromId = contact.get(email)!;
+        if (worked.has(email)) ledger.set(w, "association", "link-" + fromId + home.get(email),
+          { primary: false }, 200 + ++step);
+        ledger.set(w, "association", "link-" + fromId + toId, { association: "contact_account", fromId, toId, primary: true }, 200 + ++step);
+        worked.add(email);
+        home.set(email, toId);
+        await nudge(w);
+      } else if ((op === "person" || op === "archive") && live.length > 1) {
+        const email = pick(live);
+        const other = pick(live.filter(e => e !== email));
+        ledger.append(w, "contact", email, op === "archive" ? { kind: "lifecycle", op: "delete" }
+          : { kind: "lifecycle", op: "merge", into: other }, 200 + ++step);
+        hidden.add(email);
+        await nudge(w);
+      } else if (op === "restore" && hidden.size) {
+        const email = pick([...hidden]);
+        ledger.append(w, "contact", email, { kind: "lifecycle", op: "restore" }, 200 + ++step);
+        hidden.delete(email);
+        await nudge(w);
+      } else {
+        const email = live.length && (op === "move" || op === "fill") ? pick(live) : `p${i}@test.example`;
+        const accountId = pick(ids);
+        const fill = op === "fill" ? "missing" : "all";
+        const result = await ws(w).post("contacts/upsert", { source: "import", followMerged: true, idempotencyKey: "add" + ++step,
+          records: [{ email, accountId, fullName: email }], fill });
+        assert.deepEqual(result.json.rejected, []);
+        if (!contact.has(email)) {
+          contact.set(email, result.json.ids[0]);
+          ledger.set(w, "contact", email, { fullName: email, email }, 200 + ++step, {kind: "import", ref: "record:contact:" + result.json.ids[0]});
+          await nudge(w);
+        }
+        if (!worked.has(email) && (fill === "all" || !home.has(email))) home.set(email, accountId);
+      }
+      await check();
+    }
+    for (const email of hidden) ledger.append(w, "contact", email, { kind: "lifecycle", op: "restore" }, 200 + ++step);
+    hidden.clear();
+    await nudge(w);
+    await check();
+    while (parent.size) {
+      await change(pick([...parent.keys()]));
+      await check();
+    }
+  });
+
+  it("routes imports through merges without giving a reused mailbox to the survivor", async () => {
+    const w = "merged-import";
+    const sfId = "001000000000001AAA";
+    const personSf = "003000000000001AAA";
+    const old = { domain: "old.example", name: "Old", sfId };
+    const [a, b, c] = (await upsert(w, [old, { domain: "mid.example", name: "Mid" }, { domain: "live.example", name: "Live", sfId: "001000000000002AAA" }], "seed")).json.ids;
+    const people = async (records: unknown[], idempotencyKey: string) =>
+      (await ws(w).post("contacts/upsert", { records, source: "import", followMerged: true, idempotencyKey })).json;
+    const person = { accountId: c, fullName: "Eve Lee", email: "eve@old.example", sfId: personSf };
+    const [x, y] = (await people([person, { accountId: c, fullName: "Eve Lee", email: "eve@live.example" }], "people")).ids;
+    const run = (query: string) => ctx.app.registry.with(w, (db) => db.write((conn) => conn.run(query), "exclusive"));
+    await run(`UPDATE accounts SET stream = id, deletedAt = 1, mergedInto = CASE id WHEN '${a}' THEN '${b}' ELSE '${c}' END WHERE id <> '${c}';
+      UPDATE accounts SET stream = id WHERE id = '${c}';
+      UPDATE contacts SET stream = id;
+      UPDATE contacts SET deletedAt = 1, mergedInto = '${y}', additionalEmails = ['alias@old.example'], linkedinUrl = 'https://linkedin.com/in/eve' WHERE id = '${x}'`);
+    assert.deepEqual((await people([person], "people")).ids, [y]);
+    const scope = { field: "ownerId", owners: ["someone"], unowned: false };
+    const restricted = await upsert(w, [old], "scoped", { accountScope: scope });
+    assert.deepEqual([restricted.json.ids, restricted.json.rejected.length], [[], 1]);
+    const company = await upsert(w, [{ ...old, segmentIds: ["import"] }, { domain: old.domain, name: "Old" }], "update");
+    assert.deepEqual(company.json.ids, [c]);
+    assert.deepEqual((await account(w, c)).segmentIds, ["import"]);
+    assert.equal((await account(w, c)).domain, "live.example");
+    const batch = [
+      { ...person, status: "working" },
+      { fullName: "Eve Lee", accountDomain: old.domain, email: "alias@old.example" },
+      { fullName: "New Person", accountSfId: sfId },
+      { fullName: "Another Person", accountId: a },
+    ];
+    const landed = await people(batch, "batch");
+    assert.deepEqual([landed.ids[0], landed.upserted, landed.created, landed.rejected], [y, 3, 2, []]);
+    assert.deepEqual((await people(batch, "again")).ids, landed.ids);
+    assert.deepEqual(await sql(w, "SELECT DISTINCT accountId FROM contacts WHERE deletedAt IS NULL"), [{ accountId: c }]);
+    assert.deepEqual(await sql(w, `SELECT email, status, sfId FROM contacts WHERE id = '${y}'`), [{ email: "eve@live.example", status: "working", sfId: null }]);
+    const replacement = [{ ...person, fullName: "New Employee", sfId: "003000000000002AAA" }];
+    const fresh = await people(replacement, "new");
+    assert.deepEqual([fresh.created, fresh.ids, fresh.rejected.length], [0, [], 1]);
+    const profile = await people([{ ...replacement[0], email: undefined, linkedinUrl: "https://linkedin.com/in/eve" }], "profile");
+    assert.deepEqual([profile.created, profile.rejected.length], [0, 1]);
+    assert.deepEqual(landed.landed, [y, y, ...landed.ids.slice(1)]);
+    assert.deepEqual(await sql(w, `SELECT id FROM field_history WHERE id IN ('${a}', '${b}', '${x}')`), []);
+    const clash = await upsert(w, [{ ...old, name: "Different", sfId: "001000000000003AAA" }], "clash");
+    assert.deepEqual([clash.json.ids, clash.json.merged], [[c], 0]);
+    const match = await people([{ ...person, fullName: "EVE M. LEE", sfId: "003000000000003AAA" }], "matching");
+    assert.deepEqual([match.ids, match.merged], [[y], 0]);
+    assert.equal((await account(w, c)).sfId, "001000000000002AAA");
+    await run(`UPDATE accounts SET mergedInto = NULL WHERE id = '${a}'`);
+    assert.deepEqual((await upsert(w, [old], "deleted")).json.ids, [a]);
+    await run(`UPDATE contacts SET mergedInto = NULL WHERE id = '${x}'`);
+    assert.deepEqual((await people([{ ...person, accountId: a, status: "qualified" }], "deleted")).ids, [x]);
+    assert.deepEqual(await sql(w, `SELECT accountId, status, deletedAt FROM contacts WHERE id = '${x}'`), [{ accountId: a, status: "qualified", deletedAt: 1 }]);
+  });
+
   it("keeps a merge local: its picked values and its undo go to the outbox as op merge, and a merged row leaves the recycle bin (1.23.0)", async () => {
     const w = "r-merge";
     const up = await upsert(w, [{ domain: "keep.example", name: "Keep", industry: "Retail" }, { domain: "gone.example", name: "Gone", industry: "Software" }], "u1");
@@ -106,6 +366,15 @@ describe("one register of accounts and contacts", () => {
     assert.equal((await nudge(w)).status, 200);
     assert.equal((await sql(w, `SELECT industry FROM accounts WHERE id = '${keep}'`))[0].industry, "Retail");
     assert.deepEqual(await outOf(keep), ["merge", "merge"]);
+
+    ledger.set(w, "account", "s-keep", { domain: "gone.example" }, 1250);
+    ledger.set(w, "contact", "s-person", { fullName: "Pat Lee", email: "pat@unrelated.example" }, 1250);
+    assert.equal((await nudge(w)).status, 200);
+    assert.equal((await account(w, keep)).domain, "gone.example");
+    const fromId = contactIdFor("", { fullName: "Pat Lee", email: "pat@unrelated.example" });
+    ledger.set(w, "association", "late-link", { association: "contact_account", fromId, toId: gone, primary: true }, 1260);
+    assert.equal((await nudge(w)).status, 200);
+    assert.deepEqual(await sql(w, `SELECT accountId FROM contacts WHERE id = '${fromId}'`), [{ accountId: keep }]);
   });
 
   it("links a CRM stream to the unworked TAM row with its domain, and inserts a row for a company only the CRM knows", async () => {

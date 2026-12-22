@@ -116,6 +116,7 @@ export function refreshSelection(
       out.skipped += part.skipped;
       out.failed += part.failed;
       out.error ??= part.error;
+      out.skipReason ??= part.skipReason;
       out.failedIds.push(...part.failedIds);
     }
     return out;

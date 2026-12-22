@@ -39,7 +39,8 @@ export async function previewPush(provider: SequencerId, contacts: readonly Outb
   return { ...summary, toSend: summary.toSend - skippedSuppressed, skippedSuppressed };
 }
 
-export type PushResult = PushPreview & { sent: number; rejected: number };
+/** `unconfirmed`: contacts the provider said it added without naming them, in a batch it did not take whole. */
+export type PushResult = PushPreview & { sent: number; rejected: number; unconfirmed: number };
 
 export async function pushTo(opts: { provider: SequencerId; contacts: readonly OutboundContact[]; campaignId: string; client: SequencerClient; ports: PushPorts }): Promise<PushResult> {
   const { provider, campaignId, client, ports } = opts;
@@ -54,14 +55,17 @@ export async function pushTo(opts: { provider: SequencerId; contacts: readonly O
     ...plan.duplicates.map((c) => row(c, "skipped", "same email as another contact")),
     ...unfit.map((c) => row(c, "skipped", requires!.reason)),
   ]);
-  let sent = 0;
+  let sent = 0, unconfirmed = 0;
   const suppressedIds = new Set<string>();
   const recordBatch: OnBatch = async (batch, result) => {
     const created = new Set(result.created);
     // The provider named the leads it added: those are sent, the rest were skipped there. If it only gave counts,
     // an all-accepted batch is sent, and a mixed one records nothing, so the next push retries it (providers skip repeats).
     const known = created.size > 0 || result.uploaded === 0 || result.uploaded === batch.length;
-    if (!known) return;
+    if (!known) {
+      unconfirmed += result.uploaded;
+      return;
+    }
     const rows = batch.map((c) =>
       (created.size > 0 ? created.has(emailKey(c.email)) : result.uploaded === batch.length)
         ? row(c, "sent")
@@ -82,5 +86,5 @@ export async function pushTo(opts: { provider: SequencerId; contacts: readonly O
     const batch = await checkBatch(plan.send.slice(i, i + SEQUENCERS[provider].batchSize));
     if (batch.length) await client.addLeads(campaignId, batch, recordBatch, checkBatch);
   }
-  return { ...summary, toSend: summary.toSend - suppressedIds.size, skippedSuppressed: suppressedIds.size, sent, rejected: plan.send.length - suppressedIds.size - sent };
+  return { ...summary, toSend: summary.toSend - suppressedIds.size, skippedSuppressed: suppressedIds.size, sent, unconfirmed, rejected: plan.send.length - suppressedIds.size - sent - unconfirmed };
 }

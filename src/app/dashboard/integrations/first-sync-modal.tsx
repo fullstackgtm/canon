@@ -27,8 +27,8 @@ export function FirstSyncModal() {
   );
   const run = hasPriorFinishedRun === false ? candidate : undefined;
   const summary = useQuery(
-    api.opportunities.summaryForProvider,
-    run && (run.provider === "hubspot" || run.provider === "salesforce") ? { provider: run.provider } : "skip",
+    api.healthSnapshots.forSync,
+    run?.finishedAt ? { syncRunId: run._id } : "skip",
   );
   const storageKey = run ? `fsgtm:first-sync:${run.provider}:${run._id}` : null;
   const show = Boolean(
@@ -41,8 +41,6 @@ export function FirstSyncModal() {
 
   const displayName =
     run.provider === "hubspot" ? (workspace?.hubspot?.displayName ?? "HubSpot") : (workspace?.salesforce?.displayName ?? "Salesforce");
-  const openCount = summary?.totalOpen ?? 0;
-  const categoryCount = new Set((summary?.categories ?? []).map((item) => item.rule)).size;
   const failed = run.status === "error";
 
   function dismiss() {
@@ -81,16 +79,21 @@ export function FirstSyncModal() {
             </div>
           ) : summary === undefined ? (
             <div className="h-16 animate-pulse rounded-lg bg-muted" />
-          ) : openCount > 0 ? (
+          ) : summary && !summary.complete ? (
+            <p className="text-sm text-muted-foreground">{summary.message}</p>
+          ) : !summary ? (
+            <p className="text-sm text-muted-foreground">Sync complete. Health results are not available yet.</p>
+          ) : summary.findings > 0 ? (
             <div>
-              <div className="text-4xl font-bold">{openCount}</div>
+              <div className="text-4xl font-bold">{summary.findings}</div>
               <p className="mt-1 text-sm text-muted-foreground">
-                fix opportunities from {displayName} across {categoryCount} categories.
+                {summary.findings === 1 ? "issue" : "issues"} across {summary.categories} workspace {summary.categories === 1 ? "check" : "checks"}.
               </p>
             </div>
           ) : (
             <p className="text-sm text-muted-foreground">Sync complete. Your {displayName} accounts are ready to explore.</p>
           )}
+          {summary?.complete && summary.notes?.map(note => <p key={note} className="mt-2 text-sm text-muted-foreground">{note}</p>)}
         </div>
         <div className="mt-6 flex justify-end gap-3">
           <button onClick={dismiss} className="rounded-lg border border-border px-4 py-2 text-sm hover:bg-muted">Dismiss</button>

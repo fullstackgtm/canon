@@ -46,6 +46,7 @@ test("an agent can only stage a tested source at the confirmed price within its 
   const env = { CANON_SERVICE_JWT_ISSUER: "https://service.test", TREG_TOKEN: "fixture", TREG_PAID_CALLS: "on" };
   const files = loadConvex(["paidRuns.ts", "addRecords.ts", "backgroundJobs.ts", "staging.ts", "populateActions.ts"], {}, { process: { env } });
   const db = memoryDb({
+    organizations: [{ _id: "org" }],
     users: [{ _id: "u", clerkUserId: "caller", role: "custom", isActive: true, orgId: "org" }],
     orgRoles: [{ _id: "role", orgId: "org", key: "custom", capabilities: ["imports.run"] }],
     providerTests: [{ _id: "test", orgId: "other", provider: "icypeas", status: "done", acceptable: 3, startedAt: 1 }],
@@ -55,9 +56,15 @@ test("an agent can only stage a tested source at the confirmed price within its 
     if (file === "credits" && name === "balanceOf") return { spendableMicro: 1000 * MICRO };
     return files[file + ".ts"][name].handler(ctx, args);
   };
+  const tasks = new Map<string, unknown>();
   const ctx = {
     db, auth: { getUserIdentity: async () => ({ subject: "caller", issuer: env.CANON_SERVICE_JWT_ISSUER }) },
-    runQuery: invoke, runMutation: invoke, scheduler: { runAfter: async () => null },
+    runQuery: invoke, runMutation: invoke, scheduler: {
+      runAfter: async (_ms: number, _ref: unknown, args: { jobId: string; task?: unknown }) => {
+        if (args.task) tasks.set(args.jobId, args.task);
+      },
+      runAt: async () => null,
+    },
   };
   const runs = files["paidRuns.ts"];
   const start = (capCredits?: number, confirmedCreditsPerRecord?: number) =>
@@ -77,4 +84,24 @@ test("an agent can only stage a tested source at the confirmed price within its 
   assert.equal(db.rows("stagedRuns")[0].jobId, jobId);
   await db.insert("providerTests", { orgId: "org", provider: "icypeas", status: "done", acceptable: 0, startedAt: 2 });
   await assert.rejects(start(min, price), /test/);
+
+  const add = files["addRecords.ts"];
+  const { jobId: free } = await add.startMarket.handler(ctx, { market, persona });
+  const { jobId: accounts } = await add.startAccounts.handler(ctx, { text: "example.test", persona });
+  for (const id of [jobId, free, accounts]) assert.equal((await db.get(id))?.fillStarter, "u");
+  for (const id of [jobId, free]) {
+    await invoke("internal.populateActions.recordTask", {
+      jobId: id, task: tasks.get(id), taskId: "first", error: "http_503", people: 0, children: [],
+    });
+    await invoke("internal.populateActions.finishJob", { jobId: id });
+    const list = await add.recentFills.handler(ctx, {});
+    const recent = list.find((item: { jobId: string }) => item.jobId === id);
+    const { fill } = await files["staging.ts"].run.handler(ctx, { jobId: id });
+    assert.equal(fill.status, "failed");
+    assert.ok(fill.detail);
+    assert.equal(!!fill.retryAt, id === free);
+    assert.deepEqual([recent.status, recent.detail, recent.retryAt], [fill.status, fill.detail, fill.retryAt]);
+  }
+  await files["populateActions.ts"].stop.handler(ctx, { jobId: free });
+  assert.equal((await db.get(free))?.fillPlan, undefined);
 });

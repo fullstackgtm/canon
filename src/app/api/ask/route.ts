@@ -10,7 +10,7 @@ import { readBoundedJson } from "../../../lib/readBoundedJson.ts";
 import { serverSession } from "../../../lib/serverSession.ts";
 import { explainConvexError } from "../../../lib/convexErrorText.ts";
 import { serviceJwtConfig, signServiceJwt } from "../../../lib/canonServiceJwt.ts";
-import { canonBridge, runHeld, MAX_HELD, RUN_TOOL, type CanonRunner, type Change, type PendingCall } from "../../../lib/ask/canonBridge.ts";
+import { canonBridge, runHeld, MAX_HELD, NotRun, RUN_TOOL, type CanonRunner, type Change, type PendingCall } from "../../../lib/ask/canonBridge.ts";
 import { canonTools } from "../../mcp/_canonTools.ts";
 import { apiLimiter, limitsFrom, type RateKind } from "../v1/_rateLimit.ts";
 import { clientIp } from "../cli/_lib.ts";
@@ -138,12 +138,12 @@ export async function POST(request: Request): Promise<Response> {
       inTime();
     };
     const run: CanonRunner = async (tool, args) => {
-      if (!agent) return { refused: "Changes are off here." };
+      if (!agent) throw new NotRun("Changes are off here.");
       try {
         admit((tool.riskFor?.(args) ?? tool.risk) === "read" ? "read" : "write");
         await checkActionSession();
       } catch (error) {
-        return { refused: errorText(error) };
+        throw new NotRun(errorText(error));
       }
       return tool.run(agent, args, request);
     };

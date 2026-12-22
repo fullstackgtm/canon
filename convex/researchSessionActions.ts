@@ -118,7 +118,7 @@ export const run = internalAction({
         // The free source is QuickEnrich (Leadsforge is paid now); the pipeline
         // falls back to the PDL index if it fails.
         searchTam: tregToken
-          ? (icp) => peopleTam({
+          ? (icp) => peopleTam(ctx, {
               icp, meta: { customer: "anonymous", feature: "tam_preview" }, baseUrl: process.env.TREG_BASE_URL,
               countryName: (iso) => icpGeosToCountries([iso.toLowerCase()])[0],
             })

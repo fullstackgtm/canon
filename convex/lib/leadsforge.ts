@@ -228,10 +228,11 @@ export async function searchLeads(opts: {
     fetchImpl: opts.fetchImpl,
   });
   if (res.status !== 200) {
-    throw new Error(`Leadsforge search failed: HTTP ${res.status} ${JSON.stringify(res.body).slice(0, 200)}`);
+    throw new Error(`Leadsforge search failed: HTTP ${res.status}`);
   }
   const body = res.body as { leads?: Lead[]; cursor?: string | null } | null;
-  const leads = body?.leads ?? [];
+  if (!Array.isArray(body?.leads)) throw new Error("Missing search results");
+  const leads = body.leads;
   // A full page with a cursor means there is more than this search can return.
   return { leads, saturated: leads.length >= limit && Boolean(body?.cursor), callId: res.callId };
 }

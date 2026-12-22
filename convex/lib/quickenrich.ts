@@ -182,9 +182,10 @@ export async function quickEnrichPage(opts: {
     baseUrl: opts.baseUrl,
     fetchImpl: opts.fetchImpl,
   });
-  if (res.status !== 200) throw new Error(`QuickEnrich search failed: HTTP ${res.status} ${JSON.stringify(res.body).slice(0, 200)}`);
+  if (res.status !== 200) throw new Error(`QuickEnrich search failed: HTTP ${res.status}`);
   const body = res.body as { data?: QeRow[]; meta?: { next_cursor?: string | null; has_more?: boolean; total?: number } } | null;
-  const rows = body?.data ?? [];
+  if (!Array.isArray(body?.data)) throw new Error("Missing search results");
+  const rows = body.data;
   const next = body?.meta?.has_more && body.meta.next_cursor && rows.length ? body.meta.next_cursor : null;
   return { people: quickEnrichPeople(rows, opts.countryName), next, total: body?.meta?.total ?? null, rateRemaining: res.rateRemaining };
 }
@@ -209,6 +210,7 @@ export function splitQuickEnrich(q: QuickEnrichQuery): QuickEnrichQuery[] | null
 
 /** The pre-signup TAM from QuickEnrich (the fallback when Leadsforge is out): up to `pages` pages, distinct companies. */
 export async function quickEnrichTam(opts: {
+  page?: typeof quickEnrichPage;
   token: string;
   icp: Icp;
   meta: TregMeta;
@@ -221,7 +223,7 @@ export async function quickEnrichTam(opts: {
   const people: Person[] = [];
   let cursor: string | null = null;
   for (let i = 0; i < (opts.pages ?? 3); i++) {
-    const page = await quickEnrichPage({ ...opts, query, cursor });
+    const page = await (opts.page ?? quickEnrichPage)({ ...opts, query, cursor });
     people.push(...page.people);
     cursor = page.next;
     if (!cursor) break;

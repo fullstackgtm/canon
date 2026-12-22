@@ -1,3 +1,4 @@
+import { auditCoverage } from "./lib/workspaceAudit";
 import * as configLedger from "./lib/configLedger/validators";
 import { networkProfile } from "./lib/linkedin/networkValidators";
 import { authTables } from "@convex-dev/auth/server";
@@ -781,7 +782,10 @@ export default defineSchema({
   notifications: defineTable({
     orgId: v.id("organizations"),
     userId: v.id("users"),
-    source: v.object({ kind: v.literal("module"), moduleId: v.string(), collection: v.optional(v.string()), key: v.optional(v.string()) }),
+    source: v.union(
+      v.object({ kind: v.literal("module"), moduleId: v.string(), collection: v.optional(v.string()), key: v.optional(v.string()) }),
+      v.object({ kind: v.literal("fill"), jobId: v.id("backgroundJobs"), moduleId: v.optional(v.string()) }),
+    ),
     message: v.string(),
     // The line the bell shows above the message, and what kind of notice it is ("Dispute"): a module's `subject`, `badge`.
     subject: v.optional(v.string()),
@@ -1555,6 +1559,7 @@ export default defineSchema({
   })
     .index("by_orgId", ["orgId"])
     .index("by_integrationId", ["integrationId"])
+    .index("by_orgId_provider_status_startedAt", ["orgId", "provider", "status", "startedAt"])
     .index("by_orgId_provider_startedAt", ["orgId", "provider", "startedAt"])
     .index("by_status_and_provider_and_startedAt", ["status", "provider", "startedAt"]),
 
@@ -3881,11 +3886,21 @@ export default defineSchema({
     .index("by_orgId_status", ["orgId", "status"])
     .index("by_orgId_clientRunId", ["orgId", "clientRunId"]),
 
+  healthChecks: defineTable({
+    orgId: v.id("organizations"),
+    startedAt: v.optional(v.number()),
+    syncRunId: v.optional(v.id("integrationSyncRuns")),
+    attempt: v.number(),
+    job: v.optional(v.id("_scheduled_functions")),
+    again: v.boolean(),
+  }).index("by_orgId", ["orgId"]),
+
   // ── CRM health readings ──────────────────────────────────────
   // Periodic captures of the package's deterministic hygiene score, computed
   // in-app over synced rows (see convex/healthSnapshots.ts). One row per
   // capture; powers the Home health trend without requiring CLI runs.
   healthSnapshots: defineTable({
+    coverage: v.optional(auditCoverage),
     orgId: v.id("organizations"),
     at: v.number(),
     score: v.number(),
@@ -3914,7 +3929,9 @@ export default defineSchema({
     byRule: v.record(v.string(), v.number()),
     // What triggered this reading: "sync" | "manual".
     source: v.string(),
-  }).index("by_orgId_at", ["orgId", "at"]),
+  })
+    .index("by_orgId_at", ["orgId", "at"])
+    .index("by_orgId_source_at", ["orgId", "source", "at"]),
 
   crmOpportunities: defineTable({
     orgId: v.id("organizations"),
@@ -4183,6 +4200,7 @@ export default defineSchema({
     ),
     importError: v.optional(v.string()),
     importedAccounts: v.optional(v.number()),
+    signupAddedRecords: v.optional(v.boolean()),
     contactsSampledAt: v.optional(v.number()),
     contactsSampled: v.optional(v.number()),
     contactsNote: v.optional(v.string()),
@@ -5196,6 +5214,7 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index("by_orgId_projectionId", ["orgId", "projectionId"])
+    .index("by_orgId_mergedInto", ["orgId", "mergedInto"])
     .index("by_orgId_entityType", ["orgId", "entityType"])
     .index("by_orgId", ["orgId"]),
 
@@ -6297,9 +6316,26 @@ export default defineSchema({
     updatedAt: v.number(),
     completedAt: v.optional(v.number()),
     error: v.optional(v.string()),
+    fillErrors: v.optional(v.record(v.string(), v.object({ code: v.string(), message: v.string() }))),
+    fillKey: v.optional(v.string()),
+    fillStarter: v.optional(v.id("users")),
+    fillOrigin: v.optional(v.union(v.literal("icp"), v.literal("accounts"), v.literal("people"))),
+    fillFailedSince: v.optional(v.number()),
+    fillNotified: v.optional(v.boolean()),
+    fillPlan: v.optional(v.object({
+      roots: v.array(v.union(
+        v.object({ kind: v.literal("people"), source: v.literal("leadsforge"), query: v.any() }),
+        v.object({ kind: v.literal("people"), source: v.literal("quickenrich"), query: v.any(), transport: v.optional(v.literal("fake")), cursor: v.optional(v.union(v.string(), v.null())), left: v.optional(v.number()) }),
+      )),
+      staged: v.boolean(), sessionId: v.optional(v.id("researchSessions")),
+      starter: v.optional(v.id("users")), attempt: v.number(), retryAt: v.optional(v.number()),
+      icpKey: v.optional(v.string()), ruleId: v.optional(v.id("automationRules")), actsAs: v.optional(v.id("users")),
+      strategy: v.optional(v.boolean()), outcome: v.optional(v.string()),
+    })),
     // Running totals for jobs whose parts finish in parallel (e.g. sweep batches).
     counters: v.optional(v.record(v.string(), v.number())),
   }).index("by_orgId_and_startedAt", ["orgId", "startedAt"])
+    .index("by_orgId_and_fillKey", ["orgId", "fillKey"])
     .index("by_orgId_and_kind_and_status_and_startedAt", ["orgId", "kind", "status", "startedAt"]),
 
   // Column positions only. A failed import has no link receipts to preserve its list semantics.
@@ -6363,6 +6399,10 @@ export default defineSchema({
   // allowances are per vendor account, not per workspace, so a capacity
   // refusal or rate limit pauses that provider for everyone until it resets.
   providerPacing: defineTable({
+    freeBlocked: v.optional(v.boolean()),
+    fillHealth: v.optional(v.object({
+      failures: v.array(v.union(v.number(), v.object({ at: v.number(), search: v.string() }))), alertedAt: v.optional(v.number()), down: v.boolean(),
+    })),
     provider: v.string(),
     pausedUntil: v.number(),
     /** Consecutive pause episodes without a success; the guessed wait doubles with each. */

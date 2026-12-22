@@ -1,11 +1,12 @@
 import { ConvexError } from "convex/values";
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { memberInOrg } from "../lib";
 import { accessFor } from "../permissions";
-import { may, refuseLockedWrite, refuseNarrowed, type Access } from "./access";
+import { may, narrowsReads, refuseLockedWrite, refuseNarrowed, type Access } from "./access";
 import { can, refusal } from "./capabilities";
 import { cellDomain } from "./objects/csvImport";
+import { importOf } from "./csvImportJob";
 
 export async function requireImportAccess(ctx: QueryCtx, scope: { orgId: Id<"organizations">; userId: Id<"users"> }) {
   const actor = await memberInOrg(ctx, scope.userId, scope.orgId);
@@ -13,6 +14,26 @@ export async function requireImportAccess(ctx: QueryCtx, scope: { orgId: Id<"org
   const access = await accessFor(ctx, actor);
   refuseNarrowed(access, "a CSV import");
   return { actor, access };
+}
+
+export function canImportDeals(actor: { role: string; capabilities?: readonly string[] }, access: Access) {
+  return can(actor, "deals.write") && (may(access, "deal", "create") || may(access, "deal", "edit"));
+}
+
+function mayImport(actor: { role: string; capabilities?: readonly string[] }, access: Access, object?: string) {
+  return can(actor, "imports.run") && !access.preview && !narrowsReads(access) && (object !== "deal" || canImportDeals(actor, access));
+}
+
+export async function importPermissions(ctx: QueryCtx, user: Doc<"users"> | null, object?: string) {
+  if (!user || !mayImport(user, await accessFor(ctx, user), object)) return null;
+  return { canAddMembers: can(user, "members.manage"), canEditPipeline: can(user, "pipelines.edit") };
+}
+
+/** Which imports' details and errors this member may read: they quote the file's rows, so they need the right to import it. */
+export async function importReader(ctx: QueryCtx, user: Doc<"users"> | null): Promise<(job: Doc<"backgroundJobs">) => boolean> {
+  if (!user) return () => false;
+  const access = await accessFor(ctx, user);
+  return (job) => mayImport(user, access, importOf(job)?.object);
 }
 
 export function importWriteError(access: Access, object: string, op: "create" | "edit", fields: Iterable<string>): string | null {

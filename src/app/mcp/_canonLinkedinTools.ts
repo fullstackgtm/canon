@@ -1,6 +1,7 @@
 import { api } from "../../../convex/_generated/api.js";
 import type { CanonTool } from "./_canonTools.ts";
 import { a, dangerous, readAction, groupTool, m, q } from "./_canonJobTools.ts";
+import { ran } from "./_outcome.ts";
 
 export const canonLinkedinTools: CanonTool[] = [
   groupTool(
@@ -15,7 +16,7 @@ export const canonLinkedinTools: CanonTool[] = [
       pause: { ...m(api.linkedinCadences.setStatus, "{ cadenceId } -> check get"), fixed: { status: "paused" } },
       archive: { ...dangerous(m(api.linkedinCadences.setStatus, "{ cadenceId } -> ends enrollments, check get before retrying")), fixed: { status: "archived" } },
       preview_enroll: readAction(api.linkedinCadences.previewEnroll, "{ cadenceId, audienceId } -> enroll count and skips"),
-      enroll: dangerous(a(api.linkedinCadences.enroll, "{ cadenceId, audienceId, expectToEnroll: preview count } -> check get and preview_enroll before retrying")),
+      enroll: dangerous(a(api.linkedinCadences.enroll, "{ cadenceId, audienceId, expectToEnroll: preview count } -> check get and preview_enroll before retrying", ({ enrolled, skipped }) => (!enrolled && skipped ? `nobody was enrolled: all ${skipped} were skipped` : null))),
       stop_enrollment: m(api.linkedinCadences.stopEnrollment, "{ enrollmentId: _id from get } -> stops this person, check get"),
       list: q(api.linkedinCadences.list, "{} -> [{ _id, name, status, steps, sender, funnel: { enrolled, invited, pending, accepted, alreadyConnected, messaged, replied } | null, funnelTruncated }]"),
       get: q(api.linkedinCadences.get, "{ cadenceId } -> { name, status, steps, activeWithinDays, counts, funnel, queue, enrollments } | null"),
@@ -39,8 +40,8 @@ export const canonLinkedinTools: CanonTool[] = [
       mapNetwork: m(api.linkedinNetworkMap.start, "{ confirmedCap: number }. Confirm the current estimate in workspace credits; pull your connections and enrich under this cap. Enables monthly changed-headline refresh under the same cap."),
       recountNetwork: m(api.linkedinNetworkMap.recount, "{}. Refresh your stored network counts in the background; networkStatus shows counting until done."),
       cancelNetwork: m(api.linkedinNetworkMap.cancel, "{}. Cancel your network mapping and monthly refresh; the in-flight call settles first."),
-      forContact: a(api.linkedinWarmPaths.forContact, "{ contactId } -> { identifier, stored (the person's job history is stored), paths: [{ score, member, via, name, first: hop, second: hop }] } (each hop: the shared company, overlap months and both titles)"),
-      fetchHistory: a(api.linkedinWarmPaths.fetchHistory, "{ contactId } -> { message }. Fetches the person's job history from a paid provider and charges credits; needs edit access to the person."),
+      forContact: a(api.linkedinWarmPaths.forContact, "{ contactId } -> { identifier, stored (the person's job history is stored), paths: [{ score, member, via, name, first: hop, second: hop }] } (each hop: the shared company, overlap months and both titles)", ran),
+      fetchHistory: a(api.linkedinWarmPaths.fetchHistory, "{ contactId } -> { saved, message }. Fetches the person's job history from a paid provider and charges credits; needs edit access to the person.", ({ saved, message }) => (saved ? null : message)),
     },
   ),
 ];

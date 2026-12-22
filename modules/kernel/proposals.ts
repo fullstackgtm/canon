@@ -137,6 +137,8 @@ export type MeetingCreateRow = { kind: "meeting.create"; id: string; name: strin
 export type ProposalRow = ProposalSetRow | MeetingCreateRow;
 
 /** What applying one row found. */
+/** Why a row was skipped when the record already held what it proposed: nothing was left to do. */
+export const ALREADY_SET = "already set";
 export type RowOutcome = { status: "write" } | { status: "conflict"; why: string };
 
 /**
@@ -145,9 +147,19 @@ export type RowOutcome = { status: "write" } | { status: "conflict"; why: string
  */
 export function judgeRow(row: ProposalSetRow, now: { version: number; value: string | null } | null): RowOutcome {
   if (!now) return { status: "conflict", why: "gone, or not one you can see" };
-  if (now.value === row.after) return { status: "conflict", why: "already set" };
+  if (now.value === row.after) return { status: "conflict", why: ALREADY_SET };
   if (now.version !== row.version || now.value !== row.before) return { status: "conflict", why: "changed since it was proposed" };
   return { status: "write" };
+}
+
+/**
+ * Judge a year's target against its plan as it is now (null: no plan yet, which a proposal that read none expects). The
+ * same total with another monthly split is a change too, one the row's total can't show.
+ */
+export function judgeTarget(row: ProposalSetRow, months: readonly number[] | undefined, now: { updatedAt: number; total: number; months: { method: string; custom?: readonly number[] } } | null): RowOutcome {
+  const splitSet = !months || (now?.months.method === "custom" && JSON.stringify(now.months.custom) === JSON.stringify(months));
+  if (now && String(now.total) === row.after && !splitSet) return now.updatedAt === row.version && String(now.total) === row.before ? { status: "write" } : { status: "conflict", why: "changed since it was proposed" };
+  return judgeRow(row, now ? { version: now.updatedAt, value: String(now.total) } : row.version === 0 ? { version: 0, value: null } : null);
 }
 
 /**

@@ -11,6 +11,16 @@ import { api } from "../../../convex/_generated/api.js";
 import type { CanonTool } from "./_canonTools.ts";
 import { a, readAction, dangerous, groupTool, m, q } from "./_canonJobTools.ts";
 import { AUTOMATION_DOC } from "../../../modules/kernel/automation.ts";
+import { mayRefuse, ran, saved, type Refusal } from "./_outcome.ts";
+
+/** A website or CRM check of one company: nothing was read without a company and domain, or once the day's limit is spent. */
+const researched: Refusal<{ limitReached?: boolean } | null> = (out) =>
+  out === null ? "no company you can read, or it has no domain" : out.limitReached ? "today's limit for this check is spent" : null;
+/** Drafting that stopped at an error, after `done` was saved: only drafts can be missing. */
+const drafting = (done: string): Refusal<{ drafted: number; error: string | null }> => ({ drafted, error }) =>
+  (error ? `${error} (${done}; ${drafted ? `${drafted} drafted, the rest` : "only the drafts"} missing)` : null);
+/** A ranking answers its reason beside no keys: you cannot edit the deal, or Jev could not rank. */
+const ranked: Refusal<{ keys: readonly string[]; note: string | null }> = ({ keys, note }) => (keys.length ? null : note);
 
 const customizationTool = groupTool(
   "canon_customization",
@@ -21,7 +31,7 @@ const customizationTool = groupTool(
     describe: q(api.recipes.describe, "{ recipeId? } -> { id, version, title, author, dealPage (sections), schema (each setting's key, label, help, group, kind and limits), defaults, settings (in force), revision, evals: [{ name, description }], openProposals }"),
     get_settings: q(api.recipes.settings, "{ recipeId } -> { schema, defaults, settings, revision, revisions (latest 20 in force, each with a diff against its parent), proposals (open) }"),
     run_evals: readAction(api.recipes.runEvals, "{ recipeId?, changes: { <key>: value } (on top of the settings in force; {} runs them as they are) } -> { diff, evals: [{ name, ok, detail }] } (stores nothing)"),
-    propose: a(api.recipes.proposeSettings, "{ recipeId?, changes: { <key>: value }, note (required: what it changes and why, for the approver) } -> { revision, diff, evals, next } (runs the evals and stores a proposal for an admin or manager to approve)"),
+    propose: a(api.recipes.proposeSettings, "{ recipeId?, changes: { <key>: value }, note (required: what it changes and why, for the approver) } -> { revision, diff, evals, next } (runs the evals and stores a proposal for an admin or manager to approve)", ran),
     list_proposals: q(api.recipes.listProposals, "{ recipeId? } -> { proposals: [{ revision, status: open | approved | rejected, author, note, diff, evals, decision }] } (open ones, then recently decided)"),
     preview_install: readAction(api.recipes.previewInstall, "{ source: \"github:owner/repo[/path]@ref\" } or { markdown: \"<a customization.md>\" } -> { id, version, title, author, pinned: { sha, ... } | null, bundleHash, hasCode, parts: [{ play, from: prompt|builtin|code, name }], permissions, dealPage, schema, defaults, evals, installed } (reads the repo's customization.md, and dist/customization.js if it has code, at the commit the ref names, a private one through the workspace's GitHub connection, and runs its evals; a pasted customization.md previews the same way and can't be installed; installs nothing)"),
     github_connections: q(api.githubRecipes.connections, "{} -> { configured, connections: [{ installationId, account: { login, type }, connectedAt, connectedBy }] } (the GitHub accounts whose private repos the workspace installs from)"),
@@ -44,24 +54,24 @@ const automationsTool = groupTool(
     list: q(api.automations.list, "{} -> [{ id, name, object, trigger, conditions, actions, status: active | paused, pausedReason, actsAs, version, lastRun, nextSlotAt }] | null (not an admin)"),
     get: q(api.automations.get, "{ id } -> { ...the rule, sentence, versions: [{ id, version, parent, spec, note, status: proposed | approved | rejected | superseded, author, via, stale, decidedBy, decidedAt, reason, sentence }] } | null"),
     check: q(api.automations.check, `{ ruleId? (to change that rule), ${AUTOMATION_DOC} } -> { ok: true, sentence, note? (reach limits or unmapped Slack channels; show it with the sentence) } | { ok: false, problem } (stores nothing)`),
-    save: m(api.automations.save, `{ ruleId?, ${AUTOMATION_DOC}, note?, live?: boolean (default false) } -> { versionId, version, ruleId, status, sentence, notes } (live: true is dangerous)`),
-    propose: m(api.automations.propose, `{ ruleId?, ${AUTOMATION_DOC}, note? } (old name: save as draft)`),
-    publish: dangerous(m(api.automations.publish, "{ versionId }")),
+    save: m(api.automations.save, `{ ruleId?, ${AUTOMATION_DOC}, note?, live?: boolean (default false) } -> { versionId, version, ruleId, status, sentence, notes } (live: true is dangerous)`, ran),
+    propose: m(api.automations.propose, `{ ruleId?, ${AUTOMATION_DOC}, note? } (old name: save as draft)`, ran),
+    publish: dangerous(m(api.automations.publish, "{ versionId }", ran)),
     discard: m(api.automations.discard, "{ versionId, reason? }"),
     pause: { ...m(api.automations.setStatus, "{ id }"), fixed: { status: "paused" } },
     resume: { ...dangerous(m(api.automations.setStatus, "{ id }")), fixed: { status: "active" } },
     remove: dangerous(m(api.automations.remove, "{ id }")),
-    revert: dangerous(m(api.automations.revert, "{ id, version, parent }")),
+    revert: dangerous(m(api.automations.revert, "{ id, version, parent }", ran)),
     retry_run: m(api.automations.retryRun, "{ runId }"),
-    run_icp_now: dangerous(m(api.automations.runIcpNow, "{ ruleId }")),
-    set_icp_auto_import: dangerous(m(api.icpAutoImport.set, "{ icpKey, enabled }")),
+    run_icp_now: dangerous(m(api.automations.runIcpNow, "{ ruleId }", ({ count }) => (count ? null : "nothing started: no active ICP matches the rule, or its imports are still running"))),
+    set_icp_auto_import: dangerous(m(api.icpAutoImport.set, "{ icpKey, enabled }", ran)),
     history: q(api.automations.historyPage, "{ id, paginationOpts: { numItems, cursor } }"),
     version: q(api.automations.version, "{ versionId }"),
     proposals: q(api.automations.proposals, "{} -> { open: [{ id, ruleId, version, parent, spec, note, author, stale, sentence, current }], decided: [...] } | null"),
     runs: q(api.automations.runs, "{ ruleId } -> [{ id, streamId (null for an ICP run), icpKey (ICP runs), object, title, event, change, matched, status (waiting: a wait step holds it until resumeAt), resumeAt, reason, steps (each with its ref in the rule, and an if's branch: then | else, so the steps are the run's path, or importJobId for a started ICP fill), version, createdAt }] (latest 25; a record the rule's member can't see shows no title)"),
-    dry_run: a(api.automations.replay, "{ versionId } | { ruleId } | { object, trigger, conditions, actions? } -> { wouldRun, runs: [{ streamId, at, title, change, path: [{ ref, took: then | else }] (its way through the ifs) }] (first 50), skipped: [{ reason, count }], partial, through, scanned, since, until, notes } | { schedule: true } (replays the last 14 days of the object's history through the rule's trigger and conditions, as you see records; writes nothing and runs no action; on a draft it also keeps the summary for its publisher. A schedule has no history to replay: use matches_now)"),
-    run_on_record: dangerous(m(api.automations.runOnRecord, "{ ruleId (an active record rule whose trigger is manual), id (the record's id; a company's or person's record id) } -> { runId } | { refused } (refused: the admin who published it left, so the rule paused; otherwise runs it on that record as the admin who published it; only on a record you can edit, and only when it meets the rule's conditions; any member may)")),
-    import_routine: a(api.automationAgent.importRoutine, "{ title, occurrences, cadence: daily | weekly | monthly | irregular, tools: [tool names], samplePrompts: [what the person asked, redacted], source (e.g. claude-code, codex, chatgpt), goal? (one sentence: what the routine is for) } -> { ok: true, versionId, sentence, summary (which steps need judgment and stay with the agent), note, attempts, model } | { ok: false, problem, summary } (turns GTM work the person keeps asking you for into a draft rule, written on their own ChatGPT plan and checked; it stays a draft until an admin or their agent publishes it. Use it with a candidate from `fullstackgtm routines scan`, or describe a routine from this conversation's history yourself. Never include credentials or customer messages in samplePrompts)"),
+    dry_run: a(api.automations.replay, "{ versionId } | { ruleId } | { object, trigger, conditions, actions? } -> { wouldRun, runs: [{ streamId, at, title, change, path: [{ ref, took: then | else }] (its way through the ifs) }] (first 50), skipped: [{ reason, count }], partial, through, scanned, since, until, notes } | { schedule: true } (replays the last 14 days of the object's history through the rule's trigger and conditions, as you see records; writes nothing and runs no action; on a draft it also keeps the summary for its publisher. A schedule has no history to replay: use matches_now)", ran),
+    run_on_record: dangerous(m(api.automations.runOnRecord, "{ ruleId (an active record rule whose trigger is manual), id (the record's id; a company's or person's record id) } -> { runId } | { refused } (refused: the admin who published it left, so the rule paused; otherwise runs it on that record as the admin who published it; only on a record you can edit, and only when it meets the rule's conditions; any member may)", mayRefuse)),
+    import_routine: a(api.automationAgent.importRoutine, "{ title, occurrences, cadence: daily | weekly | monthly | irregular, tools: [tool names], samplePrompts: [what the person asked, redacted], source (e.g. claude-code, codex, chatgpt), goal? (one sentence: what the routine is for) } -> { ok: true, versionId, sentence, summary (which steps need judgment and stay with the agent), note, attempts, model } | { ok: false, problem, summary } (turns GTM work the person keeps asking you for into a draft rule, written on their own ChatGPT plan and checked; it stays a draft until an admin or their agent publishes it. Use it with a candidate from `fullstackgtm routines scan`, or describe a routine from this conversation's history yourself. Never include credentials or customer messages in samplePrompts)", (out) => (out.ok ? null : out.problem)),
     matches_now: readAction(api.automations.preview, "{ object, trigger, conditions } -> { total, rows: [{ streamId, title } | { icpKey, title }], nextSlotAt, capped } (the records or active ICPs the conditions match now, as you see them; for a schedule, as of its next run; writes nothing)"),
   },
 );
@@ -80,7 +90,7 @@ const relationTools: CanonTool[] = [
     "canon_market_sources",
     "Find directories, registries and company lists from up to ten workspace seed accounts. Won-deal accounts come first, otherwise the first active ICP's highest-fit accounts. This planning step costs the workspace no credits. Searches run only on dev and production. Source facts are public; seeds, verbatim quotes and exact search queries stay in this workspace. Browse-only catalog entries are never fetched. Read again while the run is running.",
     {
-      start: a(api.marketSources.start, "{} -> search run id (starts a background search, or saves a refused run with its reason)"),
+      start: a(api.marketSources.start, "{} -> { searchId, refused? } (starts a background search)", mayRefuse),
       read: readAction(api.marketSources.read, "{} -> { catalogVersion, catalog, run: { status, reason?, seeds, results: [{ sourceKey, seedDomain, quote, query }], calls, costMicro } | null, sources: [{ key, url, title, kind, listedCount?, filterable?, exportable?, seedHits, markets }] } (sources rank by distinct seedHits; seed evidence is limited to accounts you can currently read)"),
     },
   ),
@@ -90,8 +100,8 @@ const relationTools: CanonTool[] = [
     {
       maps: q(api.market.list, "{} -> competitor maps, use _id as mapId"),
       map: q(api.market.get, "{ mapId } -> check recent runs before retrying capture or classify"),
-      capture: dangerous(a(api.marketActions.runCapture, "{ mapId } -> fetch competitor pages, then classify")),
-      classify: dangerous(a(api.marketActions.runClassify, "{ mapId } -> classify captures with a model, then map")),
+      capture: dangerous(a(api.marketActions.runCapture, "{ mapId } -> fetch competitor pages, then classify", ({ pages, failed }) => (pages && pages === failed ? `none of the ${pages} pages could be read` : null))),
+      classify: dangerous(a(api.marketActions.runClassify, "{ mapId } -> classify captures with a model, then map", (out) => ("skipped" in out ? out.skipped : null))),
       plan: m(api.tamInvestigations.plan, "{ icpId?, capCredits? } -> investigationId (free planning; read until awaiting_start)"),
       start: m(api.tamInvestigations.start, "{ investigationId, capCredits? } -> investigationId (starts the reviewed plan, or continues paused_at_cap with a raised cap)"),
       read: q(api.tamInvestigations.read, "{ investigationId? } -> { canMap, run: null | { plan, estimateCredits, capCredits, spentCredits, counts, events, jobId, candidates (up to 100) } }; omit id for latest"),
@@ -104,7 +114,7 @@ const relationTools: CanonTool[] = [
       "Use get for saved website facts and research only when the member requests an external read. If facts are missing or stale, check canResearch and use the domain returned by get as expectedDomain. Poll get while reading is true. Facts include source pages for LinkedIn URL, social profiles, addresses, founding year (or the first Wayback capture), size clues (RDAP domain registration year, first seen on the web, location count, open roles grouped by field/technician, sales, engineering, operations or other, and physical operations with verbatim website sentences), role mailboxes, and up to 25 staff names with stated titles, source URLs and verbatim quotes. Size clues are evidence, never inferred headcount. recordSize carries only existing private CRM headcount with its record URL; no paid size provider is called. Public website facts are shared across workspaces; suppressed names are excluded. Staff comes only from the team page, or the homepage when no team page is found. staffModelStatus reports complete, skipped-no-key or failed for the additional model extraction. discoverySources contains source URLs and verbatim quotes from this workspace's approved market investigations. Complete reads can be refreshed after 90 days. After an unavailable read, retryAt gives the earliest retry time in epoch milliseconds.",
       {
         get: readAction(api.companyWebFacts.cachedForAccount, "{ accountId } -> { domain, reading, canResearch, retryAt?, facts: { status: \"ok\" | \"unreadable\" | \"error\", pages, linkedinUrl?, socials, addresses, founded?, locationCount?, openRoles?, domainRegistered?, roleFamilies?, physicalOperations?, emails, staff?, staffModelStatus?, fetchedAt } | null, recordSize?: { employees?, url }, discoverySources?: [{ kind, url, quote }] } | null (null: no readable company or no domain)"),
-        research: a(api.companyWebFacts.researchForAccount, "{ accountId, expectedDomain: domain from get } -> same as get, plus limitReached? (uses a daily website read. Sends the domain to the site, RDAP and sometimes the Wayback Machine. May read linked job boards and send public team or homepage text to a model via OpenRouter for staff extraction, which can incur charges.)"),
+        research: a(api.companyWebFacts.researchForAccount, "{ accountId, expectedDomain: domain from get } -> same as get, plus limitReached? (uses a daily website read. Sends the domain to the site, RDAP and sometimes the Wayback Machine. May read linked job boards and send public team or homepage text to a model via OpenRouter for staff extraction, which can incur charges.)", researched),
       },
     ),
     openWorldHint: true,
@@ -115,7 +125,7 @@ const relationTools: CanonTool[] = [
       "Use get for saved CRM signals and research only when the member requests an external check. If results are missing or stale, check canResearch and use the domain returned by get as expectedDomain. Each vendor has a verdict: confirmed (two independent clues, or a sign-in page that redirects to the company's own login), likely (one clue; a guessed sign-in address can belong to another company with the same name), none, or unknown (a lookup failed). Signals carry the DNS name or URL read and the verbatim record. Public results are shared across workspaces. A member can refresh them after 30 days, or one day after a failed lookup. retryAt gives the earliest retry time in epoch milliseconds.",
       {
         get: readAction(api.companySystems.cachedForAccount, "{ accountId } -> { domain, canResearch, retryAt?, systems: { probedAt, salesforce: { verdict, orgId?, signals }, hubspot: { verdict, portalId?, signals }, errors } | null, limitReached? } | null (null: no readable company or no domain)"),
-        research: a(api.companySystems.researchForAccount, "{ accountId, expectedDomain: domain from get } -> same as get (uses a daily CRM check. Sends the domain and Salesforce hostnames derived from the company name and domain to Cloudflare DNS. May visit the corresponding public Salesforce sign-in pages.)"),
+        research: a(api.companySystems.researchForAccount, "{ accountId, expectedDomain: domain from get } -> same as get (uses a daily CRM check. Sends the domain and Salesforce hostnames derived from the company name and domain to Cloudflare DNS. May visit the corresponding public Salesforce sign-in pages.)", researched),
       },
     ),
     openWorldHint: true,
@@ -126,22 +136,22 @@ const relationTools: CanonTool[] = [
     {
       list: readAction(api.dealPlays.list, "{} -> every play on a deal you see: health, window, coverage, engaged people, replies owed, next touch, ownerId, closeDate, lastTouch (date and channel, as of the keeper check), stateSummary (qualification completeness, stage label and mismatch, top open objection and risk, main issue, generatedAt). Restricted roles receive null stateSummary and lastTouch with stateHidden true."),
       get: readAction(api.dealPlays.get, "{ streamId } -> the control plane, including state (summary, stage read, cited qualification, concerns and coverage) and stateRun. Its actions are what the workspace's deal page customization offers a person at the deal's stage, in the page's order: each with its label, the method here that does the same (null when only a person can, such as sending from their Gmail), and the shows and enabled conditions the page checks"),
-      regenerate_state: a(api.dealStateActions.regenerate, "{ streamId } -> { started, connected } (regenerates the evidence-backed deal state on your ChatGPT plan; owner, manager or admin only; poll get stateRun)"),
+      regenerate_state: a(api.dealStateActions.regenerate, "{ streamId } -> { started, connected } (regenerates the evidence-backed deal state on your ChatGPT plan; owner, manager or admin only; poll get stateRun)", ({ started, connected }) => (started ? null : connected ? "a run for this deal is already going" : "connect ChatGPT under Integrations first")),
       dismiss_concern: a(api.dealPlays.dismissConcern, "{ streamId, key } (dismiss a saved deal-state objection or risk; dismissal survives later runs)"),
       set_brief: a(api.dealPlays.setBrief, "{ streamId, context?, whyNow?, alphaHypothesis?, alphaPitch?, windowLabel?, windowClosesOn?: \"YYYY-MM-DD\" } (\"\" clears a field)"),
-      add_items: a(api.dealPlayActions.addItems, "{ streamId, items: [{ kind, text, quote?, sourceUrl?, occurredOn?: \"YYYY-MM-DD\" }] } (at most 25) -> { added, verified, unverified }"),
+      add_items: a(api.dealPlayActions.addItems, "{ streamId, items: [{ kind, text, quote?, sourceUrl?, occurredOn?: \"YYYY-MM-DD\" }] } (at most 25) -> { added, verified, unverified }", ran),
       dismiss_item: a(api.dealPlays.dismissItem, "{ streamId, itemId }"),
       set_person: a(api.dealPlays.setPerson, "{ streamId, contactId, reportsTo?: contactId, persona?, angle?, confidence?: \"high\" | \"medium\" | \"low\" } (\"\" clears)"),
       save_step: a(api.dealPlays.saveStep, "{ streamId, stepId? (omit to add), title, channel, contactId? | role?, ownerUserId?, dueOn?: \"YYYY-MM-DD\", state?: \"planned\" | \"done\" | \"skipped\" }"),
       remove_step: dangerous(a(api.dealPlays.removeStep, "{ streamId, stepId }")),
       set_draft: a(api.dealPlays.setDraft, "{ streamId, stepId, contactId (who it is for), subject?, body } (the message for a step; \"\" body clears)"),
-      draft_step: a(api.dealPlayKeeper.draftStep, "{ streamId, stepId } (Canon drafts the step's message on your ChatGPT plan) -> { subject?, body }"),
-      first_touches: a(api.dealPlayKeeper.firstTouches, "{ streamId, contactIds: [contactId] } (Find the way in: puts each person on the deal, gives them a first-touch step and drafts it on your ChatGPT plan; at most 5; never sends) -> { drafted, error }"),
-      rank_prospects: a(api.dealPlays.rankProspects, "{ streamId } -> { keys: [\"c:contactId\"], note } (the deal's ICP buyers ranked best fit first by Jev; a saved ranking is reused until the buyers, evidence or brief change)"),
-      check_now: a(api.dealPlayKeeper.checkNow, "{ streamId } (run the keeper now: drafts the steps due in the next 3 days) -> { drafted, error }"),
-      queue_linkedin: dangerous(a(api.dealPlays.queueLinkedin, "{ streamId, stepId, senderAccountId (your LinkedIn sender) } (queues a LinkedIn step's draft on the play's cadence: invite, then the message)")),
-      research: a(api.dealPlayActions.research, "{ streamId } (Canon researches the account on your ChatGPT plan in the background, or without one on Canon's model for 1 credit if it finds anything; poll get's research.status)"),
-      research_people: a(api.dealPlayActions.researchPeople, "{ streamId, contactIds: [contactId] } (at most 25 of the deal's people: researches each one's primary goal and responsible systems as contact AI fields, then Jev's innovation-or-stability call and the new capability your product gives them; on your ChatGPT plan, or without one on Canon's model at 1 credit per answer found, in the background; poll get's peopleResearch.status, then prospects' center and capability) -> { note }"),
+      draft_step: a(api.dealPlayKeeper.draftStep, "{ streamId, stepId } (Canon drafts the step's message on your ChatGPT plan) -> { subject?, body }", ran),
+      first_touches: a(api.dealPlayKeeper.firstTouches, "{ streamId, contactIds: [contactId] } (Find the way in: puts each person on the deal, gives them a first-touch step and drafts it on your ChatGPT plan; at most 5; never sends) -> { drafted, error }", drafting("the people are on the deal with a first-touch step each")),
+      rank_prospects: a(api.dealPlays.rankProspects, "{ streamId } -> { keys: [\"c:contactId\"], note } (the deal's ICP buyers ranked best fit first by Jev; a saved ranking is reused until the buyers, evidence or brief change)", ranked),
+      check_now: a(api.dealPlayKeeper.checkNow, "{ streamId } (run the keeper now: drafts the steps due in the next 3 days) -> { drafted, error }", drafting("the keeper is on, and its check ran and saved")),
+      queue_linkedin: dangerous(a(api.dealPlays.queueLinkedin, "{ streamId, stepId, senderAccountId (your LinkedIn sender) } (queues a LinkedIn step's draft on the play's cadence: invite, then the message)", ran)),
+      research: a(api.dealPlayActions.research, "{ streamId } (Canon researches the account on your ChatGPT plan in the background, or without one on Canon's model for 1 credit if it finds anything; poll get's research.status)", ran),
+      research_people: a(api.dealPlayActions.researchPeople, "{ streamId, contactIds: [contactId] } (at most 25 of the deal's people: researches each one's primary goal and responsible systems as contact AI fields, then Jev's innovation-or-stability call and the new capability your product gives them; on your ChatGPT plan, or without one on Canon's model at 1 credit per answer found, in the background; poll get's peopleResearch.status, then prospects' center and capability) -> { note }", ran),
     },
   ),
   groupTool(
@@ -151,7 +161,7 @@ const relationTools: CanonTool[] = [
       list: q(api.dealChats.list, "{ streamId } -> { mine, shared }: the deal's saved chats you own and those shared with you"),
       get: q(api.dealChats.get, "{ chatId } -> the chat and its messages"),
       create: m(api.dealChats.create, "{ streamId, title } -> chatId (a new saved chat on the deal)"),
-      send: a(api.askCanon.send, "{ question, streamId, chatId? } -> { answer, sources } (answers on your ChatGPT plan with the deal's context; with chatId the turn is saved to that chat)"),
+      send: a(api.askCanon.send, "{ question, streamId, chatId? } -> { answer, sources } (answers on your ChatGPT plan with the deal's context; with chatId the turn is saved to that chat)", (out) => (out.status === "ok" ? null : out.status === "error" ? out.message : "connect ChatGPT under Integrations first")),
       share: m(api.dealChats.share, "{ chatId, userIds: [userId] } (owner only; the members must see the deal)"),
       remove: dangerous(m(api.dealChats.remove, "{ chatId } (owner only; deletes the chat and its messages)")),
     },
@@ -161,7 +171,7 @@ const relationTools: CanonTool[] = [
     "canon_activities",
     "Log a note, task, call or meeting about one or more records, and read a record's timeline.",
     {
-      log: a(api.activityTargets.logScoped, "{ object: \"note\" | \"task\" | \"call\" | \"meeting\", values: { <field apiName>: value }, targets: [{ object: \"account\" | \"contact\" | \"deal\", id }], idempotencyKey? } -> the write's result; the same idempotencyKey and args return the first result"),
+      log: a(api.activityTargets.logScoped, "{ object: \"note\" | \"task\" | \"call\" | \"meeting\", values: { <field apiName>: value }, targets: [{ object: \"account\" | \"contact\" | \"deal\", id }], idempotencyKey? } -> the write's result; the same idempotencyKey and args return the first result", saved),
       for_record: readAction(api.activityTargets.forRecord, "{ object: \"account\" | \"contact\" | \"deal\", id } -> { activities, projectedThrough }"),
       history: readAction(api.objects.historyScoped, "{ streamId, paginationOpts: { numItems, cursor: string | null } } -> a record's change history, newest first"),
     },

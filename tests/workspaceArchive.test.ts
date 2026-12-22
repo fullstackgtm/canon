@@ -120,11 +120,13 @@ test("an export holds one workspace's rows, none of another's, and nothing from 
   process.env.RECORD_SERVICE_TOKEN = "t";
   try {
     const db = seedTwoWorkspaces();
+    await db.patch("healthChecks:a", { job: "waiting-retry", attempt: 1, again: false });
     const { key } = await T.createExportKey.handler(ctxFor(db, identityOf("clerk_admina")), {});
     const sink = memorySink();
     const manifest = await exportWorkspace(transport(db, key), sink);
     const rows = rowsIn(sink.files);
     assert.deepEqual(rows.filter((r) => /:b"|organizations:b|users:adminb|users:repb|acc_organizations:b/.test(r.line)).map((r) => r.section), [], "rows of workspace B");
+    assert.equal(rows.some(r => r.line.includes("waiting-retry")), false);
     const kept = new Set(rows.map((r) => r.section));
     const leaked = Object.keys(tables).filter((t) => !exported(entryOf(t)) && kept.has(t));
     assert.deepEqual(leaked, [], "sections of tables the registry keeps out");

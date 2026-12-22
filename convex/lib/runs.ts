@@ -1,7 +1,10 @@
 import { ConvexError } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
+import { memberInOrg } from "../lib";
 import { narrowsReads, type Access } from "./access";
+import { importReader } from "./csvImportAccess";
+import { abandonedOutcome, importAbandoned, importOf, JOB_STALL_MS } from "./csvImportJob";
 import { researchRecords } from "./research/runVisibility";
 
 export type LiveProgress = {
@@ -31,24 +34,32 @@ export type RunItem = {
   progress?: LiveProgress;
   phases?: JobPhase[];
   stoppable?: boolean;
+  retryAt?: number;
 };
 
 export function crmSyncHref(provider: string) {
   return provider === "hubspot" || provider === "salesforce" || provider === "granola" ? `/dashboard/integrations/${provider}` : "/dashboard/integrations";
 }
 
-const JOB_STALL_MS = 10 * 60 * 1000;
+type Job = Doc<"backgroundJobs">;
 
 /** A member's own job (reading their inbox) is theirs alone; every other job is the workspace's. */
 export const jobShownTo = (job: Pick<Doc<"backgroundJobs">, "userId">, userId: Id<"users">) => !job.userId || job.userId === userId;
 /** Population jobs: the ones the fill capacity checks count (other kinds are reads, not fills). */
 export const isFillJob = (job: Pick<Doc<"backgroundJobs">, "kind">) => job.kind === "contact_sweep";
 
-export function jobEntry(job: Doc<"backgroundJobs">, now: number): { detail?: string; status: JobPhase["status"]; phases: JobPhase[] } {
+/** `mayRead` says which imports the caller may read the row values of (importReader); without it, none. */
+export function jobEntry(job: Job, now: number, mayRead?: (job: Job) => boolean): { detail?: string; status: JobPhase["status"]; phases: JobPhase[] } {
+  const withheld = importOf(job) !== null && !mayRead?.(job);
+  if (importAbandoned(job, now)) {
+    const outcome = abandonedOutcome(job);
+    return withheld ? { ...outcome, detail: undefined } : outcome;
+  }
+  const detail = withheld ? undefined : job.detail;
   const waiting = (job.counters?.waitingUntil ?? 0) > now;
   const stalled = job.status === "processing" && !waiting && now - job.updatedAt > JOB_STALL_MS;
   return {
-    detail: stalled ? `Stalled: no progress for ${Math.round((now - job.updatedAt) / 60_000)} min. ${job.detail ?? ""}`.trim() : job.detail,
+    detail: stalled ? `Stalled: no progress for ${Math.round((now - job.updatedAt) / 60_000)} min. ${detail ?? ""}`.trim() : detail,
     status: stalled ? "failed" : job.status,
     phases: job.phases.map((p) => (stalled && p.status === "processing" ? { ...p, status: "failed" as const } : p)),
   };
@@ -129,21 +140,22 @@ export function auditItem(row: Doc<"operationAuditLog">): RunItem {
 
 export function healthItem(reading: Doc<"healthSnapshots">): RunItem {
   return {
-    id: reading._id, kind: "health", title: "health check", detail: reading.source, status: "success", at: reading.at,
-    counts: { score: reading.score, findings: reading.findings }, href: "/dashboard",
+    id: reading._id, kind: "health", title: "health check", detail: [reading.source, ...(reading.coverage?.notes ?? [])].join(" "), status: reading.coverage?.complete === false ? "partial" : "success", at: reading.at,
+    counts: reading.coverage?.complete === false ? { skippedChecks: reading.coverage.skippedRules.length } : { score: reading.score, findings: reading.findings }, href: "/dashboard",
   };
 }
 
-export function jobItem(job: Doc<"backgroundJobs">, now: number): RunItem {
-  const entry = jobEntry(job, now);
+export function jobItem(job: Job, now: number, mayRead?: (job: Job) => boolean): RunItem {
+  const entry = jobEntry(job, now, mayRead);
   const c = job.counters ?? {};
   return {
     id: job._id, kind: "records", title: job.title, detail: entry.detail,
     status: entry.status === "completed" ? "success" : entry.status === "failed" ? "failed" : "in_progress",
     at: job.startedAt, durationMs: job.completedAt ? job.completedAt - job.startedAt : undefined,
     counts: job.kind === "contact_sweep" ? { people: c.people ?? 0, calls: c.tasks ?? 0, ...(c.names ? { companyNames: c.names } : {}) } : { read: c.read ?? 0 },
-    error: job.error, href: job.href, startedAt: job.startedAt, phases: entry.phases,
-    stoppable: job.status === "processing" && c.pending !== undefined && !c.stopped,
+    error: importOf(job) && !mayRead?.(job) ? undefined : job.error, href: job.href, startedAt: job.startedAt, phases: entry.phases,
+    retryAt: job.fillPlan?.retryAt,
+    stoppable: !!job.fillPlan?.retryAt || (job.status === "processing" && c.pending !== undefined && !c.stopped),
   };
 }
 
@@ -175,7 +187,7 @@ const refuse = (message: string): never => { throw new ConvexError(message); };
  * Run history from `since` to `until` (ms), newest first, excluding quiet CLI successes and duplicate retained output.
  * Refuses when a ledger or the combined history exceeds `limit`, so a reader never computes on part of a range.
  */
-export async function runsBetween(ctx: QueryCtx, orgId: Id<"organizations">, since: number, until: number, limit: number, now: number): Promise<RunItem[]> {
+export async function runsBetween(ctx: QueryCtx, orgId: Id<"organizations">, since: number, until: number, limit: number, now: number, mayRead?: (job: Job) => boolean): Promise<RunItem[]> {
   const over = (what: string): never => refuse(`There are more than ${limit} ${what} in this range; pick a shorter one.`);
   const take = async <T>(what: string, rows: Promise<T[]>) => {
     const list = await rows;
@@ -201,7 +213,7 @@ export async function runsBetween(ctx: QueryCtx, orgId: Id<"organizations">, sin
     const item = artifactItem(a);
     if (item) items.push(item);
   }
-  items.push(...syncs.map(syncItem), ...audits.map(auditItem), ...health.map(healthItem), ...jobs.filter((j) => !j.userId).map((j) => jobItem(j, now)));
+  items.push(...syncs.map(syncItem), ...audits.map(auditItem), ...health.map(healthItem), ...jobs.filter((j) => !j.userId).map((j) => jobItem(j, now, mayRead)));
   items.push(...await Promise.all(research.map((run) => researchItem(ctx, run))));
   const inRange = items.filter((r) => r.at >= since && r.at <= until);
   if (inRange.length > limit) over("runs");
@@ -244,7 +256,10 @@ export async function runsRead(ctx: QueryCtx, orgId: Id<"organizations">, access
       const ms = typeof x === "string" && /^\d{4}-\d{2}-\d{2}$/.test(x) ? Date.parse(`${x}T00:00:00Z`) : NaN;
       return Number.isNaN(ms) ? refuse("runs.between takes from and to as dates, YYYY-MM-DD.") : end ? ms + 86_400_000 - 1 : ms;
     };
-    return (await runsBetween(ctx, orgId, day(args.from, false), day(args.to, true), limit, Date.now())).map((r) => out(r));
+    // A module's own schedule reads as nobody, so it gets no import's row values.
+    const userId = ctx.db.normalizeId("users", access.userId);
+    const mayRead = access.preview || !userId ? undefined : await importReader(ctx, await memberInOrg(ctx, userId, orgId));
+    return (await runsBetween(ctx, orgId, day(args.from, false), day(args.to, true), limit, Date.now(), mayRead)).map((r) => out(r));
   }
   if (read === "runs.cli") {
     if (typeof args.run !== "string") return refuse("runs.cli needs run, a CLI run's id.");

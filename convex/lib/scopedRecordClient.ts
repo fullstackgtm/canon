@@ -148,7 +148,7 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
     if (object === "account" && fields.has("annualRevenue")) fields.add("revenue");
     return fields;
   };
-  const stripRow = <R extends { values: Record<string, unknown>; accountId?: string }>(object: string, row: R): R => {
+  const stripRow = <R extends { values: Record<string, unknown>; accountId?: string; viaAccountId?: string }>(object: string, row: R): R => {
     const h = hidden(object);
     if (object === "contact" && needsCompany) {
       if (!companyFields.includes("fit") || row.values.accountFit === null) h.add("accountFit");
@@ -156,7 +156,7 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
     }
     if (!h.size) return row;
     const out = { ...row, ...(object === "lineItem" && h.has("name") ? { title: "" } : {}), values: Object.fromEntries(Object.entries(row.values).filter(([k]) => !h.has(k))) };
-    if (object === "contact" && h.has("accountId")) delete out.accountId;
+    if (object === "contact" && h.has("accountId")) { delete out.accountId; delete out.viaAccountId; }
     return out;
   };
   /** A legacy row (column names are apiNames; custom fields live in `custom` by apiName). */
@@ -164,6 +164,7 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
     const h = hidden(object);
     if (!h.size) return row;
     const out: Record<string, unknown> = Object.fromEntries(Object.entries(row).filter(([k]) => !h.has(k) && !(k === "revenue" && h.has("annualRevenue"))));
+    if (object === "contact" && h.has("accountId")) delete out.viaAccountId;
     const custom = out.custom as Record<string, unknown> | undefined;
     if (custom && typeof custom === "object") out.custom = Object.fromEntries(Object.entries(custom).filter(([k]) => !h.has(k)));
     return out as R;

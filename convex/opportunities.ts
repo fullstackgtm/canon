@@ -3,6 +3,7 @@ import { paginationOptsValidator } from "convex/server";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import type { QueryCtx } from "./_generated/server";
 import { readBudget } from "./lib/boundedRead";
+import { requireCheck } from "./lib/healthCheck";
 import { requireUser } from "./lib";
 // CP14: these pages read the CRM mirror and deal tables whole, so a role whose rules narrow its reads sees them empty.
 import { requireUnrestricted, unrestrictedUser } from "./permissions";
@@ -45,7 +46,7 @@ export const nonTerminalRulesPage = internalQuery({
       .withIndex("by_orgId_status", (q) => q.eq("orgId", args.orgId).eq("status", args.status))
       .paginate({ numItems: 1000, cursor: args.cursor });
     return {
-      rules: [...new Set(page.page.map((row) => row.rule))],
+      rows: page.page.map(({ _id, rule, objectId }) => ({ _id, rule, objectId })),
       isDone: page.isDone,
       continueCursor: page.continueCursor,
     };
@@ -53,18 +54,17 @@ export const nonTerminalRulesPage = internalQuery({
 });
 
 export const cleanupResolvedRulePage = internalMutation({
-  args: { orgId: v.id("organizations"), rule: v.string(), snapshotAt: v.number(), cursor: v.union(v.string(), v.null()) },
+  args: { orgId: v.id("organizations"), rule: v.string(), checkId: v.id("healthChecks"), cursor: v.union(v.string(), v.null()) },
   handler: async (ctx, args) => {
+    await requireCheck(ctx, args);
     const page = await ctx.db
       .query("crmOpportunities")
       .withIndex("by_orgId_rule_status", (q) => q.eq("orgId", args.orgId).eq("rule", args.rule).eq("status", "resolved"))
       .paginate({ numItems: RULE_BATCH, cursor: args.cursor });
     let deleted = 0;
     for (const row of page.page) {
-      if (row.snapshotAt < args.snapshotAt) {
-        await ctx.db.delete(row._id);
-        deleted += 1;
-      }
+      await ctx.db.delete(row._id);
+      deleted += 1;
     }
     return { deleted, isDone: page.isDone, continueCursor: page.continueCursor };
   },
@@ -74,25 +74,18 @@ export const resolveVanishedRulePage = internalMutation({
   args: {
     orgId: v.id("organizations"),
     rule: v.string(),
-    snapshotAt: v.number(),
-    status: v.union(v.literal("open"), v.literal("planned")),
-    incomingObjectIds: v.array(v.string()),
-    cursor: v.union(v.string(), v.null()),
+    checkId: v.id("healthChecks"),
+    ids: v.array(v.id("crmOpportunities")),
   },
   handler: async (ctx, args) => {
-    const incoming = new Set(args.incomingObjectIds);
-    const page = await ctx.db
-      .query("crmOpportunities")
-      .withIndex("by_orgId_rule_status", (q) => q.eq("orgId", args.orgId).eq("rule", args.rule).eq("status", args.status))
-      .paginate({ numItems: RULE_BATCH, cursor: args.cursor });
-    let resolved = 0;
-    for (const row of page.page) {
-      if (!incoming.has(row.objectId)) {
-        await ctx.db.patch(row._id, { status: "resolved", snapshotAt: args.snapshotAt, updatedAt: Date.now() });
-        resolved += 1;
+    const { startedAt: snapshotAt } = await requireCheck(ctx, args);
+    for (const id of args.ids) {
+      const row = await ctx.db.get(id);
+      if (!row || row.orgId !== args.orgId || row.rule !== args.rule) continue;
+      if (row.status === "open" || row.status === "planned") {
+        await ctx.db.patch(id, { status: "resolved", snapshotAt, updatedAt: Date.now() });
       }
     }
-    return { resolved, isDone: page.isDone, continueCursor: page.continueCursor };
   },
 });
 
@@ -101,7 +94,7 @@ export const upsertIncomingRule = internalMutation({
     orgId: v.id("organizations"),
     integrationId: v.optional(v.id("integrations")),
     provider: v.string(),
-    snapshotAt: v.number(),
+    checkId: v.id("healthChecks"),
     rule: v.string(),
     opportunities: v.array(opportunityValidator),
   },
@@ -109,6 +102,7 @@ export const upsertIncomingRule = internalMutation({
     let inserted = 0;
     let updated = 0;
     let deduped = 0;
+    const { startedAt: snapshotAt } = await requireCheck(ctx, args);
     for (const op of args.opportunities) {
       const rows = await ctx.db
         .query("crmOpportunities")
@@ -137,7 +131,7 @@ export const upsertIncomingRule = internalMutation({
       const patch = {
         integrationId: args.integrationId,
         provider: args.provider,
-        snapshotAt: args.snapshotAt,
+        snapshotAt,
         severity: op.severity,
         objectType: op.objectType,
         objectId: op.objectId,

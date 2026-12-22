@@ -161,7 +161,7 @@ A recipe writes a model contribution as a heading, `# Forecast {model=forecast.m
 | `scoring.lead` | `leadScoring.ensureActiveModelInternal` (the first model's rules and grades), `scoreContactsBatchInternal` (the owner points) | `leadScoring.context` (`template`) for the new model form | `canon.leadRules`: field, operator, value, points |
 | `scoring.fit` | `icps.rescoreOrg` (each gate's weights through `specGate`), `icps.pointsOfView` (each ICP's buyer), `icpTree.counts` (each ICP's gate, through `icpTree.treeForOrg`) | `icps.list` (`buyerLevels`) for the deal page's buyer filter | none |
 | `signals.heat` | `signals.heatByDomain`, `forAccount` | `signals.forAccount` (`model`) for the score history | none |
-| `hygiene.policy` | `hygiene.preview`, `createPlanForRule`, `healthSnapshots` capture, through `hygiene.modelFor` in actions | none | none |
+| `hygiene.policy` | `hygiene.auditWorkspace`, `createPlanForRule`, `healthSnapshots` capture, through `hygiene.modelFor` in actions | none | none |
 | `calls.model` | `callIntelligence.analyzeCall`, `analyzeImportedCall` (the insight phrases); `callFacts.context` (the definitions), for `callFactActions.propose` | none | none; five partials |
 | `abm.model` | `abm.listCandidateAccounts`, `generateFromCrm` (through `convex/lib/abm.ts`) | none | none |
 

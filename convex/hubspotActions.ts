@@ -1024,9 +1024,8 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
     },
   });
   // A hygiene reading over the freshly synced rows builds the Home page's health trend. Scheduled (not awaited): a
-  // scoring failure never fails the sync, and the capture action budgets its reads per table.
+  // scoring failure never fails the sync, and capture starts after the run ends.
   progress.stage(CRM_SYNC_STAGES[5], 5, CRM_SYNC_STAGES.length); // health
-  await ctx.scheduler.runAfter(0, internal.healthSnapshots.captureForOrg, { orgId });
   await ctx.scheduler.runAfter(0, internal.hubspotImportActions.nameStages, { orgId });
   if (sync && gone.length > goneDealsMax(deals.deals)) console.warn(`hubspot sync: ${gone.length} of ${deals.deals} deals were not in HubSpot's list; none archived`);
   else if (sync) await ctx.scheduler.runAfter(0, internal.hubspotImportActions.archiveGone, { orgId, crmIds: gone, sync });
@@ -1036,6 +1035,7 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
 
   const counts = syncCounts(state);
   await ctx.runMutation(internal.integrations.finishSyncRun, { syncRunId, status, counts, error });
+  await ctx.scheduler.runAfter(0, internal.healthSnapshots.captureForOrg, { orgId, syncRunId });
   // Only a sync that wrote every record moves the mark, and only once its run says so: the next reads what changed
   // since this one started. A partial sync (deals skipped) leaves it, so the next reads those deals again.
   if (status === "success") {

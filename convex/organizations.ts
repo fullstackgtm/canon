@@ -1,3 +1,4 @@
+import { clearHealthCheck } from "./lib/healthCheck";
 import { ConvexError, v } from "convex/values";
 import { can, refusal } from "./lib/capabilities";
 import { query, mutation, internalMutation, internalAction, type MutationCtx } from "./_generated/server";
@@ -380,6 +381,7 @@ export const purgeSyncedDataBatch = internalMutation({
     }
 
     const BATCH = 400;
+    await clearHealthCheck(ctx, args.orgId);
     const deleted: Record<string, number> = {};
     let remaining = BATCH;
 

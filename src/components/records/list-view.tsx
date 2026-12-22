@@ -499,7 +499,7 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
     let refresh: Promise<unknown> | undefined;
     await refreshRecords(session, object, method.name, ids, (out) => {
       const noun = out.records === 1 ? desc.label.toLowerCase() : desc.pluralLabel.toLowerCase();
-      const skipped = out.skipped ? `, ${out.skipped} skipped (missing what the request needs)` : "";
+      const skipped = out.skipped ? `, ${out.skipped} skipped${out.skipReason ? ` (${out.skipReason})` : ""}` : "";
       if (out.failed) void viewerToast(session).error(`${method.label}: ${out.records - out.failed} of ${out.records} ${noun} done, ${out.applied} updated${skipped}. ${out.error ?? ""}`);
       else void viewerToast(session).success(`${method.label}: ${out.records} ${noun} done, ${out.applied} updated${skipped}`);
       setSelected(new Set(out.failedIds));

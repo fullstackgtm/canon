@@ -6,7 +6,7 @@ import { useParams, usePathname, useRouter, useSearchParams } from "next/navigat
 import { useAction, useMutation, useQuery } from "convex/react";
 import { Inbox, Loader2 } from "lucide-react";
 import { api } from "../../../../../convex/_generated/api";
-import type { Id } from "../../../../../convex/_generated/dataModel";
+import type { Doc, Id } from "../../../../../convex/_generated/dataModel";
 import { LEVELS } from "../../../../../convex/lib/addRecords";
 import { NONE, cellFromKey, facetOf, hasKeywords, needsCount, selects, totalsOf, type FacetDim, type Keywords, type Selection, type Terms } from "../../../../../convex/lib/staging";
 import { REGIONS, SIZE_BANDS } from "../../../../../modules/kernel/dimensions";
@@ -40,6 +40,16 @@ function keyLabel(dim: FacetDim, key: string): string {
 const fmt = (n: number) => n.toLocaleString("en-US");
 const button = "border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-50";
 const primary = "flex items-center gap-2 bg-primary px-4 py-2 text-xs font-medium text-primary-foreground hover:bg-primary/85 disabled:opacity-50";
+
+function SearchAgain({ fill }: { fill: { status: string; retryAt?: number; origin?: Doc<"backgroundJobs">["fillOrigin"] } }) {
+  if (fill.status !== "failed" || fill.retryAt || !fill.origin) return null;
+  const [href, label] = {
+    icp: ["/dashboard/icps", "Open ICPs to search again"],
+    accounts: ["/dashboard/accounts", "Add accounts again"],
+    people: ["/dashboard/contacts", "Add people again"],
+  }[fill.origin];
+  return <Link className="block underline" href={href}>{label}</Link>;
+}
 
 /** Review a staged fill: explore what it found, then add the part you keep. */
 export default function StagedRunPage() {
@@ -95,7 +105,9 @@ export default function StagedRunPage() {
     <ViewFrame title={direct.title}>
       <div className="space-y-3 border border-border bg-card p-4 text-sm">
         <p>{direct.detail ?? (direct.status === "completed" ? "Import complete." : direct.status === "failed" ? "Import failed." : "Import in progress.")}</p>
+        {direct.retryAt && <p>Will try again at {new Date(direct.retryAt).toLocaleString()}.</p>}
         <JobPhaseBars phases={direct.phases} />
+        <SearchAgain fill={direct} />
         <Link className="underline" href="/dashboard/contacts">Open contacts</Link>
       </div>
     </ViewFrame>
@@ -140,7 +152,8 @@ export default function StagedRunPage() {
     );
   }
 
-  const reviewable = run.state === "ready" || run.state === "collecting";
+  const empty = run.state === "ready" && !all.accounts && !all.contacts;
+  const reviewable = !empty && (run.state === "ready" || run.state === "collecting");
   return (
     <ViewFrame
       title={`Review: ${run.title}`}
@@ -153,6 +166,15 @@ export default function StagedRunPage() {
         <div className="mb-4 border border-border bg-card px-4 py-3 text-sm">
           <div className="mb-2 flex items-center gap-2"><Loader2 className="size-4 animate-spin" /> Still searching. Counts update as results arrive; you can approve once it finishes.</div>
           {run.fill && <JobPhaseBars phases={run.fill.phases} />}
+        </div>
+      )}
+      {run.state === "ready" && (empty || run.fill?.detail) && (
+        <div role="status" className="mb-4 space-y-2 border border-border bg-card px-4 py-3 text-sm">
+          <p>{run.fill?.status === "failed" && <strong>Import failed. </strong>}{run.fill?.detail || "There are no records to review."}</p>
+          {run.fill?.retryAt && <p>Will try again at {new Date(run.fill.retryAt).toLocaleString()}.</p>}
+          {run.fill && <JobPhaseBars phases={run.fill.phases} />}
+          {run.fill && <SearchAgain fill={run.fill} />}
+          {empty && run.canApprove && <button className={button} disabled={busy} onClick={() => void onDiscard()}>Discard run</button>}
         </div>
       )}
       {run.approval && (

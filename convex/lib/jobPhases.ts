@@ -39,9 +39,10 @@ export function phasesOf(c: Record<string, number>, now: number, final?: "comple
     const wait = c[`wait_${p}`] ?? 0;
     const failed = c[`failed_${p}`] ?? 0;
     const skipped = c[`skipped_${p}`] ?? 0;
+    const searchesFailed = c[`searchFailures_${p}`] ?? 0;
     // Failed calls count as done (nothing more will run), so the bar can't read success from pending alone.
     const settled = failed > 0 && failed >= done ? "failed" : "completed";
-    const status = final ? (pending > 0 && final === "failed" ? "failed" : settled) : pending === 0 ? settled : wait > now ? "pending" : "processing";
+    const status = final ? (final === "failed" ? "failed" : settled) : pending === 0 ? settled : wait > now ? "pending" : "processing";
     return {
       key: p, label: PROVIDER_LABELS[p] ?? p, status, done, total: done + expected,
       ...(p !== "accounts" ? { count: c[`people_${p}`] ?? 0 } : {}),
@@ -50,7 +51,7 @@ export function phasesOf(c: Record<string, number>, now: number, final?: "comple
         : final && c.capped ? { note: `Stopped at its credit cap ($${((c.cap_micro ?? 0) / 1e6).toFixed(2)})` }
         : final && pending > 0 && c.stoppedByUser ? { note: `Stopped: ${pending.toLocaleString("en-US")} not run` }
         : skipped ? { note: `Free allowance used up: ${skipped.toLocaleString("en-US")} skipped` }
-        : failed ? { note: `${failed.toLocaleString("en-US")} ${failed === 1 ? "call" : "calls"} failed` } : {}),
+        : searchesFailed ? { note: `${searchesFailed.toLocaleString("en-US")} ${searchesFailed === 1 ? "search" : "searches"} failed` } : {}),
     };
   });
   if (c.namesQueued) {
