@@ -6,8 +6,8 @@ import Link from "next/link";
 
 const navLinks = [
   { href: "/#data", label: "Built-in data" },
-  { href: "/#how-it-works", label: "How it works" },
-  { href: "/#receipts", label: "Field sources" },
+  { href: "/#clean", label: "Clean data" },
+  { href: "/#customize", label: "Customization" },
   { href: "/pricing", label: "Pricing" },
 ];
 

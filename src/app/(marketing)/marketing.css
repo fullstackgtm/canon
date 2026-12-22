@@ -8,7 +8,6 @@
   --mktg-dark: #1a1a1a;
   --mktg-gray-600: #555;
   --mktg-gray-400: #707070;
-  --mktg-footer-muted: #b8b8b8;
   --mktg-gray-200: #e5e5e5;
   --mktg-gray-100: #f5f5f5;
   --mktg-white: #fff;
@@ -276,8 +275,8 @@
    FOOTER
    =================================================================== */
 .marketing .site-footer {
-  background: var(--mktg-dark);
-  color: var(--mktg-white);
+  background: #e6e6e2;
+  color: var(--mktg-gray-600);
   padding: 64px 0 32px;
   margin-top: 0;
 }
@@ -298,7 +297,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  color: var(--mktg-white);
+  color: var(--mktg-dark);
   text-decoration: none;
   font-weight: 700;
   font-size: 16px;
@@ -310,7 +309,7 @@
 
 .marketing .footer-tagline {
   font-size: 14px;
-  color: var(--mktg-footer-muted);
+  color: var(--mktg-gray-600);
 }
 
 .marketing .footer-links {
@@ -329,29 +328,29 @@
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 1px;
-  color: var(--mktg-footer-muted);
+  color: var(--mktg-gray-600);
   margin-bottom: 4px;
 }
 
 .marketing .footer-col a {
   font-size: 14px;
-  color: rgba(255, 255, 255, 0.8);
+  color: var(--mktg-dark);
   text-decoration: none;
 }
 
 .marketing .footer-col a:hover {
-  color: var(--mktg-white);
+  color: var(--green);
   text-decoration: none;
 }
 
 .marketing .footer-bottom {
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  border-top: 1px solid var(--mktg-gray-200);
   padding-top: 24px;
 }
 
 .marketing .footer-bottom p {
   font-size: 13px;
-  color: var(--mktg-footer-muted);
+  color: var(--mktg-gray-600);
 }
 
 /* ===================================================================
@@ -429,7 +428,6 @@
 .marketing .site-header { background: rgba(238,238,235,.94); border-color: #d9d8d4; backdrop-filter: blur(14px); }
 .marketing .header-logo { color: #1c1a1a; }.marketing .header-nav-link { color: #615f5e; }.marketing .header-nav-link:hover, .marketing .header-nav-link.active { color: #1c1a1a; }
 .marketing .header-cta { background: #1e4d3a; color: #ffffff; border-radius: 2px; font-family: var(--mktg-sans); font-weight: 600; font-size: 14px; }
-.marketing .site-footer { background: #e6e6e2; border-color: #d9d8d4; color: #615f5e; }
 
 /* ===================================================================
    HOMEPAGE HERO AND DOMAIN FORM
@@ -471,6 +469,7 @@
 .marketing .canon-proofs li { color: var(--dim); font-size: 15px; line-height: 1.6; }
 .marketing .canon-proofs strong { color: var(--ink); font-weight: 600; }
 .marketing .canon-receipt { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 6px 0; font-family: var(--font-plex-mono), monospace; }
+.marketing .canon-figure figcaption { margin-top: 10px; color: var(--dim); font-size: 13px; }
 .marketing .canon-receipt > div { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 14px; padding: 10px 22px; }
 .marketing .canon-receipt > div + div { border-top: 1px solid var(--line); }
 .marketing .canon-receipt dt { color: var(--faint); font-size: 11px; padding-top: 1px; }

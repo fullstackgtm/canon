@@ -35,9 +35,9 @@ export function getDocsText({ selfHost = isSelfHost() }: { selfHost?: boolean } 
 
 A CRM that fills itself and stays clean. When an organization signs up,
 CanonCRM reads its website, works out who it sells to, and fills the CRM
-with matching accounts and contacts. After that, agents, imports and
-enrichment tools propose changes; a person or a calibrated rule approves
-them, and every field keeps the source it came from. CanonCRM never
+with matching accounts and contacts. After that, agents and enrichment
+tools can propose field changes; a person, a rule or a standing grant
+approves them, and the record's history keeps what was accepted. CanonCRM never
 writes to a connected CRM without an explicitly approved plan.
 
 ## Setting up a workspace
