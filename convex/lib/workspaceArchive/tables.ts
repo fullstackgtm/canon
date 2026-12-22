@@ -145,6 +145,7 @@ export const ARCHIVE_TABLES = {
   appErrors: local("app failures counted for this deployment’s operators; no workspace"),
   agentFeedback: local("agent feedback reports sent to this deployment’s operators"),
   mcpApprovalPolicy: data("by_orgId"),
+  approvalEmails: local("Email timing belongs to the held calls on this deployment"),
   pendingActions: local("Approvals are bound to the original authenticated workspace and must never replay after import"),
   agentConnections: identity("which OAuth clients signed in as a member"),
   claudeAuth: secret("Claude setup tokens encrypted with this deployment's key"),

@@ -74,6 +74,12 @@ export async function credentialMember(ctx: Db, user: Doc<"users"> | null, orgId
   return role === null ? null : { ...user, orgId, role, isActive: true };
 }
 
+/** Ending a pairing also ends the browser calls only it could claim. Drain those outside the revocation transaction. */
+export async function revokePairing(ctx: MutationCtx, id: Id<"cliTokens">) {
+  await ctx.db.patch(id, { revokedAt: Date.now() });
+  await ctx.scheduler.runAfter(0, internal.approvalNotices.closePairing, { id });
+}
+
 /**
  * End what Canon issued a member for `orgId`, or for every workspace when it is null, in the transaction that turns
  * them off: their paired CLI tokens and logging addresses there are revoked (Settings lists them as revoked), and their
@@ -84,7 +90,7 @@ export async function revokeMemberCredentials(ctx: MutationCtx, user: Doc<"users
   const now = Date.now();
   const inScope = (row: { orgId: Id<"organizations"> }) => orgId === null || row.orgId === orgId;
   for (const token of await ctx.db.query("cliTokens").withIndex("by_userId", (q) => q.eq("userId", user._id)).collect()) {
-    if (!token.revokedAt && inScope(token)) await ctx.db.patch(token._id, { revokedAt: now });
+    if (token.revokedAt === undefined && inScope(token)) await revokePairing(ctx, token._id);
   }
   for (const address of await ctx.db.query("emailLogAddresses").withIndex("by_userId", (q) => q.eq("userId", user._id)).collect()) {
     if (address.revokedAt === undefined && inScope(address)) await ctx.db.patch(address._id, { revokedAt: now });

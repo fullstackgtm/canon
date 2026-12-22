@@ -14,7 +14,9 @@ import { webhookUrlProblem } from "./lib/agents/slack";
 import { enabledModules } from "./lib/modules/packages";
 import { moduleScope } from "./lib/modules/scope";
 import { deliveryMode, providerReady } from "./lib/outbound/adapters";
-import { queueWorkspaceEmail, wake } from "./lib/outbound/queue";
+import { APPROVAL_SOURCE } from "./lib/approvalNotice";
+import { planEmail } from "./approvalNotices";
+import { noticeMode, queueWorkspaceEmail, wake } from "./lib/outbound/queue";
 import { approveOwnerEmail } from "./lib/outbound/mailboxQueue";
 import { boundMailboxRow, isMailboxRow } from "./lib/outbound/mailboxBinding";
 import { visibleMailboxRows } from "./lib/outbound/mailboxVisibility";
@@ -238,13 +240,24 @@ export const emailChoices = query({
   },
 });
 
+export const approvalEmailChoice = query({
+  args: {},
+  handler: async (ctx) => {
+    const user = await requireUser(ctx);
+    return { moduleId: APPROVAL_SOURCE, mode: await noticeMode(ctx, user.orgId, user._id, APPROVAL_SOURCE) };
+  },
+});
+
 export const setEmailChoice = mutation({
   args: { moduleId: v.string(), mode: v.union(v.literal("instant"), v.literal("digest"), v.literal("off")) },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
+    const approvals = args.moduleId === APPROVAL_SOURCE;
+    if (approvals && await agentClientOf(ctx)) throw new ConvexError("Only a person can change approval emails.");
     const row = await ctx.db.query("notificationEmail").withIndex("by_orgId_and_userId_and_moduleId", (q) => q.eq("orgId", user.orgId).eq("userId", user._id).eq("moduleId", args.moduleId)).first();
     if (row) await ctx.db.patch(row._id, { mode: args.mode, at: Date.now() });
     else await ctx.db.insert("notificationEmail", { orgId: user.orgId, userId: user._id, moduleId: args.moduleId, mode: args.mode, at: Date.now() });
+    if (approvals) await planEmail(ctx, { orgId: user.orgId, userId: user._id }, "preference");
   },
 });
 

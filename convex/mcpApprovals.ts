@@ -74,10 +74,12 @@ export const hold = mutation({ args: { tool: v.string(), action: v.optional(v.st
   if (effective === "automatic") return null;
   if (JSON.stringify(args.args).length > 100000) throw new ConvexError("Approval arguments exceed 100 KB.");
   const now = Date.now();
-  return ctx.db.insert("pendingActions", { orgId: user.orgId, userId: user._id, clientId,
+  const id = await ctx.db.insert("pendingActions", { orgId: user.orgId, userId: user._id, clientId,
     tool: args.tool, ...(args.action ? { action: args.action } : {}), args: args.args, argsHash: args.argsHash,
     ...(effective === "elicitation" ? { continuationHash: args.continuationHash } : {}),
     mode: effective, status: "pending", createdAt: now, expiresAt: now + (effective === "agent" ? 600000 : 86400000) });
+  if (effective === "browser") await ctx.scheduler.runAfter(0, internal.approvalNotices.refresh, { id, held: true });
+  return id;
 } });
 /** The workspace's approval mode for a dangerous change made by an agent outside /mcp (the record API and its HubSpot and Salesforce-shaped twins); a person's own session is never held. */
 export const restMode = query({ args: { tool: v.string(), action: v.optional(v.string()) }, handler: async (ctx, { tool, action }) => {
@@ -114,6 +116,7 @@ export const decide = mutation({ args: { ...idArgs, approve: v.boolean() }, hand
   if (await agentClientOf(ctx)) throw new ConvexError("Approve or deny from a human dashboard session.");
   if (row.mode !== "browser" || (row.status !== "pending" && (approve || row.status !== "approved")) || row.expiresAt <= Date.now()) throw new ConvexError("This action is no longer awaiting approval.");
   await ctx.db.patch(id, { status: approve ? "approved" : "denied", decidedBy: row.userId, decidedAt: Date.now(), decisionSource: "browser" });
+  await ctx.scheduler.runAfter(0, internal.approvalNotices.refresh, { id, held: false });
 } });
 export const claim = mutation({ args: { ...idArgs, requested: v.optional(mode), continuationHash: v.optional(v.string()), approve: v.optional(v.boolean()) }, handler: async (ctx, { id, requested, continuationHash, approve }) => {
   const row = await own(ctx, id);

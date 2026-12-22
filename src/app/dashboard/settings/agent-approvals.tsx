@@ -6,6 +6,8 @@ import { api } from "../../../../convex/_generated/api";
 import type { ApprovalMode } from "../../../../convex/lib/mcpApproval";
 import { actionLabel, ApprovalReview } from "@/components/approval-review";
 import { SelectField } from "@/components/ui/select";
+import { useOutboundAvailable } from "@/hooks/use-outbound-available";
+import { useOptionalQuery } from "@/lib/use-optional-query";
 import { toast } from "@/lib/toast";
 
 const options = [
@@ -63,6 +65,30 @@ function PolicyEditor({ actions, policy, admin }: { actions: string[]; policy: {
   </section>;
 }
 
+function ApprovalEmails() {
+  const available = useOutboundAvailable();
+  const choice = useOptionalQuery(api.outbound.approvalEmailChoice, available ? {} : "skip");
+  const save = useMutation(api.outbound.setEmailChoice);
+  const [busy, setBusy] = useState(false);
+  if (!choice) return null;
+  return <section className="space-y-2 text-sm">
+    <label className="flex flex-wrap items-center justify-between gap-2 font-medium">Email me about calls waiting for approval
+      <SelectField disabled={busy} value={choice.mode} options={[
+        { value: "instant", label: "At most every 30 minutes" },
+        { value: "digest", label: "Once a day, after 08:00 UTC" },
+        { value: "off", label: "Off" },
+      ]} onValueChange={async mode => {
+        if (mode !== "instant" && mode !== "digest" && mode !== "off") return;
+        setBusy(true);
+        try { await save({ moduleId: choice.moduleId, mode }); }
+        catch { toast.error("Could not save your approval email setting"); }
+        finally { setBusy(false); }
+      }} />
+    </label>
+    <p className="text-xs text-muted-foreground">You’ll still see notices in Canon. Calls expire after 24 hours.</p>
+  </section>;
+}
+
 export function AgentApprovals({ actions }: { actions: string[] }) {
   const policy = useQuery(api.mcpApprovals.policy);
   const pending = useQuery(api.mcpApprovals.list, { browserOnly: true });
@@ -111,6 +137,7 @@ export function AgentApprovals({ actions }: { actions: string[] }) {
       <p className="text-sm text-muted-foreground">The requesting agent still needs to run these actions. You can revoke approval until execution starts.</p>
       {approved.map(card)}
     </section>
+    <ApprovalEmails />
     {me && policy && <PolicyEditor key={me.orgId} actions={actions} policy={policy} admin={me.role === "admin"} />}
   </div>;
 }

@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { internalMutation } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { credentialMember } from "./lib/membership";
+import { credentialMember, revokePairing } from "./lib/membership";
 
 const BATCH = 200;
 
@@ -21,7 +21,11 @@ export const revokeInactiveMembersCredentials = internalMutation({
       if (row.revokedAt !== undefined) continue;
       if (await credentialMember(ctx, await ctx.db.get(row.userId), row.orgId)) continue;
       revoked += 1;
-      if (!args.dryRun) await ctx.db.patch(row._id, { revokedAt: now });
+      if (!args.dryRun) {
+        const pairing = ctx.db.normalizeId("cliTokens", row._id);
+        if (pairing) await revokePairing(ctx, pairing);
+        else await ctx.db.patch(row._id, { revokedAt: now });
+      }
     }
     return { scanned: page.page.length, revoked, cursor: page.continueCursor, isDone: page.isDone };
   },

@@ -1,12 +1,13 @@
 /**
  * A member's in-app notifications (the bell in the sidebar, and canon_module `notifications` for their agent): what a
  * module's transition or job told them, newest first, with a link. Each member reads only their own, in the
- * workspace they are in. Writes come from convex/lib/notifications.ts; email delivery is not built.
+ * workspace they are in. Writes come from convex/lib/notifications.ts; approval notices clear when the last call leaves.
  */
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalQuery, mutation, query } from "./_generated/server";
-import { getCurrentUser, requireUser } from "./lib";
+import { APPROVAL_SOURCE } from "./lib/approvalNotice";
+import { agentClientOf, getCurrentUser, requireUser } from "./lib";
 import { accessFor } from "./permissions";
 
 const SHOWN = 30;
@@ -43,8 +44,8 @@ export const list = query({
 });
 
 /**
- * Mark the caller's notifications read: the ones named (a row's Mark read, or opening one), or all of them. Only this
- * marks them read: opening the bell doesn't (decision 2026-10-18).
+ * Mark the caller's notifications read: the ones named (a row's Mark read, or opening one), or all of them. Opening the
+ * bell alone marks nothing read. Agents may not dismiss requests for human review.
  */
 export const markRead = mutation({
   args: { ids: v.optional(v.array(v.id("notifications"))), all: v.optional(v.boolean()) },
@@ -52,11 +53,16 @@ export const markRead = mutation({
     // A preview reads the member's notifications; marking them read would be a change, which it never makes.
     const user = await requireUser(ctx);
     const now = Date.now();
+    const agent = await agentClientOf(ctx);
     const rows = args.all
       ? await ctx.db.query("notifications").withIndex("by_orgId_userId_readAt", (q) => q.eq("orgId", user.orgId).eq("userId", user._id).eq("readAt", undefined)).take(500)
-      : (await Promise.all((args.ids ?? []).slice(0, 100).map((id) => ctx.db.get(id)))).filter((n): n is Doc<"notifications"> => n !== null && n.userId === user._id && n.orgId === user.orgId && n.readAt === undefined);
-    for (const n of rows) await ctx.db.patch(n._id, { readAt: now });
-    return rows.length;
+      : (await Promise.all((args.ids ?? []).slice(0, 100).map((id) => ctx.db.get(id)))).filter((n): n is Doc<"notifications"> => n !== null && n.userId === user._id && n.orgId === user.orgId);
+    if (agent && !args.all && rows.some(n => n.source.moduleId === APPROVAL_SOURCE)) {
+      throw new ConvexError("Only a person can dismiss approval notices.");
+    }
+    const allowed = rows.filter(n => n.readAt === undefined && (!agent || n.source.moduleId !== APPROVAL_SOURCE));
+    for (const n of allowed) await ctx.db.patch(n._id, { readAt: now });
+    return allowed.length;
   },
 });
 

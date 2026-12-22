@@ -47,7 +47,7 @@ test("host confirmations execute stored arguments once, deny, reject foreign or 
   process.env.CANON_SERVICE_JWT_ISSUER = "https://service.test";
   const db = memoryDb({ mcpApprovalPolicy: [{ _id: "policy", orgId: "acme", mode: "elicitation", overrides: {} }], users: ["ada", "bob"].map(id => ({ _id: id, clerkUserId: `user_${id}`, orgId: "acme", role: "admin", isActive: true })), organizations: [{ _id: "acme", clerkOrgId: "org_acme" }], orgMemberships: ["ada", "bob"].map(id => ({ _id: `member_${id}`, userId: id, orgId: "acme", role: "admin", isActive: true })) });
   let subject = "user_ada", runs = 0;
-  const ctx = { db, auth: { getUserIdentity: async () => ({ subject, issuer: "https://service.test", tokenIdentifier: `https://service.test|${subject}`, azp: "test-client", org_id: "org_acme" }) } };
+  const ctx = { db, scheduler: { runAfter: async () => {} }, auth: { getUserIdentity: async () => ({ subject, issuer: "https://service.test", tokenIdentifier: `https://service.test|${subject}`, azp: "test-client", org_id: "org_acme" }) } };
   const client = { query: async (ref: never, args: unknown) => M[getFunctionName(ref).split(":")[1]].handler(ctx, args), mutation: async (ref: never, args: unknown) => M[getFunctionName(ref).split(":")[1]].handler(ctx, args) };
   canonTools.push({ name: "canon_form_probe", title: "Probe", description: "Test approval", inputSchema: { value: z.string(), action: z.string().optional() }, risk: "dangerous", refused: () => null, run: async (_client, args) => { runs++; return args.value === "void" ? null : args; } });
   const handler = createCanonMcpHandler({ clientFor: () => client as never, requestedMode: "elicitation", budgetFor: () => ({ allowed: true, limit: 100, resetSeconds: 60 }) });

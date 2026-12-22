@@ -5,7 +5,7 @@ import { can, refusal } from "./lib/capabilities";
 import { action, internalMutation, internalQuery, mutation, query, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { agentClientOf, getCurrentUser, requireUser, withRole } from "./lib";
-import { credentialMember } from "./lib/membership";
+import { credentialMember, revokePairing } from "./lib/membership";
 import { Id } from "./_generated/dataModel";
 
 const crmProviderValidator = v.union(v.literal("hubspot"), v.literal("salesforce"));
@@ -272,7 +272,7 @@ export const revoke = mutation({
     const token = await ctx.db.get(args.cliTokenId);
     if (!token || token.orgId !== user.orgId) throw new ConvexError("CLI token not found");
     if (token.revokedAt) return { ok: true, alreadyRevoked: true };
-    await ctx.db.patch(args.cliTokenId, { revokedAt: Date.now() });
+    await revokePairing(ctx, args.cliTokenId);
     return { ok: true };
   },
 });
@@ -314,7 +314,7 @@ export const revokeFromServer = mutation({
     await requireAuthBroker(ctx);
     const token = await ctx.runQuery(internal.cliAuth.getTokenByHash, args);
     if (!token) return false;
-    await ctx.db.patch(token._id, { revokedAt: Date.now() });
+    await revokePairing(ctx, token._id);
     return true;
   },
 });
