@@ -195,7 +195,9 @@ async function buildA(w: ReturnType<typeof world>) {
   await obs.appendObservations(ctx, A, { object: "contact", contactId: sam.recordId }, { kind: "pipeline", ref: "linkedin" }, [{ observedAt: 6_500, body: { type: "hot_lead", key: "h1", provider: "gmail", userId: rex, reply: "Interested" } }]);
   await settleDealHistory(db, A);
   const rich = await buildRich(w, { acme, quiet, pat, dealRow, deal, agent });
-  return { acme, quiet, dupe, pat, sam, deal, dealRow, note, agent, widget, ...rich };
+  const offering = await saveAs("offering", { op: "create", values: { name: "Consulting" } }, 9_000);
+  await db.patch(rich.icp, { offeringId: offering.streamId });
+  return { offering, acme, quiet, dupe, pat, sam, deal, dealRow, note, agent, widget, ...rich };
 }
 
 /**
@@ -660,6 +662,9 @@ test("a dry run writes nothing and reports what an import would do; an interrupt
   // Lose the connection part way through, twice, then finish.
   for (const at of [7, 25]) await assert.rejects(importWorkspace(importTransport(db, key, { at }), files), /connection lost/);
   await importWorkspace(importTransport(db, key), files);
+  const importedOffering = idMap(db).get(a.offering.streamId);
+  assert.ok(importedOffering && importedOffering !== a.offering.streamId);
+  assert.equal(of(db, "icps", B)[0].offeringId, importedOffering);
   const clean = world();
   await buildA(clean);
   await importWorkspace(importTransport(clean.db, await importKey(clean.db)), (await exportOf(clean.db, "clerk_ada")).files);

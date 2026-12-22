@@ -3155,6 +3155,8 @@ export default defineSchema({
   // starts the Add records form.
   icps: defineTable({
     orgId: v.id("organizations"),
+    // Unset follows the workspace's oldest unarchived offering, even if its Active box is off.
+    offeringId: v.optional(v.id("canonEntities")),
     name: v.string(),
     description: v.optional(v.string()),
     spec: icpSpecValidator,

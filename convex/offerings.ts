@@ -14,6 +14,7 @@ import { fromStored } from "./lib/objects/validators";
 import { GET_FOLD_CAP, requireWritable, saveAsCaller, view } from "./objects";
 import { offeringFromResearch, websiteRefreshArgs, websiteRefreshPatch } from "./lib/offerings";
 import { admitMethod, CORE_METHODS, type MethodResult } from "./lib/objects/methods";
+import type { IcpRow } from "./lib/icpsInterface";
 import type { AutomationMark } from "./lib/automations";
 
 /** Offerings the ICPs page shows. A workspace sells a handful; the generic list pages the rest. */
@@ -25,6 +26,29 @@ async function activeOfferings(ctx: QueryCtx, orgId: Id<"organizations">, limit:
     .withIndex("by_orgId_object_parentStreamId_lifecycleStatus", (q) =>
       q.eq("orgId", orgId).eq("object", "offering").eq("parentStreamId", undefined).eq("lifecycle.status", "active"))
     .take(limit);
+}
+
+async function visibleOffering(ctx: QueryCtx, orgId: Id<"organizations">, access: Access, id: string | null) {
+  if (!may(access, "offering", "read")) return null;
+  // Pick the workspace default before checking visibility. A hidden first choice never promotes the next one.
+  const streamId = id === null ? null : ctx.db.normalizeId("canonEntities", id);
+  const row = id === null ? (await activeOfferings(ctx, orgId, 1))[0] : streamId && await ctx.db.query("recordRows")
+    .withIndex("by_orgId_streamId", (q) => q.eq("orgId", orgId).eq("streamId", streamId)).unique();
+  if (!row || row.object !== "offering" || (row.lifecycle.status !== "active" && row.lifecycle.status !== "deleted")) return null;
+  if (!await recordVisible(ctx, access, { streamId: row.streamId, object: row.object, values: fromStored<Record<string, unknown>>(row.values) })) return null;
+  return { id: row.streamId, name: row.title, isDefault: id === null, archived: row.lifecycle.status === "deleted" };
+}
+
+export async function resolveIcpOfferings(ctx: QueryCtx, orgId: Id<"organizations">, access: Access, icps: IcpRow[]) {
+  const ids = new Set(icps.map((i) => i.offeringId));
+  const offerings = new Map(await Promise.all([...ids].map(async (id) => [id, await visibleOffering(ctx, orgId, access, id)] as const)));
+  return icps.map(({ offeringId, ...icp }) => ({ ...icp, offering: offerings.get(offeringId) ?? null }));
+}
+
+export async function requireOffering(ctx: QueryCtx, user: Doc<"users">, id: string) {
+  const offering = await visibleOffering(ctx, user.orgId, await accessFor(ctx, user), id);
+  if (!offering || offering.archived) throw new ConvexError("Offering unavailable.");
+  return offering.id;
 }
 
 /** The research the workspace's creator claimed at signup, when it found the company. */

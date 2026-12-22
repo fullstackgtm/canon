@@ -28,10 +28,57 @@ test("the Canon ICP reader keeps strategy.edit for Save as ICP, including worksp
   assert.equal(await list(), null);
 });
 
+test("ICP reads hide inaccessible offerings and writes refuse unavailable choices without changing fit", async () => {
+  const user = { _id: "editor", orgId: "org", role: "manager" };
+  const files = loadConvex(["icps.ts", "icpTree.ts", "icpsInterface.ts"], {
+    "lib.ts": (r) => ({ ...r, getCurrentUser: async () => user, requireCap: async () => user }),
+    "lib/recipes.ts": (r) => ({ ...r, modelSettings: async () => ({ buyerLevels: [] }) }),
+  });
+  const rows = ["old", "first", "chosen", "foreign", "product"].map((id) => ({
+    _id: `recordRows:${id}`, streamId: `canonEntities:${id}`, title: id, values: { active: id !== "first" },
+    orgId: id === "foreign" ? "other" : "org", object: id === "product" ? "product" : "offering",
+    lifecycle: { status: id === "old" ? "deleted" : "active" },
+  }));
+  const icpId = "icps:a";
+  const db = memoryDb({ icps: [{ _id: icpId, ...icp("A") }], recordRows: rows, canonEntities: rows.map((r) => ({ _id: r.streamId })) });
+  const ctx = { db, scheduler: { runAfter: () => assert.fail("scheduled a rescore or gap check") } };
+  const { list, create, update } = files["icps.ts"];
+  const first = async () => plain((await list.handler(ctx, {})).icps[0].offering);
+  const chosen = "canonEntities:chosen";
+  const expected = { id: "canonEntities:first", name: "first", isDefault: true, archived: false };
+  assert.deepEqual(await first(), expected);
+  await update.handler(ctx, { icpId, offeringId: chosen });
+  assert.deepEqual(await first(), { id: chosen, name: "chosen", isDefault: false, archived: false });
+  await db.patch("recordRows:chosen", { lifecycle: { status: "deleted" } });
+  await update.handler(ctx, { icpId, description: "Still editable" });
+  assert.equal((await first()).archived, true);
+  await update.handler(ctx, { icpId, offeringId: null });
+  assert.deepEqual(await first(), expected);
+  assert.equal(db.rows("fitReconciliations").length, 0);
+
+  const add = (offeringId: string) => create.handler(ctx, { name: "B", spec: saas, offeringId });
+  const refuse = async (offeringId: string) => {
+    await assert.rejects(add(offeringId), /Offering unavailable/);
+    await assert.rejects(update.handler(ctx, { icpId, offeringId }), /Offering unavailable/);
+  };
+  for (const id of ["invalid", "canonEntities:foreign", "canonEntities:product", chosen]) await refuse(id);
+  await db.patch("recordRows:chosen", { lifecycle: { status: "active" } });
+  const sourceId = await add(chosen);
+  await db.insert("rolePermissions", { orgId: "org", role: user.role, rules: [{ object: "offering", read: false }] });
+  await refuse(chosen);
+  const copy = await files["icps.ts"].duplicate.handler(ctx, { icpId: sourceId });
+  assert.equal((await db.get(copy))?.offeringId, chosen);
+  for (const surface of Object.values(files)) {
+    const result = await surface.list.handler(ctx, {});
+    assert.deepEqual(plain(result.icps.map((i: { offering: unknown }) => i.offering)), [null, null, null]);
+    assert.ok(!JSON.stringify(result).includes("canonEntities:"));
+  }
+});
+
 test("icps.v1 and icpNodes.v1: keyed by today's ids, default first, only the interface's fields", async () => {
   const { "lib/icpsInterface.ts": lib } = loadConvex(["lib/icpsInterface.ts"]);
   const db = memoryDb({
-    icps: [{ _id: "icps:b", ...icp("Banks") }, { _id: "icps:a", ...icp("SaaS", { isDefault: true, pointOfView: "Pipeline leaks", gapCheck: { key: "k" } }) }, { _id: "icps:x", ...icp("Other org", { orgId: "org2" }) }],
+    icps: [{ _id: "icps:b", ...icp("Banks") }, { _id: "icps:a", ...icp("SaaS", { isDefault: true, offeringId: "canonEntities:private", pointOfView: "Pipeline leaks", gapCheck: { key: "k" } }) }, { _id: "icps:x", ...icp("Other org", { orgId: "org2" }) }],
     icpNodes: [{ _id: "icpNodes:1", orgId: "org", icpId: "icps:a", kind: "persona", name: "RevOps", query: "level:manager dept:revenue-operations", role: "Champion", createdAt: 3, updatedAt: 4 }],
   });
   const read = lib.bridgedIcpsRead as unknown as (ctx: unknown, orgId: string, provide: string) => Promise<unknown>;

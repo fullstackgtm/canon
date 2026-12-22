@@ -2,6 +2,7 @@
 
 import { SuggestedIcp } from "@/components/icps/suggested-icp";
 import { OfferingsPanel } from "@/components/offerings/offerings-panel";
+import { recordHref } from "@/components/records/record-target";
 import { useObjectLabels } from "@/components/records/object-labels";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
@@ -103,6 +104,7 @@ const approx = (n: number) => (n >= 10_000 ? `~${Math.round(n / 1000)}k` : n >= 
 export default function IcpsPage() {
   const names = useObjectLabels();
   const tree = useQuery(api.icpTree.list);
+  const panel = useQuery(api.offerings.list);
   const fields = (useQuery(api.researchAgents.list)?.agents.filter((a) => a.entityType === "account") ?? []) as AiField[];
   // `icp` is the older link (recipe templates before #484): it selects the same way.
   const [url, setUrl] = useUrlState({ sel: "", icp: "" });
@@ -134,17 +136,30 @@ export default function IcpsPage() {
       setDropTarget(null);
     }
   };
-  const ordered: Array<[Row, number, boolean?]> = [];
-  const walk = (parent: string | null, depth: number) => {
-    for (const r of rows.filter((x) => x.parent === parent)) {
-      ordered.push([r, depth]);
-      if (!closed[r.id]) {
-        walk(r.id, depth + 1);
-        if (tree?.canEdit && r.kind !== "persona" && depth < 4) ordered.push([r, depth + 1, true]);
-      }
-    }
+  const roots = rows.filter((r) => r.kind === "icp");
+  const choices = new Map((panel?.offerings ?? []).map((o) => [o.streamId, o.title]));
+  const archived = new Set<Id<"canonEntities">>();
+  for (const { icp: { offering } } of roots) {
+    if (offering?.archived) archived.add(offering.id);
+    else if (offering) choices.set(offering.id, offering.name);
+  }
+  const ordered: Array<[Row, number, boolean?] | { heading: Icp["offering"] }> = [];
+  const walk = (r: Row, depth: number) => {
+    ordered.push([r, depth]);
+    if (closed[r.id]) return;
+    for (const child of rows.filter((x) => x.parent === r.id)) walk(child, depth + 1);
+    if (tree?.canEdit && r.kind !== "persona" && depth < 4) ordered.push([r, depth + 1, true]);
   };
-  walk(null, 0);
+  if (roots[0]?.icp.offering !== undefined && choices.size + archived.size > 1) {
+    for (const id of [...choices.keys(), ...archived, undefined]) {
+      const group = roots.filter((r) => r.icp.offering?.id === id);
+      if (!group.length) continue;
+      ordered.push({ heading: group[0].icp.offering });
+      for (const r of group) walk(r, 0);
+    }
+  } else {
+    for (const r of roots) walk(r, 0);
+  }
 
   return (
     <ViewFrame title="ICPs" description="What you sell comes first. Each ICP is the companies it is for and who buys there; segments narrow its accounts, and personas are the people to reach inside them."
@@ -176,40 +191,54 @@ export default function IcpsPage() {
                 </tr>
               </thead>
               <tbody>
-                {ordered.map(([r, depth, ghost]) => ghost ? (
-                  <AddRows key={`${r.id}-add`} row={r} depth={depth} onCreated={(id) => setUrl({ sel: id, icp: "" })} />
-                ) : (
-                  <TreeRow
-                    key={r.id} row={r} depth={depth} rows={rows} canEdit={tree.canEdit}
-                    selected={selected?.id === r.id} closed={Boolean(closed[r.id])}
-                    moving={moving} dropTarget={dropTarget === r.id}
-                    onMove={(target) => void move(r, target)}
-                    onDragStart={() => setDragged(r.id)} onDragEnd={() => { setDragged(null); setDropTarget(null); }}
-                    onDragOver={(e) => {
-                      if (!tree.canEdit || moving || !dragged || treeMoveError(rows, dragged, r.id)) return;
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = "move";
-                      setDropTarget(r.id);
-                    }}
-                    onDragLeave={() => setDropTarget((id) => id === r.id ? null : id)}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      const source = rows.find((row) => row.id === dragged);
-                      setDragged(null);
-                      setDropTarget(null);
-                      if (source) void move(source, r);
-                    }}
-                    count={byId.get(r.id)} people={r.kind === "persona" ? byId.get(r.id)?.people : undefined}
-                    onSelect={() => setUrl({ sel: r.id, icp: "" })} onHover={(on) => setHovered(on ? r.id : null)}
-                    onToggle={() => setClosed((c) => ({ ...c, [r.id]: !c[r.id] }))} onCreated={(id) => setUrl({ sel: id, icp: "" })} onDeleted={() => setUrl({ sel: "", icp: "" })}
-                  />
-                ))}
+                {ordered.map((entry) => {
+                  if ("heading" in entry) {
+                    const o = entry.heading;
+                    return (
+                      <tr key={o?.id ?? "none"} className="border-y border-border bg-muted/50 text-left">
+                        <th colSpan={4} className="px-2 py-1.5 text-xs font-medium">
+                          {o ? <Link href={recordHref("offering", o.id)} className="underline-offset-2 hover:underline">{o.name}{o.archived && " (archived)"}</Link>
+                            : `No visible ${names("offering")!.label.toLowerCase()}`}
+                        </th>
+                      </tr>
+                    );
+                  }
+                  const [r, depth, ghost] = entry;
+                  return ghost ? (
+                    <AddRows key={`${r.id}-add`} row={r} depth={depth} onCreated={(id) => setUrl({ sel: id, icp: "" })} />
+                  ) : (
+                    <TreeRow
+                      key={r.id} row={r} depth={depth} rows={rows} canEdit={tree.canEdit}
+                      selected={selected?.id === r.id} closed={Boolean(closed[r.id])}
+                      moving={moving} dropTarget={dropTarget === r.id}
+                      onMove={(target) => void move(r, target)}
+                      onDragStart={() => setDragged(r.id)} onDragEnd={() => { setDragged(null); setDropTarget(null); }}
+                      onDragOver={(e) => {
+                        if (!tree.canEdit || moving || !dragged || treeMoveError(rows, dragged, r.id)) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = "move";
+                        setDropTarget(r.id);
+                      }}
+                      onDragLeave={() => setDropTarget((id) => id === r.id ? null : id)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        const source = rows.find((row) => row.id === dragged);
+                        setDragged(null);
+                        setDropTarget(null);
+                        if (source) void move(source, r);
+                      }}
+                      count={byId.get(r.id)} people={r.kind === "persona" ? byId.get(r.id)?.people : undefined}
+                      onSelect={() => setUrl({ sel: r.id, icp: "" })} onHover={(on) => setHovered(on ? r.id : null)}
+                      onToggle={() => setClosed((c) => ({ ...c, [r.id]: !c[r.id] }))} onCreated={(id) => setUrl({ sel: id, icp: "" })} onDeleted={() => setUrl({ sel: "", icp: "" })}
+                    />
+                  );
+                })}
               </tbody>
             </table>
             <p className="mt-2 text-xs text-muted-foreground">■ ICP · ▣ segment (narrower accounts) · ● persona (people to reach). {tree.canEdit && "Drag a handle onto an ICP or segment to nest it."}</p>
           </div>
           <section className="grid min-w-0 content-start gap-4" aria-label="Definition">
-            {selected && <Focus row={selected} rows={rows} counts={counts ?? null} market={markets[selected.icp._id] ?? null} fields={fields} canEdit={tree.canEdit} showQuery={tree.canViewQuery} onSelect={(id) => setUrl({ sel: id, icp: "" })} />}
+            {selected && <Focus choices={choices} row={selected} rows={rows} counts={counts ?? null} market={markets[selected.icp._id] ?? null} fields={fields} canEdit={tree.canEdit} showQuery={tree.canViewQuery} onSelect={(id) => setUrl({ sel: id, icp: "" })} />}
             {counts === null ? (
               <p className="text-xs text-muted-foreground">The map&apos;s counts aren&apos;t available on this workspace yet.</p>
             ) : counts === undefined ? (
@@ -245,10 +274,10 @@ export default function IcpsPage() {
 function useRowSave() {
   const updateIcp = useMutation(api.icps.update);
   const updateNode = useMutation(api.icpTree.updateNode);
-  return async (row: Row, patch: { name?: string; query?: string; pointOfView?: string; offer?: string; role?: string }) => {
+  return async (row: Row, patch: { name?: string; query?: string; pointOfView?: string; offer?: string; role?: string; offeringId?: string }) => {
     try {
       if (row.kind === "icp") {
-        await updateIcp({ icpId: row.icp._id, name: patch.name, query: patch.query, pointOfView: patch.pointOfView, offer: patch.offer });
+        await updateIcp({ icpId: row.icp._id, name: patch.name, query: patch.query, pointOfView: patch.pointOfView, offer: patch.offer, offeringId: patch.offeringId });
       } else await updateNode({ nodeId: row.nodeId!, ...patch });
       return true;
     } catch (e) {
@@ -384,6 +413,7 @@ function RowMenu({ row, onAdd, onCreated, onDeleted, moveTargets, onMove, moving
   const router = useRouter();
   const setDefault = useMutation(api.icps.setDefault);
   const create = useMutation(api.icps.create);
+  const duplicate = useMutation(api.icps.duplicate);
   const remove = useMutation(api.icps.remove);
   const removeNode = useMutation(api.icpTree.removeNode);
   const [confirmDialog, ask] = useConfirm();
@@ -414,7 +444,9 @@ function RowMenu({ row, onAdd, onCreated, onDeleted, moveTargets, onMove, moving
               {row.on && <DropdownMenuItem onSelect={() => void run(async () => router.push(`/dashboard/records/contact?audience=${await createAudience({ icpId: row.icp._id })}`), "Audience created. Narrow it, then save.")}>New audience</DropdownMenuItem>}
               <DropdownMenuItem onSelect={() => setFill(true)}>Fill from this ICP</DropdownMenuItem>
               {!row.icp.isDefault && <DropdownMenuItem onSelect={() => void run(() => setDefault({ icpId: row.icp._id }), `${row.name} is the default.`)}>Make default</DropdownMenuItem>}
-              <DropdownMenuItem onSelect={() => void run(async () => onCreated(await create({ name: `${row.name} (copy)`, query: row.query, pointOfView: row.pointOfView, offer: row.offer })), "Duplicated. The copy is off until you switch it on.")}>Duplicate</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void run(async () => onCreated(row.icp.offering === undefined
+                ? await create({ name: `${row.name} (copy)`, query: row.query, pointOfView: row.pointOfView, offer: row.offer })
+                : await duplicate({ icpId: row.icp._id })), "Duplicated. The copy is off until you switch it on.")}>Duplicate</DropdownMenuItem>
               <DropdownMenuSeparator />
             </>
           )}
@@ -473,10 +505,13 @@ function NewIcp({ onCreated }: { onCreated: (id: string) => void }) {
 }
 
 /** The selected row, in a few lines: what it is, its sentence to edit, its size, and which siblings share its accounts. */
-function Focus({ row, rows, counts, market, fields, canEdit, showQuery, onSelect }: {
+function Focus({ row, rows, counts, market, fields, canEdit, showQuery, onSelect, choices }: {
+  choices: Map<Id<"canonEntities">, string>;
   row: Row; rows: Row[]; counts: IcpTreeCounts | null; market: number | null; fields: AiField[]; canEdit: boolean; showQuery: boolean; onSelect: (id: string) => void;
 }) {
   const save = useRowSave();
+  const names = useObjectLabels();
+  const offering = row.icp.offering;
   const c = counts?.nodes.find((n) => n.id === row.id);
   const siblings = rows.filter((x) => x.parent === row.parent && x.id !== row.id);
   const shared = siblings.map((s) => [s, counts?.overlaps.find((o) => (o.a === row.id && o.b === s.id) || (o.b === row.id && o.a === s.id))?.accounts ?? 0] as const).filter(([, n]) => n > 0);
@@ -489,6 +524,16 @@ function Focus({ row, rows, counts, market, fields, canEdit, showQuery, onSelect
         <span className={label}>{KIND[row.kind]}</span>
         {size && <span className="ml-auto whitespace-nowrap text-xs tabular-nums text-primary">{size}</span>}
       </div>
+      {row.kind === "icp" && canEdit && offering !== undefined && (choices.size > 1 || offering?.archived) && (
+        <label className="grid gap-1">
+          <span className={label}>{names("offering")!.label}</span>
+          <select className={input} value={offering?.id ?? ""} onChange={(e) => void save(row, { offeringId: e.target.value })}>
+            {!offering && <option disabled value="">None visible</option>}
+            {offering?.archived && <option disabled value={offering.id}>{offering.name} (archived)</option>}
+            {[...choices].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+          </select>
+        </label>
+      )}
       {canEdit ? (
         <div className="border border-border p-3"><IcpSentence key={row.id} kind={row.kind} query={row.query} fields={fields} onSave={(query) => void save(row, { query })} /></div>
       ) : <IcpViewer kind={row.kind} query={row.query} />}
@@ -517,7 +562,7 @@ function Message({ row, canEdit }: { row: Row; canEdit: boolean }) {
   const save = useRowSave();
   const fieldsFor: Array<["pointOfView" | "offer" | "role", string, string]> = [
     ...(row.kind !== "persona" ? [["pointOfView", "We believe", "What surprises them about their own problem"] as ["pointOfView", string, string]] : []),
-    ...(row.kind !== "segment" ? [["offer", "We'll offer", "One free thing a first email can send"] as ["offer", string, string]] : []),
+    ...(row.kind !== "segment" ? [["offer", "First-touch offer", "One free thing a first email can send"] as ["offer", string, string]] : []),
     ...(row.kind === "persona" ? [["role", "Role", "Champion, economic buyer…"] as ["role", string, string]] : []),
   ];
   return (
