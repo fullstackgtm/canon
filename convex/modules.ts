@@ -103,6 +103,7 @@ import { pickCalls, transcriptOf, type Transcript } from "./lib/modules/transcri
 import { issueShareLink, planShareLink, shareLinks, changeShareLink, previewSharePage, type IssueSharePlan } from "./lib/modules/visitors";
 import { resolveRoomAttribution } from "./lib/modules/roomAttribution";
 import { canonicalJson } from "../modules/kernel/integrity.ts";
+import { moduleObjectName } from "../modules/kernel/objects.ts";
 import { sha256 } from "./lib/modules/shares";
 
 const ERRORS_SHOWN = 8;
@@ -154,7 +155,7 @@ const notOn = (module: string) => new ConvexError(`This workspace has no module 
  * The caller's scope, or Canon's in workspace `system`, or a member's (`as`) for a background AI step (internal
  * functions only: jobs, AI steps and the local stack's stand-ins).
  */
-async function scopeOrRefuse(ctx: Parameters<typeof moduleScope>[0], module: string, system?: Id<"organizations">, as?: Person, epoch?: number, admit?: Admit, callData = false): Promise<ModuleScope> {
+export async function scopeOrRefuse(ctx: Parameters<typeof moduleScope>[0], module: string, system?: Id<"organizations">, as?: Person, epoch?: number, admit?: Admit, callData = false): Promise<ModuleScope> {
   const scope = (await (system ? systemScope(ctx, system, module, false, admit) : as ? personScope(ctx, as.orgId, as.userId, module, admit, as.agent ?? null) : moduleScope(ctx, module, admit, callData))) ?? (() => { throw notOn(module); })();
   return epoch === undefined ? scope : expectEpoch(scope, epoch);
 }
@@ -187,7 +188,7 @@ async function recordReader(ctx: ActionCtx, system?: Id<"organizations">, person
  * the workspace) are admitted and it runs again, where any other refuses. The one way a write admits them
  * (tests/moduleSurfaces.test.ts).
  */
-async function admitRecords<T>(ctx: ActionCtx, write: (admit: Admit) => Promise<T>, system?: Id<"organizations">, person?: Person): Promise<T> {
+export async function admitRecords<T>(ctx: ActionCtx, write: (admit: Admit) => Promise<T>, system?: Id<"organizations">, person?: Person): Promise<T> {
   let asked: AdmitAsk["admitRecords"];
   try { return await write("ask"); } catch (e) {
     const data = e instanceof ConvexError ? (e.data as Partial<AdmitAsk> | null) : null;
@@ -381,7 +382,7 @@ export const describe = query({
     return {
       moduleId: m.id, title: m.title, description: m.description, version: m.version, role: scope.role, recordRefs: true,
       collections: Object.fromEntries(Object.entries(m.collections).map(([name, c]) => [name, {
-        schema: jsonSchema(c.schema), owner: c.owner ?? null, setOf: c.setOf?.parent ?? null,
+        object: moduleObjectName(m.id, name), schema: jsonSchema(c.schema), owner: c.owner ?? null, setOf: c.setOf?.parent ?? null,
         ...(c.report ? { report: { dimensions: c.report.dimensions, measures: c.report.measures ?? [] } } : {}),
       }])),
       reports: Object.fromEntries(m.pages.flatMap((p) => reportNodes(p.body)).map((n) => [n.id, { collection: n.collection, sources: n.sources ?? [], title: n.title ?? null, rows: n.rows ?? [], columns: n.columns ?? [], values: n.values ?? [{ fn: "count" }] }])),

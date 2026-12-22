@@ -187,6 +187,23 @@ test("a whole canon_call override does not release an action an older key holds,
   }
 });
 
+test("a module write is held the same by canon_module and by canon_call, whatever keys a policy sets", () => {
+  const strictness = (m: Mode) => MODES.indexOf(m);
+  for (const [own, called] of [["op", "module_op"], ["transition", "module_transition"]]) {
+    const keys = ["canon_module", `canon_module.${own}`, "canon_call", `canon_call.${called}`];
+    const choices = [undefined, ...MODES];
+    for (let i = 0; i < choices.length ** keys.length; i++) {
+      const overrides = Object.fromEntries(keys.flatMap((key, j) => { const mode = choices[Math.floor(i / choices.length ** j) % choices.length]; return mode ? [[key, mode]] : []; }));
+      for (const mode of MODES) {
+        const policy = { mode, overrides }, held = workspaceMode(policy, "canon_module", own);
+        assert.equal(workspaceMode(policy, "canon_call", called), held);
+        if (overrides[keys[1]!]) assert.ok(strictness(held) >= strictness(overrides[keys[1]!]!), JSON.stringify(policy));
+        if (overrides[keys[3]!]) assert.ok(strictness(held) >= strictness(overrides[keys[3]!]!), JSON.stringify(policy));
+      }
+    }
+  }
+});
+
 /** /mcp over the real handler, its approvals in memory under `overrides`; objects.callScoped answers `answer`. */
 async function mcpWorkspace(overrides: Record<string, Mode>, answer: (args: Record<string, unknown>) => unknown = (args) => ({ status: "applied", id: args.id }), workspace: Mode = "automatic") {
   const { createCanonMcpHandler } = await import("../src/app/mcp/_handler.ts");

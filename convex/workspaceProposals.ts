@@ -18,6 +18,7 @@ import { agentClientOf, getCurrentUser, requireUser } from "./lib";
 import { can } from "./lib/capabilities";
 import { objectForTarget } from "./lib/pageLayers";
 import { methodOf } from "./lib/objects/methods";
+import { parseModuleMethod, parseModuleObject } from "../modules/kernel/objects.ts";
 import { runPromotion } from "./workspaceRecipes";
 import { versionBrief } from "./automations";
 import {
@@ -56,6 +57,8 @@ const mayRead = (user: Doc<"users">, row: Proposal) => row.createdBy === user._i
 function heldMethod(row: Pick<Doc<"pendingActions">, "tool" | "args">) {
   if (row.tool !== "canon_call") return null;
   const args = (row.args ?? {}) as { object?: unknown; method?: unknown };
+  // A module's method names itself: its label is in the module's manifest, which may have changed since.
+  if (typeof args.object === "string" && typeof args.method === "string" && parseModuleObject(args.object) && parseModuleMethod(args.method)) return { label: `${args.method} on ${args.object}`, risk: "dangerous" as const };
   const method = typeof args.object === "string" && typeof args.method === "string" ? methodOf(args.object, args.method) : null;
   return method ? { label: method.decl.label, risk: method.decl.risk, ...(method.decl.cost ? { cost: method.decl.cost } : {}) } : null;
 }

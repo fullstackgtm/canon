@@ -31,6 +31,9 @@ export const ALLOWLIST: Record<string, string[]> = {
   "Signed visitorScope grants only the declared module projection, operation, transition or file capability; Canon attribution checks and observation writes stay internal": [
     "visits.visitFile", "visits.visitOp", "visits.visitPage", "visits.visitTransition", "visits.visitUpload",
   ],
+  "A module's own doc, not a Canon record: moduleScope judges the caller's role, read scope and parents, and returns what modules.view returns of it": [
+    "moduleObjects.read",
+  ],
   "The caller's own data: their dial session, list preview and calls, their connected accounts": [
     "conversations.deleteRead",
     "dialer.nextOfList", "dialer.overview", "dialer.profile",

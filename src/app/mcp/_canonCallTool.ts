@@ -7,10 +7,11 @@
 import { getFunctionName, type FunctionReference } from "convex/server";
 import { z } from "zod/v4";
 import { api } from "../../../convex/_generated/api.js";
-import { API_SOURCE_ACTION, CALL_TOOL, MANUAL_RULE_ACTION } from "../../../convex/lib/mcpApproval.ts";
+import { API_SOURCE_ACTION, CALL_TOOL, MANUAL_RULE_ACTION, MODULE_ACTIONS } from "../../../convex/lib/mcpApproval.ts";
 import { ACTIVITY_TARGET_OBJECTS } from "../../../convex/lib/activities.ts";
 import { allMethods, CORE_METHODS, CUSTOM, JOB_KINDS, callableMethodOf, methodAction, type MethodKey } from "../../../convex/lib/objects/methods.ts";
 import { AUTOMATION_OBJECTS } from "../../../modules/kernel/automation.ts";
+import { parseModuleMethod, parseModuleObject } from "../../../modules/kernel/objects.ts";
 import type { CanonTool } from "./_canonTools.ts";
 
 /**
@@ -91,26 +92,36 @@ export function methodCoverGaps(covers: Readonly<Record<string, FunctionReferenc
 const methods = allMethods();
 const OBJECTS = [...new Set([...Object.keys(CORE_METHODS).filter((o) => o !== CUSTOM), ...AUTOMATION_OBJECTS])];
 const methodIn = (args: Record<string, unknown>) => callableMethodOf(String(args.object), String(args.method));
+/** The approval action of a method on a module's record; null for any other object. */
+const moduleActionIn = (args: Record<string, unknown>): keyof typeof MODULE_ACTIONS | null => {
+  const method = parseModuleObject(String(args.object)) && parseModuleMethod(String(args.method));
+  return method && (method.kind === "op" ? "module_op" : "module_transition");
+};
 
 export const canonCallTool: CanonTool = {
   name: CALL_TOOL,
   title: "Call a record method",
-  description: "Preview. Run a method on a record, on several records or on an object: what records can do beyond a field update. Read canon_describe_object for the object first: its methods list each one's target, arguments, risk, and whether your role may run it (allowed). A record method takes id: a deal's, lead's or custom record's stream id, or a company's or person's record id (acc_…, con_…). A method on several records takes ids; a method on the object takes neither. A custom object's methods (custom.<method> below) run on any custom object: pass its name, such as custom_projects, as object. Dangerous methods and workspace manual rules may wait for approval. Confirm with canon_approvals. Pass an idempotencyKey to retry a method that creates a record. A read method answers done with what it read. A write answers conflict, changing nothing, when what you read has changed (the current versions come back). A job method answers started with a job to read with canon_job, or done with its result.\n"
+  description: "Preview. Run a method on a record, on several records or on an object: what records can do beyond a field update. Read canon_describe_object for the object first: its methods list each one's target, arguments, risk, and whether your role may run it (allowed). A record method takes id: a deal's, lead's or custom record's stream id, or a company's or person's record id (acc_…, con_…). A method on several records takes ids; a method on the object takes neither. A custom object's methods (custom.<method> below) run on any custom object: pass its name, such as custom_projects, as object. Dangerous methods and workspace manual rules may wait for approval. Confirm with canon_approvals. Pass an idempotencyKey to retry a core method that creates a record; a module object's methods take none. A read method answers done with what it read. A write answers conflict, changing nothing, when what you read has changed (the current versions come back). A job method answers started with a job to read with canon_job, or done with its result.\n"
     + `Methods:\n${methods.map((m) => `- ${m.object}.${m.name} [${m.decl.risk}${m.decl.latency === "job" ? ", job" : ""}]: ${m.decl.label}`).join("\n")}`,
   inputSchema: {
-    object: z.string().min(1).describe(`One of ${OBJECTS.join(", ")}, or a custom object's name (custom_…)`),
+    object: z.string().min(1).describe(`One of ${OBJECTS.join(", ")}, a custom object's name (custom_…), or a module's object (module.<slug>.<collection>)`),
     id: z.string().min(1).optional().describe("The record a record method runs on"),
     ids: z.array(z.string().min(1)).min(1).max(100).optional().describe("The records a method on several records runs on"),
-    method: z.string().min(1).describe("A core method, a workspace manual rule or an API source (api_…) listed by canon_describe_object"),
+    method: z.string().min(1).describe("A core method, a workspace manual rule an API source (api_…) or a module's op:… or transition:… listed by canon_describe_object"),
     args: z.record(z.string(), z.unknown()).optional().describe("The method's arguments, as canon_describe_object lists them"),
     idempotencyKey: z.string().min(1).max(200).optional(),
+    expectedVersion: z.number().int().nonnegative().optional().describe("The version you read of a module's record: every method on one needs it. Core methods that need a version take it in args"),
+    reason: z.string().max(500).optional().describe("Why, kept in the history of a module record's transition"),
   },
   risk: methods.some((m) => m.decl.risk === "dangerous") ? "dangerous" : "write",
-  // An object and a method that are no pair run nothing (`run` refuses them), so they are never held for approval.
-  riskFor: (args) => methodIn(args)?.decl.risk ?? "write",
-  actionRisks: Object.fromEntries(methods.map((m) => [methodAction(m), m.decl.risk])),
+  // A core object and a method that are no pair run nothing (`run` refuses them), so they are never held for approval.
+  // Which methods a module has is known only to its workspace, so any well-formed name of one is held.
+  riskFor: (args) => (moduleActionIn(args) ? "dangerous" : methodIn(args)?.decl.risk ?? "write"),
+  actionRisks: { ...Object.fromEntries(methods.map((m) => [methodAction(m), m.decl.risk])), ...Object.fromEntries(Object.keys(MODULE_ACTIONS).map((action) => [action, "dangerous" as const])) },
   // The method's own key (custom_log_activity for every custom object), as actionRisks and heldAs name it.
   actionFor: (args) => {
+    const ofModule = moduleActionIn(args);
+    if (ofModule) return ofModule;
     const method = methodIn(args);
     if (method && "ruleId" in method) return MANUAL_RULE_ACTION;
     if (method && "apiSourceId" in method) return API_SOURCE_ACTION;
@@ -121,6 +132,16 @@ export const canonCallTool: CanonTool = {
     return method !== null && "ruleId" in method;
   },
   run: async (convex, args) => {
+    if (parseModuleObject(String(args.object))) {
+      if (!moduleActionIn(args)) throw new Error(`${String(args.object)} has no method ${String(args.method)}; canon_describe_object lists its methods`);
+      if (args.ids !== undefined || args.idempotencyKey !== undefined) throw new Error("A module record's method runs on one id and takes no idempotencyKey. expectedVersion keeps a retry on a record from running twice; before retrying a create, list the object to see whether it was made");
+      return convex.action(api.moduleObjects.call, {
+        object: String(args.object), method: String(args.method),
+        ...(typeof args.id === "string" ? { id: args.id } : {}), ...(args.args ? { args: args.args as Record<string, unknown> } : {}),
+        ...(typeof args.expectedVersion === "number" ? { expectedVersion: args.expectedVersion } : {}), ...(typeof args.reason === "string" ? { reason: args.reason } : {}),
+      });
+    }
+    if (args.expectedVersion !== undefined || args.reason !== undefined) throw new Error("expectedVersion and reason are for a module record's method; pass a core method's in args");
     if (!methodIn(args)) throw new Error(`${String(args.object)} has no method ${String(args.method)}; canon_describe_object lists its methods`);
     return convex.action(api.objects.callScoped, {
       object: String(args.object), method: String(args.method),

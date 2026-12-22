@@ -10,6 +10,11 @@ export const CALL_TOOL = "canon_call";
 export const MANUAL_RULE_ACTION = "manual_rule";
 /** canon_call's action for every API source's method (api_<id>, convex/apiSources.ts): one key, whatever the source. */
 export const API_SOURCE_ACTION = "api_source";
+/**
+ * canon_call's actions for a module record's methods (modules/kernel/objects.ts), and the canon_module action each one
+ * is: the same write by another name, so a hold on either holds both.
+ */
+export const MODULE_ACTIONS = { module_op: "op", module_transition: "transition" } as const;
 
 type ApprovalPolicy = { mode: ApprovalMode; overrides: Record<string, ApprovalMode> } | null;
 
@@ -26,6 +31,9 @@ function actionKeys(tool: string, action?: string): { old: [tool: string, action
   const manual: [string, string] = ["canon_automations", "run_on_record"];
   if ((tool === CALL_TOOL && action === MANUAL_RULE_ACTION) || (tool === manual[0] && action === manual[1])) {
     return { old: manual, methods: [MANUAL_RULE_ACTION] };
+  }
+  for (const [called, own] of Object.entries(MODULE_ACTIONS)) {
+    if ((tool === CALL_TOOL && action === called) || (tool === "canon_module" && action === own)) return { old: ["canon_module", own], methods: [called] };
   }
   const method = tool === CALL_TOOL && action ? methodOfAction(action) : null;
   if (method?.decl.heldAs) {
