@@ -55,6 +55,8 @@ export interface HubspotImportClient {
   dealPipelineOf(stageId: string): Promise<string | null>;
   /** Which of these records HubSpot says it does not have. One it could not read is not among them: that read fails instead. */
   missing(object: HsRecordObject, ids: readonly string[]): Promise<string[]>;
+  /** One property of these records, by record id; a record without a value for it, or that could not be read, is left out. */
+  propertyOf(object: HsRecordObject, ids: readonly string[], property: string): Promise<Map<string, string>>;
   /** One page of an object's records with these properties, and the history of `history` (HubSpot then pages by 50). */
   page(object: HsObject, opts: { after: string | null; properties: readonly string[]; history?: readonly string[]; associations?: readonly HsRecordObject[] }): Promise<HsPage>;
   /** An object's property definitions. */
@@ -162,6 +164,17 @@ export function createHubspotImportClient(o: HubspotClientOptions): HubspotImpor
         } catch (error) {
           if (!(error instanceof Error && / 404 /.test(error.message))) throw error;
           out.push(id);
+        }
+      }
+      return out;
+    },
+    async propertyOf(object, ids, property) {
+      const out = new Map<string, string>();
+      for (let i = 0; i < ids.length; i += PAGE) {
+        const read = await call<{ results?: HsRecord[] }>(object, `/crm/v3/objects/${object}/batch/read?archived=false`, { properties: [property], propertiesWithHistory: [], inputs: ids.slice(i, i + PAGE).map((id) => ({ id })) });
+        for (const r of read.results ?? []) {
+          const value = r.properties[property]?.trim();
+          if (value) out.set(String(r.id), value);
         }
       }
       return out;

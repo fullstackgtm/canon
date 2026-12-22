@@ -68,7 +68,7 @@ const STEP_MS = 25_000;
 /** Failures one step carries to `advance`, which keeps the run's first FAILURES_MAX anyway. */
 const STEP_FAILURES_MAX = 50;
 
-async function importClient(ctx: ActionCtx, orgId: Id<"organizations">): Promise<{ client: HubspotImportClient; mappings: FieldMappings | undefined }> {
+export async function importClient(ctx: ActionCtx, orgId: Id<"organizations">): Promise<{ client: HubspotImportClient; mappings: FieldMappings | undefined }> {
   const { accessToken, fieldMappings } = await accessTokenForOrg(ctx, orgId);
   const fetchImpl = fixtureFetch(accessToken);
   return { client: createHubspotImportClient({ getAccessToken: () => accessToken, ...(fetchImpl ? { fetchImpl } : {}) }), mappings: fieldMappings };

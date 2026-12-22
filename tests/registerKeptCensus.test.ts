@@ -45,6 +45,7 @@ const INTERNAL: Record<string, string> = {
   "convex/dealHistory.ts": "deals only",
   "convex/stageHistory.ts": "deals only",
   "convex/dealState.ts": "deals only",
+  "convex/dealCopies.ts": "whether a person or an agent wrote a deal's links",
   "convex/deals.ts": "deals only",
   "convex/salesforceImportCanon.ts": "deals only",
   "convex/lib/modules/readinessCounts.ts": "deals only: counts deals that have stage history, for module readiness",

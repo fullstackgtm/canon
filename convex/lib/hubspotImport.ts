@@ -249,12 +249,13 @@ export function retireUnnamedStages(options: readonly PicklistOption[], inUse: R
 /**
  * Whether a deal looks gone from HubSpot. A sync that reads every deal stamps each one it reads at most a day late
  * (SYNC_STAMP_MS), so one this connection synced and the last full sync did not is missing from what HubSpot listed.
- * HubSpot still has to confirm it (HubspotImportClient.missing).
+ * HubSpot still has to confirm it (HubspotImportClient.missing). An archived copy of a Salesforce deal counts in
+ * HubSpot's totals (hubspot.dealTotalsPage), so it is looked for too.
  */
 export function unseenDeal(
-  deal: { crmProvider?: string; crmId?: string; archivedAt?: number; crmGoneAt?: number; lastSyncAt?: number }, sync: { fullSyncAt: number; connectedAt: number },
+  deal: { crmProvider?: string; crmId?: string; archivedAt?: number; crmGoneAt?: number; copyOf?: string; lastSyncAt?: number }, sync: { fullSyncAt: number; connectedAt: number },
 ): boolean {
-  return deal.crmProvider === "hubspot" && Boolean(deal.crmId) && deal.archivedAt === undefined && deal.crmGoneAt === undefined
+  return deal.crmProvider === "hubspot" && Boolean(deal.crmId) && (deal.archivedAt === undefined || deal.copyOf !== undefined) && deal.crmGoneAt === undefined
     && deal.lastSyncAt !== undefined && deal.lastSyncAt >= sync.connectedAt && deal.lastSyncAt < sync.fullSyncAt - SYNC_STAMP_MS;
 }
 

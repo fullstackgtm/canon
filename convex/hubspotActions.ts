@@ -1032,6 +1032,7 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
   if (sync && gone.length > goneDealsMax(deals.deals)) console.warn(`hubspot sync: ${gone.length} of ${deals.deals} deals were not in HubSpot's list; none archived`);
   else if (sync) await ctx.scheduler.runAfter(0, internal.hubspotImportActions.archiveGone, { orgId, crmIds: gone, sync });
   await ctx.scheduler.runAfter(0, internal.deals.seedOwners, { orgId });
+  await ctx.scheduler.runAfter(0, internal.dealCopiesActions.archiveCopies, { orgId });
   progress.flush();
 
   const counts = syncCounts(state);
