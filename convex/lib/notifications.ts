@@ -4,7 +4,7 @@
  */
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
-import { workspaceMembers } from "../permissions";
+import { roleIn, workspaceMembers } from "../permissions";
 import { safeInternalPath } from "./safeUrl.ts";
 
 /** The most members one notification goes to, and the longest message. */
@@ -14,19 +14,27 @@ export const MESSAGE_MAX = 300;
 export const SUBJECT_MAX = 120;
 export const BADGE_MAX = 30;
 
+type Notice = Pick<Doc<"notifications">, "source" | "message" | "link" | "subject" | "badge">;
+
+/** Check both inserts and updates to a member's existing notice. */
+export async function noticeRecipient(ctx: MutationCtx, orgId: Id<"organizations">, userId: Id<"users">) {
+  const user = await ctx.db.get(userId);
+  return user && !user.isHidden && await roleIn(ctx, user, orgId) ? user : null;
+}
+
 export async function notifyMembers(
-  ctx: MutationCtx, orgId: Id<"organizations">, userIds: readonly string[], n: { source: Doc<"notifications">["source"]; message: string; link?: string; subject?: string; badge?: string },
+  ctx: MutationCtx, orgId: Id<"organizations">, userIds: readonly string[], n: Notice,
 ): Promise<number> {
   const members = new Set((await workspaceMembers(ctx, orgId)).map((u) => u.id as string));
   const to = [...new Set(userIds)].filter((id) => members.has(id)).slice(0, NOTIFY_MAX);
-  const at = Date.now();
-  // A notification opens a page in Canon, never another site: a link that isn't a path here is dropped.
-  const link = safeInternalPath(n.link);
-  for (const userId of to) {
-    await ctx.db.insert("notifications", {
-      orgId, userId: userId as Id<"users">, source: n.source, message: n.message.slice(0, MESSAGE_MAX), ...(link ? { link } : {}), at,
-      ...(n.subject?.trim() ? { subject: n.subject.trim().slice(0, SUBJECT_MAX) } : {}), ...(n.badge?.trim() ? { badge: n.badge.trim().slice(0, BADGE_MAX) } : {}),
-    });
-  }
+  for (const userId of to) await writeNotice(ctx, orgId, userId as Id<"users">, n);
   return to.length;
+}
+
+export function writeNotice(ctx: MutationCtx, orgId: Id<"organizations">, userId: Id<"users">, n: Notice) {
+  const link = safeInternalPath(n.link);
+  return ctx.db.insert("notifications", {
+    orgId, userId, source: n.source, message: n.message.slice(0, MESSAGE_MAX), ...(link ? { link } : {}), at: Date.now(),
+    ...(n.subject?.trim() ? { subject: n.subject.trim().slice(0, SUBJECT_MAX) } : {}), ...(n.badge?.trim() ? { badge: n.badge.trim().slice(0, BADGE_MAX) } : {}),
+  });
 }

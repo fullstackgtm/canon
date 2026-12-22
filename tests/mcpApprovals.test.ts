@@ -3,7 +3,14 @@ import test from "node:test";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 import { approvalMode, retireOverrides, workspaceMode } from "../convex/lib/mcpApproval.ts";
 
-const M = loadConvex(["mcpApprovals.ts"])["mcpApprovals.ts"];
+let inboxTime: number | undefined;
+const modules = loadConvex(["mcpApprovals.ts", "approvalNotices.ts", "outbound.ts", "outboundDispatch.ts", "notifications.ts", "cliAuth.ts"], {
+  "lib/runtimeConfig.ts": real => ({ ...real, appUrl: () => "https://canon.example" }),
+  "lib/outbound/adapters.ts": real => ({ ...real, sendPostmark: async ({ to }: { to: string }) => ({ ok: true, providerId: "sink:" + to }) }),
+}, {
+  Date: class extends Date { static now() { return inboxTime ?? Date.now(); } },
+});
+const M = modules["mcpApprovals.ts"];
 test("workspace mode and URL form an ordered floor with action-specific overrides", () => {
   for (const mode of ["automatic", "agent", "elicitation", "browser"] as const) assert.equal(approvalMode(mode, "automatic"), mode);
   assert.equal(approvalMode("automatic", "agent"), "agent");
@@ -21,7 +28,7 @@ test("pending calls bind user, workspace and stored args; human decisions, expir
     const db = memoryDb({ users: [{ _id: "ada", clerkUserId: "user_ada", orgId: "acme", role: "admin", isActive: true }, { _id: "bob", clerkUserId: "user_bob", orgId: "acme", role: "admin", isActive: true }],
       organizations: [{ _id: "acme", clerkOrgId: "org_acme" }], orgMemberships: ["ada", "bob"].map(id => ({ _id: `member_${id}`, userId: id, orgId: "acme", role: "admin", isActive: true })) });
     let subject = "user_ada", issuer = "https://service.test", azp = "test-client";
-    const ctx = { db, auth: { getUserIdentity: async () => ({ subject, issuer, tokenIdentifier: `${issuer}|${subject}`, azp, org_id: "org_acme" }) } };
+    const ctx = { db, scheduler: { runAfter: async () => {} }, auth: { getUserIdentity: async () => ({ subject, issuer, tokenIdentifier: `${issuer}|${subject}`, azp, org_id: "org_acme" }) } };
     const input = { tool: "canon_delete_record", args: { id: "original" }, argsHash: "hash" };
     const held = await M.hold.handler(ctx, { ...input, requested: "automatic" });
     assert.equal((await M.policy.handler(ctx, {})).archive, "browser");
@@ -243,7 +250,7 @@ async function mcpWorkspace(overrides: Record<string, Mode>, answer: (args: Reco
   const db = memoryDb({ users: [{ _id: "ada", clerkUserId: "user_ada", orgId: "acme", role: "admin", isActive: true }],
     organizations: [{ _id: "acme", clerkOrgId: "org_acme" }], orgMemberships: [{ _id: "member_ada", userId: "ada", orgId: "acme", role: "admin", isActive: true }],
     mcpApprovalPolicy: [{ _id: "policy", orgId: "acme", mode: workspace, overrides }] });
-  const ctx = { db, auth: { getUserIdentity: async () => ({ subject: "user_ada", issuer: "https://service.test", tokenIdentifier: "https://service.test|user_ada", azp: "test-client", org_id: "org_acme" }) } };
+  const ctx = { db, scheduler: { runAfter: async () => {} }, auth: { getUserIdentity: async () => ({ subject: "user_ada", issuer: "https://service.test", tokenIdentifier: "https://service.test|user_ada", azp: "test-client", org_id: "org_acme" }) } };
   const ran: Array<Record<string, unknown>> = [];
   const approvals = (ref: never, args: Record<string, unknown>) => M[getFunctionName(ref).split(":")[1]!]!.handler(ctx, args);
   const client = {
@@ -367,7 +374,7 @@ test("Ask Canon holds every dangerous method for the person's approval, as produ
     const db = memoryDb({ users: [{ _id: "ada", clerkUserId: "user_ada", orgId: "acme", role: "admin", isActive: true }],
       organizations: [{ _id: "acme", clerkOrgId: "org_acme" }], orgMemberships: [{ _id: "member_ada", userId: "ada", orgId: "acme", role: "admin", isActive: true }],
       mcpApprovalPolicy: [{ _id: "policy", orgId: "acme", mode: "automatic", overrides }] });
-    const ctx = { db, auth: { getUserIdentity: async () => ({ subject: "user_ada", issuer: "https://service.test", tokenIdentifier: "https://service.test|user_ada", azp: "ask-canon", org_id: "org_acme" }) } };
+    const ctx = { db, scheduler: { runAfter: async () => {} }, auth: { getUserIdentity: async () => ({ subject: "user_ada", issuer: "https://service.test", tokenIdentifier: "https://service.test|user_ada", azp: "ask-canon", org_id: "org_acme" }) } };
     const ran: unknown[] = [];
     const bridge = canonBridge(canonTools, {
       run: async (_tool, args) => (ran.push(args), { status: "applied" }),
@@ -577,3 +584,231 @@ test("saving the policy with a retired tool's name stores it under the methods",
     if (old === undefined) delete process.env.CANON_SERVICE_JWT_ISSUER; else process.env.CANON_SERVICE_JWT_ISSUER = old;
   }
 });
+
+function approvalInbox(t: import("node:test").TestContext) {
+  let now = Date.UTC(2026, 11, 22, 7);
+  inboxTime = now;
+  t.after(() => { inboxTime = undefined; });
+  const db = memoryDb({
+    users: [...Array.from({ length: 500 }, (_, i) => "member" + i), "ada", "bob"].map(id => ({ _id: id, name: id, email: id + "@example.test", clerkUserId: "user_" + id, orgId: "acme", role: "admin", isActive: true })),
+    organizations: [{ _id: "acme", name: "Acme West", clerkOrgId: "org_acme" }],
+    mcpApprovalPolicy: [{ _id: "policy", orgId: "acme", mode: "automatic", overrides: {} }],
+  });
+  const jobs: { at: number; ref: unknown; args: object }[] = [];
+  const context = (azp?: string) => ({
+    db, runMutation: run,
+    auth: { getUserIdentity: async () => ({
+      subject: "user_ada", issuer: azp ? "https://service.test" : "https://clerk.test", azp, org_id: "org_acme",
+      canon_cli_token: azp?.startsWith("canon-cli:") ? azp.slice("canon-cli:".length) : undefined,
+    }) },
+    scheduler: {
+      runAt: async (at: number, ref: unknown, args: object) => { jobs.push({ at, ref, args }); },
+      runAfter: async (delay: number, ref: unknown, args: object) => {
+        if (String(ref) !== "internal.outboundDispatch.dispatch") jobs.push({ at: now + delay, ref, args });
+      },
+    },
+  });
+  async function run(ref: unknown, args: object) {
+    const [, file, fn] = String(ref).split(".");
+    return modules[file + ".ts"]![fn!]!.handler(context(), args);
+  }
+  const m = modules["mcpApprovals.ts"]!;
+  const out = modules["outbound.ts"]!;
+  const input = { tool: "canon_delete_record", args: { name: "Private customer" }, argsHash: "secret hash", requested: "browser" };
+  return {
+    db,
+    mark: (args: object, agent?: string) => modules["notifications.ts"]!.markRead.handler(context(agent), args),
+    revoke: (cliTokenId: string) => modules["cliAuth.ts"]!.revoke.handler(context(), { cliTokenId }),
+    async dispatchAfterFirstSend(change: () => Promise<unknown>) {
+      let first = true;
+      await modules["outboundDispatch.ts"]!.dispatch.handler({
+        runMutation: async (ref: unknown, args: object) => {
+          const result = await run(ref, args);
+          if (first && String(ref) === "internal.outboundDispatch.settle") {
+            first = false;
+            await change();
+          }
+          return result;
+        },
+      }, {});
+    },
+    queueFirst: () => out.sendWorkspaceEmail.handler(context(), { orgId: "acme", to: { member: "bob" }, subject: "Earlier notice", body: "Test", cause: "fixture" }),
+    claim: () => modules["outboundDispatch.ts"]!.claim.handler(context(), {}),
+    retry: (ids: string[]) => modules["outboundDispatch.ts"]!.settle.handler(context(), { ids, result: { ok: false, retry: true, error: "429" } }),
+    hold: (agent = "Riley", tool = input.tool, requested = "browser") =>
+      m.hold.handler(context(agent), { ...input, tool, requested, canElicit: true, continuationHash: "proof" }),
+    decide: (id: string) => m.decide.handler(context(), { id, approve: true }),
+    choose: (mode: string, agent?: string) => out.setEmailChoice.handler(context(agent), { mode, moduleId: "core:agent-approvals" }),
+    async advance(minutes: number) {
+      now += minutes * 60_000;
+      inboxTime = now;
+      while (jobs.some(job => job.at <= now)) {
+        const [job] = jobs.splice(jobs.findIndex(job => job.at <= now), 1);
+        await run(job!.ref, job!.args);
+      }
+    },
+    notices: () => db.rows("notifications").filter(n => !n.readAt),
+    emails: () => db.rows("outboundMessages"),
+  };
+}
+
+test("browser holds share one generic bell notice and one email window per member and workspace", t => withServiceIssuer(async () => {
+  const w = approvalInbox(t);
+  for (const mode of ["agent", "elicitation"]) await w.hold("Quiet", "canon_call", mode);
+  await w.advance(0);
+  assert.deepEqual([w.notices().length, w.emails().length], [0, 0]);
+  await w.db.insert("cliTokens", { _id: "nightly", userId: "ada", orgId: "acme", requesterLabel: "Riley" });
+  await w.db.insert("cliTokens", { _id: "daily", userId: "ada", orgId: "acme", requesterLabel: "Other" });
+  const first = await w.hold("canon-cli:nightly");
+  assert.deepEqual([w.notices().length, w.db.rows("approvalEmails").length], [0, 0]);
+  await w.advance(0);
+  assert.deepEqual(w.notices().map(n => [n.userId, n.orgId, n.link]), [["ada", "acme", "/dashboard/settings/approvals"]]);
+  assert.deepEqual(w.emails().map(e => [e.target, e.orgId, e.state]), [["member:ada", "acme", "queued"]]);
+  const mail = JSON.stringify(w.emails()[0]!.rendered);
+  assert.match(mail, /Acme West/);
+  assert.ok(mail.includes("https://canon.example/dashboard/settings/approvals"));
+  assert.doesNotMatch(mail, /Riley|evil|canon_delete_record|1 call|UTC|expires/i);
+  const other = await w.hold("canon-cli:daily", "canon_call");
+  await w.advance(0);
+  const rows = w.db.rows("notifications");
+  assert.equal(rows.length, 1);
+  const { source, subject, message, link } = structuredClone(rows[0]!);
+  assert.deepEqual({ source, subject, message, link }, {
+    source: { kind: "module", moduleId: "core:agent-approvals" },
+    subject: "Your agents need a decision",
+    message: "One or more calls from your agents wait for your approval.",
+    link: "/dashboard/settings/approvals",
+  });
+  assert.ok(!("approvalCheckAt" in rows[0]!));
+  assert.doesNotMatch(JSON.stringify(rows), /Riley|nightly|daily|canon-cli|canon_delete_record|UTC|\d+ calls?/);
+  await w.decide(first);
+  await w.advance(29);
+  assert.equal(w.notices().length, 1);
+  assert.equal(w.emails().length, 1);
+  await w.advance(1);
+  assert.equal(w.emails().length, 2);
+  assert.equal(JSON.stringify(w.emails()[1]!.rendered), mail);
+  assert.doesNotMatch(JSON.stringify([w.emails(), w.notices()]), /Private customer|secret hash/);
+  await w.decide(other);
+  await w.advance(0);
+  assert.equal(w.notices().length, 0);
+  await w.advance(1);
+  for (let i = 0; i < 100; i++) await w.hold("canon-cli:daily");
+  await w.advance(29);
+  assert.equal(w.notices().length, 1);
+  assert.equal(w.db.rows("notifications").length, 1);
+  assert.equal(JSON.stringify(w.emails()[2]!.rendered), mail);
+  await w.advance(24 * 60);
+  assert.equal(w.notices().length, 0);
+}));
+
+test("only people can dismiss approval notices or turn email off, and re-enabling covers pending calls", t => withServiceIssuer(async () => {
+  const w = approvalInbox(t);
+  await w.choose("off");
+  await w.hold("untrusted.oauth.example");
+  await w.advance(0);
+  assert.doesNotMatch(String(w.notices()[0]!.message), /untrusted/);
+  const ids = w.notices().map(n => n._id);
+  assert.equal(ids.length, 1);
+  await w.db.insert("notifications", { orgId: "acme", userId: "ada", source: { kind: "module", moduleId: "other" } });
+  await assert.rejects(w.mark({ ids }, "Riley"));
+  assert.equal(await w.mark({ all: true }, "Riley"), 1);
+  assert.deepEqual(w.notices().map(n => n._id), ids);
+  assert.equal(await w.mark({ ids }), 1);
+  await assert.rejects(w.choose("instant", "Riley"));
+  await w.advance(5);
+  assert.equal(w.emails().length, 0);
+  await w.choose("digest");
+  await w.advance(54);
+  assert.equal(w.emails().length, 0);
+  await w.advance(1);
+  assert.equal(w.emails().length, 1);
+  assert.doesNotMatch(JSON.stringify(w.emails()[0]!.rendered), /untrusted/);
+  await w.hold("Second");
+  await w.advance(0);
+  await w.choose("instant");
+  await w.advance(30);
+  assert.equal(w.emails().length, 2);
+}));
+
+test("a delayed digest skips decisions and natural expiry, then clears the last bell", t => withServiceIssuer(async () => {
+  const w = approvalInbox(t);
+  await w.choose("digest");
+  await w.hold();
+  await w.advance(30);
+  const second = await w.hold();
+  await w.advance(0);
+  await w.advance(24 * 60 - 30);
+  assert.equal(w.emails().length, 1);
+  assert.equal(w.notices().length, 1);
+  await w.decide(second);
+  await w.advance(0);
+  assert.equal(w.notices().length, 0);
+  await w.hold();
+  await w.advance(0);
+  await w.advance(24 * 60);
+  assert.equal(w.emails().length, 1);
+  assert.equal(w.notices().length, 0);
+}));
+
+test("the outbox drops an approval retry when the email choice changes or the last call leaves", t => withServiceIssuer(async () => {
+  for (const reason of ["off", "digest", "approved", "expired"]) {
+    const w = approvalInbox(t);
+    const id = await w.hold();
+    await w.advance(0);
+    const [job] = await w.claim();
+    await w.retry([job.id]);
+    if (reason === "approved") await w.decide(id);
+    if (reason === "off" || reason === "digest") await w.choose(reason);
+    await w.advance(reason === "expired" ? 24 * 60 : 1);
+    assert.equal((await w.claim()).length, 0, reason);
+    assert.equal(w.emails()[0]!.state, "refused", reason);
+  }
+}));
+
+test("a revoked or expired pairing cannot crowd out a live agent or keep the bell open", t => withServiceIssuer(async () => {
+  for (const end of ["revoked", "expired"]) {
+    const w = approvalInbox(t);
+    await w.choose("digest");
+    await w.db.insert("cliTokens", { _id: "nightly", userId: "ada", orgId: "acme", requesterLabel: "Nightly",
+      expiresAt: inboxTime! + (end === "expired" ? 30 : 120) * 60_000 });
+    for (let i = 0; i < 12; i++) await w.hold("canon-cli:nightly");
+    const live = await w.hold("ask-canon");
+    await w.advance(0);
+    assert.equal(w.notices().length, 1);
+    if (end === "revoked") await w.revoke("nightly");
+    await w.advance(30);
+    assert.equal(w.notices().length, 1);
+    assert.deepEqual(w.db.rows("pendingActions").filter(r => r.status === "pending").map(r => r._id), [live]);
+    await w.advance(30);
+    assert.equal(w.emails().length, 1);
+    await w.decide(live);
+    await w.advance(0);
+    assert.equal(w.notices().length, 0);
+    assert.equal((await w.claim()).length, 0);
+  }
+}));
+
+test("a stalled earlier send cannot freeze an approval email's address, membership, preference or decision", t => withServiceIssuer(async () => {
+  for (const change of ["address", "inactive", "hidden", "off", "digest", "approved"]) {
+    const w = approvalInbox(t);
+    await w.queueFirst();
+    const id = await w.hold();
+    await w.advance(0);
+    await w.dispatchAfterFirstSend(async () => {
+      if (change === "address") return w.db.patch("ada", { email: "new@example.test" });
+      if (change === "inactive" || change === "hidden") {
+        await w.hold();
+        await w.db.patch("ada", change === "inactive" ? { isActive: false } : { isHidden: true });
+        await w.advance(0);
+        assert.equal(w.notices().length, 0);
+        return;
+      }
+      if (change === "approved") return w.decide(id);
+      return w.choose(change);
+    });
+    const [first, second] = w.emails();
+    assert.equal(first!.providerId, "sink:bob@example.test");
+    assert.deepEqual([second!.state, second!.providerId], change === "address" ? ["sent", "sink:new@example.test"] : ["refused", undefined], change);
+  }
+}));

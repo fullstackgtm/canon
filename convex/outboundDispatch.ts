@@ -11,7 +11,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, type ActionCtx, type MutationCtx } from "./_generated/server";
 import { installedModule, isEnabled, manifestOf } from "./lib/modules/packages";
 import { sendPostmark, sendSlack, sendWebhook, type Delivery } from "./lib/outbound/adapters";
-import { judge, type Draft } from "./lib/outbound/gate";
+import { judge, type Draft, type Verdict } from "./lib/outbound/gate";
 import { digestAt, gateReads, noticeMode, wake } from "./lib/outbound/queue";
 import { decryptFromStorage } from "./lib/tokenHelpers";
 import { isMailboxRow } from "./lib/outbound/mailboxBinding";
@@ -20,6 +20,7 @@ import { sendMailboxEmail } from "./lib/outbound/mailboxAdapter";
 import { readP4EmailAttempt } from "./lib/outbound/mailboxReceipts";
 import { p4EmailAttemptRef } from "./lib/outbound/mailboxTypes";
 import { queuedByAutomation } from "./lib/automationOutbound";
+import { approvalEmailVerdict, isApprovalEmail } from "./approvalNotices";
 import { activeRoleIn } from "./lib/membership";
 
 /** Rows claimed per mutation, and claim rounds per dispatch before it hands on to a fresh one. */
@@ -32,6 +33,8 @@ export const MAX_ATTEMPTS = BACKOFF_MS.length + 1;
 const LEASE_MS = 120_000;
 /** A hold this close is woken for; a later one waits for the tick. */
 const WAKE_WITHIN_MS = 60_000;
+
+type Claimed = Job | { channel: "approval"; id: Id<"outboundMessages"> };
 
 type Job =
   | P4MailboxJob
@@ -60,6 +63,15 @@ async function draftOf(ctx: MutationCtx, row: Doc<"outboundMessages">): Promise<
   };
 }
 
+async function sendVerdict(ctx: MutationCtx, row: Doc<"outboundMessages">): Promise<Verdict> {
+  if (isApprovalEmail(row)) {
+    const decision = await approvalEmailVerdict(ctx, row);
+    if (decision) return decision;
+  }
+  const draft = await draftOf(ctx, row);
+  return typeof draft === "string" ? { state: "refused", reason: draft } : judge(draft, gateReads(ctx, row.orgId), Date.now());
+}
+
 /** What the action sends for a claimed row: the channel's URL and secret still encrypted, an email's address read now. */
 async function jobOf(ctx: MutationCtx, row: Doc<"outboundMessages">, ids: Id<"outboundMessages">[], digest: Doc<"outboundMessages">[]): Promise<Job | string> {
   if ("slack" in row.to) {
@@ -86,13 +98,13 @@ async function jobOf(ctx: MutationCtx, row: Doc<"outboundMessages">, ids: Id<"ou
 /** Claim due rows: each judged again, then `sending` (a digest's rows together, as one email). */
 export const claim = internalMutation({
   args: {},
-  handler: async (ctx): Promise<Job[]> => {
+  handler: async (ctx): Promise<Claimed[]> => {
     const now = Date.now();
     const due = [
       ...(await ctx.db.query("outboundMessages").withIndex("by_state_and_notBefore", (q) => q.eq("state", "queued").lte("notBefore", now)).take(CLAIM_BATCH)),
       ...(await ctx.db.query("outboundMessages").withIndex("by_state_and_notBefore", (q) => q.eq("state", "held").lte("notBefore", now)).take(CLAIM_BATCH)),
     ];
-    const jobs: Job[] = [];
+    const jobs: Claimed[] = [];
     let nextHold = Infinity;
     for (const stale of due) {
       const row = await ctx.db.get(stale._id);
@@ -116,8 +128,7 @@ export const claim = internalMutation({
       if (!candidates.some((r) => r._id === row._id)) candidates.push(row);
       const claimed: Doc<"outboundMessages">[] = [];
       for (const candidate of candidates) {
-        const draft = await draftOf(ctx, candidate);
-        const verdict = typeof draft === "string" ? { state: "refused" as const, reason: draft } : await judge(draft, gateReads(ctx, candidate.orgId), now);
+        const verdict = await sendVerdict(ctx, candidate);
         if (verdict.state !== "queued") {
           await ctx.db.patch(candidate._id, { state: verdict.state, reason: verdict.reason, ...(verdict.state === "held" ? { notBefore: verdict.notBefore } : {}) });
           if (verdict.state === "held") nextHold = Math.min(nextHold, verdict.notBefore);
@@ -129,6 +140,10 @@ export const claim = internalMutation({
         claimed.push(candidate);
       }
       if (!claimed.length) continue;
+      if (isApprovalEmail(claimed[0])) {
+        jobs.push({ channel: "approval", id: claimed[0]._id });
+        continue;
+      }
       const job = await jobOf(ctx, claimed[0], claimed.map((r) => r._id), digest ? claimed : []);
       if (typeof job === "string") {
         for (const r of claimed) await ctx.db.patch(r._id, { state: "failed", error: job });
@@ -136,6 +151,25 @@ export const claim = internalMutation({
     }
     if (nextHold - now <= WAKE_WITHIN_MS) await wake(ctx, Math.max(0, nextHold - now));
     return jobs;
+  },
+});
+
+/** A previous job can stall after claim. Read the current address and eligibility together at this job's turn. */
+export const prepareApproval = internalMutation({
+  args: { id: v.id("outboundMessages") },
+  handler: async (ctx, { id }): Promise<Job | null> => {
+    const row = await ctx.db.get(id);
+    if (!row || row.state !== "sending" || !isApprovalEmail(row)) return null;
+    const verdict = await sendVerdict(ctx, row);
+    if (verdict.state !== "queued") {
+      await ctx.db.patch(id, { ...verdict, attempts: (row.attempts ?? 1) - 1 });
+      if (verdict.state === "held") await wake(ctx, verdict.notBefore - Date.now());
+      return null;
+    }
+    const job = await jobOf(ctx, row, [id], []);
+    if (typeof job !== "string") return job;
+    await ctx.db.patch(id, { state: "refused", reason: job });
+    return null;
   },
 });
 
@@ -189,9 +223,13 @@ export const dispatch = internalAction({
   args: {},
   handler: async (ctx): Promise<null> => {
     for (let round = 0; round < ROUNDS; round++) {
-      const jobs: Job[] = await ctx.runMutation(internal.outboundDispatch.claim, {});
+      const jobs: Claimed[] = await ctx.runMutation(internal.outboundDispatch.claim, {});
       if (!jobs.length) return null;
-      for (const job of jobs) {
+      for (const claimed of jobs) {
+        const job: Job | null = claimed.channel === "approval"
+          ? await ctx.runMutation(internal.outboundDispatch.prepareApproval, { id: claimed.id })
+          : claimed;
+        if (!job) continue;
         const result = await deliver(ctx, job);
         if (job.channel === "mailbox") await ctx.runMutation(internal.outboundDispatch.settleMailbox, { expected: job.expected, result });
         else await ctx.runMutation(internal.outboundDispatch.settle, { ids: job.ids, result });

@@ -455,6 +455,8 @@ test("an exported workspace imports into an empty one and exports back the same,
   const w = world();
   const a = await buildA(w);
   const { db, A, B, rex } = w;
+  await db.insert("notifications", { orgId: A, userId: w.ada, source: { kind: "module", moduleId: "core:agent-approvals" }, at: 1, message: "Review" });
+  await db.insert("notificationEmail", { orgId: A, userId: w.ada, moduleId: "core:agent-approvals", mode: "off", at: 1 });
   const via = { client: `canon-cli:${mint()}`, name: a.note.streamId };
   const original = of(db, "ledgerEntries", A).find(e => e.streamId === a.note.streamId && e.version === 1)!;
   await db.patch(original._id, { via, redactedAt: 12_345 });
@@ -480,6 +482,8 @@ test("an exported workspace imports into an empty one and exports back the same,
   const imported = Object.keys(IMPORT_TABLES).filter((t) => before.manifest.sections[t]);
   const leftOut = (t: string) => Object.values(report.sections.find((x) => x.section === t)?.notWritten ?? {}).reduce((n, k) => n + k, 0);
   for (const t of imported) assert.equal(after.manifest.sections[t]?.count ?? 0, before.manifest.sections[t].count - leftOut(t), t);
+  assert.deepEqual(report.sections.find(x => x.section === "notifications")?.notWritten, { "needs pendingActions": 1 });
+  assert.equal(of(db, "notificationEmail", B).find(row => row.userId === w.adaB && row.moduleId === "core:agent-approvals")?.mode, "off");
   assert.deepEqual(report.sections.find((x) => x.section === "notificationEmail")?.notWritten, { "module moduleId": 1 });
   assert.equal(report.sections.find((x) => x.section === "parentDisagreements")?.status, "not imported yet");
   // Rows that need a connection of the source deployment, which never moves, are left out and counted.

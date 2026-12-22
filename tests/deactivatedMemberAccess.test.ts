@@ -52,7 +52,7 @@ type Db = ReturnType<typeof workspace>;
 /** A Convex ctx signed in as `who` (a Clerk user id and optional active org), or signed out. */
 function ctxOf(db: Db, who?: { subject: string; org?: string; issuer?: string }) {
   const identity = who ? { subject: who.subject, tokenIdentifier: `${who.issuer ?? "clerk"}|${who.subject}`, issuer: who.issuer ?? "clerk", ...(who.org ? { org_id: who.org } : {}) } : null;
-  const ctx: any = { db, auth: { getUserIdentity: async () => identity } };
+  const ctx: any = { db, scheduler: { runAfter: async () => {} }, auth: { getUserIdentity: async () => identity } };
   const real = new Set(["cliAuth", "agentIdentityData", "permissions"]);
   const dispatch = (kind: string) => async (ref: unknown, args: unknown) => {
     const [, file, name] = String(ref).split(".");

@@ -1714,6 +1714,13 @@ export default defineSchema({
     .index("by_userId_and_orgId_and_mode_and_status_and_expiresAt", ["userId", "orgId", "mode", "status", "expiresAt"])
     .index("by_member_client_mode_status_expiry", ["userId", "orgId", "clientId", "mode", "status", "expiresAt"]),
 
+  approvalEmails: defineTable({
+    orgId: v.id("organizations"), userId: v.id("users"),
+    noticeId: v.optional(v.id("notifications")), checkAt: v.optional(v.number()),
+    lastQueuedAt: v.optional(v.number()),
+    batch: v.optional(v.object({ dueAt: v.number(), firstId: v.id("pendingActions") })),
+  }).index("by_orgId_and_userId", ["orgId", "userId"]),
+
   // Failures people met in the app, grouped by where and how they failed (convex/appErrors.ts). No customer data, person or workspace.
   appErrors: defineTable({
     source: v.union(v.literal("browser"), v.literal("server")),
