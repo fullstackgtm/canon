@@ -64,6 +64,7 @@ export const ARCHIVE_TABLES = {
   githubRecipeSetupStates: local(),
   moduleInterfaceOwners: data("by_orgId_and_moduleId"),
   moduleInterfaceChoices: data("by_orgId_and_interface"),
+  moduleDrafts: local("unpublished module code, which no archive carries"),
   // A private module's bundle must never leave in an archive; no module's code installs from one.
   modulePackages: withCode("by_orgId_and_moduleId"),
   moduleActivityHeads: local(),

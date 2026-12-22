@@ -649,6 +649,7 @@ import type * as moduleActivityPublications from "../moduleActivityPublications.
 import type * as moduleAi from "../moduleAi.js";
 import type * as moduleAiActions from "../moduleAiActions.js";
 import type * as moduleDefaults from "../moduleDefaults.js";
+import type * as moduleDrafts from "../moduleDrafts.js";
 import type * as moduleExports from "../moduleExports.js";
 import type * as moduleGrants from "../moduleGrants.js";
 import type * as moduleJobs from "../moduleJobs.js";
@@ -1395,6 +1396,7 @@ declare const fullApi: ApiFromModules<{
   moduleAi: typeof moduleAi;
   moduleAiActions: typeof moduleAiActions;
   moduleDefaults: typeof moduleDefaults;
+  moduleDrafts: typeof moduleDrafts;
   moduleExports: typeof moduleExports;
   moduleGrants: typeof moduleGrants;
   moduleJobs: typeof moduleJobs;

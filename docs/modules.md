@@ -207,6 +207,34 @@ enable" has the details.
 4. To release it, commit, push and install the same directory from GitHub. A development install and a GitHub install
    of one module are different sources: uninstall the development one first. "Upgrades" says what an upgrade checks.
 
+### Make a module over /mcp
+
+An admin's or manager's agent can build a module in the workspace, with no repository. It works through `canon_module`:
+
+1. `draft_save` takes the text of `module.json` and, for a module with server code, of its built bundle. It runs every
+   check an install runs, and names each problem by its path. A build that passes is saved, and the answer is what
+   installing it would add or change. The agent builds the bundle on its own machine with the kit's `build`.
+2. `draft_run` runs one of the draft's calls in the module sandbox, on reads the agent supplies. They are checked against
+   `module.json` as the kit's `runCall` checks them. The answer is the call's value and the writes it would make. It
+   reads nothing of the workspace and applies nothing.
+3. `drafts` lists what is saved, and `draft_discard` deletes a draft with all its builds, unless it was saved again since
+   the caller listed it.
+
+A draft serves nobody: it has no page, record or job. Customization shows it under **Your workspace**, tagged
+**Draft**. An admin or manager chooses **Review** and publishes it from the install screen a GitHub module shows,
+which also opens the server code. An agent can't. Publishing installs exactly the build
+the person saw, over exactly the installed version they saw it compared with. If either changed since, Canon refuses, and
+they look again. The module is then tagged **Made here**, and it starts off like any other. The next build upgrades it
+in place, and "Upgrades" says what that checks.
+
+A draft's id can't start with `@canon/`, end in the name of a module Canon ships, or be that of a module from another
+source, installed or uninstalled with its data kept. A workspace keeps 20 drafts and the last 10 builds of each, and tries 200 calls a day.
+
+**The operator decides whether they run.** On a hosted Canon a workspace's admin isn't the deployment's operator, so
+saving works everywhere, and trying and publishing need `CANON_MODULE_DRAFTS=on` in the Convex backend's environment.
+Unset, a self-hosted Canon (`CANON_AUTH=local`) and a local development stack allow both; `CANON_MODULE_DRAFTS=off`
+refuses them there too. A module already published keeps running. The code is `convex/moduleDrafts.ts`.
+
 ### Find the reference and the examples
 
 "The package" lists every key of `module.json`, and each section after it
@@ -4185,7 +4213,7 @@ stored call. Module permissions and proposal requirements still apply.
 
 `canon_module` (`src/app/mcp/_canonModuleTools.ts`) has `list`, `describe`,
 `view`, `op`, `transition`, `call`, `export`, `verify`, `bulk_status`,
-`retry_bulk`, `pacing_context`, `pacing`, `report`, `retry_reports`, `saved_reports`, `dashboards`, `save_dashboard`, `remove_dashboard`, `pin_report`, `notifications`, `mark_read`, `export_file`, `pdf`, `file`, `readiness` and `preview_install`. They call the same
+`retry_bulk`, `pacing_context`, `pacing`, `report`, `retry_reports`, `saved_reports`, `dashboards`, `save_dashboard`, `remove_dashboard`, `pin_report`, `notifications`, `mark_read`, `export_file`, `pdf`, `file`, `readiness`, `preview_install`, `drafts`, `draft_save`, `draft_run` and `draft_discard`. They call the same
 `api.modules` functions a module page calls, as the agent's person, so read
 scopes, roles and agent modes apply unchanged. `describe` lists each machine's
 transitions with their states, roles, guards and agent mode. The dashboard

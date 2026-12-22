@@ -60,8 +60,9 @@ export function readProblems(manifest: ModuleManifest, call: string, reads: Read
       const of = r.args?.object;
       const declared = new Set(typeof of === "string" ? manifest.facts?.[of as keyof NonNullable<ModuleManifest["facts"]>]?.read ?? [] : []);
       if (rows.length > FACTS_MAX_IDS) problems.push(`${at} holds ${rows.length} records; facts.forRecords reads at most ${FACTS_MAX_IDS}`);
-      rows.forEach((row: { fields?: Array<{ attribute?: string }> }, i) => {
-        for (const f of row?.fields ?? []) if (!declared.has(String(f.attribute))) problems.push(`${at}[${i}] has ${f.attribute}, which facts.${String(of)}.read doesn't declare`);
+      rows.forEach((row: { fields?: Array<{ attribute?: string } | null> } | null, i) => {
+        if (row === null || typeof row !== "object" || !Array.isArray(row.fields ?? [])) return void problems.push(`${at}[${i}] is not a record's facts ({ id, fields: [...] })`);
+        for (const f of row.fields ?? []) if (f === null || typeof f !== "object") problems.push(`${at}[${i}].fields holds something that is not a fact`); else if (!declared.has(String(f.attribute))) problems.push(`${at}[${i}] has ${f.attribute}, which facts.${String(of)}.read doesn't declare`);
       });
       continue;
     }

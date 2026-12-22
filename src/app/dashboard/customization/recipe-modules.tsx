@@ -5,12 +5,13 @@ import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import type { ViewerClient } from "@/lib/viewer-session";
 import { installCanonModule } from "@/lib/module-operations";
 import { moduleViewerState } from "@/lib/module-viewer-state";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { ArrowUpCircle, ChevronRight, Trash2 } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
+import type { Id } from "../../../../convex/_generated/dataModel";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
@@ -47,7 +48,53 @@ export function InstalledModules(props: InstalledProps) {
   const view = useQuery(api.modules.installed);
   const { me } = useViewerSnapshot();
   if (!view) return <div className="h-14 animate-pulse border border-border bg-muted/40" />;
-  return <ModuleList key={`${me.orgId}:${me._id}:${view.canEdit}`} view={view} {...props} />;
+  return (
+    <div className="space-y-3">
+      {view.canEdit && <ModuleDrafts key={`${me.orgId}:${me._id}`} />}
+      <ModuleList key={`${me.orgId}:${me._id}:${view.canEdit}`} view={view} {...props} />
+    </div>
+  );
+}
+
+type Drafts = FunctionReturnType<typeof api.moduleDrafts.list>;
+/**
+ * Modules made in this workspace and not published (docs/modules.md, "Make a module over /mcp"): what an agent saved,
+ * for a person to review and publish. A build already installed isn't listed.
+ */
+function ModuleDrafts() {
+  const session = useViewerSession();
+  const view = useQuery(api.moduleDrafts.list);
+  const [open, setOpen] = useState<Drafts["drafts"][number] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const drafts = view?.drafts.filter((d) => !d.published) ?? [];
+  if (!view || (!drafts.length && !open)) return null;
+  async function discard(d: Drafts["drafts"][number]) {
+    if (!session.isActive() || busy) return;
+    setBusy(true);
+    try {
+      await session.run((client) => client.mutation(api.moduleDrafts.discard, { module: d.module, savedAt: d.savedAt }), () => { void viewerToast(session).success(`${d.title} draft discarded`); }, (e) => { void viewerToast(session).error(getErrorMessage(e)); });
+    } finally { setBusy(false); }
+  }
+  return (
+    <>
+      <ul className="divide-y divide-border border border-border bg-card" aria-label="Module drafts">
+        {drafts.map((d) => (
+          <li key={d.draft} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
+            <div>
+              <p><span className="font-medium">{d.title}</span> <span className={cn(tag, "border-warning text-warning")}>Draft</span> <span className={tag}>v{d.version}</span></p>
+              <p className="text-xs text-muted-foreground">Saved {new Date(d.savedAt).toLocaleString()} by {d.byAgent ? `an agent for ${d.savedBy ?? "a member"}` : d.savedBy ?? "a member"}. Nobody uses it until you publish it.</p>
+              {!view.runs && <p className="text-xs text-muted-foreground">This Canon doesn&apos;t publish modules made in a workspace. Its operator can allow it.</p>}
+            </div>
+            <span className="flex gap-1.5">
+              <button type="button" className={btn} disabled={busy} onClick={() => void discard(d)}>Discard</button>
+              <button type="button" className={primary} disabled={busy} onClick={() => setOpen(d)}>Review</button>
+            </span>
+          </li>
+        ))}
+      </ul>
+      {open && <InstallModuleSheet key={open.draft} initial="" draft={{ id: open.draft, title: open.title, publishes: view.runs && view.canPublish }} onClose={() => setOpen(null)} />}
+    </>
+  );
 }
 
 function ModuleList({ view, onInstall, onBrowse }: InstalledProps & { view: InstalledView }) {
@@ -166,7 +213,7 @@ function ModuleRow({ m, status: { fromCanon, update }, canEdit, busy, grants, on
           <span className="text-sm font-medium">{m.title}</span>
           <span className={cn(tag, m.enabled && "border-primary text-primary")}>{m.enabled ? "On" : "Off"}</span>
           <span className={tag}>v{m.version}</span>
-          <span className={cn(tag, m.development && "border-warning text-warning")}>{m.development ? "Development install" : fromCanon ? "Canon" : "GitHub"}</span>
+          <span className={cn(tag, m.development && "border-warning text-warning")}>{m.development ? "Development install" : m.madeHere ? "Made here" : fromCanon ? "Canon" : "GitHub"}</span>
           <span className="text-xs text-muted-foreground">{navEntries(m)[0]?.section} · {m.pages} {m.pages === 1 ? "page" : "pages"}</span>
           {update && <span className={cn(tag, "border-warning text-warning")}>v{update.version} available</span>}
           {m.upgrade && !m.upgrade.error && <span className={cn(tag, "border-warning text-warning")}>Upgrading</span>}
@@ -206,7 +253,7 @@ function ModuleRow({ m, status: { fromCanon, update }, canEdit, busy, grants, on
           {canEdit && (
             <div className="flex flex-wrap gap-2 pt-1">
               <button type="button" role="switch" aria-checked={m.enabled} aria-label={`${m.title} on`} className={btn} {...toggle}>{m.enabled ? "Turn off" : "Turn on"}</button>
-              {(!m.upgrade || m.upgrade.error) && !m.development && (
+              {(!m.upgrade || m.upgrade.error) && !m.development && !m.madeHere && (
                 <button type="button" className={btn} disabled={busy} onClick={() => onInstall(update?.source ?? m.source)}><ArrowUpCircle className="h-3.5 w-3.5" />{m.upgrade ? "Upgrade to a fixed version" : "Check for updates"}</button>
               )}
               <button type="button" className={btn} disabled={busy || m.enabled} title={m.enabled ? "Turn it off first" : undefined} onClick={onUninstall}><Trash2 className="h-3.5 w-3.5" />Uninstall</button>
@@ -468,11 +515,12 @@ function GrantsLine({ moduleId, operations, canManage, signingReady, maxDays }: 
  * version it upgrades in place: what it newly reads needs approving here, and a collection it removes with its docs
  * needs ticking.
  */
-export function InstallModuleSheet({ initial, development = false, onClose }: { initial: string; development?: boolean; onClose: () => void }) {
+type DraftToPublish = { id: Id<"moduleDrafts">; title: string; publishes: boolean };
+export function InstallModuleSheet({ initial, development = false, draft, onClose }: { initial: string; development?: boolean; draft?: DraftToPublish; onClose: () => void }) {
   const session = useViewerSession();
   const [source, setSource] = useState(initial);
   const [drop, setDrop] = useState<string[]>([]);
-  const [preview, setPreview] = useState<Preview | null>(null);
+  const [preview, setPreview] = useState<Preview & { code?: string | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // A development install's files, read from the admin's own machine.
@@ -503,18 +551,22 @@ export function InstallModuleSheet({ initial, development = false, onClose }: { 
     if (!session.isActive() || busy || readingFiles) return;
     setBusy(true); setError(null); setPreview(null); setDrop([]);
     try {
-      await session.run((client) => development
+      await session.run((client) => draft ? client.action(api.moduleDrafts.preview, { draft: draft.id }) : development
         ? client.action(api.modules.previewDevelopment, { manifest: files.manifest ?? "", ...(files.bundle ? { bundle: files.bundle } : {}) })
         : client.action(api.modules.previewInstall, { source }),
       (next) => { setPreview(next); }, (e) => { setError(getErrorMessage(e)); });
     } finally { setBusy(false); }
   }
+  // A draft has nothing to choose, so its sheet opens on what publishing it does.
+  const openDraft = useEffectEvent(() => { if (draft) void onPreview(); });
+  useEffect(() => { openDraft(); }, []);
   async function onInstall(p: Preview) {
     if (!session.isActive() || busy || readingFiles || p !== preview) return;
     setBusy(true);
     try {
       const consent = p.upgrade ? { approveReads: p.upgrade.newReads.length > 0, drop } : {};
-      await session.run((client) => development
+      await session.run((client) => draft
+        ? client.action(api.moduleDrafts.publish, { draft: draft.id, hash: p.manifestHash, over: p.over, ...consent }) : development
         ? client.action(api.modules.installDevelopment, { manifest: files.manifest ?? "", ...(files.bundle ? { bundle: files.bundle } : {}), manifestHash: p.manifestHash, ...consent })
         : client.action(api.modules.install, { source: p.source, sha: p.pinned.sha, manifestHash: p.manifestHash, ...consent }),
       (out) => {
@@ -528,14 +580,16 @@ export function InstallModuleSheet({ initial, development = false, onClose }: { 
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
       <SheetContent className="w-full gap-0 overflow-y-auto sm:max-w-xl">
         <div className="border-b border-border p-4 pr-10">
-          <SheetTitle className="text-base">{development ? "Install a module you're building" : preview?.upgrade ? `Update ${preview.title}` : canon ? "Install a Canon module" : "Install a module from GitHub"}</SheetTitle>
-          <SheetDescription className="text-xs">{development
+          <SheetTitle className="text-base">{draft ? `Publish ${draft.title}` : development ? "Install a module you're building" : preview?.upgrade ? `Update ${preview.title}` : canon ? "Install a Canon module" : "Install a module from GitHub"}</SheetTitle>
+          <SheetDescription className="text-xs">{draft
+            ? "A module made in this workspace. Read what it reads, stores and lets agents do before you publish it."
+            : development
             ? "module.json and the bundle npx canon-module-kit build wrote. It installs as a development install, not a release; choose new files after each build to upgrade it in place."
             : canon ? "A module Canon ships. Preview what it adds or changes, then install it."
             : "A repo, or a directory in one, holding module.json. Pinned to the commit its tag or branch names now."}</SheetDescription>
         </div>
         <div className="flex-1 space-y-6 p-4">
-          {development ? (
+          {draft ? (busy && !preview && <p className="text-xs text-muted-foreground" role="status">Checking the draft…</p>) : development ? (
             <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); void onPreview(); }}>
               <label className="block text-xs">module.json <input type="file" accept=".json,application/json" className="mt-1 block text-xs" aria-label="module.json"
                 disabled={busy} onChange={(e) => selectFile("manifest", e.target.files?.[0])} /></label>
@@ -635,6 +689,12 @@ export function InstallModuleSheet({ initial, development = false, onClose }: { 
                 <section>
                   <h4 className={cn(heading, "mb-1")}>Its code</h4>
                   <p className="text-xs text-muted-foreground">{preview.server.path}, {Math.ceil(preview.server.bytes / 1024)} KB, runs in Canon&apos;s sandbox with no network: {preview.calls.map((c) => c.label).join(", ")}.</p>
+                  {preview.code && (
+                    <details className="mt-1 text-xs">
+                      <summary className="cursor-pointer">Read the code</summary>
+                      <pre className="mt-1 max-h-96 overflow-auto border border-border bg-muted/40 p-2 font-mono text-[11px]">{preview.code}</pre>
+                    </details>
+                  )}
                 </section>
               )}
               <section>
@@ -647,8 +707,8 @@ export function InstallModuleSheet({ initial, development = false, onClose }: { 
         {preview && (
           <div className="sticky bottom-0 flex items-center justify-between gap-2 border-t border-border bg-background p-3 text-xs">
             <span className="text-muted-foreground">{installNote(preview, drop)}</span>
-            <button type="button" className={primary} disabled={busy || !(preview.upgrade ? upgradable(preview, drop) : preview.canInstall && preview.installed === null)} onClick={() => void onInstall(preview)}>
-              {preview.upgrade ? `Upgrade to v${preview.version}` : "Install"}
+            <button type="button" className={primary} disabled={busy || (draft && !draft.publishes) || !(preview.upgrade ? upgradable(preview, drop) : preview.canInstall && preview.installed === null)} onClick={() => void onInstall(preview)}>
+              {preview.upgrade ? `Upgrade to v${preview.version}` : draft ? "Publish" : "Install"}
             </button>
           </div>
         )}
