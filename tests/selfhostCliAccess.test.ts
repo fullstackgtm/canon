@@ -176,7 +176,7 @@ test("CLI discovery and MCP requests use the internal address while configuratio
       assert.equal(await exitOf(["call", "canon_probe"], answer({ status: "conflict", version: 3 }, true)), EXIT.failed);
       assert.equal(await exitOf(["call", "canon_probe"], answer({ status: "pending", pendingActionId: "p1" })), EXIT.held);
       assert.equal(await exitOf(["approvals", "confirm", "p1", "--wait", "0.05"], answer({ status: "pending", mode: "browser" }), answer({ status: "approved", mode: "browser" }), answer({ status: "applied" })), EXIT.ok);
-      for (const args of [["whoami", "--url"], ["approvals", "confirm", "p1", "--wait", "-1"], ["whoami", "--jsn"], ["logout", "--help=true"], ["whoami", "--url", "-h"], ["mcp-config", "--show-token", "-x"]]) await assert.rejects(main(args), (error: { exit?: number }) => error.exit === EXIT.usage);
+      for (const args of [["whoami", "--url"], ["approvals", "confirm", "p1", "--wait", "-1"], ["whoami", "--jsn"], ["logout", "--help=true"], ["whoami", "--url", "-h"], ["mcp-config", "--show-token", "-x"], ["logout", "--dry-run"], ["--dry-run", "logout"], ["approvals", "confirm", "p1", "--dry-run"], ["call", "canon_probe", "--dry-run"], ["workspace", "export", "--dry-run"], ["logout", "--", "--dry-run"], ["workspace", "import", "a.tar", "--", "--dry-run"], ["logout", "--url", "https://a.example", "--url", "https://b.example"], ["login", "--device", "--browser"], ["constructor"], ["--dry-run"], ["describe", "probe", "typo", "--json"]]) await assert.rejects(main(args), (error: { exit?: number }) => error.exit === EXIT.usage);
       answers.push(answer({ status: "denied", mode: "browser" }));
       await assert.rejects(main(["approvals", "confirm", "p1"]), (error: { exit?: number }) => error.exit === EXIT.failed);
       const before = toolCalls.length;
@@ -184,6 +184,8 @@ test("CLI discovery and MCP requests use the internal address while configuratio
       assert.equal(await exitOf(["whoami", "-h"]), EXIT.ok);
       assert.equal(await exitOf(["mcp-config", "--show-token", "-h"]), EXIT.ok);
       assert.equal(await exitOf(["whoami", "--version"]), EXIT.ok);
+      assert.equal(await exitOf(["-h"]), EXIT.ok);
+      assert.equal(await exitOf(["logout", "--url", "https://a.example", "--url", "https://b.example", "--help"]), EXIT.ok);
       assert.equal(await exitOf(["describe", "probe", "stop"]), EXIT.ok);
       assert.equal(toolCalls.length, before, "help and the version never run the command");
       assert.ok(output.at(-1)!.includes("- stop [write]") && !output.at(-1)!.includes("- run [write]"));
