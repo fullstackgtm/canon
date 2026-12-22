@@ -5,6 +5,8 @@ import { closeActionCache, invalidateActionCache } from "./action-cache.ts";
 /** Actions known to be strictly read-only; every other action invalidates the session's ActionCache (fail-closed). */
 const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   "activityTargets:forRecord",
+  "addRecords:lookup",
+  "addRecords:marketSizes",
   "addRecords:previewMarket",
   "associations:related",
   "associations:relatedBatch",

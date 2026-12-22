@@ -15,6 +15,8 @@ export type GtmParityReason = "read" | "human-only-candidate" | "todo";
 
 export const gtmParityBaseline: Readonly<Record<string, GtmParityReason>> = {
   // read
+  "api.addRecords.lookup": "read",
+  "api.addRecords.marketSizes": "read",
   "api.addRecords.previewMarket": "read",
   // A record's conversations; their /mcp tools are docs/conversation-intake.md CI5.
   "api.conversationView.forRecord": "read",

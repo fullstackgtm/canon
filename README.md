@@ -40,11 +40,10 @@ source, and your own HTTPS setup. Canon sends no telemetry.
 
 These steps work in a new workspace without any extra modules.
 
-1. In **Accounts**, select **Add records**, then **One record**. Enter the
-   company's domain and name. Select **Add account**.
-2. In the same dialog, select **Contact**. Enter the buyer's full name and
-   use the same domain for **Company domain**. Select **Add contact**, then
-   close the dialog.
+1. In **Accounts**, select **Add accounts**. Enter the company's website, then
+   select the **Add** button below it.
+2. In **People**, select **Add people**. Enter the buyer's full name, use the
+   same website for **Company**, then select the **Add** button.
 3. In **Opportunities**, select **New deal**. Enter the **Opportunity name**
    and **Close date**. Under **Company**, search for and select the account.
    Keep yourself as **Deal owner** and leave **Stage** set to **Prospecting**

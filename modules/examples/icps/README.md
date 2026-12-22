@@ -396,18 +396,18 @@ through existing Canon `companies` links. They pass the exact key as `icp` or
 retains all other actions and stays within the 12-row-action cap.
 The published schemas, provides and platform caps do not change.
 
-Accounts opens its existing Add records dialog for an explicit `fill` parameter.
+Accounts opens its Add accounts dialog for an explicit `fill` parameter.
 The dialog waits for current caller-visible ICP definitions and fill context.
-It copies the exact active definition's Market, Persona and Exclude into the
-Market tab. Empty, unknown, foreign, removed, inactive, failed or unavailable
+It opens on a search with the exact active definition's Market, Persona and
+Exclude. Empty, unknown, foreign, removed, inactive, failed or unavailable
 intent shows a refusal without mounting runnable forms. It never selects a
-different ICP as a fallback. Without `fill`, Add records keeps its existing
-workspace defaults. Normal filter links remain read-only.
+different ICP as a fallback. Without `fill`, the dialog opens on its box
+and lists every active ICP. Normal filter links remain read-only.
 
-Changed intent or current definition remounts the forms, clearing previous drafts
-and preview results. Closing removes only `fill`; Back and reopening follow URL
-presence without an effect that reopens the dialog. Navigation, resolution and
-mounting do not invoke preview, start, acceptance, vendor or paid actions. Final
+Changed intent or current definition remounts the search, clearing previous edits
+and counts. Closing removes only `fill`; Back and reopening follow URL
+presence without an effect that reopens the dialog. Opening the
+search reads its free counts; nothing starts, accepts or spends until a click. Final
 execution admission remains with the existing backend.
 
 Parent-owned commands for this source, all UNRUN by the source writer:

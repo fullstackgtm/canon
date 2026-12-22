@@ -142,6 +142,12 @@ export function may(access: Access, object: string, op: RecordOp): boolean {
   return permissionOf(access, object)[op];
 }
 
+/** Whether the caller may add people directly: that fills in a person who already exists, so it needs the right to edit every person. */
+export function mayUpsertPeople(access: Access): boolean {
+  const { edit, visibility } = permissionOf(access, "contact");
+  return may(access, "contact", "create") && edit && visibility === "all";
+}
+
 /** How the caller may use one field of `object`. */
 export function fieldLevel(access: Access, object: string, apiName: string): FieldLevel | "editable" {
   return permissionOf(access, object).fields[apiName] ?? "editable";

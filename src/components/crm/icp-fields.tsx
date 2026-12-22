@@ -1,14 +1,13 @@
 "use client";
 
 /**
- * The fields of an ICP spec (convex/lib/icps.ts): market, persona and
- * exclusions over the free sources' vocabularies. The ICPs page edits a saved
- * ICP with them; Add records starts a fill with them.
+ * The pickers for an ICP spec's parts (convex/lib/icps.ts), over the free
+ * sources' vocabularies. Add accounts and Add people change a search with them.
  */
 import { useMemo, useState } from "react";
 import { X } from "lucide-react";
 import { INDUSTRIES, canonIndustry, industryLabel } from "../../../modules/kernel/industries";
-import { COUNTRIES, DEPARTMENTS, EMPLOYEE_BANDS, LEVELS, canonDepartments, type Market, type Persona } from "../../../convex/lib/addRecords";
+import { COUNTRIES } from "../../../convex/lib/addRecords";
 import type { IcpExclude } from "../../../modules/kernel/icpSpec";
 
 export const label = "text-xs font-medium text-muted-foreground";
@@ -31,7 +30,7 @@ export function Chips({ options, value, onChange }: { options: Array<{ value: st
           type="button"
           aria-pressed={value.includes(o.value)}
           onClick={() => onChange(toggle(value, o.value))}
-          className={`border px-2 py-0.5 text-xs ${value.includes(o.value) ? "border-primary bg-primary/10 text-foreground" : "border-border text-muted-foreground hover:text-foreground"}`}
+          className={`border px-2 py-0.5 text-xs pointer-coarse:min-h-10 pointer-coarse:px-3 pointer-coarse:text-sm ${value.includes(o.value) ? "border-primary bg-primary/10 text-foreground" : "border-border text-muted-foreground hover:text-foreground"}`}
         >
           {o.label}
         </button>
@@ -41,7 +40,7 @@ export function Chips({ options, value, onChange }: { options: Array<{ value: st
 }
 
 /** Free-text values (job titles) entered as chips. */
-export function TagInput({ value, onChange, placeholder }: { value: string[]; onChange: (next: string[]) => void; placeholder: string }) {
+export function TagInput({ value, onChange, placeholder, label }: { value: string[]; onChange: (next: string[]) => void; placeholder: string; label: string }) {
   const [draft, setDraft] = useState("");
   const add = () => {
     const t = draft.trim();
@@ -51,9 +50,9 @@ export function TagInput({ value, onChange, placeholder }: { value: string[]; on
   return (
     <div className="flex flex-wrap items-center gap-1 border border-border px-2 py-1">
       {value.map((t) => (
-        <span key={t} className="flex items-center gap-1 border border-border px-1.5 py-0.5 text-xs">
+        <span key={t} className="flex items-center gap-1 border border-border px-1.5 py-0.5 text-xs pointer-coarse:min-h-10 pointer-coarse:text-sm">
           {t}
-          <button type="button" aria-label={`Remove ${t}`} onClick={() => onChange(value.filter((v) => v !== t))}><X className="size-3" /></button>
+          <button type="button" aria-label={`Remove ${t}`} onClick={() => onChange(value.filter((v) => v !== t))} className="grid place-items-center pointer-coarse:size-8"><X className="size-3" /></button>
         </span>
       ))}
       <input
@@ -66,6 +65,7 @@ export function TagInput({ value, onChange, placeholder }: { value: string[]; on
           }
         }}
         onBlur={add}
+        aria-label={label}
         placeholder={value.length ? "" : placeholder}
         className="min-w-[10ch] flex-1 bg-transparent py-0.5 text-sm outline-none"
       />
@@ -93,54 +93,12 @@ export function IndustryPicker({ value, onChange, ariaLabel = "Search industries
       {matches.length > 0 && (
         <div className="flex flex-wrap gap-1">
           {matches.map((m) => (
-            <button key={m.key} type="button" onClick={() => { onChange([...value, m.key]); setQ(""); }} className="border border-dashed border-border px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground">
+            <button key={m.key} type="button" onClick={() => { onChange([...value, m.key]); setQ(""); }} className="border border-dashed border-border px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground pointer-coarse:min-h-10 pointer-coarse:px-3 pointer-coarse:text-sm">
               + {m.label}
             </button>
           ))}
         </div>
       )}
-    </div>
-  );
-}
-
-export function PersonaFields({ value, onChange }: { value: Persona; onChange: (next: Persona) => void }) {
-  return (
-    <div className="grid gap-3">
-      <div className="grid gap-1">
-        <span className={label}>Seniority (none picked: C-suite, VP, Head, Director)</span>
-        <Chips options={LEVELS} value={value.levels} onChange={(levels) => onChange({ ...value, levels })} />
-      </div>
-      <div className="grid gap-1">
-        <span className={label}>Departments</span>
-        <Chips options={DEPARTMENTS.map((d) => ({ value: d, label: d }))} value={canonDepartments(value.departments)} onChange={(departments) => onChange({ ...value, departments })} />
-      </div>
-      <div className="grid gap-1">
-        <span className={label}>Job titles (optional)</span>
-        <TagInput value={value.titles} onChange={(titles) => onChange({ ...value, titles })} placeholder="VP Sales, Head of RevOps… then Enter" />
-      </div>
-      <div className="grid gap-1">
-        <span className={label}>Buyer location (where the person is; none picked: anywhere)</span>
-        <Chips options={COUNTRIES} value={value.countries ?? []} onChange={(countries) => onChange({ ...value, countries })} />
-      </div>
-    </div>
-  );
-}
-
-export function MarketFields({ value, onChange }: { value: Market; onChange: (next: Market) => void }) {
-  return (
-    <div className="grid gap-3">
-      <div className="grid gap-1">
-        <span className={label}>Industries</span>
-        <IndustryPicker value={value.industries} onChange={(industries) => onChange({ ...value, industries })} />
-      </div>
-      <div className="grid gap-1">
-        <span className={label}>Company size (employees)</span>
-        <Chips options={EMPLOYEE_BANDS.map((b) => ({ value: b, label: b }))} value={value.employeeBands} onChange={(employeeBands) => onChange({ ...value, employeeBands })} />
-      </div>
-      <div className="grid gap-1">
-        <span className={label}>Company location</span>
-        <Chips options={COUNTRIES} value={value.countries} onChange={(countries) => onChange({ ...value, countries })} />
-      </div>
     </div>
   );
 }
@@ -159,7 +117,7 @@ export function ExcludeFields({ value, onChange }: { value: IcpExclude; onChange
       </div>
       <div className="grid gap-1">
         <span className={label}>Exclude job titles</span>
-        <TagInput value={value.titles} onChange={(titles) => onChange({ ...value, titles })} placeholder="Intern, Assistant… then Enter" />
+        <TagInput label="Exclude a job title" value={value.titles} onChange={(titles) => onChange({ ...value, titles })} placeholder="Intern, Assistant… then Enter" />
       </div>
     </div>
   );

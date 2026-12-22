@@ -3,13 +3,16 @@
  * demand, without a signup research session. Two ways in, each one tray job
  * on the population pipeline (populateActions.ts):
  *
- *   target accounts  companies the user names: written as accounts, then
- *                    the people at them who match the persona.
+ *   target accounts  companies the user names: held as accounts, with (unless
+ *                    they ask for the companies alone) the people at them who
+ *                    match the persona.
  *   market search    a market the user describes: every company and buyer
  *                    the sources find in it, previewed first.
  *
  * Every call is free ($0 ceiling), as in signup population. Adding a single
- * record by hand goes through records.upsert instead.
+ * record by hand goes through records.upsert instead. `lookup` reads what the
+ * CRM and the free sources already know about what the user typed, and
+ * `marketSizes` how big a market is, before anything starts.
  */
 import { integrationEnabled } from "./lib/integrationsAvailable.ts";
 
@@ -21,17 +24,27 @@ import type { Id } from "./_generated/dataModel";
 import { getCurrentUser, memberInOrg } from "./lib";
 import { startPopulation, type PopulateTask } from "./populateActions";
 import type { Icp } from "../engine/src/icp";
-import { peoplePage, tregKey } from "./lib/providers/treg";
+import { companyMatches, companyName, peoplePage, tregKey } from "./lib/providers/treg";
+import { emptySpec, MAX_ICPS, specFromIcp } from "./lib/icps";
+import { icpMarketFilter } from "./lib/icpGap";
+import { may, mayUpsertPeople, seesEveryRecord } from "./lib/access";
+import { companyRow, previewScore } from "./lib/prospectResearch";
+import type { RecordClient } from "./lib/recordClient";
+import type { SharedCompanyDetail } from "./lib/recordContract";
+import { marketView, sharedProspectIndexConfigured } from "./marketSize";
+import { accessFor } from "./permissions";
+import { admitCaller, callerClient, callerOf, clientFor, requireCaller } from "./records";
 import { icpGeosToCountries } from "./lib/researchPipeline";
 import { normDomain } from "./lib/peopleSources";
 import { TregRefusal } from "./lib/treg";
 import {
-  accountQueries, MAX_TARGET_ACCOUNTS, marketIsNarrow, marketQueries, parseAccountList, type Persona,
+  accountQueries, MAX_TARGET_ACCOUNTS, marketIsNarrow, marketQueries, nameStartsWithAny, parseAccountList, type Persona,
 } from "./lib/addRecords";
 import { icpExcludeValidator, type IcpSpec, type IcpExclude } from "../modules/kernel/icpSpec";
-import { emptySpec, specFromIcp } from "./lib/icps";
 import { readIcps, readIcpNodes } from "./lib/icpsInterface";
 import { isFillJob } from "./lib/runs";
+import { FILTERS_MAX, IN_VALUES_MAX } from "./lib/objects/listSpec";
+import { allValuesOf } from "./lib/objects/registry";
 import type { ImportPeopleArgs } from "../modules/kernel/automation";
 import { listOf, parseQuery } from "../modules/kernel/icpQuery";
 
@@ -45,16 +58,18 @@ const marketValidator = v.object({ industries: v.array(v.string()), employeeBand
 const isManager = (who: { role: string; capabilities?: readonly string[] }) => can(who, "imports.run");
 
 /**
- * Who may run a fill, the workspace's saved ICPs to start the form from, and
- * its starting values: the default ICP, else the claimed session's ICP.
+ * Who may run a fill or add a person, the workspace's saved ICPs to start the form from, and
+ * its starting values: the first active ICP (the default leads), else, with no ICPs, the claimed session's.
  */
 export const context = query({
   args: {},
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
     if (!user) return null;
-    const icps = (await readIcps(ctx, user.orgId)).map((i) => ({ key: i.key, name: i.name, isDefault: i.isDefault, spec: i.spec }));
-    let start: { icpId: string | null; spec: IcpSpec } = icps[0] ? { icpId: icps[0].key, spec: icps[0].spec } : { icpId: null, spec: emptySpec() };
+    const access = await accessFor(ctx, user);
+    const icps = (await readIcps(ctx, user.orgId)).map((i) => ({ key: i.key, name: i.name, active: i.active, isDefault: i.isDefault, spec: i.spec }));
+    const first = icps.find((i) => i.active);
+    let start: { icpId: string | null; spec: IcpSpec } = first ? { icpId: first.key, spec: first.spec } : { icpId: null, spec: emptySpec() };
     if (!icps.length) {
       const session = await ctx.db
         .query("researchSessions")
@@ -63,7 +78,7 @@ export const context = query({
         .first();
       start = { icpId: null, spec: specFromIcp(session?.icp as Icp | undefined) };
     }
-    return { canRun: isManager(user), configured: integrationEnabled("treg"), icps, start };
+    return { canRun: isManager(user) && !access.preview, canAddPerson: mayUpsertPeople(access), configured: integrationEnabled("treg"), icps, start };
   },
 });
 
@@ -124,10 +139,11 @@ export async function importIcpPeople(
 export const scope = internalQuery({
   args: {},
   handler: async (ctx) => {
-    const user = await getCurrentUser(ctx);
-    if (!user) throw new ConvexError("Not authenticated");
-    if (!isManager(user)) throw new ConvexError("Only admins and managers can add records from data sources.");
-    return { orgId: user.orgId, running: await runningFills(ctx, user.orgId) };
+    // A fill writes, so a "view as" preview is refused here for every one of them, the paid runs too.
+    const caller = admitCaller(await callerOf(ctx));
+    if (!isManager(caller)) throw new ConvexError("Only admins and managers can add records from data sources.");
+    const orgId = caller.orgId as Id<"organizations">;
+    return { orgId, running: await runningFills(ctx, orgId) };
   },
 });
 
@@ -141,7 +157,9 @@ async function requireFill(ctx: ActionCtx): Promise<{ orgId: Id<"organizations">
 export const previewMarket = action({
   args: { market: marketValidator, persona: personaValidator, exclude: v.optional(icpExcludeValidator) },
   handler: async (ctx, args): Promise<{ total: number | null; sample: Array<{ name: string; title: string | null; company: string }> }> => {
-    const { orgId } = await requireFill(ctx);
+    // Counting starts nothing, so fills that are already running don't block it.
+    const { orgId } = await ctx.runQuery(internal.addRecords.scope, {});
+    checkFillAvailability(0);
     if (!marketIsNarrow(args.market)) throw new ConvexError("Pick at least one industry, company size or country.");
     const { quickenrich } = marketQueries(args.market, args.persona, args.exclude);
     try {
@@ -155,6 +173,139 @@ export const previewMarket = action({
       if (error instanceof TregRefusal && error.temporary) throw new ConvexError("The free search is busy right now. Try the preview again in a few minutes.");
       throw error;
     }
+  },
+});
+
+/** Companies one lookup finds by name: each is a call to a source shared with other customers. */
+const NAME_LOOKUPS = 25;
+/** Domains one lookup names when neither the CRM nor the shared index knows them: a short entry, not a pasted list. */
+const DOMAIN_NAME_LOOKUPS = 3;
+const NAME_MATCHES = 5;
+const REGISTER_BATCH = 100;
+
+type KnownCompany = { domain: string; id?: string; name?: string; industry?: string; country?: string; size?: string; icp?: string };
+/** `emails` holds every address the person has: a match may be on one that isn't their main one. */
+type KnownPerson = { id: string; fullName: string; email?: string; emails: string[]; linkedinUrl?: string };
+export type EntryLookup = {
+  /** The companies the CRM or the shared index knows; `id` on the CRM's, `icp` the key of an active ICP whose market it is in. */
+  companies: KnownCompany[];
+  names: Array<{ name: string; matches: Array<{ domain: string; name: string; id?: string }> }>;
+  people: KnownPerson[];
+  /** False when the caller's role hides records: one with no id may still exist. */
+  seesAll: boolean;
+};
+
+const batches = <T>(values: readonly T[], size: number) => Array.from({ length: Math.ceil(values.length / size) }, (_, i) => values.slice(i * size, (i + 1) * size));
+const text = (value: unknown) => (typeof value === "string" && value ? value : undefined);
+
+async function registerRows(client: RecordClient, orgId: string, object: "account" | "contact", field: string, values: readonly string[], size = REGISTER_BATCH) {
+  const pages = await Promise.all(batches([...new Set(values)], size).map((value) =>
+    client.listRegister(orgId, object, { filter: [{ field, op: "in", value: [...value] }], limit: 200 })));
+  return pages.flatMap((page) => page.rows);
+}
+
+/** The ways a source writes one profile's address. The register compares them as written, so the slug goes in both cases it may have. */
+const profileUrls = (url: string) => {
+  const slug = /linkedin\.com\/in\/([^/?#\s]+)/i.exec(url)?.[1];
+  return slug ? ["https://www.", "https://", "http://www.", "http://", ""].flatMap((prefix) =>
+    [...new Set([slug, slug.toLowerCase()])].flatMap((s) => [`${prefix}linkedin.com/in/${s}`, `${prefix}linkedin.com/in/${s}/`])) : [];
+};
+
+/** What the CRM, the shared index and (for a name) CompanyEnrich already know about what the user typed. Nothing is written. */
+export const lookup = action({
+  args: { domains: v.array(v.string()), names: v.array(v.string()), emails: v.array(v.string()), linkedinUrls: v.array(v.string()) },
+  handler: async (ctx, args): Promise<EntryLookup> => {
+    const caller = await requireCaller(ctx, { read: true });
+    if (Math.max(args.domains.length, args.emails.length, args.linkedinUrls.length) > MAX_TARGET_ACCOUNTS) throw new ConvexError(`Look up at most ${MAX_TARGET_ACCOUNTS.toLocaleString("en-US")} records at a time.`);
+    if (!may(caller.access, "account", "create") && !may(caller.access, "contact", "create")) throw new ConvexError("Your role can't add records.");
+    const client = callerClient(ctx, caller);
+    const nameMeta = { customer: caller.orgId, feature: "add_records_name" };
+
+    const asked = [...new Set(args.names.map((name) => name.trim()).filter((name) => name && name.length <= 120))].slice(0, NAME_LOOKUPS);
+    const [named, sourced] = await Promise.all([
+      Promise.all(batches(asked, FILTERS_MAX).map((batch) => client.listRegister(caller.orgId, "account", {
+        filter: nameStartsWithAny(batch), limit: 200,
+      }))).then((pages) => pages.flatMap((page) => page.rows)),
+      Promise.all(asked.map(async (name) => tregKey("company.enrich")
+        // A busy source leaves the name to the CRM's own companies, or to the website the user gives.
+        ? companyMatches({ name, meta: nameMeta, baseUrl: process.env.TREG_BASE_URL, timeoutMs: 8_000 }).catch(() => [])
+        : [])),
+    ]);
+    const names = asked.map((name, i) => {
+      const own = named.filter((row) => row.title.toLowerCase().startsWith(name.toLowerCase()))
+        .flatMap((row) => { const domain = text(row.values.domain); return domain ? [{ domain: normDomain(domain), name: row.title }] : []; });
+      return { name, matches: [...new Map([...sourced[i], ...own].map((m) => [m.domain, m])).values()]
+        .sort((a, b) => Number(own.some((o) => o.domain === b.domain)) - Number(own.some((o) => o.domain === a.domain))).slice(0, NAME_MATCHES) };
+    });
+
+    const domains = [...new Set([...args.domains, ...names.flatMap((n) => n.matches.map((m) => m.domain))].map(normDomain))];
+    const [accounts, byEmail, byProfile, shared, icps] = await Promise.all([
+      registerRows(client, caller.orgId, "account", "domain", domains),
+      registerRows(client, caller.orgId, "contact", "email", args.emails.map((e) => e.toLowerCase())),
+      registerRows(client, caller.orgId, "contact", "linkedinUrl", args.linkedinUrls.flatMap(profileUrls), IN_VALUES_MAX),
+      // The index is optional: without it the companies are only the CRM's.
+      sharedProspectIndexConfigured() && args.domains.length ? clientFor(ctx).lookupShared(args.domains.map(normDomain)).catch((): SharedCompanyDetail[] => []) : [],
+      ctx.runQuery(internal.prospectResearch.context, {}),
+    ]);
+
+    const companies = new Map<string, KnownCompany>();
+    for (const row of shared) {
+      const score = previewScore(companyRow({ domain: row.domain, industry: row.industry, country: row.country, employees: row.employeesMin }), icps.gates);
+      companies.set(normDomain(row.domain), {
+        domain: normDomain(row.domain), name: row.name,
+        ...(row.industry ? { industry: row.industry } : {}), ...(row.country ? { country: row.country } : {}), ...(row.sizeBand ? { size: row.sizeBand } : {}),
+        ...(score.icpIds[0] ? { icp: score.icpIds[0] } : {}),
+      });
+    }
+    const idOf = new Map<string, string>();
+    for (const row of accounts) {
+      const domain = normDomain(String(row.values.domain ?? ""));
+      idOf.set(domain, row.id);
+      companies.set(domain, { ...companies.get(domain), domain, id: row.id, name: row.title });
+    }
+    const unnamed = [...new Set(args.domains.map(normDomain))].filter((domain) => !companies.has(domain));
+    if (unnamed.length <= DOMAIN_NAME_LOOKUPS && tregKey("company.enrich")) {
+      await Promise.all(unnamed.map(async (domain) => {
+        const name = await companyName({ domain, meta: nameMeta, baseUrl: process.env.TREG_BASE_URL, timeoutMs: 8_000 }).catch(() => null);
+        if (name) companies.set(domain, { domain, name });
+      }));
+    }
+    const people = new Map([...byEmail, ...byProfile].map((row): [string, KnownPerson] => {
+      const email = text(row.values.email)?.toLowerCase();
+      const linkedinUrl = text(row.values.linkedinUrl);
+      const emails = allValuesOf(row.values.email, row.values.additionalEmails).map((e) => e.toLowerCase());
+      return [row.id, { id: row.id, fullName: row.title, emails, ...(email ? { email } : {}), ...(linkedinUrl ? { linkedinUrl } : {}) }];
+    }));
+    return {
+      companies: [...companies.values()],
+      names: names.map((n) => ({ name: n.name, matches: n.matches.map((m) => { const id = idOf.get(m.domain); return id ? { ...m, id } : m; }) })),
+      people: [...people.values()],
+      seesAll: seesEveryRecord(caller.access, "account") && seesEveryRecord(caller.access, "contact"),
+    };
+  },
+});
+
+export type MarketSize = {
+  /** Companies that exist for the market's industries, places and sizes, and how many of them the caller has; null where it can't be known. */
+  market: number | null; have: number | null;
+};
+
+/** How big each market is, from the counts the ICPs page shows (marketSize.ts). */
+export const marketSizes = action({
+  args: { markets: v.array(marketValidator) },
+  handler: async (ctx, args): Promise<MarketSize[]> => {
+    if (args.markets.length > MAX_ICPS) throw new ConvexError(`Size at most ${MAX_ICPS} markets at a time.`);
+    const caller = await requireCaller(ctx, { read: true });
+    const client = callerClient(ctx, caller);
+    return Promise.all(args.markets.map(async (market) => {
+      const filter = icpMarketFilter({ ...emptySpec(), market });
+      if (!filter) return { market: null, have: null };
+      const [total, have] = await Promise.all([
+        sharedProspectIndexConfigured() ? marketView(ctx, filter, "sizeBand").then((m) => m.total, () => null) : null,
+        client.countSegment(caller.orgId, filter).then((r) => r.total, () => null),
+      ]);
+      return { market: total, have };
+    }));
   },
 });
 
@@ -172,9 +323,9 @@ export const startMarket = action({
   },
 });
 
-/** Add the named companies as accounts, then find the people at them who match the persona. */
+/** Hold the named companies as accounts and, unless `buyers` is false, the people at them who match the persona. */
 export const startAccounts = action({
-  args: { text: v.string(), persona: personaValidator, exclude: v.optional(icpExcludeValidator) },
+  args: { text: v.string(), persona: personaValidator, exclude: v.optional(icpExcludeValidator), buyers: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<{ jobId: Id<"backgroundJobs">; accounts: number; invalid: string[] }> => {
     const { orgId } = await requireFill(ctx);
     const { accounts, invalid } = parseAccountList(args.text);
@@ -182,12 +333,13 @@ export const startAccounts = action({
     if (accounts.length > MAX_TARGET_ACCOUNTS) throw new ConvexError(`Add at most ${MAX_TARGET_ACCOUNTS.toLocaleString("en-US")} companies at a time (this list has ${accounts.length.toLocaleString("en-US")}).`);
     const domains = accounts.map((a) => normDomain(a.domain));
     const roots: PopulateTask[] = [{ kind: "accounts", accounts }];
-    for (const q of accountQueries(domains, args.persona, args.exclude)) {
+    const buyers = args.buyers !== false;
+    for (const q of buyers ? accountQueries(domains, args.persona, args.exclude) : []) {
       roots.push({ kind: "people", source: "quickenrich", query: q.quickenrich });
     }
     const jobId = await startPopulation(ctx, undefined, orgId, roots, {
       title: `Add ${accounts.length.toLocaleString("en-US")} ${accounts.length === 1 ? "account" : "accounts"}`,
-      detail: "Finding your accounts' buyers…",
+      detail: buyers ? "Finding your accounts' buyers…" : "Checking your accounts…",
     }, { stage: true });
     return { jobId, accounts: accounts.length, invalid: invalid.slice(0, 20) };
   },

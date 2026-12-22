@@ -24,10 +24,7 @@ const LABELS: Record<Steps[number]["id"], string> = {
   invite_team: "Invite your team",
 };
 
-function entryHint({ manual, csv }: { manual: boolean; csv: boolean }) {
-  if (!manual) return "Choose Import CSV.";
-  return csv ? "Choose Add records → One record, or Import CSV." : "Choose Add records → One record.";
-}
+const entryHint = ({ manual }: { manual: boolean }) => (manual ? "Choose Add, then type its name or website." : "Choose Add, then choose a CSV.");
 
 function connectionPrompt(origin: string) {
   if (LOCAL_AUTH || CONVEX_AUTH) return selfHostedStarterPrompt(origin);

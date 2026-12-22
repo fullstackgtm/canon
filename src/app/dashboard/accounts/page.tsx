@@ -19,7 +19,6 @@ import { GrowthBadge, HeatBadge } from "@/components/crm/signals-ui";
 import { heatChunks, signalDomain } from "../../../../convex/lib/signals/heat";
 import { FIT_BANDS, SIZE_BANDS } from "../../../../convex/lib/chartBins";
 import { AddRecordsDialog, useFillTick } from "@/components/crm/add-records-dialog";
-import { CsvImport } from "@/components/records/csv-import";
 import { useListPageBlocks } from "@/components/records/list-page-blocks";
 import { ArchiveSelected, ArchivedLink, useCanArchive } from "@/components/records/archive-records";
 import {
@@ -416,8 +415,8 @@ function AccountsView() {
   return (
     <ViewFrame title={plural} actions={[
       { id: "accounts-refresh", label: "Refresh", icon: <RefreshCw className="size-3.5" />, onClick: () => load(true), disabled: pending },
-      { id: "accounts-add", label: "Add records", onClick: () => setAdding(true), primary: true },
-    ]} secondaryActions={<CsvImport object="account" label={plural.toLowerCase()} className="view-action" />} filterReset={{ onClick: () => { setState(DEFAULTS); setSelected(new Set()); }, disabled: !hasFilters && state.pv === DEFAULT_PV && state.sort === DEFAULTS.sort && state.dir === DEFAULTS.dir }} controls={(clearFilters) => (
+      { id: "accounts-add", label: `Add ${plural.toLowerCase()}`, onClick: () => setAdding(true), primary: true },
+    ]} filterReset={{ onClick: () => { setState(DEFAULTS); setSelected(new Set()); }, disabled: !hasFilters && state.pv === DEFAULT_PV && state.sort === DEFAULTS.sort && state.dir === DEFAULTS.dir }} controls={(clearFilters) => (
       listBlocks.toolbar({
         search: { label: "Search accounts", value: state.q, onChange: (q) => setState({ q }) },
         actions: <ArchivedLink object="account" />,
@@ -506,7 +505,7 @@ function AccountsView() {
         <EmptyState
           icon={Building2}
           title={importing ? "Your TAM is importing" : hasFilters ? "No accounts match" : "No accounts yet"}
-          description={importing ? "Accounts will appear here in a few seconds." : hasFilters ? "Clear filters to see more accounts." : "Use Add records or Import CSV to get started."}
+          description={importing ? "Accounts will appear here in a few seconds." : hasFilters ? "Clear filters to see more accounts." : "Add a company by name or website to get started."}
         />
       ) : (
         <>

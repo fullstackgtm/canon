@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { accountQueries, DOMAINS_PER_SEARCH, marketIsNarrow, marketQueries, parseAccountList } from "../convex/lib/addRecords.ts";
+import { accountQueries, DOMAINS_PER_SEARCH, marketIsNarrow, marketQueries, nameStartsWithAny, parseAccountList } from "../convex/lib/addRecords.ts";
+import { companiesText, peopleCsv, readEntry } from "../convex/lib/addEntry.ts";
 import { splitFilters } from "../convex/lib/leadsforge.ts";
+import { filterGroups } from "../convex/lib/objects/listSpec.ts";
 
 test("parseAccountList: domains, URLs and names, deduplicated, junk reported", () => {
   const { accounts, invalid } = parseAccountList("acme.com\nhttps://www.Globex.com/about, Globex Corp\nacme.com, Acme Inc\nnot a domain\n\n");
@@ -12,6 +14,45 @@ test("parseAccountList: domains, URLs and names, deduplicated, junk reported", (
 test("parseAccountList: a CSV header picks the domain and name columns", () => {
   const { accounts } = parseAccountList('Account Name,Website,Owner\n"Initech, LLC",initech.com,Bill\nUmbrella,umbrella.io,Ann');
   assert.deepEqual(accounts, [{ domain: "initech.com", name: "Initech, LLC" }, { domain: "umbrella.io", name: "Umbrella" }]);
+});
+
+test("a pasted list reaches the fill and the importer with the values it was given", () => {
+  const accounts = [{ domain: "acme.com", name: 'Smith; Sons, "Ltd"' }, { domain: "globex.com" }];
+  assert.deepEqual(parseAccountList(companiesText(accounts)).accounts, accounts);
+
+  const entry = readEntry("Jane Doe, VP Sales, Acme, jane@acme.com\nbob.lee@globex.com", "contact");
+  assert.ok(entry.kind === "people");
+  // An import writes every cell it has, so a name read from an email address must not reach a record that has its own.
+  assert.deepEqual(peopleCsv(entry.people, () => false).split("\n").slice(1), ["Jane Doe,jane@acme.com,VP Sales,,acme.com", ",bob.lee@globex.com,,,globex.com"]);
+  assert.match(peopleCsv(entry.people, () => true), /^Bob Lee,bob\.lee@globex\.com/m);
+});
+
+test("a pasted entry keeps every record it names, and a table goes to the importer whole", () => {
+  const people = (text: string) => { const e = readEntry(text, "contact"); return e.kind === "people" ? e.people.map((p) => [p.fullName, p.email]) : e.kind; };
+  assert.deepEqual(people("Jane Doe <jane@acme.com>, Bob Lee <bob@globex.com>"), [["Jane Doe", "jane@acme.com"], ["Bob Lee", "bob@globex.com"]]);
+  assert.deepEqual(people("jane@acme.com, bob@globex.com"), [["Jane", "jane@acme.com"], ["Bob", "bob@globex.com"]]);
+  assert.deepEqual(people("jane@acme.com\nJane Doe, VP Sales, jane@acme.com"), [["Jane Doe", "jane@acme.com"]]);
+  assert.deepEqual(people("jane@acme.com, Bob Lee <bob@globex.com>"), [["Jane", "jane@acme.com"], ["Bob Lee", "bob@globex.com"]]);
+  assert.deepEqual(people("Bob Lee <bob@globex.com>, VP Sales, Globex"), [["Bob Lee", "bob@globex.com"]]);
+  // A column with no name still is one, so what's under it is never read as people's names.
+  assert.deepEqual(readEntry("Email\t\njane@acme.com\tVP Sales", "contact"), { kind: "csv", rows: 1 });
+  assert.deepEqual(readEntry("Account.Name,Domain,custom.tier\nAcme,acme.com,1", "account"), { kind: "csv", rows: 1 });
+  assert.equal(readEntry("LinkedIn, linkedin.com\nAcme, acme.com", "account").kind, "companies");
+  // A cell may hold a line break, and a header may be any name the importer knows.
+  assert.deepEqual(readEntry('Organization,Headcount\n"Acme\nHoldings",50', "account"), { kind: "csv", rows: 1 });
+});
+
+test("the employer a line names is not overruled by an email somewhere else", () => {
+  const company = (text: string) => { const e = readEntry(text, "contact"); return e.kind === "people" && e.people[0].company; };
+  assert.equal(company("Jane Doe, VP Sales, Acme Holdings, jane@staffing.example"), "Acme Holdings");
+  assert.equal(company("Jane Doe, VP Sales, Acme, Inc., jane@acme.com"), "acme.com");
+  assert.equal(company("Jane Doe, VP Sales, jane@acme.com"), "acme.com");
+  assert.deepEqual(readEntry("Jane Doe, VP Sales, Acme Holdings, jane@staffing.example", "account"), { kind: "companies", accounts: [], names: ["Acme Holdings"], unread: [] });
+});
+
+test("a lookup by several names finds the companies any of them names", () => {
+  const { required, alternatives } = filterGroups(nameStartsWithAny(["Acme", "Globex"]));
+  assert.deepEqual([required.length, alternatives.map((terms) => terms.map((term) => term.length))], [0, [[1, 1]]]);
 });
 
 test("accountQueries: one search pair per chunk of domains, persona filters only", () => {

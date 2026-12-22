@@ -98,7 +98,7 @@ test("accounts renders its header, explorer and filters without mounting signal 
   assert.match(html, /data-tam-explorer="true"/);
   assert.match(html, /data-universe="fit" data-extra="market"/, "accounts open on Fit × heat with the market treemap as a tab");
   assert.match(html, /aria-label="Search accounts"/);
-  assert.match(html, /<button>Add records<\/button>/, "register creation stays available when ledger creation is disabled");
+  assert.match(html, /<button>Add accounts<\/button>/, "register creation stays available when ledger creation is disabled");
   assert.equal(signalStatusMounts, 0, "Accounts must not mount the signal management header");
 });
 

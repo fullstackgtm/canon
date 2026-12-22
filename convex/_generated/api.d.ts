@@ -171,6 +171,7 @@ import type * as lib from "../lib.js";
 import type * as lib_abm from "../lib/abm.js";
 import type * as lib_access from "../lib/access.js";
 import type * as lib_activities from "../lib/activities.js";
+import type * as lib_addEntry from "../lib/addEntry.js";
 import type * as lib_addRecords from "../lib/addRecords.js";
 import type * as lib_ads_library from "../lib/ads/library.js";
 import type * as lib_agentReads from "../lib/agentReads.js";
@@ -922,6 +923,7 @@ declare const fullApi: ApiFromModules<{
   "lib/abm": typeof lib_abm;
   "lib/access": typeof lib_access;
   "lib/activities": typeof lib_activities;
+  "lib/addEntry": typeof lib_addEntry;
   "lib/addRecords": typeof lib_addRecords;
   "lib/ads/library": typeof lib_ads_library;
   "lib/agentReads": typeof lib_agentReads;
