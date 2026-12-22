@@ -95,6 +95,7 @@ export const create = mutation({
         const layer = await ctx.db.get(input.layerId);
         if (!layer || layer.orgId !== user.orgId || (!decider && layer.userId !== user._id)) throw new ConvexError("That personal page isn't yours in this workspace.");
         if (input.promoteTarget?.kind === "role" && !/^[a-z0-9_-]{1,64}$/i.test(input.promoteTarget.roleKey)) throw new ConvexError("Name a role by its key.");
+        if (input.promoteTarget?.kind === "team" && (await ctx.db.get(input.promoteTarget.teamId))?.orgId !== user.orgId) throw new ConvexError("That team isn't in this workspace.");
         if (seen.has(input.layerId)) throw new ConvexError("A change set names each change once.");
         seen.add(input.layerId);
         const target = objectForTarget(layer.target);
@@ -198,10 +199,12 @@ export const list = query({
 async function hydrate(ctx: QueryCtx, viewer: Doc<"users">, item: ProposalItem) {
   if (item.kind === "page_layer") {
     const layer = await ctx.db.get(item.layerId);
+    const team = item.promoteTarget?.kind === "team" ? await ctx.db.get(item.promoteTarget.teamId) : null;
+    const teamName = team?.orgId === viewer.orgId ? team.name : null;
     const live = layer && layer.orgId === viewer.orgId
       ? { exists: true as const, target: objectForTarget(layer.target), ownerName: await nameOf(ctx, layer.userId), revision: layer.revision, updatedAt: layer.updatedAt }
       : { exists: false as const };
-    return { ...item, live };
+    return { ...item, teamName, live };
   }
   if (item.kind === "automation_version") {
     const row = await readAutomationVersion(ctx, item.versionId);
@@ -300,7 +303,7 @@ async function applyItem(ctx: ActionCtx, item: ProposalItem, may: { mayPromote: 
     const result = await runPromotion(ctx, { layerId: item.layerId, ...(item.promoteTarget ? { target: item.promoteTarget } : {}) });
     if (result.conflict) return { status: "failed", detail: "The workspace page changed since this version was saved. Open it from Teammates' changes to merge it." };
     if (result.blocked) return { status: "failed", detail: "The page's checks fail. Open it from Teammates' changes to review them." };
-    return { status: "applied", detail: item.promoteTarget?.kind === "role" ? `Promoted for the ${item.promoteTarget.roleKey} role.` : "Promoted for everyone." };
+    return { status: "applied", detail: item.promoteTarget?.kind === "role" ? `Promoted for the ${item.promoteTarget.roleKey} role.` : item.promoteTarget?.kind === "team" ? "Promoted for the team." : "Promoted for everyone." };
   }
   if (item.kind === "automation_version") {
     if (!may.mayAutomate) return { status: "failed", detail: "Only an admin approves an automation rule." };

@@ -198,6 +198,7 @@ export default defineSchema({
   }).index("by_orgId_and_userId_and_target_point_and_target_key", ["orgId", "userId", "target.point", "target.key"])
     .index("by_orgId_and_target_point_and_target_key", ["orgId", "target.point", "target.key"]),
 
+  // A page version some members share: `roleKey` is a role's key, or `team:<teamGroups id>` (lib/pageLayers.ts).
   rolePageLayers: defineTable({
     orgId: v.id("organizations"), roleKey: v.string(),
     target: v.object({ point: v.string(), key: v.string() }),

@@ -416,6 +416,75 @@ test("role promotion applies only to the destination role, keeps personal preced
   assert.deepEqual(w.db.rows("pageLayers").map((layer) => layer._id), [args.layerId], "reset leaves the original author's version in place");
 });
 
+test("a team's version of a page merges over its members' role's, under their own, and goes with the team", async () => {
+  const person = (id: string, role: string) => ({ ...user, _id: id, name: id, role, isActive: true });
+  const jordan = person("jordan", "rep"), avery = person("avery", "rep"), lead = person("lead", "manager"), solo = person("solo", "manager");
+  let viewer = user;
+  const mods = loadConvex(["workspaceRecipes.ts", "recipes.ts", "lib/recipes.ts", "permissions.ts"], {
+    "lib.ts": (real) => ({ ...real, getCurrentUser: async () => viewer, requireUser: async () => viewer, requireAdmin: async () => viewer, agentClientOf: async () => null }),
+  });
+  const w = workspace(mods);
+  for (const p of [jordan, avery, lead, solo]) await w.db.insert("users", p);
+  const west = await w.db.insert("teamGroups", { orgId: "org", name: "West", managerId: lead._id, memberIds: [jordan._id, avery._id], createdAt: 1 });
+  const east = await w.db.insert("teamGroups", { orgId: "org", name: "East", memberIds: [avery._id], createdAt: 1 });
+  const elsewhere = await w.db.insert("teamGroups", { orgId: "org2", name: "Else", memberIds: [], createdAt: 1 });
+  const { apply } = await import("../recipes/md/edit.ts");
+  const base = FIRST_PARTY_MARKDOWN["canon-base"];
+  const collapse = (md: string, component: "related" | "history" | "timeline", collapsed = true) => { const out = apply(md, { op: "setCollapsed", object: "account", section: { component }, collapsed }); assert.ok("markdown" in out); return out.markdown; };
+  const target = { point: "account.page", key: "page" };
+  const shared = (roleKey: string, markdown: string) => w.db.insert("rolePageLayers", { orgId: "org", roleKey, target, recipeId: "canon-base", markdown, baseMarkdown: base, revision: 1, note: "", updatedAt: 1 });
+  const review = apply(collapse(base, "related"), { op: "addPage", slug: "pipeline-review", title: "Pipeline review", icon: "chart" });
+  assert.ok("markdown" in review);
+  await shared("rep", review.markdown);
+  const page = async (as: typeof user) => {
+    viewer = as;
+    const { sections } = await w.recipes.recordPage.handler(w.ctx, { object: "account" });
+    return ["related", "history"].map((c) => sections.find((s: { component: string }) => s.component === c).collapsed === true);
+  };
+  const save = async (as: typeof user, markdown: string, layerRevision = 0) => { viewer = as; return (await w.fn.savePersonal.handler(w.ctx, { object: "account", recipeId: "canon-base", markdown, baseMarkdown: base, layerRevision })).layerId; };
+  const label = async (as: typeof user) => { viewer = as; return (await w.fn.personal.handler(w.ctx, { object: "account", recipeId: "canon-base" })).roleLabel; };
+
+  const add = apply(collapse(base, "history"), { op: "addPage", slug: "west-pipeline", title: "West pipeline", icon: "chart" });
+  assert.ok("markdown" in add);
+  const layerId = await save(solo, add.markdown);
+  viewer = user;
+  const to = (teamId: string) => ({ layerId, target: { kind: "team", teamId } });
+  await assert.rejects(w.fn.promote.handler(w.ctx, to(elsewhere)), /isn't in this workspace/);
+  const preview = await w.fn.previewPromote.handler(w.ctx, { layerId, promoteTarget: to(west).target });
+  assert.deepEqual(plain(preview.previews.map((p: { roleKey: string; memberCount: number }) => [p.roleKey, p.memberCount])), [["manager", 1], ["rep", 2]], "it previews the team's own members");
+  await w.fn.promote.handler(w.ctx, { ...to(west), stamp: preview.stamp });
+  assert.equal(w.db.rows("pageLayers").length, 1, "an author outside the team keeps their own version");
+  assert.deepEqual([await page(jordan), await page(lead), await page(user)], [[true, true], [false, true], [false, false]], "the team's over the role's, and a lead is of the team");
+  assert.deepEqual([await label(jordan), await label(solo), await label(user)], ["West (team)", null, null]);
+  viewer = jordan;
+  assert.ok((await w.recipes.workspacePages.handler(w.ctx, {})).some((p: { slug: string }) => p.slug === "west-pipeline"));
+  assert.equal((await w.recipes.workspacePage.handler(w.ctx, { slug: "west-pipeline" })).title, "West pipeline");
+
+  // A promotion the reviewer cut down leaves the author all they had.
+  const jordans = await save(jordan, collapse((await w.fn.personal.handler(w.ctx, { object: "account", recipeId: "canon-base" })).markdown, "timeline"));
+  viewer = user;
+  const cut = await w.fn.previewPromote.handler(w.ctx, { layerId: jordans, promoteTarget: to(west).target });
+  const { baseRevision, revision: layerRevision } = await w.fn.promotionBase.handler(w.ctx, { layerId: jordans, target: to(west).target });
+  await w.fn.promote.handler(w.ctx, { layerId: jordans, target: to(west).target, stamp: cut.stamp, markdown: add.markdown, baseRevision, layerRevision });
+  assert.ok(w.db.rows("pageLayers").some((l) => l._id === jordans));
+  await w.db.delete(jordans);
+
+  // In two teams, the first by name that has a version; their own version is on top.
+  await shared(`team:${east}`, collapse(base, "related"));
+  assert.deepEqual([await page(avery), await label(avery)], [[true, false], "East (team)"]);
+  viewer = avery;
+  assert.ok((await w.fn.personal.handler(w.ctx, { object: "pipeline-review", recipeId: "canon-base" })).hasWorkspace, "a page the role's version added is still theirs under a team's");
+  viewer = jordan;
+  const opened = (await w.fn.personal.handler(w.ctx, { object: "account", recipeId: "canon-base" })).markdown;
+  await save(jordan, collapse(opened, "history", false));
+  assert.deepEqual(await page(jordan), [true, false]);
+
+  viewer = user;
+  await mods["permissions.ts"].removeTeam.handler(w.ctx, { teamId: west });
+  assert.deepEqual(w.db.rows("rolePageLayers").map((l) => l.roleKey), ["rep", `team:${east}`]);
+  assert.deepEqual([await page(jordan), await page(lead)], [[true, false], [false, false]], "a deleted team's version goes with it");
+});
+
 test("setting a personal version aside serves the role or workspace page and keeps the row; switching or saving puts it back", async () => {
   let viewer = { ...user, _id: "jordan", name: "Jordan", role: "rep" };
   let agent: string | null = null;

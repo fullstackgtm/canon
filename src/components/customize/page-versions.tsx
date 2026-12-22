@@ -3,7 +3,7 @@ import { useState } from "react";
 import { cn } from "@/lib/utils";
 
 /**
- * The pencil tray's "Page versions" shelf: the person's own version of this page and the workspace's (or their role's)
+ * The pencil tray's "Page versions" shelf: the person's own version of this page and the workspace's (or their role's or team's)
  * sit side by side, and switching between them keeps both. Deleting the person's version is a separate, confirmed step.
  */
 export type PageVersion = "personal" | "workspace";
@@ -12,7 +12,7 @@ export type PageVersions = {
   hasPersonal: boolean;
   /** The selected version when a personal version exists. */
   active: PageVersion;
-  /** The person's role has its own version of the page, which is what they see under "Workspace". */
+  /** The person's role or team that has its own version of the page, which is what they see under "Workspace": the closest one. */
   roleLabel?: string | null;
   /** An admin or manager can edit the workspace's page from here. */
   canEditWorkspace: boolean;

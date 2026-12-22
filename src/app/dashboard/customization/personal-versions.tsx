@@ -31,22 +31,25 @@ function PermissionPreview({ previews }: { previews: Preview[] }) {
 export function VersionPromotion({ id, diff, buttonClass, actions }: { id: Id<"pageLayers">; diff: string; buttonClass: string; actions?: ReactNode }) {
   const promote = useAction(api.workspaceRecipes.promote);
   const [open, setOpen] = useState(false);
-  const [roleKey, setRoleKey] = useState<string | null>(null);
+  // "" for everyone, `role:<key>` or `team:<id>`.
+  const [who, setWho] = useState("");
   const [draft, setDraft] = useState<{ markdown: string; baseRevision: number | null; layerRevision: number; stamp: string; blocked: boolean } | null>(null);
   const [showDiff, setShowDiff] = useState(false);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const everyone = useQuery(api.workspaceRecipes.previewPromote, open ? { layerId: id, promoteTarget: { kind: "everyone" } } : "skip");
-  const target = roleKey === null ? { kind: "everyone" as const } : { kind: "role" as const, roleKey };
-  const selected = useQuery(api.workspaceRecipes.previewPromote, open && (roleKey !== null || draft)
+  const [kind, whose] = [who.slice(0, 4), who.slice(5)];
+  const target = kind === "role" ? { kind: "role" as const, roleKey: whose }
+    : kind === "team" ? { kind: "team" as const, teamId: whose as Id<"teamGroups"> } : { kind: "everyone" as const };
+  const selected = useQuery(api.workspaceRecipes.previewPromote, open && (who || draft)
     ? { layerId: id, promoteTarget: target, markdown: draft?.markdown } : "skip");
-  const preview = roleKey !== null || draft ? selected : everyone;
-  const targetName = everyone?.roles.find((role) => role.roleKey === roleKey)?.roleName ?? "everyone";
+  const preview = who || draft ? selected : everyone;
+  const targetName = (kind === "team" ? everyone?.teams.find((t) => t.teamId === whose)?.name : everyone?.roles.find((role) => role.roleKey === whose)?.roleName) ?? "everyone";
   const stale = Boolean(draft && preview?.stamp && draft.stamp !== preview.stamp);
 
   function close() {
     setOpen(false);
-    setRoleKey(null);
+    setWho("");
     setDraft(null);
     setMessage("");
   }
@@ -80,11 +83,14 @@ export function VersionPromotion({ id, diff, buttonClass, actions }: { id: Id<"p
     {open && <div className="col-span-full space-y-3 border-t border-border pt-3 text-xs">
       <label className="flex flex-wrap items-center gap-2 font-medium">
         Promote to
-        <select value={roleKey ?? ""} disabled={busy || !everyone} className="border border-border bg-background px-2 py-1"
-          onChange={(event) => { setRoleKey(event.target.value || null); setDraft(null); setMessage(""); }}>
+        <select value={who} disabled={busy || !everyone} className="border border-border bg-background px-2 py-1"
+          onChange={(event) => { setWho(event.target.value); setDraft(null); setMessage(""); }}>
           <option value="">Everyone</option>
           {everyone?.roles.map((role) => (
-            <option key={role.roleKey} value={role.roleKey}>Role: {role.roleName} ({role.memberCount} {role.memberCount === 1 ? "member" : "members"})</option>
+            <option key={role.roleKey} value={`role:${role.roleKey}`}>Role: {role.roleName} ({role.memberCount} {role.memberCount === 1 ? "member" : "members"})</option>
+          ))}
+          {everyone?.teams.map((team) => (
+            <option key={team.teamId} value={`team:${team.teamId}`}>Team: {team.name} ({team.memberCount} {team.memberCount === 1 ? "member" : "members"})</option>
           ))}
         </select>
       </label>

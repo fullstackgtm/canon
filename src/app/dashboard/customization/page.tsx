@@ -331,7 +331,7 @@ export default function CustomizationPage() {
 function RoleVersions({ onConfirm }: { onConfirm: (value: Confirmation) => void }) {
   const { results, status, loadMore } = usePaginatedQuery(api.workspaceRecipes.roleVersions, {}, { initialNumItems: 10 });
   if (!results.length) return null;
-  return <Layer tone="border-l-chart-2" title="Role pages" who="Members of each role">
+  return <Layer tone="border-l-chart-2" title="Role and team pages" who="Members of each">
     <ul className={list}>
       {results.map((version) => (
         <li key={version._id} className={catalogLine}>
@@ -341,14 +341,14 @@ function RoleVersions({ onConfirm }: { onConfirm: (value: Confirmation) => void 
           </div>
           <button type="button" className={btn} onClick={() => onConfirm({
             title: `Reset the ${version.object} page for ${version.roleName}?`,
-            description: "Members of this role will use the workspace page with any personal changes applied.",
-            label: "Reset role page", done: "Role page reset",
+            description: "Its members go back to the page beneath it: their role's if this is a team's, else the workspace's. Personal changes stay.",
+            label: "Reset page", done: "Page reset",
             change: (client) => client.mutation(api.workspaceRecipes.resetRole, { layerId: version._id, revision: version.revision }),
-          })}>Reset role page</button>
+          })}>Reset page</button>
         </li>
       ))}
     </ul>
-    {status === "CanLoadMore" && <button type="button" className={cn(btn, "mt-2")} onClick={() => loadMore(10)}>Show more role pages</button>}
+    {status === "CanLoadMore" && <button type="button" className={cn(btn, "mt-2")} onClick={() => loadMore(10)}>Show more pages</button>}
   </Layer>;
 }
 
