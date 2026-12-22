@@ -7,7 +7,7 @@ import { POST as mcpPost } from "../src/app/mcp/route.ts";
 import { GET as mcpResourceMetadata } from "../src/app/.well-known/oauth-protected-resource/mcp/route.ts";
 import { createServer } from "node:http";
 import { canonTools } from "../src/app/mcp/_canonTools.ts";
-import { main, pairDevice, requestBase } from "../cli/canon.ts";
+import { EXIT, main, pairDevice, requestBase } from "../cli/canon.ts";
 
 const toolsList = (authorization?: string) => new Request("http://localhost/mcp", {
   method: "POST",
@@ -92,6 +92,10 @@ test("canon login against a self-hosted Canon pairs through its device flow and 
     assert.deepEqual(opened, ["https://crm.example.com/dashboard/cli-auth?code=ABCD-EFGH"]);
     assert.equal(requests.filter((r) => r.startsWith("/api/cli/auth/poll")).length, 2, "it polls until the pairing is approved");
     assert.ok(lines.join("\n").includes("ABCD-EFGH") && !lines.join("\n").includes(token), "it shows the code to approve, never the token");
+    polls.push("approved");
+    writeFileSync(join(home, "credentials.json"), JSON.stringify({ "https://crm.example.com": { cliToken: "working" } }));
+    await assert.rejects(pairDevice("https://crm.example.com", { check: async () => { throw new Error("refused"); }, fetchImpl, open: () => {}, wait: async () => {}, log: () => {} }), /refused/);
+    assert.deepEqual(JSON.parse(readFileSync(join(home, "credentials.json"), "utf8")), { "https://crm.example.com": { cliToken: "working" } }, "a token that fails its check never replaces a sign-in that works");
   } finally {
     process.env = saved;
     rmSync(home, { recursive: true, force: true });
@@ -102,6 +106,7 @@ test("CLI discovery and MCP requests use the internal address while configuratio
   const home = mkdtempSync(join(tmpdir(), "canon-cli-routing-"));
   const requests: string[] = [];
   const toolCalls: unknown[] = [];
+  const answers: object[] = [];
   const server = createServer(async (req, res) => {
     requests.push(req.url!);
     if (req.url === "/.well-known/oauth-protected-resource/mcp") { res.writeHead(200).end("{}"); return; }
@@ -115,7 +120,8 @@ test("CLI discovery and MCP requests use the internal address while configuratio
     if (message.id === undefined) { res.writeHead(202).end(); return; }
     const result = message.method === "initialize"
       ? { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "routing-test", version: "1" } }
-      : { content: [{ type: "text", text: "member confirmed" }] };
+      : message.method === "tools/list" ? { tools: [{ name: "canon_probe", description: "Probe.\n- run [write]: {}\n- stop [write]: {}", inputSchema: { type: "object" } }] }
+      : answers.shift() ?? { content: [{ type: "text", text: "member confirmed" }] };
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
   });
@@ -131,8 +137,13 @@ test("CLI discovery and MCP requests use the internal address while configuratio
     process.env.SITE_URL = "https://public.example";
     delete process.env.CANON_URL;
     delete process.env.CANON_TOKEN;
-    writeFileSync(join(home, "credentials.json"), JSON.stringify({ "https://public.example": { cliToken: "routing-test-token" } }));
-    await main(["login"]);
+    const credentials = join(home, "credentials.json");
+    // The server accepts only the OAuth token: a browser sign-in is checked with it, then replaces an older paired token.
+    writeFileSync(credentials, JSON.stringify({ "https://public.example": { cliToken: "revoked", tokens: { access_token: "routing-test-token", token_type: "Bearer" } } }));
+    await main(["login", "--browser"]);
+    await main(["whoami"]);
+    assert.equal(JSON.parse(readFileSync(credentials, "utf8"))["https://public.example"].cliToken, undefined);
+    writeFileSync(credentials, JSON.stringify({ "https://public.example": { cliToken: "routing-test-token" } }));
     await main(["whoami"]);
     const cases = [
       ["records", "create", "canon_records", { object: "custom_kit", rows: [{ "custom.name": "Kit" }] }],
@@ -148,6 +159,35 @@ test("CLI discovery and MCP requests use the internal address while configuratio
       await main([command, action, "--args", JSON.stringify(args)]);
       assert.deepEqual(toolCalls.at(-1), { name, arguments: { action, args } });
     }
+    // A script reads the exit code: a refused write and one waiting for approval are never a success.
+    const answer = (value: object, isError = false) => ({ content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value, ...(isError ? { isError } : {}) });
+    const quiet = console.error;
+    console.error = () => {};
+    const exitOf = async (args: string[], ...replies: object[]) => {
+      answers.push(...replies);
+      process.exitCode = 0;
+      await main(args);
+      const code = process.exitCode;
+      process.exitCode = 0;
+      return code;
+    };
+    try {
+      assert.equal(await exitOf(["call", "canon_probe"], answer({ status: "applied" })), EXIT.ok);
+      assert.equal(await exitOf(["call", "canon_probe"], answer({ status: "conflict", version: 3 }, true)), EXIT.failed);
+      assert.equal(await exitOf(["call", "canon_probe"], answer({ status: "pending", pendingActionId: "p1" })), EXIT.held);
+      assert.equal(await exitOf(["approvals", "confirm", "p1", "--wait", "0.05"], answer({ status: "pending", mode: "browser" }), answer({ status: "approved", mode: "browser" }), answer({ status: "applied" })), EXIT.ok);
+      for (const args of [["whoami", "--url"], ["approvals", "confirm", "p1", "--wait", "-1"], ["whoami", "--jsn"], ["logout", "--help=true"], ["whoami", "--url", "-h"], ["mcp-config", "--show-token", "-x"]]) await assert.rejects(main(args), (error: { exit?: number }) => error.exit === EXIT.usage);
+      answers.push(answer({ status: "denied", mode: "browser" }));
+      await assert.rejects(main(["approvals", "confirm", "p1"]), (error: { exit?: number }) => error.exit === EXIT.failed);
+      const before = toolCalls.length;
+      assert.equal(await exitOf(["call", "canon_probe", "--help"]), EXIT.ok);
+      assert.equal(await exitOf(["whoami", "-h"]), EXIT.ok);
+      assert.equal(await exitOf(["mcp-config", "--show-token", "-h"]), EXIT.ok);
+      assert.equal(await exitOf(["whoami", "--version"]), EXIT.ok);
+      assert.equal(await exitOf(["describe", "probe", "stop"]), EXIT.ok);
+      assert.equal(toolCalls.length, before, "help and the version never run the command");
+      assert.ok(output.at(-1)!.includes("- stop [write]") && !output.at(-1)!.includes("- run [write]"));
+    } finally { console.error = quiet; }
     await main(["mcp-config", "--show-token"]);
     assert.ok(requests.includes("/.well-known/oauth-protected-resource/mcp"));
     assert.ok(requests.filter((path) => path === "/mcp").length >= 4);

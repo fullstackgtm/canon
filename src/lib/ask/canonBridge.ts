@@ -19,6 +19,7 @@ import { z } from "zod/v4";
 import type { AskTool } from "../../../convex/lib/ask/askLoop.ts";
 import { approvalArgsJson } from "../../../convex/lib/mcpApproval.ts";
 import { retiredToolAnswer } from "../../../convex/lib/objects/retiredTools.ts";
+import { outcomeError, rowsApplied } from "../../app/mcp/_outcome.ts";
 import { actionOf, toolErrorMessage, toolResultText, toolResultValue, toolRequiresApproval, type CanonTool, type ToolRisk } from "../../app/mcp/_canonTools.ts";
 
 /** A dangerous call the model made, held in mcpApprovals until the person decides. */
@@ -84,29 +85,6 @@ function find(tools: readonly CanonTool[], name: unknown): CanonTool {
   return tool;
 }
 
-const REFUSED = new Set(["conflict", "error", "failed", "rejected", "denied", "refused", "stale", "invalid", "not_found", "forbidden"]);
-const text = (v: unknown): string | null => {
-  if (typeof v === "string" && v) return v;
-  if (Array.isArray(v) && v.length) return v.map((e) => (typeof e === "string" ? e : typeof (e as { message?: unknown })?.message === "string" ? (e as { message: string }).message : JSON.stringify(e))).join("; ");
-  return null;
-};
-/**
- * Why a call that returned normally still changed nothing: some tools answer a refusal as a value, which must not count
- * as a change. Seen shapes: { status: "conflict" } (a stale archive), { status: "invalid", errors } (an archive of a
- * record that is gone), { refused } (a manual automation whose approver left), { ok: false }.
- */
-export function outcomeError(result: unknown): string | null {
-  if (!result || typeof result !== "object" || Array.isArray(result)) return null;
-  const r = result as Record<string, unknown>;
-  if (r.ok === false) return text(r.error) ?? text(r.errors) ?? "it did not apply";
-  if (r.refused !== undefined && r.refused !== false && r.refused !== null) return text(r.refused) ?? "refused";
-  if (typeof r.status === "string" && REFUSED.has(r.status)) {
-    const why = text(r.message) ?? text(r.error) ?? text(r.errors);
-    return why ? `${r.status}: ${why}` : r.status;
-  }
-  return null;
-}
-
 /** Run a call, as /mcp would answer it. Errors carry /mcp's explanation (toolErrorMessage). */
 async function runCall(tool: CanonTool, args: Record<string, unknown>, run: CanonRunner): Promise<unknown> {
   try {
@@ -161,7 +139,7 @@ export function canonBridge(tools: readonly CanonTool[], deps: { run: CanonRunne
       if (risk === "read") return runCall(tool, args, deps.run);
       try {
         const result = await runCall(tool, args, deps.run);
-        const refused = outcomeError(result);
+        const refused = outcomeError(result, actionOf(tool, args));
         changes.push({ tool: tool.name, ...(action ? { action } : {}), ...(refused ? { error: refused.slice(0, 200) } : {}) });
         return result;
       } catch (error) {
@@ -211,8 +189,9 @@ export async function runHeld(
   try {
     const result = await runCall(tool, args, deps.run);
     await deps.finish(toolResultText(tool, args, result)).catch(() => {});
-    const refused = outcomeError(result);
-    return refused ? { ...named, status: "failed", result, error: refused } : { ...named, status: "ran", result };
+    const refused = outcomeError(result, actionOf(tool, args));
+    // A plan that failed after some rows applied did change something, so the person is told to check, not that it didn't apply.
+    return refused ? { ...named, status: rowsApplied(result) > 0 ? "unknown" : "failed", result, error: refused } : { ...named, status: "ran", result };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     await deps.finish(`Execution failed: ${message}`).catch(() => {});

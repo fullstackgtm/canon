@@ -102,7 +102,7 @@ test("all registered calls pass the dangerous gate, and confirm executes only st
   const { readFileSync } = await import("node:fs");
   assert.equal((readFileSync("src/app/mcp/_handler.ts", "utf8").match(/tool\.run\(/g) ?? []).length, 1);
   let runs = 0, held: Record<string, unknown> | null = null, consumed = false;
-  canonTools.push({ name: "canon_gate_probe", title: "Probe", description: "Test dangerous gate", inputSchema: { value: z.string() }, risk: "dangerous", run: async (_convex, args) => { runs++; return args; } });
+  canonTools.push({ name: "canon_gate_probe", title: "Probe", description: "Test dangerous gate", inputSchema: { value: z.string() }, risk: "dangerous", run: async (_convex, args) => { runs++; return args.value === "stale" ? { status: "conflict", version: 3 } : args; } });
   const interval = globalThis.setInterval;
   globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => interval(...args).unref()) as typeof setInterval;
   try {
@@ -128,6 +128,11 @@ test("all registered calls pass the dangerous gate, and confirm executes only st
     const auto = make("automatic");
     await call(auto, "tools/call", { name: "canon_gate_probe", arguments: { value: "auto" } });
     assert.equal(runs, 1);
+    // A write refused by value is an error to the caller and still carries what it needs to retry.
+    const stale = await call(auto, "tools/call", { name: "canon_gate_probe", arguments: { value: "stale" } });
+    assert.equal(stale.isError, true);
+    assert.deepEqual(stale.structuredContent, { status: "conflict", version: 3 });
+    runs = 1;
     const agent = make("agent");
     const result = await call(agent, "tools/call", { name: "canon_gate_probe", arguments: { value: "original" } });
     assert.equal(result.structuredContent.pendingActionId, "pending1");

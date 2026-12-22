@@ -6,9 +6,13 @@
  *   - `canon login` runs the MCP OAuth flow (discovery, dynamic client
  *     registration, PKCE) in the browser with a loopback redirect, then keeps
  *     and refreshes the tokens in ~/.canon/credentials.json (0600).
- *   - A self-hosted Canon has no OAuth: `canon login` pairs this machine
- *     instead (pairDevice) and keeps the paired CLI token in the same file.
- *   - Headless agents set CANON_TOKEN to a paired CLI token instead.
+ *   - `canon login --device` pairs this machine instead (pairDevice): it prints
+ *     a link and a code to approve in any browser, and keeps the paired CLI
+ *     token in the same file. A machine with no browser and a self-hosted
+ *     Canon, which has no OAuth, always pair.
+ *   - Headless agents may set CANON_TOKEN to a paired CLI token.
+ *
+ * Exit codes are the contract scripts rely on (EXIT below).
  */
 import { spawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -16,6 +20,7 @@ import { renameSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writ
 import { createServer, type Server } from "node:http";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
+import { parseArgs as parseOptions } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -27,6 +32,17 @@ const DEFAULT_URL = "https://canoncrm.com";
 const CALLBACK_PORT = Number(process.env.CANON_CALLBACK_PORT ?? 8976);
 const VERSION = "0.1.0";
 const PAIRED_AGENTS = "Settings > Agents and API > Paired agents";
+
+/** A write Canon refused exits `failed`, and one waiting for a person exits `held`: neither is ever a success. */
+export const EXIT = { ok: 0, failed: 1, usage: 2, held: 3, auth: 4, unreachable: 5 } as const;
+class CliError extends Error {
+  readonly exit: number;
+  constructor(message: string, exit: number) {
+    super(message);
+    this.exit = exit;
+  }
+}
+const usage = (message: string) => new CliError(message, EXIT.usage);
 
 type Stored = { client?: OAuthClientInformationMixed; tokens?: OAuthTokens; verifier?: string; cliToken?: string };
 type CredentialFile = Record<string, Stored>;
@@ -68,9 +84,14 @@ function browserUrl(url: string) {
   return target;
 }
 
+/** No browser here can reach this machine's loopback address: a container, a server, or a shell over SSH. */
+function noLocalBrowser(): boolean {
+  return existsSync("/.dockerenv") || Boolean(process.env.SSH_CONNECTION) || (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY);
+}
+
 function openBrowser(url: string) {
   const target = browserUrl(url);
-  if (existsSync("/.dockerenv") || (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY)) return;
+  if (noLocalBrowser()) return;
   const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "rundll32.exe" : "xdg-open";
   const args = process.platform === "win32" ? ["url.dll,FileProtocolHandler", target.href] : ["--", target.href];
   try {
@@ -182,7 +203,7 @@ function awaitCallback(expectedState: string): { server: Server; code: Promise<s
 /** Whether `base` signs MCP clients in with OAuth. A self-hosted Canon advertises none: its /mcp takes paired CLI tokens. */
 async function offersOAuth(base: string, fetchImpl: typeof fetch = fetch): Promise<boolean> {
   try {
-    return (await fetchImpl(`${base}/.well-known/oauth-protected-resource/mcp`)).ok;
+    return (await fetchImpl(`${base}/.well-known/oauth-protected-resource/mcp`)).status !== 404;
   } catch {
     return true;
   }
@@ -192,13 +213,15 @@ type Pairing = { deviceCode: string; userCode: string; verificationUrl: string; 
 
 /**
  * Pair this machine with `base` through its device flow (src/app/api/cli/auth): show the approval page and its code,
- * wait while a signed-in member approves it, then keep the token in the credentials file. The token is never printed.
+ * wait while a signed-in member approves it, then `check` the token and only then let it replace the sign-in stored before.
+ * The token is never printed.
  */
-export async function pairDevice(base: string, io: { fetchImpl?: typeof fetch; open?: (url: string) => void; wait?: (ms: number) => Promise<void>; log?: (line: string) => void } = {}): Promise<void> {
-  const { fetchImpl = fetch, open = openBrowser, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = console.error } = io;
+export async function pairDevice(base: string, io: { check?: (token: string) => Promise<void>; fetchImpl?: typeof fetch; open?: (url: string) => void; wait?: (ms: number) => Promise<void>; log?: (line: string) => void } = {}): Promise<void> {
+  const { check, fetchImpl = fetch, open = openBrowser, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = console.error } = io;
   const post = async <T>(path: string, body: Record<string, unknown>): Promise<T> => {
-    const response = await fetchImpl(`${requestBase(base)}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-    if (!response.ok) throw new Error(`${base}${path} answered HTTP ${response.status}.`);
+    const response = await fetchImpl(`${requestBase(base)}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+      .catch((error: unknown) => { throw connectionError(new URL(base), error); });
+    if (!response.ok) throw new CliError(`${base}${path} answered HTTP ${response.status}.`, EXIT.unreachable);
     return (await response.json()) as T;
   };
   const requesterLabel = `canon CLI on ${hostname()}`.slice(0, 120);
@@ -215,10 +238,13 @@ export async function pairDevice(base: string, io: { fetchImpl?: typeof fetch; o
   for (const deadline = Date.now() + pairing.expiresInSeconds * 1000; Date.now() < deadline;) {
     await wait(pairing.intervalSeconds * 1000);
     const poll = await post<{ status: string; cliToken?: string }>("/api/cli/auth/poll", { deviceCode: pairing.deviceCode });
-    if (poll.status === "approved" && poll.cliToken) return updateCredentials(base, () => ({ cliToken: poll.cliToken }));
-    if (poll.status !== "pending") throw new Error(`The pairing was ${poll.status}. Run \`canon login\` again.`);
+    if (poll.status === "approved" && poll.cliToken) {
+      await check?.(poll.cliToken);
+      return updateCredentials(base, () => ({ cliToken: poll.cliToken }));
+    }
+    if (poll.status !== "pending") throw new CliError(`The pairing was ${poll.status}. Run \`canon login\` again.`, EXIT.auth);
   }
-  throw new Error("The pairing expired before anyone approved it. Run `canon login` again.");
+  throw new CliError("The pairing expired before anyone approved it. Run `canon login` again.", EXIT.auth);
 }
 
 export function requestBase(base: string): string {
@@ -242,15 +268,19 @@ function baseUrl(flags: Map<string, string>) {
 /** A failed connection in terms of what to do next: the transport's own message is "Error POSTing to endpoint:" and nothing else. */
 function connectionError(endpoint: URL, error: unknown): Error {
   const code = error instanceof StreamableHTTPError ? error.code : undefined;
-  if (code === 401 || code === 403) return new Error(`${endpoint.origin} refused the token (HTTP ${code}). Run \`canon login\`, or pair a new CLI token for CANON_TOKEN.`);
-  if (code === 404) return new Error(`No Canon MCP endpoint at ${endpoint.href} (HTTP 404). Check --url or CANON_URL; a hosted-mode server needs MCP_REMOTE_ENABLED=true.`);
-  if (code !== undefined) return new Error(`${endpoint.href} answered HTTP ${code}. Retry once; if it fails again, check the server's logs.`);
+  if (code === 401 || code === 403) return new CliError(`${endpoint.origin} refused the token (HTTP ${code}). Run \`canon login\`, or pair a new CLI token for CANON_TOKEN.`, EXIT.auth);
+  if (code === 404) return new CliError(`No Canon MCP endpoint at ${endpoint.href} (HTTP 404). Check --url or CANON_URL; a hosted-mode server needs MCP_REMOTE_ENABLED=true.`, EXIT.unreachable);
+  if (code !== undefined) return new CliError(`${endpoint.href} answered HTTP ${code}. Retry once; if it fails again, check the server's logs.`, EXIT.unreachable);
+  if (error instanceof CliError) return error;
   const cause = error instanceof Error ? (error.cause as { code?: string } | undefined)?.code ?? error.message : String(error);
-  if (/ECONNREFUSED|ENOTFOUND|fetch failed|EAI_AGAIN/.test(cause)) return new Error(`Could not reach ${endpoint.origin} (${cause}). Check --url or CANON_URL and that the server is running.`);
+  if (/ECONNREFUSED|ENOTFOUND|fetch failed|EAI_AGAIN/.test(cause)) return new CliError(`Could not reach ${endpoint.origin} (${cause}). Check --url or CANON_URL and that the server is running.`, EXIT.unreachable);
   return error instanceof Error ? error : new Error(String(error));
 }
 
-async function connect(base: string, opts: { interactive: boolean }): Promise<Client> {
+/** `token`: use this one, or null for OAuth. Left out, a command uses CANON_TOKEN, then the paired token, then OAuth. */
+type ConnectOptions = { interactive: boolean; token?: string | null };
+
+async function connect(base: string, opts: ConnectOptions): Promise<Client> {
   const endpoint = new URL(`${requestBase(base)}/mcp`);
   try {
     return await connectTo(endpoint, base, opts);
@@ -259,19 +289,19 @@ async function connect(base: string, opts: { interactive: boolean }): Promise<Cl
   }
 }
 
-async function connectTo(endpoint: URL, base: string, opts: { interactive: boolean }): Promise<Client> {
+async function connectTo(endpoint: URL, base: string, opts: ConnectOptions): Promise<Client> {
   const client = new Client({ name: "canon-cli", version: VERSION });
-  const headless = process.env.CANON_TOKEN ?? readCredentials()[base]?.cliToken;
+  const headless = opts.token !== undefined ? opts.token : process.env.CANON_TOKEN || readCredentials()[base]?.cliToken;
   if (headless) {
     await client.connect(new StreamableHTTPClientTransport(endpoint, { requestInit: { headers: { Authorization: `Bearer ${headless}` } } }));
     return client;
   }
   if (!opts.interactive && !readCredentials()[base]?.tokens) {
-    throw new Error(`Not signed in to ${base}. Run \`canon login\` (or set CANON_TOKEN).`);
+    throw new CliError(`Not signed in to ${base}. Run \`canon login\` (or set CANON_TOKEN).`, EXIT.auth);
   }
   let callback: ReturnType<typeof awaitCallback> | null = null;
   const provider = new CliOAuthProvider(base, (url) => {
-    if (!opts.interactive) throw new Error("Not signed in. Run `canon login` first (or set CANON_TOKEN).");
+    if (!opts.interactive) throw new CliError("Not signed in. Run `canon login` first (or set CANON_TOKEN).", EXIT.auth);
     browserUrl(url.href);
     callback ??= awaitCallback(provider.state());
     console.error(`Opening your browser to sign in to Canon:\n  ${url.href}`);
@@ -298,20 +328,86 @@ async function connectTo(endpoint: URL, base: string, opts: { interactive: boole
   }
 }
 
+type ToolAnswer = { isError?: boolean; content?: unknown; structuredContent?: unknown };
+type Held = { pendingActionId: string; status: "pending"; mode?: string };
+type ListedTool = Awaited<ReturnType<Client["listTools"]>>["tools"][number];
+
+const answerText = (answer: ToolAnswer) => ((answer.content ?? []) as Array<{ text?: string }>).map((c) => c.text ?? "").join("\n");
+/** A dangerous call Canon stored for a person to approve: nothing has run. */
+export function heldCall(answer: ToolAnswer): Held | null {
+  const value = answer.structuredContent as Partial<Held> | undefined;
+  return !answer.isError && value?.status === "pending" && typeof value.pendingActionId === "string" ? value as Held : null;
+}
+
+/** Print an answer and set the exit code it means. Data goes to stdout, even a refusal's; words for a person go to stderr. */
+function report(answer: ToolAnswer): void {
+  const body = answerText(answer);
+  if (answer.isError) {
+    if (answer.structuredContent) console.log(body);
+    else console.error(body);
+    process.exitCode = EXIT.failed;
+    return;
+  }
+  console.log(body);
+  const held = heldCall(answer);
+  if (!held) return;
+  console.error(`Not run yet: ${held.mode === "agent" ? "confirm it to run it" : "this call waits for approval. Once it is approved, run"}: canon approvals confirm ${held.pendingActionId}`);
+  process.exitCode = EXIT.held;
+}
+
 async function callTool(base: string, name: string, args: Record<string, unknown>) {
   const client = await connect(base, { interactive: false });
   try {
-    const result = await client.callTool({ name, arguments: args });
-    const text = (result.content as Array<{ type: string; text?: string }>).map((c) => c.text ?? "").join("\n");
-    if (result.isError) {
-      console.error(text);
-      process.exitCode = 1;
-      return;
-    }
-    console.log(text);
+    report(await client.callTool({ name, arguments: args }) as ToolAnswer);
   } finally {
     await client.close();
   }
+}
+
+const POLL_MS = 5_000;
+/** Run a held call once a person has approved it, waiting up to `waitSeconds` for them. */
+async function confirmHeld(base: string, id: string, waitSeconds: number) {
+  const client = await connect(base, { interactive: false });
+  const approvals = (action: string) => client.callTool({ name: "canon_approvals", arguments: { action, args: { id } } }) as Promise<ToolAnswer>;
+  try {
+    for (const deadline = Date.now() + waitSeconds * 1000; ;) {
+      const row = await approvals("get");
+      if (row.isError) return report(row);
+      const { status, mode } = (row.structuredContent ?? {}) as { status?: string; mode?: string };
+      if (status === "approved" || (status === "pending" && mode === "agent")) return report(await approvals("confirm"));
+      if (status !== "pending") throw new CliError(`This call was ${status}; nothing more will run.`, EXIT.failed);
+      const left = deadline - Date.now();
+      if (left <= 0) throw new CliError(`Still waiting for approval. Approve it at ${base}/dashboard/settings/approvals, then run this again (--wait <seconds> waits).`, EXIT.held);
+      await new Promise((resolve) => setTimeout(resolve, Math.min(POLL_MS, left)));
+    }
+  } finally {
+    await client.close();
+  }
+}
+
+/** Every hosted tool, or the one named. */
+async function listTools(base: string, name?: string): Promise<ListedTool[]> {
+  const client = await connect(base, { interactive: false });
+  try {
+    const { tools } = await client.listTools();
+    if (name === undefined) return tools;
+    const tool = tools.find((t) => t.name === name) ?? tools.find((t) => t.name === `canon_${name.replaceAll("-", "_")}`);
+    if (!tool) throw usage(`No tool ${name}. \`canon tools\` lists them.`);
+    return [tool];
+  } finally {
+    await client.close();
+  }
+}
+
+/** A tool's description. With an action, only its introduction and the lines on that action. */
+export function describeTool(tool: Pick<ListedTool, "name" | "description" | "inputSchema">, action?: string): string {
+  const lines = (tool.description ?? "").split("\n");
+  const listed = action ? lines.filter((line) => line.startsWith(`- ${action} `) || line.startsWith(`- ${action}:`)) : lines;
+  // A small tool names its actions in a sentence instead: show all of it.
+  const actions = (tool.inputSchema.properties?.action as { enum?: unknown[] } | undefined)?.enum;
+  const named = listed.length === 0 && actions?.includes(action) ? lines : listed;
+  if (named.length === 0) throw usage(`${tool.name} has no action ${action}. \`canon describe ${tool.name}\` lists its actions.`);
+  return `${tool.name}\n\n${named.join("\n")}${action ? "" : `\n\nArguments (JSON schema):\n${JSON.stringify(tool.inputSchema, null, 2)}`}`;
 }
 
 /** The export key from Settings > Workspace: CANON_EXPORT_KEY, or typed at a hidden prompt. Never an argument. */
@@ -391,7 +487,7 @@ async function workspaceCommand(base: string, sub: string | undefined, rest: str
     return;
   }
   if (sub === "verify") {
-    if (!rest[0]) throw new Error("Usage: canon workspace verify <archive> [--url <url>]   (with CANON_EXPORT_KEY set, also compares live counts)");
+    if (!rest[0]) throw usage("Usage: canon workspace verify <archive> [--url <url>]   (with CANON_EXPORT_KEY set, also compares live counts)");
     const files = readArchive(rest[0]);
     const key = process.env.CANON_EXPORT_KEY?.trim();
     const { checks, ok, ledger } = await verifyWorkspace(files, key ? httpTransport(requestBase(base), key) : undefined);
@@ -402,14 +498,12 @@ async function workspaceCommand(base: string, sub: string | undefined, rest: str
     return;
   }
   if (sub === "import") {
-    // `--dry-run <archive>` parses as the flag's value.
-    const dry = flags.get("--dry-run");
-    const archive = rest[0] ?? (dry && dry !== "true" ? dry : undefined);
-    if (!archive) throw new Error("Usage: canon workspace import [--dry-run] <archive>   (with CANON_IMPORT_KEY, or paste the import key when asked)");
+    const archive = rest[0];
+    if (!archive) throw usage("Usage: canon workspace import [--dry-run] <archive>   (with CANON_IMPORT_KEY, or paste the import key when asked)");
     const files = readArchive(archive);
     const key = await exportKey("CANON_IMPORT_KEY", "Import key");
     try {
-      const report = await importWorkspace(httpImportTransport(requestBase(base), key), files, { dryRun: dry !== undefined, log: (l) => console.log(l) });
+      const report = await importWorkspace(httpImportTransport(requestBase(base), key), files, { dryRun: flags.has("--dry-run"), log: (l) => console.log(l) });
       printImportReport(report);
       if (report.dryRun && (report.refusals.length || report.unmapped.length)) process.exitCode = 1;
     } catch (error) {
@@ -418,7 +512,24 @@ async function workspaceCommand(base: string, sub: string | undefined, rest: str
     }
     return;
   }
-  throw new Error("Usage: canon workspace export [--out <path>] | canon workspace verify <archive> | canon workspace import [--dry-run] <archive>");
+  throw usage("Usage: canon workspace export [--out <path>] | canon workspace verify <archive> | canon workspace import [--dry-run] <archive>");
+}
+
+/** Client setup after an OAuth login: the client signs in for itself, so the URL is all it needs. */
+function oauthMcpConfig(base: string): string {
+  const url = `${base}/mcp`;
+  return `Your client signs in to Canon itself, in a browser.
+
+Claude Code
+claude mcp add --scope user --transport http canon ${url}
+
+Codex
+codex mcp add canon --url ${url}
+
+Cursor (~/.cursor/mcp.json) and other mcpServers clients
+${JSON.stringify({ mcpServers: { canon: { url } } }, null, 2)}
+
+For an agent with no browser, run canon login --device --url ${base} and then this command again.`;
 }
 
 function parseArgs(text: string): Record<string, unknown> {
@@ -426,9 +537,9 @@ function parseArgs(text: string): Record<string, unknown> {
   try {
     value = JSON.parse(text);
   } catch (error) {
-    throw new Error(`--args is not valid JSON (${error instanceof Error ? error.message : String(error)}). Pass an object, e.g. --args '{"action":"list"}', or --args @file.json.`);
+    throw usage(`--args is not valid JSON (${error instanceof Error ? error.message : String(error)}). Pass an object, e.g. --args '{"action":"list"}', or --args @file.json.`);
   }
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("--args must be a JSON object, e.g. --args '{\"action\":\"list\"}'.");
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw usage("--args must be a JSON object, e.g. --args '{\"action\":\"list\"}'.");
   return value as Record<string, unknown>;
 }
 
@@ -454,7 +565,11 @@ Reconnect your client and call canon_whoami. Check the member, role and workspac
 
 const USAGE = `canon ${VERSION} — Canon from the command line (talks to <url>/mcp)
 
-  canon login [--url <url>]            sign in through the browser (OAuth), or pair with a self-hosted Canon
+  canon login [--device|--browser] [--url <url>]   sign in through a browser on this machine (OAuth)
+                                       --device prints a link and a code to approve in any browser instead, and
+                                       stores a token for scripts and the REST API; used by itself when this
+                                       machine has no browser (--browser overrides), or
+                                       Canon is self-hosted
   canon mcp-config [--url <url>] [--show-token]   hide the token unless explicitly included in private JSON
   canon logout [--url <url>]
   canon whoami
@@ -477,40 +592,61 @@ const USAGE = `canon ${VERSION} — Canon from the command line (talks to <url>/
   canon workspace verify <archive>     check archive integrity and duplicate ledger positions offline
                                        set CANON_EXPORT_KEY to compare live counts too
   canon workspace import [--dry-run] <archive>   import an archive into a new, empty workspace (an admin's import key)
-  canon tools                          list every hosted tool
-  canon call <tool> [--args <json>]    call any hosted tool; --args @file.json reads a file
+  canon approvals [list]               calls waiting for a person's approval
+  canon approvals confirm <id> [--wait <seconds>]   run an approved call once, waiting for the approval
+  canon tools [--json]                 list every hosted tool; --json includes descriptions and schemas
+  canon describe <tool> [<action>] [--json]   a tool's actions and arguments
+  canon call <tool> [--args <json>]    call any hosted tool; --args @file.json reads a file, --args - reads stdin
                                        e.g. canon call canon_research --args '{"action":"start","args":{"domain":"acme.com"}}'
   canon call canon_call --args <json>   run a record's method (merge, linkAccount, setRole, findPeople, ...);
                                        canon call canon_describe_object --args '{"object":"deal"}' lists them, e.g.
                                        canon call canon_call --args '{"object":"deal","id":"<stream id>","method":"roles"}'
 
+Exit codes: 0 done, 1 refused or failed (the reason says so when some rows had already applied), 2 wrong usage,
+3 waiting for approval (nothing has run), 4 not signed in, 5 Canon could not be reached. Results are JSON on stdout.
+
 Environment: CANON_URL (default ${DEFAULT_URL}; inside a self-hosted container, its SITE_URL);
 CANON_INTERNAL_URL overrides the request address only; CANON_HOME sets the credentials directory; CANON_TOKEN to use a paired CLI
 token instead of OAuth (headless agents); CANON_EXPORT_KEY for workspace export and verify; CANON_IMPORT_KEY for import.`;
 
+/** Every option and whether it takes a value. The parser is strict, so an option is never read as another one's value. */
+const OPTIONS = {
+  ...Object.fromEntries(["--json", "--version", "--device", "--browser", "--dry-run", "--show-token"].map((name) => [name.slice(2), { type: "boolean" as const }])),
+  ...Object.fromEntries(["--args", "--in", "--known-at", "--limit", "--name", "--out", "--rule", "--status", "--url", "--valid-at", "--wait"].map((name) => [name.slice(2), { type: "string" as const }])),
+  help: { type: "boolean" as const, short: "h" },
+};
+
 function parse(argv: string[]) {
-  const positional: string[] = [];
-  const flags = new Map<string, string>();
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a.startsWith("--")) {
-      const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith("--")) { flags.set(a, next); i++; } else flags.set(a, "true");
-    } else positional.push(a);
+  try {
+    const { positionals, values } = parseOptions({ args: argv, options: OPTIONS, allowPositionals: true, strict: true });
+    return { positional: positionals, flags: new Map(Object.entries(values).map(([name, value]) => [`--${name}`, String(value)])) };
+  } catch (error) {
+    throw usage(`${error instanceof Error ? error.message : String(error)}\n\`canon help\` lists the options.`);
   }
-  return { positional, flags };
 }
 
-/** `@path` reads the JSON from a file (large batches); anything else is the JSON itself. */
+/** `@path` reads the JSON from a file (large batches) and `-` from stdin; anything else is the JSON itself. */
 function readArgs(v: string) {
+  if (v === "-") return readFileSync(0, "utf8");
   return v.startsWith("@") ? readFileSync(v.slice(1), "utf8") : v;
 }
 
 function num(v: string | undefined) {
   if (v === undefined) return undefined;
   const n = Number(v);
-  if (!Number.isFinite(n)) throw new Error(`Expected a number, got ${v}`);
+  if (!Number.isFinite(n)) throw usage(`Expected a number, got ${v}`);
   return n;
+}
+
+/** The lines of USAGE about one command. */
+function commandHelp(command: string): string {
+  const lines = USAGE.split("\n");
+  const own = lines.filter((line, i) => {
+    let start = i;
+    while (start > 0 && /^ {10,}\S/.test(lines[start]!)) start--;
+    return lines[start]!.startsWith(`  canon ${command} `) || lines[start] === `  canon ${command}`;
+  });
+  return own.length ? own.join("\n") : USAGE;
 }
 
 export function exportSlug(slug: string): string {
@@ -520,30 +656,46 @@ export function exportSlug(slug: string): string {
 export async function main(argv = process.argv.slice(2)) {
   const { positional: [command, ...rest], flags } = parse(argv);
   const base = baseUrl(flags);
+  // Help and the version never run the command beside them.
+  if (flags.has("--help") && command !== undefined) {
+    if (command === "call" && rest[0]) console.log(describeTool((await listTools(base, rest[0]))[0]!));
+    else console.log(commandHelp(command));
+    return;
+  }
+  if (flags.has("--version")) return console.log(VERSION);
   switch (command) {
     case undefined:
     case "help":
-    case "--help":
       console.log(USAGE);
       return;
-    case "--version":
     case "version":
       console.log(VERSION);
       return;
     case "login": {
-      const paired = !(await offersOAuth(requestBase(base)));
-      if (paired) await pairDevice(base);
-      const client = await connect(base, { interactive: !paired });
-      await client.close();
+      const oauth = !flags.has("--device") && await offersOAuth(requestBase(base));
+      const paired = !oauth || (!flags.has("--browser") && noLocalBrowser());
+      if (paired && oauth) console.error("No browser on this machine, so this pairs it. A member who can manage API tokens must approve; run canon login --browser to sign in with OAuth instead.");
+      // Check the sign-in just made, not another credential a command would prefer.
+      const check = async (token: string | null) => (await connect(base, { interactive: !paired, token })).close();
+      if (paired) await pairDevice(base, { check });
+      else await check(null);
+      // A paired token wins over OAuth in every command, so an earlier one would hide this sign-in.
+      if (!paired) updateCredentials(base, ({ cliToken: _replaced, ...signedIn }) => signedIn);
+      if (process.env.CANON_TOKEN) console.error("CANON_TOKEN is set, and every command uses it instead of this sign-in. Unset it to use this one.");
       console.log(paired ? `Paired with ${base}. Revoke access in ${PAIRED_AGENTS}.` : `Signed in to ${base}.`);
       if (paired) console.log("Using the same CLI and URL, run whoami to check your account, then mcp-config for client setup.");
       return;
     }
     case "mcp-config": {
-      const showToken = flags.get("--show-token");
-      if (showToken !== undefined && showToken !== "true") throw new Error("--show-token takes no value. Omit it to hide the token.");
-      const token = process.env.CANON_TOKEN ?? readCredentials()[base]?.cliToken;
-      if (!token) throw new Error(`No paired token for ${base}. Run canon login --url ${base} first.`);
+      if (rest.length) throw usage(`canon mcp-config takes no ${rest[0]}. Leave out --show-token to hide the token.`);
+      const showToken = flags.has("--show-token");
+      const token = process.env.CANON_TOKEN || readCredentials()[base]?.cliToken;
+      if (!token && readCredentials()[base]?.tokens) {
+        if (showToken) throw new CliError(`This machine signed in with OAuth, which has no token to show. Run canon login --device --url ${base} for one.`, EXIT.auth);
+        console.log(oauthMcpConfig(base));
+        return;
+      }
+      if (!token) throw new CliError(`Not signed in to ${base}. Run canon login --url ${base} first.`, EXIT.auth);
       console.log(mcpConfig(base, showToken ? token : "<token>"));
       if (!showToken) console.log(`Token hidden. Read from ${credentialsPath()} or CANON_TOKEN. Only use --show-token in a private terminal to fill in the JSON.`);
       return;
@@ -559,18 +711,18 @@ export async function main(argv = process.argv.slice(2)) {
     case "deals":
       return callTool(base, "canon_list_deals", { ...(flags.has("--name") ? { nameContains: flags.get("--name") } : {}), ...(flags.has("--limit") ? { limit: num(flags.get("--limit")) } : {}) });
     case "deal":
-      if (!rest[0]) throw new Error("Usage: canon deal <dealId>");
+      if (!rest[0]) throw usage("Usage: canon deal <dealId>");
       return callTool(base, "canon_get_deal", { dealId: rest[0], ...(flags.has("--known-at") ? { knownAt: num(flags.get("--known-at")) } : {}), ...(flags.has("--valid-at") ? { validAt: num(flags.get("--valid-at")) } : {}) });
     case "receipts":
-      if (!rest[1]) throw new Error("Usage: canon receipts <dealId> <field>");
+      if (!rest[1]) throw usage("Usage: canon receipts <dealId> <field>");
       return callTool(base, "canon_field_receipts", { dealId: rest[0], attribute: rest[1] });
     case "propose": {
       const path = flags.get("--in");
-      if (!path) throw new Error("Usage: canon propose --in <batch.json>");
+      if (!path) throw usage("Usage: canon propose --in <batch.json>");
       return callTool(base, "canon_propose_facts", JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>);
     }
     case "status":
-      if (!rest[0]) throw new Error("Usage: canon status <batchId>");
+      if (!rest[0]) throw usage("Usage: canon status <batchId>");
       return callTool(base, "canon_fact_batch_status", { batchId: rest[0] });
     case "review":
       return callTool(base, "canon_review_queue", {});
@@ -579,40 +731,51 @@ export async function main(argv = process.argv.slice(2)) {
     case "plans":
       return callTool(base, "canon_patch_plans", { ...(rest[0] ? { patchPlanId: rest[0] } : {}), ...(flags.has("--status") ? { status: flags.get("--status") } : {}) });
     case "automations":
-      if (!rest[0]) throw new Error("Usage: canon automations <list|get|check|propose|proposals|runs|dry_run|matches_now> [--args <json>]");
+      if (!rest[0]) throw usage("Usage: canon automations <list|get|check|propose|proposals|runs|dry_run|matches_now> [--args <json>]");
       return callTool(base, "canon_automations", { action: rest[0], args: flags.has("--args") ? parseArgs(readArgs(flags.get("--args")!)) : {} });
     case "records":
     case "integrations":
     case "tam":
     case "audiences":
     case "csv-upload": {
-      if (!rest[0]) throw new Error(`Usage: canon ${command} <action> [--args <json>]`);
+      if (!rest[0]) throw usage(`Usage: canon ${command} <action> [--args <json>]`);
       const tool = { records: "canon_records", integrations: "canon_integrations", tam: "canon_tam", audiences: "canon_audiences", "csv-upload": "canon_csv_upload" }[command];
       return callTool(base, tool, { action: rest[0], args: flags.has("--args") ? parseArgs(readArgs(flags.get("--args")!)) : {} });
     }
     case "workspace":
       return workspaceCommand(base, rest[0], rest.slice(1), flags);
     case "tools": {
-      const client = await connect(base, { interactive: false });
-      try {
-        const { tools } = await client.listTools();
-        for (const t of tools) console.log(`${t.name.padEnd(26)} ${(t.description ?? "").split(". ")[0]}`);
-      } finally {
-        await client.close();
-      }
+      const tools = await listTools(base);
+      if (flags.has("--json")) console.log(JSON.stringify(tools, null, 2));
+      else for (const t of tools) console.log(`${t.name.padEnd(26)} ${(t.description ?? "").split(/\.\s|\n/)[0]}`);
       return;
     }
+    case "describe": {
+      if (!rest[0]) throw usage("Usage: canon describe <tool> [<action>] [--json]");
+      const tool = (await listTools(base, rest[0]))[0]!;
+      console.log(flags.has("--json") ? JSON.stringify(tool, null, 2) : describeTool(tool, rest[1]));
+      return;
+    }
+    case "approvals": {
+      const [action = "list", id] = rest;
+      if (action === "list") return callTool(base, "canon_approvals", { action, args: {} });
+      if (!id || !["get", "confirm"].includes(action)) throw usage("Usage: canon approvals [list] | canon approvals <get|confirm> <id> [--wait <seconds>]");
+      if (action === "get") return callTool(base, "canon_approvals", { action, args: { id } });
+      const wait = num(flags.get("--wait")) ?? 0;
+      if (wait < 0) throw usage("--wait takes 0 or more seconds.");
+      return confirmHeld(base, id, wait);
+    }
     case "call":
-      if (!rest[0]) throw new Error("Usage: canon call <tool> [--args <json>]");
+      if (!rest[0]) throw usage("Usage: canon call <tool> [--args <json>]");
       return callTool(base, rest[0], flags.has("--args") ? parseArgs(readArgs(flags.get("--args")!)) : {});
     default:
-      throw new Error(`Unknown command: ${command}\n\n${USAGE}`);
+      throw usage(`Unknown command: ${command}\n\n${USAGE}`);
   }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   main().catch((error: unknown) => {
     console.error(error instanceof Error ? error.message : String(error));
-    process.exit(1);
+    process.exit(error instanceof CliError ? error.exit : EXIT.failed);
   });
 }
