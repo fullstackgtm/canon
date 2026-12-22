@@ -20,7 +20,7 @@ import { SHARDS } from "./lib/objects/write";
 import { prefetchPages, writeInOrder } from "./lib/pagePrefetch";
 import { mergeSlice, planSlices, readSlicePage, SliceCursorUnsupported, sliceRanks, type SyncSlice } from "./lib/hubspotSlices";
 import { crmContactLinks, linkCrmContacts } from "./lib/crmLinks";
-import { clientFor } from "./records";
+import { clientFor, requireCaller } from "./records";
 import { goneDealsMax } from "./lib/hubspotImport";
 import { mirrorAccount, mirrorContact, mirrorDeal } from "./lib/hubspotMirror";
 import { mappingsKey, planHubspotSync } from "./lib/hubspotSyncPlan";
@@ -411,12 +411,11 @@ export const getOrgAccessToken = internalAction({
 export const syncAll = action({
   // full: read every record again rather than only those modified since the last sync (Full resync).
   args: { full: v.optional(v.boolean()) },
-  handler: async (ctx, args): Promise<SyncCounts> => {
-    const user = await ctx.runQuery(internal.users.currentUser, {});
-    if (!user) throw new ConvexError("User not found");
+  handler: async (ctx, args): Promise<SyncCounts & { runId: Id<"integrationSyncRuns"> }> => {
+    const user = await requireCaller(ctx);
     if (!can(user, "integrations.manage")) throw new ConvexError(refusal("integrations.manage"));
 
-    return syncAllForOrg(ctx, user.orgId, "manual", args.full === true);
+    return syncAllForOrg(ctx, user.orgId as Id<"organizations">, "manual", args.full === true);
   },
 });
 
@@ -568,8 +567,8 @@ async function syncAllForOrg(
   orgId: Id<"organizations">,
   trigger: "manual" | "scheduled" | "oauth" | "system",
   full = false,
-): Promise<SyncCounts> {
-  const syncRunId = await ctx.runMutation(internal.integrations.startSyncRun, {
+): Promise<SyncCounts & { runId: Id<"integrationSyncRuns"> }> {
+  const syncRunId: Id<"integrationSyncRuns"> = await ctx.runMutation(internal.integrations.startSyncRun, {
     orgId,
     provider: "hubspot",
     trigger,
@@ -641,7 +640,7 @@ async function syncAllForOrg(
       totals: { owners: owners.length, accounts: 0, accountsCreated: 0, contacts: 0, contactsCreated: 0, createdDeals: 0, updatedDeals: 0, skippedDeals: 0 },
       step: 0,
     };
-    return await runSyncSteps(ctx, state, connector, progress);
+    return { ...await runSyncSteps(ctx, state, connector, progress), runId: syncRunId };
   } catch (error) {
     return failSync(ctx, syncRunId, orgId, error);
   }

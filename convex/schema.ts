@@ -6269,6 +6269,8 @@ export default defineSchema({
   // meetings ("meeting_import"). Live CRM syncs and CLI runs come from their
   // own tables.
   backgroundJobs: defineTable({
+    csvObject: v.optional(v.string()),
+    csvFailuresIncomplete: v.optional(v.boolean()),
     orgId: v.id("organizations"),
     kind: v.union(v.literal("contact_sweep"), v.literal("conversation_intake"), v.literal("meeting_import"), v.literal("deal_gaps"), v.literal("field_consolidation"), v.literal("unique_field")),
     // Shown only to this member (reading their own messages); unset is the whole workspace's.
@@ -6303,6 +6305,13 @@ export default defineSchema({
     emailColumn: v.number(),
     columns: v.array(v.number()),
   }).index("by_orgId_importId_emailColumn", ["orgId", "importId", "emailColumn"]),
+
+  csvFailurePages: defineTable({
+    orgId: v.id("organizations"),
+    jobId: v.id("backgroundJobs"),
+    page: v.number(),
+    failures: v.array(v.object({ row: v.number(), message: v.string() })),
+  }).index("by_jobId_page", ["jobId", "page"]),
 
   // Which workspace uploaded a CSV for import (csvImports.ts): a file is read only by its own org.
   csvUploads: defineTable({

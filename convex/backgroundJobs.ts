@@ -26,6 +26,7 @@ export const update = internalMutation({
     phases: v.optional(v.array(phase)),
     status: v.optional(status),
     error: v.optional(v.string()),
+    csvFailuresIncomplete: v.optional(v.boolean()),
   },
   handler: async (ctx, { jobId, ...patch }) => {
     const job = await ctx.db.get(jobId);

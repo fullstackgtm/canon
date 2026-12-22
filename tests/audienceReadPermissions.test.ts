@@ -17,7 +17,7 @@ const files = loadConvex(["audiences.ts", "audienceActions.ts", "linkedinCadence
   "lib/objects/orgDefs.ts": (real) => ({ ...real, loadOrgObject: async () => ({ fields: ["custom.visible", "custom.secret"].map((apiName) => ({ apiName, fieldId: apiName, type: "text" })) }) }),
   "lib/objects/write.ts": (real) => ({ ...real, materialize: async () => ({ state: {} }) }),
   "lib/objects/fold.ts": (real) => ({ ...real, project: () => ({ values: { "custom.visible": "hello", "custom.secret": "private" } }) }),
-});
+}, { process: { env: { UNIPILE_API_KEY: "fixture", UNIPILE_DSN: "fixture" } } });
 const summary = { total: 2, withEmail: 2, customVariables: ["secret"], computedAt: 1 };
 const db = memoryDb({
   audiences: [{ _id: "aud", orgId: "ws", createdBy: "u", name: "People", shared: true, filter: [], summary }],
@@ -55,6 +55,18 @@ test("LinkedIn preview and enrollment resolve only people visible to the enrolli
     const candidates = writes.flatMap((w: any) => w.candidates);
     assert.deepEqual(candidates.map((c: any) => c.contactId).sort(), restricted ? ["con_u"] : ["con_peer", "con_u"]);
   }
+});
+
+test("view as can preview a LinkedIn audience but cannot enroll it", async () => {
+  await seedPeople();
+  access = accessOf({ userId: "u", role: "rep", preview: { adminId: "admin", asUserId: "u", asName: "Rep" } });
+  const args = { cadenceId: "cad", audienceId: "aud" };
+  const { previewEnroll, enroll } = files["linkedinCadences.ts"];
+  writes.length = 0;
+  const preview = await previewEnroll.handler(ctx, args);
+  assert.equal(preview.enroll, 2);
+  await assert.rejects(enroll.handler(ctx, { ...args, expectToEnroll: preview.enroll }), /read-only preview/);
+  assert.equal(writes.length, 0);
 });
 
 test("outbound custom projection removes fields hidden by any principal, preserving visible CSV columns", async () => {

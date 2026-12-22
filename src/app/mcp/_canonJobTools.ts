@@ -74,6 +74,10 @@ const ICP_QUERY = "a query line (docs/icp-tree.md): space-separated key:value,va
 const VIEW_SPEC = "{ filter: [{ field, op, value? }] (canon_list_records' grammar), sort?: { field, dir }, columns: [field apiName], layout: \"table\" | \"board\", group?: { field, bucket? } (a table: a picklist, owner, lookup, yes/no field, or a date by bucket \"day\" | \"week\" | \"month\" | \"quarter\" | \"year\"; a board: a picklist, no bucket) }";
 const TAM_FILTER = "filter?: { segmentId?, status?, ownerId?, minFit?, q?, icpId?, industry?: string[], country?: string[], employeeMin?, employeeMax?, sizeBand?: string[], region?: string[], traits?: { <segmentKey>: string[] } }";
 
+const STAGED = "jobId, then fill_status. A person must approve results at /dashboard/imports/<jobId> before they expire in 14 days.";
+const MARKET = "market: { industries, employeeBands, countries }, persona: { levels, departments, titles, countries? } (all string arrays)";
+const CSV = "object, storageId, mapping?: (field name|null)[] in column order, createCompanies?, kind?, allowUntargeted?, skipUnknownOwners?, stageMap?: { <CSV stage>: stage }";
+
 export const canonJobTools: CanonTool[] = [
   groupTool("canon_prospect", "Read audience highlight settings, preview workspace ICP fit without providers, start company-only prospect research, and read its progress.", {
     highlight_settings: q(api.prospectResearch.highlightSettings, "{} -> { icps: [{ id, name, inMyAudiences, audiences: string[] }], hasAudiences }; active workspace ICPs and audiences created by you; available to every member"),
@@ -95,8 +99,10 @@ export const canonJobTools: CanonTool[] = [
   ),
   groupTool(
     "canon_integrations",
-    "Inspect provider sync runs and stop local in-flight work. Stopping sends nothing to the provider and requires integrations.manage. Read runs first, then name every in-progress run id you expect to stop for that provider.",
+    "CRM sync requires integrations.manage. Both syncs return after the first step. If continuing: true, counts are interim. Follow runId as _id in list_runs. On timeout check list_runs before retrying.",
     {
+      sync_hubspot: a(api.hubspotActions.syncAll, "{ full?: boolean } -> counts and runId"),
+      sync_salesforce: a(api.salesforceActions.syncAll, "{} -> counts and runId"),
       list_runs: q(api.integrations.listSyncRuns, '{ provider?: "salesforce" | "hubspot", limit?: number (max 50) }'),
       stop_sync: m(api.integrations.stopSync, '{ provider: "salesforce" | "hubspot", expectedRunIds: string[] } -> { stopped }: refuses if the in-flight run set changed'),
     },
@@ -148,6 +154,14 @@ export const canonJobTools: CanonTool[] = [
     "canon_tam",
     "The total addressable market: segments (traits accounts are scored on), breakdowns, and scoring or revenue-estimate runs over a scope of accounts.",
     {
+      preview_market: dangerous(a(api.addRecords.previewMarket, `{ ${MARKET}, exclude?: { industries, countries, titles } } -> free provider sample, then start_market`)),
+      start_market: dangerous(a(api.addRecords.startMarket, `{ same as preview_market } -> ${STAGED}`)),
+      start_accounts: dangerous(a(api.addRecords.startAccounts, `{ text: company domains, persona, exclude? as in preview_market } -> ${STAGED}`)),
+      paid_sources: q(api.paidRuns.sources, "{} -> eligible providers, creditsPerRecord and minRunCapCredits"),
+      start_paid: dangerous(a(api.paidRuns.start, `{ provider, ${MARKET}, capCredits: maximum to spend, confirmedCreditsPerRecord: price from paid_sources } -> ${STAGED} Charges for acceptable contacts returned by the source, even if never imported. Check recent_fills before retrying.`)),
+      recent_fills: q(api.addRecords.recentFills, "{} -> staged jobs, check before retrying a fill"),
+      fill_status: q(api.staging.run, "{ jobId } -> progress and review state"),
+      start_suggestions: dangerous(m(api.tamSuggestions.start, `{ ${TAM_FILTER.replace("filter?", "filter")} } -> runId, check list_suggestions before retrying (uses your plan)`)),
       segments: q(api.tam.segments),
       jobs: q(api.tam.jobs),
       facets: readAction(api.tam.facets, `{ groupBy, limit?, ${TAM_FILTER} }`),
@@ -214,10 +228,22 @@ export const canonJobTools: CanonTool[] = [
   ),
   groupTool(
     "canon_csv_upload",
-    "Prepare a CSV upload as a member with imports.run. Generate a URL, POST the file bytes to it, then claim the returned storageId with the file's base64 SHA-256. These actions import no records.",
+    "Import a CSV with imports.run and full read visibility. POST file bytes to generate_url's result, then claim the returned storageId with the file's base64 SHA-256.",
     {
       generate_url: m(api.csvImports.generateUploadUrl, "{} -> upload URL"),
-      claim: m(api.csvImports.claimUpload, "{ storageId, sha256 }: associates an uploaded file with this workspace after verifying its hash"),
+      claim: m(api.csvImports.claimUpload, "{ storageId, sha256 } -> preview"),
+      preview: readAction(api.csvImports.preview, `{ ${CSV} } -> review mapping, counts and problems before start`),
+      start: a(api.csvImports.start, "{ preview args with mapping required, addOwners?: newOwners emails for deals } -> jobId, then status. Retry with the same storageId while running."),
+      status: q(api.csvImports.job, "{ jobId, storageId? (detect interruptions), page?: 0 or nextPage } -> progress and failures [{ row, message }]. Follow nextPage until null after completion. failuresWithheld means access denied. If failuresIncomplete, the list is still saving or was cut short. Read status again shortly."),
+    },
+  ),
+  groupTool(
+    "canon_email",
+    "Use your linked mailbox and a visible contact's current email. Check Drafts or Sent before retrying.",
+    {
+      accounts: q(api.emailAccounts.mine, "{} -> your accounts and daily cap, use account _id"),
+      draft: a(api.emailActions.draftToContact, "{ accountId, contactId, subject, body } -> finish in your mailbox"),
+      send: dangerous(a(api.emailActions.sendToContact, "{ accountId, contactId, subject, body } -> sends now, check contact timeline")),
     },
   ),
   groupTool(

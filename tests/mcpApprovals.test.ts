@@ -243,6 +243,26 @@ async function withServiceIssuer(run: () => Promise<void>) {
   }
 }
 
+test("workspace approval holds outbound actions and paid runs before execution", () => withServiceIssuer(async () => {
+  const w = await mcpWorkspace({}, undefined, "agent");
+  try {
+    for (const [tool, actions] of Object.entries({
+      canon_email: ["send"],
+      canon_linkedin_cadences: ["activate", "enroll", "update"],
+      canon_tam: ["start_paid", "start_accounts", "start_market", "preview_market", "start_suggestions"],
+      canon_market_investigations: ["capture", "classify"],
+    })) {
+      for (const action of actions) {
+        const held = await w.tool(tool, { action, args: action === "start_paid" ? { capCredits: 100, confirmedCreditsPerRecord: 1 } : {} });
+        assert.equal(held.status, "pending", tool + "." + action);
+        assert.equal((await w.db.get(held.pendingActionId))!.action, action);
+      }
+    }
+  } finally {
+    await w.close();
+  }
+}));
+
 test("a workspace that holds canon_duplicates.merge holds merge through canon_call: pending, not run, and confirm runs only the stored call once", () => withServiceIssuer(async () => {
   const w = await mcpWorkspace({ "canon_duplicates.merge": "agent", "canon_duplicates.undo": "agent", "canon_associations.unlink": "agent" },
     (args) => ({ status: "applied", id: args.id, ...(args.method === "merge" ? { value: { mergeId: "m1", survivorId: args.id } } : {}) }));

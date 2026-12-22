@@ -389,3 +389,23 @@ test("Canon check and people picker expose only derived statuses on visible cont
   await h.db.patch("pkg", { manifest: JSON.stringify(manifest), manifestHash: createHash("sha256").update(JSON.stringify(manifest)).digest("hex") });
   await assert.rejects(h.call("modules", "call", args), /suppression/);
 });
+
+test("an agent cannot draft or send to a hidden contact or through a teammate's mailbox", async () => {
+  const h = harness({
+    emailAccounts: [{ _id: "mail", orgId: "org", userId: "admin", status: "ok", address: "ada@canon.test", unipileAccountId: "local-mail" }],
+    rolePermissions: [{ _id: "rules", orgId: "org", role: "rep", rules: [{ object: "contact", visibility: "own", unowned: false }] }],
+  });
+  const store = createMemoryRecordStore();
+  await store.putContacts("org", ["rep", "admin"].map(ownerId => ({
+    id: ownerId, fullName: "Sam", email: "sam@example.test", ownerId, status: "active", updatedAt: 1,
+  } as ContactRow)));
+  recordClient = createFakeRecordClient({ store });
+  h.as("rep");
+  h.agent();
+  for (const action of ["draftToContact", "sendToContact"]) {
+    const compose = (contactId: string) => h.call("emailActions", action, { accountId: "mail", contactId, subject: "Hello", body: "Fixture" });
+    await assert.rejects(compose("admin"), /Contact not found/);
+    await assert.rejects(compose("rep"), /own linked/);
+  }
+  assert.equal(h.db.rows("emailSends").length, 0);
+});

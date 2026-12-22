@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useAction, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../../../convex/_generated/api";
@@ -86,6 +86,16 @@ export function MapDetail({ mapId, onBack }: { mapId: Id<"marketMaps">; onBack: 
   const [notice, setNotice] = useState<{ kind: "success" | "error"; message: string } | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
 
+  // An interrupted action stops updating the query. Wake once when its lock expires.
+  const [now, setNow] = useState(Date.now);
+  const activeRun = detail?.runs.find(run => run.activeUntil > now);
+  const expiresAt = activeRun?.activeUntil;
+  useEffect(() => {
+    if (!expiresAt) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, expiresAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [expiresAt]);
+
   async function handleRun(kind: "capture" | "classify") {
     if (busy) return;
     setBusy(kind);
@@ -131,7 +141,6 @@ export function MapDetail({ mapId, onBack }: { mapId: Id<"marketMaps">; onBack: 
   }
 
   const { map, captures, classifications, runs } = detail;
-  const activeRun = runs.find((run) => run.status === "in_progress");
   const latestClassifyRun = runs.find((run) => run.kind === "classify" && run.status === "success");
   const fronts = latestClassifyRun?.fronts ?? [];
   const axes = latestClassifyRun?.axes as

@@ -1,18 +1,22 @@
-/**
- * Canon tools for LinkedIn cadences (docs/linkedin-cadences.md): read a
- * cadence's funnel and its results by segment, as the LinkedIn page shows
- * them. Same Convex functions, run as the caller. Sending, enrolling and
- * editing stay in the app.
- */
 import { api } from "../../../convex/_generated/api.js";
 import type { CanonTool } from "./_canonTools.ts";
-import { a, readAction, groupTool, m, q } from "./_canonJobTools.ts";
+import { a, dangerous, readAction, groupTool, m, q } from "./_canonJobTools.ts";
 
 export const canonLinkedinTools: CanonTool[] = [
   groupTool(
     "canon_linkedin_cadences",
     "LinkedIn cadences: an invite then up to five messages, sent from one connected LinkedIn account. Read each cadence's funnel, and its acceptance and response rates split by a trait of its people. Response rate is replies out of everyone connected. People's names show only to the cadence's sender and to roles that see every record.",
     {
+      sender: q(api.linkedin.mine, "{} -> use your account._id for create, check limits here"),
+      senders: q(api.linkedin.senders, "{} -> owners and statuses. Admins can pass a connected teammate's _id as senderAccountId to create"),
+      create: m(api.linkedinCadences.create, "{ name, senderAccountId, steps: [{ kind: invite, note? }, ...{ kind: message, body, delayDays }], template?: { recipeId, key } } -> paused cadenceId. Check list before retrying."),
+      update: dangerous(m(api.linkedinCadences.update, "{ cadenceId, name, steps as in create, activeWithinDays?: 0|30|60|90|180 } -> changes future sends, check get")),
+      activate: { ...dangerous(m(api.linkedinCadences.setStatus, "{ cadenceId } -> starts sending, check get")), fixed: { status: "active" } },
+      pause: { ...m(api.linkedinCadences.setStatus, "{ cadenceId } -> check get"), fixed: { status: "paused" } },
+      archive: { ...dangerous(m(api.linkedinCadences.setStatus, "{ cadenceId } -> ends enrollments, check get before retrying")), fixed: { status: "archived" } },
+      preview_enroll: readAction(api.linkedinCadences.previewEnroll, "{ cadenceId, audienceId } -> enroll count and skips"),
+      enroll: dangerous(a(api.linkedinCadences.enroll, "{ cadenceId, audienceId, expectToEnroll: preview count } -> check get and preview_enroll before retrying")),
+      stop_enrollment: m(api.linkedinCadences.stopEnrollment, "{ enrollmentId: _id from get } -> stops this person, check get"),
       list: q(api.linkedinCadences.list, "{} -> [{ _id, name, status, steps, sender, funnel: { enrolled, invited, pending, accepted, alreadyConnected, messaged, replied } | null, funnelTruncated }]"),
       get: q(api.linkedinCadences.get, "{ cadenceId } -> { name, status, steps, activeWithinDays, counts, funnel, queue, enrollments } | null"),
       segments: readAction(api.linkedinCadences.segments, "{ cadenceId, by: \"title\" | \"company\" | \"seniority\" | \"tenure\" (time in current role) | \"activity\" (recent LinkedIn posts or comments) } -> { rows: [{ segment, people, invited, accepted, connected, replied, acceptRate, responseRate }], truncated } | null (null: the caller may not see who is in it)"),

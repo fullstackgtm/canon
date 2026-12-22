@@ -17,17 +17,14 @@ export const gtmParityBaseline: Readonly<Record<string, GtmParityReason>> = {
   // read
   "api.addRecords.lookup": "read",
   "api.addRecords.marketSizes": "read",
-  "api.addRecords.previewMarket": "read",
   // A record's conversations; their /mcp tools are docs/conversation-intake.md CI5.
   "api.conversationView.forRecord": "read",
-  "api.csvImports.preview": "read",
   // The Opportunities page's totals, charts and account search; agents read the same deals with canon_reports and list filters.
   "api.deals.accountMatches": "read",
   "api.deals.overview": "read",
   "api.hubspotImportActions.portalCounts": "read",
   "api.icps.sizes": "read",
   "api.leadConversion.preview": "read",
-  "api.linkedinCadences.previewEnroll": "read",
   "api.marketSize.facets": "read",
   "api.records.chart": "read",
   "api.records.list": "read",
@@ -64,19 +61,7 @@ export const gtmParityBaseline: Readonly<Record<string, GtmParityReason>> = {
   "api.tamSettings.setSeatPrice": "human-only-candidate",
   // todo
   // Batch/conversion admission evidence: docs/agent-write-parity.md.
-  "api.addRecords.startAccounts": "todo",
-  "api.addRecords.startMarket": "todo",
-  "api.csvImports.start": "todo",
   "api.leadConversion.convert": "todo",
-  "api.emailActions.draftToContact": "todo",
-  "api.emailActions.sendToContact": "todo",
   "api.expleeActions.syncNow": "todo",
-  "api.hubspotActions.syncAll": "todo",
-  "api.linkedinCadences.enroll": "todo",
-  "api.marketActions.runCapture": "todo",
-  "api.marketActions.runClassify": "todo",
-  "api.paidRuns.start": "todo",
   "api.providerTests.run": "todo",
-  "api.salesforceActions.syncAll": "todo",
-  "api.tamSuggestions.start": "todo",
 };

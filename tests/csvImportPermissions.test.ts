@@ -156,7 +156,7 @@ test("a stale register match cannot split values and company links across two pe
       { kind: "create", row: 2, key: person.values.email, values: { fullName: "Other person", email: person.values.email } },
     ] });
     assert.equal(holder.created, 1);
-    const businessRows = () => db.checkpoint().entries.filter(([, e]) => e.table !== "backgroundJobs" && e.table !== "csvUploads");
+    const businessRows = () => db.checkpoint().entries.filter(([, e]) => !["backgroundJobs", "csvUploads", "csvFailurePages"].includes(e.table));
     const before = businessRows();
     const plan = await preview("contact");
     assert.equal(plan.counts.error, 1);
@@ -1415,4 +1415,95 @@ test("an archived target from a completed Company does not block creating an unf
     assert.match(String(job?.detail), /0 failed/, boundary + " " + job?.detail);
     assert.ok(db.rows("associations").some(e => e.active && e.toId === "acc_east"));
   }
+});
+
+test("CSV status keeps failures beyond the summary and rechecks visibility after the file is released", async () => {
+  const { db, ctx, preview, run } = workspace([], ["Email,Title", ...Array.from({ length: 103 }, (_, i) => `invalid${i},CEO`)].join("\n"));
+  const plan = await preview("contact");
+  const job = await run("contact", plan.mapping);
+  assert.equal(job?.status, "completed");
+  const status = (page = 0) => csv.job.handler(ctx, { jobId: job!._id, page });
+  const first = await status();
+  const last = await status(first.nextPage);
+  assert.equal(first.failuresIncomplete, false);
+  assert.equal(last.nextPage, null);
+  assert.deepEqual([...first.failures, ...last.failures].map(f => f.row), Array.from({ length: 103 }, (_, i) => i + 2));
+  await db.patch("policy", { rules: [{ object: "contact", visibility: "own", unowned: false }] });
+  const withheld = await status();
+  assert.equal(withheld.status, "completed");
+  assert.equal(withheld.done, 103);
+  assert.equal(withheld.failuresWithheld, true);
+  assert.equal(withheld.detail, null);
+  assert.equal(withheld.failures.length, 0);
+  assert.equal(withheld.nextPage, null);
+  await db.patch(job!._id, { csvObject: undefined, detail: "Row 3: lee@north.test", error: "Invalid owner ada@north.test" });
+  const legacy = await status();
+  assert.equal(legacy.status, "completed");
+  assert.equal(legacy.done, 103);
+  assert.equal(legacy.failures.length, 0);
+  assert.equal(legacy.failuresWithheld, true);
+  assert.equal(legacy.detail, null);
+  assert.equal(legacy.error, null);
+  await db.patch("policy", { rules: [{ object: "deal", create: false, edit: false }] });
+  const visible = await status();
+  assert.equal(visible.failuresWithheld, false);
+  assert.equal(visible.detail, "Row 3: lee@north.test");
+  assert.equal(visible.error, "Invalid owner ada@north.test");
+  assert.equal(visible.failures.length, 0);
+  await db.patch(job!._id, { href: "/dashboard/deals" });
+  const deal = await status();
+  assert.equal(deal.failuresWithheld, true);
+  assert.equal(deal.detail, null);
+  assert.equal(deal.error, null);
+  await db.patch(job!._id, { orgId: "other" });
+  assert.equal(await status(), null);
+});
+
+test("a lost failure-page response never reopens committed CSV writes or duplicates the page", async () => {
+  const { db, ctx, preview, run } = workspace([], "Email,Title\nnew@north.test,CEO\ninvalid,VP");
+  const plan = await preview("contact");
+  const identity = await ctx.auth.getUserIdentity();
+  const caller = { ...ctx, auth: { getUserIdentity: async () => identity } };
+  const invoke = ctx.runMutation;
+  let duringSave: unknown;
+  ctx.runMutation = async (ref, args) => {
+    if (!String(ref).endsWith(".saveFailures")) return invoke(ref, args);
+    // The scheduler lookup returns null, as it would after an interruption.
+    const jobId = db.rows("backgroundJobs")[0]._id;
+    const progress = await csv.job.handler(caller, { jobId, storageId: "file" });
+    const retry = await csv.enqueue.handler(caller, { object: "contact", mapping: plan.mapping, storageId: "file" });
+    duringSave = [progress.status, progress.failuresIncomplete, progress.failures.length, retry.jobId];
+    await invoke(ref, args);
+    await invoke(ref, args);
+    throw new Error("Response lost");
+  };
+  const job = await run("contact", plan.mapping);
+  assert.deepEqual(duringSave, ["completed", true, 0, job!._id]);
+  const status = await csv.job.handler(ctx, { jobId: job!._id });
+  assert.equal(status.status, "completed");
+  assert.match(status.detail, /1 created/);
+  assert.equal(db.rows("csvUploads").length, 0);
+  assert.equal(status.failuresIncomplete, true);
+  assert.equal(db.rows("csvFailurePages").length, 1);
+  assert.equal(status.nextPage, null);
+});
+
+test("a failed CSV import also records its outcome before publishing row failures", async () => {
+  const { db, ctx, preview, run } = workspace([], "Email,Title\nnew@north.test,CEO\ninvalid,VP");
+  const plan = await preview("contact");
+  const invoke = ctx.runMutation;
+  let duringSave: unknown;
+  ctx.runMutation = async (ref, args) => {
+    if (String(ref).endsWith(".writeBatch")) throw new Error("Write interrupted");
+    if (String(ref).endsWith(".saveFailures")) {
+      const job = db.rows("backgroundJobs")[0];
+      duringSave = [job.status, job.csvFailuresIncomplete];
+    }
+    return invoke(ref, args);
+  };
+  const job = await run("contact", plan.mapping);
+  assert.deepEqual(duringSave, ["failed", true]);
+  assert.equal(job?.status, "failed");
+  assert.equal(job?.csvFailuresIncomplete, false);
+  assert.equal(db.rows("csvUploads").length, 1);
 });
