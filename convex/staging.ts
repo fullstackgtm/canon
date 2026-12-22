@@ -6,6 +6,8 @@
  * the record service (fill-only, like every population write). Unapproved
  * runs are dropped after STAGED_TTL_MS.
  */
+import { callState } from "./lib/providers/treg";
+import { cancelRetry, fillStatus } from "./lib/fillRecovery";
 import { discoverySource } from "./lib/tam/investigationValidator";
 import { unionSources, type CandidateSource } from "./lib/tam/dedupe";
 import { can, refusal } from "./lib/capabilities";
@@ -15,10 +17,10 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser } from "./lib";
 import { accessFor, principalAccess } from "./permissions";
-import { seesEveryRecord } from "./lib/access";
+import { intersectScopes, scopeFor, seesEveryRecord, type Access } from "./lib/access";
 import { clientFor, principalClient } from "./records";
 import { visibleValues } from "./lib/scopedRecordClient";
-import type { RecordClient } from "./lib/recordClient";
+import { atLeastVersion, type RecordClient } from "./lib/recordClient";
 import type { AccountInput, ContactInput } from "./lib/recordContract";
 import { batchKey, normDomain } from "./lib/peopleSources";
 import {
@@ -147,7 +149,7 @@ async function existingKeys(client: RecordClient, ws: string, accounts: StageAcc
  * Stage one page of a fill: mark what the CRM already has, then add the page
  * to the run. Accounts first, as contacts take their company's dimensions.
  */
-export async function stagePage(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">, source: string, accounts: StageAccount[], contacts: ContactInput[]) {
+export async function stagePage(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">, source: string, accounts: StageAccount[], contacts: ContactInput[], fillAttempt?: number) {
   const found = await existingKeys(clientFor(ctx), ws, accounts, contacts);
   const rows = {
     accounts: accounts.map((a) => ({ ...a, domain: normDomain(a.domain), existing: found.has(`a:${normDomain(a.domain)}`) })),
@@ -156,7 +158,7 @@ export async function stagePage(ctx: ActionCtx, ws: string, jobId: Id<"backgroun
   // One mutation per slice keeps each well inside a transaction's limits.
   for (let i = 0; i < Math.max(rows.accounts.length, rows.contacts.length); i += 200) {
     await withRetry(() => ctx.runMutation(internal.staging.addBatch, {
-      jobId, source, accounts: rows.accounts.slice(i, i + 200), contacts: rows.contacts.slice(i, i + 200),
+      jobId, fillAttempt, source, accounts: rows.accounts.slice(i, i + 200), contacts: rows.contacts.slice(i, i + 200),
     }));
   }
 }
@@ -189,14 +191,15 @@ const stagedContact = v.object({
  * changes a dimension), and a repeated contact is ignored.
  */
 export const addBatch = internalMutation({
-  args: { jobId: v.id("backgroundJobs"), source: v.string(), accounts: v.array(stagedAccount), contacts: v.array(stagedContact) },
+  args: { jobId: v.id("backgroundJobs"), source: v.string(), fillAttempt: v.optional(v.number()), accounts: v.array(stagedAccount), contacts: v.array(stagedContact) },
   handler: addStagedBatch,
 });
 
-export async function addStagedBatch(ctx: MutationCtx, a: { jobId: Id<"backgroundJobs">; source: string; accounts: typeof stagedAccount.type[]; contacts: typeof stagedContact.type[] }) {
+export async function addStagedBatch(ctx: MutationCtx, a: { jobId: Id<"backgroundJobs">; source: string; fillAttempt?: number; accounts: typeof stagedAccount.type[]; contacts: typeof stagedContact.type[] }) {
   // A run that was discarded (or approved) takes no more pages from tasks still in flight.
   const run = await ctx.db.query("stagedRuns").withIndex("by_jobId", (q) => q.eq("jobId", a.jobId)).unique();
   if (run?.state !== "collecting") return null;
+  if (!await currentAttempt(ctx, a)) return null;
   for (const acc of a.accounts) {
     const prior = await ctx.db.query("stagedRecords").withIndex("by_jobId_and_kind_and_key", (q) => q.eq("jobId", a.jobId).eq("kind", "account").eq("key", acc.domain)).unique();
     const fields = {
@@ -256,10 +259,16 @@ function defined<T extends Record<string, unknown>>(o: T): Partial<T> {
   return Object.fromEntries(Object.entries(o).filter(([, value]) => value !== undefined)) as Partial<T>;
 }
 
+async function currentAttempt(ctx: MutationCtx, a: { jobId: Id<"backgroundJobs">; fillAttempt?: number }) {
+  if (a.fillAttempt === undefined) return true; // Other staging sources have no retry cycle.
+  return await callState(ctx, { jobId: a.jobId, fillAttempt: a.fillAttempt, saving: true }) === "ok";
+}
+
 /** The name worker's answers for a staged run: replace guessed names (a named account keeps its own). */
 export const renameAccounts = internalMutation({
-  args: { jobId: v.id("backgroundJobs"), names: v.array(v.object({ domain: v.string(), name: v.string(), linkedinUrl: v.optional(v.string()) })) },
+  args: { jobId: v.id("backgroundJobs"), fillAttempt: v.optional(v.number()), names: v.array(v.object({ domain: v.string(), name: v.string(), linkedinUrl: v.optional(v.string()) })) },
   handler: async (ctx, a) => {
+    if (!await currentAttempt(ctx, a)) return null;
     for (const n of a.names) {
       const row = await ctx.db.query("stagedRecords").withIndex("by_jobId_and_kind_and_key", (q) => q.eq("jobId", a.jobId).eq("kind", "account").eq("key", normDomain(n.domain))).unique();
       if (!row) continue;
@@ -304,7 +313,7 @@ export const run = query({
       expiresAt: run.expiresAt,
       canApprove: isManager(user),
       knowsExisting: knows,
-      fill: job ? { status: job.status, detail: job.detail ?? null, phases: job.phases } : null,
+      fill: job ? { ...fillStatus(job), phases: job.phases } : null,
       approval: run.approval
         ? { accounts: run.approval.accounts, contacts: run.approval.contacts, status: approvalJob?.status ?? null, detail: approvalJob?.detail ?? null, phases: approvalJob?.phases ?? [] }
         : null,
@@ -473,8 +482,9 @@ export const discard = mutation({
     const { run } = await managedRun(ctx, a.jobId);
     if (run.state !== "ready" && run.state !== "collecting") throw new ConvexError("This run was already approved or discarded.");
     // A fill still running stops; its tasks see the stop and settle.
+    const job = await ctx.db.get(a.jobId);
+    if (job?.fillKey || job?.fillPlan) await cancelRetry(ctx, job);
     if (run.state === "collecting") {
-      const job = await ctx.db.get(a.jobId);
       if (job?.status === "processing") await ctx.db.patch(a.jobId, { counters: { ...(job.counters ?? {}), stopped: 1, stoppedByUser: 1 } });
     }
     await ctx.db.patch(run._id, { state: "discarding" });
@@ -518,7 +528,14 @@ export const promotePage = internalQuery({
  * page is a no-op.
  */
 /** Write staged records to the CRM, fill-only, one write per source so each keeps the source that found it. */
-async function writePage(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">, kind: StagedKind, rows: Doc<"stagedRecords">[]) {
+async function writePage(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">, kind: StagedKind, rows: Doc<"stagedRecords">[], accesses: readonly Access[]) {
+  // A merged alias is absent from the preflight lists. Check the actual owner again at the write.
+  const scope = (object: StagedKind) => {
+    const owners = accesses.map(a => scopeFor(a, object)).reduce(intersectScopes, null);
+    return owners ? { field: "ownerId" as const, owners: [...owners.owners], unowned: owners.unowned } : undefined;
+  };
+  const accountScope = scope("account");
+  let refused = 0;
   for (const source of new Set(rows.map((r) => r.source))) {
     const group = rows.filter((r) => r.source === source);
     if (kind === "account") {
@@ -526,12 +543,15 @@ async function writePage(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">
         domain: r.domain!, name: r.name!,
         ...defined({ employees: r.employees, country: r.country, linkedinUrl: r.linkedinUrl, segmentIds: r.segmentIds, industry: r.industry === NONE ? undefined : r.industry }),
       }));
-      await clientFor(ctx).upsertAccounts(ws, { records, source, idempotencyKey: batchKey(`approve:${jobId}`, "a", records), fill: "missing" });
+      const result = await clientFor(ctx).upsertAccounts(ws, { records, source, approvalId: jobId, accountScope, idempotencyKey: batchKey(`approve:${jobId}`, "a", records), fill: "missing" });
+      refused += result.rejected?.length ?? 0;
     } else {
       const records: ContactInput[] = group.map((r) => ({ accountDomain: r.accountDomain!, fullName: r.fullName!, ...defined({ title: r.title, email: r.email, linkedinUrl: r.linkedinUrl }) }));
-      await clientFor(ctx).upsertContacts(ws, { records, source, idempotencyKey: batchKey(`approve:${jobId}`, "c", records), fill: "missing" });
+      const result = await clientFor(ctx).upsertContacts(ws, { records, source, approvalId: jobId, accountScope, contactScope: scope("contact"), idempotencyKey: batchKey(`approve:${jobId}`, "c", records), fill: "missing" });
+      refused += result.rejected?.length ?? 0;
     }
   }
+  return rows.length - refused;
 }
 
 /** The access of a fill's approver, or null when they are no longer a member. */
@@ -547,9 +567,7 @@ export const approverAccess = internalQuery({
  * by its domain, an existing person by their email, or a person whose company
  * is such a company).
  */
-async function writableFor(ctx: ActionCtx, ws: string, approverId: Id<"users">) {
-  const accesses = await ctx.runQuery(internal.staging.approverAccess, { orgId: ws as Id<"organizations">, userId: approverId });
-  if (!accesses) throw new Error("The approver is no longer a member of this workspace");
+function writableFor(ctx: ActionCtx, ws: string, accesses: readonly Access[]) {
   if (accesses.every((x) => seesEveryRecord(x, "account") && seesEveryRecord(x, "contact"))) return async (_k: StagedKind, rows: Doc<"stagedRecords">[]) => rows;
   const all = clientFor(ctx);
   const theirs = principalClient(ctx, ws, accesses);
@@ -588,11 +606,16 @@ export const promote = internalAction({
       kept = kept.filter((r) => keywordsPass(a.kind as StagedKind, r, a.kind === "account" ? r : companies?.get(r.accountDomain!), k));
     }
     const ws = run.orgId as string;
+    let written = 0;
     try {
       // The approver's write never reaches a company or person their role hides (CP14): one already in the CRM that
       // they cannot see is skipped, and so is a person whose company is. Skipped rather than refused: a refusal with a
       // count would tell them how many records others own, and would block the rest of the fill.
-      const writable = await writableFor(ctx, ws, run.approval.byUserId);
+      const accesses = await ctx.runQuery(internal.staging.approverAccess, { orgId: run.orgId, userId: run.approval.byUserId });
+      if (!accesses) throw new Error("The approver is no longer a member of this workspace");
+      // On the new service the transaction knows which unowned companies this approval created on earlier pages.
+      const writable = atLeastVersion(await clientFor(ctx).contractVersion(true), "1.66.0")
+        ? async (_kind: StagedKind, rows: Doc<"stagedRecords">[]) => rows : writableFor(ctx, ws, accesses);
       kept = await writable(a.kind as StagedKind, kept);
       if (a.kind === "contact" && kept.length) {
         // A kept contact's company must exist before the contact is written. The selection
@@ -600,9 +623,9 @@ export const promote = internalAction({
         // only the companies of kept contacts; write those (fill-only) with the contacts.
         const domains = [...new Set(kept.map((r) => r.accountDomain!))];
         const companies = await ctx.runQuery(internal.staging.stagedAccounts, { jobId: a.jobId, domains });
-        await writePage(ctx, ws, a.jobId, "account", await writable("account", companies.filter((r) => selection.accountsWithContacts || !selects("account", dimsOf(r), selection))));
+        await writePage(ctx, ws, a.jobId, "account", await writable("account", companies.filter((r) => selection.accountsWithContacts || !selects("account", dimsOf(r), selection))), accesses);
       }
-      await writePage(ctx, ws, a.jobId, a.kind, kept);
+      written = await writePage(ctx, ws, a.jobId, a.kind, kept, accesses);
     } catch (error) {
       const attempt = (a.attempt ?? 0) + 1;
       const message = error instanceof Error ? error.message.slice(0, 300) : String(error);
@@ -614,7 +637,7 @@ export const promote = internalAction({
       await ctx.runMutation(internal.staging.settleApproval, { jobId: a.jobId, added: a.added, error: message });
       return null;
     }
-    const added = a.added + kept.length;
+    const added = a.added + written;
     if (next) {
       await ctx.runMutation(internal.staging.approvalProgress, { jobId: a.jobId, added });
       await ctx.scheduler.runAfter(0, internal.staging.promote, { jobId: a.jobId, kind: a.kind, cursor: next, added });

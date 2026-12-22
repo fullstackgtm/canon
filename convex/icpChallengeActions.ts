@@ -111,14 +111,14 @@ async function estimateSizes(
   if (pacing && pacing.pausedUntil > Date.now()) return out;
   for (let i = 0; i < queries.length; i++) {
     try {
-      const page = await peoplePage({
+      const page = await peoplePage(ctx, {
         query: queries[i], meta: { customer: orgId, feature: "icp_challenge" }, baseUrl: process.env.TREG_BASE_URL,
         countryName: (iso) => icpGeosToCountries([iso.toLowerCase()])[0],
       });
       out[i] = { accounts: new Set(page.people.map((p) => p.company.domain)).size, capped: page.next !== null || (page.total ?? 0) > page.people.length };
     } catch (error) {
       console.warn(`icp challenge: no size for market ${i}: ${error instanceof Error ? error.message.slice(0, 160) : error}`);
-      if (error instanceof TregRefusal) break;
+      if (error instanceof TregRefusal || error instanceof ConvexError) break;
     }
   }
   return out;

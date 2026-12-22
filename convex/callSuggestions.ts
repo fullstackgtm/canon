@@ -419,9 +419,11 @@ export const create = action({
         companyByDomain.set(domain, known);
         return known;
       }
-      const up = await client.upsertAccounts(caller.orgId, { source: "api", idempotencyKey: `callsuggestion:${suggestionId}`, fill: "missing", records: [{ domain, name, ownerId: userId }] });
+      const up = await client.upsertAccounts(caller.orgId, { source: "api", idempotencyKey: `callsuggestion:${suggestionId}`, fill: "missing", keepExisting: true, records: [{ domain, name, ownerId: userId }] });
       if (!up.ids[0]) throw new ConvexError(`${name} could not be created: ${up.rejected?.[0]?.reason ?? "refused"}`);
-      companies++;
+      if (up.created === 0 || up.redirected) {
+        if (!await callerClient(ctx, caller).get(caller.orgId, up.ids[0])) throw new ConvexError("Your role cannot see the matching company.");
+      } else companies++;
       companyByDomain.set(domain, up.ids[0]);
       return up.ids[0];
     };
@@ -493,7 +495,7 @@ export const create = action({
         continue;
       }
       const up = await client.upsertContacts(caller.orgId, {
-        source: "api", idempotencyKey: `callsuggestion:${s._id}`, fill: "missing",
+        source: "api", idempotencyKey: `callsuggestion:${s._id}`, fill: "missing", keepExisting: true,
         records: [{
           fullName: s.values.name ?? email ?? "Unknown", ...(email ? { email } : {}), ...(accountId ? { accountId } : {}),
           ...(s.values.title ? { title: s.values.title } : {}), ...(s.values.linkedinUrl ? { linkedinUrl: s.values.linkedinUrl } : {}),
@@ -501,8 +503,11 @@ export const create = action({
       });
       const id = up.ids[0];
       if (!id) throw new ConvexError(`${s.values.name ?? email} could not be created: ${up.rejected?.[0]?.reason ?? "refused"}`);
-      people++;
-      if (accountId) {
+      if (up.created === 0 || up.redirected) {
+        if (!await callerClient(ctx, caller).getContact(caller.orgId, id)) throw new ConvexError("Your role cannot see the matching person.");
+        reused++;
+      } else {
+        people++;
         const linked = await ctx.runMutation(internal.associations.apply, { orgId, userId, command: { op: "link", fromId: id, toId: accountId, primary: true }, seed: accountId });
         if (linked.status === "invalid") throw new ConvexError(linked.message);
       }

@@ -38,3 +38,18 @@ export const notifyDomain = internalAction({
     return null;
   },
 });
+
+export const freeSearchPaused = internalAction({
+  args: { provider: v.string() },
+  handler: async (_ctx, { provider }) => {
+    await post(`${provider} charged for a free search. Its free searches are paused for all workspaces. After confirming zero cost, run \`populateActions:resumeProvider '${JSON.stringify({ provider })}'\`.`);
+  },
+});
+
+export const fillAlert = internalAction({
+  args: { provider: v.string(), code: v.optional(v.string()), acrossWorkspaces: v.optional(v.boolean()) },
+  handler: async (_ctx, { provider, code, acrossWorkspaces }) => {
+    const event = acrossWorkspaces ? "Imports failed in 2 workspaces in an hour" : "3 consecutive imports failed in 24 hours";
+    await post(code ? `${provider}: ${event} (${code}).` : `${provider} recovered. A search succeeded.`);
+  },
+});

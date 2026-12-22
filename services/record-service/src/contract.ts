@@ -11,7 +11,8 @@ import { REGIONS, SIZE_BANDS, TRAIT_KEY_RE } from "./core/kernel/dimensions.ts";
 import { isFilterGroupId } from "./core/objects/listSpec.ts";
 import type { AggregateResponse } from "./core/objects/reportSpec.ts";
 
-export const CONTRACT_VERSION = "1.65.0"; // contacts/list takes `levels`: every match counted by the seniority its title names.
+export const CONTRACT_VERSION = "1.66.0"; // Account and contact upserts opt into merge redirects and return original and landed ids in accepted order.
+// 1.65.0: contacts/list takes `levels`: every match counted by the seniority its title names.
 // 1.64.0: Atomic create-only account upserts.
 // 1.62.0: Projection and register aggregate batches share a snapshot.
 // 1.61.0: Projection and register lists accept fields and skipCount.
@@ -131,20 +132,38 @@ export type MergeHints = z.infer<typeof MergeHints>;
  * source wrote. Default `all` sets every field sent.
  */
 export const FillMode = z.enum(["all", "missing"]);
+/** Record visibility (CP14, 1.29.0): the owners whose records a request may return; empty owners with `unowned: false` returns none. */
+export const OwnerScopeBody = z.object({
+  field: z.string().min(1).max(128),
+  owners: z.array(z.string().min(1).max(512)).max(5000),
+  unowned: z.boolean(),
+}).strict();
+/** The legacy account and contact lists read the owner from `ownerId`, the only owner column they have. */
+const LegacyScope = OwnerScopeBody.refine((s) => s.field === "ownerId", "scope field must be ownerId");
+
 export const UpsertAccountsBody = z.object({
   createOnly: z.boolean().optional(),
   records: z.array(AccountInput).min(1).max(5000),
   source: str(64),
   idempotencyKey: str(200),
   merge: MergeHints.optional(),
+  followMerged: z.boolean().optional(),
+  approvalId: str(128).optional(),
+  keepExisting: z.boolean().optional(),
+  accountScope: LegacyScope.optional(),
   fill: FillMode.optional(),
 });
 export type UpsertAccountsBody = z.infer<typeof UpsertAccountsBody>;
 export const UpsertContactsBody = z.object({
+  contactScope: LegacyScope.optional(),
   records: z.array(ContactInput).min(1).max(5000),
   source: str(64),
   idempotencyKey: str(200),
   merge: MergeHints.optional(),
+  followMerged: z.boolean().optional(),
+  approvalId: str(128).optional(),
+  keepExisting: z.boolean().optional(),
+  accountScope: LegacyScope.optional(),
   fill: FillMode.optional(),
 });
 export type UpsertContactsBody = z.infer<typeof UpsertContactsBody>;
@@ -164,10 +183,14 @@ export type ResearchCommitResult = { importedAccounts: number; total: number; do
  * `upserted` = ids.length = distinct rows the batch landed on (new or existing,
  * changed or not). `created` = new rows. `merged` = records with an sfId that
  * attached to an existing row that had none (TAM dedupe). `rejected` = records
- * that did not land, with their index in the request and a reason.
+ * that did not land, with their index in the request and a reason. On replay, counts stay
+ * as written while ids follow merges. landed repeats a shared destination once per accepted input.
  */
 export const UpsertResult = z.object({
   upserted: z.number(),
+  landed: z.array(z.string()).optional(),
+  originals: z.array(z.string()).optional(),
+  redirected: z.boolean().optional(),
   ids: z.array(z.string()),
   created: z.number(),
   merged: z.number(),
@@ -177,15 +200,6 @@ export type UpsertResult = z.infer<typeof UpsertResult>;
 
 /** An AI field's slug (Convex researchAgents.slug); safe inside a quoted JSON path. */
 export const FIELD_SLUG_RE = /^[A-Za-z0-9_-]{1,64}$/;
-
-/** Record visibility (CP14, 1.29.0): the owners whose records a request may return; empty owners with `unowned: false` returns none. */
-export const OwnerScopeBody = z.object({
-  field: z.string().min(1).max(128),
-  owners: z.array(z.string().min(1).max(512)).max(5000),
-  unowned: z.boolean(),
-}).strict();
-/** The legacy account and contact lists read the owner from `ownerId`, the only owner column they have. */
-const LegacyScope = OwnerScopeBody.refine((s) => s.field === "ownerId", "scope field must be ownerId");
 
 export const AccountFilter = z.object({
   segmentId: optStr(128),
@@ -653,6 +667,7 @@ export type ContactRow = {
   id: string;
   sfId?: string;
   accountId: string;
+  viaAccountId?: string;
   fullName: string;
   title?: string;
   email?: string;

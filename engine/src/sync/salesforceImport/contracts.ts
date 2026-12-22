@@ -54,6 +54,8 @@ export type MatchKey = "sfId" | "domain" | "email" | "linkedinUrl";
 export type UpsertResult = {
   upserted: number;
   ids: string[];
+  landed?: string[];
+  originals?: string[];
   created: number;
   merged: number;
   rejected: Array<{ index: number; sfId?: string; reason: string }>;

@@ -1,3 +1,6 @@
+import { readWorkspace, workspaceAudit, workspaceHealth, workspacePlan } from "../convex/lib/workspaceAudit.ts";
+import { builtinAuditRules } from "../engine/src/rules.ts";
+import { computeHealth } from "../engine/src/healthScore.ts";
 import { boundedValue } from "../engine/src/patchPlanWire.ts";
 import { apply as configApply, empty as configEmpty, liveDocument as configLive, transition as configTransition } from "../convex/lib/configLedger/core.ts";
 import { verifiedPricing, websiteRefreshPatch } from "../convex/lib/offerings.ts";
@@ -157,6 +160,43 @@ test("Claude tool calls reject schema violations and retry once", async () => {
 function snapshot(provider: CanonicalGtmSnapshot["provider"] = "hubspot"): CanonicalGtmSnapshot {
   return { generatedAt: "2026-05-01", provider, accounts: [], contacts: [], users: [], deals: [], activities: [] };
 }
+
+test("workspace checks agree across page splits and skip comparisons when a read stops or changes", async () => {
+  await hegel.testAsync(async (tc) => {
+    const source = snapshot();
+    const size = tc.draw(gs.integers({ minValue: 2, maxValue: 8 }));
+    source.accounts = Array.from({ length: size }, (_, i) => ({ id: String(i), name: String(i), domain: "same.test" }));
+    source.contacts = [{ id: "person", accountId: "0" }];
+    source.deals = [{ id: "linked", name: "Linked", accountId: String(size - 1) }, { id: "missing", name: "Missing" }];
+    const width = tc.draw(gs.integers({ minValue: 1, maxValue: size }));
+    const stop = tc.draw(gs.integers({ minValue: 1, maxValue: size + 2 }));
+    async function check(limit: number, change = false) {
+      let verifying = false;
+      const read = await readWorkspace(async (table, cursor, budget) => {
+        const start = Number(cursor);
+        const end = start + Math.min(budget, verifying ? 2 : width);
+        const page = source[table].slice(start, end);
+        if (change && verifying && table === "contacts") page.length = 0;
+        if (table === "users") verifying = true;
+        return { json: JSON.stringify(page), scanned: page.length, pending: false, split: budget > 1000, continueCursor: String(end), isDone: end >= source[table].length };
+      }, limit);
+      return workspaceAudit(read, policy, builtinAuditRules);
+    }
+    const full = await check(100);
+    assert.equal(full.coverage.complete, true);
+    const expected = auditSnapshot(source, policy);
+    assert.deepEqual(workspacePlan(full, { limit: 100 }).plan.findings, expected.findings);
+    assert.deepEqual(workspaceHealth(full).entry.byRule, computeHealth(expected, source, source.generatedAt).byRule);
+    for (const partial of [await check(stop), await check(100, true)]) {
+      assert.equal(partial.coverage.complete, false);
+      assert.ok(partial.coverage.skippedRules.includes("missing-deal-owner"));
+      assert.ok(partial.coverage.skippedRules.includes("missing-deal-account"));
+      const result = workspacePlan(partial, { limit: 100 });
+      assert.ok(result.plan.findings.every(f => f.ruleId === "missing-deal-amount"));
+      assert.deepEqual(workspaceHealth(partial).sample, result.plan.findings);
+    }
+  }, settings);
+});
 
 test("audit leaves input untouched and requires review for generated operations", () => {
   hegel.test((tc) => {

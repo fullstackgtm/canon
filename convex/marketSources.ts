@@ -24,7 +24,7 @@ export const workspaceMarket = internalQuery({
 
 export const start = action({
   args: {},
-  handler: async (ctx): Promise<Id<"marketSourceSearches">> => {
+  handler: async (ctx): Promise<{ searchId: Id<"marketSourceSearches">; refused?: string }> => {
     const caller = await requireCaller(ctx);
     if (!can(caller, "imports.run") && !can(caller, "strategy.edit")) throw new ConvexError(refusal("imports.run"));
     const client = callerClient(ctx, caller);
@@ -51,7 +51,10 @@ export const start = action({
       for (const account of accounts.rows) { if (seeds.length >= 10) break; add(account); }
     }
     const reason = !paidCallsAllowed() ? SEARCH_REFUSAL : !seeds.length ? "Add accounts to an active ICP or link an account to a won deal before searching for directories." : undefined;
-    return ctx.runMutation(internal.marketSources.begin, { orgId, startedBy: caller.userId as Id<"users">, seeds, ...(reason ? { reason } : {}) });
+    const searchId: Id<"marketSourceSearches"> = await ctx.runMutation(internal.marketSources.begin, { orgId, startedBy: caller.userId as Id<"users">, seeds, ...(reason ? { reason } : {}) });
+    // A search already running is the one the caller gets, whatever this call lacked.
+    const refused = reason && (await ctx.runQuery(internal.marketSources.load, { runId: searchId }))?.status !== "running" ? reason : undefined;
+    return { searchId, ...(refused ? { refused } : {}) };
   },
 });
 

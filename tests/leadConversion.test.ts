@@ -50,3 +50,42 @@ test("a conversion moves a lifecycle stage forward only", () => {
   assert.equal(lifecycleAfterConversion("customer", true), null);
   assert.equal(lifecycleAfterConversion("evangelist", false), null);
 });
+
+test("conversion checks the person a merged email reached before linking or editing", async () => {
+  const { loadConvex, memoryDb } = await import("./convexHandlers.ts");
+  const { accessOf } = await import("../convex/lib/access.ts");
+  const { plainObjectDef } = await import("../convex/lib/objects/registry.ts");
+  const access = accessOf({ userId: "u", role: "rep", rules: [{ object: "contact", visibility: "own" }] });
+  const writes: unknown[] = [];
+  let checked = "";
+  const client = {
+    listRegister: async (_ws: string, _object: string, req: any) => ({ rows: req.filter[0].value === "survivor" ? [{ id: "survivor", values: {} }] : [] }),
+    upsertAccounts: async () => ({ ids: ["company"], created: 1 }),
+    upsertContacts: async () => ({ ids: ["survivor"], created: 0 }),
+    getContact: async (_org: string, id: string) => { checked = id; return null; },
+  };
+  const { convert, preview, matchAliases } = loadConvex(["leadConversion.ts"], { "records.ts": real => ({
+    ...real, requireCaller: () => ({ orgId: "org", userId: "u", access }), clientFor: () => client, callerClient: () => client,
+    editRecord: async (...args: unknown[]) => { writes.push(args); },
+  }) })["leadConversion.ts"];
+  const db = memoryDb({
+    canonEntities: [{ _id: "old", orgId: "org", mergedInto: "live" }, { _id: "live", orgId: "org", projectionTable: "recordContacts", projectionId: "survivor" }],
+    canonExternalIds: [{ _id: "alias", orgId: "org", provider: "email", externalId: "ada@atlascloud.example", entityId: "old" }],
+  });
+  const ctx = {
+    runQuery: async (_: unknown, arg: any) => arg.email ? matchAliases.handler({ db }, arg) : ({ userNames: {}, active: true, convertedAt: null, values: { ...lead, ownerId: "u" },
+      defs: Object.fromEntries(Object.entries(defs()).map(([key, def]) => [key, plainObjectDef(def)])) }),
+    runMutation: async (ref: unknown) => { writes.push(String(ref)); return {}; },
+  };
+  await assert.rejects(preview.handler(ctx, { leadId: "lead", domain: "atlascloud.example" }));
+  assert.equal(checked, "survivor");
+  checked = "";
+  await assert.rejects(convert.handler(ctx, { leadId: "lead", domain: "atlascloud.example" }));
+  assert.equal(checked, "survivor");
+  // Also check the upsert result when a merge appears between preview and conversion.
+  await db.delete("alias");
+  checked = "";
+  await assert.rejects(convert.handler(ctx, { leadId: "lead", domain: "atlascloud.example" }));
+  assert.equal(checked, "survivor");
+  assert.deepEqual(writes, []);
+});

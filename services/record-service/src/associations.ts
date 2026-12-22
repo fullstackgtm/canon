@@ -7,6 +7,7 @@ import { fieldColumn } from "./core/objects/listSpec.ts";
 import { ident, rowTable, stateTable } from "./projection.ts";
 import { all, lit } from "./db.ts";
 import { linkContactsByDomain, refitAccountsOfContacts, refitSql, writeChanges, writeHistory } from "./upsert.ts";
+import { redirectsForIds } from "./survivors.ts";
 import { isMergeRef } from "./register.ts";
 
 type Touched = { edge: Edge; kind: string; actor: string; merged: boolean; at: number; observedAt: number; streamId: string };
@@ -23,12 +24,12 @@ export async function queueContacts(c: DuckDBConnection, ids: ReadonlySet<string
   await markLedgerContacts(c, [...ids]);
 }
 
-async function enqueueContacts(c: DuckDBConnection, ids: string[]) {
+export async function enqueueContacts(c: DuckDBConnection, ids: string[]) {
   await c.run(`INSERT OR IGNORE INTO pending_association_contacts VALUES ${ids.map((id) => `(${lit(id)})`).join(", ")}`);
 }
 
 async function markLedgerContacts(c: DuckDBConnection, ids: string[]) {
-  if (ids.length) await c.run(`UPDATE contacts SET accountLedger = true WHERE accountLedger IS NOT TRUE AND id IN (${ids.map(lit).join(", ")})`);
+  if (ids.length) await c.run(`UPDATE contacts SET accountLedger = true WHERE mergedInto IS NULL AND accountLedger IS NOT TRUE AND id IN (${ids.map(lit).join(", ")})`);
 }
 
 export async function queueAssociationBuild(c: DuckDBConnection, def: ResolvedObjectDef, build: number) {
@@ -36,12 +37,12 @@ export async function queueAssociationBuild(c: DuckDBConnection, def: ResolvedOb
   const owners = `SELECT DISTINCT ${col("fromId")} FROM ${ident(rowTable("association", build))}
     WHERE ${col("association")} = 'contact_account' AND ${col("fromId")} IS NOT NULL`;
   await c.run(`INSERT OR IGNORE INTO pending_association_contacts ${owners}`);
-  await c.run(`UPDATE contacts SET accountLedger = true WHERE accountLedger IS NOT TRUE
+  await c.run(`UPDATE contacts SET accountLedger = true WHERE mergedInto IS NULL AND accountLedger IS NOT TRUE
     AND id IN (${owners})`);
 }
 
 export async function hasPendingAssociations(c: DuckDBConnection) {
-  return (await all(c, "SELECT 1 FROM pending_association_contacts LIMIT 1")).length > 0;
+  return (await all(c, "SELECT 1 FROM pending_association_contacts UNION ALL SELECT 1 FROM pending_merge_links LIMIT 1")).length > 0;
 }
 
 async function edgesByContact(c: DuckDBConnection, def: ResolvedObjectDef, build: number, ids: string[]) {
@@ -63,49 +64,62 @@ async function edgesByContact(c: DuckDBConnection, def: ResolvedObjectDef, build
   return byContact;
 }
 
-export async function flushPendingAssociations(c: DuckDBConnection, association?: { def: ResolvedObjectDef; build: number }) {
-  const batch = await all(c, "SELECT contact_id FROM pending_association_contacts LIMIT 200");
-  if (!batch.length) return false;
+export async function flushPendingAssociations(c: DuckDBConnection, association: { def: ResolvedObjectDef; build: number } | undefined, after: string) {
+  const batch = await all(c, "SELECT contact_id FROM pending_association_contacts WHERE contact_id > $cursor ORDER BY contact_id LIMIT 200", { cursor: after });
+  if (!batch.length) return "";
   const ids = batch.map((r) => String(r.contact_id));
   const list = ids.map(lit).join(", ");
   const now = Date.now();
   const byContact = association ? await edgesByContact(c, association.def, association.build, ids) : new Map<string, Touched[]>();
+  const contacts = await all(c, `SELECT id, accountId, IF(accountId = viaTargetId, viaAccountId, NULL) AS viaAccountId, accountLedger FROM contacts WHERE mergedInto IS NULL AND id IN (${list})`);
+  const targets = new Set([...byContact.values()].flatMap(edges => edges.filter(t => t.edge.active && t.edge.primary).map(t => t.edge.toId)));
+  for (const p of contacts) if (p.viaAccountId || p.accountId) targets.add(String(p.viaAccountId ?? p.accountId));
+  const redirects = await redirectsForIds(c, "accounts", [...targets]);
   const unlinked: string[] = [];
   // A person moving decides whether either company has a buyer (contract 1.30.0): both are refit below.
   const moved = new Set<string>();
-  for (const contact of await all(c, `SELECT id, accountId, accountLedger FROM contacts WHERE id IN (${list})`)) {
+  const done = new Set(ids);
+  for (const contact of contacts) {
     const contactId = String(contact.id);
     const touched = byContact.get(contactId) ?? [];
     const current = String(contact.accountId ?? "");
-    if (!touched.length && contact.accountLedger !== true) {
-      if (!current) unlinked.push(contactId);
+    const ledger = touched.length > 0 || contact.accountLedger === true;
+    const original = String(contact.viaAccountId ?? current);
+    if (!ledger && !original) {
+      unlinked.push(contactId);
       continue;
     }
     touched.sort((a, b) => b.at - a.at || b.observedAt - a.observedAt ||
       (a.streamId < b.streamId ? -1 : a.streamId > b.streamId ? 1 : 0));
     const primary = touched.find((t) => t.edge.active && t.edge.primary);
     // An unrelated historical deletion must not clear a still-active demoted link.
-    const removed = touched.find((t) => !t.edge.active && t.edge.toId === current)
+    const removed = touched.find((t) => !t.edge.active && t.edge.toId === original)
       ?? (touched.some((t) => t.edge.active) ? undefined : touched[0]);
-    const next = primary?.edge.toId ?? (removed || !touched.length ? "" : current);
-    if (next === current) {
-      if (contact.accountLedger !== true) await c.run(`UPDATE contacts SET accountLedger = true WHERE id = $id`, { id: contactId });
+    const desired = primary?.edge.toId ?? (removed || (ledger && !touched.length) ? "" : original);
+    const next = redirects.get(desired);
+    // Keep an unresolved edge queued for the next pass without blocking the rest of this one.
+    if (next === null) { done.delete(contactId); continue; }
+    const via = next ? desired : null;
+    const destination = next ?? desired;
+    if (destination === current) {
+      if ((ledger && !contact.accountLedger) || contact.viaAccountId !== via)
+        await c.run(`UPDATE contacts SET accountLedger = $ledger, viaAccountId = $via, viaTargetId = IF($via IS NULL, NULL, accountId) WHERE id = $id`, { id: contactId, via, ledger });
       continue;
     }
     const by = primary ?? removed ?? { actor: "ledger", kind: "ledger", merged: false };
-    await c.run(`UPDATE contacts SET accountId = $a, accountLedger = true, updatedAt = $now, version = version + 1 WHERE id = $id`, { a: next, now, id: contactId });
-    for (const id of [current, next]) if (id) moved.add(id);
-    await writeHistory(c, [{ object: "contact", id: contactId, field: "accountId", oldValue: current, newValue: next }], by.actor, `ledger:${by.kind}`, now);
+    await c.run(`UPDATE contacts SET accountId = $a, viaAccountId = $via, viaTargetId = IF($via IS NULL, NULL, $a), accountLedger = $ledger, updatedAt = $now, version = version + 1 WHERE id = $id`, { a: destination, via, ledger, now, id: contactId });
+    for (const id of [current, destination]) if (id) moved.add(id);
+    await writeHistory(c, [{ object: "contact", id: contactId, field: "accountId", oldValue: current, newValue: destination }], by.actor, `ledger:${by.kind}`, now);
     // A move a merge or its undo made goes out as op `merge`, which no CRM sync pushes.
-    await writeChanges(c, [{ object: "contact", id: contactId, values: { accountId: next } }], by.merged ? "merge" : "edit", by.kind, now);
+    await writeChanges(c, [{ object: "contact", id: contactId, values: { accountId: destination } }], by.merged || via || !ledger ? "merge" : "edit", by.kind, now);
   }
   if (moved.size) await c.run(refitSql(`WHERE a.id IN (${[...moved].map(lit).join(", ")})`));
-  await c.run(`DELETE FROM pending_association_contacts WHERE contact_id IN (${list})`);
+  if (done.size) await c.run(`DELETE FROM pending_association_contacts WHERE contact_id IN (${[...done].map(lit).join(", ")})`);
   if (unlinked.length) {
     const linked = await linkContactsByDomain(c, now, { contactIds: unlinked });
     await refitAccountsOfContacts(c, linked);
   }
-  return true;
+  return ids.at(-1)!;
 }
 
 /** A contact arriving after its edges inherits ledger ownership even if every edge was deleted. */

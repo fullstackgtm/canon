@@ -28,7 +28,8 @@ import { internalAction, internalMutation, internalQuery, mutation, type ActionC
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { can, refusal } from "./lib/capabilities";
-import { agentClientOf, requireUser } from "./lib";
+import { readIcps } from "./lib/icpsInterface";
+import { agentClientOf, memberInOrg, requireUser } from "./lib";
 import { fakeModel } from "./lib/modules/ai";
 import { freePopulationQuery } from "./lib/modules/freePopulation";
 import { stopPopulation } from "./lib/populationStop";
@@ -37,17 +38,18 @@ import { atLeastVersion } from "./lib/recordClient";
 import { leadsToPeople, splitFilters, type LeadsforgeFilters } from "./lib/leadsforge";
 import { QE_PAGE, QE_SPLIT_ABOVE, splitQuickEnrich, type QuickEnrichQuery } from "./lib/quickenrich";
 import { IDENTIFY_BATCH } from "./lib/crustdata";
-import { companyName, identifyNames, leadsPage, peoplePage, tregFor, tregKey } from "./lib/providers/treg";
+import { blockFree, CallBlocked, checkCall, mayCall, withRetry, callState, companyName, identifyNames, leadsPage, peoplePage, tregFor, tregKey } from "./lib/providers/treg";
 import { cacheAnswer, type CachedName } from "./lib/nameCache";
 import { batchKey, nameFromDomain, normDomain, peopleToRecords, type Person } from "./lib/peopleSources";
 import { icpGeosToCountries, segmentFor } from "./lib/researchPipeline";
 import { TregRefusal } from "./lib/treg";
 import { CALLS_PER_MIN, NO_FREE_ALLOWANCE, nextPause, nextSlot } from "./lib/pacing";
-import { PHASE_LABEL, phasesOf } from "./lib/jobPhases";
+import { phasesOf } from "./lib/jobPhases";
 import { acceptable, paidProvider } from "./lib/paidProviders";
 import { MICRO, creditsPerRecord } from "./lib/creditPacks";
 import type { Market, Persona } from "./lib/addRecords";
 import { createStagedRun, readyRun, stagePage } from "./staging";
+import { cancelRetry, deferRetry, fillKeyFor, freeRoots, isSourceFailure, notifyFailure, registerFill, safeFailure, searchFailure, settleFill } from "./lib/fillRecovery";
 import { isFillJob } from "./lib/runs";
 
 export type PopulateTask =
@@ -119,23 +121,23 @@ export const runTask = internalAction({
     attempt: v.number(),
     /** Stable across this task's retries and waits: its completion counts once. */
     taskId: v.optional(v.string()),
+    fillAttempt: v.optional(v.number()),
     /** A call slot this task already reserved (it was rescheduled to reach it). */
     slot: v.optional(v.number()),
+    waitedForSource: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     try {
       await taskBody(ctx, args);
-    } catch (error) {
+    } catch {
       // Convex doesn't retry a scheduled action: anything that escapes (a failed read
       // before the task's own handling, a bookkeeping write) would leave the task
       // pending forever. Run it again, and after a few tries settle it as failed.
-      const message = error instanceof Error ? error.message.slice(0, 300) : String(error);
-      console.error(`populate task crashed (attempt ${args.attempt + 1}): ${message}`);
+      console.error(`populate task crashed (attempt ${args.attempt + 1})`);
       if (args.attempt + 1 < MAX_ATTEMPTS + 2) {
         await ctx.scheduler.runAfter(10_000 * (args.attempt + 1), internal.populateActions.runTask, { ...args, attempt: args.attempt + 1 });
       } else {
-        const job = await ctx.runQuery(internal.populateActions.getJob, { jobId: args.jobId });
-        await recordAndMaybeFinish(ctx, { jobId: args.jobId, sessionId: args.sessionId, taskId: args.taskId, task: args.task as PopulateTask, people: 0, children: [], error: message }, job?.orgId);
+        await recordAndMaybeFinish(ctx, { jobId: args.jobId, sessionId: args.sessionId, taskId: args.taskId, fillAttempt: args.fillAttempt, task: args.task as PopulateTask, people: 0, children: [], error: "processing" });
       }
     }
     return null;
@@ -153,34 +155,44 @@ async function taskBody(ctx: ActionCtx, args: TaskArgs): Promise<null> {
       task.kind === "people" ? ctx.runQuery(internal.populateActions.getPacing, { provider }) : null,
       ctx.runQuery(internal.staging.runFor, { jobId: args.jobId }),
     ]);
+    if (!job || job.status !== "processing" || !sameAttempt(job, args)) return null;
     const token = tregKey("people.search");
     // The job belongs to the workspace it fills (for a signup population, the org that claimed the session).
-    const ws = job?.orgId as string | undefined;
-    const base = { jobId: args.jobId, sessionId: args.sessionId, taskId: args.taskId, task, people: 0, children: [] as PopulateTask[] };
-    if (task.kind === "people" && task.source === "quickenrich" && task.transport === "fake") {
-      if (!fakeModel() || !staged || !ws || !job || job.counters?.stopped) {
-        await recordAndMaybeFinish(ctx, { ...base, error: "Explicit test transport is unavailable for this staged run", fatal: true }, ws);
-      } else await recordAndMaybeFinish(ctx, base, ws);
+    const ws = job.orgId;
+    const base = { jobId: args.jobId, sessionId: args.sessionId, taskId: args.taskId, fillAttempt: args.fillAttempt, task, people: 0, children: [] as PopulateTask[] };
+    if (job.counters?.stopped) {
+      await recordAndMaybeFinish(ctx, base);
       return null;
     }
-    if (!ws || !token || !job || job.counters?.stopped) {
-      await recordAndMaybeFinish(ctx, { ...base, ...(ws && token ? {} : { error: "TREG_TOKEN or the workspace is missing", fatal: true }) }, ws);
+    if (task.kind === "people" && task.source === "quickenrich" && task.transport === "fake") {
+      if (!fakeModel() || !staged || !ws) {
+        await recordAndMaybeFinish(ctx, { ...base, error: "disabled", fatal: true });
+      } else await recordAndMaybeFinish(ctx, base);
+      return null;
+    }
+    if (!ws || !token) {
+      await recordAndMaybeFinish(ctx, { ...base, error: "disabled", fatal: true });
       return null;
     }
     const now = Date.now();
     // The job's deadline holds whatever the provider is doing: a source that keeps
     // refusing would otherwise be retried after every pause, forever.
-    if (now - job.startedAt > MAX_JOB_MS) {
-      await recordAndMaybeFinish(ctx, { ...base, abandoned: true }, ws);
+    if (now - job.startedAt >= MAX_JOB_MS) {
+      const error = args.waitedForSource ? "timeout" : job.counters?.waiting_credits ? "credits" : "processing";
+      await recordAndMaybeFinish(ctx, { ...base, abandoned: true, error });
+      return null;
+    }
+    if (pacing?.freeBlocked && task.kind === "people" && task.source !== "paid") {
+      await recordAndMaybeFinish(ctx, { ...base, error: "paused" });
       return null;
     }
     if (pacing && pacing.pausedUntil > now) {
       // A provider that would now charge has no reset to wait for: skip the search.
       if (pacing.reason?.startsWith(NO_FREE_ALLOWANCE)) {
-        await recordAndMaybeFinish(ctx, { ...base, skipped: true }, ws);
+        await recordAndMaybeFinish(ctx, { ...base, skipped: true });
         return null;
       }
-      await wait(ctx, args, provider, pacing.pausedUntil, pacing.reason ?? "free allowance used up");
+      await wait(ctx, args, job.startedAt + MAX_JOB_MS, provider, pacing.pausedUntil, pacing.reason === "rate_limited" ? "rate_limited" : "capacity");
       return null;
     }
     if (!(await recordServiceReady(ctx))) {
@@ -189,6 +201,10 @@ async function taskBody(ctx: ActionCtx, args: TaskArgs): Promise<null> {
       await withRetry(() => ctx.runMutation(internal.populateActions.markWaiting, { jobId: args.jobId, provider: "record service", until: Date.now() + RECORD_WAIT_MS, reason: "update" }));
       return null;
     }
+    let searching = false;
+    let searched = false;
+    let acceptedAccounts = 0, acceptedContacts = 0;
+    let rejected = false;
     const started = Date.now();
     const meta = { customer: ws, feature: "populate" };
     const baseUrl = process.env.TREG_BASE_URL;
@@ -199,22 +215,31 @@ async function taskBody(ctx: ActionCtx, args: TaskArgs): Promise<null> {
       let namesQueued = 0;
       if (task.kind === "accounts") {
         // Named accounts carry no people: write them as they are, guessing a missing name for the name worker.
-        ({ queued: queuedNames, added: namesQueued } = await writeNamedAccounts(ctx, ws, args.jobId, task.accounts, Boolean(staged)));
+        await checkCall(ctx, { ...args, saving: true });
+        ({ queued: queuedNames, added: namesQueued, accepted: acceptedAccounts, rejected } = await writeNamedAccounts(ctx, ws, args.jobId, task.accounts, Boolean(staged), args.fillAttempt ?? 0));
       } else if (task.source === "leadsforge") {
-        const page = await leadsPage({ filters: task.query, meta, baseUrl });
+        searching = true;
+        const page = await leadsPage(ctx, { filters: task.query, meta, baseUrl }, args);
+        searching = false;
+        searched = true;
         people = leadsToPeople(page.leads);
         const split = page.saturated ? splitFilters(task.query) : null;
         for (const query of split ?? []) children.push({ kind: "people", source: "leadsforge", query });
       } else if (task.source === "paid") {
+        await checkCall(ctx, args);
         const paid = paidProvider(task.provider);
-        if (!paid) throw new TregRefusal(400, "unknown_source", `No paid source "${task.provider}"`, null);
+        if (!paid) {
+          await recordAndMaybeFinish(ctx, { ...base, error: "unknown_source", fatal: true });
+          return null;
+        }
         // One hold per call: a page run again (after a crash, a pause or a credit wait) holds and is
         // charged for its own call. The ref only has to be stable within this call's retried mutations.
         const ref = `${args.jobId}:${task.provider}:${task.page}:${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         // A page holds what it would cost if every row were kept; it is charged for the rows that are.
         const perRecordMicro = creditsPerRecord(paid.usdPerRecord) * MICRO;
         if (task.confirmedCreditsPerRecord !== undefined && task.confirmedCreditsPerRecord * MICRO !== perRecordMicro) {
-          throw new TregRefusal(400, "price_changed", "The provider price changed. Review the new price before starting again.", null);
+          await recordAndMaybeFinish(ctx, { ...base, error: "price_changed", fatal: true });
+          return null;
         }
         const amountMicro = perRecordMicro * paid.pageSize;
         const held = await withRetry(() => ctx.runMutation(internal.credits.hold, {
@@ -222,26 +247,30 @@ async function taskBody(ctx: ActionCtx, args: TaskArgs): Promise<null> {
         }));
         if (!held.ok) {
           if (held.reason === "workspace_cap") {
-            await wait(ctx, args, task.provider, Date.now() + CREDITS_RECHECK_MS, "workspace_credit_cap");
+            await wait(ctx, args, job.startedAt + MAX_JOB_MS, task.provider, Date.now() + CREDITS_RECHECK_MS, "workspace_credit_cap");
             return null;
           }
           if (held.reason === "balance") {
             // Out of credits: keep what the run found and continue once the workspace buys more.
-            await wait(ctx, args, task.provider, Date.now() + CREDITS_RECHECK_MS, OUT_OF_CREDITS);
+            await wait(ctx, args, job.startedAt + MAX_JOB_MS, task.provider, Date.now() + CREDITS_RECHECK_MS, OUT_OF_CREDITS);
             return null;
           }
           // The run's own cap is spent: its search ends here.
-          await recordAndMaybeFinish(ctx, { ...base, capped: true }, ws);
+          await recordAndMaybeFinish(ctx, { ...base, capped: true });
           return null;
         }
         let charged = 0;
         try {
+          await checkCall(ctx, args);
+          searching = true;
           const res = await tregFor("people.search", {
             endpoint: paid.endpoint, body: paid.body(task.market, task.persona, paid.pageSize, task.cursor),
             meta: { customer: ws, feature: "paid_run" }, maxCostUsd: paid.usdPerRecord * paid.pageSize * 1.33, baseUrl,
           });
           if (res.status >= 400) throw new TregRefusal(res.status, "provider_error", `${paid.label} answered ${res.status}`, res.callId);
           // Only rows that meet the bar (full last name, LinkedIn URL, company domain) are kept.
+          searching = false;
+          searched = true;
           people = paid.rows(res.body).filter(acceptable).map((r) => ({
             fullName: `${r.firstName} ${r.lastName}`.trim(),
             ...(r.title ? { title: r.title } : {}),
@@ -257,7 +286,7 @@ async function taskBody(ctx: ActionCtx, args: TaskArgs): Promise<null> {
           await withRetry(() => ctx.runMutation(internal.credits.settle, { ref, chargeMicro: charged }));
         }
         await ctx.runAction(internal.credits.meterRun, { spender: { jobId: args.jobId }, provider: task.provider })
-          .catch((error) => console.warn(`paid run: Metronome report failed, retried at the next page: ${error instanceof Error ? error.message.slice(0, 160) : error}`));
+          .catch((error) => console.warn(`paid run: Metronome report failed, retried at the next page: ${searchFailure(error)}`));
       } else {
         // Every job shares one QuickEnrich call rate: wait for this call's slot, or come back when it is far off.
         const slot = args.slot !== undefined && Date.now() - args.slot < 2_000
@@ -268,7 +297,10 @@ async function taskBody(ctx: ActionCtx, args: TaskArgs): Promise<null> {
           return null;
         }
         await sleepUntil(slot);
-        const page = await peoplePage({ query: task.query, cursor: task.cursor, meta, countryName: isoToCountry, baseUrl });
+        searching = true;
+        const page = await peoplePage(ctx, { query: task.query, cursor: task.cursor, meta, countryName: isoToCountry, baseUrl }, args);
+        searching = false;
+        searched = true;
         people = page.people;
         // A big query's first page: split it so the slices page in parallel, instead of one long cursor chain.
         const split = !task.cursor && (page.total ?? 0) > QE_SPLIT_ABOVE ? splitQuickEnrich(task.query) : null;
@@ -279,12 +311,12 @@ async function taskBody(ctx: ActionCtx, args: TaskArgs): Promise<null> {
         else if (page.next) children.push({ ...task, cursor: page.next, ...(pages ? { left: Math.max(1, pages - 1) } : {}) });
         // Stop before QuickEnrich's request quota runs dry rather than at it.
         if (page.rateRemaining !== null && page.rateRemaining < QE_QUOTA_FLOOR) {
-          await withRetry(() => ctx.runMutation(internal.populateActions.pause, { provider, reason: `quota low: ${page.rateRemaining} requests left` }));
+          await withRetry(() => ctx.runMutation(internal.populateActions.pause, { provider, reason: "quota_low" }));
         }
       }
       // Start the next pages before writing this one, so our writes don't pace the provider's cursor chain.
       const spawned = children.length > 0 && Boolean(args.taskId);
-      if (spawned) await withRetry(() => ctx.runMutation(internal.populateActions.spawnChildren, { jobId: args.jobId, sessionId: args.sessionId, taskId: args.taskId!, task, children }));
+      if (spawned) await withRetry(() => ctx.runMutation(internal.populateActions.spawnChildren, { jobId: args.jobId, sessionId: args.sessionId, taskId: args.taskId!, fillAttempt: args.fillAttempt, task, children }));
       // Never the user's own company: the preview excludes it, and so does population.
       const own = session?.domain ? normDomain(session.domain) : null;
       people = people.filter((p) => normDomain(p.company.domain) !== own);
@@ -301,60 +333,76 @@ async function taskBody(ctx: ActionCtx, args: TaskArgs): Promise<null> {
         if (staged) {
           // Held for review: nothing reaches the CRM until a selection is approved (staging.ts).
           const guessed = new Set(recs.derivedNames);
-          await stagePage(ctx, ws, args.jobId, provider, accounts.map((a) => ({ ...a, nameGuessed: guessed.has(a.domain) })), recs.contacts);
+          await stagePage(ctx, ws, args.jobId, provider, accounts.map((a) => ({ ...a, nameGuessed: guessed.has(a.domain) })), recs.contacts, args.fillAttempt ?? 0);
         } else {
           // Accounts first: contacts attach to their account by domain.
-          if (accounts.length) await client.upsertAccounts(ws, { records: accounts, source: provider, idempotencyKey: batchKey(args.jobId, "a", accounts), fill: "missing" });
-          if (recs.contacts.length) await client.upsertContacts(ws, { records: recs.contacts, source: provider, idempotencyKey: batchKey(args.jobId, "c", recs.contacts), fill: "missing" });
+          await checkCall(ctx, { ...args, saving: true });
+          if (accounts.length) {
+            const saved = await client.upsertAccounts(ws, { records: accounts, source: provider, idempotencyKey: batchKey(args.jobId, "a", accounts), fill: "missing" });
+            acceptedAccounts = saved.upserted;
+            rejected = !!saved.rejected?.length;
+          }
+          if (recs.contacts.length) {
+            const saved = await client.upsertContacts(ws, { records: recs.contacts, source: provider, idempotencyKey: batchKey(args.jobId, "c", recs.contacts), fill: "missing" });
+            acceptedContacts = saved.upserted;
+            rejected ||= !!saved.rejected?.length;
+          }
         }
-        const routed = await routeAccountNames(ctx, ws, args.jobId, recs.accounts, recs.derivedNames, provider);
+        const routed = await routeAccountNames(ctx, ws, args.jobId, recs.accounts, recs.derivedNames, provider, args.fillAttempt ?? 0);
         queuedNames ||= routed.queued;
         namesQueued += routed.added;
       }
       if (pacing?.strikes) await withRetry(() => ctx.runMutation(internal.populateActions.clearPacing, { provider }));
       console.log(`populate ${describe(task)}: ${people.length} people, ${children.length} next${queuedNames ? ", names queued" : ""}, ${Date.now() - started}ms`);
-      await recordAndMaybeFinish(ctx, { ...base, people: people.length, children: spawned ? [] : children, startNames: queuedNames, namesQueued }, ws);
+      await recordAndMaybeFinish(ctx, { ...base, searched, accounts: acceptedAccounts, people: staged ? people.length : acceptedContacts, ...(rejected ? { error: "processing" } : {}), children: spawned ? [] : children, startNames: queuedNames, namesQueued });
     } catch (error) {
-      const message = error instanceof Error ? error.message.slice(0, 300) : String(error);
+      if (error instanceof CallBlocked) {
+        if (error.state !== "stale") await recordAndMaybeFinish(ctx, { ...base, error: error.state === "paused" ? "paused" : undefined });
+        return null;
+      }
+      const message = searching || error instanceof TregRefusal ? searchFailure(error) : "processing";
       if (error instanceof TregRefusal && error.temporary) {
         // Out of free capacity or rate-limited: pause the provider for every job and wait.
         // With no free allowance left the pause still spaces out later probes, but this search is skipped.
         const free = error.noFreeAllowance;
         const until = await withRetry(() => ctx.runMutation(internal.populateActions.pause, {
-          provider, retryAt: error.retryAt ?? undefined, rateLimited: error.brief, reason: `${free ? NO_FREE_ALLOWANCE : error.code}: ${message.slice(0, 120)}`,
+          provider, retryAt: error.retryAt ?? undefined, rateLimited: error.brief, reason: free ? NO_FREE_ALLOWANCE : error.brief ? "rate_limited" : message,
         }));
         if (free) {
           console.warn(`populate ${describe(task)}: ${provider} has no free allowance left, skipped`);
-          await recordAndMaybeFinish(ctx, { ...base, skipped: true }, ws);
+          await recordAndMaybeFinish(ctx, { ...base, skipped: true });
           return null;
         }
-        console.warn(`populate ${describe(task)}: ${provider} paused until ${new Date(until).toISOString()} (${error.code})`);
-        await wait(ctx, args, provider, until, error.code);
+        console.warn(`populate ${describe(task)}: ${provider} paused until ${new Date(until).toISOString()} (${message})`);
+        await wait(ctx, args, job.startedAt + MAX_JOB_MS, provider, until, message);
         return null;
       }
-      if (!(error instanceof TregRefusal) && args.attempt + 1 < MAX_ATTEMPTS) {
+      if (!(error instanceof TregRefusal) && message !== "refused_401" && args.attempt + 1 < MAX_ATTEMPTS) {
         console.warn(`populate ${describe(task)} attempt ${args.attempt + 1} failed, retrying: ${message}`);
         await ctx.scheduler.runAfter(5_000 * (args.attempt + 1), internal.populateActions.runTask, { ...args, attempt: args.attempt + 1 });
         return null;
       }
       console.error(`populate ${describe(task)} failed after ${Date.now() - started}ms: ${message}`);
       // A permanent refusal (e.g. the token is blocked) stops the whole job.
-      await recordAndMaybeFinish(ctx, { ...base, error: message, fatal: error instanceof TregRefusal }, ws);
+      await recordAndMaybeFinish(ctx, { ...base, searched, accounts: acceptedAccounts, people: acceptedContacts, error: message, fatal: error instanceof TregRefusal || message === "refused_401" });
     }
     return null;
   }
 }
 
-type TaskArgs = { sessionId?: Id<"researchSessions">; jobId: Id<"backgroundJobs">; task: unknown; attempt: number; taskId?: string; slot?: number };
+type TaskArgs = { waitedForSource?: boolean; fillAttempt?: number; sessionId?: Id<"researchSessions">; jobId: Id<"backgroundJobs">; task: unknown; attempt: number; taskId?: string; slot?: number };
 
 /** Re-run this task once the provider's pause ends (with jitter, so waiting tasks don't stampede). */
-async function wait(ctx: ActionCtx, args: TaskArgs, provider: string, until: number, reason: string) {
-  const at = until + Math.floor(Math.random() * 60_000);
-  await ctx.scheduler.runAt(at, internal.populateActions.runTask, { ...args, attempt: 0 });
+async function wait(ctx: ActionCtx, args: TaskArgs, deadline: number, provider: string, until: number, reason: string) {
+  const at = Math.min(deadline, until + Math.floor(Math.random() * 60_000));
+  await ctx.scheduler.runAt(at, internal.populateActions.runTask, { ...args, attempt: 0, waitedForSource: reason !== OUT_OF_CREDITS && reason !== "workspace_credit_cap" });
   await withRetry(() => ctx.runMutation(internal.populateActions.markWaiting, { jobId: args.jobId, provider, until: at, reason }));
 }
 
 type RecordArgs = {
+  fillAttempt?: number;
+  accounts?: number;
+  searched?: boolean;
   jobId: Id<"backgroundJobs">;
   sessionId?: Id<"researchSessions">;
   /** The task (or name-worker lineage) recording: a second record for it is ignored. */
@@ -380,41 +428,13 @@ type RecordArgs = {
   capped?: boolean;
 };
 
-/**
- * Every task records into the one job row, so under many concurrent tasks
- * Convex's own conflict retries can run out. A failed mutation never
- * committed, so retrying it is safe; a lost record would leave the job
- * pending forever.
- */
-async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await fn();
-    } catch (error) {
-      if (attempt >= 6) throw error;
-      await new Promise((r) => setTimeout(r, 250 * 2 ** attempt + Math.random() * 500));
-    }
-  }
-}
-
-async function recordAndMaybeFinish(ctx: ActionCtx, args: RecordArgs, ws: string | undefined) {
+async function recordAndMaybeFinish(ctx: ActionCtx, args: RecordArgs) {
   const { finished } = await withRetry(() => ctx.runMutation(internal.populateActions.recordTask, args));
-  if (finished) await finish(ctx, args.jobId, args.sessionId, ws);
+  if (finished) await finish(ctx, args.jobId, args.sessionId);
 }
 
-async function finish(ctx: ActionCtx, jobId: Id<"backgroundJobs">, sessionId: Id<"researchSessions"> | undefined, ws: string | undefined) {
-  // Exact totals when the store can count them; a finished job still finishes if it can't.
-  let totals: { accounts: number; contacts: number } | undefined;
-  if (ws) {
-    try {
-      const client = clientFor(ctx);
-      const [accounts, contacts] = await Promise.all([client.list(ws, { limit: 1 }), client.listContacts(ws, { limit: 1 })]);
-      totals = { accounts: accounts.total, contacts: contacts.total };
-    } catch (error) {
-      console.warn(`populate: could not count the workspace's records: ${error instanceof Error ? error.message.slice(0, 160) : error}`);
-    }
-  }
-  await withRetry(() => ctx.runMutation(internal.populateActions.finishJob, { jobId, sessionId, ...totals }));
+async function finish(ctx: ActionCtx, jobId: Id<"backgroundJobs">, sessionId: Id<"researchSessions"> | undefined) {
+  await withRetry(() => ctx.runMutation(internal.populateActions.finishJob, { jobId, sessionId }));
 }
 
 /** The domains a search for named companies asked for, or null for a market search. */
@@ -429,20 +449,25 @@ function targetDomains(task: Extract<PopulateTask, { kind: "people" }>): Set<str
  * they left out. A name the user typed stays in this workspace: it never
  * reaches the shared name cache other workspaces read.
  */
-async function writeNamedAccounts(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">, named: Array<{ domain: string; name?: string }>, staged: boolean) {
+async function writeNamedAccounts(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">, named: Array<{ domain: string; name?: string }>, staged: boolean, fillAttempt: number) {
   const accounts = named.map((a) => ({ domain: a.domain, name: a.name ?? nameFromDomain(a.domain) }));
   const derived = named.filter((a) => !a.name).map((a) => a.domain);
-  if (staged) await stagePage(ctx, ws, jobId, "manual", accounts.map((a, i) => ({ ...a, nameGuessed: !named[i].name })), []);
-  else await clientFor(ctx).upsertAccounts(ws, { records: accounts, source: "manual", idempotencyKey: batchKey(jobId, "a", accounts), fill: "missing" });
+  let accepted = accounts.length, rejected = false;
+  if (staged) await stagePage(ctx, ws, jobId, "manual", accounts.map((a, i) => ({ ...a, nameGuessed: !named[i].name })), [], fillAttempt);
+  else {
+    const saved = await clientFor(ctx).upsertAccounts(ws, { records: accounts, source: "manual", idempotencyKey: batchKey(jobId, "a", accounts), fill: "missing" });
+    accepted = saved.upserted;
+    rejected = !!saved.rejected?.length;
+  }
   const guessed = new Set(derived);
-  return routeAccountNames(ctx, ws, jobId, accounts.filter((a) => guessed.has(a.domain)), derived, "manual");
+  return { accepted, rejected, ...await routeAccountNames(ctx, ws, jobId, accounts.filter((a) => guessed.has(a.domain)), derived, "manual", fillAttempt) };
 }
 
 /**
  * Queue guessed names for the name worker and write supplied ones over any guess.
  * `queued`: names wait for the worker; `added`: rows this call put on the queue (the names bar's total).
  */
-async function routeAccountNames(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">, accounts: Array<{ domain: string; name: string }>, derivedNames: string[], source: string): Promise<{ queued: boolean; added: number }> {
+async function routeAccountNames(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">, accounts: Array<{ domain: string; name: string }>, derivedNames: string[], source: string, fillAttempt: number): Promise<{ queued: boolean; added: number }> {
   const derived = new Set(derivedNames);
   const named = accounts.filter((a) => !derived.has(a.domain)).map((a) => ({ domain: a.domain, name: a.name }));
   let queued = false;
@@ -453,7 +478,7 @@ async function routeAccountNames(ctx: ActionCtx, ws: string, jobId: Id<"backgrou
     }));
     queued ||= routed.queued > 0;
     added += routed.added;
-    if (routed.overwrite.length) await writeNames(ctx, ws, jobId, routed.overwrite);
+    if (routed.overwrite.length) await writeNames(ctx, ws, jobId, routed.overwrite, fillAttempt);
   }
   return { queued, added };
 }
@@ -553,11 +578,11 @@ export const cachedNames = internalQuery({
  * still the placeholder we guessed (nameIfCurrently): a name a rep or a CRM
  * wrote is never touched, and the LinkedIn page only fills an empty field.
  */
-async function writeNames(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">, names: Array<{ domain: string; name: string; linkedinUrl?: string }>) {
-  if (!names.length) return;
+async function writeNames(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">, names: Array<{ domain: string; name: string; linkedinUrl?: string }>, fillAttempt: number) {
+  if (!names.length || await mayCall(ctx, { jobId, fillAttempt, saving: true }) !== "ok") return;
   // A run held for review names its staged accounts instead.
   if (await ctx.runQuery(internal.staging.runFor, { jobId })) {
-    await withRetry(() => ctx.runMutation(internal.staging.renameAccounts, { jobId, names }));
+    await withRetry(() => ctx.runMutation(internal.staging.renameAccounts, { jobId, names, fillAttempt }));
     return;
   }
   const records = names.map((n) => ({
@@ -612,7 +637,7 @@ const COMPANYENRICH_PER_PASS = 4;
  * before the action time limit; stops when the queue is empty.
  */
 export const runNames = internalAction({
-  args: { sessionId: v.optional(v.id("researchSessions")), jobId: v.id("backgroundJobs"), crashes: v.optional(v.number()), workerId: v.optional(v.string()) },
+  args: { sessionId: v.optional(v.id("researchSessions")), jobId: v.id("backgroundJobs"), crashes: v.optional(v.number()), workerId: v.optional(v.string()), fillAttempt: v.optional(v.number()) },
   handler: async (ctx, args) => {
     try {
       await nameWorker(ctx, args);
@@ -621,12 +646,11 @@ export const runNames = internalAction({
       // record service down) would strand the job with its worker counted as
       // pending. The queue is intact, so run again, and give up after a few crashes.
       const crashes = (args.crashes ?? 0) + 1;
-      console.error(`populate names worker crashed (${crashes}): ${error instanceof Error ? error.message.slice(0, 200) : error}`);
+      console.error(`populate names worker crashed (${crashes}): ${searchFailure(error)}`);
       if (crashes >= NAMES_MAX_CRASHES) {
-        const job = await ctx.runQuery(internal.populateActions.getJob, { jobId: args.jobId });
-        await recordAndMaybeFinish(ctx, { jobId: args.jobId, sessionId: args.sessionId, taskId: args.workerId, people: 0, children: [], namesDone: true, namesAbandon: true, error: "name lookups kept failing" }, job?.orgId);
+        await recordAndMaybeFinish(ctx, { jobId: args.jobId, sessionId: args.sessionId, taskId: args.workerId, fillAttempt: args.fillAttempt, people: 0, children: [], namesDone: true, namesAbandon: true });
       } else {
-        await ctx.scheduler.runAfter(30_000 * crashes, internal.populateActions.runNames, { sessionId: args.sessionId, jobId: args.jobId, crashes, workerId: args.workerId });
+        await ctx.scheduler.runAfter(30_000 * crashes, internal.populateActions.runNames, { sessionId: args.sessionId, jobId: args.jobId, crashes, workerId: args.workerId, fillAttempt: args.fillAttempt });
       }
     }
     return null;
@@ -635,15 +659,15 @@ export const runNames = internalAction({
 
 const NAMES_MAX_CRASHES = 5;
 
-async function nameWorker(ctx: ActionCtx, args: { sessionId?: Id<"researchSessions">; jobId: Id<"backgroundJobs">; crashes?: number; workerId?: string }) {
+async function nameWorker(ctx: ActionCtx, args: { sessionId?: Id<"researchSessions">; jobId: Id<"backgroundJobs">; crashes?: number; workerId?: string; fillAttempt?: number }) {
   {
     const token = tregKey("company.enrich");
     const ws = (await ctx.runQuery(internal.populateActions.getJob, { jobId: args.jobId }))?.orgId as string | undefined;
     let resolved = 0;
     const done = (abandon = false) =>
-      recordAndMaybeFinish(ctx, { jobId: args.jobId, sessionId: args.sessionId, taskId: args.workerId, people: 0, names: resolved, children: [], namesDone: true, ...(abandon ? { namesAbandon: true } : {}) }, ws);
+      recordAndMaybeFinish(ctx, { jobId: args.jobId, sessionId: args.sessionId, taskId: args.workerId, fillAttempt: args.fillAttempt, people: 0, names: resolved, children: [], namesDone: true, ...(abandon ? { namesAbandon: true } : {}) });
     // A later run starts with a clean crash count, in the same lineage.
-    const next = { sessionId: args.sessionId, jobId: args.jobId, workerId: args.workerId };
+    const next = { sessionId: args.sessionId, jobId: args.jobId, workerId: args.workerId, fillAttempt: args.fillAttempt };
     // Without a token or workspace no later run can do better: abandon the queue.
     if (!ws || !token) return void (await done(true));
     const meta = { customer: ws, feature: "populate_names" };
@@ -652,7 +676,7 @@ async function nameWorker(ctx: ActionCtx, args: { sessionId?: Id<"researchSessio
     const failures: Record<string, number> = {};
     const bySource: Record<string, number> = {};
     const rowFailures = new Map<string, number>();
-    let refused: TregRefusal | null = null;
+    let abandon = false;
     let cursor: string | null = null;
     let workThisSweep = false;
     let crust: Doc<"providerPacing"> | null = null;
@@ -673,7 +697,7 @@ async function nameWorker(ctx: ActionCtx, args: { sessionId?: Id<"researchSessio
     while (Date.now() - started < NAMES_RUN_MS) {
       pass++;
       const job = await ctx.runQuery(internal.populateActions.getJob, { jobId: args.jobId });
-      if (!job || job.counters?.stopped) return void (await done());
+      if (!job || !sameAttempt(job, args) || job.status !== "processing" || job.counters?.stopped) return void (await done());
       // Past the job's deadline the worker stops, whatever else is wrong; any names left keep their guesses.
       if (Date.now() - job.startedAt > MAX_JOB_MS) {
         await done(true);
@@ -685,6 +709,7 @@ async function nameWorker(ctx: ActionCtx, args: { sessionId?: Id<"researchSessio
       }
       [crust, ce] = await Promise.all([getPacingFor(NAMES_PROVIDER), getPacingFor("companyenrich")]);
       const now = Date.now();
+      if (crust?.freeBlocked || ce?.freeBlocked) return void (await done(true));
       const crustOpen = !crust || crust.pausedUntil <= now;
       const ceOpen = !ce || ce.pausedUntil <= now;
       // A wide page: cache hits settle without provider calls; only misses wait for lookups.
@@ -745,18 +770,19 @@ async function nameWorker(ctx: ActionCtx, args: { sessionId?: Id<"researchSessio
         } catch (error) {
           if (error instanceof TregRefusal && error.temporary) {
             await withRetry(() => ctx.runMutation(internal.populateActions.pause, {
-              provider, retryAt: error.retryAt ?? undefined, rateLimited: error.brief, reason: `${error.code}: ${error.message.slice(0, 120)}`,
+              provider, retryAt: error.retryAt ?? undefined, rateLimited: error.brief, reason: searchFailure(error),
             }));
             return; // these domains stay queued for the next pass
           }
-          // A permanent refusal (e.g. a call that cost money) is never retried: stop the job.
+          // Names are optional, including on a paid fill.
           if (error instanceof TregRefusal) {
-            refused = error;
+            if (error.code === "not_free") await blockFree(ctx, provider);
+            abandon = true;
             return;
           }
           // Retry a failing batch a few passes (a 502 passes), then skip it: names are cosmetic.
           failures[provider] = (failures[provider] ?? 0) + 1;
-          console.error(`populate names via ${provider} failed (${failures[provider]}): ${error instanceof Error ? error.message.slice(0, 200) : error}`);
+          console.error(`populate names via ${provider} failed (${failures[provider]}): ${searchFailure(error)}`);
           // After repeated failures count the batch as this resolver's miss: the other resolver
           // still gets to try it, and nothing is settled without a name or every resolver's miss.
           if (failures[provider] >= 3) {
@@ -783,6 +809,10 @@ async function nameWorker(ctx: ActionCtx, args: { sessionId?: Id<"researchSessio
       await Promise.all([
         attempt(NAMES_PROVIDER, toCrust, async () => {
           await sleepUntil(crustSlot);
+          if (await mayCall(ctx, args, NAMES_PROVIDER) !== "ok") {
+            abandon = true;
+            return { names: [], processed: [] };
+          }
           const m = await identifyNames({ domains: toCrust.map((b) => b.domain), meta, baseUrl, timeoutMs: NAME_CALL_TIMEOUT_MS });
           return { names: [...m].map(([domain, c]) => ({ domain, ...c })), processed: toCrust };
         }),
@@ -793,6 +823,10 @@ async function nameWorker(ctx: ActionCtx, args: { sessionId?: Id<"researchSessio
             // Past the budget the rest stay queued for the next run.
             if (ceSlot + i * ceInterval > hardStop || Date.now() > hardStop) break;
             await sleepUntil(ceSlot + i * ceInterval);
+            if (await mayCall(ctx, args, "companyenrich") !== "ok") {
+              abandon = true;
+              break;
+            }
             let name: string | null;
             try {
               name = await companyName({ domain: toCe[i].domain, meta, baseUrl, timeoutMs: NAME_CALL_TIMEOUT_MS });
@@ -805,7 +839,7 @@ async function nameWorker(ctx: ActionCtx, args: { sessionId?: Id<"researchSessio
               // An ordinary failure costs only this row a retry; after three it counts as a miss.
               const n = (rowFailures.get(toCe[i].id) ?? 0) + 1;
               rowFailures.set(toCe[i].id, n);
-              console.error(`populate names via companyenrich failed for ${toCe[i].domain} (${n}): ${error instanceof Error ? error.message.slice(0, 160) : error}`);
+              console.error(`populate names via companyenrich failed (${n}): ${searchFailure(error)}`);
               if (n >= 3) processed.push(toCe[i]);
               continue;
             }
@@ -816,18 +850,13 @@ async function nameWorker(ctx: ActionCtx, args: { sessionId?: Id<"researchSessio
         }),
       ]);
       const stop = ceStop as TregRefusal | null;
+      if (stop?.code === "not_free") await blockFree(ctx, "companyenrich");
       if (stop?.temporary) {
         await withRetry(() => ctx.runMutation(internal.populateActions.pause, {
-          provider: "companyenrich", retryAt: stop.retryAt ?? undefined, rateLimited: stop.brief, reason: `${stop.code}: ${stop.message.slice(0, 120)}`,
+          provider: "companyenrich", retryAt: stop.retryAt ?? undefined, rateLimited: stop.brief, reason: searchFailure(stop),
         }));
-      } else if (stop) refused = stop;
-      if (refused) {
-        const r: TregRefusal = refused;
-        console.error(`populate names: stopping the job, ${r.code}: ${r.message.slice(0, 160)}`);
-        await recordAndMaybeFinish(ctx, { jobId: args.jobId, sessionId: args.sessionId, taskId: args.workerId, people: 0, children: [], namesDone: true, namesAbandon: true, fatal: true, error: r.message.slice(0, 300) }, ws);
-        return;
-      }
-      if (found.length) await writeNames(ctx, ws, args.jobId, found);
+      } else if (stop) abandon = true;
+      if (found.length) await writeNames(ctx, ws, args.jobId, found, args.fillAttempt ?? 0);
       // A miss settles (and is cached for every workspace) only once every resolver has missed it.
       const missed: string[] = [];
       const triedUpdates: Array<{ id: Id<"populateNames">; tried: string[] }> = [];
@@ -849,6 +878,7 @@ async function nameWorker(ctx: ActionCtx, args: { sessionId?: Id<"researchSessio
         }));
       }
       resolved += found.length;
+      if (abandon) return void (await done(true));
       for (const f of found) bySource[f.source] = (bySource[f.source] ?? 0) + 1;
       // Nothing could run this pass (both handed their work back): don't spin.
       if (!settled.length && !found.length && !triedUpdates.length) await new Promise((r) => setTimeout(r, 2_000));
@@ -876,6 +906,15 @@ export const addNames = internalMutation({
   },
 });
 
+function sameAttempt(job: Doc<"backgroundJobs">, args: { fillAttempt?: number }) {
+  return (job.counters?.fillAttempt ?? 0) === (args.fillAttempt ?? 0);
+}
+
+export const canCall = internalQuery({
+  args: { jobId: v.optional(v.id("backgroundJobs")), fillAttempt: v.optional(v.number()), saving: v.optional(v.boolean()), freeProvider: v.optional(v.string()) },
+  handler: callState,
+});
+
 export const getJob = internalQuery({
   args: { jobId: v.id("backgroundJobs") },
   handler: async (ctx, args) => ctx.db.get(args.jobId),
@@ -886,20 +925,27 @@ export const getPacing = internalQuery({
   handler: async (ctx, args) => ctx.db.query("providerPacing").withIndex("by_provider", (q) => q.eq("provider", args.provider)).unique(),
 });
 
-/**
- * Pause a provider for every job. Concurrent refusals in one episode share it
- * (strikes only grow when the previous pause had ended). Returns the end.
- */
 export const pause = internalMutation({
   args: { provider: v.string(), retryAt: v.optional(v.number()), rateLimited: v.optional(v.boolean()), reason: v.string() },
   handler: async (ctx, args): Promise<number> => {
     const now = Date.now();
     const row = await ctx.db.query("providerPacing").withIndex("by_provider", (q) => q.eq("provider", args.provider)).unique();
+    if (args.reason === "not_free") {
+      if (row?.freeBlocked) return now;
+      if (row) await ctx.db.patch(row._id, { freeBlocked: true, reason: "not_free", updatedAt: now });
+      else await ctx.db.insert("providerPacing", { provider: args.provider, freeBlocked: true, reason: "not_free", pausedUntil: 0, strikes: 0, updatedAt: now });
+      if (process.env.FSGTM_AGENT_SLACK_BOT_TOKEN) {
+        await ctx.scheduler.runAfter(0, internal.waitlistSlack.freeSearchPaused, { provider: args.provider });
+      }
+      return now;
+    }
     const next = nextPause(row, now, args.retryAt, args.rateLimited);
     if (!next.changed) return next.pausedUntil;
     const { pausedUntil, strikes } = next;
-    if (row) await ctx.db.patch(row._id, { pausedUntil, strikes, reason: args.reason, updatedAt: now });
-    else await ctx.db.insert("providerPacing", { provider: args.provider, pausedUntil, strikes, reason: args.reason, updatedAt: now });
+    const reason = args.reason.startsWith(NO_FREE_ALLOWANCE) ? NO_FREE_ALLOWANCE
+      : ["quota_low", "rate_limited", "capacity"].includes(args.reason) ? args.reason : safeFailure(args.reason).code;
+    if (row) await ctx.db.patch(row._id, { pausedUntil, strikes, reason, updatedAt: now });
+    else await ctx.db.insert("providerPacing", { provider: args.provider, pausedUntil, strikes, reason, updatedAt: now });
     return pausedUntil;
   },
 });
@@ -979,18 +1025,22 @@ export const resumeProviderPage = internalMutation({
     const now = Date.now();
     if (args.cursor === null) {
       const row = await ctx.db.query("providerPacing").withIndex("by_provider", (q) => q.eq("provider", args.provider)).unique();
-      if (row) await ctx.db.patch(row._id, { pausedUntil: 0, strikes: 0, reason: "resumed by hand", updatedAt: now });
+      if (row) await ctx.db.patch(row._id, { pausedUntil: 0, strikes: 0, freeBlocked: undefined, reason: "resumed", updatedAt: now });
     }
     const page = await ctx.db.system.query("_scheduled_functions").paginate({ cursor: args.cursor, numItems: 1000 });
     let moved = 0;
     for (const fn of page.page) {
-      if (fn._creationTime >= args.before || fn.state.kind !== "pending" || fn.scheduledTime <= now || !fn.name.includes("populateActions") || !fn.name.endsWith("runTask")) continue;
+      if (fn._creationTime >= args.before || fn.state.kind !== "pending" || fn.scheduledTime <= now || !fn.name.includes("populateActions")) continue;
       const taskArgs = fn.args[0] as TaskArgs;
       const task = taskArgs.task as PopulateTask;
-      if (task?.kind !== "people" || providerOf(task).provider !== args.provider) continue;
-      await ctx.scheduler.cancel(fn._id);
-      // Same args, same taskId: the task still counts once.
-      await ctx.scheduler.runAfter((args.offset + moved) * providerOf(task).staggerMs, internal.populateActions.runTask, taskArgs);
+      const index = args.offset + moved;
+      if (fn.name.endsWith("runNames") && [NAMES_PROVIDER, "companyenrich"].includes(args.provider)) {
+        await ctx.scheduler.cancel(fn._id);
+        await ctx.scheduler.runAfter(index * Math.ceil(60_000 / CALLS_PER_MIN[args.provider]), internal.populateActions.runNames, taskArgs);
+      } else if (fn.name.endsWith("runTask") && task?.kind === "people" && providerOf(task).provider === args.provider) {
+        await ctx.scheduler.cancel(fn._id);
+        await ctx.scheduler.runAfter(index * providerOf(task).staggerMs, internal.populateActions.runTask, taskArgs);
+      } else continue;
       const c = { ...((await ctx.db.get(taskArgs.jobId))?.counters ?? {}) };
       if (c.waitingUntil) {
         delete c.waitingUntil;
@@ -1013,7 +1063,7 @@ export const markWaiting = internalMutation({
     c.waitingUntil = Math.max(c.waitingUntil ?? 0, a.until);
     c[key] = Math.max(c[key] ?? 0, a.until);
     const mins = Math.max(1, Math.round((a.until - Date.now()) / 60_000));
-    if (a.reason === OUT_OF_CREDITS) c.waiting_credits = 1;
+    if (a.reason === OUT_OF_CREDITS || a.reason === "workspace_credit_cap") c.waiting_credits = 1;
     await ctx.db.patch(a.jobId, {
       counters: c,
       detail: a.reason === "workspace_credit_cap" ? `${progressOf(c)} · monthly workspace credit cap: waiting for next month or an admin to raise it` : a.reason === OUT_OF_CREDITS ? `${progressOf(c)} · out of credits: buy more in Settings → Billing & usage and the run continues` : `${progressOf(c)} · waiting about ${mins} min for ${/budget_unavailable/.test(a.reason) ? `treg to confirm ${a.provider}'s budget` : `${a.provider}'s ${/rate|429/.test(a.reason) ? "rate limit" : "free allowance"} to reset`}`,
@@ -1050,7 +1100,7 @@ async function scheduleChildren(ctx: MutationCtx, c: Record<string, number>, a: 
     add(`pending_${provider}`, 1);
     add(`expect_${provider}`, expectedCalls(child));
     const taskId = `t${(c.nextTaskId = (c.nextTaskId ?? 0) + 1)}`;
-    await ctx.scheduler.runAfter(i * staggerMs, internal.populateActions.runTask, { sessionId: a.sessionId, jobId: a.jobId, task: child, attempt: 0, taskId });
+    await ctx.scheduler.runAfter(i * staggerMs, internal.populateActions.runTask, { sessionId: a.sessionId, jobId: a.jobId, task: child, attempt: 0, fillAttempt: c.fillAttempt ?? 0, taskId });
   }
 }
 
@@ -1059,10 +1109,11 @@ async function scheduleChildren(ctx: MutationCtx, c: Record<string, number>, a: 
  * writes. Once per task: a retry that fetches the same page again spawns nothing.
  */
 export const spawnChildren = internalMutation({
-  args: { jobId: v.id("backgroundJobs"), sessionId: v.optional(v.id("researchSessions")), taskId: v.string(), task: v.any(), children: v.array(v.any()) },
+  args: { jobId: v.id("backgroundJobs"), sessionId: v.optional(v.id("researchSessions")), taskId: v.string(), fillAttempt: v.optional(v.number()), task: v.any(), children: v.array(v.any()) },
   handler: async (ctx, a) => {
     const job = await ctx.db.get(a.jobId);
     if (!job || job.status !== "processing" || job.counters?.stopped) return null;
+    if (!sameAttempt(job, a)) return null;
     const key = spawnKey(a.taskId);
     if (await ctx.db.query("populateDone").withIndex("by_jobId_and_taskId", (q) => q.eq("jobId", a.jobId).eq("taskId", key)).first()) return null;
     await ctx.db.insert("populateDone", { jobId: a.jobId, taskId: key });
@@ -1086,8 +1137,11 @@ export const recordTask = internalMutation({
     jobId: v.id("backgroundJobs"),
     sessionId: v.optional(v.id("researchSessions")),
     taskId: v.optional(v.string()),
+    fillAttempt: v.optional(v.number()),
     task: v.optional(v.any()),
     people: v.number(),
+    accounts: v.optional(v.number()),
+    searched: v.optional(v.boolean()),
     names: v.optional(v.number()),
     children: v.array(v.any()),
     startNames: v.optional(v.boolean()),
@@ -1103,7 +1157,7 @@ export const recordTask = internalMutation({
   handler: async (ctx, a): Promise<{ finished: boolean }> => {
     const job = await ctx.db.get(a.jobId);
     // A task still in flight when the job was stopped by hand: the job is already settled.
-    if (!job || job.status !== "processing") return { finished: false };
+    if (!job || job.status !== "processing" || !sameAttempt(job, a)) return { finished: false };
     // A task that ran twice (a retry after a partial failure) counts once.
     if (a.taskId) {
       const seen = await ctx.db.query("populateDone").withIndex("by_jobId_and_taskId", (q) => q.eq("jobId", a.jobId).eq("taskId", a.taskId!)).first();
@@ -1116,12 +1170,25 @@ export const recordTask = internalMutation({
     const newId = (prefix: string) => `${prefix}${(c.nextTaskId = (c.nextTaskId ?? 0) + 1)}`;
     const add = (k: string, n: number) => (c[k] = (c[k] ?? 0) + n);
     const task = a.task as PopulateTask | undefined;
+    const code = !task || c.stoppedByUser ? undefined : a.error ?? (a.skipped ? "allowance" : a.capped ? "credits" : a.abandoned ? "timeout" : undefined);
+    const key = code === "processing" ? "save" : task ? providerOf(task).provider : "names";
+    const prior = c["failed_" + key] ? job.fillErrors?.[key] : undefined;
+    const failure = code ? safeFailure(code, prior) : undefined;
+    if (failure?.code === "not_free") c.notFree = 1;
     if (task) {
       const { provider } = providerOf(task);
+      if (task.kind === "people" && (a.searched || (code ? isSourceFailure(code) : !c.stopped))) {
+        add("searches", 1);
+        if (code && isSourceFailure(code)) {
+          add("searchFailures", 1);
+          add("searchFailures_" + provider, 1);
+        } else add("success_" + provider, 1);
+      }
+      if (a.accounts) add("accounts", a.accounts);
       add("tasks", 1);
       add("people", a.people);
       add(`done_${provider}`, 1);
-      if (a.error) add(`failed_${provider}`, 1);
+      if (failure) add(`failed_${key}`, 1);
       if (a.skipped) add(`skipped_${provider}`, 1);
       if (a.capped) c.capped = 1;
       c[`pending_${provider}`] = Math.max(0, (c[`pending_${provider}`] ?? 0) - 1);
@@ -1130,14 +1197,14 @@ export const recordTask = internalMutation({
       if (!spawned) c[`expect_${provider}`] = Math.max(0, (c[`expect_${provider}`] ?? 0) - expectedCalls(task));
       if (task.kind === "people") add(`people_${provider}`, a.people);
       // A paid page that ran means credits were there: any wait for them is over.
-      if (task.kind === "people" && task.source === "paid") delete c.waiting_credits;
+      if (task.kind === "people" && task.source === "paid" && !a.abandoned) delete c.waiting_credits;
     }
     if (a.names) add("names", a.names);
     if (a.namesQueued) add("namesQueued", a.namesQueued);
-    if (a.error) add("failed", 1);
+    if (failure) add("failed", 1);
     if (a.abandoned) add("abandoned", 1);
     if (a.skipped) add("skipped", 1);
-    if (a.fatal) c.stopped = 1;
+    if (a.fatal && task) c.stopped = 1;
     const children = (c.stopped ? [] : a.children) as PopulateTask[];
     // The name worker counts as one pending task while it runs.
     let worker = 0;
@@ -1146,14 +1213,14 @@ export const recordTask = internalMutation({
       const more = c.stopped || a.namesAbandon ? null : await ctx.db.query("populateNames").withIndex("by_jobId_and_resolved", (q) => q.eq("jobId", a.jobId).eq("resolved", false)).first();
       if (more) {
         // The same worker carries on: a new lineage id, as its old one just counted as done.
-        await ctx.scheduler.runAfter(0, internal.populateActions.runNames, { sessionId: a.sessionId, jobId: a.jobId, workerId: newId("w") });
+        await ctx.scheduler.runAfter(0, internal.populateActions.runNames, { sessionId: a.sessionId, jobId: a.jobId, workerId: newId("w"), fillAttempt: c.fillAttempt ?? 0 });
         worker++;
       } else c.namesWorker = 0;
     }
     if (a.namesAbandon) c.namesAbandoned = 1;
     if (a.startNames && !c.namesWorker && !c.stopped && !c.namesAbandoned) {
       c.namesWorker = 1;
-      await ctx.scheduler.runAfter(0, internal.populateActions.runNames, { sessionId: a.sessionId, jobId: a.jobId, workerId: newId("w") });
+      await ctx.scheduler.runAfter(0, internal.populateActions.runNames, { sessionId: a.sessionId, jobId: a.jobId, workerId: newId("w"), fillAttempt: c.fillAttempt ?? 0 });
       worker++;
     }
     add("pending", worker - 1);
@@ -1171,55 +1238,42 @@ export const recordTask = internalMutation({
       detail: finished ? "Counting your new records…" : `${progressOf(c)}${c.waitingUntil ? ` · ${waitingNote(c.waitingUntil, now)}` : ""}`,
       phases: phasesOf(c, now),
       updatedAt: now,
-      ...(a.fatal && a.error ? { error: a.error } : {}),
+      ...(failure ? { fillErrors: { ...job.fillErrors, [key]: failure } } : {}),
+      ...(a.fatal && failure ? { error: failure.message } : {}),
     });
-    if (publish && a.sessionId) await ctx.db.patch(a.sessionId, { contactsSampled: c.people, contactsNote: `Populating your CRM… ${progressOf(c)}.`, updatedAt: now });
+    if (publish && a.sessionId && job.href === "/dashboard/contacts" && (await ctx.db.get(a.sessionId))?.claimedByOrgId === job.orgId) await ctx.db.patch(a.sessionId, { contactsSampled: c.people, contactsNote: `Populating your CRM… ${progressOf(c)}.`, updatedAt: now });
     return { finished };
   },
 });
 
-/** The last task read the workspace's real totals: write the final note and finish the job. */
+/** Older scheduled callers can still supply workspace totals. Only this fill counts. */
 export const finishJob = internalMutation({
   args: { jobId: v.id("backgroundJobs"), sessionId: v.optional(v.id("researchSessions")), accounts: v.optional(v.number()), contacts: v.optional(v.number()) },
   handler: async (ctx, a) => {
     const job = await ctx.db.get(a.jobId);
     if (!job || job.status !== "processing") return null;
     const c = job.counters ?? {};
-    const fmt = (n: number) => n.toLocaleString("en-US");
+    if ((c.pending ?? 0) > 0 && !c.stoppedByUser) return null;
+    const org = await ctx.db.get(job.orgId);
+    if (!org || org.clerkDeletedAt !== undefined) {
+      await ctx.db.patch(a.jobId, { status: "completed", detail: "Workspace deleted.", completedAt: Date.now(), error: undefined, fillPlan: undefined, fillKey: undefined });
+      return null;
+    }
     const staged = await readyRun(ctx, a.jobId);
-    const counted = !staged && a.accounts !== undefined && a.contacts !== undefined;
-    const sources = ["leadsforge", "quickenrich", "icypeas", "prospeo", "crustdata"].filter((s) => c[`people_${s}`]).map((s) => `${s} ${fmt(c[`people_${s}`])}`);
-    const notes = [
-      staged
-        ? `Ready for review: ${fmt(staged.accounts)} accounts and ${fmt(staged.contacts)} contacts (${fmt(staged.existingAccounts)} and ${fmt(staged.existingContacts)} already in your CRM). Nothing is added until you approve.`
-        : counted
-        ? `Your CRM has ${fmt(a.accounts!)} accounts and ${fmt(a.contacts!)} contacts from your market.`
-        : `Found ${fmt(c.people ?? 0)} people in your market (some found by more than one source).`,
-      sources.length ? `People found by source: ${sources.join(", ")}.` : "",
-      c.names ? `${fmt(c.names)} company names resolved.` : "",
-      c.abandoned ? `${c.abandoned} searches gave up waiting for a free allowance to reset.` : "",
-      ...["leadsforge", "quickenrich"].filter((s) => c[`skipped_${s}`]).map((s) => `${fmt(c[`skipped_${s}`])} ${s} searches skipped: its free allowance is used up.`),
-      c.stoppedByUser ? "Stopped by hand before every search ran." : c.stopped ? `Stopped early: ${job.error ?? "the free search is unavailable"}.` : "",
-      c.failed && !c.stopped ? `${c.failed} calls failed.` : "",
-      c.cap_micro !== undefined ? `Spent ${Math.round((c.spent_micro ?? 0) / MICRO).toLocaleString("en-US")} credits${c.capped ? `, stopping at its ${Math.round(c.cap_micro / MICRO).toLocaleString("en-US")}-credit cap` : ""}.` : "",
-    ].filter(Boolean);
-    const note = notes.join(" ");
-    console.log(`populate finished: ${note}`);
-    const found = staged ? staged.accounts + staged.contacts : a.contacts ?? c.people ?? 0;
-    const ok = found > 0 || c.stoppedByUser === 1 || !(c.failed || c.stopped);
     const now = Date.now();
+    const result = await settleFill(ctx, job, staged, now);
+    const { status } = result;
     await ctx.db.patch(a.jobId, {
-      detail: note,
-      phases: phasesOf(c, now, ok ? "completed" : "failed", staged ? staged.contacts : a.contacts ?? c.people ?? 0),
-      status: ok ? "completed" : "failed",
-      updatedAt: now,
-      completedAt: now,
+      status, detail: result.detail, fillPlan: result.fillPlan,
+      phases: phasesOf(c, now, status, result.people),
+      error: status === "failed" ? result.detail : undefined,
+      updatedAt: now, completedAt: now,
     });
-    if (a.sessionId) await ctx.db.patch(a.sessionId, {
-      contactsNote: note,
-      updatedAt: now,
-      ...(counted ? { contactsSampled: a.contacts, importedAccounts: a.accounts } : {}),
-    });
+    const sessionId = job.fillPlan?.sessionId ?? a.sessionId;
+    if (!staged && sessionId && (await ctx.db.get(sessionId))?.claimedByOrgId === job.orgId) {
+      await ctx.db.patch(sessionId, { contactsNote: result.detail, contactsSampled: result.people,
+        ...(!job.fillStarter && (result.people || c.accounts) ? { signupAddedRecords: true } : {}), updatedAt: now });
+    }
     if (c.cap_micro !== undefined) {
       // A paid run: report its last charges to Metronome now, and again once any unsettled hold is stale.
       const provider = ["icypeas", "prospeo", "crustdata"].find((p) => c[`done_${p}`] !== undefined) ?? "paid";
@@ -1251,8 +1305,7 @@ export const settleStopped = internalAction({
       if (page.isDone) break;
       cursor = page.cursor;
     }
-    const job = await ctx.runQuery(internal.populateActions.getJob, { jobId: args.jobId });
-    await finish(ctx, args.jobId, sessionId, job?.orgId);
+    await finish(ctx, args.jobId, sessionId);
     return null;
   },
 });
@@ -1286,36 +1339,73 @@ export async function startPopulation(
   roots: PopulateTask[],
   label?: { title: string; detail: string },
   /** Hold what the fill finds for review instead of writing it (staging.ts); `capMicro`: a paid run's credit cap. */
-  opts?: { stage?: boolean; capMicro?: number },
+  opts?: FillOptions,
 ): Promise<Id<"backgroundJobs">> {
-  const jobId = await ctx.runMutation(internal.backgroundJobs.create, {
-    orgId,
-    kind: "contact_sweep",
-    title: label?.title ?? "Populate your CRM",
-    detail: label?.detail ?? "Searching your market…",
-    href: "/dashboard/contacts",
-    phases: [{ key: "find", label: PHASE_LABEL, status: "processing", count: 0 }],
+  return ctx.runMutation(internal.populateActions.beginFill, {
+    orgId, sessionId, roots, ...opts,
+    title: label?.title ?? "Populate your CRM", detail: label?.detail ?? "Searching your market…",
   });
-  if (opts?.stage) await ctx.runMutation(internal.staging.create, { jobId, orgId, title: label?.title ?? "Populate your CRM" });
-  const byProvider: Record<string, number> = {};
-  for (const root of roots) byProvider[providerOf(root).provider] = (byProvider[providerOf(root).provider] ?? 0) + 1;
-  await ctx.runMutation(internal.populateActions.initJob, { jobId, pending: roots.length, byProvider, ...(opts?.capMicro !== undefined ? { capMicro: opts.capMicro } : {}) });
-  for (let i = 0; i < roots.length; i++) {
-    await ctx.scheduler.runAfter(0, internal.populateActions.runTask, { ...(sessionId ? { sessionId } : {}), jobId, task: roots[i], attempt: 0, taskId: `root${i}` });
-  }
-  return jobId;
 }
 
+// Remove after all actions started before beginFill was deployed have drained.
 export const initJob = internalMutation({
   args: { jobId: v.id("backgroundJobs"), pending: v.number(), byProvider: v.optional(v.record(v.string(), v.number())), capMicro: v.optional(v.number()) },
-  handler: initPopulationJob,
+  handler: initLegacyJob,
 });
 
-async function initPopulationJob(ctx: MutationCtx, args: { jobId: Id<"backgroundJobs">; pending: number; byProvider?: Record<string, number>; capMicro?: number }) {
+async function initLegacyJob(ctx: MutationCtx, args: { jobId: Id<"backgroundJobs">; pending: number; byProvider?: Record<string, number>; capMicro?: number }) {
   const counters: Record<string, number> = { pending: args.pending, tasks: 0, people: 0, ...(args.capMicro !== undefined ? { cap_micro: args.capMicro, spent_micro: 0 } : {}) };
   for (const [provider, n] of Object.entries(args.byProvider ?? {})) counters[`pending_${provider}`] = counters[`expect_${provider}`] = n;
   await ctx.db.patch(args.jobId, { counters, phases: phasesOf(counters, Date.now()) });
   return null;
+}
+
+type FillOptions = Pick<NonNullable<Doc<"backgroundJobs">["fillPlan"]>, "starter" | "icpKey" | "ruleId" | "actsAs" | "strategy"> & {
+  stage?: boolean; capMicro?: number;
+};
+
+export const beginFill = internalMutation({
+  args: {
+    orgId: v.id("organizations"), sessionId: v.optional(v.id("researchSessions")), roots: v.array(v.any()),
+    title: v.string(), detail: v.string(), stage: v.optional(v.boolean()),
+    icpKey: v.optional(v.string()), ruleId: v.optional(v.id("automationRules")), actsAs: v.optional(v.id("users")), strategy: v.optional(v.boolean()),
+    starter: v.optional(v.id("users")), capMicro: v.optional(v.number()),
+  },
+  handler: initPopulationJob,
+});
+
+// The new search supersedes the previous retry in the same transaction that queues its roots.
+async function initPopulationJob(ctx: MutationCtx, args: FillOptions & {
+  orgId: Id<"organizations">; sessionId?: Id<"researchSessions">; roots: PopulateTask[];
+  title: string; detail: string;
+}): Promise<Id<"backgroundJobs">> {
+  const { orgId, sessionId, roots, title, detail, stage, starter, capMicro } = args;
+  const now = Date.now();
+  const counters: Record<string, number> = { pending: 0, tasks: 0, people: 0 };
+  if (capMicro !== undefined) {
+    counters.cap_micro = capMicro;
+    counters.spent_micro = 0;
+  }
+  // The retry plan is cleared on the last attempt. Keep the route back to the search.
+  const fillOrigin = args.icpKey || (sessionId && !stage) ? "icp"
+    : stage && starter && !sessionId ? (roots.some(root => root.kind === "accounts") ? "accounts" : "people")
+    : undefined;
+  const jobId = await ctx.db.insert("backgroundJobs", {
+    orgId, kind: "contact_sweep", title, detail, fillStarter: starter, fillOrigin, href: "/dashboard/contacts", phases: [],
+    status: "processing", startedAt: now, updatedAt: now,
+  });
+  if (stage) await createStagedRun(ctx, { jobId, orgId, title });
+  if (capMicro === undefined && freeRoots(roots)) {
+    await registerFill(ctx, jobId, orgId, {
+      roots, staged: !!stage, sessionId, starter, attempt: 0,
+      icpKey: args.icpKey, ruleId: args.ruleId, actsAs: args.actsAs, strategy: args.strategy,
+    });
+  } else {
+    await ctx.db.patch(jobId, { fillKey: "manual:" + await fillKeyFor(roots, !!stage) });
+  }
+  await scheduleChildren(ctx, counters, { jobId, sessionId }, roots);
+  await ctx.db.patch(jobId, { counters, phases: phasesOf(counters, now) });
+  return jobId;
 }
 
 /** A free staged run and all its initial tasks, created inside the caller's transaction. */
@@ -1330,11 +1420,72 @@ export async function startFreePopulation(ctx: MutationCtx, input: { query: stri
   if (jobs.length > 50 || jobs.filter((j) => isFillJob(j) && j.status === "processing").length >= 3) throw new ConvexError("Three fills are already running, or the running-fill census is incomplete. Wait for one to finish.");
   const session = await ctx.db.query("researchSessions").withIndex("by_claimedByOrgId", (q) => q.eq("claimedByOrgId", user.orgId)).order("desc").first();
   if (!session) throw new ConvexError("This free population needs a claimed signup research session.");
-  const now = Date.now(), title = `${input.title}${fake ? " (test transport)" : ""}`;
-  const jobId = await ctx.db.insert("backgroundJobs", { orgId: user.orgId, kind: "contact_sweep", title, detail: input.detail ?? "Searching your market…", href: "/dashboard/contacts", phases: [{ key: "find", label: PHASE_LABEL, status: "processing", count: 0 }], status: "processing", startedAt: now, updatedAt: now });
-  await createStagedRun(ctx, { jobId, orgId: user.orgId, title });
-  await initPopulationJob(ctx, { jobId, pending: 1, byProvider: { quickenrich: 1 } });
-  const task: PopulateTask = { kind: "people", source: "quickenrich", query, ...(fake ? { transport: "fake" as const } : {}) };
-  await ctx.scheduler.runAfter(0, internal.populateActions.runTask, { sessionId: session._id, jobId, task, attempt: 0, taskId: "root0" });
+  const jobId = await initPopulationJob(ctx, {
+    orgId: user.orgId, sessionId: session._id, starter: user._id, stage: true, strategy: true,
+    title: input.title + (fake ? " (test transport)" : ""), detail: input.detail ?? "Searching your market…",
+    roots: [{ kind: "people", source: "quickenrich", query, ...(fake ? { transport: "fake" as const } : {}) }],
+  });
   return { jobId };
 }
+
+const retryArgs = { jobId: v.id("backgroundJobs"), retryAt: v.number(), giveUpAt: v.optional(v.number()) };
+
+export const retryFill = internalMutation({
+  args: retryArgs,
+  handler: async (ctx, args): Promise<void> => {
+    // A failed nested mutation rolls back all of its writes, including scheduled pages.
+    try {
+      await ctx.runMutation(internal.populateActions.restartFill, args);
+    } catch (error) {
+      console.error(`populate retry failed: ${searchFailure(error)}`);
+      const job = await ctx.db.get(args.jobId);
+      if (job?.status === "failed" && job.fillPlan?.retryAt === args.retryAt) await deferRetry(ctx, job, args.giveUpAt);
+    }
+  },
+});
+
+export const restartFill = internalMutation({
+  args: retryArgs,
+  handler: async (ctx, args): Promise<void> => {
+    const { jobId, retryAt } = args;
+    const job = await ctx.db.get(jobId);
+    const plan = job?.fillPlan;
+    const now = Date.now();
+    if (!job || job.status !== "failed" || !plan || plan.retryAt !== retryAt) return;
+    if (now < retryAt) {
+      await ctx.scheduler.runAt(retryAt, internal.populateActions.retryFill, args);
+      return;
+    }
+    const run = await ctx.db.query("stagedRuns").withIndex("by_jobId", q => q.eq("jobId", jobId)).unique();
+    const org = await ctx.db.get(job.orgId);
+    if (!org || org.clerkDeletedAt !== undefined) return cancelRetry(ctx, job);
+    const memberId = plan.actsAs ?? plan.starter;
+    const member = memberId && await memberInOrg(ctx, memberId, job.orgId);
+    const rule = plan.ruleId && await ctx.db.get(plan.ruleId);
+    const fake = plan.roots.every(root => root.source === "quickenrich" && root.transport === "fake");
+    if (job.counters?.cap_micro !== undefined || job.counters?.notFree || job.counters?.stoppedByUser ||
+        !freeRoots(plan.roots) || !(fake ? fakeModel() : tregKey("people.search")) ||
+        (memberId && (!member || !can(member, plan.strategy ? "strategy.edit" : "imports.run"))) ||
+        (plan.ruleId && (!rule || rule.orgId !== job.orgId || rule.status !== "active" || (rule.actsAs ?? rule.createdBy) !== plan.actsAs)) ||
+        (plan.icpKey && !(await readIcps(ctx, job.orgId)).some(i => i.key === plan.icpKey && i.active)) ||
+        (plan.sessionId && (await ctx.db.get(plan.sessionId))?.claimedByOrgId !== job.orgId) ||
+        (plan.staged ? run?.state !== "ready" : run !== null)) {
+      await notifyFailure(ctx, job);
+      await cancelRetry(ctx, job);
+      return;
+    }
+    const running = await ctx.db.query("backgroundJobs").withIndex("by_orgId_and_kind_and_status_and_startedAt", q =>
+      q.eq("orgId", job.orgId).eq("kind", "contact_sweep").eq("status", "processing").gte("startedAt", now - MAX_JOB_MS)).take(3);
+    if (running.length >= 3) return deferRetry(ctx, job, args.giveUpAt);
+    if (run) await ctx.db.patch(run._id, { state: "collecting" });
+    // Keep the task sequence monotonic across attempts. Old completion receipts remain valid.
+    const counters: Record<string, number> = { pending: 0, tasks: 0, people: 0, fillAttempt: plan.attempt + 1, nextTaskId: job.counters?.nextTaskId ?? 0 };
+    await scheduleChildren(ctx, counters, { jobId, sessionId: plan.sessionId }, plan.roots);
+    if (plan.sessionId && !plan.staged) await ctx.db.patch(plan.sessionId, { contactsNote: "Trying the search again…", updatedAt: now });
+    await ctx.db.patch(jobId, {
+      status: "processing", counters, phases: phasesOf(counters, now), startedAt: now, updatedAt: now,
+      completedAt: undefined, error: undefined, detail: "Trying the search again…",
+      fillPlan: { ...plan, attempt: plan.attempt + 1, retryAt: undefined },
+    });
+  },
+});

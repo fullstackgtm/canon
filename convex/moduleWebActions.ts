@@ -115,7 +115,7 @@ export async function sampleMarkets(queries: string[], options: { token?: string
     try {
       const page = await options.page(checked[i]);
       out[i] = { accounts: new Set(page.people.map((p) => p.company.domain?.trim().toLowerCase()).filter(Boolean)).size, capped: page.next !== null || (page.total ?? 0) > page.people.length };
-    } catch (error) { if (error instanceof TregRefusal) break; }
+    } catch (error) { if (error instanceof TregRefusal || error instanceof ConvexError) break; }
   }
   return out;
 }
@@ -128,7 +128,7 @@ export const sample = internalAction({
     const pacing = fake || !token ? null : await ctx.runQuery(internal.populateActions.getPacing, { provider: "quickenrich" });
     const sizes = await sampleMarkets(a.queries, { token, paused: !!pacing && pacing.pausedUntil > Date.now(), page: async (query) => {
       if (fake) return { people: [], next: null, total: 0, rateRemaining: null };
-      return peoplePage({ query: freePopulationQuery(query), meta: { customer: a.orgId, feature: "module_market_sample", userId: a.userId }, baseUrl: process.env.TREG_BASE_URL, countryName: (iso) => icpGeosToCountries([iso.toLowerCase()])[0] });
+      return peoplePage(ctx, { query: freePopulationQuery(query), meta: { customer: a.orgId, feature: "module_market_sample", userId: a.userId }, baseUrl: process.env.TREG_BASE_URL, countryName: (iso) => icpGeosToCountries([iso.toLowerCase()])[0] });
     } });
     return sizes.map((size, i) => ({ id: a.queries[i], ...(size ? { size } : {}), transport: fake ? "fake" : "quickenrich" }));
   },

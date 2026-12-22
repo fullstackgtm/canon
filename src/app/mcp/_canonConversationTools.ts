@@ -9,6 +9,7 @@
 import { api } from "../../../convex/_generated/api.js";
 import type { CanonTool } from "./_canonTools.ts";
 import { readAction, groupTool, m, q } from "./_canonJobTools.ts";
+import { ran } from "./_outcome.ts";
 
 const SUMMARY = "{ conversationId, channel: linkedin | email, ownerUserId, mine, counterpart: { name?, providerId?, publicIdentifier?, profileUrl?, email? }, contactIds (the people it is matched to), lastMessageAt, lastMessage, extraction: { status: waiting (dueAt) | read (readAt, patchPlanId: the proposals it made, in canon_patch_plans) | skipped (reason) | not_read } }";
 const MESSAGE = "{ id, at, direction: in | out, from, text } or, where the caller may not read it, { id, at, direction, from, hidden: true, ownerUserId }";
@@ -21,7 +22,7 @@ export const canonConversationTools: CanonTool[] = [
       list: readAction(api.conversationsApi.list, `{ contactIds?: string[] (at most 50; omit for your own conversations), limit? (at most 50) } -> { conversations: [${SUMMARY}] } newest first; lastMessage is ${MESSAGE}`),
       thread: readAction(api.conversationsApi.thread, `{ conversationId, limit? (latest messages, default 50, at most 200) } -> { ...summary, messages: [${MESSAGE}] oldest first, more (older messages exist) }`),
       intake_status: q(api.conversationsApi.intakeStatus, "{} -> { accounts: [{ accountId, channel, label, status, on, consentAt, backfilledAt, syncedAt, hasRead }] } (your linked LinkedIn and Gmail accounts and whether Canon reads each one's messages)"),
-      stop_intake: m(api.conversationsApi.stopIntake, "{ accountId (yours, from intake_status) } -> { on: false } (stops reading that account's messages; what was read stays until you delete it in the app)"),
+      stop_intake: m(api.conversationsApi.stopIntake, "{ accountId (yours, from intake_status) } -> { on: false } (stops reading that account's messages; what was read stays until you delete it in the app)", ran),
     },
   ),
 ];

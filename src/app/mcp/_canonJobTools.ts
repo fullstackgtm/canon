@@ -9,21 +9,29 @@
  */
 import { POST as startResearch } from "../api/lead-magnet/start/route.ts";
 import type { ConvexHttpClient } from "convex/browser";
-import type { FunctionReference } from "convex/server";
+import type { FunctionReference, FunctionReturnType } from "convex/server";
 import { z } from "zod/v4";
 import { api } from "../../../convex/_generated/api.js";
 import { withoutUnverifiedSums, type GroupsResponse } from "../../../convex/lib/objects/views.ts";
 import type { CanonTool, ToolRisk } from "./_canonTools.ts";
+import { allRejected, bulk, mayRefuse, orNothing, plan, ran, savedRows, type Refusal } from "./_outcome.ts";
 
 type Ref = FunctionReference<"query" | "mutation" | "action", "public">;
-type ConvexStep = { kind: "query" | "mutation" | "action"; ref: Ref; args: string; fixed?: Record<string, unknown>; result?: (value: unknown) => unknown; risk: ToolRisk };
+type ConvexStep = { kind: "query" | "mutation" | "action"; ref: Ref; args: string; fixed?: Record<string, unknown>; result?: (value: unknown) => unknown; refused?: Refusal<never>; risk: ToolRisk };
 /** `local`: answered by this server alone, from what it ships. */
 type LocalStep = { kind: "local"; args: string; risk: "read"; run: (args: Record<string, unknown>) => unknown };
 type Step = { kind: "server"; args: string; risk: ToolRisk } | LocalStep | ConvexStep;
 
 export const q = (ref: Ref, args = "{}"): ConvexStep => ({ kind: "query", risk: "read", ref, args });
-export const m = (ref: Ref, args = "{}"): ConvexStep => ({ kind: "mutation", risk: "write", ref, args });
-export const a = (ref: Ref, args = "{}", fixed?: Record<string, unknown>): ConvexStep => ({ kind: "action", risk: "write", ref, args, fixed });
+/**
+ * A write's args text and how to read its answer (_outcome.ts). The reader may be left out only for a function that
+ * answers nothing or an id: anything else could answer a refusal, so its tool must say (`ran` when it throws instead).
+ */
+type Told<F extends Ref, R = FunctionReturnType<F>> = 0 extends 1 & R ? [args: string, refused: Refusal<R>]
+  : [R] extends [null | void] ? [args?: string] : [R] extends [string] ? [args?: string] : [args: string, refused: Refusal<R>];
+const write = (kind: "mutation" | "action", ref: Ref, [args = "{}", refused]: [args?: string, refused?: Refusal<never>]): ConvexStep => ({ kind, risk: "write", ref, args, refused });
+export const m = <F extends Ref>(ref: F, ...told: Told<F>): ConvexStep => write("mutation", ref, told);
+export const a = <F extends Ref>(ref: F, ...told: Told<F>): ConvexStep => write("action", ref, told);
 
 export const readAction = (ref: Ref, args = "{}"): ConvexStep => ({ kind: "action", ref, args, risk: "read" });
 export const local = (run: LocalStep["run"], args = "{}"): LocalStep => ({ kind: "local", args, risk: "read", run });
@@ -60,6 +68,10 @@ export function groupTool(name: string, summary: string, actions: Record<string,
     risk: names.some((n) => actions[n].risk === "dangerous") ? "dangerous" : names.some((n) => actions[n].risk === "write") ? "write" : "read",
     riskFor: (input) => actions[String(input.action)]?.risk ?? "dangerous",
     actionRisks: Object.fromEntries(names.map((n) => [n, actions[n].risk])),
+    refused: (answer, input) => {
+      const step = actions[String(input.action)];
+      return step && "refused" in step ? step.refused?.(answer) ?? null : null;
+    },
     run: async (convex, input, request) => {
       const step = actions[String(input.action)];
       if (!step) throw new Error(`Unknown action ${String(input.action)}`);
@@ -82,7 +94,7 @@ export const canonJobTools: CanonTool[] = [
   groupTool("canon_prospect", "Read audience highlight settings, preview workspace ICP fit without providers, start company-only prospect research, and read its progress.", {
     highlight_settings: q(api.prospectResearch.highlightSettings, "{} -> { icps: [{ id, name, inMyAudiences, audiences: string[] }], hasAudiences }; active workspace ICPs and audiences created by you; available to every member"),
     fit_preview: readAction(api.prospectResearch.fitPreview, "{ companies: [{ domain, name?, employees?, industry?, country?, authorTitle? }] } (max 25) -> { canResearch, results: [{ domain, status: fits|no|unknown, inCrm, accountId?, fit?, icps: [{ id, name }], reasons, missing }] }"),
-    start_research: a(api.prospectResearch.startResearch, '{ domain, name?, employees?, industry?, country?, source: "x", handle?, postUrl?, evidence? } -> { runId, status, shareUrl, accountId, deduplicated }'),
+    start_research: a(api.prospectResearch.startResearch, '{ domain, name?, employees?, industry?, country?, source: "x", handle?, postUrl?, evidence? } -> { runId, status, shareUrl, accountId, deduplicated }', ran),
     research_status: q(api.prospectResearch.researchStatus, "{ runId } -> { runId, domain, status: running|ready|failed, events: [{ at, text }], shareUrl, accountId, error?, summary? }; workspace-scoped"),
   }),
   groupTool("canon_admin", "Read-only workspace administration. Requires permissions.manage (admins). Sensitive audit payloads are omitted.", { feedback: q(api.agentFeedback.list, "{} -> latest 50 feedback reports in this workspace"), audit_log: q(api.adminAudit.list, "{ paginationOpts: { numItems: 1..50, cursor: string | null }, actorId?, operation?: exact operation, start?, end?: epoch milliseconds } -> { page, isDone, continueCursor }; pass continueCursor for the next page, even when filters leave page empty") }),
@@ -91,20 +103,20 @@ export const canonJobTools: CanonTool[] = [
     "Create up to 25 custom-object records, or change up to 25 ledger records per call. Create checks every row before saving and refuses the whole batch on an invalid row. Each record must be visible and writable by your role. Archive is soft delete; restore returns archived records. Unprocessed ids can be retried. Companies and people use canon_update_record and canon_delete_record instead.",
     {
       // Parity audit alias: api.objects.createMany uses this scoped equivalent; CSV keeps per-row import behavior.
-      create: a(api.objects.createManyScoped, "{ object: custom object apiName, rows: [{ <field apiName>: value }] } -> save results (max 25)"),
-      update: a(api.objects.bulkScoped, "{ object, streamIds: string[], values: { <field apiName>: value } }", { op: "update" }),
-      archive: dangerous(a(api.objects.bulkScoped, "{ object, streamIds: string[] }", { op: "delete" })),
-      restore: a(api.objects.bulkScoped, "{ object, streamIds: string[] }", { op: "restore" }),
+      create: a(api.objects.createManyScoped, "{ object: custom object apiName, rows: [{ <field apiName>: value }] } -> save results (max 25)", savedRows),
+      update: { ...a(api.objects.bulkScoped, "{ object, streamIds: string[], values: { <field apiName>: value } }", bulk), fixed: { op: "update" } },
+      archive: dangerous({ ...a(api.objects.bulkScoped, "{ object, streamIds: string[] }", bulk), fixed: { op: "delete" } }),
+      restore: { ...a(api.objects.bulkScoped, "{ object, streamIds: string[] }", bulk), fixed: { op: "restore" } },
     },
   ),
   groupTool(
     "canon_integrations",
     "CRM sync requires integrations.manage. Both syncs return after the first step. If continuing: true, counts are interim. Follow runId as _id in list_runs. On timeout check list_runs before retrying.",
     {
-      sync_hubspot: a(api.hubspotActions.syncAll, "{ full?: boolean } -> counts and runId"),
-      sync_salesforce: a(api.salesforceActions.syncAll, "{} -> counts and runId"),
+      sync_hubspot: a(api.hubspotActions.syncAll, "{ full?: boolean } -> counts and runId", ran),
+      sync_salesforce: a(api.salesforceActions.syncAll, "{} -> counts and runId", ran),
       list_runs: q(api.integrations.listSyncRuns, '{ provider?: "salesforce" | "hubspot", limit?: number (max 50) }'),
-      stop_sync: m(api.integrations.stopSync, '{ provider: "salesforce" | "hubspot", expectedRunIds: string[] } -> { stopped }: refuses if the in-flight run set changed'),
+      stop_sync: m(api.integrations.stopSync, '{ provider: "salesforce" | "hubspot", expectedRunIds: string[] } -> { stopped }: refuses if the in-flight run set changed', ran),
     },
   ),
   groupTool(
@@ -113,7 +125,7 @@ export const canonJobTools: CanonTool[] = [
     {
       start: { kind: "server", risk: "write", args: "{ domain: string } -> { token }" },
       session: q(api.researchSessions.get, "{ token: string } (the research's status, ICP and market)"),
-      claim: m(api.researchSessions.claim, "{ token: string } (call once research is ready; applies the plan and starts import)"),
+      claim: m(api.researchSessions.claim, "{ token: string } (call once research is ready; applies the plan and starts import)", ran),
       status: q(api.researchSessions.forMyOrg, "{} (the claimed research's import and population progress)"),
     },
   ),
@@ -133,10 +145,10 @@ export const canonJobTools: CanonTool[] = [
       duplicate: m(api.icps.duplicate, "{ icpId } (copies the ICP and its offering choice, without segments or personas, and starts it inactive)"),
       set_default: m(api.icps.setDefault, "{ icpId }"),
       remove: dangerous(m(api.icps.remove, "{ icpId }")),
-      derive_from_website: a(api.icpActions.deriveFromWebsite, "{ domain } (saved off unless it is the first ICP)"),
+      derive_from_website: a(api.icpActions.deriveFromWebsite, "{ domain } (saved off unless it is the first ICP)", ran),
       import_research: m(api.icps.importFromResearch, "{} (saves the claimed signup research's ICP)"),
       suggestion: q(api.icpSuggestions.current, "{} -> { suggestion: { _id, domain, status: running|ready|failed|accepted|dismissed, name?, summary?, spec?, error? } | null, domain: { domain, source, stored } | null, hasIcps, canEdit }"),
-      suggest: m(api.icpSuggestions.request, "{ retry?: boolean } -> suggestionId | null (starts a background ICP suggestion from the workspace domain when it has no ICP; poll suggestion)"),
+      suggest: m(api.icpSuggestions.request, "{ retry?: boolean } -> suggestionId | null (starts a background ICP suggestion from the workspace domain when it has no ICP; poll suggestion)", orNothing("no suggestion started: an ICP already exists, the workspace has no website domain, or your role cannot edit ICPs")),
       accept_suggestion: m(api.icpSuggestions.accept, "{ suggestionId, name? } -> icpId (saves a ready suggestion; refused once the workspace has an ICP)"),
       dismiss_suggestion: m(api.icpSuggestions.dismiss, "{ suggestionId }"),
       profiles: q(api.icp.listProfiles),
@@ -144,7 +156,7 @@ export const canonJobTools: CanonTool[] = [
       create_profile: m(api.icp.createProfile, "{ name, description?, attributes: [{ field, operator, value, weight }], isDefault: boolean }"),
       update_profile: m(api.icp.updateProfile, "{ profileId, name?, description?, attributes?, isDefault? }"),
       top_accounts: q(api.icp.getTopAccounts, "{ limit? }"),
-      challenge: m(api.icpChallenge.start),
+      challenge: m(api.icpChallenge.start, "{}", ran),
       challenge_latest: q(api.icpChallenge.latest),
       challenge_accept: m(api.icpChallenge.accept, "{ runId, index }"),
       challenge_dismiss: m(api.icpChallenge.dismiss, "{ runId, index, reason? }"),
@@ -154,23 +166,23 @@ export const canonJobTools: CanonTool[] = [
     "canon_tam",
     "The total addressable market: segments (traits accounts are scored on), breakdowns, and scoring or revenue-estimate runs over a scope of accounts.",
     {
-      preview_market: dangerous(a(api.addRecords.previewMarket, `{ ${MARKET}, exclude?: { industries, countries, titles } } -> free provider sample, then start_market`)),
-      start_market: dangerous(a(api.addRecords.startMarket, `{ same as preview_market } -> ${STAGED}`)),
-      start_accounts: dangerous(a(api.addRecords.startAccounts, `{ text: company domains, persona, exclude? as in preview_market } -> ${STAGED}`)),
+      preview_market: dangerous(a(api.addRecords.previewMarket, `{ ${MARKET}, exclude?: { industries, countries, titles } } -> free provider sample, then start_market`, ran)),
+      start_market: dangerous(a(api.addRecords.startMarket, `{ same as preview_market } -> ${STAGED}`, ran)),
+      start_accounts: dangerous(a(api.addRecords.startAccounts, `{ text: company domains, persona, exclude? as in preview_market } -> ${STAGED}`, ran)),
       paid_sources: q(api.paidRuns.sources, "{} -> eligible providers, creditsPerRecord and minRunCapCredits"),
-      start_paid: dangerous(a(api.paidRuns.start, `{ provider, ${MARKET}, capCredits: maximum to spend, confirmedCreditsPerRecord: price from paid_sources } -> ${STAGED} Charges for acceptable contacts returned by the source, even if never imported. Check recent_fills before retrying.`)),
-      recent_fills: q(api.addRecords.recentFills, "{} -> staged jobs, check before retrying a fill"),
-      fill_status: q(api.staging.run, "{ jobId } -> progress and review state"),
-      start_suggestions: dangerous(m(api.tamSuggestions.start, `{ ${TAM_FILTER.replace("filter?", "filter")} } -> runId, check list_suggestions before retrying (uses your plan)`)),
+      start_paid: dangerous(a(api.paidRuns.start, `{ provider, ${MARKET}, capCredits: maximum to spend, confirmedCreditsPerRecord: price from paid_sources } -> ${STAGED} Charges for acceptable contacts returned by the source, even if never imported. Check recent_fills before retrying.`, ran)),
+      recent_fills: q(api.addRecords.recentFills, "{} -> staged jobs with review state, status, detail and retryAt (epoch ms) if scheduled. Check before retrying."),
+      fill_status: q(api.staging.run, "{ jobId } -> review state and fill { status, detail, retryAt? (epoch ms), phases }. Check fill.status even when state is ready."),
+      start_suggestions: dangerous(m(api.tamSuggestions.start, `{ ${TAM_FILTER.replace("filter?", "filter")} } -> runId, check list_suggestions before retrying (uses your plan)`, ran)),
       segments: q(api.tam.segments),
       jobs: q(api.tam.jobs),
       facets: readAction(api.tam.facets, `{ groupBy, limit?, ${TAM_FILTER} }`),
-      create_segment: m(api.tam.createSegment, "{ label, criterion }"),
-      ensure_jtbd: m(api.tam.ensureJtbd),
-      start_job: m(api.tam.startJob, `{ kind: "segment" | "revenue", segmentKey? (for segment), ${TAM_FILTER.replace("filter?", "filter")} }`),
+      create_segment: m(api.tam.createSegment, "{ label, criterion }", ran),
+      ensure_jtbd: m(api.tam.ensureJtbd, "{}", ran),
+      start_job: m(api.tam.startJob, `{ kind: "segment" | "revenue", segmentKey? (for segment), ${TAM_FILTER.replace("filter?", "filter")} }`, ({ jobId }) => (jobId ? null : "no run started: account scoring is not set up on this Canon")),
       cancel_job: m(api.tam.cancelJob, "{ jobId }"),
       list_suggestions: q(api.tamSuggestions.latest, "{} -> the latest recommendation run and its indexed suggestions"),
-      accept_suggestion: m(api.tamSuggestions.add, "{ runId, index }: once the run is done, saves one existing recommendation as a segment; starts no research"),
+      accept_suggestion: m(api.tamSuggestions.add, "{ runId, index }: once the run is done, saves one existing recommendation as a segment; starts no research", ran),
     },
   ),
   groupTool(
@@ -178,10 +190,10 @@ export const canonJobTools: CanonTool[] = [
     "AI fields: a question researched for every account or contact in a scope, with cited answers. Runs spend the starter's ChatGPT plan, which costs no credits; without one they use Canon's research model at 1 workspace credit per answer found.",
     {
       list: q(api.researchAgents.list),
-      create: m(api.researchAgents.create, '{ label, kind: "classify" | "qa", question, options?: [{ key, label, description? }], answerType?: "text" | "number" | "boolean", entityType?: "account" | "contact" }'),
+      create: m(api.researchAgents.create, '{ label, kind: "classify" | "qa", question, options?: [{ key, label, description? }], answerType?: "text" | "number" | "boolean", entityType?: "account" | "contact" }', ran),
       update: m(api.researchAgents.update, "{ slug, label, question, options?: [{ key, label, description? }] (classify: keep every existing key; new keys add options), askAgain?: true to make every record count as unanswered }"),
-      run: m(api.researchAgents.startRun, `{ slug, ${TAM_FILTER} (accounts) | contacts?: { kind: "all" } | { kind: "view", viewId } | { kind: "ids", ids }, capCredits?: without a ChatGPT plan, the most the run may spend at 1 credit per answer (default 100) }`),
-      probe: m(api.researchAgents.startProbe, `{ slug, ${TAM_FILTER} (accounts) | contacts?: same as run }: research a random 25 of what run would, then read the verdict in runs`),
+      run: m(api.researchAgents.startRun, `{ slug, ${TAM_FILTER} (accounts) | contacts?: { kind: "all" } | { kind: "view", viewId } | { kind: "ids", ids }, capCredits?: without a ChatGPT plan, the most the run may spend at 1 credit per answer (default 100) }`, mayRefuse),
+      probe: m(api.researchAgents.startProbe, `{ slug, ${TAM_FILTER} (accounts) | contacts?: same as run }: research a random 25 of what run would, then read the verdict in runs`, mayRefuse),
       runs: q(api.researchAgents.runs, "{ slug }"),
       watch_ticket: readAction(api.piRuntime.watch, "{ runId }: a fresh 60-second WebSocket ticket for an enabled Pi run's progress counts"),
       cancel_run: m(api.researchAgents.cancelRun, "{ runId }"),
@@ -221,8 +233,9 @@ export const canonJobTools: CanonTool[] = [
       remove: dangerous(m(api.audiences.remove, "{ audienceId }: permanently delete an audience and hand-added membership; refuses in-force uses; keeps history")),
       campaigns: readAction(api.audienceActions.campaigns, "{ provider? }"),
       preview: readAction(api.audienceActions.preview, "{ audienceId, campaignId?, provider? }"),
-      push: dangerous(a(api.audienceActions.push, "{ audienceId, campaignId, expectToSend: number (the preview's count), provider? }")),
-      export_csv: a(api.audienceActions.exportCsv, "{ audienceId }"),
+      push: dangerous(a(api.audienceActions.push, "{ audienceId, campaignId, expectToSend: number (the preview's count), provider? }", ({ sent, rejected, unconfirmed }) =>
+        unconfirmed ? `the campaign took ${unconfirmed} contacts without saying which, so none of that batch is recorded as sent; look at the campaign before pushing again` : !sent && rejected ? `the campaign rejected all ${rejected} contacts` : null)),
+      export_csv: a(api.audienceActions.exportCsv, "{ audienceId }", ran),
       export_view_csv: readAction(api.audienceActions.exportViewCsv, "{ filter: [{ field, op, value? }], related? } -> { csv, count }: visible contacts matching the filter and related conditions; saves nothing"),
     },
   ),
@@ -233,7 +246,7 @@ export const canonJobTools: CanonTool[] = [
       generate_url: m(api.csvImports.generateUploadUrl, "{} -> upload URL"),
       claim: m(api.csvImports.claimUpload, "{ storageId, sha256 } -> preview"),
       preview: readAction(api.csvImports.preview, `{ ${CSV} } -> review mapping, counts and problems before start`),
-      start: a(api.csvImports.start, "{ preview args with mapping required, addOwners?: newOwners emails for deals } -> jobId, then status. Retry with the same storageId while running."),
+      start: a(api.csvImports.start, "{ preview args with mapping required, addOwners?: newOwners emails for deals } -> jobId, then status. Retry with the same storageId while running.", ran),
       status: q(api.csvImports.job, "{ jobId, storageId? (detect interruptions), page?: 0 or nextPage } -> progress and failures [{ row, message }]. Follow nextPage until null after completion. failuresWithheld means access denied. If failuresIncomplete, the list is still saving or was cut short. Read status again shortly."),
     },
   ),
@@ -242,8 +255,8 @@ export const canonJobTools: CanonTool[] = [
     "Use your linked mailbox and a visible contact's current email. Check Drafts or Sent before retrying.",
     {
       accounts: q(api.emailAccounts.mine, "{} -> your accounts and daily cap, use account _id"),
-      draft: a(api.emailActions.draftToContact, "{ accountId, contactId, subject, body } -> finish in your mailbox"),
-      send: dangerous(a(api.emailActions.sendToContact, "{ accountId, contactId, subject, body } -> sends now, check contact timeline")),
+      draft: a(api.emailActions.draftToContact, "{ accountId, contactId, subject, body } -> finish in your mailbox", ran),
+      send: dangerous(a(api.emailActions.sendToContact, "{ accountId, contactId, subject, body } -> sends now, check contact timeline", ran)),
     },
   ),
   groupTool(
@@ -252,11 +265,11 @@ export const canonJobTools: CanonTool[] = [
     {
       check_first: readAction(api.signalWatches.checkFirst, "{ key, icpId? } -> scope count, weekly/monthly findings and credits, history/default basis and same-source overlap. No paid provider calls; overlap samples are labelled."),
       watch_catalog: q(api.signalWatches.catalog, "{} -> { templates: [{ key, label, question, task, group, watching: { slug, attribute, refresh } | null }], custom: [...], canInstall }"),
-      watch: m(api.signalWatches.watch, "{ key } | { label, question (yes or no, about one company), task? (the owner's task when it turns yes) }, filter? (the accounts to watch, as canon_list_records filters accounts, e.g. { icpId } or { minFit: 70 }; with it the watch asks them within the hour and any new ones weekly) -> { slug, attribute, ruleId, next }"),
+      watch: m(api.signalWatches.watch, "{ key } | { label, question (yes or no, about one company), task? (the owner's task when it turns yes) }, filter? (the accounts to watch, as canon_list_records filters accounts, e.g. { icpId } or { minFit: 70 }; with it the watch asks them within the hour and any new ones weekly) -> { slug, attribute, ruleId, next }", ran),
       set_scope: m(api.signalWatches.setScope, "{ slug, filter | null } (give an account AI field a lasting scope, asked from the next hourly check and then on its cadence; null clears it)"),
       status: q(api.signals.status),
       set_enabled: m(api.signals.setEnabled, "{ enabled: boolean }"),
-      check_now: m(api.signals.checkNow),
+      check_now: m(api.signals.checkNow, "{}", orNothing("no check started: one is already running, or signal sources are not set up on this Canon; read status")),
       for_account: readAction(api.signals.forAccountScoped, "{ domain }"),
       heat: readAction(api.signals.heatByDomainScoped, "{ domains: string[] } -> heat and growth by domain, for the companies you see"),
     },
@@ -265,10 +278,10 @@ export const canonJobTools: CanonTool[] = [
     "canon_review",
     "Decisions a reviewer makes in the app: accept or reject proposed facts (see canon_review_queue), and approve, reject or apply a patch plan (see canon_patch_plans). Applying writes the approved operations to the connected CRM.",
     {
-      decide_facts: a(api.canonGate.decideScoped, '{ decisions: [{ factId, status: "accepted" | "rejected" }] }'),
-      resolve_contested: a(api.canonGate.resolveContestedScoped, "{ factId } (makes that fact the field's value)"),
-      decide_plan: dangerous(m(api.patchPlans.approve, '{ patchPlanId, decision: "approved" | "rejected", reason?, approvedOperationIds?: string[] }')),
-      apply_plan: dangerous(a(api.patchPlanActions.apply, "{ patchPlanId } (an approved plan)")),
+      decide_facts: a(api.canonGate.decideScoped, '{ decisions: [{ factId, status: "accepted" | "rejected" }] }', ({ decided, skipped }) => (!decided && skipped ? `no fact was decided: ${skipped} were already decided or changed since` : null)),
+      resolve_contested: a(api.canonGate.resolveContestedScoped, "{ factId } (makes that fact the field's value)", ran),
+      decide_plan: dangerous(m(api.patchPlans.approve, '{ patchPlanId, decision: "approved" | "rejected", reason?, approvedOperationIds?: string[] }', ran)),
+      apply_plan: dangerous(a(api.patchPlanActions.apply, "{ patchPlanId } (an approved plan)", plan)),
     },
   ),
 ];

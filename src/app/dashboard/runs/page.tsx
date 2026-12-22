@@ -250,6 +250,9 @@ export default function RunsPage() {
                           {metrics.filter((m) => !m.column).map((m) => `${m.value} ${m.label}`).join(" · ")}
                         </div>
                       ) : null}
+                      {item.retryAt && (
+                        <p className="mt-1 text-xs">Will try again at {new Date(item.retryAt).toLocaleString()}.</p>
+                      )}
                       {item.error ? (
                         <p className="mt-1 max-w-md truncate text-xs text-destructive" title={item.error}>
                           {item.error}
@@ -282,7 +285,7 @@ export default function RunsPage() {
                           onClick={() => setStopping(item.id)}
                           className="mt-1.5 block text-xs text-muted-foreground underline-offset-2 hover:text-destructive hover:underline"
                         >
-                          Stop
+                          {item.retryAt ? "Cancel retry" : "Stop"}
                         </button>
                       ) : null}
                     </td>

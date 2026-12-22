@@ -80,13 +80,13 @@ export type PartySource =
    * replay of it changes nothing while any other operation lands its fields,
    * whatever order they arrive in; `at` makes the newer edit win per field.
    */
-  | { kind: "user"; userId: string; at?: number; key?: string }
+  | { kind: "user"; personal?: boolean; userId: string; at?: number; key?: string }
   /**
    * A value a provider found when a person asked for it (a work-email lookup):
    * filed as enrichment under the paid call's `providerCalls` id, written and
    * accepted by that person, so it fills an empty field and loses to a CRM's.
    */
-  | { kind: "enrichment"; lookup: FoundBy; automation?: AutomationMark; userId: string; at?: number; key?: string }
+  | { kind: "enrichment"; personal?: boolean; lookup: FoundBy; automation?: AutomationMark; userId: string; at?: number; key?: string }
   /** A snapshot from another store, such as a record-service row (`record:account:<id>`). */
   | { kind: "import"; ref: string; actorId: string; validFrom?: number }
   /** A Canon field's decision for this record, made at `at` (a preview). */
@@ -329,7 +329,7 @@ async function write(
   const from = partySource(t.object, source, t.streamId);
   return appendWrite(s, {
     orgId: t.orgId, def, streamId: t.streamId, entityType: t.object, values, now: t.now,
-    ...from, ...(evidence !== undefined ? { evidence } : {}),
+    ...from, personal: "personal" in source && source.personal, ...(evidence !== undefined ? { evidence } : {}),
     ...(ownership ? { mayWrite: (apiName: string) => mayWrite(source.kind, apiName, ownership, t.object) } : {}),
     ...(partial ? { partial: true as const } : {}),
     ...(reassert || ("takenBy" in source && source.takenBy) ? { reassert: true as const } : {}),
@@ -665,7 +665,7 @@ export async function writeRecordEdit(
   s: PartyStores,
   a: {
     orgId: string; object: PartyObject; recordId: string; patch: Readonly<RecordPatch>;
-    userId: string; key: string; found?: FoundBy; automation?: AutomationMark; snapshot?: RecordAccountSnapshot | RecordContactSnapshot;
+    userId: string; key: string; personal?: boolean; found?: FoundBy; automation?: AutomationMark; snapshot?: RecordAccountSnapshot | RecordContactSnapshot;
     ownership?: readonly OwnershipOverride[]; now: number; identitySeed?: (streamId: string) => Promise<PartySeed | null>;
     /**
      * The stream the register links the row to (one register): the record's id becomes its identity, so the
@@ -723,7 +723,7 @@ export async function writeRecordEdit(
   }
   const out = await writeParty(s, {
     orgId: a.orgId, object: a.object, streamId: entityId, now: a.now, values: edit.values, ...(a.evidence !== undefined ? { evidence: a.evidence } : {}),
-    source: { ...(a.found ? { kind: "enrichment" as const, lookup: a.found, ...(a.automation ? { automation: a.automation } : {}) } : { kind: "user" as const }), userId: a.userId, key: a.key },
+    source: { personal: a.personal === true && !a.automation, ...(a.found ? { kind: "enrichment" as const, lookup: a.found, ...(a.automation ? { automation: a.automation } : {}) } : { kind: "user" as const }), userId: a.userId, key: a.key },
     ...(a.ownership ? { ownership: a.ownership } : {}), ...(validFromOf ? { validFromOf } : {}),
     seed: async () => seed ?? (a.identitySeed ? a.identitySeed(entityId) : null),
   });

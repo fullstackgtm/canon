@@ -45,6 +45,8 @@ export function compact<T extends Row>(r: T): T {
 /** Marks the association build stale: the projector's next pass rebuilds it and writes every edge back. */
 export const REAPPLY_ASSOCIATIONS = `UPDATE projection_builds SET signature = 'reapply-associations' WHERE object = 'association' AND status = 'done'`;
 
+export const SETTLE_LINKS = "INSERT OR IGNORE INTO pending_merge_links VALUES (true)";
+
 export const MIGRATIONS: Array<Array<string | (() => string)>> = [
   // 1: initial schema
   [
@@ -223,6 +225,14 @@ export const MIGRATIONS: Array<Array<string | (() => string)>> = [
   [
     `CREATE TABLE pending_association_contacts (contact_id VARCHAR PRIMARY KEY)`,
     REAPPLY_ASSOCIATIONS,
+  ],
+  // 20: catch up old imports after the projector has the complete account and edge snapshot.
+  [
+    `ALTER TABLE contacts ADD COLUMN viaAccountId VARCHAR`,
+    // A rolled-back service changes accountId alone. Never apply its stale redirect to a later assignment.
+    `ALTER TABLE contacts ADD COLUMN viaTargetId VARCHAR`,
+    `CREATE TABLE pending_merge_links (pending BOOLEAN PRIMARY KEY)`,
+    SETTLE_LINKS,
   ],
 ];
 

@@ -6,7 +6,7 @@ import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
 const env = { CANON_AUTH: "convex", CANON_SETUP_CODE: "setup-code-123456", CANON_SERVICE_JWT_ISSUER: "https://canon.test/service", FSGTM_ENABLE_DEMO_DATA: "true" };
 let loginTime: number | undefined;
-const modules = loadConvex(["convexAuthUsers.ts", "lib.ts", "cliAuth.ts", "agentIdentityData.ts"], {}, { process: { env }, Date: { now: () => loginTime ?? Date.now() } });
+const modules = loadConvex(["convexAuthUsers.ts", "lib.ts", "cliAuth.ts", "agentIdentityData.ts"], {}, { process: { env }, Date: class extends Date { static now() { return loginTime ?? Date.now(); } } });
 const create = modules["convexAuthUsers.ts"].createOrUpdateUser as unknown as (ctx: unknown, args: unknown) => Promise<string>;
 const current = modules["lib.ts"].getCurrentUser as unknown as (ctx: unknown) => Promise<any>;
 const args = (email: string, extra = {}) => ({ existingUserId: null, type: "oauth", provider: { id: "google", type: "oauth" }, profile: { email, emailVerified: true }, ...extra });

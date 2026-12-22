@@ -76,7 +76,14 @@ for (const scenario of ["v18 divergence", "interrupted flush"]) {
         await ctx.app.projector.catchUp(w);
         await run("UPDATE contacts SET accountId = 'A'");
         await run("DROP TABLE pending_association_contacts");
-        await run("DELETE FROM schema_version WHERE version = 19");
+        await run("DROP TABLE pending_merge_links");
+        // Recreate the pre-20 shape. DuckDB needs the table's indexes removed to drop a column.
+        const indexes = await read("SELECT index_name, sql FROM duckdb_indexes() WHERE table_name = 'contacts'");
+        for (const index of indexes) await run(`DROP INDEX ${index.index_name}`);
+        await run("ALTER TABLE contacts DROP COLUMN viaTargetId");
+        await run("ALTER TABLE contacts DROP COLUMN viaAccountId");
+        for (const index of indexes) await run(String(index.sql));
+        await run("DELETE FROM schema_version WHERE version >= 19");
       } else {
         // Fail the outbox insert after the page commits. The move and history must roll back together.
         await run("ALTER TABLE changes RENAME TO unavailable");

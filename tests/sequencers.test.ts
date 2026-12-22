@@ -98,6 +98,12 @@ test("Smartlead: adds leads 100 at a time with the key as a query parameter, and
   assert.deepEqual(store.rows.filter((r) => r.outcome === "skipped").map((r) => r.contactId), ["c100"]);
   // Sent ones are not sent again; the one Smartlead skipped is retried.
   assert.equal((await previewPush("smartlead", contacts, "42", store.ports)).toSend, 1);
+
+  // Counts alone don't say which contact went in: none is recorded as sent, and the count is reported, not called rejected.
+  const counted = SEQUENCERS.smartlead.create({ apiKey: KEY, fetchImpl: fakeFetch(() => ({ added_count: 1 })).fetchImpl });
+  const mixed = memoryPorts();
+  const some = await pushTo({ provider: "smartlead", contacts: [ada, person(1)], campaignId: "42", client: counted, ports: mixed.ports });
+  assert.deepEqual([some.sent, some.rejected, some.unconfirmed, mixed.rows.length], [0, 1, 1, 0]);
 });
 
 test("a refused or unreachable sequencer never shows the key, the URL or the body; 429 carries Retry-After", async () => {

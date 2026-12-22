@@ -14,6 +14,8 @@ import { domainMatchSql } from "./contactLinks.ts";
 import { HttpError } from "./errors.ts";
 import { industryKeySql } from "./core/kernel/industries.ts";
 import { DEPARTMENT, SENIORITY, classifyTitleSql } from "./core/kernel/titles.ts";
+import { ownerAdmitted } from "./core/objects/listSpec.ts";
+import { loadSurvivors, redirectsForIds } from "./survivors.ts";
 import { LEDGER_OWNED } from "./register.ts";
 import type { Workspace } from "./workspace.ts";
 
@@ -67,6 +69,19 @@ export async function priorResult<T>(c: DuckDBConnection, key: string, request?:
     throw new HttpError(409, `idempotency key ${key.slice(key.indexOf(":") + 1)} was already used for a different request`);
   return JSON.parse(String(r.result)) as T;
 }
+
+/** Replay the original write counts, but links in an old receipt must still open the surviving rows. */
+async function replayUpsert(c: DuckDBConnection, table: "accounts" | "contacts", prior: UpsertResult, follow?: boolean) {
+  if (!follow) return prior.originals ? { ...prior, ids: [...new Set(prior.originals)], landed: prior.originals } : prior;
+  const original = prior.originals ?? prior.landed;
+  const redirects = await redirectsForIds(c, table, original ?? prior.ids);
+  if (!redirects.size && !prior.originals) return prior;
+  const live = (id: string) => redirects.get(id) === null ? [] : [redirects.get(id) ?? id];
+  const ids = [...new Set((original ?? prior.ids).flatMap(live))];
+  const landed = original?.flatMap(live);
+  return { ...prior, ids, originals: original, redirected: true, landed: landed?.length === prior.landed?.length ? landed : undefined };
+}
+
 export async function saveResult(c: DuckDBConnection, key: string, result: unknown, opts: { request?: string; ts?: number } = {}) {
   await c.run(`INSERT INTO idempotency (key, result, ts, request) VALUES ($k, $r, $ts, $req)`,
     { k: key, r: JSON.stringify(result), ts: opts.ts ?? Date.now(), req: opts.request ?? null });
@@ -114,7 +129,7 @@ const inList = (xs: Iterable<string>) => {
 /** Account fields that affect fit directly or through buyer links. */
 const ACCOUNT_SCORED: ReadonlySet<string> = new Set(["industry", "country", "employees", "domain"]);
 const ACCOUNT_FIELDS = ["name", "industry", "employees", "country", "linkedinUrl", "status", "ownerId", "segmentIds"] as const;
-const ACCOUNT_ALL = `id, sfId, domain, name, industry, employees, country, linkedinUrl, status, ownerId, segmentIds, fieldUpdatedAt, version, stream`;
+const ACCOUNT_ALL = `id, sfId, domain, name, industry, employees, country, linkedinUrl, status, ownerId, segmentIds, fieldUpdatedAt, version, stream, mergedInto`;
 const ACCOUNT_SHAPE = JSON.stringify({
   id: "VARCHAR", sfId: "VARCHAR", domain: "VARCHAR", name: "VARCHAR", industry: "VARCHAR", employees: "INTEGER", country: "VARCHAR",
   linkedinUrl: "VARCHAR", status: "VARCHAR", ownerId: "VARCHAR", segmentIds: "VARCHAR[]", fieldUpdatedAt: "VARCHAR", version: "INTEGER",
@@ -176,6 +191,59 @@ class Index {
   }
 }
 
+const unresolved = "The merged record is not available. Try again after the merge finishes.";
+
+function personKey(name: string) {
+  const parts = name.trim().toLowerCase().split(/\s+/);
+  return parts.length >= 2 ? `${parts[0]} ${parts.at(-1)}` : "";
+}
+
+function samePerson(name: string, row: Row) {
+  const key = personKey(name);
+  return key !== "" && key === personKey(String(row.fullName));
+}
+
+/** A live key wins over a merged alias. Only the live index can receive changes. */
+class Matches extends Index {
+  private hidden: Index;
+  private redirects: Map<string, string | null>;
+
+  constructor(keys: string[], existing: Record<string, unknown>[], redirects: Map<string, string | null> | false | undefined) {
+    super(keys);
+    this.hidden = new Index(keys);
+    this.redirects = redirects || new Map();
+    for (const r of existing) (!redirects || r.mergedInto == null ? this : this.hidden).add(toRow(r));
+  }
+
+  hasId(id: string) {
+    return this.rows.has(id) || this.hidden.rows.has(id);
+  }
+
+  resolve(id: string) {
+    return this.rows.get(this.redirects.get(id) ?? id);
+  }
+
+  alias(k: string, v: unknown) {
+    return super.find(k, v) ? undefined : this.hidden.find(k, v);
+  }
+
+  original(k: string, v: unknown) {
+    return super.find(k, v) ?? this.hidden.find(k, v);
+  }
+
+  originalId(order: readonly string[], record: Record<string, unknown>) {
+    for (const key of order) {
+      const row = this.original(key, record[key]);
+      if (row) return row.id;
+    }
+  }
+
+  override find(k: string, v: unknown) {
+    const row = this.original(k, v);
+    return row && this.resolve(row.id);
+  }
+}
+
 function toRow(r: Record<string, unknown>): Row {
   return { ...r, id: String(r.id), fieldUpdatedAt: parseFua(r.fieldUpdatedAt), version: Number(r.version) };
 }
@@ -197,17 +265,17 @@ export async function upsertAccounts(ws: Workspace, body: UpsertAccountsBody): P
   return ws.write(async (c) => {
     const request = body.createOnly ? createHash("sha256").update(JSON.stringify(body)).digest("hex") : undefined;
     const prior = await priorResult<UpsertResult>(c, key, request);
-    if (prior) return prior;
+    if (prior) return replayUpsert(c, "accounts", prior, body.followMerged);
     const now = Date.now();
     const sfIds = recs.map((r) => r.sfId).filter((x): x is string => !!x);
     const domains = recs.map((r) => r.domain).filter(Boolean);
     const existing = await all(c, `SELECT ${ACCOUNT_ALL} FROM accounts
       WHERE sfId IN (${inList(sfIds)}) OR domain IN (${inList(domains)}) OR id IN (${inList(domains.map(accountIdFor))})`);
-    const idx = new Index(["sfId", "domain"]);
-    for (const r of existing) idx.add(toRow(r));
+    const redirects = body.followMerged && await loadSurvivors(c, "accounts", existing, ACCOUNT_ALL);
+    const idx = new Matches(["sfId", "domain"], existing, redirects);
     if (body.createOnly) {
       // A computed ID can outlive the domain that generated it. Only current identities conflict.
-      const taken = recs.filter((r) => idx.find("domain", r.domain) || idx.find("sfId", r.sfId)).map((r) => r.domain);
+      const taken = recs.filter((r) => idx.original("domain", r.domain) || idx.original("sfId", r.sfId)).map((r) => r.domain);
       if (taken.length) throw new HttpError(409, `Already in the workspace: ${taken.slice(0, 5).join(", ")}. Your role adds new companies only.`);
       if (new Set(domains).size !== domains.length || new Set(sfIds).size !== sfIds.length)
         throw new HttpError(409, "duplicate account in createOnly batch");
@@ -217,18 +285,20 @@ export async function upsertAccounts(ws: Workspace, body: UpsertAccountsBody): P
     const history: HistoryRow[] = [];
     const rejected: Rejected[] = [];
     const landed: string[] = [];
+    const owners: string[] = [];
     let created = 0;
     let merged = 0;
 
     recs.forEach((rec, index) => {
       const reject = (reason: string) => rejected.push({ index, ...(rec.sfId ? { sfId: rec.sfId } : {}), reason });
       if (!rec.domain) return reject(`invalid domain: ${body.records[index].domain}`);
-      let target: Row | undefined;
-      for (const k of order) {
-        if (k === "sfId" && rec.sfId) target = idx.find("sfId", rec.sfId);
-        else if (k === "domain") target = idx.find("domain", rec.domain);
-        if (target) break;
+      for (const k of ["sfId", "domain"] as const) {
+        const alias = idx.alias(k, rec[k]);
+        if (alias && !idx.resolve(alias.id)) return reject(unresolved);
       }
+      const original = idx.originalId(order, rec);
+      let target = original ? idx.resolve(original) : undefined;
+      const absorbed = original !== undefined && original !== target?.id;
       const changed = new Set<string>();
       const set = (row: Row, f: string, v: unknown) => {
         // A row on the ledger takes these fields only from the projector's write-back (register.ts).
@@ -241,26 +311,28 @@ export async function upsertAccounts(ws: Workspace, body: UpsertAccountsBody): P
         if (f === "sfId" || f === "domain") idx.rekey(row, f, old);
       };
       if (target) {
-        if (rec.sfId && target.sfId && target.sfId !== rec.sfId)
+        if (preexisting.has(target.id) && !ownerAdmitted(body.accountScope, target.ownerId)) return reject("Company is unavailable.");
+        if (body.keepExisting) { owners.push(original ?? target.id); landed.push(target.id); return; }
+        if (rec.sfId && target.sfId && target.sfId !== rec.sfId && !absorbed)
           return reject(`domain ${rec.domain} is already linked to Salesforce id ${target.sfId}`);
         if (rec.domain !== target.domain) {
           const holder = idx.find("domain", rec.domain);
           if (holder && holder.id !== target.id) return reject(`domain ${rec.domain} belongs to another account (${holder.id})`);
         }
-        if (rec.sfId && !target.sfId) {
+        if (rec.sfId && target.sfId !== rec.sfId) {
           const holder = idx.find("sfId", rec.sfId);
           if (holder && holder.id !== target.id) return reject(`Salesforce id ${rec.sfId} is already linked to ${holder.id}`);
-          if (preexisting.has(target.id)) merged++;
+          if (!absorbed && preexisting.has(target.id)) merged++;
         }
-        set(target, "sfId", rec.sfId);
-        set(target, "domain", rec.domain);
+        if (!absorbed) set(target, "sfId", rec.sfId);
+        if (!absorbed && !idx.alias("domain", rec.domain)) set(target, "domain", rec.domain);
       } else {
         const byDomain = idx.find("domain", rec.domain);
         if (byDomain) return reject(`domain ${rec.domain} already exists (${byDomain.id}) and matchBy does not include domain`);
         const bySf = rec.sfId ? idx.find("sfId", rec.sfId) : undefined;
         if (bySf) return reject(`Salesforce id ${rec.sfId} already exists (${bySf.id}) and matchBy does not include sfId`);
         let id = accountIdFor(rec.domain);
-        if (idx.rows.has(id)) id = `acc_${h(`sf:${rec.sfId ?? `${rec.domain}:${now}:${index}`}`)}`;
+        if (idx.hasId(id)) id = `acc_${h(`sf:${rec.sfId ?? `${rec.domain}:${now}:${index}`}`)}`;
         target = { id, sfId: rec.sfId ?? null, domain: rec.domain, name: rec.name, status: "new", segmentIds: [], fieldUpdatedAt: {}, version: 0 };
         for (const f of ["sfId", "domain", "name"]) if (target[f]) target.fieldUpdatedAt[f] = now;
         idx.add(target);
@@ -269,6 +341,7 @@ export async function upsertAccounts(ws: Workspace, body: UpsertAccountsBody): P
         created++;
       }
       for (const f of ACCOUNT_FIELDS) {
+        if (absorbed && f === "linkedinUrl") continue;
         // A guarded name replaces only the placeholder it names, whatever the fill mode.
         if (f === "name" && rec.nameIfCurrently !== undefined && preexisting.has(target.id)) {
           if (target.name === rec.nameIfCurrently) set(target, f, rec.name);
@@ -276,6 +349,7 @@ export async function upsertAccounts(ws: Workspace, body: UpsertAccountsBody): P
         }
         if (!keep(body.fill, preexisting.has(target.id), target[f])) set(target, f, rec[f]);
       }
+      owners.push(original ?? target.id);
       landed.push(target.id);
       if (changed.size) {
         const t = touched.get(target.id) ?? new Set<string>();
@@ -304,6 +378,11 @@ export async function upsertAccounts(ws: Workspace, body: UpsertAccountsBody): P
           $src, $now, 1, fieldUpdatedAt::JSON
         FROM (SELECT unnest(from_json($j, '[${ACCOUNT_SHAPE}]'), recursive := true))`, { j: stage(newRows), src: body.source, now });
     }
+    if (body.approvalId && body.accountScope && !body.accountScope.unowned && newRows.length)
+      await c.run(`INSERT INTO idempotency (key, result, ts) SELECT $prefix || id, 'true', $now
+        FROM (SELECT unnest(from_json($ids, '["VARCHAR"]')) AS id)`, {
+        prefix: `approval:${body.approvalId}:`, now, ids: JSON.stringify(newRows.map(r => r.id)),
+      });
     const touchedIds = [...touched.keys()];
     // A changed domain can bring in waiting contacts and change the company's buyer fit.
     const acquired = touchedIds.filter((id) => touched.get(id)!.has("domain"));
@@ -318,7 +397,8 @@ export async function upsertAccounts(ws: Workspace, body: UpsertAccountsBody): P
       return { object: "account", id, values: Object.fromEntries([...touched.get(id)!].map((f) => [f, r[f] ?? null])) };
     }), "upsert", body.source, now);
     const ids = [...new Set(landed)];
-    const result: UpsertResult = { upserted: ids.length, ids, created, merged, rejected };
+    const result: UpsertResult = { upserted: ids.length, ids, landed, created, merged, rejected,
+      ...(owners.some((id, i) => id !== landed[i]) ? { originals: owners } : {}) };
     await saveResult(c, key, result, { request });
     return result;
   });
@@ -408,7 +488,7 @@ export function refitSql(where = "", opts: { buyers?: boolean } = {}): string {
     LEFT JOIN (SELECT a2.id, sum(b.w) AS w FROM ${source} a2 JOIN icp_employees b ON a2.employees BETWEEN b.lo AND b.hi
       GROUP BY a2.id) e ON e.id = a.id
     LEFT JOIN (SELECT id, max(fit) AS fit, list(icp ORDER BY icp) AS icpIds FROM (${gatePasses("", opts.buyers ?? true, source)}) GROUP BY id) p ON p.id = a.id
-  ) f WHERE accounts.id = f.id AND (accounts.fit IS DISTINCT FROM f.fit OR coalesce(accounts.icpIds, []::VARCHAR[]) IS DISTINCT FROM f.icpIds)`;
+  ) f WHERE accounts.id = f.id ${opts.buyers === false ? "" : "AND accounts.mergedInto IS NULL"} AND (accounts.fit IS DISTINCT FROM f.fit OR coalesce(accounts.icpIds, []::VARCHAR[]) IS DISTINCT FROM f.icpIds)`;
 }
 
 /**
@@ -435,9 +515,9 @@ export const ICP_STATS_SQL = `
 // ---------- contacts ----------
 
 const CONTACT_FIELDS = ["fullName", "title", "email", "emailStatus", "linkedinUrl", "status"] as const;
-const CONTACT_ALL = `id, sfId, accountId, fullName, title, email, emailStatus, linkedinUrl, status, fieldUpdatedAt, version, stream, accountLedger`;
+const CONTACT_ALL = `id, sfId, ownerId, accountId, IF(accountId = viaTargetId, viaAccountId, NULL) AS viaAccountId, fullName, title, email, emailStatus, linkedinUrl, status, fieldUpdatedAt, version, stream, mergedInto, accountLedger, additionalEmails`;
 const CONTACT_SHAPE = JSON.stringify({
-  id: "VARCHAR", sfId: "VARCHAR", accountId: "VARCHAR", fullName: "VARCHAR", title: "VARCHAR", email: "VARCHAR", emailStatus: "VARCHAR",
+  id: "VARCHAR", sfId: "VARCHAR", accountId: "VARCHAR", viaAccountId: "VARCHAR", fullName: "VARCHAR", title: "VARCHAR", email: "VARCHAR", emailStatus: "VARCHAR",
   linkedinUrl: "VARCHAR", status: "VARCHAR", fieldUpdatedAt: "VARCHAR", version: "INTEGER",
 });
 
@@ -449,24 +529,25 @@ export async function upsertContacts(ws: Workspace, body: UpsertContactsBody): P
   const recs = body.records.map((r) => ({ ...r, email: r.email?.toLowerCase(), accountDomain: r.accountDomain ? normDomain(r.accountDomain) : undefined }));
   return ws.write(async (c) => {
     const prior = await priorResult<UpsertResult>(c, key);
-    if (prior) return prior;
+    if (prior) return replayUpsert(c, "contacts", prior, body.followMerged);
     const now = Date.now();
     // Resolve accounts.
-    const accRows = await all(c, `SELECT id, sfId, domain FROM accounts WHERE id IN (${inList(recs.flatMap((r) => (r.accountId ? [r.accountId] : [])))})
+    const accCols = "id, sfId, domain, ownerId, mergedInto";
+    const accRows = await all(c, `SELECT ${accCols} FROM accounts WHERE id IN (${inList(recs.flatMap((r) => (r.accountId ? [r.accountId] : [])))})
       OR domain IN (${inList(recs.flatMap((r) => (r.accountDomain ? [r.accountDomain] : [])))})
       OR sfId IN (${inList(recs.flatMap((r) => (r.accountSfId ? [r.accountSfId] : [])))})`);
-    const accById = new Set(accRows.map((a) => String(a.id)));
-    const accByDomain = new Map(accRows.map((a) => [String(a.domain), String(a.id)]));
-    const accBySf = new Map(accRows.filter((a) => a.sfId).map((a) => [String(a.sfId), String(a.id)]));
-    const resolveAccount = (r: (typeof recs)[number]) =>
-      r.accountId ? (accById.has(r.accountId) ? r.accountId : undefined)
-        : r.accountSfId ? accBySf.get(r.accountSfId)
-        : accByDomain.get(r.accountDomain!);
+    const accountRedirects = body.followMerged && await loadSurvivors(c, "accounts", accRows, accCols);
+    const accounts = new Matches(["sfId", "domain"], accRows, accountRedirects);
+    const originals = recs.map(r => r.accountId ? (accounts.hasId(r.accountId) ? r.accountId : undefined)
+      : r.accountSfId ? accounts.original("sfId", r.accountSfId)?.id : accounts.original("domain", r.accountDomain)?.id);
     if (legacy) {
-      const missing = recs.filter((r) => !resolveAccount(r)).map((r) => r.accountId ?? r.accountDomain);
+      const missing = recs.filter((_, i) => !originals[i]).map((r) => r.accountId ?? r.accountDomain);
       if (missing.length) throw new HttpError(400, `unknown account(s): ${[...new Set(missing)].slice(0, 10).join(", ")}`);
     }
-    const accIdsFor = recs.map(resolveAccount);
+    const accIdsFor = originals.map(id => id && accounts.resolve(id)?.id);
+    const approved = new Set(body.approvalId && body.accountScope && !body.accountScope.unowned
+      ? (await all(c, `SELECT key FROM idempotency WHERE key IN (${inList(accIdsFor.map(id => `approval:${body.approvalId}:${id}`))})`)).map(r => r.key)
+      : []);
     const candIds = recs.flatMap((r, i) => (accIdsFor[i] ? [contactIdFor(accIdsFor[i]!, r), contactIdFor(accIdsFor[i]!, { fullName: r.fullName })] : []));
     // Name-only records (no sfId, email or LinkedIn) can be the same person another
     // source stored with a LinkedIn URL: load same-name contacts in their accounts.
@@ -474,15 +555,17 @@ export async function upsertContacts(ws: Workspace, body: UpsertContactsBody): P
     // Records that can match by account + name: name-only ones, and LinkedIn-only ones
     // (a person another source stored by name, maybe since given an email by a rep).
     const loose = (r: (typeof recs)[number]) => !r.sfId && !r.email;
-    const byNameAccounts = recs.flatMap((r, i) => (loose(r) && accIdsFor[i] ? [accIdsFor[i]!] : []));
+    const byNameAccounts = recs.flatMap((r, i) => (loose(r) && accIdsFor[i] ? [accIdsFor[i]!, originals[i]!] : []));
     const byNameNames = recs.flatMap((r, i) => (loose(r) && accIdsFor[i] ? [r.fullName.toLowerCase()] : []));
-    const existing = await all(c, `SELECT ${CONTACT_ALL}, additionalEmails FROM contacts
+    const existing = await all(c, `SELECT ${CONTACT_ALL} FROM contacts
       WHERE sfId IN (${inList(recs.flatMap((r) => (r.sfId ? [r.sfId] : [])))})
         OR lower(email) IN (${inList(recs.flatMap((r) => (r.email ? [r.email] : [])))})
         OR list_has_any(list_transform(coalesce(additionalEmails, []::VARCHAR[]), x -> lower(x)), [${inList(recs.flatMap((r) => (r.email ? [r.email] : [])))}]::VARCHAR[])
         OR lower(linkedinUrl) IN (${inList(recs.flatMap((r) => (r.linkedinUrl ? [r.linkedinUrl.toLowerCase()] : [])))})
         OR id IN (${inList(candIds)})
         OR (accountId IN (${inList(byNameAccounts)}) AND lower(fullName) IN (${inList(byNameNames)}))`);
+    const redirects = body.followMerged ? await loadSurvivors(c, "contacts", existing, CONTACT_ALL) : new Map<string, string | null>();
+    const idx = new Matches(["sfId", "email", "linkedinUrl"], existing, body.followMerged && redirects);
     // account + lower(name) -> the contacts with that name there; a match needs exactly one.
     const sameName = new Map<string, Set<string>>();
     const nameKeyOf = new Map<string, string>(); // contact id -> its key in sameName
@@ -493,63 +576,84 @@ export async function upsertContacts(ws: Workspace, body: UpsertContactsBody): P
       sameName.set(k, (sameName.get(k) ?? new Set()).add(id));
       nameKeyOf.set(id, k);
     };
-    for (const r of existing) indexName(String(r.id), r.accountId, r.fullName);
+    for (const r of existing) indexName(String(r.id), accounts.resolve(String(r.accountId))?.id ?? r.accountId, r.fullName);
+    const namesAt = (accountId: string, fullName: string) => {
+      const ids = sameName.get(`${accountId}\u0000${fullName.toLowerCase()}`) ?? [];
+      return new Set([...ids].map(id => redirects.get(id) ?? id));
+    };
     /** Among same-name contacts in an account, the one with no identity (no CRM id, email or LinkedIn), lowest id first. */
     const unidentified = (accountId: string, fullName: string): Row | undefined =>
-      [...(sameName.get(`${accountId}\u0000${fullName.toLowerCase()}`) ?? [])]
+      [...namesAt(accountId, fullName)]
         .sort()
         .map((id) => idx.rows.get(id))
         .find((r) => r && !r.sfId && !r.email && !r.linkedinUrl);
-    const idx = new Index(["sfId", "email", "linkedinUrl"]);
-    for (const r of existing) idx.add(toRow(r));
     const preexisting = new Set(idx.rows.keys());
     const confirmed = new Set<string>();
+    const relinked = new Set<string>();
     const touched = new Map<string, Set<string>>();
     const history: HistoryRow[] = [];
     const rejected: Rejected[] = [];
     const landed: string[] = [];
+    const owners: string[] = [];
     let created = 0;
     let merged = 0;
 
     recs.forEach((rec, index) => {
       const reject = (reason: string) => rejected.push({ index, ...(rec.sfId ? { sfId: rec.sfId } : {}), reason });
       const accountId = accIdsFor[index];
+      if (!accountId && originals[index]) return reject(unresolved);
       if (!accountId) return reject(`unknown account: ${rec.accountId ?? rec.accountSfId ?? rec.accountDomain}`);
-      let target: Row | undefined;
-      for (const k of order) {
-        if (k === "sfId" && rec.sfId) target = idx.find("sfId", rec.sfId);
-        else if (k === "email" && rec.email) target = idx.find("email", rec.email);
-        else if (k === "linkedinUrl" && rec.linkedinUrl) target = idx.find("linkedinUrl", rec.linkedinUrl);
-        if (target) break;
+      const owner = accounts.rows.get(accountId)?.ownerId;
+      if (!ownerAdmitted(body.accountScope, owner) && (owner || !approved.has(`approval:${body.approvalId}:${accountId}`))) return reject("Company is unavailable.");
+      const viaAccountId = originals[index] === accountId ? null : originals[index];
+      for (const key of ["sfId", "email", "linkedinUrl"] as const) {
+        const alias = idx.alias(key, rec[key]);
+        if (!alias) continue;
+        const live = idx.resolve(alias.id);
+        if (!live) return reject(unresolved);
+        if (rec.sfId && rec.sfId !== alias.sfId && rec.sfId !== live.sfId && !samePerson(rec.fullName, live)) {
+          return reject(`${key === "email" ? "Email" : "LinkedIn profile"} ${rec[key]} belongs to a merged person with a different name.`);
+        }
       }
+      let original = idx.originalId(order, rec);
+      let target = original ? idx.resolve(original) : undefined;
       // Legacy identity: the computed id (email / linkedin / account+name hash).
       const computedId = contactIdFor(accountId, rec);
-      if (!target && !rec.sfId) target = idx.rows.get(computedId);
+      if (!target && (redirects.get(computedId) === null || (loose(rec) && [...namesAt(accountId, rec.fullName)].some(id => redirects.get(id) === null)))) return reject(unresolved);
+      if (!target && !rec.sfId) { target = idx.resolve(computedId); if (target) original = computedId; }
       // A name-only record's computed id is just account + name: when several people
       // there share the name, it identifies none of them (whichever kept the id), so it
       // goes to the unidentified same-name contact instead (created once, then reused).
-      if (target && target.id === computedId && nameOnly(rec) && (sameName.get(`${accountId}\u0000${rec.fullName.toLowerCase()}`)?.size ?? 0) > 1) {
+      if (target && nameOnly(rec) && namesAt(accountId, rec.fullName).size > 1) {
         target = unidentified(accountId, rec.fullName);
+        original = undefined;
       }
       if (!target && rec.sfId && !rec.email && !rec.linkedinUrl) {
-        const byName = idx.rows.get(computedId);
-        if (byName && !byName.sfId) target = byName;
+        const byName = idx.resolve(computedId);
+        if (byName && redirects.has(computedId) && !samePerson(rec.fullName, byName))
+          return reject(`${rec.fullName} matches a merged person with a different name.`);
+        if (byName && (!byName.sfId || redirects.has(computedId))) { target = byName; original = computedId; }
       }
       // The reverse order: a name-only record for a person another source already
       // stored with a LinkedIn URL (or under another id). Only an unambiguous match.
       if (!target && nameOnly(rec)) {
-        const ids = sameName.get(`${accountId}\u0000${rec.fullName.toLowerCase()}`);
-        if (ids?.size === 1) target = idx.rows.get([...ids][0]);
-        else if (ids && ids.size > 1) target = unidentified(accountId, rec.fullName);
+        const ids = namesAt(accountId, rec.fullName);
+        if (ids.size === 1) target = idx.rows.get([...ids][0]);
+        else if (ids.size > 1) target = unidentified(accountId, rec.fullName);
       }
       // A LinkedIn-identified person already stored by name only (from a source
       // with no profile URL) is the same contact: attach to it, don't fork.
       if (!target && !rec.sfId && !rec.email && rec.linkedinUrl) {
-        const ids = sameName.get(`${accountId}\u0000${rec.fullName.toLowerCase()}`);
-        const byName = ids?.size === 1 ? idx.rows.get([...ids][0]) : undefined;
+        const ids = namesAt(accountId, rec.fullName);
+        const byName = ids.size === 1 ? idx.rows.get([...ids][0]) : undefined;
         // An email a rep found doesn't make it another person; only a different LinkedIn identity does.
         if (byName && !byName.sfId && !byName.linkedinUrl) target = byName;
       }
+      if (!original && target) {
+        const matches = sameName.get(`${accountId}\u0000${rec.fullName.toLowerCase()}`);
+        if (matches && !matches.has(target.id)) original = [...matches].find(id => redirects.get(id) === target!.id);
+      }
+      const absorbed = original !== undefined && original !== target?.id;
       const changed = new Set<string>();
       const set = (row: Row, f: string, v: unknown) => {
         // A contact whose companies are on the ledger takes its account from its primary edge (associations.ts).
@@ -562,18 +666,22 @@ export async function upsertContacts(ws: Workspace, body: UpsertContactsBody): P
         if (f === "sfId" || f === "email" || f === "linkedinUrl") idx.rekey(row, f, old);
       };
       if (target) {
-        if (rec.sfId && target.sfId && target.sfId !== rec.sfId)
+        if (preexisting.has(target.id) && !ownerAdmitted(body.contactScope, target.ownerId)) return reject("Person is unavailable.");
+        if (body.keepExisting) { owners.push(original ?? target.id); landed.push(target.id); return; }
+        if (rec.sfId && target.sfId && target.sfId !== rec.sfId && !absorbed)
           return reject(`contact ${target.id} is already linked to Salesforce id ${target.sfId}`);
-        if (rec.sfId && !target.sfId) {
+        if (rec.sfId && target.sfId !== rec.sfId) {
           const holder = idx.find("sfId", rec.sfId);
           if (holder && holder.id !== target.id) return reject(`Salesforce id ${rec.sfId} is already linked to ${holder.id}`);
-          if (preexisting.has(target.id)) merged++;
         }
         if (rec.email && rec.email !== (typeof target.email === "string" ? target.email.toLowerCase() : null)) {
           const holder = idx.find("email", rec.email);
           if (holder && holder.id !== target.id) return reject(`email ${rec.email} belongs to another contact (${holder.id})`);
         }
-        set(target, "sfId", rec.sfId);
+        if (!absorbed) {
+          if (rec.sfId && !target.sfId && preexisting.has(target.id)) merged++;
+          set(target, "sfId", rec.sfId);
+        }
         // Fill-only never moves an existing contact to another account.
         if (!keep(body.fill, preexisting.has(target.id), target.accountId)) {
           // Domain inference does not stamp accountId. An explicit assignment
@@ -581,6 +689,10 @@ export async function upsertContacts(ws: Workspace, body: UpsertContactsBody): P
           if (target.accountId === accountId && !target.accountLedger && target.fieldUpdatedAt.accountId === undefined) {
             target.fieldUpdatedAt.accountId = now;
             confirmed.add(target.id);
+          }
+          if (!target.accountLedger && target.viaAccountId !== viaAccountId) {
+            target.viaAccountId = viaAccountId;
+            relinked.add(target.id);
           }
           set(target, "accountId", accountId);
         }
@@ -590,18 +702,25 @@ export async function upsertContacts(ws: Workspace, body: UpsertContactsBody): P
           if (holder) return reject(`${k} ${v} already exists (${holder.id}) and matchBy does not allow matching it`);
         }
         let id = computedId;
-        if (idx.rows.has(id)) id = `con_${h(`sf:${rec.sfId ?? `${accountId}:${now}:${index}`}`)}`;
-        target = { id, sfId: rec.sfId ?? null, accountId, fullName: rec.fullName, status: "new", fieldUpdatedAt: {}, version: 0 };
+        if (idx.hasId(id)) id = `con_${h(`sf:${rec.sfId ?? `${accountId}:${now}:${index}`}`)}`;
+        target = { id, sfId: rec.sfId ?? null, accountId, viaAccountId, fullName: rec.fullName, status: "new", fieldUpdatedAt: {}, version: 0 };
         for (const f of ["sfId", "accountId", "fullName"]) if (target[f]) target.fieldUpdatedAt[f] = now;
         idx.add(target);
         changed.add("accountId").add("fullName");
         if (rec.sfId) changed.add("sfId");
         created++;
       }
-      for (const f of CONTACT_FIELDS) if (!keep(body.fill, preexisting.has(target.id), target[f])) set(target, f, rec[f]);
+      for (const f of CONTACT_FIELDS) {
+        if (absorbed && (f === "email" || f === "emailStatus" || f === "linkedinUrl")) continue;
+        // A merged alias stays with its original row for undo.
+        if (f === "linkedinUrl" && idx.alias(f, rec.linkedinUrl)) continue;
+        if ((f === "email" || f === "emailStatus") && idx.alias("email", rec.email)) continue;
+        if (!keep(body.fill, preexisting.has(target.id), target[f])) set(target, f, rec[f]);
+      }
       // Keep the same-name index current within the batch (a renamed or moved row
       // leaves its old key), so matching never depends on record order.
       indexName(target.id, target.accountId, target.fullName);
+      owners.push(original ?? target.id);
       landed.push(target.id);
       if (changed.size) {
         const t = touched.get(target.id) ?? new Set<string>();
@@ -616,6 +735,9 @@ export async function upsertContacts(ws: Workspace, body: UpsertContactsBody): P
     const stage = (rows: Row[]) => JSON.stringify(rows.map((r) => ({ ...r, fieldUpdatedAt: JSON.stringify(r.fieldUpdatedAt) })));
     // Changed rows already carry the stamp. A confirmation alone is metadata:
     // keep the version, field history and change feed untouched.
+    const links = [...relinked].filter(id => !touched.has(id)).map(id => ({ id, via: idx.rows.get(id)!.viaAccountId }));
+    if (links.length) await c.run(`UPDATE contacts SET viaAccountId = l.via, viaTargetId = IF(l.via IS NULL, NULL, accountId) FROM
+      (SELECT unnest(from_json($links, '[{"id":"VARCHAR","via":"VARCHAR"}]'), recursive := true)) l WHERE contacts.id = l.id`, { links: JSON.stringify(links) });
     const stamps = [...confirmed].filter(id => !touched.has(id));
     if (stamps.length) {
       await c.run(`UPDATE contacts SET fieldUpdatedAt = json_merge_patch(coalesce(fieldUpdatedAt, '{}'::JSON), json_object('accountId', $now))
@@ -623,15 +745,15 @@ export async function upsertContacts(ws: Workspace, body: UpsertContactsBody): P
     }
     if (updRows.length) {
       await c.run(`CREATE OR REPLACE TEMP TABLE stage_contacts AS SELECT * FROM (SELECT unnest(from_json($j, '[${CONTACT_SHAPE}]'), recursive := true))`, { j: stage(updRows) });
-      await c.run(`UPDATE contacts SET sfId = s.sfId, accountId = s.accountId, fullName = s.fullName, title = s.title, email = s.email,
+      await c.run(`UPDATE contacts SET sfId = s.sfId, accountId = s.accountId, viaAccountId = s.viaAccountId, viaTargetId = IF(s.viaAccountId IS NULL, NULL, s.accountId), fullName = s.fullName, title = s.title, email = s.email,
           emailStatus = s.emailStatus, linkedinUrl = s.linkedinUrl, status = s.status, fieldUpdatedAt = s.fieldUpdatedAt::JSON,
           source = $src, updatedAt = $now, version = contacts.version + 1
         FROM stage_contacts s WHERE contacts.id = s.id`, { src: body.source, now });
       await c.run(`DROP TABLE stage_contacts`);
     }
     if (newRows.length) {
-      await c.run(`INSERT INTO contacts (id, sfId, accountId, fullName, title, email, emailStatus, linkedinUrl, status, source, updatedAt, version, fieldUpdatedAt)
-        SELECT id, sfId, accountId, fullName, title, email, emailStatus, linkedinUrl, coalesce(status, 'new'), $src, $now, 1, fieldUpdatedAt::JSON
+      await c.run(`INSERT INTO contacts (id, sfId, accountId, viaAccountId, viaTargetId, fullName, title, email, emailStatus, linkedinUrl, status, source, updatedAt, version, fieldUpdatedAt)
+        SELECT id, sfId, accountId, viaAccountId, IF(viaAccountId IS NULL, NULL, accountId), fullName, title, email, emailStatus, linkedinUrl, coalesce(status, 'new'), $src, $now, 1, fieldUpdatedAt::JSON
         FROM (SELECT unnest(from_json($j, '[${CONTACT_SHAPE}]'), recursive := true))`, { j: stage(newRows), src: body.source, now });
     }
     await writeHistory(c, history, body.source, body.source, now);
@@ -648,7 +770,8 @@ export async function upsertContacts(ws: Workspace, body: UpsertContactsBody): P
     const buyerChanged = touchedIds.filter((id) => !preexisting.has(id) || touched.get(id)!.has("title") || touched.get(id)!.has("accountId"));
     await refitAccountsOfContacts(c, buyerChanged,
       buyerChanged.filter((id) => touched.get(id)!.has("accountId")).map((id) => accountBefore.get(id) ?? ""));
-    const result: UpsertResult = { upserted: ids.length, ids, created, merged, rejected };
+    const result: UpsertResult = { upserted: ids.length, ids, landed, created, merged, rejected,
+      ...(owners.some((id, i) => id !== landed[i]) ? { originals: owners } : {}) };
     await saveResult(c, key, result);
     return result;
   });

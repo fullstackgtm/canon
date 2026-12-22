@@ -23,9 +23,10 @@ import { associationDef, associationObjectDef, DEAL_ROLES, DEAL_SINGLE_ROLES, ed
 import { save, type ObjectStore, type SaveCommand, type SaveContext } from "./write.ts";
 
 /** An edge's index row: the edge, its stream, and when the stream was created (the order a record's edges are listed in). */
-export type EdgeRow = Edge & { streamId: string; createdAt: number };
+export type EdgeRow = Edge & { originalToId?: string; streamId: string; createdAt: number };
 
 export interface EdgeStore extends ObjectStore {
+  companyOf?(orgId: string, id: string): Promise<string>;
   /** The edge stream for (association, from, to), active or removed. */
   findEdge(orgId: string, association: AssociationName, fromId: string, toId: string): Promise<EdgeRow | null>;
   /** Edges out of a record, active or removed, oldest first, at most `limit`. */
@@ -135,7 +136,7 @@ export type EdgeResult = { status: "applied" | "unchanged" } | { status: "invali
 
 /**
  * Apply one command. `seed` is the company the register lists for the contact
- * (its `accountId`), read just before: when the contact has no edges yet, it
+ * (its `viaAccountId ?? accountId`), read just before: when the contact has no edges yet, it
  * becomes the contact's first, primary edge before the command runs, as an
  * import from the register row.
  *
@@ -146,6 +147,11 @@ export async function applyEdgeCommand(store: EdgeStore, ctx: EdgeContext, cmd: 
   const w = new EdgeWriter(store, ctx);
   if ("fromId" in cmd && cmd.op !== "keepOnly" && (cmd.fromId === "" || cmd.toId === "")) return { status: "invalid", message: "Name a contact and a company" };
   if (seed && "fromId" in cmd && cmd.op !== "keepOnly") await w.seedContactAccount(cmd.fromId, seed);
+  if (store.companyOf) {
+    const company = (id: string) => store.companyOf!(ctx.orgId, id);
+    if ("toId" in cmd) cmd = { ...cmd, toId: await company(cmd.toId) };
+    else if (cmd.op === "keepOnly" && cmd.association === CONTACT_ACCOUNT) cmd = { ...cmd, toIds: await Promise.all(cmd.toIds.map(company)) };
+  }
   return ctx.actor.kind === "integration" ? w.crm(cmd) : w.canon(cmd);
 }
 
@@ -173,8 +179,8 @@ export type RepointInput = {
 export const MERGE_EDGES_MAX = 600;
 
 /**
- * Give a merge's survivor the edges of the records merged into it (CP15a). For companies: each contact at a
- * loser is at the survivor too, and primary there when the loser was its primary; the loser's parent becomes
+ * A person's company edge stays on its original company. Reads follow that company's merges, so undo
+ * needs no compensating edges and cannot reverse later edits. The loser's parent becomes
  * the survivor's when it has none; the loser's child companies move under the survivor. For people: each of
  * the loser's companies is the survivor's too, primary only when the survivor has none. Activities about a
  * loser are about the survivor too. A loser's own edges stay: reads hide edges whose other end is deleted,
@@ -228,7 +234,7 @@ const applied: EdgeResult = { status: "applied" };
  * when the range was cut at its cap, so the edge must be looked up.
  */
 const known = (all: readonly EdgeRow[], toId: string): EdgeRow | null | undefined =>
-  all.find((e) => e.toId === toId) ?? (all.length < EDGES_PER_RECORD_MAX ? null : undefined);
+  all.find((e) => (e.originalToId ?? e.toId) === toId) ?? (all.length < EDGES_PER_RECORD_MAX ? null : undefined);
 const unchanged: EdgeResult = { status: "unchanged" };
 
 class EdgeWriter {
@@ -327,17 +333,6 @@ class EdgeWriter {
     const s = m.survivorId;
     if (m.object === "account") {
       for (const loser of m.loserIds) {
-        // People: each contact at a loser is at the survivor too, primary there when the loser was its primary.
-        for (const e of this.active(await this.store.edgesTo(this.ctx.orgId, CONTACT_ACCOUNT, loser, EDGES_PER_RECORD_MAX))) {
-          const theirs = this.active(await this.store.edgesFrom(this.ctx.orgId, CONTACT_ACCOUNT, e.fromId, EDGES_PER_RECORD_MAX));
-          const atSurvivor = theirs.find((x) => x.toId === s);
-          if (e.primary) await this.setPrimaryFlag(e, false);
-          if (atSurvivor) {
-            if (e.primary && !atSurvivor.primary) await this.setPrimaryFlag(atSurvivor, true);
-          } else {
-            await this.ensure(CONTACT_ACCOUNT, e.fromId, s, e.primary);
-          }
-        }
         // The loser's parent becomes the survivor's, when the survivor has none and it would not loop.
         const parent = this.active(await this.store.edgesFrom(this.ctx.orgId, ACCOUNT_PARENT, loser, EDGES_PER_RECORD_MAX))[0];
         const survivorParent = this.active(await this.store.edgesFrom(this.ctx.orgId, ACCOUNT_PARENT, s, EDGES_PER_RECORD_MAX))[0];
@@ -358,7 +353,7 @@ class EdgeWriter {
           const ours = this.active(await this.store.edgesFrom(this.ctx.orgId, CONTACT_ACCOUNT, s, EDGES_PER_RECORD_MAX));
           if (ours.some((x) => x.toId === e.toId)) continue;
           if (ours.length >= EDGES_PER_RECORD_MAX) break;
-          await this.ensure(CONTACT_ACCOUNT, s, e.toId, e.primary && !ours.some((x) => x.primary));
+          await this.ensure(CONTACT_ACCOUNT, s, e.originalToId ?? e.toId, e.primary && !ours.some((x) => x.primary));
         }
         // Deal roles: the survivor takes the loser's role on each deal it is not on yet. The loser's edge stays,
         // hidden while it is merged, so a single role (one economic buyer) is never held twice where anyone reads it.
@@ -419,7 +414,7 @@ class EdgeWriter {
   async link(contactId: string, accountId: string, primary: boolean, all?: EdgeRow[]): Promise<EdgeResult> {
     all ??= await this.store.edgesFrom(this.ctx.orgId, CONTACT_ACCOUNT, contactId, EDGES_PER_RECORD_MAX);
     const edges = this.active(all);
-    const current = edges.find((e) => e.toId === accountId);
+    const current = edges.find((e) => e.toId === accountId && e.primary) ?? edges.find((e) => e.toId === accountId);
     if (current) return primary ? this.choosePrimary(edges, current) : this.result();
     if (edges.length >= EDGES_PER_RECORD_MAX) return { status: "invalid", message: `A contact can have at most ${EDGES_PER_RECORD_MAX} companies` };
     const makePrimary = primary || !edges.some((e) => e.primary);
@@ -431,13 +426,19 @@ class EdgeWriter {
 
   async unlink(contactId: string, accountId: string): Promise<EdgeResult> {
     const edges = this.active(await this.store.edgesFrom(this.ctx.orgId, CONTACT_ACCOUNT, contactId, EDGES_PER_RECORD_MAX));
-    const current = edges.find((e) => e.toId === accountId);
-    if (!current) return this.result();
-    // A removed edge keeps no primary flag, so re-adding it later decides afresh.
-    await this.setPrimaryFlag(current, false);
-    await this.write({ op: "delete", streamId: current.streamId });
-    const rest = edges.filter((e) => e !== current);
-    if (current.primary && rest.length && !rest.some((e) => e.primary)) {
+    const removed = new Set<EdgeRow>();
+    for (const e of edges) {
+      if (e.toId !== accountId) continue;
+      if (this.ctx.actor.kind === "integration") {
+        const owner = await this.linkOwner(e);
+        if (owner?.by !== "crm" || owner.provider !== this.provider) continue;
+      }
+      await this.setPrimaryFlag(e, false);
+      await this.write({ op: "delete", streamId: e.streamId });
+      removed.add(e);
+    }
+    const rest = edges.filter(e => !removed.has(e));
+    if (removed.size && rest.length && !rest.some((e) => e.primary)) {
       const oldest = [...rest].sort((a, b) => a.createdAt - b.createdAt)[0];
       await this.setPrimaryFlag(oldest, true);
     }
@@ -446,7 +447,7 @@ class EdgeWriter {
 
   async makePrimary(contactId: string, accountId: string): Promise<EdgeResult> {
     const edges = this.active(await this.store.edgesFrom(this.ctx.orgId, CONTACT_ACCOUNT, contactId, EDGES_PER_RECORD_MAX));
-    const target = edges.find((e) => e.toId === accountId);
+    const target = edges.find((e) => e.toId === accountId && e.primary) ?? edges.find((e) => e.toId === accountId);
     if (!target) return { status: "invalid", message: "That company is not linked to this contact" };
     return this.choosePrimary(edges, target);
   }
@@ -510,7 +511,7 @@ class EdgeWriter {
     switch (cmd.op) {
       case "link": return this.crmLink(cmd.fromId, cmd.toId, cmd.primary === true);
       case "makePrimary": return this.crmLink(cmd.fromId, cmd.toId, true);
-      case "unlink": return (await this.crmOwns(CONTACT_ACCOUNT, cmd.fromId, cmd.toId)) ? this.unlink(cmd.fromId, cmd.toId) : this.result();
+      case "unlink": return this.unlink(cmd.fromId, cmd.toId);
       case "setParent": return (await this.parentRefusal(cmd.accountId, cmd.parentId)) ?? this.crmSetParent(cmd.accountId, cmd.parentId);
       case "setRole": return this.crmSetRole(cmd.dealId, cmd.contactId, cmd.role);
       case "removeFromDeal": return (await this.crmOwns(DEAL_CONTACT, cmd.dealId, cmd.contactId)) ? this.removeFromDeal(cmd.dealId, cmd.contactId) : this.result();
@@ -593,7 +594,7 @@ class EdgeWriter {
     const edges = this.active(all);
     const at = this.claim({ association: CONTACT_ACCOUNT, fromId: contactId, toId: accountId });
     if (!edges.some((e) => e.toId === accountId)) {
-      const removed = await this.edgeIn(all, CONTACT_ACCOUNT, contactId, accountId);
+      const removed = all.find(e => e.toId === accountId) ?? await this.edgeIn(all, CONTACT_ACCOUNT, contactId, accountId);
       if (removed && (await this.linkOwner(removed))?.by === "canon") {
         await this.disagree(at);
         return this.result();
@@ -663,7 +664,9 @@ class EdgeWriter {
     if (CLAIMED.has(association)) {
       const store = this.disagreementStore();
       for (const k of await store.of(this.ctx.orgId, fromId)) {
-        if (k.association === association && k.provider === this.provider && k.toId !== null && !keep.includes(k.toId)) await store.remove(this.ctx.orgId, k.id);
+        if (k.association !== association || k.provider !== this.provider || k.toId === null) continue;
+        const id = association === CONTACT_ACCOUNT && this.store.companyOf ? await this.store.companyOf(this.ctx.orgId, k.toId) : k.toId;
+        if (!keep.includes(id)) await store.remove(this.ctx.orgId, k.id);
       }
     }
     return this.result();

@@ -26,6 +26,7 @@
 import { createHash } from "node:crypto";
 import { fold, type FoldState, type LedgerEntry } from "./core/objects/fold.ts";
 import { ASSOCIATION_OBJECT, indexObjectDef, plainObjectDef, type ObjectDef, type ResolvedObjectDef } from "./core/objects/registry.ts";
+import { settleMergedLinks } from "./survivors.ts";
 import { collectContact, flushPendingAssociations, hasPendingAssociations, queueAssociationBuild, queueContacts } from "./associations.ts";
 import type { DuckDBAppender, DuckDBConnection } from "@duckdb/node-api";
 import { all, lit } from "./db.ts";
@@ -392,10 +393,18 @@ export class Projector {
           console.warn(JSON.stringify({ msg: "association reconciliation deferred for incomplete shard snapshot", ws, through, heads: current.heads }));
           return;
         }
-        for (;;) {
+        let after = "";
+        do {
           this.checkStopping(ws);
-          if (!await w.write((c) => flushPendingAssociations(c, association), "exclusive")) break;
+          after = await w.write((c) => flushPendingAssociations(c, association, after), "exclusive");
+        } while (after);
+        // The extra shards pulled above can themselves include a company merge.
+        let moved = 0;
+        while (await w.read(async c => (await all(c, "SELECT 1 FROM pending_merge_links LIMIT 1")).length > 0)) {
+          this.checkStopping(ws);
+          moved += await w.write(settleMergedLinks, "exclusive");
         }
+        if (moved) console.info(JSON.stringify({ msg: "settled merged company links", ws, moved }));
       }
       this.projected.set(ws, { through, defs });
     }, true);

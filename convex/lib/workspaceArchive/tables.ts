@@ -238,6 +238,7 @@ export const ARCHIVE_TABLES = {
   compPlanAnalysis: data("by_orgId"),
   cliRuns: local("the CLI run timeline"),
   // The Home health trend's history; a new deployment cannot recapture past readings.
+  healthChecks: local("pending checks and their deployment-local scheduler jobs"),
   healthSnapshots: data("by_orgId_at"),
   // Not a CRM mirror: the hygiene audit's findings, whose planned and dismissed states are people's decisions.
   crmOpportunities: data("by_orgId_rule"),

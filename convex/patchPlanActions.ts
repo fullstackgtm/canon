@@ -3,6 +3,7 @@
 import { ConvexError, v } from "convex/values";
 import { action } from "./_generated/server";
 import { internal } from "./_generated/api";
+import { appliedTally } from "./lib/applyThroughPackage";
 import { applyDecision, requiredString } from "./lib/patchPlanGuards";
 import { MODULE_RECORDS } from "../modules/kernel/proposals.ts";
 
@@ -18,9 +19,8 @@ export const apply = action({
     // approvalRequirement flag — a provider mutation never happens from a
     // draft.
     const decision = applyDecision(plan);
-    if (decision.kind === "already_applied") {
-      return { patchPlanId: args.patchPlanId, status: "applied", alreadyApplied: true };
-    }
+    const already = ({ plan, operations: rows }: Pick<typeof context, "plan" | "operations">) => ({ patchPlanId: args.patchPlanId, status: "applied", alreadyApplied: true, providerResult: appliedTally(rows ?? [], plan.approvedOperationIds ?? []) });
+    if (decision.kind === "already_applied") return already(context);
     if (decision.kind === "blocked") {
       throw new ConvexError(decision.reason);
     }
@@ -29,7 +29,8 @@ export const apply = action({
     // Convex mutations serialize competing claims, so only one online replica
     // enters connector capability checks and the provider write path.
     const claim = await ctx.runMutation(internal.patchPlans.claimHostedApply, { patchPlanId: args.patchPlanId });
-    if (claim.alreadyApplied) return { patchPlanId: args.patchPlanId, status: "applied", alreadyApplied: true };
+    // Another request applied it since the read above, so its rows and the approval they ran under are read again.
+    if (claim.alreadyApplied) return already(await ctx.runQuery(internal.patchPlans.getApplyContextInternal, { patchPlanId: args.patchPlanId }));
     if (!claim.claimId) throw new ConvexError("Unable to claim patch plan apply.");
 
     const { valueOverrides } = claim;

@@ -22,7 +22,7 @@ export { accountIdFor, normDomain, upsertAccounts, upsertContacts } from "./upse
 
 const ACCOUNT_COLS = `id, sfId, domain, name, industry, employees, country, linkedinUrl, fit, status, ownerId, segmentIds, source, updatedAt, version, fieldUpdatedAt,
   revenue, revenueSource, revenueConfidence, traits, stream, ledgerVersion, phone, city, description, annualRevenue, icpIds`;
-const CONTACT_COLS = `id, sfId, accountId, fullName, title, email, emailStatus, linkedinUrl, status, source, updatedAt, version, fieldUpdatedAt,
+const CONTACT_COLS = `id, sfId, accountId, IF(accountId = viaTargetId, viaAccountId, NULL) AS viaAccountId, fullName, title, email, emailStatus, linkedinUrl, status, source, updatedAt, version, fieldUpdatedAt,
   stream, ledgerVersion, phone, ownerId, lifecycleStage, leadStatus`;
 
 function toAccount(r: Record<string, unknown>): AccountRow {
@@ -297,6 +297,7 @@ export async function edit(ws: Workspace, body: EditBody): Promise<EditResult> {
     if (prior) return prior;
     const cur = await one(c, `SELECT * FROM ${table} WHERE id = $id LIMIT 1`, { id: body.id });
     if (!cur) throw new HttpError(404, `${body.object} not found`);
+    if (cur.mergedInto != null) throw new HttpError(409, "This record was merged. Edit the surviving record.");
     // A record on the ledger takes these fields only from the projector's write-back (register.ts): Convex writes them to the ledger.
     const owned = cur.stream ? fields.filter((f) => LEDGER_OWNED[body.object].has(f)) : [];
     if (owned.length) throw new HttpError(409, `${owned.join(", ")} of ${body.object} ${body.id} belong to its ledger record; edit them through Canon`);
@@ -341,8 +342,8 @@ export async function annotate(ws: Workspace, body: AnnotateAccountsBody): Promi
     let updated = 0;
     for (const rec of body.records) {
       const cur = rec.id
-        ? await one(c, `SELECT id, revenueSource, traits FROM accounts WHERE id = $id LIMIT 1`, { id: rec.id })
-        : await one(c, `SELECT id, revenueSource, traits FROM accounts WHERE domain = $d LIMIT 1`, { d: normDomain(rec.domain!) });
+        ? await one(c, `SELECT id, revenueSource, traits FROM accounts WHERE id = $id AND mergedInto IS NULL LIMIT 1`, { id: rec.id })
+        : await one(c, `SELECT id, revenueSource, traits FROM accounts WHERE domain = $d AND mergedInto IS NULL LIMIT 1`, { d: normDomain(rec.domain!) });
       if (!cur) {
         missing.push((rec.id ?? rec.domain)!);
         continue;

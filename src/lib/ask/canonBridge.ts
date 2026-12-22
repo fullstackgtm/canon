@@ -19,17 +19,19 @@ import { z } from "zod/v4";
 import type { AskTool } from "../../../convex/lib/ask/askLoop.ts";
 import { approvalArgsJson } from "../../../convex/lib/mcpApproval.ts";
 import { retiredToolAnswer } from "../../../convex/lib/objects/retiredTools.ts";
-import { outcomeError, rowsApplied } from "../../app/mcp/_outcome.ts";
-import { actionOf, toolErrorMessage, toolResultText, toolResultValue, toolRequiresApproval, type CanonTool, type ToolRisk } from "../../app/mcp/_canonTools.ts";
+import { actionOf, answerOf, toolErrorMessage, toolRequiresApproval, type CanonTool, type Outcome, type ToolRisk } from "../../app/mcp/_canonTools.ts";
 
 /** A dangerous call the model made, held in mcpApprovals until the person decides. */
 export type PendingCall = { id: string; tool: string; action?: string; args: Record<string, unknown> };
 /**
  * A call that ran this turn and was not a read: the next turn is told about it, so an approval can't repeat it. `error`
- * alone: it was refused and changed nothing. With `unknown`: it threw, so whether it applied is not known.
+ * alone: it never started. With `unknown`: it threw, or its function answered a refusal, and either may come after a write.
  */
 export type Change = { tool: string; action?: string; error?: string; unknown?: true };
 
+/** A runner's refusal before the tool started (no access, out of budget): nothing ran, so nothing can have changed. */
+export class NotRun extends Error {}
+/** Runs the tool, or throws NotRun when it never started. */
 export type CanonRunner = (tool: CanonTool, args: Record<string, unknown>) => Promise<unknown>;
 /** mcpApprovals.hold as the route's agent connection: the pending id, or null when the workspace policy needs no approval. */
 export type CanonHolder = (call: { tool: string; action?: string; args: Record<string, unknown>; argsHash: string }) => Promise<string | null>;
@@ -85,11 +87,12 @@ function find(tools: readonly CanonTool[], name: unknown): CanonTool {
   return tool;
 }
 
-/** Run a call, as /mcp would answer it. Errors carry /mcp's explanation (toolErrorMessage). */
-async function runCall(tool: CanonTool, args: Record<string, unknown>, run: CanonRunner): Promise<unknown> {
+/** Run a call, as /mcp would answer it; `notRun` when it never started. Errors carry /mcp's explanation (toolErrorMessage). */
+async function runCall(tool: CanonTool, args: Record<string, unknown>, run: CanonRunner): Promise<Outcome & { notRun?: true }> {
   try {
-    return toolResultValue(tool, args, await run(tool, args));
+    return answerOf(tool, args, await run(tool, args));
   } catch (error) {
+    if (error instanceof NotRun) return { value: { refused: error.message }, refused: error.message, notRun: true };
     throw new Error(toolErrorMessage(tool, args, error));
   }
 }
@@ -136,12 +139,11 @@ export function canonBridge(tools: readonly CanonTool[], deps: { run: CanonRunne
       }
       // A change made after a call that waits would run ahead of it: the person decides the held calls first.
       if (waiting && risk !== "read") return { error: "Calls are waiting for the user's approval, so nothing else changes this turn. Answer now." };
-      if (risk === "read") return runCall(tool, args, deps.run);
+      if (risk === "read") return (await runCall(tool, args, deps.run)).value;
       try {
-        const result = await runCall(tool, args, deps.run);
-        const refused = outcomeError(result, actionOf(tool, args));
-        changes.push({ tool: tool.name, ...(action ? { action } : {}), ...(refused ? { error: refused.slice(0, 200) } : {}) });
-        return result;
+        const { value, refused, notRun } = await runCall(tool, args, deps.run);
+        changes.push({ tool: tool.name, ...(action ? { action } : {}), ...(refused ? { error: refused.slice(0, 200), ...(notRun ? {} : { unknown: true as const }) } : {}) });
+        return value;
       } catch (error) {
         // A write that threw may still have committed (a merge writes, then waits for the projector): say so.
         changes.push({ tool: tool.name, ...(action ? { action } : {}), unknown: true, error: (error instanceof Error ? error.message : String(error)).slice(0, 200) });
@@ -161,8 +163,8 @@ export type ClaimedCall = { tool: string; action?: string; args: unknown; argsHa
  * request finds it spent). The stored arguments must still match their hash and the tool's schema; `ready` is asked
  * again just before the call. Every outcome after the claim is returned, never thrown, and recorded with `finish` as
  * /mcp's canon_approvals does: the approval is spent either way, and the person must see whether it applied. `failed`
- * means nothing ran or the call answered a refusal; `unknown` means the call threw after it started, and a write may
- * have committed before the error (a merge writes, then waits for the projector).
+ * means the call never started. `unknown` means a write may have committed first: the call threw after it started (a
+ * merge writes, then waits for the projector), or its function answered a refusal, which doesn't rule that out.
  */
 export async function runHeld(
   tools: readonly CanonTool[],
@@ -187,11 +189,10 @@ export async function runHeld(
     return { ...named, status: "failed", error: message.slice(0, 2000) };
   }
   try {
-    const result = await runCall(tool, args, deps.run);
-    await deps.finish(toolResultText(tool, args, result)).catch(() => {});
-    const refused = outcomeError(result, actionOf(tool, args));
-    // A plan that failed after some rows applied did change something, so the person is told to check, not that it didn't apply.
-    return refused ? { ...named, status: rowsApplied(result) > 0 ? "unknown" : "failed", result, error: refused } : { ...named, status: "ran", result };
+    const { value: result, refused, notRun } = await runCall(tool, args, deps.run);
+    await deps.finish(JSON.stringify(result, null, 2)).catch(() => {});
+    // Unless the call never started, the person is told to check, not that it didn't apply.
+    return refused ? { ...named, status: notRun ? "failed" : "unknown", result, error: refused } : { ...named, status: "ran", result };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     await deps.finish(`Execution failed: ${message}`).catch(() => {});

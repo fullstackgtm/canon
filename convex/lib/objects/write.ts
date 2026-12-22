@@ -101,6 +101,7 @@ export type SaveContext = {
    * The person who ran an agent-class source (a work-email lookup) and accepts
    * its values as they land: its assert is accepted, not proposed.
    */
+  personal?: boolean;
   acceptedBy?: Decider;
   /** For a CRM's write: the field groups (by lead field) it always wins, which a person's value never holds against (lib/canon/personHold.ts). */
   crmFollows?: (group: string) => boolean;
@@ -133,7 +134,7 @@ export type SaveCommand =
    * (`unmerge`); the survivor records the records it took in (`absorb`) and, on undo, its fields as they were before (`revert`).
    */
   | { op: "merge"; streamId: string; into: string; expectedVersion?: number }
-  | { op: "unmerge"; streamId: string; expectedVersion?: number }
+  | { op: "unmerge"; streamId: string; priorClaims?: string[]; expectedVersion?: number }
   | { op: "absorb"; streamId: string; mergeId: string; from: readonly MergedRecord[]; expectedVersion?: number }
   | { op: "revert"; streamId: string; mergeId: string; fields: readonly RevertedField[]; expectedVersion?: number };
 
@@ -170,7 +171,7 @@ export async function save(store: ObjectStore, ctx: SaveContext, cmd: SaveComman
     const gated = coerceAndGate(ctx, cmd.values, "update", cmd.validFrom, cmd.validFromOf);
     if (!Array.isArray(gated)) return gated;
     carried = new Map(gated.map((a) => [a.fieldId, a.value]));
-    assertions = await dropAliases(store, ctx, gated, cmd.streamId);
+    assertions = ctx.personal ? gated : await dropAliases(store, ctx, gated, cmd.streamId);
   }
 
   const hot = await store.getHotRow(cmd.streamId);
@@ -188,6 +189,8 @@ export async function save(store: ObjectStore, ctx: SaveContext, cmd: SaveComman
     if (cmd.op === "unmerge") {
       if (status === "active") return unchanged;
       if (status !== "merged") return invalid("streamId", `${ctx.def.label} is ${status}`);
+      const conflict = await undoConflict(store, ctx, state, state.lifecycle.into, cmd.priorClaims);
+      if (conflict) return conflict;
       return append(store, ctx, state, { kind: "lifecycle", op: "restore" }, true, cmd.streamId);
     }
     if (status !== "active") return invalid("streamId", `${ctx.def.label} is ${status}`);
@@ -348,7 +351,7 @@ const claimKey = (def: ResolvedObjectDef, fieldId: string, value: FieldValue) =>
 const itemsOf = (value: FieldValue | undefined): FieldValue[] => (value === null || value === undefined ? [] : Array.isArray(value) ? [...value] : [value]);
 
 /** What a claim check reads: claims and identities, and the holder's name when the store knows it. */
-type ClaimReader = Pick<ObjectStore, "findByExternalId"> & Partial<Pick<ObjectStore, "labelOf">>;
+type ClaimReader = Pick<ObjectStore, "findByExternalId" | "survivorOf"> & Partial<Pick<ObjectStore, "labelOf">>;
 
 async function uniqueConflicts(store: ClaimReader, ctx: Pick<SaveContext, "orgId" | "def">, assertions: readonly Assertion[], streamId: string | null): Promise<SaveResult | null> {
   for (const a of assertions) {
@@ -370,22 +373,21 @@ async function uniqueConflicts(store: ClaimReader, ctx: Pick<SaveContext, "orgId
  * would make two people one. The same record reached from its CRM row and its
  * TAM twin is one entity, so it never conflicts with itself.
  */
-async function heldElsewhere(store: Pick<ObjectStore, "findByExternalId">, ctx: Pick<SaveContext, "orgId" | "def">, fieldId: Assertion["fieldId"], value: FieldValue, streamId: string | null): Promise<string | null> {
+async function heldElsewhere(store: ClaimReader, ctx: Pick<SaveContext, "orgId" | "def">, fieldId: Assertion["fieldId"], value: FieldValue, streamId: string | null): Promise<string | null> {
   const claim = await store.findByExternalId(ctx.orgId, uniqueProvider(ctx.def, fieldId), claimKey(ctx.def, fieldId, value));
-  if (claim !== null && claim !== streamId) return claim;
+  if (claim !== null && claim !== streamId && !(streamId && await mergedInto(store, claim, streamId))) return claim;
   const identity = uniqueValueIdentity(ctx.def.apiName, fieldId, value);
   const named = identity && (await store.findByExternalId(ctx.orgId, identity.provider, identity.externalId));
-  return named && named !== streamId ? named : null;
+  return named && named !== streamId && !(streamId && await mergedInto(store, named, streamId)) ? named : null;
 }
-
-/** How many merges deep a record's survivor is looked for: a chain of merges is short. */
-const MERGE_DEPTH_MAX = 8;
 
 /** Whether `from` was merged into `to`, directly or through records merged in turn (canonEntities.mergedInto). */
 export async function mergedInto(store: Pick<ObjectStore, "survivorOf">, from: string, to: string): Promise<boolean> {
   if (!store.survivorOf) return false;
   let current = from;
-  for (let depth = 0; depth < MERGE_DEPTH_MAX; depth++) {
+  const seen = new Set<string>();
+  while (!seen.has(current)) {
+    seen.add(current);
     const next = await store.survivorOf(current);
     if (next === null) return false;
     if (next === to) return true;
@@ -421,7 +423,8 @@ async function dropAliases(store: Pick<ObjectStore, "findByExternalId" | "surviv
     for (const item of a.value as readonly string[]) if (!(await isAlias(a.fieldId, item))) kept.push(item);
     if (kept.length) out.push(kept.length === a.value.length ? a : { ...a, value: kept });
   }
-  return out;
+  return ctx.def.apiName === "contact" && assertions.some(a => a.fieldId === "email") && !out.some(a => a.fieldId === "email")
+    ? out.filter(a => a.fieldId !== "emailStatus") : out;
 }
 
 const takenValue = async (store: Partial<Pick<ObjectStore, "labelOf">>, def: ResolvedObjectDef, fieldId: Assertion["fieldId"], value: FieldValue, holder: string): Promise<SaveResult> => {
@@ -576,6 +579,34 @@ function claimedValues(def: ResolvedObjectDef, row: ProjectedRow | null): Map<st
   return out;
 }
 
+export function uniqueKeys(def: ResolvedObjectDef, row: ProjectedRow): string[] {
+  return [...claimedValues(def, row)].flatMap(([provider, values]) => [...values.keys()].map(key => JSON.stringify([provider, key])));
+}
+
+/** Undo reads only the hot rows. Older snapshots predate the permission to take an alias. */
+async function undoConflict(store: ObjectStore, ctx: SaveContext, loser: FoldState, into: string, priorClaims?: string[]) {
+  const survivor = await store.getHotRow(into) ?? await foldStream(store, into);
+  if (!survivor) return invalid("streamId", "The surviving record is missing");
+  const restoring = claimedValues(ctx.def, project(ctx.def, loser));
+  const before = new Set(priorClaims);
+  const row = project(ctx.def, survivor);
+  for (const [provider, values] of claimedValues(ctx.def, row)) {
+    for (const [key, { fieldId }] of values) {
+      const field = ctx.def.byFieldId.get(fieldId)!;
+      if (field.archivedAt !== undefined || field.hidden || field.system || field.apiName === "domain") continue;
+      const owner = await store.findByExternalId(ctx.orgId, provider, key);
+      if (!restoring.get(provider)?.has(key) && owner !== loser.streamId && !(owner && await mergedInto(store, owner, loser.streamId))) continue;
+      if (!priorClaims && loser.lifecycle.status === "merged") {
+        const winner = survivor.fields[fieldId]?.candidates.find(c => c.factId === row.meta[fieldId]?.factId);
+        if (!winner || winner.observedAt <= loser.lifecycle.at) continue;
+      }
+      if (!before.has(JSON.stringify([provider, key])))
+        return invalid(field.apiName, `Change ${field.label} on the surviving record before you undo this merge.`);
+    }
+  }
+  return null;
+}
+
 /**
  * Move each unique field's claims from the values the record showed to the
  * values it shows now. A value is claimed once. A value that is also an
@@ -600,13 +631,14 @@ async function syncUniqueClaims(store: ObjectStore, ctx: Pick<SaveContext, "orgI
       // A history converted whole (appendHistory) can show a value another record holds; its claim and identity stay with that record.
       const holder = await store.findByExternalId(ctx.orgId, provider, key);
       if (holder !== null && holder !== streamId) {
+        if (await mergedInto(store, holder, streamId)) continue;
         console.warn(`${ctx.def.apiName} ${streamId}: ${apiName} ${JSON.stringify(value)} is claimed by ${holder}; not claimed twice`);
         continue;
       }
       if (holder === null) await store.addExternalId(ctx.orgId, streamId, provider, key);
       const identity = uniqueValueIdentity(ctx.def.apiName, fieldId, value);
       const named = identity && (await store.findByExternalId(ctx.orgId, identity.provider, identity.externalId));
-      if (!identity || named === streamId) continue;
+      if (!identity || named === streamId || (named && await mergedInto(store, named, streamId))) continue;
       if (named) {
         console.warn(`${ctx.def.apiName} ${streamId}: ${apiName} ${JSON.stringify(value)} named ${named}; its converted history takes that identity`);
         await store.removeExternalId(ctx.orgId, named, identity.provider, identity.externalId);

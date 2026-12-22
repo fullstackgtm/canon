@@ -78,6 +78,7 @@ export type AccountRow = z.infer<typeof AccountRow>;
 export const ContactRow = z.object({
   id: z.string(),
   accountId: z.string(),
+  viaAccountId: z.string().optional(),
   fullName: z.string(),
   title: z.string().optional(),
   email: z.string().optional(),
@@ -207,21 +208,30 @@ export const UpsertAccountsRequest = z.object({
   records: z.array(AccountInput),
   source: z.string(),
   idempotencyKey: z.string(),
+  /** Return a match unchanged, even if it has empty fields (service 1.66.0+). */
+  approvalId: z.string().optional(),
+  keepExisting: z.boolean().optional(),
+  accountScope: AccountsFilter.shape.scope,
   /** `missing`: only set fields that are empty on an existing row (service 1.5.0+; older services ignore it). */
   fill: z.enum(["all", "missing"]).optional(),
 });
 export type UpsertAccountsRequest = z.infer<typeof UpsertAccountsRequest>;
 
 export const UpsertContactsRequest = z.object({
+  contactScope: AccountsFilter.shape.scope,
   records: z.array(ContactInput),
   source: z.string(),
   idempotencyKey: z.string(),
+  /** Return a match unchanged, even if it has empty fields (service 1.66.0+). */
+  approvalId: z.string().optional(),
+  keepExisting: z.boolean().optional(),
+  accountScope: AccountsFilter.shape.scope,
   /** `missing`: only set fields that are empty on an existing row (service 1.5.0+; older services ignore it). */
   fill: z.enum(["all", "missing"]).optional(),
 });
 export type UpsertContactsRequest = z.infer<typeof UpsertContactsRequest>;
 /** `rejected`: the records that did not land, by index in the request (the service sends it; the fake may not). */
-export type UpsertResponse = { upserted: number; ids: string[]; rejected?: Array<{ index: number; reason: string }> };
+export type UpsertResponse = { upserted: number; ids: string[]; created?: number; redirected?: boolean; rejected?: Array<{ index: number; reason: string }> };
 
 export const PatchValue = z.union([z.string(), z.number(), z.null()]);
 export const EditRequest = z.object({

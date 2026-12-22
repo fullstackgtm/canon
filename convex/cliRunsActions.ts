@@ -87,7 +87,7 @@ export const recordHealthEntries = action({
     cliToken: v.string(),
     entries: v.array(v.any()),
   },
-  handler: async (ctx, args): Promise<{ inserted: number; deduped: number }> => {
+  handler: async (ctx, args): Promise<{ inserted: number; deduped: number; skippedFuture: number }> => {
     const token = await requireCliToken(ctx, args.cliToken);
 
     // Sanitize before the typed mutation: drop malformed entries rather than
@@ -145,7 +145,7 @@ export const recordHealthEntries = action({
             : {},
       });
     }
-    if (entries.length === 0) return { inserted: 0, deduped: 0 };
+    if (entries.length === 0) return { inserted: 0, deduped: 0, skippedFuture: 0 };
 
     return ctx.runMutation(internal.healthSnapshots.insertBackfillEntries, {
       orgId: token.orgId,

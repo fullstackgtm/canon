@@ -1129,15 +1129,15 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
     },
   });
   // A hygiene reading over the freshly synced rows builds the Home page's health trend. Scheduled (not awaited): a
-  // scoring failure never fails the sync, and the capture action budgets its reads per table.
+  // scoring failure never fails the sync, and capture starts after the run ends.
   progress.stage(CRM_SYNC_STAGES[5], 5, CRM_SYNC_STAGES.length); // health
-  await ctx.scheduler.runAfter(0, internal.healthSnapshots.captureForOrg, { orgId });
   await ctx.scheduler.runAfter(0, internal.deals.seedOwners, { orgId });
   await ctx.scheduler.runAfter(0, internal.dealCopiesActions.archiveCopies, { orgId });
   progress.flush();
 
   const counts = syncCounts(state);
   await ctx.runMutation(internal.integrations.finishSyncRun, { syncRunId, status, counts, error });
+  await ctx.scheduler.runAfter(0, internal.healthSnapshots.captureForOrg, { orgId, syncRunId });
   // Only a sync that wrote every record moves the mark: the next reads what changed since this one started. A partial
   // sync (opportunities skipped) leaves it, so the next reads those again.
   if (status === "success") {

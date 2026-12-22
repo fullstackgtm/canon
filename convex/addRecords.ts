@@ -42,6 +42,7 @@ import {
 } from "./lib/addRecords";
 import { icpExcludeValidator, type IcpSpec, type IcpExclude } from "../modules/kernel/icpSpec";
 import { readIcps, readIcpNodes } from "./lib/icpsInterface";
+import { fillStatus } from "./lib/fillRecovery";
 import { isFillJob } from "./lib/runs";
 import { FILTERS_MAX, IN_VALUES_MAX } from "./lib/objects/listSpec";
 import { allValuesOf } from "./lib/objects/registry";
@@ -107,7 +108,7 @@ function marketRoot(market: IcpSpec["market"], persona: Persona, exclude?: IcpEx
 
 /** Resolve the approved member and current ICP in the transaction that starts the fill. */
 export async function importIcpPeople(
-  ctx: MutationCtx, orgId: Id<"organizations">, actsAs: Id<"users">, icpKey: string, args: ImportPeopleArgs,
+  ctx: MutationCtx, orgId: Id<"organizations">, actsAs: Id<"users">, icpKey: string, args: ImportPeopleArgs, ruleId?: Id<"automationRules">,
 ): Promise<Id<"backgroundJobs">> {
   const member = await memberInOrg(ctx, actsAs, orgId);
   if (!member || !isManager(member)) throw new ConvexError("The member this rule acts as may no longer import records.");
@@ -133,7 +134,7 @@ export async function importIcpPeople(
   if (!roots.length) throw new ConvexError("None of this step's personas is under this ICP any more. Choose the buyer or a persona in the rule.");
   return startPopulation(ctx, undefined, orgId, roots, {
     title: `Auto-import: ${icp.name}`, detail: `Searching the market for ${icp.name}…`,
-  }, { stage: args.review === "hold" });
+  }, { stage: args.review === "hold", icpKey, ruleId, actsAs });
 }
 
 export const scope = internalQuery({
@@ -143,14 +144,14 @@ export const scope = internalQuery({
     const caller = admitCaller(await callerOf(ctx));
     if (!isManager(caller)) throw new ConvexError("Only admins and managers can add records from data sources.");
     const orgId = caller.orgId as Id<"organizations">;
-    return { orgId, running: await runningFills(ctx, orgId) };
+    return { orgId, starter: caller.userId as Id<"users">, running: await runningFills(ctx, orgId) };
   },
 });
 
-async function requireFill(ctx: ActionCtx): Promise<{ orgId: Id<"organizations"> }> {
-  const { orgId, running } = await ctx.runQuery(internal.addRecords.scope, {});
+async function requireFill(ctx: ActionCtx): Promise<{ orgId: Id<"organizations">; starter: Id<"users"> }> {
+  const { orgId, starter, running } = await ctx.runQuery(internal.addRecords.scope, {});
   checkFillAvailability(running);
-  return { orgId };
+  return { orgId, starter };
 }
 
 /** About how many people one source finds for the market, with a few of them. Free; nothing is written. */
@@ -164,7 +165,7 @@ export const previewMarket = action({
     const { quickenrich } = marketQueries(args.market, args.persona, args.exclude);
     try {
       const countryName = (iso: string) => icpGeosToCountries([iso.toLowerCase()])[0];
-      const page = await peoplePage({ query: quickenrich, meta: { customer: orgId, feature: "add_records_preview" }, countryName, baseUrl: process.env.TREG_BASE_URL });
+      const page = await peoplePage(ctx, { query: quickenrich, meta: { customer: orgId, feature: "add_records_preview" }, countryName, baseUrl: process.env.TREG_BASE_URL });
       return {
         total: page.total,
         sample: page.people.slice(0, 5).map((p) => ({ name: p.fullName, title: p.title ?? null, company: p.company.name ?? p.company.domain })),
@@ -313,12 +314,12 @@ export const marketSizes = action({
 export const startMarket = action({
   args: { market: marketValidator, persona: personaValidator, exclude: v.optional(icpExcludeValidator) },
   handler: async (ctx, args): Promise<{ jobId: Id<"backgroundJobs"> }> => {
-    const { orgId } = await requireFill(ctx);
+    const { orgId, starter } = await requireFill(ctx);
     if (!marketIsNarrow(args.market)) throw new ConvexError("Pick at least one industry, company size or country.");
     const what = [args.market.industries.slice(0, 2).join(", "), args.market.countries.map((c) => c.toUpperCase()).join(", ")].filter(Boolean).join(" · ");
     const jobId = await startPopulation(ctx, undefined, orgId, [
       marketRoot(args.market, args.persona, args.exclude),
-    ], { title: "Add a market", detail: `Searching ${what || "your market"}…` }, { stage: true });
+    ], { title: "Add a market", detail: `Searching ${what || "your market"}…` }, { stage: true, starter });
     return { jobId };
   },
 });
@@ -327,7 +328,7 @@ export const startMarket = action({
 export const startAccounts = action({
   args: { text: v.string(), persona: personaValidator, exclude: v.optional(icpExcludeValidator), buyers: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<{ jobId: Id<"backgroundJobs">; accounts: number; invalid: string[] }> => {
-    const { orgId } = await requireFill(ctx);
+    const { orgId, starter } = await requireFill(ctx);
     const { accounts, invalid } = parseAccountList(args.text);
     if (!accounts.length) throw new ConvexError(invalid.length ? `No company domains found (for example "${invalid[0]}" is not a domain).` : "Paste at least one company domain.");
     if (accounts.length > MAX_TARGET_ACCOUNTS) throw new ConvexError(`Add at most ${MAX_TARGET_ACCOUNTS.toLocaleString("en-US")} companies at a time (this list has ${accounts.length.toLocaleString("en-US")}).`);
@@ -340,7 +341,7 @@ export const startAccounts = action({
     const jobId = await startPopulation(ctx, undefined, orgId, roots, {
       title: `Add ${accounts.length.toLocaleString("en-US")} ${accounts.length === 1 ? "account" : "accounts"}`,
       detail: buyers ? "Finding your accounts' buyers…" : "Checking your accounts…",
-    }, { stage: true });
+    }, { stage: true, starter });
     return { jobId, accounts: accounts.length, invalid: invalid.slice(0, 20) };
   },
 });
@@ -351,7 +352,11 @@ export const recentFills = query({
     const user = await getCurrentUser(ctx);
     if (!user || !isManager(user)) return [];
     const runs = await ctx.db.query("stagedRuns").withIndex("by_orgId_and_createdAt", q => q.eq("orgId", user.orgId)).order("desc").take(20);
-    return runs.map(({ jobId, title, state, createdAt }) => ({ jobId, title, state, createdAt }));
+    return Promise.all(runs.map(async ({ jobId, title, state, createdAt }) => {
+      const job = await ctx.db.get(jobId);
+      const result = job?.orgId === user.orgId ? fillStatus(job) : { status: null, detail: null };
+      return { jobId, title, state, createdAt, ...result };
+    }));
   },
 });
 
@@ -363,7 +368,7 @@ export const directFill = query({
     if (!user) return null;
     const job = await ctx.db.get(jobId);
     if (!job || job.orgId !== user.orgId || !isFillJob(job) || job.href !== "/dashboard/contacts") return null;
-    return { title: job.title, status: job.status, phases: job.phases, detail: job.detail ?? null };
+    return { title: job.title, phases: job.phases, ...fillStatus(job) };
   },
 });
 

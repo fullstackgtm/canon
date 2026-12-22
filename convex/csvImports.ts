@@ -16,15 +16,15 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { getCurrentUser, requireUser, userBelongsToOrg } from "./lib";
 import { addNoLoginMember, MEMBER_EMAIL } from "./users";
-import { may, narrowsReads, refuseNarrowed, type Access } from "./lib/access";
-import { autoCompanyError, importWriteError, requireImportAccess } from "./lib/csvImportAccess";
-import { accessFor } from "./permissions";
+import { may, refuseNarrowed, type Access } from "./lib/access";
+import { autoCompanyError, canImportDeals, importPermissions, importWriteError, requireImportAccess } from "./lib/csvImportAccess";
+import { abandonedOutcome, importAbandoned, importOf, importSaved, LISTS_BEHIND, LISTS_CLOSE_MS, LISTS_UPDATING } from "./lib/csvImportJob";
 import { markOnboardingStep } from "./onboarding";
 import { clientFor } from "./records";
 import { partyStores, partySyncHasBudget, survivorOf } from "./canon";
 import { insertDeal, saveDealEdit } from "./deals";
 import { setDealRoles } from "./dealCommittee";
-import { edgeStore } from "./associations";
+import { displayedCompanyEdge, edgeStore } from "./associations";
 import { loadDef } from "./objects";
 import { orgPipelines } from "./pipelines";
 import { planDealCreate, withStageOutcome, type Pipeline } from "./lib/pipelines";
@@ -89,10 +89,6 @@ const mappingArg = v.array(v.union(v.string(), v.null()));
 const importScope = v.object({ orgId: v.id("organizations"), userId: v.id("users") });
 type ImportScope = typeof importScope.type;
 
-function canImportDeals(actor: { role: string; capabilities?: readonly string[] }, access: Access) {
-  return can(actor, "deals.write") && (may(access, "deal", "create") || may(access, "deal", "edit"));
-}
-
 async function requireImporter(ctx: QueryCtx, object: string | undefined, scope?: ImportScope) {
   if (!scope) {
     const user = await requireUser(ctx);
@@ -101,14 +97,6 @@ async function requireImporter(ctx: QueryCtx, object: string | undefined, scope?
   const { actor, access } = await requireImportAccess(ctx, scope);
   if (object === "deal" && !canImportDeals(actor, access)) throw new ConvexError(refusal("deals.write"));
   return { actor, access };
-}
-
-async function importPermissions(ctx: QueryCtx, user: Awaited<ReturnType<typeof getCurrentUser>>, object?: string) {
-  if (!user || !can(user, "imports.run")) return null;
-  const access = await accessFor(ctx, user);
-  if (access.preview || narrowsReads(access)) return null;
-  if (object === "deal" && !canImportDeals(user, access)) return null;
-  return { canAddMembers: can(user, "members.manage"), canEditPipeline: can(user, "pipelines.edit") };
 }
 
 export const permissions = query({
@@ -371,11 +359,10 @@ export const job = query({
     if (!user) return null;
     const job = await ctx.db.get(args.jobId);
     if (!job || job.orgId !== user.orgId) return null;
-    // Jobs queued before csvObject was added still drive open import dialogs.
+    const imported = importOf(job);
+    if (!imported) return null;
     const rows = job.phases.find(p => p.key === "rows");
-    if (!job.csvObject && (job.kind !== "contact_sweep" || job.userId || !rows)) return null;
-    const object = job.csvObject ?? (job.href === "/dashboard/deals" ? "deal" : undefined);
-    const failuresWithheld = !(await importPermissions(ctx, user, object));
+    const failuresWithheld = !(await importPermissions(ctx, user, imported.object));
     const page = args.page ?? 0;
     if (!Number.isSafeInteger(page) || page < 0) throw new ConvexError("Invalid failure page");
     const pages = job.csvObject && !failuresWithheld ? await ctx.db.query("csvFailurePages")
@@ -386,17 +373,20 @@ export const job = query({
       // The tray summary can include the first five row errors.
       detail: failuresWithheld ? null : job.detail ?? null,
     };
-    if (args.storageId && job.status === "processing") {
+    let abandoned = importAbandoned(job, Date.now());
+    if (args.storageId && job.status === "processing" && !abandoned) {
       const claim = await ctx.db.query("csvUploads").withIndex("by_storageId", q => q.eq("storageId", args.storageId!)).unique();
       if (claim?.jobId === job._id && claim.scheduledId) {
         const scheduled = await ctx.db.system.get(claim.scheduledId);
         if (!scheduled || scheduled.state.kind === "failed" || scheduled.state.kind === "canceled") {
-          return { ...results, status: "failed" as const, error: "The background import was interrupted.", done: null, total: null, sync: null, href: job.href };
+          if (importSaved(job)) abandoned = true;
+          else return { ...results, status: "failed" as const, error: "The background import was interrupted.", done: null, total: null, sync: null, href: job.href };
         }
       }
     }
-    const sync = job.phases.find((p) => p.key === "sync");
-    return { ...results, status: job.status, error: failuresWithheld ? null : job.error ?? null, done: rows?.done ?? null, total: rows?.total ?? null, sync: sync?.status ?? null, href: job.href };
+    const { status, detail, phases } = abandoned ? abandonedOutcome(job) : job;
+    const sync = phases.find((p) => p.key === "sync");
+    return { ...results, detail: failuresWithheld ? null : detail ?? null, status, error: failuresWithheld ? null : job.error ?? null, done: rows?.done ?? null, total: rows?.total ?? null, sync: sync?.status ?? null, href: job.href };
   },
 });
 
@@ -1050,6 +1040,12 @@ export const enqueue = internalMutation({
       if (job && (job.status === "completed" || (job.status !== "failed" && scheduled && scheduled.state.kind !== "failed" && scheduled.state.kind !== "canceled"))) {
         return { jobId: job._id };
       }
+      // Its records are saved, so there is nothing left to run.
+      if (job && importSaved(job)) {
+        const now = Date.now();
+        await ctx.db.patch(job._id, { ...abandonedOutcome(job), updatedAt: now, completedAt: now });
+        return { jobId: job._id };
+      }
       if (job?.status === "processing") {
         await ctx.db.patch(job._id, {
           status: "failed", error: "The background import was interrupted.", updatedAt: Date.now(), completedAt: Date.now(),
@@ -1067,6 +1063,35 @@ export const enqueue = internalMutation({
     const scheduledId = await ctx.scheduler.runAfter(0, internal.csvImports.run, { ...args, jobId, orgId: who.orgId, userId: who._id });
     await ctx.db.patch(claim._id, { jobId, scheduledId });
     return { jobId };
+  },
+});
+
+/**
+ * Close an import whose action died while it waited for the record lists. Scheduled in the transaction that records the
+ * wait, so every reader of the job learns it from the job. An import that recorded its own outcome is left alone.
+ */
+export const closeAbandoned = internalMutation({
+  args: { jobId: v.id("backgroundJobs") },
+  handler: async (ctx, { jobId }) => {
+    const job = await ctx.db.get(jobId);
+    if (!job || !importSaved(job)) return;
+    const now = Date.now();
+    await ctx.db.patch(jobId, { ...abandonedOutcome(job), updatedAt: now, completedAt: now });
+  },
+});
+
+/** Record that every row is saved and the import now waits for the record lists, and schedule the close in case it dies there. */
+export const waitForLists = internalMutation({
+  args: { jobId: v.id("backgroundJobs"), detail: v.string(), total: v.number(), failuresIncomplete: v.boolean() },
+  handler: async (ctx, { jobId, detail, total, failuresIncomplete }) => {
+    await ctx.db.patch(jobId, {
+      detail, updatedAt: Date.now(), ...(failuresIncomplete ? { csvFailuresIncomplete: true } : {}),
+      phases: [
+        { key: "rows", label: "Rows", status: "completed", done: total, total },
+        { key: "sync", label: "Record lists", status: "processing" },
+      ],
+    });
+    await ctx.scheduler.runAfter(LISTS_CLOSE_MS, internal.csvImports.closeAbandoned, { jobId });
   },
 });
 
@@ -1444,9 +1469,10 @@ async function linkCompanies(
       return [];
     }
     const populated = plan.populated.get(r.row) ?? "";
+    // Visibility and inference use the displayed company. Seed its original edge only after those checks.
     const seed = r.person.accountId || undefined;
     const verifyAssignment = !!r.unlinked || seed !== r.seed;
-    return [{ row: r.row, contactId: r.person.id, streamId: r.streamId, verifyAssignment, ...(seed ? { seed } : {}), links, populated }];
+    return [{ row: r.row, contactId: r.person.id, streamId: r.streamId, verifyAssignment, ...(seed ? { seed, via: r.person.viaAccountId } : {}), links, populated }];
   });
   const sources = linkSources(plan.importId, plan.mapping);
   for (let i = 0; i < linkable.length; i += LOOKUP_BATCH) {
@@ -1489,18 +1515,32 @@ export const run = internalAction({
     // Leave 30 seconds of the action's ten minutes to record the outcome and release the upload.
     const syncDeadline = Date.now() + 9.5 * 60_000;
     const failuresByRow: { row: number; message: string }[] = [];
-    let completed = false;
+    let saved: { summary: string; total: number } | null = null;
     let added = 0;
-    const update = ({ detail, done, total, sync }: { detail: string; done: number; total: number; sync?: "processing" | "completed" | "failed" }) =>
+    const described = (detail: string) => (added ? `Added ${added} ${added === 1 ? "member" : "members"} without login · ` : "") + detail;
+    const update = ({ detail, done, total, sync }: { detail: string; done: number; total: number; sync?: "completed" | "failed" }) =>
       ctx.runMutation(internal.backgroundJobs.update, {
-        jobId: a.jobId, detail: (added ? `Added ${added} ${added === 1 ? "member" : "members"} without login · ` : "") + detail,
-        status: sync && sync !== "processing" ? "completed" : "processing",
-        ...(sync && sync !== "processing" && failuresByRow.length ? { csvFailuresIncomplete: true } : {}),
+        jobId: a.jobId, detail: described(detail),
+        status: sync ? "completed" : "processing",
+        ...(sync && failuresByRow.length ? { csvFailuresIncomplete: true } : {}),
         phases: [
           { key: "rows", label: "Rows", status: sync ? "completed" : "processing", done, total },
           ...(sync ? [{ key: "sync", label: "Record lists", status: sync }] : []),
         ],
       });
+    /** Progress is only shown: losing an update must not fail an import whose rows are saved, or a retry would write them again. */
+    const progress = (at: { detail: string; done: number; total: number }) => update(at).catch(() => console.warn("Could not show CSV import progress", a.jobId));
+    /** Tries a write that a retry of the whole file depends on up to three times. */
+    const persist = async (write: () => Promise<unknown>) => {
+      for (let attempt = 1; ; attempt++) {
+        try {
+          return await write();
+        } catch (error) {
+          if (attempt === 3) throw error;
+          await new Promise(resolve => setTimeout(resolve, 250 * attempt));
+        }
+      }
+    };
     try {
       const plan = await planImport(ctx, a, { orgId: a.orgId, userId: a.userId });
       if (a.addOwners && plan.object === "deal") {
@@ -1584,7 +1624,7 @@ export const run = internalAction({
           if (people.length) for (const f of (await ctx.runMutation(internal.csvImports.writeDealMembers, { orgId: a.orgId, userId: a.userId, rows: people })).failed) fail(f.row, f.message);
           done += batch.length;
           written += batch.length;
-          await update({ detail: detail(), done, total });
+          await progress({ detail: detail(), done, total });
         }
       } else if (plan.object === "records") {
         const creates = plan.outcomes.filter((o): o is Extract<RecordOutcome, { kind: "create" }> => o.kind === "create");
@@ -1600,7 +1640,7 @@ export const run = internalAction({
           }));
           done += batch.length;
           written += batch.length;
-          await update({ detail: detail(), done, total });
+          await progress({ detail: detail(), done, total });
         }
       } else {
         const object = plan.object;
@@ -1643,35 +1683,44 @@ export const run = internalAction({
             return rows.filter(r => left.has(r.row));
           });
           written += chunk.length;
-          await update({ detail: detail(), done, total });
+          await progress({ detail: detail(), done, total });
         }
         await linkCompanies(ctx, client, a, plan, pending, companies, fail);
       }
       const seconds = (Date.now() - started) / 1000;
       console.log(`csv import ${plan.importId}: ${written} rows written in ${seconds.toFixed(1)} s (${Math.round(written / Math.max(seconds, 0.001))} rows/s)`);
-      const summary = `${detail()}${firstFailures.length ? `. ${firstFailures.join("; ")}` : ""}`;
-      // Every write, including links, has committed. A failed list check must never invite a second write pass.
-      let confirmed = true;
-      if (client.mode === "http") {
-        try {
-          await update({ detail: `Updating record lists… ${summary}`, sync: "processing", done: total, total });
-          const waitMs = Math.min(30_000, syncDeadline - Date.now());
-          confirmed = waitMs > 0 && await settle(ctx, client, a.orgId, AbortSignal.timeout(waitMs));
-        } catch {
-          confirmed = false;
-        }
-      }
-      await update({
-        detail: confirmed ? summary : `Record lists may still be updating. Refresh the list in a moment. No need to import again. ${summary}`,
-        sync: confirmed ? "completed" : "failed", done: total, total,
-      });
-      completed = true;
+      saved = { summary: `${detail()}${firstFailures.length ? `. ${firstFailures.join("; ")}` : ""}`, total };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       await ctx.runMutation(internal.backgroundJobs.update, {
         jobId: a.jobId, status: "failed", csvFailuresIncomplete: failuresByRow.length > 0,
         error: message.slice(0, 500), phases: [{ key: "rows", label: "Rows", status: "failed" }],
       });
+    }
+
+    let unrecorded: unknown;
+    if (saved) {
+      // Every write, including links, has committed. Nothing from here on may invite a second write pass:
+      // the sync phase recorded before the wait is what says so if this action dies (lib/csvImportJob.ts importSaved).
+      const { summary, total } = saved;
+      let confirmed = true;
+      await persist(() => ctx.runMutation(internal.csvImports.waitForLists, {
+        jobId: a.jobId, detail: described(`${LISTS_UPDATING} ${summary}`), total, failuresIncomplete: failuresByRow.length > 0,
+      })).catch(() => console.warn("Could not record that a CSV import's rows are saved", a.jobId));
+      const client = clientFor(ctx);
+      if (client.mode === "http") {
+        try {
+          const waitMs = Math.min(30_000, syncDeadline - Date.now());
+          confirmed = waitMs > 0 && await settle(ctx, client, a.orgId, AbortSignal.timeout(waitMs));
+        } catch {
+          confirmed = false;
+        }
+      }
+      try {
+        await persist(() => update({ detail: confirmed ? summary : `${LISTS_BEHIND} ${summary}`, sync: confirmed ? "completed" : "failed", done: total, total }));
+      } catch (error) {
+        unrecorded = error;
+      }
     }
 
     // Publish diagnostics only after the outcome is durable. Even a killed action
@@ -1689,7 +1738,9 @@ export const run = internalAction({
         console.warn("Could not save CSV failures", a.jobId);
       }
     }
-    if (completed) {
+    // The row failures are kept above. Failing the action keeps the upload, so the same file finds this job again.
+    if (unrecorded) throw unrecorded;
+    if (saved) {
       await ctx.runMutation(internal.csvImports.releaseUpload, { storageId: a.storageId }).catch(() => {
         console.warn("Completed CSV import could not release its upload", a.jobId);
       });
@@ -1925,7 +1976,7 @@ export const writeCompanyLinks = internalMutation({
     history: linkHistory,
     rows: v.array(v.object({
       inferred: v.optional(v.boolean()), missing: v.optional(v.array(v.string())),
-      row: v.number(), populated: v.string(), contactId: v.string(), streamId: v.string(), seed: v.optional(v.string()), seedVisible: v.optional(v.boolean()), accountStreams: v.record(v.string(), v.string()), links: v.array(instruction),
+      row: v.number(), populated: v.string(), contactId: v.string(), streamId: v.string(), seed: v.optional(v.string()), via: v.optional(v.string()), seedVisible: v.optional(v.boolean()), accountStreams: v.record(v.string(), v.string()), links: v.array(instruction),
     })),
   },
   handler: async (ctx, a) => {
@@ -2002,7 +2053,10 @@ export const writeCompanyLinks = internalMutation({
         },
         async putEdge(orgId, edge) {
           await store.putEdge(orgId, edge);
-          if (orgId === a.orgId && edge.association === "contact_account" && edge.fromId === r.contactId) byTarget.set(edge.toId, edge);
+          if (orgId === a.orgId && edge.association === "contact_account" && edge.fromId === r.contactId) {
+            const shown = await displayedCompanyEdge(ctx, a.orgId, edge);
+            byTarget.set(shown.toId, shown);
+          }
         },
       };
       for (const link of pending) {
@@ -2010,7 +2064,7 @@ export const writeCompanyLinks = internalMutation({
         for (const toId of link.targets) {
           // A removed edge on a legacy mixed row is a seller decision. Only a fresh singular instruction can restore it.
           if (!primary && byTarget.has(toId)) continue;
-          const res = await applyEdgeCommand(current, edgeCtx, { op: "link", fromId: r.contactId, toId, primary }, seed);
+          const res = await applyEdgeCommand(current, edgeCtx, { op: "link", fromId: r.contactId, toId, primary }, seed && (r.via ?? seed));
           if (res.status === "invalid") throw new ConvexError(res.message);
           const edge = byTarget.get(toId);
           if (!edge?.active || (primary && !edge.primary)) throw new ConvexError("Could not verify the saved Company link.");

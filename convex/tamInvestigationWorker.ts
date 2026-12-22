@@ -127,7 +127,7 @@ export const step = internalAction({ args: { ...args, step: v.number() }, handle
         if (!icp || !tregKey("people.search")) throw new Error("People search needs an ICP and TREG_TOKEN.");
         const query = marketQueries(icp.spec.market, icp.spec.persona, icp.spec.exclude).quickenrich;
         query.title = { include: [source.ref], exclude: query.title?.exclude ?? [] };
-        const result = await peoplePage({ query, cursor: run.progress.cursor, meta: { customer: run.orgId, feature: "tam_investigation" }, countryName: () => undefined, baseUrl: process.env.TREG_BASE_URL });
+        const result = await peoplePage(ctx, { query, cursor: run.progress.cursor, meta: { customer: run.orgId, feature: "tam_investigation" }, countryName: () => undefined, baseUrl: process.env.TREG_BASE_URL });
         rows = employerRows(result.people); next = result.next ?? undefined;
         note = `${source.label}, page ${run.progress.page}: ${rows.length} employer mentions found. People are not stored.`;
       } else if (source?.kind === "catalog") {

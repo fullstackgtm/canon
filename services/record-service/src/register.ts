@@ -12,9 +12,9 @@ import { createHash } from "node:crypto";
 import type { DuckDBConnection } from "@duckdb/node-api";
 import { project, type FoldState } from "./core/objects/fold.ts";
 import type { ResolvedObjectDef } from "./core/objects/registry.ts";
-import { queueProjectedContacts } from "./associations.ts";
+import { enqueueContacts, queueProjectedContacts } from "./associations.ts";
 import { REGISTER_COLUMNS } from "./core/objects/listSpec.ts";
-import { all, lit } from "./db.ts";
+import { all, lit, SETTLE_LINKS } from "./db.ts";
 import { accountIdFor, linkContactsByDomain, normDomain, refitAccountsOfContacts, refitSql, parseFua, writeChanges, writeHistory } from "./upsert.ts";
 
 export type RegisterObject = "account" | "contact";
@@ -186,6 +186,7 @@ export async function writeBackRegister(
   const buyerChanged = new Set<string>();
   // Domains an account row took here: the contacts waiting for them link once the loop is done.
   const domains: string[] = [];
+  let settle = false;
   for (const st of states) {
     const { values, byColumn, custom, deletedAt, winners } = ownedValues(object, def, st);
     const kindOf = (column: string) => winners.get(column)?.kind ?? "ledger";
@@ -253,7 +254,7 @@ export async function writeBackRegister(
     // Only a real domain is an identity: a cleared one ("") matches nothing.
     if (object === "account" && changed.includes("domain") && byColumn.get("domain")) {
       const domain = byColumn.get("domain") as string;
-      const holder = (await all(c, `SELECT * FROM accounts WHERE domain = $d AND id <> $id LIMIT 1`, { d: domain, id }))[0];
+      const holder = (await all(c, `SELECT * FROM accounts WHERE domain = $d AND id <> $id AND mergedInto IS NULL LIMIT 1`, { d: domain, id }))[0];
       // Two Salesforce records cannot be one company here: keep the row's domain rather than lose either link.
       // The stream's own Salesforce ids count, even when the row was linked by its record id and has none yet.
       const ours = row.sfId != null ? [String(row.sfId)] : sfIds;
@@ -261,7 +262,7 @@ export async function writeBackRegister(
       if (holder && (holder.stream != null || sfClash)) {
         changed.splice(changed.indexOf("domain"), 1);
         // Another record still holds it (the projector can apply a claim before the release that frees it): retry once free.
-        if (holder.stream != null && !sfClash) {
+        if (holder.stream != null) {
           await c.run(`DELETE FROM register_pending WHERE stream = $s`, { s: st.streamId });
           await c.run(`INSERT INTO register_pending VALUES ($s, $d, $at, $kind, $actor)`, {
             s: st.streamId, d: domain, at: winners.get("domain")?.at ?? now, kind: kindOf("domain"), actor: actorOf("domain"),
@@ -330,12 +331,18 @@ export async function writeBackRegister(
       // Domain changes can link waiting buyer contacts below, so refit this account too.
       refit.push(id);
     }
+    if (object === "account" && row.mergedInto !== params.mi) {
+      settle = true;
+      if (params.mi === null) refit.push(id);
+    }
     if (object === "contact") {
+      if (row.deletedAt != null && deletedAt === null && row.accountLedger) await enqueueContacts(c, [id]);
       const deletedBefore = row.deletedAt == null ? null : Number(row.deletedAt);
       if (changed.includes("title") || deletedBefore !== deletedAt) buyerChanged.add(id);
     }
     written.set(st.streamId, id);
   }
+  if (settle) await c.run(SETTLE_LINKS);
   if (object === "contact") {
     await queueProjectedContacts(c, [...written.values()]);
     await refitAccountsOfContacts(c, [...buyerChanged]);
@@ -384,10 +391,10 @@ async function insertRow(
  */
 async function retryPendingDomains(c: DuckDBConnection, now: number, refit: string[]) {
   const pending = await all(c, `SELECT p.stream, p.domain, p.since, p.kind, p.actor, a.id, a.domain AS current, a.fieldUpdatedAt FROM register_pending p
-    JOIN accounts a ON a.stream = p.stream
+    JOIN accounts a ON a.stream = p.stream AND a.mergedInto IS NULL
     ORDER BY p.since, p.stream`);
   if (!pending.length) return [];
-  const holders = await all(c, `SELECT stream, domain FROM accounts WHERE domain IN (${pending.map((p) => lit(String(p.domain))).join(", ")})`);
+  const holders = await all(c, `SELECT stream, domain FROM accounts WHERE mergedInto IS NULL AND domain IN (${pending.map((p) => lit(String(p.domain))).join(", ")})`);
   const owners = new Map<string, Array<string | null>>();
   for (const h of holders) {
     const domain = String(h.domain);

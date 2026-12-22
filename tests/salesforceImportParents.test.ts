@@ -37,14 +37,14 @@ function canon() {
     for (let n = 1; n <= 10; n++) { const id = await canonId(n); if (id) byId.set(id, n); }
     return db.rows("parentDisagreements").map((d: any) => [byId.get(d.accountId), d.crmParentId === null ? null : byId.get(d.crmParentId), d.seenAt]);
   };
-  return { sink, canonId, parentOf, setParentAsPerson, sendLinks, disagreements };
+  return { db, sink, canonId, parentOf, setParentAsPerson, sendLinks, disagreements };
 }
 
 const account = (n: number, domain: string, parent?: number): FakeRow =>
   ({ Id: fakeId("001", n), Name: `Company ${n}`, Website: domain, Industry: "", NumberOfEmployees: "", BillingCountry: "", OwnerId: "", ParentId: parent ? fakeId("001", parent) : "" });
 
 /** A Salesforce org of accounts only, imported two accounts a chunk, one chunk a run, as the Convex action chain resumes. */
-async function importAccounts(rows: FakeRow[], c: ReturnType<typeof canon>) {
+async function importAccounts(rows: FakeRow[], c: ReturnType<typeof canon>, sink = memorySink()) {
   const ds: FakeDataset = {
     objects: new Map([["Account", { name: "Account", label: "Account", custom: false, fields: Object.keys(rows[0]).map((name) => ({ name, type: "string" })), rows }]]),
     tamDomains: [], expect: { accountsNoWebsite: 0, accountDupDomains: 0 },
@@ -53,7 +53,7 @@ async function importAccounts(rows: FakeRow[], c: ReturnType<typeof canon>) {
   try {
     const conn = { instanceUrl: sim.baseUrl, apiVersion: "60.0", getToken: async () => sim.token };
     let objects: ObjectImportState[] = await planObjects(conn, ["Account"]);
-    const sink = memorySink();
+
     const rejected: RejectedRow[] = [];
     for (let run = 0; run < 20 && objects.some((o) => o.state !== "done"); run++) {
       let chunks = 0;
@@ -65,6 +65,25 @@ async function importAccounts(rows: FakeRow[], c: ReturnType<typeof canon>) {
     await sim.stop();
   }
 }
+
+test("an import remembers every accepted Salesforce id and follows an earlier mapping only while merged", async () => {
+  const c = canon();
+  await c.sink.rememberIds("Account", [{ sfId: sf(3), canonId: "child" }]);
+  const live = await c.db.insert("canonEntities", { orgId: "org", projectionId: "crm", projectionTable: "crmAccounts", entityType: "account" });
+  const old = await c.db.insert("canonEntities", { orgId: "org", projectionId: "other", projectionTable: "crmAccounts", entityType: "account", mergedInto: live });
+  for (const [entityId, externalId] of [[live, "live"], [old, "old"]])
+    await c.db.insert("canonExternalIds", { orgId: "org", provider: "record:account", entityId, externalId });
+  const sink = memorySink();
+  sink.upsertAccounts = async () => ({ ids: ["live"], landed: ["live", "live"], originals: ["old", "live"], upserted: 1, created: 0, merged: 0, rejected: [] });
+  await importAccounts([account(1, "old.test"), account(2, "live.test")], c, sink);
+  assert.equal(await c.canonId(2), "live");
+  assert.equal(await c.canonId(1), "old");
+  await c.sendLinks([[3, 1]]);
+  assert.deepEqual(await c.parentOf(3), ["live"]);
+  await c.db.patch(old, { mergedInto: undefined });
+  await c.sendLinks([[3, 1]]);
+  assert.deepEqual(await c.parentOf(3), ["old"]);
+});
 
 test("the import links each account under its Salesforce parent whatever order they arrive in, and skips what Canon cannot link", async () => {
   const c = canon();

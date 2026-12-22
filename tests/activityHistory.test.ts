@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { accessOf } from "../convex/lib/access.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
-const { feed, background } = loadConvex(["activity.ts"], {
+const handlers = loadConvex(["activity.ts", "lib/runs.ts"], {
   "lib.ts": (real) => ({ ...real, getCurrentUser: async (ctx: { user: unknown }) => ctx.user }),
-})["activity.ts"];
+});
+const { feed, background } = handlers["activity.ts"];
+const { runsRead } = handlers["lib/runs.ts"] as unknown as typeof import("../convex/lib/runs.ts");
 
 test("run history drains every ledger beyond the old caps without crossing organizations", async () => {
   const sources = {
@@ -73,4 +76,44 @@ test("activity shows the latest failed sync for this workspace and clears it aft
   const recovered = await background.handler(ctx, {});
   assert.equal(recovered.length, 1);
   assert.equal(recovered[0].status, "completed");
+});
+
+test("the tray, run history and a module's run read keep an import's row values from members who can't run that import", async () => {
+  const at = Date.now() - 1000;
+  const job = { orgId: "org", kind: "contact_sweep", title: "Import", status: "failed", href: "/dashboard/records/contact", startedAt: at, updatedAt: at,
+    phases: [{ key: "rows", label: "Rows", status: "failed" }], detail: "Row 3: lee@north.test", error: "Unknown owner ada@north.test" };
+  const db = memoryDb({
+    users: [
+      { _id: "importer", orgId: "org", role: "manager", isActive: true },
+      { _id: "noDeals", orgId: "org", role: "ops", isActive: true },
+      { _id: "reader", orgId: "org", role: "viewer", isActive: true },
+    ],
+    orgRoles: [
+      { _id: "r1", orgId: "org", key: "ops", capabilities: ["imports.run"] },
+      { _id: "r2", orgId: "org", key: "viewer", capabilities: [] },
+    ],
+    backgroundJobs: [
+      { ...job, _id: "people", csvObject: "contact" },
+      { ...job, _id: "deals", csvObject: "deal" },
+      { ...job, _id: "legacy" },
+      { ...job, _id: "sweep", phases: [], detail: "Found 3 people", error: "Provider busy" },
+    ],
+  });
+  const seen = async (userId: string) => {
+    const member = await db.get(userId);
+    const role = db.rows("orgRoles").find((r) => r.key === member!.role);
+    const ctx = { db, user: { ...member, ...(role ? { capabilities: role.capabilities } : {}) } };
+    const reads = {
+      feed: (await feed.handler(ctx, { source: "jobs", paginationOpts: { numItems: 50, cursor: null } })).page,
+      tray: await background.handler(ctx, {}),
+      module: await runsRead(ctx as never, "org" as never, accessOf({ userId, role: member!.role as never }), ["detail", "error"], "runs.between", {}, 50),
+    };
+    return Object.values(reads).map((rows) => (rows as { id: string }[]).filter((r) => /north\.test|Found 3/.test(JSON.stringify(r))).map((r) => r.id).sort());
+  };
+  const everywhere = (ids: string[]) => [ids, ids, ids];
+  assert.deepEqual(structuredClone(await seen("importer")), everywhere(["deals", "legacy", "people", "sweep"]));
+  assert.deepEqual(structuredClone(await seen("noDeals")), everywhere(["legacy", "people", "sweep"]));
+  assert.deepEqual(structuredClone(await seen("reader")), everywhere(["sweep"]));
+  const system = await runsRead({ db } as never, "org" as never, accessOf({ userId: "system", role: "admin" }), ["detail", "error"], "runs.between", {}, 50);
+  assert.ok(!JSON.stringify(system).includes("north.test"));
 });

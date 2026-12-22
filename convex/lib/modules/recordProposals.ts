@@ -137,7 +137,7 @@ export async function insertRecordProposal(
   }
   if (proposedRows.some((r) => r.kind === "meeting.create")) return refuse("A create row cannot change an existing field");
   const rows = proposedRows as readonly ProposalSetRow[];
-  if (proposal.operation === "targets.set") return insertPlan(db, who, module, proposal, rows, (r) => `${r.name}: ${r.before === null ? "none" : usd(Number(r.before))} to ${usd(Number(r.after))}`, `${rows[0].name} to ${usd(Number(rows[0].after))}`);
+  if (proposal.operation === "targets.set") return insertPlan(db, who, module, proposal, rows, (r) => `${r.name}: ${r.before === null ? "none" : usd(Number(r.before))} to ${usd(Number(r.after))}${(proposal.args as Partial<TargetsSetArgs>).months ? ", with a new monthly split" : ""}`, `${rows[0].name} to ${usd(Number(rows[0].after))}`);
   const names = new Map<string | null, string>([[null, "no owner"]]);
   // Every member a row moves a company to must be one of the workspace's; a current owner who left reads by name or as someone else.
   const reassign = proposal.operation === "accounts.reassign" ? (proposal.args as ReassignArgs) : null;

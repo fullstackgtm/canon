@@ -16,7 +16,7 @@ function shape(n: Doc<"notifications">) {
   // Old Inspect notices contain deal evidence but no deal id to check against the recipient's current access.
   const risk = n.source.moduleId === "@canon/forecast" && n.link === "/dashboard/m/forecast/inspect";
   return {
-    id: n._id, moduleId: n.source.moduleId, at: n.at, read: n.readAt !== undefined,
+    id: n._id, moduleId: n.source.moduleId ?? null, at: n.at, read: n.readAt !== undefined,
     badge: n.badge ?? null, link: n.link ?? null,
     subject: risk ? "Forecast needs review" : n.subject ?? null,
     message: risk ? "Open Inspect to review the risks you can see." : n.message,
@@ -36,7 +36,7 @@ export const list = query({
     const userId = access.userId as Id<"users">;
     const take = Math.max(1, Math.min(100, Math.round(args.limit ?? SHOWN)));
     const rows = await ctx.db.query("notifications").withIndex("by_orgId_userId_at", (q) => q.eq("orgId", user.orgId).eq("userId", userId)).order("desc").take(args.module ? 200 : take);
-    const mine = args.module ? rows.filter((n) => n.source.moduleId === args.module || n.source.moduleId.endsWith(`/${args.module}`)).slice(0, take) : rows;
+    const mine = args.module ? rows.filter((n) => n.source.moduleId === args.module || n.source.moduleId?.endsWith(`/${args.module}`)).slice(0, take) : rows;
     const unread = await ctx.db.query("notifications").withIndex("by_orgId_userId_readAt", (q) => q.eq("orgId", user.orgId).eq("userId", userId).eq("readAt", undefined)).take(UNREAD_COUNTED);
     return { unread: unread.length, items: mine.map(shape), preview: access.preview?.asName ?? null };
   },

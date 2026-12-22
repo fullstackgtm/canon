@@ -24,18 +24,18 @@ import { canonReportTools } from "./_canonReportTools.ts";
 import { canonCallTool, canonJobTool } from "./_canonCallTool.ts";
 import { explainConvexError } from "../../lib/convexErrorText.ts";
 import { setRecordLifecycle } from "./_recordLifecycle.ts";
+import { allRejected, ran, refusedValue, saved, type Why } from "./_outcome.ts";
 import { editParty } from "./_partyEdit.ts";
 import { FILTER_OPS, type FilterOp } from "../../../modules/kernel/reportLanguage.ts";
 import { MODULE_OBJECT } from "../../../modules/kernel/objects.ts";
 
 export type ToolRisk = "read" | "write" | "dangerous";
 
-export type CanonTool = {
+type ToolBase = {
   name: string;
   title: string;
   description: string;
   inputSchema: z.ZodRawShape;
-  risk: ToolRisk;
   openWorldHint?: boolean;
   riskFor?: (args: Record<string, unknown>) => ToolRisk;
   /** A write with an existing approval policy to enforce regardless of its risk label. */
@@ -46,6 +46,8 @@ export type CanonTool = {
   outputSchema?: z.ZodRawShape | z.ZodObject;
   run: (convex: ConvexHttpClient, args: Record<string, unknown>, request?: Request, context?: ServerContext) => Promise<unknown>;
 };
+/** A tool that can write says how to read its answer (_outcome.ts): why it did nothing, or null when it did what it was asked. */
+export type CanonTool = ToolBase & ({ risk: "read"; refused?: undefined } | { risk: ToolRisk; refused: (answer: never, args: Record<string, unknown>) => Why });
 
 export function toolRequiresApproval(tool: CanonTool, args: Record<string, unknown>): boolean {
   return (tool.riskFor?.(args) ?? tool.risk) === "dangerous" || tool.requiresApproval?.(args) === true;
@@ -75,6 +77,15 @@ export function toolResultValue(tool: Pick<CanonTool, "name" | "risk" | "riskFor
       : { ok: true };
   }
   return result;
+}
+
+/** What a call came to: its answer as the caller reads it, and why it was refused if it was. */
+export type Outcome = { value: unknown; refused: string | null };
+
+/** Shared by /mcp and Ask Canon. */
+export function answerOf(tool: CanonTool, args: Record<string, unknown>, answer: unknown): Outcome {
+  const why = (tool.riskFor?.(args) ?? tool.risk) === "read" ? null : tool.refused?.(answer as never, args) ?? null;
+  return why === null ? { value: toolResultValue(tool, args, answer), refused: null } : { value: refusedValue(answer, why), refused: why };
 }
 
 export function toolResultText(tool: Pick<CanonTool, "name" | "risk" | "riskFor">, args: Record<string, unknown>, result: unknown): string {
@@ -143,6 +154,7 @@ export const canonRecordTools: CanonTool[] = [
       context: z.string().max(4000).optional().describe("What you were trying to do and the arguments you used. Never include credentials or customer personal data."),
     },
     risk: "write",
+    refused: ran,
     run: (convex, args) => convex.mutation(api.agentFeedback.submit, args as never),
   },
   {
@@ -237,6 +249,7 @@ export const canonRecordTools: CanonTool[] = [
       facts: z.array(factSchema).min(1).max(500),
     },
     risk: "write",
+    refused: allRejected,
     run: (convex, args) => convex.action(api.canonGate.proposeScoped, args as never),
   },
   {
@@ -255,10 +268,10 @@ export const canonRecordTools: CanonTool[] = [
   },
   {
     name: "canon_hygiene_audit", title: "Hygiene audit",
-    description: "Run the read-only CRM hygiene audit over the organization's synced data and return findings with a dry-run patch plan.",
+    description: "Audit the synced workspace without writing. Returns totals by rule, coverage, skipped checks and up to 20 sample findings with dry-run operations. Set rule to focus the sample.",
     inputSchema: { rule: z.string().optional(), staleDealDays: z.number().int().positive().optional() },
     risk: "read",
-    run: (convex, args) => convex.query(api.hygiene.preview, {
+    run: (convex, args) => convex.action(api.hygiene.auditWorkspace, {
       format: "json",
       ...(typeof args.rule === "string" ? { rule: args.rule } : {}),
       ...(typeof args.staleDealDays === "number" ? { staleDealDays: args.staleDealDays } : {}),
@@ -355,6 +368,7 @@ export const canonRecordTools: CanonTool[] = [
       idempotencyKey: z.string().max(200).optional(),
     },
     risk: "write",
+    refused: allRejected,
     run: (convex, args) => convex.action(api.records.upsert, { object: "account", accounts: args.accounts as never, idempotencyKey: String(args.idempotencyKey ?? newKey()) }),
   },
   {
@@ -369,6 +383,7 @@ export const canonRecordTools: CanonTool[] = [
       idempotencyKey: z.string().max(200).optional(),
     },
     risk: "write",
+    refused: allRejected,
     run: (convex, args) => convex.action(api.records.upsert, { object: "contact", contacts: args.contacts as never, idempotencyKey: String(args.idempotencyKey ?? newKey()) }),
   },
   {
@@ -376,6 +391,7 @@ export const canonRecordTools: CanonTool[] = [
     description: "Money is in cents; dates are YYYY-MM-DD; picklist values are option values from canon_describe_object, not labels. Create a lead, task, note, call, meeting, offering (what the workspace sells), product, deal line item or a record of a custom object. Line items require dealId and productId stream ids, positive integer quantity and an explicit totalPrice in integer hundredths; name is derived from the product. Link an activity with accountId/contactId (company/person register record ids from canon_find_entity.recordId) or dealId (a deal stream id). Returns its stream id and version. Pass an idempotencyKey to retry a create safely: the same key and values return the first answer.",
     inputSchema: { object: ledgerObject, values: fieldValues, idempotencyKey: z.string().min(1).max(200).optional() },
     risk: "write",
+    refused: saved,
     run: (convex, args) => convex.action(api.objects.writeScoped, { object: args.object as never, values: args.values as never, ...(args.idempotencyKey ? { idempotencyKey: String(args.idempotencyKey) } : {}) }),
   },
   {
@@ -388,6 +404,7 @@ export const canonRecordTools: CanonTool[] = [
       primaryRepId: z.string().optional(), companyId: z.string().optional(), idempotencyKey: z.string().min(1).max(200).optional(),
     },
     risk: "write",
+    refused: (answer: { result: { status: string } }) => saved(answer.result),
     run: (convex, args) => convex.action(api.deals.createScoped, args as never),
   },
   {
@@ -401,6 +418,7 @@ export const canonRecordTools: CanonTool[] = [
       expectedVersion: z.number().int().nonnegative().optional(),
     },
     risk: "write",
+    refused: saved,
     run: (convex, args) => {
       if (args.object === "account" || args.object === "contact") {
         return editParty(convex, {
@@ -428,6 +446,7 @@ export const canonRecordTools: CanonTool[] = [
       expectedVersion: z.number().int().nonnegative().optional(),
     },
     risk: "dangerous",
+    refused: saved,
     run: (convex, args) => setRecordLifecycle(convex, {
       object: String(args.object), id: String(args.streamId), op: args.restore === true ? "restore" : "delete",
       ...(typeof args.expectedVersion === "number" ? { expectedVersion: args.expectedVersion } : {}),

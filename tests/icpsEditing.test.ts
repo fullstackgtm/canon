@@ -327,7 +327,7 @@ test("owner-aware gap actions keep covered, small, large, unavailable, filling a
       "lib.ts": (r) => ({ ...r, getCurrentUser: async () => user }),
       "records.ts": (r) => ({ ...r, clientFor: () => ({ countSegment: async () => ({ total: scenario.tam }) }) }),
       "marketSize.ts": (r) => ({ ...r, marketView: async () => { if (scenario.unavailable) throw new Error("fake unavailable"); return { total: scenario.market }; } }),
-      "populateActions.ts": (r) => ({ ...r, startPopulation: async (_ctx: unknown, _session: unknown, org: string, providers: unknown, _words: unknown, mode: unknown) => { assert.equal(org, "org"); assert.deepEqual(plain(mode), { stage: true }); assert.match(JSON.stringify(providers), /quickenrich/); fills++; return "backgroundJobs:fake"; } }),
+      "populateActions.ts": (r) => ({ ...r, startPopulation: async (_ctx: unknown, _session: unknown, org: string, providers: unknown, _words: unknown, mode: unknown) => { assert.equal(org, "org"); assert.deepEqual(plain(mode), { stage: true, icpKey: root._id }); assert.match(JSON.stringify(providers), /quickenrich/); fills++; return "backgroundJobs:fake"; } }),
     })["icpFills.ts"];
     const ctx = { ...w.ctx,
       runQuery: (ref: unknown, args: unknown) => gap[String(ref).split(".").pop()!].handler(w.ctx, args),

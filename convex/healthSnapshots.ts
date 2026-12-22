@@ -1,136 +1,15 @@
 import { ConvexError, v } from "convex/values";
-import { action, internalAction, internalMutation, internalQuery, query } from "./_generated/server";
+import { action, internalMutation, internalQuery, query } from "./_generated/server";
 import { internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
 import { unrestrictedUser } from "./permissions";
 import { can, refusal } from "./lib/capabilities";
-import { snapshotFromPages } from "./hygiene";
-import type { CanonicalGtmSnapshot, PatchPlan } from "../engine/src/types.ts";
-// Node-free imports only (see the note in hygiene.ts): audit engine + pure
-// health scoring, never the package barrel.
-import { auditSnapshot } from "../engine/src/audit.ts";
-import { hygienePolicy, hygieneRules } from "./lib/hygienePolicy";
-import { computeHealth } from "../engine/src/healthScore.ts";
+import { auditCoverage, partialReason } from "./lib/workspaceAudit";
+import type { Id, Doc } from "./_generated/dataModel";
+import type { QueryCtx, MutationCtx } from "./_generated/server";
+import { clearHealthCheck, healthCheck, requireCheck } from "./lib/healthCheck";
+import type { Capture } from "./workspaceAuditActions";
 
 const HISTORY_LIMIT = 30;
-const OPPORTUNITY_RULE_CAP = 500;
-
-function objectLabel(snapshot: CanonicalGtmSnapshot, objectType: string, objectId: string): string {
-  if (objectType === "contact") {
-    const contact = snapshot.contacts.find((row) => row.id === objectId || row.crmId === objectId);
-    const name = [contact?.firstName, contact?.lastName].filter(Boolean).join(" ").trim();
-    return name || contact?.email || objectId;
-  }
-  if (objectType === "account") {
-    const account = snapshot.accounts.find((row) => row.id === objectId || row.crmId === objectId);
-    return account?.name || account?.domain || objectId;
-  }
-  if (objectType === "deal") {
-    const deal = snapshot.deals.find((row) => row.id === objectId || row.crmId === objectId);
-    return deal?.name || objectId;
-  }
-  return objectId;
-}
-
-async function activeCrmIntegration(ctx: { runQuery: any }, orgId: Id<"organizations">) {
-  const rows = await ctx.runQuery(internal.healthSnapshots.activeCrmIntegrations, { orgId });
-  return rows[0] ?? null;
-}
-
-function opportunitiesFromPlan(plan: PatchPlan, snapshot: CanonicalGtmSnapshot) {
-  const totals = new Map<string, number>();
-  for (const finding of plan.findings) totals.set(finding.ruleId, (totals.get(finding.ruleId) ?? 0) + 1);
-
-  const counts = new Map<string, number>();
-  return plan.findings.flatMap((finding) => {
-    const count = counts.get(finding.ruleId) ?? 0;
-    counts.set(finding.ruleId, count + 1);
-    if (count >= OPPORTUNITY_RULE_CAP) return [];
-    return [{
-      rule: finding.ruleId,
-      severity: finding.severity,
-      objectType: finding.objectType,
-      objectId: finding.objectId,
-      objectLabel: objectLabel(snapshot, finding.objectType, finding.objectId),
-      summary: finding.summary || finding.title,
-      truncated: (totals.get(finding.ruleId) ?? 0) > OPPORTUNITY_RULE_CAP,
-    }];
-  });
-}
-
-async function existingNonTerminalRules(ctx: { runQuery: any }, orgId: Id<"organizations">) {
-  const rules = new Set<string>();
-  for (const status of ["open", "planned"] as const) {
-    let cursor: string | null = null;
-    while (true) {
-      const page: { rules: string[]; isDone: boolean; continueCursor: string } = await ctx.runQuery(
-        internal.opportunities.nonTerminalRulesPage,
-        { orgId, status, cursor },
-      );
-      for (const rule of page.rules) rules.add(rule);
-      if (page.isDone) break;
-      cursor = page.continueCursor;
-    }
-  }
-  return rules;
-}
-
-async function replaceOpportunitiesForSnapshot(
-  ctx: { runQuery: any; runMutation: any },
-  args: {
-    orgId: Id<"organizations">;
-    integrationId?: Id<"integrations">;
-    provider: string;
-    snapshotAt: number;
-    opportunities: ReturnType<typeof opportunitiesFromPlan>;
-  },
-) {
-  const byRule = new Map<string, ReturnType<typeof opportunitiesFromPlan>>();
-  for (const op of args.opportunities) {
-    const rows = byRule.get(op.rule) ?? [];
-    rows.push(op);
-    byRule.set(op.rule, rows);
-  }
-
-  const rules = await existingNonTerminalRules(ctx, args.orgId);
-  for (const rule of byRule.keys()) rules.add(rule);
-
-  for (const rule of rules) {
-    const incoming = byRule.get(rule) ?? [];
-    const incomingObjectIds = incoming.map((op) => op.objectId);
-
-    let cleanupCursor: string | null = null;
-    while (true) {
-      const page: { isDone: boolean; continueCursor: string } = await ctx.runMutation(
-        internal.opportunities.cleanupResolvedRulePage,
-        { orgId: args.orgId, rule, snapshotAt: args.snapshotAt, cursor: cleanupCursor },
-      );
-      if (page.isDone) break;
-      cleanupCursor = page.continueCursor;
-    }
-
-    for (const status of ["open", "planned"] as const) {
-      let cursor: string | null = null;
-      while (true) {
-        const page: { isDone: boolean; continueCursor: string } = await ctx.runMutation(
-          internal.opportunities.resolveVanishedRulePage,
-          { orgId: args.orgId, rule, snapshotAt: args.snapshotAt, status, incomingObjectIds, cursor },
-        );
-        if (page.isDone) break;
-        cursor = page.continueCursor;
-      }
-    }
-
-    await ctx.runMutation(internal.opportunities.upsertIncomingRule, {
-      orgId: args.orgId,
-      integrationId: args.integrationId,
-      provider: args.provider,
-      snapshotAt: args.snapshotAt,
-      rule,
-      opportunities: incoming,
-    });
-  }
-}
 
 export const activeCrmIntegrations = internalQuery({
   args: { orgId: v.id("organizations") },
@@ -143,47 +22,82 @@ export const activeCrmIntegrations = internalQuery({
   },
 });
 
-/**
- * Capture runs as an ACTION assembling the snapshot from per-table queries —
- * each table gets its own 4096-read budget, so a real CRM (thousands of
- * contacts) scores fine where a single-mutation read would blow the limit.
- */
-async function captureReading(
-  ctx: { runQuery: any; runMutation: any },
-  orgId: Id<"organizations">,
-  source: "sync" | "manual",
-): Promise<{ score: number; findings: number }> {
-  const snapshot = await snapshotFromPages(ctx, orgId);
-  const model = await ctx.runQuery(internal.hygiene.modelFor, { orgId });
-  const plan = auditSnapshot(snapshot, hygienePolicy(model), hygieneRules(model));
-  const entry = computeHealth(plan, snapshot, snapshot.generatedAt);
+type OrgId = Id<"organizations">;
+type Check = Doc<"healthChecks">;
 
-  const snapshotAt = await ctx.runMutation(internal.healthSnapshots.insertReading, {
-    orgId,
-    source,
-    score: entry.score,
-    findings: entry.findings,
-    weightedFindings: entry.weightedFindings,
-    records: entry.records,
-    severityCounts: entry.severityCounts,
-    byObjectType: entry.byObjectType,
-    byRule: entry.byRule,
-  });
-  const integration = await activeCrmIntegration(ctx, orgId);
-  await replaceOpportunitiesForSnapshot(ctx, {
-    orgId,
-    integrationId: integration?._id,
-    provider: integration?.provider ?? snapshot.provider ?? "convex",
-    snapshotAt,
-    opportunities: opportunitiesFromPlan(plan, snapshot),
-  });
-  return { score: entry.score, findings: entry.findings };
+async function latestAppReading(ctx: QueryCtx, orgId: OrgId, since = 0) {
+  const readings = await Promise.all(["manual", "sync"].map(source => ctx.db.query("healthSnapshots")
+    .withIndex("by_orgId_source_at", q => q.eq("orgId", orgId).eq("source", source).gte("at", since))
+    .order("desc").first()));
+  return readings.filter(row => row !== null).sort((a, b) => b.at - a.at || b._creationTime - a._creationTime)[0];
 }
 
-export const insertReading = internalMutation({
+// A row without startedAt is waiting. Its scheduled mutation must present
+// that exact row ID, so cancelling or replacing the request is final.
+async function begin(ctx: MutationCtx, orgId: OrgId, syncRunId?: Id<"integrationSyncRuns">, waiting?: Check["_id"]) {
+  const current = await healthCheck(ctx, orgId);
+  if (waiting && current?._id !== waiting) return null;
+  const org = await ctx.db.get(orgId);
+  if (!org || org.clerkDeletedAt) return null;
+  if (current?.startedAt !== undefined) {
+    await ctx.db.patch(current._id, { again: true, syncRunId: syncRunId ?? current.syncRunId });
+    return null;
+  }
+  if (current) await clearHealthCheck(ctx, orgId);
+  const checkId = await ctx.db.insert("healthChecks", {
+    orgId, startedAt: Date.now(), syncRunId: syncRunId ?? current?.syncRunId,
+    attempt: waiting ? current!.attempt : 0, again: false,
+  });
+  // Convex can terminate an action at ten minutes without running finally.
+  const job = await ctx.scheduler.runAfter(11 * 60_000, internal.healthSnapshots.expire, { checkId });
+  await ctx.db.patch(checkId, { job });
+  return checkId;
+}
+
+export const beginManual = internalMutation({
+  args: { orgId: v.id("organizations") },
+  handler: async (ctx, { orgId }) => {
+    const checkId = await begin(ctx, orgId);
+    if (checkId) return { checkId };
+    const last = await latestAppReading(ctx, orgId);
+    return { message: "A check is already running", lastReading: last ? {
+      at: last.at, score: last.coverage?.complete === false ? null : last.score, findings: last.findings, coverage: last.coverage,
+    } : null };
+  },
+});
+
+export const captureForOrg = internalMutation({
+  args: { orgId: v.id("organizations"), syncRunId: v.optional(v.id("integrationSyncRuns")), waiting: v.optional(v.id("healthChecks")) },
+  handler: async (ctx, { orgId, syncRunId, waiting }) => {
+    const checkId = await begin(ctx, orgId, syncRunId, waiting);
+    if (checkId) await ctx.scheduler.runAfter(0, internal.workspaceAuditActions.capture, { orgId, checkId, source: "sync", syncRunId });
+  },
+});
+
+async function release(ctx: MutationCtx, check: Check, retry: boolean) {
+  const { orgId, syncRunId, again, attempt } = check;
+  await clearHealthCheck(ctx, orgId);
+  const minutes = again ? 0 : retry ? [5, 15, 45][attempt] : undefined;
+  if (minutes === undefined) return;
+  const waiting = await ctx.db.insert("healthChecks", { orgId, syncRunId, attempt: again ? 0 : attempt + 1, again: false });
+  const job = await ctx.scheduler.runAfter(minutes * 60_000, internal.healthSnapshots.captureForOrg, { orgId, syncRunId, waiting });
+  await ctx.db.patch(waiting, { job });
+}
+
+export const expire = internalMutation({
+  args: { checkId: v.id("healthChecks") },
+  handler: async (ctx, { checkId }) => {
+    const check = await ctx.db.get(checkId);
+    if (check?.startedAt !== undefined) await release(ctx, check, true);
+  },
+});
+
+export const finish = internalMutation({
   args: {
     orgId: v.id("organizations"),
     source: v.string(),
+    checkId: v.id("healthChecks"),
+    coverage: auditCoverage,
     score: v.number(),
     findings: v.number(),
     weightedFindings: v.number(),
@@ -210,9 +124,11 @@ export const insertReading = internalMutation({
     byRule: v.record(v.string(), v.number()),
   },
   handler: async (ctx, args) => {
-    const at = Date.now();
-    await ctx.db.insert("healthSnapshots", { ...args, at });
-    return at;
+    const check = await requireCheck(ctx, args);
+    const { checkId, ...reading } = args;
+    await ctx.db.insert("healthSnapshots", { ...reading, at: check.startedAt });
+    const { reason } = reading.coverage;
+    await release(ctx, check, reason === "syncing" || reason === "changed");
   },
 });
 
@@ -257,7 +173,13 @@ export const insertBackfillEntries = internalMutation({
   handler: async (ctx, args) => {
     let inserted = 0;
     let deduped = 0;
+    let skippedFuture = 0;
+    const now = Date.now();
     for (const entry of args.entries) {
+      if (entry.at > now) {
+        skippedFuture += 1;
+        continue;
+      }
       const existing = await ctx.db
         .query("healthSnapshots")
         .withIndex("by_orgId_at", (q) => q.eq("orgId", args.orgId).eq("at", entry.at))
@@ -273,7 +195,7 @@ export const insertBackfillEntries = internalMutation({
       });
       inserted += 1;
     }
-    return { inserted, deduped };
+    return { inserted, deduped, skippedFuture };
   },
 });
 
@@ -283,20 +205,32 @@ export const insertBackfillEntries = internalMutation({
  */
 export const capture = action({
   args: {},
-  handler: async (ctx): Promise<{ score: number; findings: number }> => {
+  handler: async (ctx): Promise<Capture> => {
     const user = await ctx.runQuery(internal.users.currentUser, {});
     if (!user) throw new ConvexError("User not found");
     if (!can(user, "cleanup.run")) throw new ConvexError(refusal("cleanup.run"));
     await ctx.runQuery(internal.permissions.requireUnrestrictedCaller, { what: "a CRM health reading" });
-    return captureReading(ctx, user.orgId, "manual");
+    const orgId = user.orgId;
+    const result = await ctx.runMutation(internal.healthSnapshots.beginManual, { orgId });
+    if (result.checkId === undefined) return result;
+    return ctx.runAction(internal.workspaceAuditActions.capture, { orgId, checkId: result.checkId, source: "manual" });
   },
 });
 
-/** Capture a reading after a CRM sync; scheduled from the sync pipeline. */
-export const captureForOrg = internalAction({
-  args: { orgId: v.id("organizations") },
-  handler: async (ctx, args): Promise<{ score: number; findings: number }> => {
-    return captureReading(ctx, args.orgId, "sync");
+export const forSync = query({
+  args: { syncRunId: v.id("integrationSyncRuns") },
+  handler: async (ctx, { syncRunId }) => {
+    const user = await unrestrictedUser(ctx);
+    if (!user) return null;
+    const run = await ctx.db.get(syncRunId);
+    if (!run || run.orgId !== user.orgId) return null;
+    if (!run.finishedAt || await healthCheck(ctx, user.orgId)) {
+      return { complete: false as const, message: "Checking workspace health." };
+    }
+    const reading = await latestAppReading(ctx, user.orgId, run.finishedAt);
+    if (!reading?.coverage) return { complete: false as const, message: "No health check has finished since this sync." };
+    if (!reading.coverage.complete) return { complete: false as const, message: partialReason(reading.coverage.reason) };
+    return { complete: true as const, findings: reading.findings, categories: Object.keys(reading.byRule).length, notes: reading.coverage.notes };
   },
 });
 
@@ -310,21 +244,25 @@ export const timeline = query({
     const user = await unrestrictedUser(ctx);
     if (!user) return null;
 
-    const rows = await ctx.db
+    // Keep the upper end open so new readings invalidate this subscription.
+    // Allow room for future-dated CLI entries saved before the ingest check.
+    const latest = await ctx.db
       .query("healthSnapshots")
       .withIndex("by_orgId_at", (q) => q.eq("orgId", user.orgId))
       .order("desc")
-      .take(HISTORY_LIMIT);
+      .take(HISTORY_LIMIT + 10);
+    const now = Date.now();
+    const rows = latest.filter(row => row.at <= now).slice(0, HISTORY_LIMIT);
     if (rows.length === 0) return { current: null, previous: null, scoreDelta: null, history: [] };
 
     const [current, previous] = rows;
     return {
-      current,
-      previous: previous ?? null,
-      scoreDelta: previous ? current.score - previous.score : null,
+      current: current.coverage?.complete === false ? { ...current, score: null, byObjectType: {} } : current,
+      previous: previous?.coverage?.complete === false ? { ...previous, score: null, byObjectType: {} } : previous ?? null,
+      scoreDelta: previous && current.coverage?.complete !== false && previous.coverage?.complete !== false ? current.score - previous.score : null,
       history: [...rows]
         .reverse()
-        .map((row) => ({ at: row.at, score: row.score, findings: row.findings })),
+        .map((row) => ({ at: row.at, score: row.coverage?.complete === false ? null : row.score, findings: row.findings, coverage: row.coverage })),
     };
   },
 });

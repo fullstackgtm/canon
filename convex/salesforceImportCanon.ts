@@ -20,7 +20,8 @@ import { NOT_WRITTEN } from "./lib/syncUnchanged";
 import { edgeStore } from "./associations";
 import { ACTIVITY_TARGETS_MAX, applyEdgeCommand, seedDealRoles } from "./lib/objects/associations";
 import { save } from "./lib/objects/write";
-import { loadDef } from "./objects";
+import { loadDef, registerIdOf } from "./objects";
+import { mergedAwayEntity } from "./lib/mergedAway";
 import { normalizeSfId } from "../engine/src/sync/salesforceImport/mapping.ts";
 import { DEAL_ROLES, RegistryError, resolveObjectDef, STANDARD_OBJECTS, type OrgObjectExtension, type PicklistOption } from "./lib/objects/registry";
 import { addField, updateField } from "./lib/objects/fieldBuilder";
@@ -72,15 +73,34 @@ export const processValidator = v.object({
   stages: v.array(v.object({ name: v.string(), probability: v.number(), forecastCategory })),
 });
 
+// Preserve the original mapping for undo. Resolve it only when a deal, edge or activity needs the current id.
+function mergedParty(ctx: MutationCtx, row: Doc<"sfImportIds">) {
+  if (!["Account", "Contact", "Lead"].includes(row.object)) return null;
+  return mergedAwayEntity(ctx, row.orgId, row.object === "Account" ? "account" : "contact", row.canonId);
+}
+
 async function canonIdOf(ctx: MutationCtx, orgId: Id<"organizations">, sfId: string): Promise<string | null> {
   const row = await ctx.db.query("sfImportIds").withIndex("by_orgId_and_sfId", (q) => q.eq("orgId", orgId).eq("sfId", sfId)).first();
-  return row?.canonId ?? null;
+  if (!row) return null;
+  let party = await mergedParty(ctx, row);
+  if (!party) return row.canonId;
+  const seen = new Set<string>();
+  while (party.mergedInto) {
+    if (seen.has(party._id)) return null;
+    seen.add(party._id);
+    party = await ctx.db.get(party.mergedInto);
+    if (party?.orgId !== orgId) return null;
+  }
+  return registerIdOf(ctx, party, row.object === "Account" ? "account" : "contact");
 }
 
 async function rememberId(ctx: MutationCtx, orgId: Id<"organizations">, object: string, sfId: string, canonId: string) {
   const row = await ctx.db.query("sfImportIds").withIndex("by_orgId_and_sfId", (q) => q.eq("orgId", orgId).eq("sfId", sfId)).first();
   if (!row) await ctx.db.insert("sfImportIds", { orgId, sfId, object, canonId });
-  else if (row.canonId !== canonId || row.object !== object) await ctx.db.patch(row._id, { object, canonId });
+  else if (row.canonId !== canonId || row.object !== object) {
+    if (await mergedParty(ctx, row)) return;
+    await ctx.db.patch(row._id, { object, canonId });
+  }
 }
 
 export const membersByEmail = internalQuery({

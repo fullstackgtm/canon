@@ -29,8 +29,8 @@ export function httpSink(opts: { baseUrl: string; token: string; ws: string; fet
     }
   };
   return {
-    upsertAccounts: (body) => post("accounts/upsert", body),
-    upsertContacts: (body) => post("contacts/upsert", body),
+    upsertAccounts: (body) => post("accounts/upsert", { ...body, followMerged: true }),
+    upsertContacts: (body) => post("contacts/upsert", { ...body, followMerged: true }),
     defineObjects: (objects) => post("objects/define", { objects }),
     upsertCustom: (object, body) => post(`objects/${encodeURIComponent(object)}/upsert`, body),
   };

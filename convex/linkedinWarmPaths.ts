@@ -96,26 +96,26 @@ export const forContact = action({
 });
 export const fetchHistory = action({
   args: { contactId: v.string() },
-  handler: async (ctx, { contactId }): Promise<{ message: string }> => {
+  handler: async (ctx, { contactId }): Promise<{ saved: boolean; message: string }> => {
     const caller = await requireCaller(ctx);
     const contact = await callerClient(ctx, caller).getContact(caller.orgId, contactId);
     const identifier = contact && publicIdentifier(contact.linkedinUrl ?? "");
     if (!identifier) throw new ConvexError("Add a LinkedIn profile URL first");
-    if (!paidCallsAllowed()) return { message: "Paid job history fetches are switched off on this deployment. Import stored history to explore warm paths locally." };
+    if (!paidCallsAllowed()) return { saved: false, message: "Paid job history fetches are switched off on this deployment. Import stored history to explore warm paths locally." };
     const cached = await ctx.runQuery(internal.linkedinNetwork.profile, { orgId: caller.orgId as Id<"organizations">, publicIdentifier: identifier });
-    if (cached?.jobs.length) return { message: "Using stored job history." };
+    if (cached?.jobs.length) return { saved: true, message: "Using stored job history." };
     requireRowAccess(caller.access, "contact", "edit", contact);
     const orgId = caller.orgId as Id<"organizations">;
     const key = `warm-history:${orgId}:${identifier}:${new Date().toISOString().slice(0, 10)}`;
     const holdRef = `${key}:hold:${crypto.randomUUID()}`;
     const hold = await ctx.runMutation(internal.credits.hold, { orgId, ref: holdRef, amountMicro: creditsForCost(0.0025) * MICRO, note: "Job history lookup" });
-    if (!hold.ok) return { message: hold.reason === "workspace_cap" ? "Monthly workspace credit cap reached. Ask an admin to raise it or wait until next month." : "Not enough credits to fetch job history." };
+    if (!hold.ok) return { saved: false, message: hold.reason === "workspace_cap" ? "Monthly workspace credit cap reached. Ask an admin to raise it or wait until next month." : "Not enough credits to fetch job history." };
     try {
       const result = await fetchNetworkHistory(ctx, orgId, identifier, key);
-      if (!result) return { message: "No job history was returned. Try again later." };
+      if (!result) return { saved: false, message: "No job history was returned. Try again later." };
       await ctx.runMutation(internal.linkedinNetwork.saveProfile, { orgId, profile: { publicIdentifier: identifier, jobs: result.jobs, source: result.source } });
       await ctx.runMutation(internal.credits.chargeHeld, { holdRef, ref: `${key}:charge`, amountMicro: creditsForCost(result.costMicro / 1_000_000) * MICRO, note: "Job history", releaseRemainder: true });
-      return { message: "Job history saved." };
+      return { saved: true, message: "Job history saved." };
     } finally {
       await ctx.runMutation(internal.credits.settle, { ref: holdRef, chargeMicro: 0 });
     }

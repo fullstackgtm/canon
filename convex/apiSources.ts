@@ -441,8 +441,8 @@ async function tryRow(ctx: ActionCtx, run: ApiRun, row: RegisterListRow, automat
 const messageOf = (cause: unknown, fallback: string) =>
   cause instanceof ConvexError && typeof cause.data === "string" ? cause.data : cause instanceof Error ? cause.message : fallback;
 
-/** What a run on many records did: each record applied, unchanged, skipped, or failed (the first failure's reason). */
-export type RefreshTally = { records: number; applied: number; unchanged: number; skipped: number; failed: number; error?: string; failedIds: string[] };
+/** What a run on many records did: each record applied, unchanged, skipped (nothing to ask with, or every value refused), or failed. `error`: the first failure. `skipReason`: why records were skipped, each kind once. */
+export type RefreshTally = { records: number; applied: number; unchanged: number; skipped: number; failed: number; error?: string; skipReason?: string; failedIds: string[] };
 
 /**
  * Run a source on many rows the run's caller sees, a few at a time and waiting when the API is busy
@@ -455,6 +455,7 @@ async function refreshRows(ctx: ActionCtx, run: ApiRun, rows: readonly RegisterL
     return needs.every((n) => vars[n]?.trim());
   });
   const tally: RefreshTally = { records: rows.length, applied: 0, unchanged: 0, skipped: rows.length - asked.length, failed: 0, failedIds: [] };
+  let refused: string | undefined;
   const results = await runPool(asked, async (row): Promise<Attempt<MethodResult>> => {
     try {
       return await tryRow(ctx, run, row);
@@ -468,8 +469,17 @@ async function refreshRows(ctx: ActionCtx, run: ApiRun, rows: readonly RegisterL
       tally.failed++;
       tally.failedIds.push(asked[i].id);
       tally.error ??= `${asked[i].title || asked[i].id}: ${out.errors.map((e) => e.message).join("; ")}`;
-    } else tally.unchanged++;
+    } else {
+      // Values came back and the fact gate refused every one: nothing changed, and asking again would not help.
+      const { proposed, unchanged, rejected } = ((out as { value?: unknown }).value ?? {}) as { proposed?: number; unchanged?: number; rejected?: Array<{ attribute: string; reason: string }> };
+      if (rejected?.length && !proposed && !unchanged) {
+        tally.skipped++;
+        refused ??= `${asked[i].title || asked[i].id}: ${rejected.map((r) => `${r.attribute} ${r.reason}`).join("; ")}`;
+      } else tally.unchanged++;
+    }
   });
+  const reasons = [...(asked.length < rows.length ? ["missing what the request needs"] : []), ...(refused ? [refused] : [])];
+  if (reasons.length) tally.skipReason = reasons.join("; ");
   return tally;
 }
 

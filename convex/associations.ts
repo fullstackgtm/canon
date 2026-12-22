@@ -15,8 +15,10 @@ import { paginationOptsValidator } from "convex/server";
 import { action, internalMutation, internalQuery, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { asEntry, convexObjectStore } from "./objects";
-import { mergedAway, mergedAwayMessage } from "./lib/mergedAway";
+import { survivorOf } from "./canon";
+import { ID } from "./lib/canon/identity";
+import { asEntry, convexObjectStore, registerIdOf } from "./objects";
+import { mergedAway, mergedAwayEntity, mergedAwayMessage } from "./lib/mergedAway";
 import { callerClient, requireCaller, waitForProjector, type ActionCaller } from "./records";
 import { may } from "./lib/access";
 import { applyEdgeCommand, EDGES_PER_RECORD_MAX, type DisagreementStore, type EdgeCommand, type EdgeResult, type EdgeRow, type EdgeStore, type StoredDisagreement } from "./lib/objects/associations";
@@ -30,6 +32,43 @@ const asEdgeRow = (d: Doc<"associations">): EdgeRow => ({
   streamId: d.streamId, createdAt: d.createdAt,
 });
 
+/** Writes keep the original endpoint. Commands and reads compare the company shown today. */
+async function liveCompany(ctx: QueryCtx, orgId: Id<"organizations">, id: string) {
+  const own = await mergedAwayEntity(ctx, orgId, "account", id);
+  if (!own) return id;
+  const live = await ctx.db.get(await survivorOf(ctx, own._id));
+  if (!live || live.mergedInto || live.orgId !== orgId) throw new ConvexError("Company merge unavailable. Try again.");
+  return await registerIdOf(ctx, live, "account") ?? id;
+}
+
+export async function displayedCompanyEdge(ctx: QueryCtx, orgId: Id<"organizations">, edge: EdgeRow) {
+  if (edge.association !== "contact_account") return edge;
+  const toId = await liveCompany(ctx, orgId, edge.toId);
+  return toId === edge.toId ? edge : { ...edge, originalToId: edge.toId, toId };
+}
+
+/** Include secondary memberships too. Like edges, merged companies are bounded per page. */
+async function companyIds(ctx: QueryCtx, orgId: Id<"organizations">, id: string) {
+  const link = await ctx.db.query("canonExternalIds").withIndex("by_orgId_provider_externalId",
+    q => q.eq("orgId", orgId).eq("provider", ID.recordAccount).eq("externalId", id)).first();
+  const root = link ? await ctx.db.get(link.entityId) : await ctx.db.query("canonEntities")
+    .withIndex("by_orgId_projectionId", q => q.eq("orgId", orgId).eq("projectionId", id)).first();
+  if (root?.mergedInto) return [];
+  const ids = [id];
+  const queue = root ? [root._id] : [];
+  for (const into of queue) {
+    const children = await ctx.db.query("canonEntities").withIndex("by_orgId_mergedInto",
+      q => q.eq("orgId", orgId).eq("mergedInto", into)).take(EDGES_PER_RECORD_MAX - queue.length + 1);
+    for (const child of children) {
+      if (queue.length >= EDGES_PER_RECORD_MAX) throw new ConvexError("Too many merged companies to list their links.");
+      queue.push(child._id);
+      const name = await registerIdOf(ctx, child, "account");
+      if (name) ids.push(name);
+    }
+  }
+  return ids;
+}
+
 /**
  * The edge writer's store. The legacy rule: before HubSpot imports wrote links as HubSpot, they wrote them as the
  * person who started the import. Such a write is told apart by time: by that person, while a HubSpot run of theirs
@@ -41,6 +80,7 @@ export function edgeStore(ctx: MutationCtx): EdgeStore {
   let runs: Doc<"crmImports">[] | undefined;
   return {
     ...convexObjectStore(ctx),
+    companyOf: (orgId, id) => liveCompany(ctx, org(orgId), id),
     async findEdge(orgId, association, fromId, toId) {
       const d = await ctx.db.query("associations")
         .withIndex("by_orgId_association_fromId_toId", (q) => q.eq("orgId", org(orgId)).eq("association", association).eq("fromId", fromId).eq("toId", toId))
@@ -51,7 +91,7 @@ export function edgeStore(ctx: MutationCtx): EdgeStore {
       const rows = await ctx.db.query("associations")
         .withIndex("by_orgId_association_fromId_toId", (q) => q.eq("orgId", org(orgId)).eq("association", association).eq("fromId", fromId))
         .take(limit);
-      return rows.map(asEdgeRow).sort((a, b) => a.createdAt - b.createdAt);
+      return Promise.all(rows.map(asEdgeRow).sort((a, b) => a.createdAt - b.createdAt).map(e => displayedCompanyEdge(ctx, org(orgId), e)));
     },
     async edgesTo(orgId, association, toId, limit) {
       const rows = await ctx.db.query("associations")
@@ -178,11 +218,27 @@ export const edges = internalQuery({
 
 /** A record's edges of one association, oldest first: the `edges` query, and the same read inside a mutation. */
 export async function edgesOf(ctx: QueryCtx, orgId: Id<"organizations">, association: Infer<typeof associationName>, side: "from" | "to", id: string) {
-  const index = side === "from"
-    ? ctx.db.query("associations").withIndex("by_orgId_association_fromId_toId", (q) => q.eq("orgId", orgId).eq("association", association).eq("fromId", id))
-    : ctx.db.query("associations").withIndex("by_orgId_association_toId", (q) => q.eq("orgId", orgId).eq("association", association).eq("toId", id));
-  const rows = (await index.take(EDGES_PER_RECORD_MAX)).map(asEdgeRow).sort((a, b) => a.createdAt - b.createdAt);
-  return { active: rows.filter((r) => r.active), worked: rows.length > 0 };
+  const ends = association === "contact_account" && side === "to" ? await companyIds(ctx, orgId, id) : [id];
+  const read = (end: string, limit: number) => (side === "from"
+    ? ctx.db.query("associations").withIndex("by_orgId_association_fromId_toId", q => q.eq("orgId", orgId).eq("association", association).eq("fromId", end))
+    : ctx.db.query("associations").withIndex("by_orgId_association_toId", q => q.eq("orgId", orgId).eq("association", association).eq("toId", end))).take(limit);
+  if (!ends.length) return { active: [], worked: false };
+  const rows = (await read(ends[0], EDGES_PER_RECORD_MAX)).map(asEdgeRow);
+  for (const end of ends.slice(1)) {
+    if (rows.length >= EDGES_PER_RECORD_MAX) break;
+    rows.push(...(await read(end, EDGES_PER_RECORD_MAX - rows.length)).map(asEdgeRow));
+  }
+  const active = rows.filter(r => r.active).sort((a, b) => a.createdAt - b.createdAt);
+  if (association !== "contact_account") return { active, worked: rows.length > 0 };
+  const shown = side === "from" ? await Promise.all(active.map(e => displayedCompanyEdge(ctx, orgId, e)))
+    : active.map(e => e.toId === id ? e : { ...e, originalToId: e.toId, toId: id });
+  if (!shown.some(e => e.originalToId)) return { active, worked: rows.length > 0 };
+  const links = new Map<string, EdgeRow>();
+  for (const e of shown) {
+    const key = side === "to" ? e.fromId : e.toId;
+    if (e.primary || !links.has(key)) links.set(key, e);
+  }
+  return { active: [...links.values()], worked: rows.length > 0 };
 }
 
 /**
@@ -260,7 +316,8 @@ export async function changeAs(
   if (contactId && !contacts.has(contactId)) throw new ConvexError("Contact not found");
   if (accountIds.some((id) => !accounts.has(id))) throw new ConvexError("Company not found");
   // The company the register lists for the contact: its first edge, if this is the first change to its companies.
-  const seed = contactId ? contacts.get(contactId)?.accountId || undefined : undefined;
+  const person = contactId ? contacts.get(contactId) : undefined;
+  const seed = person?.viaAccountId ?? person?.accountId;
   const result = await write({ orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users">, command: cmd, ...(seed ? { seed } : {}) });
   if (result.status === "applied" && opts.settle) await settleAfterCommit(ctx, client, caller.orgId);
   return result;
@@ -401,16 +458,17 @@ const companyOf = (row: RegisterListRow, primary: boolean): RelatedCompany => ({
  * `accountId` while it is active. Edges are the truth once worked; the register's `accountId` follows the primary edge
  * only once the record service has written it back.
  */
+const LINKS_PAGE = 20; // Up to 4,000 link documents, leaving room to resolve the merged companies.
 export const linksTo = internalQuery({
   args: { orgId: v.id("organizations"), accountId: v.string(), contactIds: v.array(v.string()) },
   handler: async (ctx, a): Promise<Array<{ id: string; worked: boolean; primary: boolean | null }>> => {
-    if (a.contactIds.length > EDGES_PER_RECORD_MAX) throw new ConvexError(`Read at most ${EDGES_PER_RECORD_MAX} people at a time`);
-    const from = (id: string) => ctx.db.query("associations").withIndex("by_orgId_association_fromId_toId", (q) => q.eq("orgId", a.orgId).eq("association", "contact_account").eq("fromId", id));
+    if (a.contactIds.length > LINKS_PAGE) throw new ConvexError(`Read at most ${LINKS_PAGE} people at a time`);
+    const ids = await companyIds(ctx, a.orgId, a.accountId);
     return Promise.all(a.contactIds.map(async (id) => {
-      const here = await ctx.db.query("associations")
-        .withIndex("by_orgId_association_fromId_toId", (q) => q.eq("orgId", a.orgId).eq("association", "contact_account").eq("fromId", id).eq("toId", a.accountId)).first();
-      const worked = here !== null || (await from(id).first()) !== null;
-      return { id, worked, primary: here?.active ? here.primary : null };
+      const rows = await ctx.db.query("associations").withIndex("by_orgId_association_fromId_toId",
+        q => q.eq("orgId", a.orgId).eq("association", "contact_account").eq("fromId", id)).take(EDGES_PER_RECORD_MAX);
+      const here = rows.filter(e => e.active && ids.includes(e.toId));
+      return { id, worked: rows.length > 0, primary: here.length ? here.some(e => e.primary) : null };
     }));
   },
 });
@@ -424,9 +482,11 @@ export async function peopleOfCompany(ctx: ActionCtx, client: RecordClient, orgI
   ]);
   // A worked person's edges stand over the register, which trails a change until the record service writes it back:
   // one who left this company or moved their primary elsewhere shows so from the change's commit on.
-  const links = primaryPeople.rows.length
-    ? new Map((await ctx.runQuery(internal.associations.linksTo, { orgId, accountId, contactIds: primaryPeople.rows.map((c) => c.id) })).map((l) => [l.id, l]))
-    : new Map<string, { worked: boolean; primary: boolean | null }>();
+  const links = new Map<string, { worked: boolean; primary: boolean | null }>();
+  for (let i = 0; i < primaryPeople.rows.length; i += LINKS_PAGE) {
+    const contactIds = primaryPeople.rows.slice(i, i + LINKS_PAGE).map(c => c.id);
+    for (const l of await ctx.runQuery(internal.associations.linksTo, { orgId, accountId, contactIds })) links.set(l.id, l);
+  }
   const people = new Map<string, RelatedPerson>(primaryPeople.rows.flatMap((c) => {
     const link = links.get(c.id);
     if (link?.worked && link.primary === null) return [];

@@ -1,3 +1,4 @@
+import { clearHealthCheck } from "./lib/healthCheck";
 /**
  * Clerk deleted an organization (`organization.deleted`, convex/http.ts): every member is turned off there as Clerk
  * turns one off (users.endMembershipFromClerk, which revokes what Canon issued them), its agents and automation rules
@@ -66,6 +67,7 @@ export const deleteFromClerk = internalMutation({
     const org = await ctx.db.query("organizations").withIndex("by_clerkOrgId", (q) => q.eq("clerkOrgId", args.clerkOrgId)).first();
     if (!org) return null;
     if (!org.clerkDeletedAt) await ctx.db.patch(org._id, { clerkDeletedAt: Date.now() });
+    await clearHealthCheck(ctx, org._id);
     await run(ctx, org._id, 0, null);
     return null;
   },

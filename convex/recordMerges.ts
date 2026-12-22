@@ -22,7 +22,7 @@ import { mergedAway } from "./lib/mergedAway";
 import { callerClient, clientFor, contactSnapshotOf, handedOverFor, recordSnapshotOf, requireCaller, type ActionCaller } from "./records";
 import { lockedFields, may } from "./lib/access";
 import { foldAll, project, type LedgerEntry } from "./lib/objects/fold";
-import { WRITE_FOLD_CAP } from "./lib/objects/write";
+import { StreamTooLongError, WRITE_FOLD_CAP } from "./lib/objects/write";
 import { resolveObjectDef, STANDARD_OBJECTS, type OrgObjectExtension } from "./lib/objects/registry";
 import { fromStored } from "./lib/objects/validators";
 import { linkedActivities } from "./lib/activities";
@@ -80,6 +80,7 @@ async function asMergeError<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (cause) {
+    if (cause instanceof StreamTooLongError) throw new ConvexError("This record is missing its current values. Ask an admin to rebuild it.");
     if (cause instanceof MergeError) throw new ConvexError(cause.message);
     throw cause;
   }
@@ -306,8 +307,8 @@ export async function mergeAs(
     ? await Promise.all(a.loserIds.map((id) => client.listContacts(caller.orgId, { filter: { accountId: id }, limit: PEOPLE_PER_COMPANY }))) : [];
   if (people.some((page) => page.rows.length >= PEOPLE_PER_COMPANY)) throw new ConvexError("Too many people to merge safely; reduce the losing company's people first");
   const seeds = a.object === "account"
-    ? people.flatMap((page) => page.rows.map((c) => ({ contactId: c.id, accountId: c.accountId })))
-    : rows.flatMap((r) => (r.accountId ? [{ contactId: r.id, accountId: r.accountId }] : []));
+    ? people.flatMap((page) => page.rows.map((c) => ({ contactId: c.id, accountId: c.viaAccountId ?? c.accountId })))
+    : rows.flatMap((r) => (r.accountId ? [{ contactId: r.id, accountId: r.viaAccountId ?? r.accountId }] : []));
   const lookups = await linkedActivities(client, caller.orgId, { field: a.object === "account" ? "accountId" : "contactId", id: a.loserIds });
   if (lookups.truncated) throw new ConvexError("Too many activities to merge safely; reduce the losing records’ activities first");
   const mergeId = crypto.randomUUID();

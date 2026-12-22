@@ -7,12 +7,13 @@ import { api } from "../../../convex/_generated/api.js";
 import type { CanonTool } from "./_canonTools.ts";
 import { recordObjectName, reportSource } from "../../../modules/kernel/reports.ts";
 import { a, readAction, dangerous, groupTool, m, q } from "./_canonJobTools.ts";
+import { ran } from "./_outcome.ts";
 
 const SPEC = "spec: { object (\"deal\", \"account\", \"contact\", \"task\", a custom_<slug>...), filter: [{ field, op, value? }] (canon_list_records' filter grammar), groupBy: [{ field, via? (a lookup apiName such as \"companyId\", or \"accountId\" for a contact's company: the key is the related record's field), bucket? (\"day\" | \"week\" | \"month\" | \"quarter\", for dates; month by default) }] (0 to 2), measures: [{ fn: \"count\" } | { fn: \"sum\" | \"avg\" | \"min\" | \"max\", field (a number or currency field) }] (1 to 4), chart: \"table\" | \"bar\" | \"line\" | \"pie\" | \"number\" }";
 
 const viewTools: CanonTool[] = [groupTool("canon_report_views", "Publish saved Reports as immutable snapshots. Links are returned once as relative paths. Refresh appends a version using your current permissions.", {
-  create: dangerous(a(api.reportViews.create, '{ reportId, visibility: "workspace" | "public" } -> { viewId, path }')),
-  refresh: dangerous(a(api.reportViews.create, "{ reportId, viewId, visibility } -> a new version at the same link")),
+  create: dangerous(a(api.reportViews.create, '{ reportId, visibility: "workspace" | "public" } -> { viewId, path }', ran)),
+  refresh: dangerous(a(api.reportViews.create, "{ reportId, viewId, visibility } -> a new version at the same link", ran)),
   list: q(api.reportViews.list, "{ reportId }"),
   read: q(api.reportViews.read, "{ token, version? } -> latest or historical snapshot; null for revoked or inaccessible links"),
   revoke: dangerous(m(api.reportViews.revoke, "{ reportId, viewId }")),
@@ -25,7 +26,7 @@ const tools: CanonTool[] = [
     "canon_reports",
     "Reports: group and measure any object's records, for example pipeline by stage (deal, groupBy stage, sum of amount) or companies by industry. Values come back per group, per first key (subtotals) and in total, one per measure; currency is in cents. A saved report is private until shared with the workspace.",
     {
-      run: a(api.modules.report, `{ ${SPEC} } or { reportId } -> { groups: [{ keys, values }], subtotals, total, rows, truncated }`),
+      run: a(api.modules.report, `{ ${SPEC} } or { reportId } -> { groups: [{ keys, values }], subtotals, total, rows, truncated }`, ran),
       list: q(api.modules.savedReports, "{} -> the caller's reports and the workspace's shared ones"),
       get: q(api.modules.savedReports, "{ reportId }"),
       create: m(api.modules.saveReport, `{ name, shared: boolean, ${SPEC} } -> reportId`),
@@ -43,7 +44,7 @@ const tools: CanonTool[] = [
       update: m(api.modules.saveDashboard, "{ dashboardId, name?, shared?, tiles? (the full ordered list) } (its creator or an admin)"),
       pin: m(api.modules.pinReport, "{ reportId, dashboardId? | name? (a new dashboard) } -> dashboardId"),
       remove: dangerous(m(api.modules.removeDashboard, "{ dashboardId } (its creator or an admin)")),
-      seed: m(api.modules.ensureShippedReports, "{} -> { created } (Reports' shipped reports and the Revenue and Activity dashboards; each once per workspace, never again once deleted)"),
+      seed: m(api.modules.ensureShippedReports, "{} -> { created } (Reports' shipped reports and the Revenue and Activity dashboards; each once per workspace, never again once deleted)", ran),
     },
   ),
   groupTool(
@@ -53,7 +54,7 @@ const tools: CanonTool[] = [
       run: readAction(api.modules.pacing, "{ measure: \"booked\" | \"created\", grain: \"month\" | \"quarter\" | \"year\", compare: 0-8 (periods before this one) | \"yoy\", split?: a deal field such as \"ownerId\" or \"dealType\", or \"team\", filter: [{ field, op, value? }] (not closeDate, createdAt or isWon), teamIds?: [teamId] } -> { today, periods: [{ key, label, start, days }], shown: [periodKey] (newest first), series: [{ period, key (split value; null for the whole period), daily: [cents per day] }], approximate, teamNames, share, splitShare }"),
       targets: q(api.targets.get, "{ year } -> { plan: { total, coverage, months, teams, reps, repTeam, repMonths: { userId: [12 monthly cents] }, teamMonths } | null, roster: { teams, reps }, canEdit }"),
       history: readAction(api.targets.history, "{ year } -> { months: [12], reps: { userId: cents }, truncated } (won deals by close month and owner)"),
-      set_targets: dangerous(a(api.targets.set, "{ year, total (cents), coverage (pipeline target = bookings x this, e.g. 3), months: { method: \"history\" | \"even\" | \"custom\", custom?: [12 weights] }, teams: { method: \"history\" | \"even\", locks?: { teamId | \"none\": cents } }, reps: { method: \"history\" | \"capacity\" | \"even\", locks?: { userId: cents }, quarters?: { userId: [Q1, Q2, Q3, Q4 cents] }, profiles?: { userId: { start?: \"YYYY-MM-DD\", rampMonths? } } } } -> { total, teams, reps } (admins and managers; replaces the year's plan)")),
+      set_targets: dangerous(a(api.targets.set, "{ year, total (cents), coverage (pipeline target = bookings x this, e.g. 3), months: { method: \"history\" | \"even\" | \"custom\", custom?: [12 weights] }, teams: { method: \"history\" | \"even\", locks?: { teamId | \"none\": cents } }, reps: { method: \"history\" | \"capacity\" | \"even\", locks?: { userId: cents }, quarters?: { userId: [Q1, Q2, Q3, Q4 cents] }, profiles?: { userId: { start?: \"YYYY-MM-DD\", rampMonths? } } } } -> { total, teams, reps } (admins and managers; replaces the year's plan)", ran)),
     },
   ),
 ];
@@ -65,7 +66,7 @@ const fallbackTools: Record<string, CanonTool> = {
   }),
   canon_dashboards: groupTool("canon_dashboards", "Canon fallback", {
     list: q(api.dashboards.list), create: m(api.dashboards.create), update: m(api.dashboards.update),
-    pin: m(api.dashboards.pin), remove: dangerous(m(api.dashboards.remove)), seed: m(api.templates.ensureDefaults),
+    pin: m(api.dashboards.pin), remove: dangerous(m(api.dashboards.remove)), seed: m(api.templates.ensureDefaults, "{}", ran),
   }),
   canon_pacing: groupTool("canon_pacing", "Canon fallback", { run: readAction(api.reportPacing.run) }),
 };

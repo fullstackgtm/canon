@@ -167,7 +167,7 @@ export const search = action({
       const domain = await ctx.runQuery(internal.dealGaps.companyDomainOf, { orgId, streamId: args.streamId })
         ?? (deal.companyId ? str((await rowsById(principalClient(ctx, orgId, [deal.ownerAccess as Access]), orgId, "account", [deal.companyId])).get(deal.companyId)?.values.domain) : null);
       if (!domain) return { added: 0, message: "Find the deal's company first: people are searched at its website" };
-      const page = await peoplePage({ query: { company_url: { include: [domain], exclude: [] } }, meta, baseUrl, countryName: () => undefined });
+      const page = await peoplePage(ctx, { query: { company_url: { include: [domain], exclude: [] } }, meta, baseUrl, countryName: () => undefined });
       for (const p of page.people.slice(0, GAP_PEOPLE_MAX)) {
         if (!p.linkedinUrl) continue;
         proposals.push({

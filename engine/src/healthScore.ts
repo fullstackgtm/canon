@@ -1,4 +1,4 @@
-import type { AuditFindingSeverity, CanonicalGtmSnapshot, PatchPlan } from "./types.ts";
+import type { AuditFinding, AuditFindingSeverity, CanonicalGtmSnapshot } from "./types.ts";
 
 /**
  * Pure, node-free health scoring. Split from health.ts (which owns the
@@ -72,7 +72,7 @@ export type HealthRollup = {
  * constants. A messy 50-record CRM scores worse than the same finding count
  * across 5,000 records, which is the point.
  */
-export function computeHealth(plan: PatchPlan, snapshot: CanonicalGtmSnapshot, at: string): HealthEntry {
+export function computeHealth(plan: { id: string; findings: Iterable<AuditFinding> }, snapshot: CanonicalGtmSnapshot, at: string): HealthEntry {
   const byRule: Record<string, number> = {};
   const severityCounts: Record<AuditFindingSeverity, number> = { info: 0, warning: 0, critical: 0 };
   const typeTally: Record<"account" | "contact" | "deal", { findings: number; weightedFindings: number }> = {
@@ -81,7 +81,9 @@ export function computeHealth(plan: PatchPlan, snapshot: CanonicalGtmSnapshot, a
     deal: { findings: 0, weightedFindings: 0 },
   };
   let weightedFindings = 0;
+  let findings = 0;
   for (const finding of plan.findings) {
+    findings++;
     byRule[finding.ruleId] = (byRule[finding.ruleId] ?? 0) + 1;
     severityCounts[finding.severity] += 1;
     weightedFindings += SEVERITY_WEIGHT[finding.severity];
@@ -121,7 +123,7 @@ export function computeHealth(plan: PatchPlan, snapshot: CanonicalGtmSnapshot, a
     at,
     planId: plan.id,
     score,
-    findings: plan.findings.length,
+    findings,
     weightedFindings,
     records,
     byRule,

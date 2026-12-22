@@ -42,7 +42,7 @@ export const start = action({
   args: { provider: v.string(), market: marketValidator, persona: personaValidator, capCredits: v.number(), confirmedCreditsPerRecord: v.optional(v.number()) },
   handler: async (ctx, args): Promise<{ jobId: Id<"backgroundJobs"> }> => {
     // Who may run a fill, and how many are running: the same rule as every Add records fill.
-    const { orgId, running } = await ctx.runQuery(internal.addRecords.scope, {});
+    const { orgId, running, starter } = await ctx.runQuery(internal.addRecords.scope, {});
     if (running >= 3) throw new ConvexError(`${running} fills are already running. Wait for one to finish, then try again.`);
     const provider = paidProvider(args.provider);
     if (!provider) throw new ConvexError(`Unknown source "${args.provider}".`);
@@ -64,7 +64,7 @@ export const start = action({
       ctx, undefined, orgId,
       [{ kind: "people", source: "paid", provider: provider.id, confirmedCreditsPerRecord: source.creditsPerRecord, market: args.market, persona: args.persona, page: 1 }],
       { title: `${provider.label}: market run`, detail: `Searching with up to ${args.capCredits.toLocaleString("en-US")} credits…` },
-      { stage: true, capMicro },
+      { stage: true, capMicro, starter },
     );
     return { jobId };
   },

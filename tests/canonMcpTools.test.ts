@@ -49,7 +49,7 @@ const READ_ACTIONS = new Set([
   "audienceActions:preview", "audienceActions:previewDefinition", "automations:preview", "canonEntities:findScoped",
   "canonGate:entityReceiptsScoped", "canonGate:myBatchStatusScoped", "canonGate:reviewQueueScoped", "companyPeople:read",
   "conversationsApi:list", "conversationsApi:thread", "dealCommittee:forCompany", "dealCommittee:forDeal",
-  "dealPlays:get", "dealPlays:list", "duplicates:list", "githubRecipes:repositories",
+  "dealPlays:get", "dealPlays:list", "duplicates:list", "githubRecipes:repositories", "hygiene:auditWorkspace",
   "icpTree:counts", "icpWinners:read", "icps:stats", "linkedinCadences:segments",
   "marketSources:read", "modules:pacing", "modules:previewInstall", "modules:readiness", "modules:records",
   "modules:stageHistory", "objects:groups", "objects:historyScoped", "objects:job", "objects:list",

@@ -7,6 +7,7 @@ import { MAX_STAGES, MAX_LABEL } from "../../../convex/lib/pipelines.ts";
 import { COMPUTED_MAX, FORMULA_MAX, FUNCTIONS } from "../../../convex/lib/objects/formula.ts";
 import { PICKLIST_COLORS } from "../../../convex/lib/objects/registry.ts";
 import { dangerous, groupTool, m, q } from "./_canonJobTools.ts";
+import { ran } from "./_outcome.ts";
 import type { CanonTool } from "./_canonTools.ts";
 
 // Render the validators themselves, including nested unions, rather than maintaining a second schema.
@@ -28,11 +29,11 @@ function shapeText(shape: GenericValidator): string {
 export const schemaActions = {
   objects: q(api.dataModel.objects),
   fields: q(api.dataModel.fields, "{ object: string } (includes rollupSources for compute.rollup)"),
-  create_object: m(api.customObjects.create, argsText(shapes.customObjectsCreateArgs)),
+  create_object: m(api.customObjects.create, argsText(shapes.customObjectsCreateArgs), ran),
   edit_object: m(api.customObjects.edit, argsText(shapes.customObjectsEditArgs)),
   archive_object: dangerous(m(api.customObjects.setArchived, argsText(shapes.customObjectsSetArchivedArgs))),
   rename_standard_object: m(api.dataModel.relabel, argsText(shapes.dataModelRelabelArgs)),
-  create_field: m(api.dataModel.createField, argsText(shapes.dataModelCreateFieldArgs)),
+  create_field: m(api.dataModel.createField, argsText(shapes.dataModelCreateFieldArgs), ran),
   update_field: dangerous(m(api.dataModel.updateFieldDef, argsText(shapes.dataModelUpdateFieldDefArgs))),
   archive_field: dangerous(m(api.dataModel.setArchived, argsText(shapes.dataModelSetArchivedArgs))),
   pipelines: q(api.pipelines.list),

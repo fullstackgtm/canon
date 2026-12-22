@@ -191,14 +191,17 @@ export async function checkJobChanges(
       let movedTo: string | null = null;
       if (domain && jc.company) {
         const client = clientFor(ctx);
-        await client.upsertAccounts(caller.orgId, { records: [{ domain, name: jc.company }], source: "job_change", idempotencyKey: `${ref}:account`, fill: "missing" });
+        const company = await client.upsertAccounts(caller.orgId, { records: [{ domain, name: jc.company }], source: "job_change", idempotencyKey: `${ref}:account`, fill: "missing", keepExisting: true });
+        if (!company.ids[0] || ((company.created === 0 || company.redirected) && !await sees.get(caller.orgId, company.ids[0])))
+          return void departures.push({ id: p.id, name: p.fullName, left: p.company, note, movedTo });
         // Added by name, then given the profile: an upsert by profile URL would land on the old contact's id, which is the URL's.
         const added = await client.upsertContacts(caller.orgId, {
           records: [{ fullName: p.fullName, accountDomain: domain, ...(jc.title ? { title: jc.title } : {}) }],
-          source: "job_change", idempotencyKey: `${ref}:contact`, fill: "missing",
+          source: "job_change", idempotencyKey: `${ref}:contact`, fill: "missing", keepExisting: true,
         });
         const newId = added.ids[0];
-        if (newId && newId !== p.id) {
+        if (newId && newId !== p.id && ((added.created !== 0 && !added.redirected) ||
+          (await sees.getContact(caller.orgId, newId))?.accountId === company.ids[0])) {
           await editRecord(ctx, caller, {
             object: "contact", id: newId, patch: { linkedinUrl: p.linkedinUrl, "custom.job_change": arrivalNote(p.company, jc) },
             idempotencyKey: `${ref}:joined`, found: { provider: "leadmagic", callId },
