@@ -495,6 +495,13 @@ function fakeHubspotServe(portal: FakePortal) {
       return json({ total: rows.length, // Like the list endpoint, search never returns history the request did not ask for.
       results: rows.slice(start, start + limit).map(({ propertiesWithHistory: _history, ...row }) => row), ...(start + limit < rows.length ? { paging: { next: { after: String(start + limit) } } } : {}) });
     }
+    const byId = /^\/crm\/v3\/objects\/(\w+)\/batch\/read$/.exec(path);
+    if (byId && method === "POST") {
+      if (portal.forbidden.includes(byId[1])) return json({ status: "error", category: "MISSING_SCOPES" }, 403);
+      const ids = new Set((JSON.parse(String(init?.body ?? "{}")) as { inputs?: Array<{ id: string }> }).inputs?.map((i) => String(i.id)));
+      const results = (portal.objects[byId[1]] ?? []).filter((r) => ids.has(r.id));
+      return json({ status: "COMPLETE", results }, results.length === ids.size ? 200 : 207);
+    }
     const batch = /^\/crm\/v4\/associations\/(\w+)\/(\w+)\/batch\/read$/.exec(path);
     if (batch && method === "POST") {
       const [, from, to] = batch;

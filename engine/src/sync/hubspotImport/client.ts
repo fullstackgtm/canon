@@ -53,6 +53,8 @@ export interface HubspotImportClient {
   dealStage(pipelineId: string, stageId: string): Promise<HsStage | null>;
   /** The pipeline of a deal in this stage, or null when no deal is: how a stage of an unlisted pipeline is found. */
   dealPipelineOf(stageId: string): Promise<string | null>;
+  /** Which of these records HubSpot says it does not have. One it could not read is not among them: that read fails instead. */
+  missing(object: HsRecordObject, ids: readonly string[]): Promise<string[]>;
   /** One page of an object's records with these properties, and the history of `history` (HubSpot then pages by 50). */
   page(object: HsObject, opts: { after: string | null; properties: readonly string[]; history?: readonly string[]; associations?: readonly HsRecordObject[] }): Promise<HsPage>;
   /** An object's property definitions. */
@@ -144,6 +146,25 @@ export function createHubspotImportClient(o: HubspotClientOptions): HubspotImpor
         limit: 1, properties: ["pipeline"], filterGroups: [{ filters: [{ propertyName: "dealstage", operator: "EQ", value: stageId }] }],
       });
       return found.results?.[0]?.properties.pipeline?.trim() || null;
+    },
+    async missing(object, ids) {
+      const found = new Set<string>();
+      for (let i = 0; i < ids.length; i += PAGE) {
+        const read = await call<{ results?: HsRecord[] }>(object, `/crm/v3/objects/${object}/batch/read?archived=false`, { properties: [], propertiesWithHistory: [], inputs: ids.slice(i, i + PAGE).map((id) => ({ id })) });
+        for (const r of read.results ?? []) found.add(String(r.id));
+      }
+      // A batch leaves out a record it failed to read as it does a deleted one, so each is asked for by itself.
+      const out: string[] = [];
+      for (const id of ids) {
+        if (found.has(id)) continue;
+        try {
+          await call(object, `/crm/v3/objects/${object}/${encodeURIComponent(id)}?archived=false`);
+        } catch (error) {
+          if (!(error instanceof Error && / 404 /.test(error.message))) throw error;
+          out.push(id);
+        }
+      }
+      return out;
     },
     async page(object, opts) {
       const q = new URLSearchParams({ limit: String(opts.history?.length ? HISTORY_PAGE : PAGE), archived: "false" });

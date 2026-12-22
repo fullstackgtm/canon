@@ -13,6 +13,7 @@
 import type { HsAssociation, HsHistoryEntry, HsOwner, HsPipeline, HsProperty } from "../../engine/src/sync/hubspotImport/client.ts";
 import { resolvePipelines, type ForecastCategory, type PipelineWrite, type StageConfig, type StoredPipeline } from "./pipelines.ts";
 import type { DealRole, PicklistOption, StageOutcome } from "./objects/registry.ts";
+import { SYNC_STAMP_MS } from "./syncUnchanged.ts";
 
 /**
  * What a person picks on the import screen. `links`: every company per person, parents, people on deals.
@@ -235,6 +236,33 @@ export function nameStages(options: readonly PicklistOption[], names: ReadonlyMa
   });
   return changed ? next : null;
 }
+
+/**
+ * The stage options with the unnamed stages no live deal is in turned off, or null when nothing changes. HubSpot
+ * deleted those stages and their deals, so they name nothing; a deal written with one turns it on again.
+ */
+export function retireUnnamedStages(options: readonly PicklistOption[], inUse: ReadonlySet<string>): PicklistOption[] | null {
+  const gone = (o: PicklistOption) => o.active && o.label === unnamedStage(o.value) && !inUse.has(o.value);
+  return options.some(gone) ? options.map((o) => (gone(o) ? { ...o, active: false } : o)) : null;
+}
+
+/**
+ * Whether a deal looks gone from HubSpot. A sync that reads every deal stamps each one it reads at most a day late
+ * (SYNC_STAMP_MS), so one this connection synced and the last full sync did not is missing from what HubSpot listed.
+ * HubSpot still has to confirm it (HubspotImportClient.missing).
+ */
+export function unseenDeal(
+  deal: { crmProvider?: string; crmId?: string; archivedAt?: number; crmGoneAt?: number; lastSyncAt?: number }, sync: { fullSyncAt: number; connectedAt: number },
+): boolean {
+  return deal.crmProvider === "hubspot" && Boolean(deal.crmId) && deal.archivedAt === undefined && deal.crmGoneAt === undefined
+    && deal.lastSyncAt !== undefined && deal.lastSyncAt >= sync.connectedAt && deal.lastSyncAt < sync.fullSyncAt - SYNC_STAMP_MS;
+}
+
+/**
+ * The most deals one sync archives because HubSpot no longer has them: a twentieth of those it synced, at least 25.
+ * More than that is a different portal or a broken read, not a clean-up, and is left for a person.
+ */
+export const goneDealsMax = (synced: number) => Math.max(25, Math.floor(synced / 20));
 
 // Associations ---------------------------------------------------------------
 

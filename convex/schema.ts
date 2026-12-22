@@ -97,6 +97,8 @@ export default defineSchema({
       ),
     ),
     hierarchySyncedAt: v.optional(v.number()),
+    // When every deal's owner was put on its ledger stream (deals.seedOwners), which the record service reads.
+    dealOwnersSeededAt: v.optional(v.number()),
     stripeCustomerId: v.optional(v.string()),
     stripeSubscriptionId: v.optional(v.string()),
     stripeSubscriptionStatus: v.optional(v.string()),
@@ -1991,12 +1993,16 @@ export default defineSchema({
     // When the deal was archived (its stream's lifecycle is deleted, lib/canon/dealLedger.ts writeDealLifecycle): readers of
     // this table leave it out. Absent on a live deal.
     archivedAt: v.optional(v.number()),
+    // When a sync archived the deal because its CRM no longer has it: a person who restores it keeps it.
+    crmGoneAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
     .index("by_orgId", ["orgId"])
     // Live deals (not archived) of a workspace, newest first with order("desc"): what the pipeline, reports and audits read.
     .index("by_orgId_archivedAt", ["orgId", "archivedAt"])
+    // Whether a live deal is in a stage (hubspotImport.ts retireStages).
+    .index("by_orgId_stage_archivedAt", ["orgId", "stage", "archivedAt"])
     .index("by_orgId_closeDate", ["orgId", "closeDate"])
     // Deals changed since a time, oldest first: a module read plan's deals.updatedSince.
     .index("by_orgId_updatedAt", ["orgId", "updatedAt"])

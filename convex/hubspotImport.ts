@@ -6,7 +6,7 @@ import { holdWakes } from "./lib/heldWakes";
 import { connectRequired } from "./lib/connectRequired";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
-import { internalMutation, internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
+import { type MutationCtx, internalMutation, internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireCap } from "./lib";
@@ -24,11 +24,11 @@ import { appendObservations } from "./observations";
 import { save, type SaveCommand } from "./lib/objects/write";
 import { foldAll, project } from "./lib/objects/fold";
 import { fieldValue, picklistOption } from "./lib/objects/validators";
-import { IMPORT_OBJECTS, nameStages, planHubspotPipelines, rawStages, type CustomField, type ImportObject } from "./lib/hubspotImport";
+import { IMPORT_OBJECTS, nameStages, planHubspotPipelines, rawStages, retireUnnamedStages, unseenDeal, type CustomField, type ImportObject } from "./lib/hubspotImport";
 import { addField, updateField } from "./lib/objects/fieldBuilder";
 import { RegistryError } from "./lib/objects/registry";
 import { scheduleNudge } from "./ledgerFeed";
-import { saveDealValues, saveParty, survivorOf } from "./canon";
+import { saveDealLifecycle, saveDealValues, saveParty, survivorOf } from "./canon";
 import type { DealValues } from "./lib/canon/dealLedger";
 
 /** A run whose heartbeat is older than this stopped (its step failed or was lost); it may be resumed. */
@@ -288,6 +288,49 @@ export const writeStageNames = internalMutation({
   handler: async (ctx, a) => {
     const { row, ext, options } = await stageOptions(ctx, a.orgId);
     const next = nameStages(options, new Map(a.names.map((n) => [n.id, n.stage])));
+    if (row && next) await ctx.db.patch(row._id, { picklistOptions: toStored({ ...ext?.picklistOptions, stage: next }), updatedAt: Date.now() });
+    return null;
+  },
+});
+
+/** Whether HubSpot is still connected as the sync read it. After another portal is connected, what the sync found says nothing about it. */
+async function sameConnection(ctx: MutationCtx, orgId: Id<"organizations">, connectedAt: number): Promise<boolean> {
+  const connection = await ctx.db.query("integrations").withIndex("by_orgId_provider", (q) => q.eq("orgId", orgId).eq("provider", "hubspot")).first();
+  return connection?.isActive === true && connection.connectedAt === connectedAt;
+}
+
+/** Archive deals HubSpot no longer has (hubspotImportActions.archiveGone). A deal it archived before and a person restored stays. */
+export const archiveGoneDeals = internalMutation({
+  args: { orgId: v.id("organizations"), crmIds: v.array(v.string()), sync: v.object({ fullSyncAt: v.number(), connectedAt: v.number() }) },
+  handler: async (ctx, a) => {
+    if (!(await sameConnection(ctx, a.orgId, a.sync.connectedAt))) return 0;
+    holdWakes(ctx);
+    let archived = 0;
+    for (const crmId of a.crmIds) {
+      const deal = await ctx.db.query("deals").withIndex("by_orgId_crmId", (q) => q.eq("orgId", a.orgId).eq("crmId", crmId)).first();
+      // Read again here: a sync since may have found the deal.
+      if (!deal || !unseenDeal(deal, a.sync)) continue;
+      const result = await saveDealLifecycle(ctx, deal, "delete", { provider: "hubspot", crmId });
+      if (result.status !== "applied" && result.status !== "unchanged") continue;
+      await ctx.db.patch(deal._id, { crmGoneAt: Date.now() });
+      archived++;
+    }
+    return archived;
+  },
+});
+
+/** Turn off the unnamed stages no live deal is in (lib/hubspotImport.ts retireUnnamedStages). */
+export const retireStages = internalMutation({
+  args: { orgId: v.id("organizations"), connectedAt: v.number() },
+  handler: async (ctx, a) => {
+    if (!(await sameConnection(ctx, a.orgId, a.connectedAt))) return null;
+    const { row, ext, options } = await stageOptions(ctx, a.orgId);
+    // Read here, not from the sync: a deal may have entered the stage since.
+    const inUse = new Set<string>();
+    for (const stage of rawStages(options).unnamed) {
+      if (await ctx.db.query("deals").withIndex("by_orgId_stage_archivedAt", (q) => q.eq("orgId", a.orgId).eq("stage", stage).eq("archivedAt", undefined)).first()) inUse.add(stage);
+    }
+    const next = retireUnnamedStages(options, inUse);
     if (row && next) await ctx.db.patch(row._id, { picklistOptions: toStored({ ...ext?.picklistOptions, stage: next }), updatedAt: Date.now() });
     return null;
   },

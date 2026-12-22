@@ -5,7 +5,8 @@ import { test } from "node:test";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 import { shardOf } from "../convex/lib/objects/write.ts";
 
-const { "hubspot.ts": hubspot, "accounts.ts": accountsApi, "hygiene.ts": hygieneApi } = loadConvex(["hubspot.ts", "accounts.ts", "hygiene.ts"]);
+const { "hubspot.ts": hubspot, "accounts.ts": accountsApi, "hygiene.ts": hygieneApi, "hubspotImport.ts": hubspotImport, "deals.ts": dealsApi } =
+  loadConvex(["hubspot.ts", "accounts.ts", "hygiene.ts", "hubspotImport.ts", "deals.ts"]);
 
 const DAY = 24 * 60 * 60 * 1000;
 const fresh = Date.now() - 60_000;
@@ -155,4 +156,54 @@ test("readers outside the sync skip companies and people it prepared but has not
     { _id: "crmAccounts:b", orgId: "org1", domain: "b.test", annualRevenue: 7, lastSyncAt: 0 },
   ] });
   assert.equal(JSON.stringify(await tam.crmRevenue.handler({ db }, { orgId: "org1" })), JSON.stringify([{ domain: "a.test", annualRevenueCents: 5 }]));
+});
+
+const dealRow = { orgId: "org1", crmProvider: "hubspot", name: "Big", currency: "USD", closeDate: "2026-12-01", dealType: "new_business", revenueType: "one_time", isClosed: false, isWon: false, createdAt: 5 * DAY, updatedAt: 6 * DAY };
+
+test("a deal HubSpot lost is archived once: its stage no longer counts as in use, and one a person restores stays", async () => {
+  const sync = { connectedAt: DAY, fullSyncAt: 40 * DAY };
+  const db = memoryDb({ integrations: [{ _id: "i1", orgId: "org1", provider: "hubspot", isActive: true, connectedAt: 2 * DAY }], objectDefs: [
+    { _id: "defs:deal", orgId: "org1", apiName: "deal", picklistOptions: { stage: [{ value: "1495328624", label: "Unnamed stage ·8624", active: true }, { value: "proposal", label: "Proposal", active: true }] } },
+  ], deals: [
+    { _id: "deals:gone", ...dealRow, crmId: "g", stage: "1495328624", lastSyncAt: 20 * DAY },
+    { _id: "deals:live", ...dealRow, crmId: "l", stage: "proposal", lastSyncAt: 40 * DAY },
+  ] });
+  const ctx = { db, scheduler: { runAfter: async () => {} } };
+  const page = await hubspot.dealTotalsPage.handler(ctx, { orgId: "org1", cursor: null, sync });
+  assert.deepEqual([...page.gone], ["g"]);
+  const active = async () => {
+    await hubspotImport.retireStages.handler(ctx, { orgId: "org1", connectedAt: DAY });
+    return JSON.stringify(db.rows("objectDefs")[0]).match(/"active":(true|false)/g)?.map((a) => a.endsWith("true"));
+  };
+  const archive = () => hubspotImport.archiveGoneDeals.handler(ctx, { orgId: "org1", crmIds: ["g", "l"], sync });
+  // Another portal connected since the sync: its answer says nothing about these deals.
+  assert.equal(await archive(), 0);
+  await db.patch("i1", { connectedAt: DAY });
+  // A stage a live deal is in stays on, whatever the sync saw.
+  assert.deepEqual(await active(), [true, true]);
+  assert.equal(await archive(), 1);
+  const [gone, live] = db.rows("deals");
+  assert.ok(gone.archivedAt && gone.crmGoneAt);
+  assert.equal(live.archivedAt, undefined);
+  assert.deepEqual(await active(), [false, true]);
+  await db.patch("deals:gone", { archivedAt: undefined });
+  assert.equal(await archive(), 0);
+});
+
+test("owners held only on the deal row go on its stream once per workspace, dated before anything a CRM says", async () => {
+  const db = memoryDb({
+    organizations: [{ _id: "org1", name: "Org" }], users: [{ _id: "users:rep", orgId: "org1" }],
+    deals: [{ _id: "deals:d1", ...dealRow, crmId: "d1", primaryRepId: "users:rep", lastSyncAt: 6 * DAY }, { _id: "deals:d2", ...dealRow, crmId: "d2", lastSyncAt: 6 * DAY }],
+  });
+  const ctx = { db, scheduler: { runAfter: async () => {} } };
+  await dealsApi.seedOwners.handler(ctx, { orgId: "org1" });
+  const owners = () => db.rows("recordRows").map((r) => (r.values as Record<string, unknown>).ownerId ?? null);
+  assert.deepEqual(owners(), ["users:rep"]);
+  assert.ok(db.rows("organizations")[0].dealOwnersSeededAt);
+  // A CRM that clears the owner by its own clock, before Canon stored the deal, still clears it.
+  await hubspot.upsertDeals.handler(ctx, { orgId: "org1", deals: [{ crmId: "d1", name: "Big", currency: "USD", closeDate: "2026-12-01", dealType: "new_business", revenueType: "one_time", isClosed: false, isWon: false, stage: "proposal", rawData: { updatedAt: new Date(3 * DAY).toISOString() } }] });
+  assert.deepEqual(owners(), [null]);
+  const entries = db.rows("ledgerEntries").length;
+  await dealsApi.seedOwners.handler(ctx, { orgId: "org1" });
+  assert.equal(db.rows("ledgerEntries").length, entries);
 });

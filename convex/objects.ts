@@ -1585,7 +1585,7 @@ async function archiveDealAsCaller(ctx: MutationCtx, user: Caller, streamId: Id<
   const dealId = entity && entity.orgId === user.orgId && entity.projectionTable === "deals" ? ctx.db.normalizeId("deals", entity.projectionId) : null;
   const deal = dealId ? await ctx.db.get(dealId) : null;
   if (!deal) return { status: "invalid", errors: [{ field: "streamId", message: "Deal not found" }] };
-  return saveDealLifecycle(ctx, deal, op, user._id, expectedVersion);
+  return saveDealLifecycle(ctx, deal, op, { userId: user._id }, expectedVersion);
 }
 
 export const remove = mutation({
