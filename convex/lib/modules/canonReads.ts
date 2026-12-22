@@ -24,7 +24,7 @@ import { ConvexError } from "convex/values";
 import { fiscalMonth } from "../../../modules/kernel/pacing";
 import type { Doc, Id } from "../../_generated/dataModel";
 import type { QueryCtx } from "../../_generated/server";
-import { activeOfferings } from "../../offerings";
+import { activeOfferings, oldestFirst } from "../../offerings";
 import { fromStored } from "../objects/validators";
 import { dealVisible, recordVisible } from "../../permissions";
 import { canSee } from "../../audiences";
@@ -263,7 +263,7 @@ export async function canonRead(ctx: QueryCtx, orgId: Id<"organizations">, acces
           q.eq("orgId", orgId).eq("object", "offering").eq("parentStreamId", undefined).eq("lifecycle.status", "deleted"))
         .take(OFFERINGS_SCANNED_MAX + 1 - rows.length);
       rows.push(...archived);
-      rows.sort((a, b) => a._creationTime - b._creationTime);
+      rows.sort(oldestFirst);
     }
     if (rows.length > OFFERINGS_SCANNED_MAX) refuse(`${read} looks through at most ${OFFERINGS_SCANNED_MAX} offerings.`);
     const visible: Record<string, unknown>[] = [];

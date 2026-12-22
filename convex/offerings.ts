@@ -20,12 +20,20 @@ import type { AutomationMark } from "./lib/automations";
 /** Offerings the ICPs page shows. A workspace sells a handful; the generic list pages the rest. */
 const LISTED_MAX = 25;
 
+/** The most active offerings looked through for the oldest. */
+const ACTIVE_MAX = 1024;
+
+/** By the date the record keeps, not when its row was written: a workspace import rebuilds rows in the ledger's shard order. */
+export const oldestFirst = (a: Doc<"recordRows">, b: Doc<"recordRows">) => a.createdAt - b.createdAt || a._creationTime - b._creationTime;
+
+/** The workspace's active offerings, oldest first, so the first is the one an ICP that names none is for. */
 export async function activeOfferings(ctx: QueryCtx, orgId: Id<"organizations">, limit: number): Promise<Doc<"recordRows">[]> {
   // Offerings keep a hot row for every record (residency "all"), so the active ones are one index range.
-  return ctx.db.query("recordRows")
+  const rows = await ctx.db.query("recordRows")
     .withIndex("by_orgId_object_parentStreamId_lifecycleStatus", (q) =>
       q.eq("orgId", orgId).eq("object", "offering").eq("parentStreamId", undefined).eq("lifecycle.status", "active"))
-    .take(limit);
+    .take(ACTIVE_MAX);
+  return rows.sort(oldestFirst).slice(0, limit);
 }
 
 async function visibleOffering(ctx: QueryCtx, orgId: Id<"organizations">, access: Access, id: string | null) {

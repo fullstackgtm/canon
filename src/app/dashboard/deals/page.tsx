@@ -562,9 +562,9 @@ function Deals({ desc, pipelines, plural }: { desc: ObjectDescription; pipelines
           {/*
             Pinned to the bottom so the count, total and action stay in view. The page's scroll area keeps a bottom padding
             of the footer's height, so focus and the scroll's end never leave a row under it; while rows run on beneath
-            it, a top border and shadow mark the edge.
+            it, a top border and shadow mark the edge. It sits above the first column a phone pins (globals.css), and leaves the page's pencil its corner there.
           */}
-          <div ref={footer} className={cn("sticky bottom-0 flex flex-wrap items-center gap-3 border border-t-0 border-border bg-card px-3 py-2 text-xs", rowsBeneath && "border-t border-t-foreground/25 shadow-[0_-8px_10px_-6px_rgb(0_0_0/0.22)]")}>
+          <div ref={footer} className={cn("sticky bottom-0 z-10 flex flex-wrap items-center gap-3 border border-t-0 border-border bg-card px-3 py-2 text-xs max-md:pr-16", rowsBeneath && "border-t border-t-foreground/25 shadow-[0_-8px_10px_-6px_rgb(0_0_0/0.22)]")}>
             <span role="status" className="tabular-nums text-muted-foreground">
               {overview === null ? "Counting…" : <>
                 {!grouping && rows && rows.length < overview.count ? `${rows.length.toLocaleString()} of ` : ""}{overview.count.toLocaleString()} {overview.count === 1 ? "deal" : "deals"}
