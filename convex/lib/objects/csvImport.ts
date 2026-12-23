@@ -102,14 +102,19 @@ function delimiterOf(src: string): string {
 }
 
 export function decodeCsv(bytes: ArrayBuffer): string {
+  return decodeCsvWithEncoding(bytes).text;
+}
+
+export function decodeCsvWithEncoding(bytes: ArrayBuffer): { text: string; encoding: "utf-8" | "windows-1252" } {
+  const decoder = new TextDecoder("utf-8", { fatal: true });
   try {
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    const text = decoder.decode(bytes);
     // Convex can return undefined for invalid UTF-8 where browsers throw TypeError.
-    if (typeof text === "string") return text;
+    if (typeof text === "string") return { text, encoding: "utf-8" };
   } catch (error) {
-    if (!(error instanceof TypeError)) throw error;
+    if (typeof error !== "object" || error === null || !("name" in error) || error.name !== "TypeError") throw error;
   }
-  return decodeWindows1252(new Uint8Array(bytes));
+  return { text: decodeWindows1252(new Uint8Array(bytes)), encoding: "windows-1252" };
 }
 
 /** The records of an RFC 4180 file: quoted cells, "" escapes, CRLF, a leading BOM, commas, semicolons or tabs. A blank line is an empty record. */

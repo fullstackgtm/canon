@@ -14,7 +14,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { awaitsLogin } from "../../../../convex/lib/clerkRoles";
-import { parseCsv } from "../../../../convex/lib/objects/csvImport";
+import { decodeCsv, parseCsv } from "../../../../convex/lib/objects/csvImport";
 import { LOCAL_AUTH, CONVEX_AUTH } from "@/lib/authMode";
 
 const btn = "inline-flex h-8 items-center gap-1.5 border border-border px-2.5 text-xs font-medium hover:bg-muted disabled:opacity-50";
@@ -187,7 +187,7 @@ export function ReportingLinesImport({ onClose }: { onClose: () => void }) {
 
   function choose(file: File) {
     void run(async (client) => {
-      const read = readReportingLines(await client.step(() => file.text()));
+      const read = readReportingLines(decodeCsv(await client.step(() => file.arrayBuffer())));
       if (!read.ok) throw new Error(read.message);
       const preview = await client.mutation(api.users.importReportingLines, { rows: read.rows, apply: false });
       return { rows: read.rows, preview };
