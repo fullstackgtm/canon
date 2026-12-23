@@ -236,7 +236,8 @@ function reviewKeys(c: Pick<Row, "email" | "linkedinUrl" | "accountDomain" | "fu
   const keys = [];
   if (c.email?.trim()) keys.push(contactKey({ email: c.email, fullName: "" }));
   if (c.linkedinUrl?.trim()) keys.push(contactKey({ linkedinUrl: linkedinKey(c.linkedinUrl, "contact") || c.linkedinUrl, fullName: "" }));
-  if (!keys.length) keys.push(contactKey({ accountDomain: c.accountDomain, fullName: c.fullName ?? "" }));
+  // Sources space the same name differently from one day to the next.
+  if (!keys.length) keys.push(contactKey({ accountDomain: c.accountDomain, fullName: (c.fullName ?? "").replace(/\s+/g, " ") }));
   return keys;
 }
 
@@ -620,7 +621,6 @@ export const approve = mutation({
       approval: { jobId: approvalJobId, selection, accounts: totals.accounts, contacts: totals.contacts, byUserId: user._id },
     });
     await ctx.scheduler.runAfter(0, internal.staging.promote, { jobId: a.jobId, kind: "account", cursor: null, added: 0 });
-    await rememberReview(ctx, run);
     return { approvalJobId };
   },
 });
@@ -888,7 +888,11 @@ export const settleApproval = internalMutation({
     }
     // A failed approval can be retried from the review page: the pages already written are no-ops.
     // Keep the last receipt on the reviewable run until a retry replaces it.
-    await ctx.db.patch(run._id, { state: a.error ? "ready" : "approved" });
+    // History waits for success: people whose approval failed aren't in the CRM and must not stay out of the next import.
+    // It is read from the staged rows, so an approval that ends at the deadline keeps them another day.
+    const expiresAt = a.error ? run.expiresAt : Math.max(run.expiresAt, now + 86_400_000);
+    await ctx.db.patch(run._id, { state: a.error ? "ready" : "approved", expiresAt });
+    if (!a.error) await rememberReview(ctx, { ...run, expiresAt });
     return null;
   },
 });

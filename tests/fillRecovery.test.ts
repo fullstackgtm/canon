@@ -642,21 +642,20 @@ test("daily decisions release the next import before saving 90 days of review hi
     const w = fixture();
     const domain = "buyer.test";
     const person = { accountDomain: domain, existing: false, fullName: "Lee", linkedinUrl: "https://www.linkedin.com/in/Lee/", email: "Lee@buyer.test" };
-    const second = { accountDomain: domain, existing: false, fullName: "Pat", title: "Engineer" };
+    const second = { accountDomain: domain, existing: false, fullName: "Pat Kim", title: "Engineer" };
     const stage = async (jobId: string, org = orgId, icpKey = "market", daily = true) => {
       const id = await w.db.insert("stagedRuns", { jobId, orgId: org, icpKey, state: "collecting", expiresAt: now + 86400000,
         ...(daily && { newRows: { accounts: 0, contacts: 0 } }) });
       const returning = decision === "approve" ? { ...person, email: "lee@buyer.test", linkedinUrl: undefined }
         : { ...person, email: undefined, linkedinUrl: "https://linkedin.com/in/lee" };
       const batch = { jobId, source: "quickenrich", accounts: [{ name: "Buyer", domain, existing: false }],
-        contacts: jobId === "namesake" ? [{ ...second, fullName: person.fullName }] : [jobId === "first" ? person : returning, second] };
+        contacts: jobId === "namesake" ? [{ ...second, fullName: person.fullName }] : jobId === "first" ? [person, second] : [returning, { ...second, fullName: "Pat  Kim" }] };
       await w.call("internal.staging.addBatch", batch);
       await w.call("internal.staging.addBatch", batch);
       await w.db.patch(id, { state: "ready" });
       return w.db.rows("stagedRecords").filter(r => r.jobId === jobId).length;
     };
     assert.equal(await stage("first"), 3);
-    let save;
     if (decision === "expire") {
       now += 2 * 86400000;
       await w.call("internal.staging.expire", {});
@@ -664,15 +663,26 @@ test("daily decisions release the next import before saving 90 days of review hi
       const decide = () => decision === "discard" ? w.call("api.staging.discard", { jobId: "first" })
         : w.call("api.staging.approve", { jobId: "first", selection: { keywords: { title: { include: ["Engineer"] } } } });
       await decide();
+      if (decision === "approve") {
+        // Nobody was added, so nobody may stay out of the next import.
+        await w.call("internal.staging.settleApproval", { jobId: "first", added: 0, error: "Failed" });
+        assert.ok(!w.queue.some(task => task.ref === "internal.staging.rememberPage"));
+        w.queue.length = 0;
+        await decide();
+        // The second try ends after the review's deadline.
+        await w.db.patch(w.db.rows("stagedRuns")[0]._id, { expiresAt: now - 1 });
+      }
       await assert.rejects(decide());
-      const page = w.queue.findIndex(task => task.ref === "internal.staging.rememberPage");
-      assert.ok(page >= 0);
-      [save] = w.queue.splice(page, 1);
     }
-    while (w.queue[0]?.at <= now) await w.step();
+    const saves: typeof w.queue = [];
+    while (w.queue[0]?.at <= now) {
+      if (w.queue[0].ref === "internal.staging.rememberPage") saves.push(w.queue.shift()!);
+      else await w.step();
+    }
+    assert.equal(saves.length, decision === "expire" ? 0 : 1);
     assert.equal(w.db.rows("stagedRuns")[0].state, decision === "approve" ? "approved" : "discarded");
     assert.equal(await w.blocked(), null);
-    if (save) await w.call(save.ref, save.args);
+    for (const save of saves) await w.call(save.ref, save.args);
     w.queue.sort((a, b) => a.at - b.at);
     while (w.queue[0]?.at <= now) await w.step();
     if (decision === "discard") assert.equal(w.db.rows("stagedRecords").length, 0);
