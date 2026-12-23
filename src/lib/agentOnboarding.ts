@@ -109,6 +109,7 @@ export function selfHostedAuthText(origin: string): string {
 ${instructions.join("\n\n")}
 
 The client sends Authorization: Bearer <token> to ${mcpUrl(origin)}. This install accepts paired tokens only.
+With the same token, GET ${origin}/api/v1/tools to list tools. GET /api/v1/tools/<name> for its schema and POST its arguments there. For 200 ran, read value to see what was applied, proposed or queued. For 202 pending, follow next and POST /api/v1/tools/canon_approvals to confirm.
 The CLI stores credentials with mode 0600 in /data/canon-cli/credentials.json on the persistent Compose volume or ~/.canon/credentials.json anywhere else. CANON_HOME overrides the directory.
 Tokens stay in the paired workspace. They expire after 90 days unless you choose renewal on use, which extends access for 90 days at a time up to one year. Check access and expiry with canon whoami. Logging out of the CLI only removes the local copy.
 `;

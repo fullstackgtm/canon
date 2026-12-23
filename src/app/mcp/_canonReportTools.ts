@@ -7,7 +7,7 @@ import { api } from "../../../convex/_generated/api.js";
 import type { CanonTool } from "./_canonTools.ts";
 import { recordObjectName, reportSource } from "../../../modules/kernel/reports.ts";
 import { a, readAction, dangerous, groupTool, m, q } from "./_canonJobTools.ts";
-import { ran } from "./_outcome.ts";
+import { ran, ToolArgumentError } from "./_outcome.ts";
 
 const SPEC = "spec: { object (\"deal\", \"account\", \"contact\", \"task\", a custom_<slug>...), filter: [{ field, op, value? }] (canon_list_records' filter grammar), groupBy: [{ field, via? (a lookup apiName such as \"companyId\", or \"accountId\" for a contact's company: the key is the related record's field), bucket? (\"day\" | \"week\" | \"month\" | \"quarter\", for dates; month by default) }] (0 to 2), measures: [{ fn: \"count\" } | { fn: \"sum\" | \"avg\" | \"min\" | \"max\", field (a number or currency field) }] (1 to 4), chart: \"table\" | \"bar\" | \"line\" | \"pie\" | \"number\" }";
 
@@ -86,7 +86,7 @@ export const canonReportTools: CanonTool[] = [...viewTools, ...tools.map((tool):
       if (args.spec && typeof args.spec === "object") {
         const spec = args.spec as Record<string, unknown>;
         const source = typeof spec.object === "string" ? reportSource(spec.object) : null;
-        if (!source) throw new Error("That object has no Reports source.");
+        if (!source) throw new ToolArgumentError("args.spec.object", "That object has no Reports source.");
         args.spec = { ...spec, object: source };
       }
       if (["create", "update"].includes(action)) args.report = "deals";

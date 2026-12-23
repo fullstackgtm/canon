@@ -24,7 +24,7 @@ import { canonReportTools } from "./_canonReportTools.ts";
 import { canonCallTool, canonJobTool } from "./_canonCallTool.ts";
 import { explainConvexError } from "../../lib/convexErrorText.ts";
 import { setRecordLifecycle } from "./_recordLifecycle.ts";
-import { allRejected, ran, refusedValue, saved, type Why } from "./_outcome.ts";
+import { ToolArgumentError, allRejected, ran, refusedValue, saved, type Why } from "./_outcome.ts";
 import { editParty } from "./_partyEdit.ts";
 import { CHANGES_MAX } from "../../../convex/lib/recordChanges.ts";
 import { RECORD_EVENTS } from "../../../convex/lib/recordWebhooks.ts";
@@ -42,11 +42,13 @@ type ToolBase = {
   riskFor?: (args: Record<string, unknown>) => ToolRisk;
   /** A write with an existing approval policy to enforce regardless of its risk label. */
   requiresApproval?: (args: Record<string, unknown>) => boolean;
+  summary?: string;
+  actionDescriptions?: Readonly<Record<string, string>>;
   actionRisks?: Readonly<Record<string, ToolRisk>>;
   /** The action an approval key and error text name, for a tool whose action is not an `action` field. */
   actionFor?: (args: Record<string, unknown>) => string;
   outputSchema?: z.ZodRawShape | z.ZodObject;
-  run: (convex: ConvexHttpClient, args: Record<string, unknown>, request?: Request, context?: ServerContext) => Promise<unknown>;
+  run: (convex: Pick<ConvexHttpClient, "query" | "mutation" | "action">, args: Record<string, unknown>, request?: Request, context?: ServerContext) => Promise<unknown>;
 };
 /** A tool that can write says how to read its answer (_outcome.ts): why it did nothing, or null when it did what it was asked. */
 export type CanonTool = ToolBase & ({ risk: "read"; refused?: undefined } | { risk: ToolRisk; refused: (answer: never, args: Record<string, unknown>) => Why });
@@ -324,10 +326,10 @@ export const canonRecordTools: CanonTool[] = [
       if (isModuleObject(args.object)) {
         const { object, parent, limit, cursor, ...other } = args;
         const extra = Object.keys(other).filter((k) => other[k] !== undefined);
-        if (extra.length) throw new Error(`A module's records take no ${extra.join(", ")}; use one of the module's views (canon_module view)`);
+        if (extra.length) throw new ToolArgumentError(extra[0]!, `A module's records take no ${extra.join(", ")}; use one of the module's views (canon_module view)`);
         return convex.query(api.moduleObjects.list, { object, ...(typeof parent === "string" ? { parent } : {}), ...(typeof limit === "number" ? { limit } : {}), ...(typeof cursor === "string" ? { cursor } : {}) });
       }
-      if (args.parent !== undefined) throw new Error("parent is for a module's set records; filter other objects by their fields");
+      if (args.parent !== undefined) throw new ToolArgumentError("parent", "parent is for a module's set records; filter other objects by their fields");
       const page = await convex.action(api.objects.list, args as never) as { rows?: unknown };
       return Array.isArray(page?.rows) ? { ...page, rows: (page.rows as Array<Record<string, unknown>>).map(({ registerVersion: _register, ...row }) => row) } : page;
     },
@@ -360,7 +362,7 @@ export const canonRecordTools: CanonTool[] = [
     run: async (convex, args) => {
       const id = args.streamId ?? args.id;
       if (isModuleObject(args.object)) {
-        if (typeof args.id !== "string") throw new Error("Pass the module record's id");
+        if (typeof args.id !== "string") throw new ToolArgumentError("id", "Pass the module record's id");
         return convex.query(api.moduleObjects.read, { object: args.object, id: args.id });
       }
       if (typeof id === "string") return convex.action(api.objects.read, { id });
@@ -370,7 +372,7 @@ export const canonRecordTools: CanonTool[] = [
         const record = await convex.action(api.objects.read, { id: args.accountRecordId });
         return { ...account, record };
       }
-      throw new Error("Pass id, streamId or accountRecordId");
+      throw new ToolArgumentError("id", "Pass id, streamId or accountRecordId");
     },
   },
   {
@@ -448,7 +450,7 @@ export const canonRecordTools: CanonTool[] = [
         ...(typeof args.expectedVersion === "number" ? { expectedVersion: args.expectedVersion } : {}),
       }).catch((error: unknown) => {
         // objects.write calls the record streamId; this tool calls it id.
-        if (explainConvexError(error).field === "streamId") throw new Error(`No ${String(args.object)} with id ${String(args.id)}; canon_list_records returns ids`);
+        if (explainConvexError(error).field === "streamId") throw new ToolArgumentError("id", `No ${String(args.object)} with id ${String(args.id)}; canon_list_records returns ids`);
         throw error;
       });
     },
@@ -460,7 +462,7 @@ export const canonRecordTools: CanonTool[] = [
       object: z.union([ledgerObject, z.enum(["deal", "account", "contact"])]),
       streamId: z.string().describe("The record's id: a company's or person's register id (acc_…, con_…), else its stream id"),
       restore: z.boolean().optional(),
-      expectedVersion: z.number().int().nonnegative().optional(),
+      expectedVersion: z.number().int().nonnegative().optional().describe("Required for a lineItem archive or restore. Use the version you read."),
     },
     risk: "dangerous",
     refused: saved,

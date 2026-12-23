@@ -35,6 +35,10 @@ export function getDocsText({ selfHost = isSelfHost() }: { selfHost?: boolean } 
   their original workspace.
 - REST: ${siteUrl()}/api/v1, with the same paired token. Its OpenAPI
   document is ${siteUrl()}/api/v1/openapi.json.
+  GET /api/v1/tools lists the tools. GET /api/v1/tools/<name> describes one.
+  POST its arguments there. For 200 ran, read value to see what was
+  applied, proposed or queued. For 202 pending, follow next and confirm with
+  the same token through POST /api/v1/tools/canon_approvals.
 - What changed since you last looked: canon_changes, or GET /api/v1/changes.
 - No browser where you run: pair with the device flow. A person approves
   your code and chooses read only or read and write, approval rules and

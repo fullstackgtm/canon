@@ -16,7 +16,7 @@ import { FILTER_OPS, REPORT_BUCKETS } from "../../../../modules/kernel/reportLan
 import { V1_ERROR_CODES, V1Error, type V1ErrorCode } from "./_lib.ts";
 
 /** The API's own version (`info.version`): the major is the path's (`/api/v1`). Bump the minor for a new stable operation or field. */
-export const API_VERSION = "1.3.0";
+export const API_VERSION = "1.4.0";
 
 // ---- query strings ----
 
@@ -186,7 +186,7 @@ const MethodSchema = z.object({
   target: z.enum(["record", "records", "object"]).describe("`record` runs on one record: POST /records/<object>/<id>/methods/<name>"),
   kind: z.enum(["read", "write"]),
   latency: z.enum(["sync", "job"]).describe("`job` answers 202 with a job to read at GET /jobs/<kind>/<id>, or 200 `done` when it finished inside the call"),
-  risk: z.enum(["read", "write", "dangerous"]).describe("A workspace can hold a dangerous method for approval; an agent's call is then refused with 403 and made through /mcp"),
+  risk: z.enum(["read", "write", "dangerous"]).describe("A held method answers 202 pending. Confirm it through POST /tools/canon_approvals."),
   heldAs: z.string().optional().describe("The older MCP action whose approval setting also holds this method"),
   agent: z.enum(["allowed", "human"]),
   reason: z.string().optional(),
@@ -246,9 +246,10 @@ export const DataBody = z.object({ data: z.unknown() });
 
 const MethodTarget = z.string().optional().describe("The record the method ran on; absent for a method on several records or on the object");
 /** A method's answer: 200 `applied`, `unchanged` or `done`, 201 `applied` with the record it `created`, 202 `started` with its job. */
+const Started = z.object({ status: z.literal("started"), id: MethodTarget, job: z.object({ id: z.string(), kind: z.enum(JOB_KINDS) }).describe("Read it at GET /jobs/<kind>/<id>") });
 export const MethodAnswer = z.union([
   z.object({ status: z.enum(["applied", "unchanged"]), id: MethodTarget, version: z.number().int().optional().describe("The record's version after a method that writes the record itself"), created: z.object({ object: z.string(), id: z.string() }).optional().describe("The record the method made (201)"), value: z.unknown().optional().describe("What a write answers beyond the record, such as a merge's mergeId") }),
-  z.object({ status: z.literal("started"), id: MethodTarget, job: z.object({ id: z.string(), kind: z.enum(JOB_KINDS) }).describe("Read it at GET /jobs/<kind>/<id>") }),
+  Started,
   z.object({ status: z.literal("done"), id: MethodTarget, value: z.unknown().describe("The method's result, or what a read method read") }),
 ]);
 
@@ -262,16 +263,32 @@ export const JobBody = z.object({
   }),
 });
 
+export const Pending = z.object({
+  status: z.literal("pending"), pendingActionId: z.string(), mode: z.enum(["agent", "browser"]),
+  next: z.string().describe("How to approve and confirm this stored call once through POST /tools/canon_approvals"),
+});
+export const MethodAccepted = z.union([Started, Pending]);
+const Risk = z.enum(["read", "write", "dangerous"]);
+const Tool = z.object({
+  name: z.string(), title: z.string(), description: z.string(), risk: Risk, actionRisks: z.record(z.string(), Risk).optional(),
+});
+const Schema = z.record(z.string(), z.unknown());
+const ToolDetail = Tool.extend({
+  inputSchema: Schema, actions: z.record(z.string(), z.object({ risk: Risk, inputSchema: Schema, description: z.string().optional() })).optional(),
+});
+
 export const ErrorBody = z.object({
   error: z.object({
     code: z.enum(V1_ERROR_CODES),
     message: z.string(),
     errors: z.array(z.object({ field: z.string(), message: z.string() })).optional().describe("422: each rejected field and what it takes"),
+    value: z.unknown().optional().describe("tool_refused carries the tool's answer. The call may have had side effects."),
+    url: z.string().optional().describe("Where to connect an external account"),
     currentVersion: z.number().int().optional(),
     expectedVersion: z.number().int().optional(),
     current: z.unknown().optional().describe("409 from a method: what is current now, such as a deal's line items and their versions"),
     requestId: z.string().optional().describe("Quote it when reporting an internal error"),
-    approval: z.enum(["agent", "elicitation", "browser"]).optional().describe("403: the workspace holds this action for approval; make the call through /mcp"),
+    approval: z.enum(["agent", "elicitation", "browser"]).optional().describe("Approval mode for a compatibility client that cannot accept a pending response"),
     tool: z.string().optional().describe("The held MCP tool"),
     action: z.string().optional().describe("The held MCP tool's action"),
   }),
@@ -326,13 +343,26 @@ const IDEMPOTENCY_KEY = {
 const METHOD_KEY = { name: "Idempotency-Key", description: "For a method that creates a record: a retry with the same key answers as the first call did. Or send idempotencyKey in the body." } as const;
 const METHOD_UNDESCRIBED = "Each method's `args`, and a `done` answer's `value`: GET /api/v1/objects gives each method's argument schema.";
 const METHOD_ERRORS = ["not_found", "invalid_request", "validation_failed", "version_conflict", "idempotency_key_reused", "unsupported"] as const;
-const STARTED = "Started: a job method's run, to read at GET /jobs/<kind>/<id>";
+const STARTED = "Check status. For started, read GET /jobs/<kind>/<id>. For pending, follow next to approve and confirm.";
 
 const RECORD_ERRORS = ["unknown_object", "not_found"] as const;
 const LIFECYCLE_ERRORS = [...RECORD_ERRORS, "invalid_request", "validation_failed", "version_conflict", "unsupported"] as const;
 const UNDESCRIBED_DATA = "`data` is what the Convex function behind the route returns; it has no declared validator yet.";
 
 export const OPERATIONS: readonly Operation[] = [
+  { id: "listTools", route: "tools", tag: "Tools", method: "get", summary: "List hosted tools and their risks", stability: "stable", since: "2026-12-22", responses: { 200: z.object({ tools: z.array(Tool) }) }, errors: [] },
+  { id: "describeTool", route: "tools/[name]", tag: "Tools", method: "get", summary: "Describe a tool and its argument schemas", stability: "stable", since: "2026-12-22", responses: { 200: ToolDetail }, errors: ["not_found"] },
+  { id: "callTool", route: "tools/[name]", tag: "Tools", method: "post", summary: "Run a hosted tool with its MCP arguments", stability: "stable", since: "2026-12-22",
+    body: Schema.describe("Tool arguments as described by GET /tools/{name}"),
+    responses: {
+      200: z.object({
+        status: z.literal("ran").describe("The call ran. It may have proposed, queued or partially processed a change."),
+        tool: z.string().describe("The requested tool, including canon_approvals for a confirmation"),
+        value: z.unknown().describe("The tool's own answer. Check status, proposed, patchPlanId, jobId or unprocessed to learn the outcome."),
+      }),
+      202: Pending,
+    },
+    errors: [...METHOD_ERRORS, "tool_refused", "payload_too_large", "unknown_object"] },
   { id: "list", route: "records/[object]", method: "get", object: "all", summary: "List records", stability: "stable", since: "2026-10-10", query: LIST_QUERY, responses: { 200: "list" }, errors: ["unknown_object", "invalid_request"] },
   {
     id: "create", route: "records/[object]", method: "post", object: "create", summary: "Create a record", stability: "stable", since: "2026-10-10", body: "create",
@@ -341,15 +371,15 @@ export const OPERATIONS: readonly Operation[] = [
   },
   { id: "get", route: "records/[object]/[id]", method: "get", object: "all", summary: "Get a record", stability: "stable", since: "2026-10-10", responses: { 200: "record" }, errors: RECORD_ERRORS },
   { id: "update", route: "records/[object]/[id]", method: "patch", object: "edit", summary: "Update a record", stability: "stable", since: "2026-10-10", body: "update", responses: { 200: "write", 202: "write" }, errors: [...RECORD_ERRORS, "invalid_request", "validation_failed", "version_conflict", "unsupported"] },
-  { id: "delete", route: "records/[object]/[id]", method: "delete", object: "delete", summary: "Archive a record", stability: "stable", since: "2026-10-10", query: VERSION_QUERY, responses: { 200: "write" }, errors: LIFECYCLE_ERRORS },
-  { id: "restore", route: "records/[object]/[id]/restore", method: "post", object: "delete", summary: "Restore an archived record", stability: "stable", since: "2026-10-10", query: VERSION_QUERY, responses: { 200: "write" }, errors: LIFECYCLE_ERRORS },
+  { id: "delete", route: "records/[object]/[id]", method: "delete", object: "delete", summary: "Archive a record", stability: "stable", since: "2026-10-10", query: VERSION_QUERY, responses: { 200: "write", 202: Pending }, errors: LIFECYCLE_ERRORS },
+  { id: "restore", route: "records/[object]/[id]/restore", method: "post", object: "delete", summary: "Restore an archived record", stability: "stable", since: "2026-10-10", query: VERSION_QUERY, responses: { 200: "write", 202: Pending }, errors: LIFECYCLE_ERRORS },
   { id: "group", route: "records/[object]/groups", method: "get", object: "all", summary: "Count records by one field's values", stability: "stable", since: "2026-11-09", query: GROUP_QUERY, responses: { 200: GroupsBody }, errors: ["unknown_object", "invalid_request"] },
   { id: "timeline", route: "records/[object]/[id]/activities", method: "get", object: "timeline", summary: "A record's activity timeline", stability: "stable", since: "2026-10-10", responses: { 200: DataBody }, errors: RECORD_ERRORS, undescribed: UNDESCRIBED_DATA },
   { id: "duplicates", route: "records/[object]/duplicates", method: "get", object: "merge", summary: "Probable duplicates", stability: "stable", since: "2026-10-10", responses: { 200: DataBody }, errors: ["unknown_object"], undescribed: UNDESCRIBED_DATA },
   { id: "dismissDuplicates", route: "records/[object]/duplicates/dismiss", method: "post", object: "merge", summary: "Mark records as not duplicates", stability: "stable", since: "2026-10-10", body: DismissBody, responses: { 200: DataBody }, errors: ["unknown_object", "invalid_request", "validation_failed"], undescribed: UNDESCRIBED_DATA },
   { id: "previewMerge", route: "records/[object]/merge/preview", method: "post", object: "merge", summary: "Preview a merge", stability: "stable", since: "2026-10-10", body: MergePreviewBody, responses: { 200: DataBody }, errors: ["unknown_object", "invalid_request", "validation_failed"], undescribed: UNDESCRIBED_DATA },
-  { id: "merge", route: "records/[object]/merge", method: "post", object: "merge", summary: "Merge records", stability: "stable", since: "2026-10-10", body: MergeBody, responses: { 200: DataBody }, errors: ["unknown_object", "invalid_request", "validation_failed"], undescribed: UNDESCRIBED_DATA },
-  { id: "undoMerge", route: "merges/[mergeId]/undo", method: "post", summary: "Undo a merge", stability: "stable", since: "2026-10-10", responses: { 200: DataBody }, errors: ["not_found", "invalid_request"], undescribed: UNDESCRIBED_DATA },
+  { id: "merge", route: "records/[object]/merge", method: "post", object: "merge", summary: "Merge records", stability: "stable", since: "2026-10-10", body: MergeBody, responses: { 200: DataBody, 202: Pending }, errors: ["unknown_object", "invalid_request", "validation_failed"], undescribed: UNDESCRIBED_DATA },
+  { id: "undoMerge", route: "merges/[mergeId]/undo", method: "post", summary: "Undo a merge", stability: "stable", since: "2026-10-10", responses: { 200: DataBody, 202: Pending }, errors: ["not_found", "invalid_request", "validation_failed"], undescribed: UNDESCRIBED_DATA },
   {
     id: "related", route: "associations", method: "get", summary: "A company's or person's links", stability: "stable", since: "2026-10-10",
     query: [
@@ -358,18 +388,18 @@ export const OPERATIONS: readonly Operation[] = [
     ],
     responses: { 200: DataBody }, errors: ["invalid_request"], undescribed: UNDESCRIBED_DATA,
   },
-  { id: "changeAssociation", route: "associations", method: "post", summary: "Link, unlink or reparent", stability: "stable", since: "2026-10-10", body: AssociationBody, responses: { 200: DataBody }, errors: ["invalid_request", "validation_failed", "not_found"], undescribed: UNDESCRIBED_DATA },
+  { id: "changeAssociation", route: "associations", method: "post", summary: "Link, unlink or reparent", stability: "stable", since: "2026-10-10", body: AssociationBody, responses: { 200: DataBody, 202: Pending }, errors: ["invalid_request", "validation_failed", "not_found"], undescribed: UNDESCRIBED_DATA },
   { id: "dealRoles", route: "deals/[id]/roles", method: "get", summary: "The people on a deal and their roles", stability: "stable", since: "2026-10-10", responses: { 200: DataBody }, errors: ["not_found"], undescribed: UNDESCRIBED_DATA },
   { id: "setDealRole", route: "deals/[id]/roles", method: "post", summary: "Set a person's role on a deal", stability: "stable", since: "2026-10-10", body: DealRoleBody, responses: { 200: DataBody }, errors: ["not_found", "invalid_request", "validation_failed"], undescribed: UNDESCRIBED_DATA },
-  { id: "removeFromDeal", route: "deals/[id]/roles/[contactId]", method: "delete", summary: "Take a person off a deal", stability: "stable", since: "2026-10-10", responses: { 200: DataBody }, errors: ["not_found", "invalid_request"], undescribed: UNDESCRIBED_DATA },
+  { id: "removeFromDeal", route: "deals/[id]/roles/[contactId]", method: "delete", summary: "Take a person off a deal", stability: "stable", since: "2026-10-10", responses: { 200: DataBody, 202: Pending }, errors: ["not_found", "invalid_request", "validation_failed"], undescribed: UNDESCRIBED_DATA },
   { id: "logActivity", route: "activities", method: "post", summary: "Log an activity about several records", stability: "stable", since: "2026-10-10", body: ActivityBody, headers: [IDEMPOTENCY_KEY], responses: { 201: DataBody }, errors: ["invalid_request", "validation_failed", "idempotency_key_reused", "not_found"], undescribed: UNDESCRIBED_DATA },
   {
     id: "callMethod", route: "records/[object]/[id]/methods/[method]", method: "post", object: "recordMethods", summary: "Run a method on a record", stability: "preview", since: "2026-12-05",
-    body: MethodCallBody, headers: [METHOD_KEY], responses: { 200: MethodAnswer, 201: MethodAnswer, 202: MethodAnswer }, accepted: STARTED, errors: METHOD_ERRORS, undescribed: METHOD_UNDESCRIBED,
+    body: MethodCallBody, headers: [METHOD_KEY], responses: { 200: MethodAnswer, 201: MethodAnswer, 202: MethodAccepted }, accepted: STARTED, errors: METHOD_ERRORS, undescribed: METHOD_UNDESCRIBED,
   },
   {
     id: "callObjectMethod", route: "records/[object]/methods/[method]", method: "post", object: "objectMethods", summary: "Run a method on several records or the object", stability: "preview", since: "2026-12-05",
-    body: MethodCallBody, headers: [METHOD_KEY], responses: { 200: MethodAnswer, 201: MethodAnswer, 202: MethodAnswer }, accepted: STARTED, errors: METHOD_ERRORS, undescribed: METHOD_UNDESCRIBED,
+    body: MethodCallBody, headers: [METHOD_KEY], responses: { 200: MethodAnswer, 201: MethodAnswer, 202: MethodAccepted }, accepted: STARTED, errors: METHOD_ERRORS, undescribed: METHOD_UNDESCRIBED,
   },
   {
     id: "job", route: "jobs/[kind]/[id]", method: "get", summary: "Read a method's job", stability: "preview", since: "2026-12-05", tag: "Jobs", params: { kind: JOB_KINDS },

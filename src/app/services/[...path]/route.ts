@@ -2,7 +2,7 @@ import { v1Route, V1_STATUS, type V1ErrorCode } from '../../api/v1/_lib.ts';
 import { handle } from '../_handler.ts';
 export const dynamic = 'force-dynamic';
 const inner = v1Route(handle);
-const codes: Record<V1ErrorCode, string> = { unauthorized: 'INVALID_SESSION_ID', forbidden: 'INSUFFICIENT_ACCESS_OR_READONLY', unknown_object: 'INVALID_TYPE', not_found: 'NOT_FOUND', invalid_request: 'MALFORMED_QUERY', validation_failed: 'FIELD_CUSTOM_VALIDATION_EXCEPTION', version_conflict: 'VERSION_CONFLICT', idempotency_key_reused: 'FIELD_CUSTOM_VALIDATION_EXCEPTION', unsupported: 'NOT_FOUND', rate_limited: 'REQUEST_LIMIT_EXCEEDED', not_configured: 'SERVER_UNAVAILABLE', internal: 'UNKNOWN_EXCEPTION' };
+const codes: Record<V1ErrorCode, string> = { unauthorized: 'INVALID_SESSION_ID', forbidden: 'INSUFFICIENT_ACCESS_OR_READONLY', unknown_object: 'INVALID_TYPE', not_found: 'NOT_FOUND', invalid_request: 'MALFORMED_QUERY', validation_failed: 'FIELD_CUSTOM_VALIDATION_EXCEPTION', tool_refused: 'FIELD_CUSTOM_VALIDATION_EXCEPTION', version_conflict: 'VERSION_CONFLICT', idempotency_key_reused: 'FIELD_CUSTOM_VALIDATION_EXCEPTION', unsupported: 'NOT_FOUND', rate_limited: 'REQUEST_LIMIT_EXCEEDED', payload_too_large: 'REQUEST_ENTITY_TOO_LARGE', not_configured: 'SERVER_UNAVAILABLE', internal: 'UNKNOWN_EXCEPTION' };
 async function route(request: Request, context: { params: Promise<{ path: string[] }> }) {
   const response = await inner(request, context);
   const body = await response.json();

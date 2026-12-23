@@ -56,7 +56,7 @@ import { currentLines, parentDeal } from "./lib/objects/lineItemRecords";
 import { lineProblem, lineTotal, MAX_DEAL_LINES, orderedProducts } from "./lib/objects/lineItems";
 import { createOnce, createdOrProposed } from "./lib/idempotency";
 import { admitRegisterIds, referenceErrors } from "./lib/recordReferences";
-import { admitManualRuleMethod, admitMethod, admitRecord, apiSourceMethod, callableMethodOf, describeApiMethod, describeRuleMethod, JOB_KINDS, methodOf, methodsOf, parseApiMethodName, parseRuleMethodName, type JobMethodKey, type Method, type MethodCaller, type MethodKey, type MethodObject, type MethodRecord, type MethodResult } from "./lib/objects/methods";
+import { admitManualRuleMethod, listProblems, admitMethod, admitRecord, apiSourceMethod, callableMethodOf, describeApiMethod, describeRuleMethod, JOB_KINDS, methodOf, methodsOf, parseApiMethodName, parseRuleMethodName, type JobMethodKey, type Method, type MethodCaller, type MethodKey, type MethodObject, type MethodRecord, type MethodResult } from "./lib/objects/methods";
 import { admitApiRun, enabledSources, runApiAutomationJob, runApiMethod, runApiMethodOnMany, sourceOfMethod } from "./apiSources";
 import { isRecordRef, refsIn, valueProblems, type ObjectValidator } from "../modules/kernel/schema";
 import { targetObjectOf, type ActivityObject } from "./lib/activities";
@@ -66,8 +66,7 @@ import { activitiesForRecord, logAsCaller } from "./activityTargets";
 import { fillFromResearch } from "./offerings";
 import { changeAs, type EdgeChange } from "./associations";
 import { mergeAs, undoAs } from "./recordMerges";
-import { MERGE_RECORDS_MAX } from "./lib/canon/partyMerge";
-import { GROUP_IDS_MAX, linkedinKey } from "./lib/objects/duplicates";
+import { linkedinKey } from "./lib/objects/duplicates";
 import { replaceLines, amountFromLines, type InputLine } from "./dealLineItems";
 import { peopleCapCredits, readRun, startPeopleAs } from "./companyPeople";
 import { keptPerson } from "./lib/tam/companyPeopleValidator";
@@ -1419,25 +1418,6 @@ export async function callAutomationMethod(ctx: MutationCtx, user: Caller, scope
 type Admitted = { user: Caller; method: Method; args: Record<string, unknown>; seen: ReadonlySet<string> };
 
 const methodCaller = async (ctx: QueryCtx, user: Caller, access: Access): Promise<MethodCaller> => ({ access, member: await methodMember(ctx, user, access), agent: await agentClientOf(ctx) });
-
-/**
- * The records a call lists, checked before anything is read, as the function it wraps checks them: a records method's
- * ids (duplicates.dismiss, recordMerges.preview) and a merge's losers, each named once and at most the merge dialog's
- * limit. Over the limit, nothing past it is admitted or read.
- */
-function listProblems(method: CallableMethod, call: CallRequest): Invalid | null {
-  const lists: Array<[field: string, ids: unknown, min: number, max: number]> = [];
-  if (method.decl.target === "records") lists.push(["ids", call.ids, 2, GROUP_IDS_MAX]);
-  if (method.name === "merge") lists.push(["loserIds", call.args?.loserIds, 1, MERGE_RECORDS_MAX - 1]);
-  for (const [field, ids, min, max] of lists) {
-    if (!Array.isArray(ids)) continue;
-    const named = ids.map((x) => (typeof x === "string" ? x.trim() : x));
-    const message = named.length < min || named.length > max ? `Name ${min} to ${max} records`
-      : new Set(named).size !== named.length || (field === "loserIds" && named.includes(call.id)) ? "Name each record once" : null;
-    if (message) return { status: "invalid", ...(call.id !== undefined ? { id: call.id } : {}), errors: [{ field, message }] };
-  }
-  return null;
-}
 
 /** admitMethod before callScoped reads anything: a role the method refuses is refused without a record read. */
 export const admitRole = internalQuery({

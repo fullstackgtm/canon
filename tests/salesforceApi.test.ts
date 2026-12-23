@@ -114,6 +114,9 @@ test('Salesforce discovery, describe and CRUD use the caller record handlers', a
   assert.equal((await call('GET', `${base}/sobjects/Contact/${person.body.id}`)).body.Name, 'Ada Lovelace');
   assert.equal((await call('PATCH', `${base}/sobjects/Contact/${person.body.id}`, { LastName: 'Byron' })).status, 204);
   assert.equal((await call('GET', `${base}/sobjects/Contact/${person.body.id}`)).body.Name, 'Ada Byron');
+  STUBS["mcpApprovals:restMode"] = "browser";
+  assert.equal((await call('DELETE', `${base}/sobjects/Contact/${person.body.id}`)).status, 403);
+  STUBS["mcpApprovals:restMode"] = "automatic";
   assert.equal((await call('DELETE', `${base}/sobjects/Contact/${person.body.id}`)).status, 204);
   assert.equal((await call('DELETE', `${base}/sobjects/Account/${id}`)).status, 204);
   const bad = await call('GET', `${base}/sobjects/Nonsense/describe`);

@@ -7,6 +7,7 @@
  * OpenAPI document describes. A dangerous write is held as the method that does it is
  * (canon_call.<object>_<method>, lib/mcpApproval.ts workspaceMode).
  */
+import { holdChange } from "./_tools.ts";
 import { api } from "../../../../convex/_generated/api.js";
 import { CALL_TOOL } from "../../../../convex/lib/mcpApproval.ts";
 import { requireUnheld, V1Error, type V1Client, type V1Result } from "./_lib.ts";
@@ -40,24 +41,30 @@ export async function previewMerge(client: V1Client, object: string, raw: unknow
 export async function mergeRecords(client: V1Client, object: string, raw: unknown): Promise<V1Result> {
   const merged = mergeObject(object);
   const b = parseBody(MergeBody, raw);
-  await requireUnheld(client, CALL_TOOL, `${merged}_merge`);
+  const held = await holdChange(client, CALL_TOOL, { object: merged, id: b.survivorId, method: "merge", args: { loserIds: b.loserIds, picks: b.picks ?? {} } });
+  if (held) return held;
   return ok(await client.action(api.recordMerges.merge, { object: merged, survivorId: b.survivorId, loserIds: b.loserIds, picks: b.picks ?? {} }));
 }
 
 export async function undoMerge(client: V1Client, mergeId: string): Promise<V1Result> {
-  // The route names no object: a company's and a person's undoMerge are one action for approvals.
-  await requireUnheld(client, CALL_TOOL, "account_undo_merge");
+  const merge = await client.action(api.recordMerges.prepareUndo, { mergeId });
+  const held = await holdChange(client, CALL_TOOL, { object: merge.object, id: merge.survivorId, method: "undoMerge", args: { mergeId } }, true);
+  if (held) return held;
   return ok(await client.action(api.recordMerges.undo, { mergeId }));
 }
 
 // ---- associations ----
 
 /** `{ op: "link" | "unlink" | "make_primary", contactId, accountId, primary? }` or `{ op: "set_parent", accountId, parentId | null }`. */
-export async function changeAssociation(client: V1Client, raw: unknown): Promise<V1Result> {
+export async function changeAssociation(client: V1Client, raw: unknown, surface: "canon" | "compat" = "compat"): Promise<V1Result> {
   const b = parseBody(AssociationBody, raw);
   switch (b.op) {
     case "link": return ok(await client.action(api.associations.link, { contactId: b.contactId, accountId: b.accountId, ...(b.primary === true ? { primary: true } : {}) }));
-    case "unlink": await requireUnheld(client, CALL_TOOL, "contact_unlink_account"); return ok(await client.action(api.associations.unlink, { contactId: b.contactId, accountId: b.accountId }));
+    case "unlink": {
+      const held = surface === "canon" ?
+        await holdChange(client, CALL_TOOL, { object: "contact", id: b.contactId, method: "unlinkAccount", args: { accountId: b.accountId } }) : await requireUnheld(client, CALL_TOOL, "contact_unlink_account");
+      return held ?? ok(await client.action(api.associations.unlink, { contactId: b.contactId, accountId: b.accountId }));
+    }
     case "make_primary": return ok(await client.action(api.associations.makePrimary, { contactId: b.contactId, accountId: b.accountId }));
     case "set_parent": return ok(await client.action(api.associations.setParent, { accountId: b.accountId, parentId: b.parentId ?? null }));
   }
@@ -81,8 +88,10 @@ export async function setDealRole(client: V1Client, streamId: string, raw: unkno
   return ok(await client.action(api.dealCommittee.setRole, { streamId, contactId: b.contactId, role: b.role, ...(b.reason !== undefined ? { reason: b.reason } : {}) }));
 }
 
-export async function removeFromDeal(client: V1Client, streamId: string, contactId: string): Promise<V1Result> {
-  await requireUnheld(client, CALL_TOOL, "deal_remove_role");
+export async function removeFromDeal(client: V1Client, streamId: string, contactId: string, surface: "canon" | "compat" = "compat"): Promise<V1Result> {
+  const held = surface === "canon" ?
+    await holdChange(client, CALL_TOOL, { object: "deal", id: streamId, method: "removeRole", args: { contactId } }) : await requireUnheld(client, CALL_TOOL, "deal_remove_role");
+  if (held) return held;
   return ok(await client.action(api.dealCommittee.removeFromDeal, { streamId, contactId }));
 }
 

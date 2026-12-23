@@ -4,11 +4,12 @@
  * it runs, and read the job a method started through objects.job. A dangerous method is held as canon_call holds it
  * over /mcp, under both its own approval key and the older tool's (lib/mcpApproval.ts workspaceMode).
  */
+import { holdChange } from "./_tools.ts";
 import { api } from "../../../../convex/_generated/api.js";
-import { CALL_TOOL, MANUAL_RULE_ACTION } from "../../../../convex/lib/mcpApproval.ts";
-import { JOB_KINDS, callableMethodOf, methodAction, type JobKind, type MethodResult } from "../../../../convex/lib/objects/methods.ts";
+import { CALL_TOOL } from "../../../../convex/lib/mcpApproval.ts";
+import { JOB_KINDS, callableMethodOf, type JobKind, type MethodResult } from "../../../../convex/lib/objects/methods.ts";
 import { MethodCallBody, parseBody } from "./_contract.ts";
-import { idempotencyKeyOf, jsonBody, requireUnheld, toV1Error, V1Error, type V1Client, type V1Result } from "./_lib.ts";
+import { idempotencyKeyOf, jsonBody, toV1Error, V1Error, type V1Client, type V1Result } from "./_lib.ts";
 import type { RateKind } from "./_rateLimit.ts";
 
 export type MethodParams = { object: string; method: string; id?: string };
@@ -60,14 +61,17 @@ export async function callMethod(client: V1Client, request: Request, params: Met
   const idempotencyKey = inBody ?? header;
   if (method.decl.target === "records" && !body.ids?.length) throw new V1Error("invalid_request", `${method.key} runs on several records: send their ids`);
   if (method.decl.target !== "records" && body.ids !== undefined) throw new V1Error("invalid_request", `${method.key} takes no ids`);
-  if ("ruleId" in method) await requireUnheld(client, CALL_TOOL, MANUAL_RULE_ACTION);
-  else if (!("apiSourceId" in method) && method.decl.risk === "dangerous") await requireUnheld(client, CALL_TOOL, methodAction(method));
+  const input = {
+    object: method.object, method: method.name, ...(params.id !== undefined ? { id: params.id } : {}), ...(body.ids ? { ids: body.ids } : {}),
+    ...(body.args ? { args: body.args } : {}), ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+  };
+  if ("ruleId" in method || method.decl.risk === "dangerous") {
+    const held = await holdChange(client, CALL_TOOL, input);
+    if (held) return held;
+  }
   let result: MethodResult;
   try {
-    result = await client.action(api.objects.callScoped, {
-      object: method.object, method: method.name, ...(params.id !== undefined ? { id: params.id } : {}), ...(body.ids ? { ids: body.ids } : {}),
-      ...(body.args ? { args: body.args } : {}), ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
-    });
+    result = await client.action(api.objects.callScoped, input);
   } catch (error) {
     throw await refusalOf(client, method, error);
   }

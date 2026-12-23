@@ -98,6 +98,9 @@ test('HubSpot properties, values, CRUD, paging and partial batches use record ha
   assert.equal(person.status, 201, JSON.stringify(person.body));
   const id = person.body.id;
   assert.equal((await call('PUT', `crm/v4/objects/contacts/${id}/associations/default/companies/${company.body.id}`)).status, 200);
+  STUBS["mcpApprovals:restMode"] = "browser";
+  assert.equal((await call('DELETE', `crm/v4/objects/contacts/${id}/associations/companies/${company.body.id}`)).status, 403);
+  STUBS["mcpApprovals:restMode"] = "automatic";
   assert.equal((await call('DELETE', `crm/v4/objects/contacts/${id}/associations/companies/${company.body.id}`)).status, 204);
   assert.deepEqual((await call('GET', `crm/v4/objects/contacts/${id}/associations/companies`)).body.results, []);
   await call('PUT', `crm/v4/objects/contacts/${id}/associations/default/companies/${company.body.id}`);
