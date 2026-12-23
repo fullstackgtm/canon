@@ -9,7 +9,7 @@ function row(ctx: QueryCtx, orgId: OrgId) {
 }
 
 export async function mergeState(ctx: QueryCtx, orgId: OrgId): Promise<MergeState> {
-  return (await row(ctx, orgId))?.state ?? { enabled: true, ready: false };
+  return (await row(ctx, orgId))?.state ?? { enabled: true };
 }
 
 export async function saveMergeState(ctx: MutationCtx, orgId: OrgId, state: MergeState) {

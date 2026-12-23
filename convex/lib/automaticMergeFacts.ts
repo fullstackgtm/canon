@@ -1,5 +1,6 @@
+import { getDocumentSize } from "convex/values";
 import { z } from "zod";
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { displayedCompanyEdge } from "../associations";
 import { shardHeads } from "../ledgerFeed";
@@ -158,19 +159,22 @@ async function census(ctx: QueryCtx, orgId: OrgId, r: Row, employed: string) {
 // repeat inside the merge, where a new approval must still protect the copy.
 async function pendingWork(ctx: QueryCtx, orgId: OrgId, ids: string[]) {
   const { check, linked } = personReferences(ids);
-  let remaining = 100;
-  function inspect(rows: unknown[]) {
-    remaining -= rows.length;
-    if (remaining < 0) throw new MergeError("Too many pending changes to check");
-    for (const row of rows) check(row);
+  // One plan can be 750 KB. Stop well before the 16 MB a transaction may read.
+  let rows = 100, bytes = 4_000_000;
+  async function inspect(pending: AsyncIterable<Doc<"pendingActions" | "patchPlans">>) {
+    for await (const row of pending) {
+      bytes -= getDocumentSize(row);
+      if (--rows < 0 || bytes < 0) throw new MergeError("Too many pending changes to check");
+      check(row);
+    }
   }
   for (const status of ["pending", "approved"] as const) {
-    inspect(await ctx.db.query("pendingActions").withIndex("by_orgId_status_expiresAt", q =>
-      q.eq("orgId", orgId).eq("status", status).gt("expiresAt", Date.now())).order("desc").take(remaining + 1));
+    await inspect(ctx.db.query("pendingActions").withIndex("by_orgId_status_expiresAt", q =>
+      q.eq("orgId", orgId).eq("status", status).gt("expiresAt", Date.now())).order("desc"));
   }
   for (const status of ["draft", "pending_approval", "approved"] as const) {
-    inspect(await ctx.db.query("patchPlans").withIndex("by_orgId_status", q =>
-      q.eq("orgId", orgId).eq("status", status)).take(remaining + 1));
+    await inspect(ctx.db.query("patchPlans").withIndex("by_orgId_status", q =>
+      q.eq("orgId", orgId).eq("status", status)));
   }
   return linked;
 }
@@ -199,7 +203,7 @@ export async function inspectGroup(ctx: QueryCtx, orgId: OrgId, json: string) {
     worked: members.filter(m => m.worked || worked.some(r => r.id === m.person.id)).map(m => m.person.id),
     left: members.filter(m => m.left).map(m => m.person.id),
   });
-  if ("reason" in decision) return { ...decision, dismissed };
+  if ("reason" in decision) return decision;
   const party = (id: string) => members.find(m => m.person.id === id)!.party;
   const survivor = party(decision.survivorId);
   // Promotion resolves a register-only copy through its primary email. The

@@ -24,6 +24,9 @@ const plan = v.object({ labels: v.array(v.string()), name: v.string(), survivorI
 type Plan = typeof plan.type;
 const key = (p: Pick<Plan, "survivorId" | "loserIds">) => JSON.stringify([p.survivorId, ...p.loserIds]);
 const timeout = 10 * 60_000;
+const later = "Waits for a later night";
+/** The most people merged by themselves in seven days. */
+const weekly = (people: number) => Math.min(50, Math.max(5, Math.floor(people / 50)));
 const done = (run: Run, reason?: string): Run => ({ ...run, phase: "done", remaining: undefined, reason });
 
 async function admin(ctx: QueryCtx) {
@@ -127,7 +130,7 @@ async function inspect(ctx: QueryCtx, orgId: Org["_id"], json: string) {
 
 export const candidate = internalQuery({
   args: { orgId: v.id("organizations"), json: v.string() },
-  handler: async (ctx, { orgId, json }): Promise<Plan | { reason: string; dismissed?: boolean }> => {
+  handler: async (ctx, { orgId, json }): Promise<Plan | { reason: string }> => {
     const result = await inspect(ctx, orgId, json);
     if ("reason" in result) return result;
     return { survivorId: result.survivorId, loserIds: result.loserIds, labels: result.labels, name: result.name.slice(0, 150) };
@@ -142,42 +145,36 @@ export const admit = internalMutation({
     if (!active || active.run.phase !== "scan") return null;
     const { state, run } = active;
     Object.assign(run, { skipped: a.skipped, failed: a.failed, partial: a.partial, lastSkip: a.lastSkip });
-    let plans = a.plans;
-    if (!state.ready && !state.notice) {
-      if (!plans.length) {
-        state.run = done(run);
-        await saveMergeState(ctx, a.orgId, state);
-        return [];
-      }
-      const message = "In three days Canon will merge exact duplicate people. Review the list and switch it off on Duplicates.";
-      if (await notify(ctx, a.orgId, "Review automatic merges", message)) {
-        state.notice = { after: Date.now() + 3 * day, plans };
-        state.run = done(run, "Waiting for the three-day review.");
-      } else state.run = done(run, "No admin could receive the notice.");
-      await saveMergeState(ctx, a.orgId, state);
-      return [];
-    }
-    if (state.notice) {
-      const allowed = new Set(state.notice.plans.map(key));
-      plans = plans.filter(p => allowed.has(key(p)));
-      run.skipped += a.plans.length - plans.length;
-    }
     const since = Math.max(Date.now() - 7 * day, state.resetAt ?? 0);
     const recent = await ctx.db.query("recordMerges").withIndex("by_orgId_undoneAt_automaticAt", q =>
       q.eq("orgId", a.orgId).eq("undoneAt", undefined).gte("automaticAt", since)).take(51);
-    const total = [...plans.map(p => p.loserIds.length), ...recent.map(r => r.losers.length)].reduce((sum, n) => sum + n, 0);
-    const limit = Math.min(50, Math.max(5, Math.floor(a.people / 50)));
-    if (total > limit) {
-      const reason = `This run would exceed the seven-day limit of ${limit} people. Review duplicates before switching it back on.`;
-      state.enabled = false;
-      state.run = done(run, reason);
-      await notify(ctx, a.orgId, "Automatic merges switched off", reason);
-      plans = [];
-    } else {
-      state.run = { ...run, phase: "merge", remaining: plans.map(key) };
+    const limit = weekly(a.people);
+    const listed = state.notice && new Set(state.notice.plans.map(key));
+    const waiting = listed ? a.plans.filter(p => listed.has(key(p))) : a.plans;
+    let room = limit - recent.reduce((sum, r) => sum + r.losers.length, 0);
+    const plans = waiting.filter(p => {
+      const fits = p.loserIds.length <= room;
+      if (fits) room -= p.loserIds.length;
+      return fits;
+    });
+    run.skipped += a.plans.length - plans.length;
+    if (a.plans.length > plans.length) run.lastSkip = later;
+    let reason: string | undefined;
+    if (waiting.length && !plans.length) reason = `Canon merges at most ${limit} people in seven days. The next groups wait.`;
+    // Nothing merges before it was on the list for three days. Admins hear of a new list at most once in seven.
+    else if (!state.notice && plans.length) {
+      const now = Date.now();
+      const message = "Canon plans to merge exact duplicate people, three days from now at the earliest. Review the list or switch this off on Duplicates.";
+      const quiet = state.noticedAt !== undefined && now - state.noticedAt < 7 * day;
+      if (quiet || await notify(ctx, a.orgId, "Review automatic merges", message)) {
+        state.notice = { after: now + 3 * day, plans };
+        if (!quiet) state.noticedAt = now;
+        reason = "Waiting for the three-day review.";
+      } else reason = "No admin could receive the notice.";
     }
+    state.run = reason || !state.notice ? done(run, reason) : { ...run, phase: "merge", remaining: waiting.map(key) };
     await saveMergeState(ctx, a.orgId, state);
-    return plans;
+    return reason ? [] : plans;
   },
 });
 
@@ -199,18 +196,17 @@ export const apply = internalMutation({
 });
 
 export const finish = internalMutation({
-  args: { ...runArgs, reason: v.optional(v.string()), summary: v.optional(v.object(counts)), dismissed: v.optional(v.array(v.string())) },
+  args: { ...runArgs, reason: v.optional(v.string()), summary: v.optional(v.object(counts)) },
   handler: async (ctx, a) => {
     const state = await mergeState(ctx, a.orgId);
     if (!state?.run || state.run.startedAt !== a.startedAt || state.run.phase === "done") return;
     const transfer = await ctx.db.query("workspaceImports").withIndex("by_orgId", q => q.eq("orgId", a.orgId)).order("desc").first();
     const reason = a.reason ?? (Date.now() - a.startedAt >= timeout ? "The run timed out." :
       transfer?.status === "running" ? "Workspace import in progress." : undefined);
-    const refused = state.notice?.plans.some(p => a.dismissed?.includes(JSON.stringify([p.survivorId, ...p.loserIds].sort())));
-    if (state.run.phase === "merge" && (state.run.merged > 0 || refused) && !reason && !a.summary?.failed) {
-      state.ready = true;
-      state.notice = undefined;
-    }
+    // A list ends when one of its groups merged, or when none can merge any more: an admin merged, archived or dismissed them.
+    // Errors may hide a group, but keep a list open for a week at most. Whatever is left goes on the next list.
+    if (state.notice && state.run.phase === "merge" && !reason && (state.run.merged > 0 ||
+        (!state.run.remaining?.length && !a.summary?.failed) || Date.now() > state.notice.after + 7 * day)) state.notice = undefined;
     state.run = done({ ...state.run, ...a.summary }, reason);
     await saveMergeState(ctx, a.orgId, state);
   },
@@ -268,15 +264,12 @@ export const scan = internalAction({
       }
       if (!Number.isSafeInteger(batch.people) || batch.people < 0 || !Number.isSafeInteger(batch.total) || batch.total < batch.groups.length) throw new Error("Register unavailable");
       type Group = typeof batch.groups[number];
-      const dismissed: string[] = [];
       const eligible: { group: Group; plan: Plan }[] = [];
       for (const group of batch.groups) {
         try {
           const result = await ctx.runQuery(api.candidate, { orgId: a.orgId, json: JSON.stringify(group) });
-          if ("reason" in result) {
-            if (result.dismissed) dismissed.push(JSON.stringify(group.rows.map(row => row.id).sort()));
-            skip(result.reason);
-          } else eligible.push({ group, plan: result });
+          if ("reason" in result) skip(result.reason);
+          else eligible.push({ group, plan: result });
         } catch (e) { failure(e); }
       }
       const keys = (group: Group) => group.rows.flatMap(row => row.stream ? [row.id, row.stream] : [row.id]);
@@ -286,20 +279,24 @@ export const scan = internalAction({
         ...group, linked: [...group.linked, ...keys(group).filter(id => linked.has(id))],
       });
       const plans: Plan[] = [];
+      const add = (p: Plan) => {
+        if (p.loserIds.length > weekly(batch.people)) skip("More copies than Canon merges in seven days");
+        else plans.push(p);
+      };
       for (const { group, plan } of eligible) {
         if (!keys(group).some(id => linked.has(id))) {
-          plans.push(plan);
+          add(plan);
           continue;
         }
         try {
           const result = await ctx.runQuery(api.candidate, { orgId: a.orgId, json: evidence(group) });
           if ("reason" in result) skip(result.reason);
-          else plans.push(result);
+          else add(result);
         } catch (e) { failure(e); }
       }
       const approved: Plan[] | null = await ctx.runMutation(api.admit, { ...a, ...summary, plans, people: batch.people, partial: batch.total > batch.groups.length });
       if (!approved) return;
-      summary.skipped += plans.length - approved.length;
+      for (let i = approved.length; i < plans.length; i++) skip(later);
       for (const p of approved) {
         try {
           const fresh = await read(a.orgId, { mode: "scan", ids: [p.survivorId, ...p.loserIds] });
@@ -314,7 +311,7 @@ export const scan = internalAction({
           else await settleAfterCommit(ctx, client, a.orgId);
         } catch (e) { failure(e); }
       }
-      await ctx.runMutation(api.finish, { ...a, summary, dismissed });
+      await ctx.runMutation(api.finish, { ...a, summary });
     } catch (e) {
       await ctx.runMutation(api.finish, { ...a, reason: e instanceof ConvexError ? String(e.data) : "Could not read the complete register." });
     }

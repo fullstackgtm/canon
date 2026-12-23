@@ -73,7 +73,7 @@ export const deleteFromClerk = internalMutation({
     const org = await ctx.db.query("organizations").withIndex("by_clerkOrgId", (q) => q.eq("clerkOrgId", args.clerkOrgId)).first();
     if (!org) return null;
     if (!org.clerkDeletedAt) await ctx.db.patch(org._id, { clerkDeletedAt: Date.now() });
-    await saveMergeState(ctx, org._id, { enabled: false, ready: false });
+    await saveMergeState(ctx, org._id, { enabled: false });
     await clearHealthCheck(ctx, org._id);
     await run(ctx, org._id, 0, null);
     return null;
