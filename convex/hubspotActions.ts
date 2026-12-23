@@ -2,7 +2,7 @@
 
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v, type Infer } from "convex/values";
-import { action, internalAction } from "./_generated/server";
+import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { decryptFromStorage } from "./lib/tokenHelpers";
 import type { FieldMappings } from "./lib/crmMappings";
@@ -20,7 +20,7 @@ import { SHARDS } from "./lib/objects/write";
 import { prefetchPages, writeInOrder } from "./lib/pagePrefetch";
 import { mergeSlice, planSlices, readSlicePage, SliceCursorUnsupported, sliceRanks, type SyncSlice } from "./lib/hubspotSlices";
 import { crmContactLinks, linkCrmContacts } from "./lib/crmLinks";
-import { clientFor, requireCaller } from "./records";
+import { clientFor, requireCaller, waitForProjector } from "./records";
 import { goneDealsMax } from "./lib/hubspotImport";
 import { mirrorAccount, mirrorContact, mirrorDeal } from "./lib/hubspotMirror";
 import { mappingsKey, planHubspotSync } from "./lib/hubspotSyncPlan";
@@ -518,6 +518,7 @@ const syncStateValidator = v.object({
     createdDeals: v.number(),
     updatedDeals: v.number(),
     skippedDeals: v.number(),
+    pendingCompanyLinks: v.optional(v.number()),
   }),
   step: v.number(),
   wakesPerStep: v.optional(v.boolean()),
@@ -825,9 +826,9 @@ async function runSyncLane(
           if (lane.object === "contacts") {
             for (const c of page.rows as CanonicalContact[]) {
               if (c.accountId) links.accounts.add(c.accountId);
-              links.contacts.push({ email: c.email, firstName: c.firstName, lastName: c.lastName, accountCrmId: c.accountId });
+              links.contacts.push({ crmId: c.crmId ?? c.id, email: c.email, firstName: c.firstName, lastName: c.lastName, accountCrmId: c.accountId });
             }
-            if (links.contacts.length >= LINK_FLUSH) await linkPeople(ctx, state, links);
+            if (links.contacts.length >= LINK_FLUSH) await linkPeople(ctx, state, links, writeSlot);
           }
         },
         commit: (page) => {
@@ -847,7 +848,7 @@ async function runSyncLane(
     // Rejected only once every range has stopped writing.
     const failed = (await Promise.allSettled(slices.map(readCursor))).find((r): r is PromiseRejectedResult => r.status === "rejected");
     if (failed) throw failed.reason;
-    if (links.contacts.length) await linkPeople(ctx, state, links);
+    if (links.contacts.length) await linkPeople(ctx, state, links, writeSlot);
   } finally {
     const perPage = time.pages ? Math.round(time.readMs / time.pages) : 0;
     const limit = connector.rateLimitSeen();
@@ -859,7 +860,7 @@ async function runSyncLane(
   }
 }
 
-type LinkContact = { email?: string; firstName?: string; lastName?: string; accountCrmId?: string };
+type LinkContact = { crmId: string; email?: string; firstName?: string; lastName?: string; accountCrmId?: string };
 
 /** Run an upsert once no earlier one holds any of `shards` (none named: any shard, so every earlier one). */
 type WriteSlot = <T>(task: () => Promise<T>, shards?: readonly number[]) => Promise<T>;
@@ -966,17 +967,69 @@ async function changedRows<R extends { crmId: string }>(ctx: any, rows: R[], unc
   return rows.filter((r) => !same.has(r.crmId));
 }
 
-/** The register links each person to their company, as the CRM associates them (lib/crmLinks.ts). Never fails the sync. */
-async function linkPeople(ctx: any, state: SyncState, links: { accounts: Set<string>; contacts: LinkContact[] }) {
+async function linkPeople(ctx: ActionCtx, state: SyncState, links: { accounts: Set<string>; contacts: LinkContact[] }, writeSlot: WriteSlot) {
   const contacts = links.contacts.splice(0);
   const crmIds = [...links.accounts];
   links.accounts.clear();
+  if (!crmIds.length) return;
+  const { orgId } = state;
+  const client = clientFor(ctx);
   try {
-    const accounts = await ctx.runQuery(internal.hubspot.accountsByCrmIds, { orgId: state.orgId, crmIds });
-    await linkCrmContacts(clientFor(ctx), state.orgId as string, "hubspot", state.syncRunId, crmContactLinks(accounts, contacts));
+    const accounts = await ctx.runQuery(internal.hubspot.accountsByCrmIds, { orgId, crmIds });
+    await linkCrmContacts(client, orgId, "hubspot", state.syncRunId, crmContactLinks(accounts, contacts));
   } catch (cause) {
     console.warn(`hubspot sync: linking contacts to companies in the register failed: ${cause instanceof Error ? cause.message : String(cause)}`);
   }
+
+  const associated = contacts.flatMap(c => c.accountCrmId ? [{ ref: c.crmId, account: c.accountCrmId }] : []);
+  try {
+    const pending = await movePrimaryCompanies(ctx, client, orgId, associated, writeSlot);
+    if (pending) state.totals.pendingCompanyLinks = (state.totals.pendingCompanyLinks ?? 0) + pending;
+  } catch (cause) {
+    if (cause instanceof SyncRunEnded) throw cause;
+    state.totals.pendingCompanyLinks = (state.totals.pendingCompanyLinks ?? 0) + associated.length;
+    console.warn(`hubspot sync: could not finish primary company links: ${cause instanceof Error ? cause.message : String(cause)}`);
+  }
+}
+
+async function movePrimaryCompanies(ctx: ActionCtx, client: ReturnType<typeof clientFor>, orgId: Id<"organizations">, associated: { ref: string; account: string }[], writeSlot: WriteSlot) {
+  const signal = AbortSignal.timeout(30_000);
+  let projection: Promise<void> | undefined;
+  async function registerIds(object: "contact" | "account", ids: string[]) {
+    const streams = new Map<string, Id<"canonEntities">>();
+    for (const batch of chunk([...new Set(ids)], PARTY_SYNC_BATCH)) {
+      const refs = await ctx.runQuery(internal.hubspotImport.partyRefs, { orgId, object, crmIds: batch });
+      for (const ref of refs) if (ref.streamId) streams.set(ref.crmId, ref.streamId);
+    }
+    const wanted = [...new Set(streams.values())];
+    let rows = await client.registerIds(orgId, object, wanted, signal);
+    if (rows.size < wanted.length) {
+      await (projection ??= waitForProjector(ctx, client, orgId, signal));
+      rows = await client.registerIds(orgId, object, wanted, signal);
+    }
+    return new Map([...streams].map(([crmId, stream]) => [crmId, { id: rows.get(stream) ?? null, stream }]));
+  }
+  const [people, companies] = await Promise.all([
+    registerIds("contact", associated.map(c => c.ref)),
+    registerIds("account", associated.map(c => c.account)),
+  ]);
+  const moves = associated.flatMap(({ ref, account }) => {
+    const person = people.get(ref);
+    const company = companies.get(account);
+    return person && company ? [{
+      kind: "primaryCompany" as const, ref, contactId: person.id, contactStream: person.stream,
+      companyId: company.id, companyStream: company.stream,
+    }] : [];
+  });
+  let pending = 0;
+  await writeInBatches(moves, {
+    size: PARTY_SYNC_BATCH,
+    submit: async (batch) => {
+      const out = await writeSlot(() => ctx.runMutation(internal.hubspotImport.writeLinks, { hold: true, orgId, links: batch }));
+      pending += out.failed.length;
+    },
+  });
+  return pending;
 }
 
 function syncCounts(state: SyncState): SyncCounts {
@@ -1013,8 +1066,11 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
     gone.push(...page.gone);
     cursor = page.cursor;
   } while (cursor);
-  const error = totals.skippedDeals > 0 ? `${totals.skippedDeals} deal rows skipped (owner belongs to another org)` : undefined;
-  const status = totals.skippedDeals > 0 ? "partial" : "success";
+  const issues = [];
+  if (totals.skippedDeals) issues.push(`${totals.skippedDeals} deal rows skipped (owner belongs to another org)`);
+  if (totals.pendingCompanyLinks) issues.push(`${totals.pendingCompanyLinks} contact company links pending retry`);
+  const error = issues.join("; ") || undefined;
+  const status = error ? "partial" : "success";
   await ctx.runMutation(internal.hubspot.updateSyncStatus, { orgId, status, error, dealCount: deals.deals });
   await ctx.runMutation(internal.organizations.updateCrmCounts, {
     orgId,
@@ -1038,7 +1094,7 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
   await ctx.runMutation(internal.integrations.finishSyncRun, { syncRunId, status, counts, error });
   await ctx.scheduler.runAfter(0, internal.healthSnapshots.captureForOrg, { orgId, syncRunId });
   // Only a sync that wrote every record moves the mark, and only once its run says so: the next reads what changed
-  // since this one started. A partial sync (deals skipped) leaves it, so the next reads those deals again.
+  // since this one started. A partial sync leaves it, so the next sync retries the same window.
   if (status === "success") {
     await ctx.runMutation(internal.hubspot.setSyncCursors, {
       orgId,

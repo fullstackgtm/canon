@@ -55,18 +55,26 @@ async function companyIds(ctx: QueryCtx, orgId: Id<"organizations">, id: string)
     .withIndex("by_orgId_projectionId", q => q.eq("orgId", orgId).eq("projectionId", id)).first();
   if (root?.mergedInto) return [];
   const ids = [id];
-  const queue = root ? [root._id] : [];
-  for (const into of queue) {
-    const children = await ctx.db.query("canonEntities").withIndex("by_orgId_mergedInto",
-      q => q.eq("orgId", orgId).eq("mergedInto", into)).take(EDGES_PER_RECORD_MAX - queue.length + 1);
-    for (const child of children) {
-      if (queue.length >= EDGES_PER_RECORD_MAX) throw new ConvexError("Too many merged companies to list their links.");
-      queue.push(child._id);
+  if (root) {
+    for await (const child of mergedRecords(ctx, orgId, root._id)) {
       const name = await registerIdOf(ctx, child, "account");
       if (name) ids.push(name);
     }
   }
   return ids;
+}
+
+export async function* mergedRecords(ctx: QueryCtx, orgId: Id<"organizations">, root: Id<"canonEntities">) {
+  const queue = [root];
+  for (const into of queue) {
+    const children = await ctx.db.query("canonEntities").withIndex("by_orgId_mergedInto",
+      q => q.eq("orgId", orgId).eq("mergedInto", into)).take(EDGES_PER_RECORD_MAX - queue.length + 1);
+    for (const child of children) {
+      if (queue.length >= EDGES_PER_RECORD_MAX) throw new ConvexError("Too many merged records to list their links.");
+      queue.push(child._id);
+      yield child;
+    }
+  }
 }
 
 /**
