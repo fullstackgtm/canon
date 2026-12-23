@@ -2234,7 +2234,8 @@ export default defineSchema({
     origin: playOrigin,
     createdAt: v.number(),
   })
-    .index("by_playId", ["playId"]),
+    .index("by_playId", ["playId"])
+    .index("by_orgId_and_contactId_and_state", ["orgId", "contactId", "state"]),
 
   dealOverrides: defineTable({
     dealId: v.id("deals"),
@@ -5268,7 +5269,8 @@ export default defineSchema({
     undoneAt: v.optional(v.number()),
   })
     .index("by_orgId_and_mergeId", ["orgId", "mergeId"])
-    .index("by_orgId_and_survivorStream", ["orgId", "survivorStream"]),
+    .index("by_orgId_and_survivorStream", ["orgId", "survivorStream"])
+    .index("by_orgId_survivorStream_undoneAt", ["orgId", "survivorStream", "undoneAt"]),
 
   // A pair of companies or people someone marked "not duplicates" (CP15b): the duplicates view never offers
   // the pair again. `a` and `b` are record ids with a < b, so a pair has one row whichever order it was seen in.
@@ -5403,6 +5405,8 @@ export default defineSchema({
     redactedAt: v.optional(v.number()),
   })
     .index("by_streamId_version", ["streamId", "version"])
+    // Merges need the latest link decision without reading intervening field edits and confirmations.
+    .index("by_streamId_kind_version", ["streamId", "body.kind", "version"])
     .index("by_orgId_shard_seq", ["orgId", "shard", "seq"])
     // One object's history across the org, oldest first: stage history reads every deal entry (convex/stageHistory.ts).
     .index("by_orgId_object_observedAt", ["orgId", "object", "observedAt"]),

@@ -136,7 +136,7 @@ export default function StagedRunPage() {
     }
   }
   async function onDiscard() {
-    if (!(await ask({ title: "Discard this run?", description: "Nothing from it will be added.", confirmLabel: "Discard run", destructive: true }))) return;
+    if (!(await ask({ title: "Discard this run?", description: "Discard the staged results? Records already added will stay in your CRM.", confirmLabel: "Discard run", destructive: true }))) return;
     if (!current()) return;
     setBusy(true);
     await session.run(
@@ -158,7 +158,7 @@ export default function StagedRunPage() {
     <ViewFrame
       title={`Review: ${run.title}`}
       description={reviewable
-        ? "Nothing from this run is in your CRM yet. Check what it found, narrow it to the records you want, then add them."
+        ? "Review the results, narrow them to the records you want, then add them."
         : undefined}
     >
       {confirmDialog}
@@ -174,17 +174,17 @@ export default function StagedRunPage() {
           {run.fill?.retryAt && <p>Will try again at {new Date(run.fill.retryAt).toLocaleString()}.</p>}
           {run.fill && <JobPhaseBars phases={run.fill.phases} />}
           {run.fill && <SearchAgain fill={run.fill} />}
-          {empty && run.canApprove && <button className={button} disabled={busy} onClick={() => void onDiscard()}>Discard run</button>}
+          {empty && run.canDiscard && <button className={button} disabled={busy} onClick={() => void onDiscard()}>Discard run</button>}
         </div>
       )}
       {run.approval && (
         <div className="mb-4 border border-border bg-card px-4 py-3 text-sm">
-          <p>{run.approval.detail ?? `Adding ${fmt(run.approval.accounts)} accounts and ${fmt(run.approval.contacts)} contacts…`}</p>
+          <p>{run.approval.detail ?? `Adding ${fmt(run.approval.planned.accounts)} accounts and ${fmt(run.approval.planned.contacts)} contacts…`}</p>
           {run.state === "approved" && <Link className="mt-1 inline-block underline" href="/dashboard/contacts">Open contacts</Link>}
         </div>
       )}
       {(run.state === "discarding" || run.state === "discarded") && (
-        <div className="mb-4 border border-border bg-card px-4 py-3 text-sm text-muted-foreground">This run was discarded. Nothing from it was added.</div>
+        <div className="mb-4 border border-border bg-card px-4 py-3 text-sm text-muted-foreground">This run was discarded. Records already added stay in your CRM.</div>
       )}
       {run.truncated && (
         <p className="mb-4 text-xs text-muted-foreground">This run has more combinations than the breakdown shows; counts are partial.</p>
@@ -209,7 +209,7 @@ export default function StagedRunPage() {
             </div>
             <div className="flex items-center gap-2">
               {filtered && <button className={button} onClick={() => setSelection({})}>Clear filters</button>}
-              {run.canApprove && <button className={button} disabled={busy} onClick={() => void onDiscard()}>Discard</button>}
+              {run.canDiscard && <button className={button} disabled={busy} onClick={() => void onDiscard()}>Discard</button>}
               {run.canApprove && (
                 <button className={primary} disabled={busy || counting || Boolean(countError) || run.state !== "ready" || (!kept.accounts && !kept.contacts)} onClick={() => void onApprove()}>
                   {busy && <Loader2 className="size-3 animate-spin" />} Add {fmt(kept.accounts)} accounts and {fmt(kept.contacts)} contacts
@@ -217,7 +217,8 @@ export default function StagedRunPage() {
               )}
             </div>
           </div>
-          {!run.canApprove && <p className="mb-4 text-xs text-muted-foreground">Only admins and managers can add or discard staged records.</p>}
+          {!run.canDiscard && <p className="mb-4 text-xs text-muted-foreground">You need import permission outside a member preview to add or discard records.</p>}
+          {run.canDiscard && !run.canApprove && <p className="mb-4 text-xs text-muted-foreground">Staged imports can match existing companies and people. Ask someone with unrestricted record access to approve this import.</p>}
 
           <div className="mb-4 flex items-center gap-2 text-sm">
             {/* What the CRM already has is matched against every record, so only a viewer who sees them all is told (CP14). */}

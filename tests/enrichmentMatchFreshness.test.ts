@@ -29,21 +29,34 @@ test("consolidation ignores old-domain enrichment but accepts normalized current
 test("a coverage check with no match clears a record's cached enrichment", async () => {
   const db = memoryDb({ enrichmentMatches: [{ _id: "match", orgId: "org", recordId: "1", domain: "old.example", source: "pdl", values: {} }] });
   let indexFails = true;
+  let domain = "new.example";
   const loaded = loadConvex(["enrichFreeFill.ts", "enrichmentMatches.ts"], {
     "records.ts": (r) => ({ ...r, clientFor: () => ({ mode: "memory", lookupShared: async () => { if (indexFails) throw new Error("Unavailable"); return []; } }) }),
     "lib/providers/treg.ts": (r) => ({ ...r, tregKey: () => undefined }),
     "hubspotActions.ts": (r) => ({ ...r, accessTokenForOrg: async () => ({ accessToken: "fixture" }) }),
-  }, { fetch: async () => new Response(JSON.stringify({ results: [] })) });
+  }, { URLSearchParams, fetch: async () => new Response(JSON.stringify({ results: [{ id: "1", properties: { domain } }] })) });
   const ctx = {
-    runQuery: async () => true,
+    runQuery: async (ref: unknown) => String(ref).endsWith("users.me") ? { orgId: "org", role: "admin" } : String(ref).endsWith("ownedFields") ? [] : true,
     runMutation: async (ref: unknown, args: any) => {
       if (String(ref).endsWith("upsert")) return loaded["enrichmentMatches.ts"].upsert.handler({ db }, args);
+      if (String(ref).endsWith("persistRulePlan")) return { patchPlanId: "plan" };
       assert.ok(String(ref).endsWith("chunkMatched"));
     },
   };
   await loaded["enrichFreeFill.ts"].matchChunk.handler(ctx, { orgId: "org", runKey: "run", companies: [{ id: "1", properties: { domain: "old.example" } }] });
   assert.equal(db.rows("enrichmentMatches").length, 1);
+  const plan = () => loaded["enrichFreeFill.ts"].createPlan.handler(ctx, { includeEstimates: false });
+  const failed = await plan();
+  assert.equal(failed.status, "incomplete");
+  assert.equal(failed.gaps.notFound, 1);
+  // SEC revenue can still produce a reviewable plan during an index outage.
+  domain = Object.keys(require("../convex/lib/enrich/secRevenue.v1.json").rows)[0]!;
+  const partial = await plan();
+  assert.equal(partial.status, "partial");
+  assert.equal(partial.patchPlanId, "plan");
+  domain = "new.example";
   indexFails = false;
+  assert.equal((await plan()).status, "nothing_to_fill");
   await loaded["enrichFreeFill.ts"].matchChunk.handler(ctx, { orgId: "org", runKey: "run", companies: [{ id: "1", properties: { domain: "new.example" } }] });
   assert.equal(db.rows("enrichmentMatches").length, 0);
 });

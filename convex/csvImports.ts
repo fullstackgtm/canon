@@ -46,7 +46,7 @@ import {
   type Column, type DealRef, type RecordDefs, type RecordOutcome,
 } from "./lib/objects/csvRecords";
 import { ACTIVITY_OBJECTS, targetObjectOf } from "./lib/activities";
-import { applyEdgeCommand, EDGES_PER_RECORD_MAX } from "./lib/objects/associations";
+import { applyEdgeCommand, EDGES_PER_RECORD_MAX, edgeShowing } from "./lib/objects/associations";
 import { save, type SaveCommand, type SaveContext } from "./lib/objects/write";
 import type { RegisterListRow } from "./lib/objects/listSpec";
 import { allValuesOf, resolveObjectDef, STANDARD_OBJECTS, type DealRole, type OrgObjectExtension, type ResolvedObjectDef, type StandardObjectName } from "./lib/objects/registry";
@@ -2036,8 +2036,12 @@ export const writeCompanyLinks = internalMutation({
         continue;
       }
       const seed = prior || r.seedVisible === false || r.inferred ? undefined : candidate;
-      const byTarget = new Map(all.map(edge => [edge.toId, edge]));
-      const ends = new Set([...byTarget.keys(), ...ids]);
+      // Keyed by the company each link was made to. After a merge two links can show the same company, and both can be demoted.
+      const links = new Map(all.map(edge => [edge.originalToId ?? edge.toId, edge]));
+      const linkTo = (id: string) => edgeShowing([...links.values()], id);
+      const writes = [];
+      for (const link of pending) writes.push({ link, primary: await mayPromote(link, externalId, r.populated, all) });
+      const ends = new Set([...links.keys(), ...writes.flatMap(w => w.link.targets.filter(id => w.primary ? !linkTo(id)?.active : !linkTo(id)))]);
       if (seed) ends.add(seed);
       if (all.length > EDGES_PER_RECORD_MAX || ends.size > EDGES_PER_RECORD_MAX) {
         failed.push({ row: r.row, message: "Too many company links to safely update this contact" });
@@ -2048,29 +2052,27 @@ export const writeCompanyLinks = internalMutation({
       const current: typeof store = {
         ...store,
         async edgesFrom(orgId, association, fromId, limit) {
-          if (orgId === a.orgId && association === "contact_account" && fromId === r.contactId) return [...byTarget.values()].slice(0, limit);
+          if (orgId === a.orgId && association === "contact_account" && fromId === r.contactId) return [...links.values()].slice(0, limit);
           return store.edgesFrom(orgId, association, fromId, limit);
         },
         async putEdge(orgId, edge) {
           await store.putEdge(orgId, edge);
           if (orgId === a.orgId && edge.association === "contact_account" && edge.fromId === r.contactId) {
-            const shown = await displayedCompanyEdge(ctx, a.orgId, edge);
-            byTarget.set(shown.toId, shown);
+            links.set(edge.toId, await displayedCompanyEdge(ctx, a.orgId, edge));
           }
         },
       };
-      for (const link of pending) {
-        const primary = await mayPromote(link, externalId, r.populated, all);
+      for (const { link, primary } of writes) {
         for (const toId of link.targets) {
           // A removed edge on a legacy mixed row is a seller decision. Only a fresh singular instruction can restore it.
-          if (!primary && byTarget.has(toId)) continue;
+          if (!primary && linkTo(toId)) continue;
           const res = await applyEdgeCommand(current, edgeCtx, { op: "link", fromId: r.contactId, toId, primary }, seed && (r.via ?? seed));
           if (res.status === "invalid") throw new ConvexError(res.message);
-          const edge = byTarget.get(toId);
+          const edge = linkTo(toId);
           if (!edge?.active || (primary && !edge.primary)) throw new ConvexError("Could not verify the saved Company link.");
         }
         if (link.op === "promote" && !primary) continue;
-        const first = byTarget.get(link.targets[0])!;
+        const first = linkTo(link.targets[0])!;
         await store.addExternalId(a.orgId, first.streamId, a.sources[link.field], externalId);
       }
     }

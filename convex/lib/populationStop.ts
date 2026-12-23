@@ -19,7 +19,7 @@ export async function stopPopulation(ctx: MutationCtx, args: { jobId: Id<"backgr
     await cancelRetry(ctx, job);
     return null;
   }
-  if (job.status !== "processing" || job.counters.stoppedByUser) return null;
+  if (job.status !== "processing" || job.counters.stoppedByUser) return { stopped: false } as const;
   await ctx.db.patch(args.jobId, { fillKey: undefined, counters: { ...job.counters, stopped: 1, stoppedByUser: 1 }, detail: "Stopping…", updatedAt: Date.now() });
   await ctx.scheduler.runAfter(0, internal.populateActions.settleStopped, { jobId: args.jobId });
   return null;

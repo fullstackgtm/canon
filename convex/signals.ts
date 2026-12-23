@@ -17,7 +17,7 @@ import { integrationEnabled } from "./lib/integrationsAvailable.ts";
 import { can, refusal } from "./lib/capabilities";
 import { v } from "convex/values";
 import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
-import { accessFor, sightJudge } from "./permissions";
+import { accessFor, requireUnrestricted, sightJudge } from "./permissions";
 import { callerClient, requireCaller } from "./records";
 import { admitThenRead } from "./lib/scopedRecordClient";
 import { internal } from "./_generated/api";
@@ -91,6 +91,7 @@ export const setEnabled = mutation({
   args: { enabled: v.boolean() },
   handler: async (ctx, args) => {
     const user = await requireCap(ctx, "strategy.edit");
+    if (args.enabled) await requireUnrestricted(ctx, "checking signals across all accounts");
     const now = Date.now();
     let watch = await watchOf(ctx, user.orgId);
     if (!watch) {
@@ -112,6 +113,7 @@ export const checkNow = mutation({
   args: {},
   handler: async (ctx) => {
     const user = await requireCap(ctx, "strategy.edit");
+    await requireUnrestricted(ctx, "checking signals across all accounts");
     let watch = await watchOf(ctx, user.orgId);
     if (!watch) {
       const id = await ctx.db.insert("signalWatch", { orgId: user.orgId });

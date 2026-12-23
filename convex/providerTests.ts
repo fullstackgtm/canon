@@ -8,12 +8,14 @@
  */
 import { integrationEnabled } from "./lib/integrationsAvailable.ts";
 
-import { can, refusal } from "./lib/capabilities";
+import { can } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import { action, internalMutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser } from "./lib";
+import { accessFor } from "./permissions";
+import { narrowsReads } from "./lib/access";
 import { admitCaller, callerOf, clientFor } from "./records";
 import { paidCallsAllowed, TregRefusal } from "./lib/treg";
 import { tregFor, tregKey } from "./lib/providers/treg";
@@ -31,8 +33,8 @@ const SAMPLE_ROWS = 10;
 const personaValidator = v.object({ levels: v.array(v.string()), departments: v.array(v.string()), titles: v.array(v.string()), countries: v.optional(v.array(v.string())) });
 const marketValidator = v.object({ industries: v.array(v.string()), employeeBands: v.array(v.string()), countries: v.array(v.string()) });
 
-/** Whether a member (with the capabilities of a workspace role, lib.ts withRole) holds integrations.manage. */
-const isManager = (who: { role: string; capabilities?: readonly string[] }) => can(who, "integrations.manage");
+/** Testing a source in Add records requires both import and provider access. */
+const isManager = (who: { role: string; capabilities?: readonly string[] }) => can(who, "integrations.manage") && can(who, "imports.run");
 const monthStart = (now: number) => {
   const d = new Date(now);
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
@@ -56,6 +58,8 @@ export const catalog = query({
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
     if (!user) return null;
+    const access = await accessFor(ctx, user);
+    const canRun = isManager(user) && !access.preview;
     const now = Date.now();
     const month = await ctx.db
       .query("providerTests")
@@ -63,7 +67,7 @@ export const catalog = query({
       .take(MONTHLY_TESTS + 1);
     const recent = await ctx.db.query("providerTests").withIndex("by_orgId_and_startedAt", (q) => q.eq("orgId", user.orgId)).order("desc").take(12);
     return {
-      canRun: isManager(user),
+      canRun,
       configured: integrationEnabled("treg"),
       paidEnabled: paidCallsAllowed(),
       allowance: { limitUsd: MONTHLY_ALLOWANCE_USD, usedUsd: spentUsd(month, now) },
@@ -72,9 +76,9 @@ export const catalog = query({
         // A run's smallest cap: whole dollars covering one page's hold.
         minRunCapCredits: minCapCredits(p), creditsPerRecord: creditsPerRecord(p.usdPerRecord),
       })),
-      tests: recent.map((t) => ({
+      tests: !canRun ? [] : recent.map((t) => ({
         id: t._id, provider: t.provider, market: t.market, persona: t.persona, status: t.status === "running" && now - t.startedAt >= STALE_MS ? ("failed" as const) : t.status,
-        startedAt: t.startedAt, returned: t.returned, acceptable: t.acceptable, onTarget: t.onTarget, known: t.known, available: t.available,
+        startedAt: t.startedAt, returned: t.returned, acceptable: t.acceptable, onTarget: t.onTarget, known: narrowsReads(access) ? undefined : t.known, available: t.available,
         costUsd: t.costMicro !== undefined ? t.costMicro / 1e6 : undefined, sample: t.sample ?? [], error: t.error,
       })),
     };
@@ -135,7 +139,7 @@ export const finish = internalMutation({
 /** Run one capped test of a paid source against the market. */
 export const run = action({
   args: { provider: v.string(), market: marketValidator, persona: personaValidator },
-  handler: async (ctx, args): Promise<{ testId: Id<"providerTests"> }> => {
+  handler: async (ctx, args): Promise<{ testId: Id<"providerTests">; error?: string }> => {
     if (!tregKey("people.search")) throw new ConvexError("Data sources are not configured on this deployment (TREG_TOKEN is missing).");
     if (!paidCallsAllowed()) throw new ConvexError("Paid sources are switched off on this deployment, so tests can't run here.");
     const provider = paidProvider(args.provider)!;
@@ -147,7 +151,7 @@ export const run = action({
         meta: { customer: orgId, feature: "provider_test" }, maxCostUsd: testCapUsd(provider.usdPerRecord), baseUrl: process.env.TREG_BASE_URL,
       });
       costMicro = res.costMicro ?? undefined;
-      if (res.status >= 400) throw new Error(`${provider.label} answered ${res.status}: ${JSON.stringify(res.body).slice(0, 200)}`);
+      if (res.status >= 400) throw new ConvexError(`${provider.label} answered HTTP ${res.status}`);
       const rows = provider.rows(res.body).slice(0, TEST_SIZE);
       const good = rows.filter(acceptable);
       const available = provider.page(res.body).total;
@@ -165,8 +169,9 @@ export const run = action({
         })),
       });
     } catch (error) {
-      const message = error instanceof TregRefusal ? `${provider.label} refused the call (${error.code}).` : error instanceof Error ? error.message.slice(0, 300) : String(error);
+      const message = error instanceof TregRefusal ? `${provider.label} refused the call (${error.code}).` : error instanceof ConvexError ? error.message : `${provider.label} test failed while fetching or evaluating results`;
       await ctx.runMutation(internal.providerTests.finish, { testId, status: "failed", error: message, ...(costMicro !== undefined ? { costMicro } : {}) });
+      return { testId, error: message };
     }
     return { testId };
   },

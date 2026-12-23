@@ -1,14 +1,45 @@
 /**
- * The interaction-parity audit (scripts/fsgtm.ts) lists these as human-only
- * instead of as gaps. Keep the names out of gtm-mutation-registry.ts and the
- * CLI/MCP sources.
- *
- * Boundary: the server checks the signed-in person's role. A process holding
- * a person's own Clerk session token is that person, as for every admin
- * action (canonGate.decide and setAutoAcceptRule are already on the tool
- * surface); hosted agents, CLI tokens and agent tokens never reach these.
+ * Dashboard operations deliberately left off hosted /mcp and its canon CLI.
+ * This audit classification grants no access. Convex enforces permissions.
+ * Legacy registry entries do not establish hosted coverage.
  */
 export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
+  "api.agents.setOwner": "the owner can change the agent and pays for its turns, so only a person transfers control",
+  "api.canonGate.setAutoAcceptRule": "an agent cannot lower the review threshold for its own proposals",
+  "api.researchAgents.setAutoAccept": "lowering an AI field’s threshold can immediately accept the agent’s waiting answers",
+  "api.canonGate.setOwnership": "an agent cannot decide which sources may write each field",
+  "api.cliAuth.revoke": "a person with token management rights decides which devices lose workspace access",
+  "api.callProviders.connect": "an admin supplies credentials for the workspace's call recordings",
+  "api.callProviders.disconnect": "removing the workspace's call provider credentials ends recording intake",
+  "api.stripe.disconnect": "an admin withdraws access to the workspace's billing account",
+  "api.users.update": "roles, reporting lines and active status decide what a member can see and do",
+  "api.onboarding.completePlanTask": "only the person following the setup plan can attest they finished a step",
+  "api.onboarding.skipStep": "the person following the checklist decides which prompts to dismiss",
+  "api.agentSlack.connect": "an admin supplies the Slack webhook that allows posting to a channel",
+  "api.agentSlack.disconnect": "an admin removes the shared Slack webhook and stops notifications",
+  "api.agentSlack.sendTest": "the person connecting Slack checks that the test message reaches the intended channel",
+  "api.agentTurns.rotateSecret": "replaces the live signing secret and returns its plaintext once",
+  "api.audienceActions.connectSequencer": "the workspace owner supplies an outbound sequencer key",
+  "api.automations.rotateWebhookSecret": "the person setting up the sender must receive the replacement webhook secret",
+  "api.audiences.disconnectSequencer": "removing a sequencer key cuts off campaign access for the workspace",
+  "api.billing.openPortal": "the portal URL grants access to payment methods and subscriptions",
+  "api.chatgptAuth.disconnect": "only the plan owner withdraws access to their ChatGPT plan",
+  "api.chatgptAuthActions.start": "the plan owner must sign in and authorize their ChatGPT subscription",
+  "api.credits.buy": "a person authorizes the purchase at checkout",
+  "api.devSeed.ensureWorkspace": "initializes a development session for the local dashboard user",
+  "api.emailAccounts.disconnect": "the mailbox owner revokes their mail connection",
+  "api.emailActions.startConnect": "the mailbox owner signs in and authorizes access to their mail",
+  "api.explee.disconnect": "an admin removes the key used to import interested leads",
+  "api.expleeActions.connect": "an admin supplies the Explee account key",
+  "api.hubspot.disconnectWithRevocation": "a person revokes the portal's OAuth grant",
+  "api.hubspotActions.connectWithToken": "an admin supplies a HubSpot private app token",
+  "api.hubspotActions.getAuthUrl": "a person selects a HubSpot portal and grants access",
+  "api.linkedin.disconnect": "the account owner withdraws access to LinkedIn",
+  "api.linkedin.updateSettings": "the sender chooses their own sending window and volume limits",
+  "api.linkedinActions.startConnect": "the account owner signs in to LinkedIn to connect their account",
+  "api.salesforce.disconnectWithRevocation": "an admin revokes the Salesforce OAuth grant",
+  "api.salesforceActions.getAuthUrl": "a person signs in to the chosen Salesforce org and grants access",
+  "api.leadConversion.convert": "an upsert can reuse a hidden match outside the preview, so agent conversion waits for bound matches (docs/agent-write-parity.md)",
   "api.nightlyEmails.visit": "only a member visiting the dashboard can refresh workspace activity for nightly email searches",
   "api.cliAuth.approve": "a person checks the requesting device and pairing code before granting workspace access",
   "api.claudeAuth.save": "the owner connects their own Claude plan from their signed-in session",
@@ -26,7 +57,6 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.moduleGrants.create": "a module's standing grant is an admin's approval in advance; agents never grant writes",
   "api.moduleGrants.revoke": "a module's standing grant is an admin's approval in advance; agents never modify it",
   "api.mailboxGrants.createManifest": "only the real mailbox owner gives consent to send a reviewed template; agents never grant mailbox rights",
-  "api.mailboxGrants.createSq1Set": "only the real mailbox owner gives consent to the reviewed canonical sequence template set",
   "api.mailboxGrants.revoke": "only the real mailbox owner manages their mailbox consent",
   // docs/conversation-intake.md: reading a person's messages needs that person's own consent. Agents list and read
   // conversations and stop intake on their own person's account through canon_conversations (conversationsApi.stopIntake).
@@ -79,7 +109,6 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.hubspotImport.start": "a whole-portal CRM import writes every company, person and deal in the workspace from the admin's own CRM connection; an admin starts it",
   "api.hubspotImport.resume": "a whole-portal CRM import writes every company, person and deal in the workspace from the admin's own CRM connection; an admin starts it",
   "api.hubspotImportActions.spotCheck": "re-reads the connected HubSpot portal to check an admin's import; it runs with the admin's CRM connection",
-  "api.recordingPolicy.save": "recording consent and exclusions are the workspace legal floor; an admin decides them",
   "api.recordWebhooks.create": "outbound webhook endpoints send record data out and hold a signing secret; an admin's call",
   "api.recordWebhooks.update": "outbound webhook endpoints send record data out and hold a signing secret; an admin's call",
   "api.recordWebhooks.remove": "outbound webhook endpoints send record data out and hold a signing secret; an admin's call",
@@ -132,7 +161,6 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.modules.cancelUpgrade": "cancelling a module's upgrade decides which version serves; an admin's call",
   "api.modules.uploadUrl": "a module's file field takes a file its person picks on their own machine; an agent downloads files (canon_module file) but doesn't attach them",
   // docs/recipes.md "Customizing in the app": agents read a workspace recipe's markdown and revisions (canon_customization get_markdown, list_revisions); a person edits it.
-  "api.workspaceRecipes.savePersonal": "a person saves their own page in the pencil",
   "api.workspaceRecipes.resetPersonal": "a person resets their own page in the pencil",
   "api.workspaceRecipes.setPersonalActive": "a person switches between their own version of a page and the workspace's in the pencil",
   "api.workspaceRecipes.saveWorkflow": "a person saves the pages their own workflow request changed, as their personal versions",
@@ -154,7 +182,6 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.workspaceRecipes.revert": "reverting a customization.md changes the pages and plays of whoever runs it in the workspace; an admin's call",
   // docs/recipes.md R5b: the workspace's connection to Canon's GitHub App decides which private repos it can read.
   "api.githubRecipes.startConnect": "connecting Canon's GitHub App lets the workspace read an organization's private repos; an admin or manager signs in to GitHub and picks the repos",
-  "api.githubRecipes.completeSetup": "finishes connecting Canon's GitHub App from GitHub's redirect, with the admin's own GitHub sign-in",
   "api.githubRecipes.disconnect": "disconnecting GitHub stops the workspace's private packages from updating; an admin's call",
   // docs/dialer.md: a dialing session rings the rep's own phone and connects people to the rep's voice.
   // An agent can't be on the call; calling for a rep needs a per-call approval first (Next in that doc).

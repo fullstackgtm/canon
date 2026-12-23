@@ -92,7 +92,7 @@ function activityQueries(link: ActivityLink): ListBatchItem[] {
 function activityPage(pages: ListResponse[]): { activities: LedgerActivity[]; projectedThrough: ProjectedThrough; lookups: LookupTargets; truncated: boolean } {
   const rows = ACTIVITY_OBJECTS.flatMap((object, i) => pages[i]?.rows.map((row) => ({ object, row })) ?? []);
   const lookups = Object.fromEntries(rows.map(({ row }) => [row.id, (["accountId", "contactId", "dealId"] as const).flatMap((f) => text(row.values[f]) ?? [])]));
-  return { activities: rows.map(({ object, row }) => activityOf(object, row)), projectedThrough: lowestThrough(pages), lookups, truncated: pages.some((p) => p.rows.length >= ACTIVITIES_PER_OBJECT) };
+  return { activities: rows.map(({ object, row }) => activityOf(object, row)), projectedThrough: lowestThrough(pages), lookups, truncated: pages.some((p) => p.nextCursor || p.rows.length >= ACTIVITIES_PER_OBJECT || p.total > p.rows.length) };
 }
 
 /** Keep one page per link so each lookup retains its own per-object limit and projection cursor. */

@@ -2,6 +2,7 @@
  * What CRMs say about fields a person holds (lib/canon/personHold.ts), kept in `parentDisagreements` with
  * `association: "field"` beside the link disagreements, one row per record, field and CRM record.
  */
+import { ConvexError } from "convex/values";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { FieldClaim, FieldClaimStore } from "./canon/personHold";
@@ -20,19 +21,20 @@ export const asFieldClaim = (d: Doc<"parentDisagreements">): FieldClaim | null =
     : null;
 
 /** Every field claim kept for a record. */
-export async function fieldClaimsOf(ctx: QueryCtx, orgId: Id<"organizations">, recordId: string): Promise<FieldClaim[]> {
+export async function fieldClaimsOf(ctx: QueryCtx, orgId: Id<"organizations">, recordId: string, strict = false): Promise<FieldClaim[]> {
   const rows = await ctx.db.query("parentDisagreements")
     .withIndex("by_orgId_and_accountId_and_crmRef", (q) => q.eq("orgId", orgId).eq("accountId", recordId))
     .take(CLAIMS_PER_RECORD_MAX);
+  if (strict && rows.length >= CLAIMS_PER_RECORD_MAX) throw new ConvexError("This record has too many CRM disagreements to merge safely.");
   return rows.flatMap((d) => asFieldClaim(d) ?? []);
 }
 
 /** The store the deal and party writers settle claims through, each record's read once per transaction. */
-export function fieldClaimStore(ctx: MutationCtx): FieldClaimStore {
+export function fieldClaimStore(ctx: MutationCtx, strict = false): FieldClaimStore {
   const read = new Map<string, FieldClaim[]>();
   const org = (id: string) => id as Id<"organizations">;
   const of = async (orgId: string, recordId: string) => {
-    const hit = read.get(recordId) ?? (await fieldClaimsOf(ctx, org(orgId), recordId));
+    const hit = read.get(recordId) ?? (await fieldClaimsOf(ctx, org(orgId), recordId, strict));
     read.set(recordId, hit);
     return hit;
   };

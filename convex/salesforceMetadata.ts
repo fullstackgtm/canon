@@ -306,6 +306,7 @@ export const importMetadata = action({
   args: {},
   handler: async (ctx): Promise<ImportSummary> => {
     const orgId: Id<"organizations"> = await ctx.runQuery(internal.salesforceMetadata.callerOrg, {});
+    await ctx.runQuery(internal.permissions.requireUnrestrictedCaller, { what: "the Salesforce metadata import" });
     return runImport(ctx, orgId);
   },
 });

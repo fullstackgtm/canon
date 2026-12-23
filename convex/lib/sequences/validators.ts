@@ -35,6 +35,7 @@ export const sequenceEnrollmentFields = {
   orgId: v.id("organizations"), moduleId: v.string(), launchId: v.id("sequenceLaunches"),
   moduleEnrollmentKey: v.string(), identityKey: v.string(), contactId: v.string(), assignedRep: v.id("users"),
   revision: v.number(), state: v.union(v.literal("pending"), v.literal("active"), v.literal("paused"), v.literal("finished")),
+  pausedByMerge: v.optional(v.number()),
   currentStep: v.object({ stepKey: v.string(), ordinal: v.number(), occurrence: v.literal(0) }),
   currentRequestId: v.optional(v.id("outboxRequests")), projection: sq1Projection,
   finishReason: v.optional(v.string()), finishedAt: v.optional(v.number()),

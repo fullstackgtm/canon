@@ -5,6 +5,8 @@
  * sends within the account's limits.
  */
 import { ACTIVE_WITHIN_DAYS_CHOICES, ACTIVE_WITHIN_DAYS_DEFAULT, validActiveWithinDays } from "./lib/linkedin/activity";
+import { plannedPlayStep, playOf } from "./dealPlays";
+import { mergedAwayEntity } from "./lib/mergedAway";
 import { suppressionFor } from "./lib/suppressions/store";
 import { integrationEnabled } from "./lib/integrationsAvailable";
 import { can } from "./lib/capabilities";
@@ -299,14 +301,19 @@ const candidate = v.object({
 
 /** Insert enrollments, re-checking in the transaction that no contact is already active somewhere. */
 export const insertEnrollments = internalMutation({
-  args: { cadenceId: v.id("linkedinCadences"), audienceId: v.optional(v.id("audiences")), userId: v.id("users"), candidates: v.array(candidate), at: v.number(), offset: v.optional(v.number()), skipped: v.optional(v.number()) },
+  args: { cadenceId: v.id("linkedinCadences"), audienceId: v.optional(v.id("audiences")), userId: v.id("users"), candidates: v.array(candidate), at: v.number(), offset: v.optional(v.number()), skipped: v.optional(v.number()),
+    playStep: v.optional(v.object({ streamId: v.string(), stepId: v.id("dealPlaySteps") })) },
   handler: async (ctx, args): Promise<{ inserted: number; raced: string[] }> => {
     const user = await requireUser(ctx);
     const { cadence } = await editableCadence(ctx, user, args.cadenceId);
     if (user._id !== args.userId || cadence.status === "archived") throw new ConvexError("Cadence not found");
     let inserted = 0;
     const raced: string[] = [];
+    const play = args.playStep && await playOf(ctx, cadence.orgId, args.playStep.streamId);
     for (const [i, c] of args.candidates.entries()) {
+      const step = args.playStep && play && await plannedPlayStep(ctx, play, args.playStep.stepId, c.contactId);
+      if (args.playStep && !step) { raced.push(c.contactId); continue; }
+      if (await mergedAwayEntity(ctx, cadence.orgId, "contact", c.contactId)) { raced.push(c.contactId); continue; }
       if ((await suppressionFor(ctx, cadence.orgId, { linkedinUrl: c.linkedinUrl }, "automated_outreach")).linkedin.blocked) { raced.push(c.contactId); continue; }
       const rows = await ctx.db.query("linkedinEnrollments").withIndex("by_orgId_and_contactId", (q) => q.eq("orgId", cadence.orgId).eq("contactId", c.contactId)).take(50);
       if (rows.some((r) => isActive(r.state) || r.cadenceId === cadence._id)) { raced.push(c.contactId); continue; }
@@ -317,6 +324,12 @@ export const insertEnrollments = internalMutation({
         nextAt: args.at + (args.offset ?? 0) + i,
         enrolledBy: args.userId, enrolledAt: args.at, updatedAt: args.at,
       });
+      if (step && play) {
+        const senderAccountId = cadence.senderAccountId;
+        const others = (play.linkedin ?? []).filter((l) => l.senderAccountId !== senderAccountId);
+        await ctx.db.patch(play._id, { linkedin: [...others, { senderAccountId, cadenceId: cadence._id }] });
+        await ctx.db.patch(step._id, { queuedAt: args.at });
+      }
       await publishEnrollment(ctx, enrollmentId);
       inserted++;
     }

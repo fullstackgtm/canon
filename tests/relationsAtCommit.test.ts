@@ -6,6 +6,7 @@
  */
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
+import { applyEdgeCommand, type EdgeStore } from "../convex/lib/objects/associations.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
 process.env.RECORD_SERVICE_URL = "http://record-service.test";
@@ -148,6 +149,41 @@ async function answerOf(run: () => Promise<any>): Promise<string> {
 const people = (r: any) => plain(r.people).map((p: any) => `${p.id}${p.primary ? "*" : ""}`);
 const companies = (r: any) => plain(r.companies).map((c: any) => `${c.id}${c.primary ? "*" : ""}`);
 
+test("a CRM cannot restore a company a person removed through a merged company, even after an older CRM removal", async () => {
+  const w = await world();
+  w.company("acc_a");
+  w.company("acc_b");
+  w.person("con_y");
+  const crm = (op: "link" | "unlink") => applyEdgeCommand(
+    (M["associations.ts"].edgeStore as unknown as (ctx: unknown) => EdgeStore)(w.ctx),
+    { orgId: ORG, source: { kind: "hubspot", ref: "hubspot:1" }, actor: { kind: "integration", id: "hubspot" }, now: TickingDate.now() },
+    { op, fromId: "con_y", toId: "acc_b" },
+  );
+  await crm("link");
+  await crm("unlink");
+  await w.link({ contactId: "con_y", accountId: "acc_a" });
+  await w.merge({ object: "account", survivorId: "acc_b", loserIds: ["acc_a"], picks: {} });
+  await w.unlink({ contactId: "con_y", accountId: "acc_b" });
+  await crm("link");
+  assert.deepEqual(companies(await w.related({ object: "contact", id: "con_y" })), []);
+  assert.equal(w.db.rows("parentDisagreements").length, 1);
+});
+
+test("a people merge copies the main company before an older secondary link that now shows the same company", async () => {
+  const w = await world();
+  w.company("acc_a");
+  w.company("acc_b");
+  w.person("con_x");
+  w.person("con_y");
+  await w.link({ contactId: "con_y", accountId: "acc_b" });
+  await w.link({ contactId: "con_y", accountId: "acc_a" });
+  await w.makePrimary({ contactId: "con_y", accountId: "acc_a" });
+  await w.merge({ object: "account", survivorId: "acc_b", loserIds: ["acc_a"], picks: {} });
+  await w.merge({ object: "contact", survivorId: "con_x", loserIds: ["con_y"], picks: {} });
+  assert.deepEqual(companies(await w.related({ object: "contact", id: "con_x" })), ["acc_b*"]);
+  assert.deepEqual(w.db.rows("associations").filter(e => e.fromId === "con_x" && e.active && e.primary).map(e => e.toId), ["acc_a"]);
+});
+
 for (const backend of ["record service 1.58.0", "record service 1.57.0", "no record service (the fake client)"] as const) {
   test(`with ${backend}, link, unlink, make primary and set parent answer at commit as before, and the related lists read them at once`, async () => {
     const w = await world();
@@ -220,6 +256,8 @@ test("a merge and its undo answer at commit as before; the same pair merged agai
   assert.deepEqual(service.calls.filter((c) => c === "wait"), []);
   // The loser's person is at the survivor from the commit on, though the register still names the loser.
   assert.deepEqual(people(await w.related({ object: "account", id: "acc_keep" })), ["con_cat*"]);
+  assert.deepEqual(companies(await w.related({ object: "contact", id: "con_cat" })), ["acc_keep*"]);
+  assert.equal(w.db.rows("associations").length, 0);
   const merged = w.entries();
   const again = await answerOf(() => w.merge({ object: "account", survivorId: "acc_keep", loserIds: ["acc_dup"], picks: {} }));
   assert.ok(!again.startsWith("answered"), again);

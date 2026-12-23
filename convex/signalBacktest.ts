@@ -4,7 +4,7 @@
  */
 import { action, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireCap } from "./lib";
 import { accessFor, unrestrictedUser } from "./permissions";
@@ -144,7 +144,7 @@ export const setStrong = mutation({
   handler: async (ctx, args) => {
     const user = await requireCap(ctx, "strategy.edit");
     const classes = [...new Set(args.classes)];
-    if (!classes.every(isSignalClass)) throw new Error("Unknown signal class");
+    if (!classes.every(isSignalClass)) throw new ConvexError("Unknown signal class");
     const row = await ctx.db.query("signalPriorities").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).unique();
     const doc = { strongClasses: classes, decidedBy: user._id, decidedAt: Date.now() };
     if (row) await ctx.db.patch(row._id, doc);

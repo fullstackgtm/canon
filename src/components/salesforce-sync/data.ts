@@ -3,9 +3,7 @@
 /**
  * Typed data hooks for the Salesforce sync dashboard.
  *
- * Live mode binds to the Phase 1b Convex functions by name (makeFunctionReference)
- * because they are owned by workstreams A/B/C and are not in this branch's
- * generated api yet. Fake mode (NEXT_PUBLIC_SF_SYNC_FAKE=1) binds to the
+ * Fake mode (NEXT_PUBLIC_SF_SYNC_FAKE=1) binds to the
  * in-memory fake store. The mode is fixed at module load so hook order is stable.
  */
 
@@ -30,10 +28,6 @@ export const SF_SYNC_FAKE = process.env.NEXT_PUBLIC_SF_SYNC_FAKE === "1";
 const ref = {
   listObjects: makeFunctionReference<"query", Record<string, never>, ObjectDefinition[]>("salesforceMetadata:listObjects"),
   listFields: makeFunctionReference<"query", { object: string }, FieldDefinition[]>("salesforceMetadata:listFields"),
-  importMetadata: makeFunctionReference<"action", Record<string, never>, { objects: number; fields: number }>("salesforceMetadata:importMetadata"),
-  setObjectSyncEnabled: makeFunctionReference<"mutation", { apiName: string; enabled: boolean }, unknown>("salesforceMetadata:setObjectSyncEnabled"),
-  startImport: makeFunctionReference<"action", { objects?: string[] }, { jobId: string }>("salesforceImport:start"),
-  previewImport: makeFunctionReference<"action", Record<string, never>, ImportableObject[]>("salesforceImport:preview"),
   latestImport: makeFunctionReference<"query", Record<string, never>, ImportJob | null>("salesforceImport:latest"),
   listRejected: makeFunctionReference<"query", { jobId: string; cursor?: string }, Paged<RejectedRow> | RejectedRow[]>("salesforceImport:listRejected"),
   getState: makeFunctionReference<"query", Record<string, never>, SyncState>("salesforceSync:getState"),
@@ -83,15 +77,15 @@ const liveHooks: SalesforceSyncHooks = {
   useObjects: () => useQuery(ref.listObjects, {}),
   useFields: (object) => useQuery(ref.listFields, object ? { object } : "skip"),
   useImportMetadata: () => {
-    const fn = useAction(ref.importMetadata);
+    const fn = useAction(api.salesforceMetadata.importMetadata);
     return useCallback(() => fn({}), [fn]);
   },
-  useSetObjectSyncEnabled: () => useMutation(ref.setObjectSyncEnabled),
+  useSetObjectSyncEnabled: () => useMutation(api.salesforceMetadata.setObjectSyncEnabled),
   useLatestImport: () => useQuery(ref.latestImport, {}),
-  useStartImport: () => useAction(ref.startImport),
+  useStartImport: () => useAction(api.salesforceImport.start),
   useRejected: (jobId) => normalizePage(useQuery(ref.listRejected, jobId ? { jobId } : "skip")),
   usePreviewImport: () => {
-    const fn = useAction(ref.previewImport);
+    const fn = useAction(api.salesforceImport.preview);
     return useCallback(() => fn({}), [fn]);
   },
   useLoadAllRejected: () => {

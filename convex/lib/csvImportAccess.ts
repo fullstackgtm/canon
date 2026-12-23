@@ -8,11 +8,11 @@ import { can, refusal } from "./capabilities";
 import { cellDomain } from "./objects/csvImport";
 import { importOf } from "./csvImportJob";
 
-export async function requireImportAccess(ctx: QueryCtx, scope: { orgId: Id<"organizations">; userId: Id<"users"> }) {
+export async function requireImportAccess(ctx: QueryCtx, scope: { orgId: Id<"organizations">; userId: Id<"users"> }, what = "a CSV import") {
   const actor = await memberInOrg(ctx, scope.userId, scope.orgId);
   if (!actor || !can(actor, "imports.run")) throw new ConvexError(refusal("imports.run"));
   const access = await accessFor(ctx, actor);
-  refuseNarrowed(access, "a CSV import");
+  refuseNarrowed(access, what);
   return { actor, access };
 }
 

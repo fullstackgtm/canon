@@ -4,7 +4,7 @@ import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
 let now = Date.parse("2026-10-20T16:00:00Z");
 class Clock extends Date { static now() { return now; } }
-const M = loadConvex(["linkedin.ts", "linkedinWorker.ts", "linkedinCadences.ts", "linkedinFeeds.ts"], {
+const M = loadConvex(["dealPlays.ts", "linkedin.ts", "linkedinWorker.ts", "linkedinCadences.ts", "linkedinFeeds.ts"], {
   "lib.ts": (real) => ({
     ...real,
     requireUser: async (ctx: { db: ReturnType<typeof memoryDb> }) => ctx.db.get("users:sender"),
@@ -159,4 +159,34 @@ test("first sender publication backfills existing enrollments and converges with
   await s.call("linkedinFeeds", "backfillSender", { accountId: "linkedinAccounts:sender" });
   await s.drain();
   assert.equal(s.db.rows("feedLog").length, count);
+});
+
+test("work prepared for a play step cannot follow the step to a different person", async () => {
+  const { db, call } = setup();
+  const orgId = "organizations:org", streamId = "deal";
+  const playId = await db.insert("dealPlays", { orgId, streamId });
+  const stepId = await db.insert("dealPlaySteps", { orgId, playId, contactId: "con_b", state: "planned", draft: { contactId: "con_b", by: "user", body: "mine" } });
+  const draft = { stepId, contactId: "con_a", body: "old" };
+  const saved = await call("dealPlays", "saveDrafts", { orgId, streamId, drafts: [draft] });
+  const queue = (contactId: string) => call("linkedinCadences", "insertEnrollments", {
+    cadenceId: "linkedinCadences:cadence", userId: "users:sender", at: now, playStep: { streamId, stepId },
+    candidates: [{ contactId, contactName: "Ada", linkedinUrl: "private-url", publicIdentifier: "ada", vars: {} }],
+  });
+  const stale = await queue("con_a");
+  assert.deepEqual([saved, stale.inserted, db.rows("linkedinEnrollments").length], [0, 0, 0]);
+  assert.equal((await queue("con_b")).inserted, 1);
+  assert.equal((await db.get(stepId))?.queuedAt, now);
+});
+
+test("a keeper draft for a role follows its current holder", async () => {
+  const { db, call } = setup();
+  const orgId = "organizations:org";
+  const projectionId = await db.insert("deals", { orgId });
+  const streamId = await db.insert("canonEntities", { orgId, projectionTable: "deals", projectionId });
+  const playId = await db.insert("dealPlays", { orgId, streamId });
+  const stepId = await db.insert("dealPlaySteps", { orgId, playId, role: "champion", state: "planned" });
+  await db.insert("associations", { orgId, association: "deal_contact", fromId: streamId, toId: "con_b", active: true, label: "champion" });
+  const save = (contactId: string) => call("dealPlays", "saveDrafts", { orgId, streamId, drafts: [{ stepId, contactId, body: "hello" }] });
+  assert.equal(await save("con_a"), 0);
+  assert.equal(await save("con_b"), 1);
 });

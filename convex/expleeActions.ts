@@ -104,6 +104,8 @@ export const syncNow = action({
   args: {},
   handler: async (ctx): Promise<SyncSummary> => {
     const caller = await requireMember(ctx);
+    if (!can(caller, "integrations.manage")) throw new ConvexError(refusal("integrations.manage"));
+    await ctx.runQuery(internal.permissions.requireUnrestrictedCaller, { what: "the Explee hot-lead sync" });
     const r = await runSync(ctx, caller.orgId);
     if ("error" in r) throw new ConvexError(r.error);
     return r;

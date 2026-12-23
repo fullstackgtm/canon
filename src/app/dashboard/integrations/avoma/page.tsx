@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useAction, useMutation, useQuery } from "convex/react";
 import { api } from "../../../../../convex/_generated/api";
+import { getErrorMessage } from "@/lib/utils";
 import { toast } from "@/lib/toast";
 import { IntegrationPage } from "../integration-ui";
 import { CALL_PROVIDERS, CallProviderCard, emptyCallProviderForm } from "../call-provider-card";
@@ -31,8 +32,8 @@ export default function AvomaIntegrationPage() {
         await disconnect({ provider: "avoma" });
         toast.success("Avoma disconnected.");
       }
-    } catch {
-      toast.error(`Could not ${operation} Avoma. Check the connection and try again.`);
+    } catch (error) {
+      toast.error(operation === "sync" ? getErrorMessage(error) : `Could not ${operation} Avoma. Check the connection and try again.`);
     } finally {
       setBusy(null);
     }

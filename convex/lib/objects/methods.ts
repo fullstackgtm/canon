@@ -199,7 +199,7 @@ const mergeInto = (object: "account" | "contact", ref: ValidatorJSON): MethodDec
 const undoMerge: MethodDecl = {
   ...writeOne, capability: "cleanup.run", risk: "dangerous", access: { may: "read", row: "visible" },
   label: "Undo a merge",
-  description: "Undo a merge into this record: the merged records, their links and this record's values come back. A value changed since the merge is kept, and named in kept.",
+  description: "Undo a merge into this record: the merged records, their links and this record's values come back. What changed since the merge stays as it is and is named in kept: a field by its name, a link, deal, enrollment or planned step as link:, deal:, enrollment: or step: and its id.",
   args: { type: "object", value: { mergeId: field({ type: "string" }, "The merge's id, from merge") } },
 };
 

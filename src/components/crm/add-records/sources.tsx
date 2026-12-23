@@ -46,7 +46,7 @@ function TestResult({ test }: { test: ProviderTest }) {
     <div className="grid gap-1 text-sm">
       <p>
         <span className="font-medium">{good} of {test.returned ?? 0} usable</span>
-        <span className="text-muted-foreground"> · {test.onTarget ?? 0} on target · {test.known ?? 0} at companies you have · cost {usd(cost)}{good > 0 ? ` (${usd(cost / good)} each)` : ""}</span>
+        <span className="text-muted-foreground"> · {test.onTarget ?? 0} on target{test.known !== undefined && ` · ${test.known} at companies you have`} · cost {usd(cost)}{good > 0 ? ` (${usd(cost / good)} each)` : ""}</span>
       </p>
       {test.sample.length > 0 && <button type="button" onClick={() => setOpen(!open)} className={`${textLink} w-fit`}>{open ? "Hide them" : `See ${test.sample.length} of them`}</button>}
       {open && (

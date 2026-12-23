@@ -4,7 +4,7 @@ import { internalAction, internalMutation, internalQuery, mutation, query, type 
 import { internal } from "./_generated/api";
 import { requireCap } from "./lib";
 // CP14: these pages read the CRM mirror and deal tables whole, so a role whose rules narrow its reads sees them empty.
-import { unrestrictedUser } from "./permissions";
+import { requireUnrestricted, unrestrictedUser } from "./permissions";
 import { startPopulation } from "./populateActions";
 import { proposalQuickEnrich } from "./lib/tam/challengeIcp";
 import type { ChallengeContext } from "../modules/kernel/icpChallenge";
@@ -51,6 +51,7 @@ export const latest = query({
 
 async function claim(ctx: MutationCtx, expectedUserId?: Id<"users">) {
   const user = await requireCap(ctx, "strategy.edit");
+  await requireUnrestricted(ctx, "an ICP challenge across all accounts");
   if (expectedUserId && expectedUserId !== user._id) throw new ConvexError("The signed-in user changed.");
   await assertLegacyIcpsWritable(ctx, user.orgId);
   const last = await ctx.db

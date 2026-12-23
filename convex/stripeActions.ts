@@ -515,7 +515,7 @@ export const importRevenue = action({
     ctx,
   ): Promise<{ bookingsUpdated: number; contracts: number; invoices: number; attached: number; unattached: number }> => {
     const user = await requireManagerUser(ctx);
-    await ctx.runQuery(internal.permissions.requireUnrestrictedPrincipal, { orgId: user.orgId, userId: user._id, what: "the Stripe revenue import" });
+    await ctx.runQuery(internal.permissions.requireUnrestrictedCaller, { what: "the Stripe revenue import" });
     const options = await stripeOptionsForOrg(ctx, user.orgId);
     const revenue = await readRevenue(options);
     const importedAt = Date.now();

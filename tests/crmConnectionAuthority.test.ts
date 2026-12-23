@@ -3,7 +3,7 @@ import test from "node:test";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
 const env: Record<string, string> = { CONVEX_SITE_URL: "http://localhost:3001", HUBSPOT_CLIENT_ID: "test", SALESFORCE_CLIENT_ID: "test", NEXT_PUBLIC_APP_URL: "http://localhost:3000", CANON_SERVICE_JWT_ISSUER: "https://service.test" };
-const files = ["records.ts", "hubspot.ts", "salesforce.ts", "hubspotActions.ts", "salesforceActions.ts", "users.ts", "hubspotImport.ts", "callProviders.ts", "callProviderActions.ts", "healthSnapshots.ts", "ownership.ts", "stripeActions.ts", "gtm.ts"];
+const files = ["linkedinNetworkColleagues.ts", "permissions.ts", "salesforceImport.ts", "salesforceMetadata.ts", "signals.ts", "icpChallenge.ts", "records.ts", "hubspot.ts", "salesforce.ts", "hubspotActions.ts", "salesforceActions.ts", "users.ts", "hubspotImport.ts", "callProviders.ts", "callProviderActions.ts", "healthSnapshots.ts", "ownership.ts", "stripeActions.ts", "gtm.ts"];
 const modules = loadConvex(files, { "lib/tokenHelpers.ts": (real) => ({ ...real, encryptForStorage: async () => "sealed" }) }, { process: { env }, URLSearchParams });
 const call = (file: string, name: string, ctx: unknown, args = {}) => modules[file][name].handler(ctx, args);
 function context(role = "admin", identity: unknown = { subject: "user", issuer: "https://clerk.test" }) {
@@ -109,4 +109,20 @@ test("HubSpot token connection requires integration management, including custom
     await assert.rejects(call("hubspotActions.ts", "connectWithToken", ctx, { token: "" }), caps.includes("integrations.manage") ? /private-app token is required/ : /Your role can.t do this/);
   }
   for (const role of ["admin", "manager"]) await assert.rejects(call("hubspotActions.ts", "connectWithToken", context(role), { token: "" }), /private-app token is required/);
+});
+
+test("a manager with only their own records cannot start a workspace import or sync", async () => {
+  env.CANON_AUTH = "clerk";
+  const ctx = context("manager");
+  const query = ctx.runQuery;
+  ctx.runQuery = async (ref, args) => String(ref) === "internal.permissions.requireUnrestrictedCaller"
+    ? call("permissions.ts", "requireUnrestrictedCaller", ctx, args) : query(ref, args);
+  await ctx.db.insert("rolePermissions", { orgId: "org", role: "manager", rules: [{ object: "account", visibility: "own" }] });
+  for (const [file, action] of [
+    ["linkedinNetworkColleagues", "ensureIndexed"], ["salesforceMetadata", "importMetadata"], ["signals", "checkNow"], ["signals", "setEnabled"], ["icpChallenge", "start"],
+    ["salesforceImport", "start"], ["hubspotImport", "start"], ["hubspotImport", "resume"],
+    ["hubspotActions", "syncAll"], ["salesforceActions", "syncAll"], ["callProviderActions", "syncProvider"],
+  ] as const) {
+    await assert.rejects(call(`${file}.ts`, action, ctx, { enabled: true, provider: "gong", objects: ["companies"] }), /only some records/, file);
+  }
 });

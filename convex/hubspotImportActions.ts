@@ -98,12 +98,14 @@ async function settle(ctx: ActionCtx, rc: RecordClient, orgId: Id<"organizations
  */
 async function registerIds(ctx: ActionCtx, rc: RecordClient, orgId: Id<"organizations">, object: "account" | "contact", crmIds: readonly string[]): Promise<Map<string, { id: string; accountId?: string; viaAccountId?: string; values: Record<string, unknown> }>> {
   const refs = crmIds.length ? await ctx.runQuery(internal.hubspotImport.partyRefs, { orgId, object, crmIds: [...new Set(crmIds)] }) : [];
-  const byStream = new Map(refs.flatMap((r) => (r.streamId ? [[r.streamId, r.crmId] as const] : [])));
+  const byStream = new Map<string, string[]>();
   const out = new Map<string, { id: string; accountId?: string; viaAccountId?: string; values: Record<string, unknown> }>();
+  for (const r of refs) {
+    if (r.streamId) byStream.set(r.streamId, [...(byStream.get(r.streamId) ?? []), r.crmId]);
+  }
   const take = (rows: ReadonlyArray<{ id: string; stream: string | null; accountId?: string; viaAccountId?: string; values: Record<string, unknown> }>) => {
-    for (const row of rows) {
-      const crmId = row.stream ? byStream.get(row.stream) : undefined;
-      if (crmId && !out.has(crmId)) out.set(crmId, { id: row.id, ...(row.accountId ? { accountId: row.accountId, viaAccountId: row.viaAccountId } : {}), values: row.values });
+    for (const row of rows) for (const crmId of (row.stream && byStream.get(row.stream)) || []) {
+      if (!out.has(crmId)) out.set(crmId, { id: row.id, ...(row.accountId ? { accountId: row.accountId, viaAccountId: row.viaAccountId } : {}), values: row.values });
     }
   };
   const keys = [...new Set(refs.flatMap((r) => (r.streamId && r.key ? [r.key] : [])))];

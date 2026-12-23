@@ -6,7 +6,7 @@ import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } fr
 import { requireUser, userBelongsToOrg } from "./lib";
 import { colleagueCompanyCounts, countColleagueCompanies, hasColleagueEvidence, strongestColleague } from "./lib/linkedin/networkColleagues";
 import { monthNow } from "./lib/linkedin/warmPaths";
-import { workspaceMembers } from "./permissions";
+import { requireUnrestricted, workspaceMembers } from "./permissions";
 
 const BUILD_PAGE = 8; // Each job-history document can be up to 1 MiB.
 const RESULT_PAGE = 6; // Each result can recheck two histories, plus its edge and member.
@@ -59,7 +59,10 @@ export const ensureIndexed = mutation({
   handler: async (ctx) => {
     const { orgId } = await requireUser(ctx);
     const row = await indexFor(ctx, orgId);
-    if (!row || stalled(row)) await queueColleagueRefresh(ctx, orgId);
+    if (!row || stalled(row)) {
+      await requireUnrestricted(ctx, "indexing colleagues across the workspace");
+      await queueColleagueRefresh(ctx, orgId);
+    }
   },
 });
 

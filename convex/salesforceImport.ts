@@ -59,6 +59,7 @@ export const start = action({
     const caller = await ctx.runQuery(internal.salesforceImport.importCaller, {});
     if (!caller) throw new ConvexError("Not authenticated");
     if (!can(caller, "imports.run")) throw new ConvexError(refusal("imports.run"));
+    await ctx.runQuery(internal.permissions.requireUnrestrictedCaller, { what: "the Salesforce import" });
     const integration = await ctx.runQuery(internal.salesforce.getIntegration, { orgId: caller.orgId });
     if (!integration || !integration.isActive) throw new ConvexError("Connect Salesforce before importing");
     const jobId = await ctx.runMutation(internal.salesforceImport.createJob, { orgId: caller.orgId, objects: args.objects });

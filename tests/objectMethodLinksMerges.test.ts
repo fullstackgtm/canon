@@ -428,3 +428,40 @@ test("a custom object's methods reach only its own records, and none of an archi
   await assert.rejects(w.callScoped({ object: venue.apiName, id: venue.record, method: "activities" }), /Record not found/);
   assert.deepEqual(w.written(), before);
 });
+
+test("undo dismisses the pair even when the restored company is later absorbed by a third", async () => {
+  const w = world(MEMBERS);
+  w.as(ADMIN);
+  const join = (survivorId: string, loser: string) => w.fn("recordMerges.merge", { object: "account", survivorId, loserIds: [loser], picks: {} });
+  await w.fn("recordMerges.undo", { mergeId: (await join("acc_1", "acc_3")).mergeId });
+  assert.deepEqual(w.db.rows("duplicateDismissals").map((d) => [d.a, d.b]), [["acc_1", "acc_3"]]);
+  await join("acc_2", "acc_3");
+  await assert.rejects(join("acc_1", "acc_2"), { name: "ConvexError" });
+});
+
+test("a company with more deals than a merge can read stays visible", async () => {
+  const w = world(MEMBERS);
+  w.as(ADMIN);
+  for (let i = 0; i < 201; i++) await w.db.insert("deals", { orgId: ORG, companyId: "acc_3", name: "Renewal" });
+  await assert.rejects(merged("account")(w), { name: "ConvexError" });
+  assert.equal(w.db.rows("deals").filter((d) => d.companyId === "acc_3").length, 201);
+});
+
+test("two live sequence enrollments cannot collapse onto the same person", async () => {
+  const w = world(MEMBERS);
+  w.as(ADMIN);
+  for (const contactId of ["con_1", "con_2"]) await w.db.insert("sequenceEnrollments", { orgId: ORG, contactId, state: "active" });
+  await assert.rejects(merged("contact")(w), { name: "ConvexError" });
+  assert.equal(w.db.rows("recordMerges").length, 0);
+});
+
+test("a planned deal step follows a contact and returns on undo, while the draft stays addressed to its recipient", async () => {
+  const w = world(MEMBERS);
+  w.as(ADMIN);
+  const id = await w.db.insert("dealPlaySteps", { orgId: ORG, contactId: "con_2", state: "planned", draft: { contactId: "con_2" } });
+  const merge = await merged("contact")(w);
+  assert.equal((await w.db.get(id))?.contactId, "con_1");
+  assert.equal(((await w.db.get(id))?.draft as { contactId: string }).contactId, "con_2");
+  await w.fn("recordMerges.undo", merge);
+  assert.equal((await w.db.get(id))?.contactId, "con_2");
+});

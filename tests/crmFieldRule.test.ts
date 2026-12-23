@@ -18,7 +18,7 @@ class TickingDate extends Date {
 }
 /** The member a public function runs as. */
 let signedIn: unknown = null;
-const files = loadConvex(["hubspot.ts", "salesforce.ts", "salesforceImportCanon.ts", "canon.ts", "fieldClaims.ts", "ownership.ts", "objects.ts", "canonGate.ts", "crmDisagreements.ts"], {
+const files = loadConvex(["hubspot.ts", "salesforce.ts", "salesforceImportCanon.ts", "canon.ts", "fieldClaims.ts", "ownership.ts", "objects.ts", "canonGate.ts", "crmDisagreements.ts", "recordMerges.ts"], {
   "lib.ts": (real) => ({ ...real, getCurrentUser: async () => signedIn, requireUser: async () => signedIn }),
 }, { Date: TickingDate });
 const canon = files["canon.ts"] as any;
@@ -488,7 +488,7 @@ const FIELD_WRITERS: Record<string, "integration" | "person" | "import" | "canon
   "convex/callSuggestions.ts": "person",
   "convex/canonGate.ts": "person",
   "convex/dealGaps.ts": "person",
-  "convex/recordMerges.ts": "person",
+  "convex/recordMerges.ts": "canon",
   "convex/lib/canon/partyMerge.ts": "person",
   "convex/csvImports.ts": "import",
   "convex/stripeBookings.ts": "import",
@@ -527,7 +527,7 @@ test("every field writer is listed, and no CRM path writes a held column to the 
       const path = join(dir, name);
       if (name === "_generated" || name === "node_modules") continue;
       if (statSync(path).isDirectory()) walk(path);
-      else if (/\.tsx?$/.test(name) && /\b(saveDeal|saveDealValues|saveDealEdit|writeDeal|saveParty|saveCrmAccount|saveCrmContact|saveSyncedRecordPatch|writeParty)\(|internal\.canon\.saveSyncedRecordPatch\b/.test(readFileSync(path, "utf8"))) found.push(relative(root, path));
+      else if (/\.tsx?$/.test(name) && /\b(moveDealCompany|saveDeal|saveDealValues|saveDealEdit|writeDeal|saveParty|saveCrmAccount|saveCrmContact|saveSyncedRecordPatch|writeParty)\(|internal\.canon\.saveSyncedRecordPatch\b/.test(readFileSync(path, "utf8"))) found.push(relative(root, path));
     }
   };
   for (const dir of ["convex", "modules/kernel", "services/record-service/src"]) walk(join(root, dir));
@@ -590,4 +590,40 @@ test("scheduled Salesforce currency reaches new and existing deals while a perso
     await w.crm.salesforceSync(null, { currency: "EUR" });
     assert.equal((await w.deal()).currency, "CAD");
   }
+});
+
+async function mergedDeal() {
+  const w = world();
+  const party = (id: string) => ({ recordId: id, snapshot: { id, domain: id + ".example", name: id, updatedAt: 1 } });
+  const merge = { orgId: "org", userId: "users:admin", mergeId: "m1" };
+  await w.crm.salesforceImport(null, "001B");
+  await files["recordMerges.ts"].apply.handler(w.ctx(), {
+    ...merge, object: "account", survivor: party("acc_a"), losers: [party("acc_b")], picks: {}, seeds: [], activityIds: [],
+  });
+  assert.equal((await w.deal()).companyId, "acc_a");
+  return { w, merge };
+}
+
+test("undo leaves an archived deal alone and reports it", async () => {
+  const { w, merge } = await mergedDeal();
+  const id = (await w.deal())._id;
+  await w.db.patch(id, { archivedAt: Date.now() });
+  const { kept } = await files["recordMerges.ts"].revert.handler(w.ctx(), merge);
+  assert.equal((await w.deal()).companyId, "acc_a");
+  assert.ok(kept.some((item: string) => item.includes(id)));
+});
+
+test("Salesforce can move its deal after a company merge", async () => {
+  const { w, merge } = await mergedDeal();
+  await w.crm.salesforceImport(null, null);
+  assert.equal((await w.deal()).companyId, undefined);
+  await files["recordMerges.ts"].revert.handler(w.ctx(), merge);
+  assert.equal((await w.deal()).companyId, undefined);
+});
+
+test("a CRM refresh of an unchanged deal company does not block undo", async () => {
+  const { w, merge } = await mergedDeal();
+  await w.crm.salesforceImport(null, "001A", { currency: "EUR" });
+  await files["recordMerges.ts"].revert.handler(w.ctx(), merge);
+  assert.equal((await w.deal()).companyId, "acc_b");
 });

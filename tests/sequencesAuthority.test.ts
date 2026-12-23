@@ -16,7 +16,7 @@ const loaded = loadConvex(["modules.ts", "moduleActivityPublications.ts", "lib/s
   "lib.ts": (real) => ({ ...real, getCurrentUser: async () => caller, requireUser: async () => caller, agentClientOf: async () => agent }),
 });
 const modules = loaded["modules.ts"];
-const lifecycle = loaded["lib/sequences/lifecycle.ts"] as unknown as Pick<typeof import("../convex/lib/sequences/lifecycle"), "sq1HumanContext" | "applySq1Lifecycle" | "prepareSq1EmailRequest">;
+const lifecycle = loaded["lib/sequences/lifecycle.ts"] as unknown as Pick<typeof import("../convex/lib/sequences/lifecycle"), "sq1HumanContext" | "applySq1Lifecycle" | "prepareSq1EmailRequest" | "moveEnrollment">;
 function dataOf(row: Record<string, unknown> | undefined): Record<string, unknown> {
   assert.ok(row && row.data !== null && typeof row.data === "object" && !Array.isArray(row.data));
   return row.data as Record<string, unknown>;
@@ -174,4 +174,45 @@ test("explicit contact binding and request preparation retain stable identity, r
   assert.equal(dataOf(h.db.rows("moduleDocs").find((r) => r.collection === "tasks" && dataOf(r).contact === otherContact)).state, "open");
   await assert.rejects(h.run({ ...bind, expectedProjectionVersion: 5 }, [`people::${contact}`]));
   assert.equal(h.db.rows("sequenceEnrollments").length, 1);
+});
+
+test("a merged enrollment pauses on the survivor and undo restores the original person and state", async () => {
+  const h = await fixture();
+  const launch = await h.run({ kind: "approveLaunch", sequenceKey: h.sequence, expectedProjectionVersion: 1, totalRequestCap: 10 });
+  const contact = "con_old", key = `${h.sequence}|${contact}`;
+  await modules.applyCall.handler(h.ctx(), { module: "sequences", call: "advance", epoch: 1, system: "org", admit: [], intents: [
+    { op: "put", collection: "enrollments", data: { sequence: h.sequence, contact, stepIndex: 0, rep: "rep" } },
+  ] });
+  await modules.systemTransition.handler(h.ctx(), { orgId: "org", module: "sequences", machine: "enrollment", name: "start", key, expect: 1 });
+  await h.run({ kind: "bindEnrollment", launchId: launch.id as Id<"sequenceLaunches">, enrollmentKey: key, expectedLaunchRevision: 1, expectedProjectionVersion: 2 }, [`people::${contact}`]);
+  const org = "org" as Id<"organizations">, user = "admin" as Id<"users">;
+  const undo = await lifecycle.moveEnrollment(h.ctx(), org, user, [contact], "con_live", undefined, { fullName: "Live", email: "live@example.test" });
+  assert.ok(undo);
+  const check = (id: string, state: string) => {
+    const [row] = h.db.rows("sequenceEnrollments");
+    assert.deepEqual([row.contactId, row.state], [id, state]);
+    const projection = h.db.rows("moduleDocs").find((r) => r.collection === "enrollments" && r.key === `${h.sequence}|${id}`);
+    assert.equal(dataOf(projection).contact, id);
+    assert.equal(dataOf(projection).state, state);
+  };
+  check("con_live", "paused");
+  const details = () => dataOf(h.db.rows("moduleDocs").find((r) => r.collection === "enrollments"));
+  assert.deepEqual([details().contactName, details().email], ["Live", "live@example.test"]);
+  const outer = await lifecycle.moveEnrollment(h.ctx(), org, user, ["con_live"], "con_outer");
+  assert.ok(outer);
+  await lifecycle.moveEnrollment(h.ctx(), org, user, ["con_outer"], "con_live", outer);
+  await lifecycle.moveEnrollment(h.ctx(), org, user, ["con_live"], contact, undo);
+  check(contact, "active");
+  assert.deepEqual([details().contactName, details().email], [undefined, undefined]);
+  const moved = await lifecycle.moveEnrollment(h.ctx(), org, user, [contact], "con_live");
+  assert.ok(moved);
+  await h.db.patch(launch.id, { state: "paused" });
+  const back = await lifecycle.moveEnrollment(h.ctx(), org, user, ["con_live"], contact, { ...moved, state: "pending" });
+  assert.equal(back?.keptPaused, true);
+  check(contact, "paused");
+  const paused = await lifecycle.moveEnrollment(h.ctx(), org, user, [contact], "con_live");
+  assert.ok(paused);
+  await h.db.patch("rep", { isActive: false });
+  assert.equal(await lifecycle.moveEnrollment(h.ctx(), org, user, ["con_live"], contact, paused), undefined);
+  check("con_live", "paused");
 });

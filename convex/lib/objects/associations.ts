@@ -18,7 +18,7 @@
  * Pure: written against EdgeStore so it runs in a Convex mutation
  * (convex/associations.ts) and in tests.
  */
-import { project, type EntryActor, type EntrySource, type LedgerEntry } from "./fold.ts";
+import { project, type RevertedField, type EntryActor, type EntrySource, type LedgerEntry } from "./fold.ts";
 import { associationDef, associationObjectDef, DEAL_ROLES, DEAL_SINGLE_ROLES, edgeOf, type AssociationName, type DealRole, type Edge, type ResolvedObjectDef } from "./registry.ts";
 import { save, type ObjectStore, type SaveCommand, type SaveContext } from "./write.ts";
 
@@ -35,8 +35,8 @@ export interface EdgeStore extends ObjectStore {
   edgesTo(orgId: string, association: AssociationName, toId: string, limit: number): Promise<EdgeRow[]>;
   /** Write an edge's index row, keyed by its stream. */
   putEdge(orgId: string, row: EdgeRow): Promise<void>;
-  /** A stream's newest entry that `match` accepts, read back from its latest entry; null when none does. */
-  lastEntry(streamId: string, match: (e: LedgerEntry) => boolean): Promise<LedgerEntry | null>;
+  /** The most recent removal or restoration, otherwise the entry that created the link. */
+  lastLifecycle(streamId: string): Promise<LedgerEntry | null>;
   /** Where a CRM's value is kept when it differs from what a person decided in Canon. A CRM write of a CLAIMED association needs it. */
   disagreements?: DisagreementStore;
   /**
@@ -92,7 +92,7 @@ export interface DisagreementStore {
 
 /**
  * Who decides one facet of a link (EdgeWriter.crm): a CRM record (its source ref), Canon (a person on a record page,
- * an approved hierarchy move, a merge, an agent), or nobody yet (null: never decided, or the register's company a
+ * an approved hierarchy move, an agent), or nobody yet (null: never decided, or the register's company a
  * contact's first edge was seeded with, which an import or CRM sync put there).
  */
 export type LinkOwner = { by: "crm"; provider: CrmProvider; ref: string } | { by: "canon" } | null;
@@ -155,8 +155,21 @@ export async function applyEdgeCommand(store: EdgeStore, ctx: EdgeContext, cmd: 
   return ctx.actor.kind === "integration" ? w.crm(cmd) : w.canon(cmd);
 }
 
+export class MergeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "MergeError";
+  }
+}
+
 /** An edge's state as a merge's undo puts it back. */
-export type EdgeState = { active: boolean; primary: boolean };
+export type EdgeState = {
+  active: boolean;
+  primary: boolean;
+  link?: LinkOwner;
+  fields?: RevertedField[];
+  decisions?: string[];
+};
 /** An edge stream a merge wrote, with its state before (null: the merge created it). */
 export type TouchedEdge = {
   streamId: string;
@@ -178,6 +191,59 @@ export type RepointInput = {
 /** Edge streams one merge may write: what one transaction's writes are sized for. */
 export const MERGE_EDGES_MAX = 600;
 
+const mainFirst = (a: EdgeRow, b: EdgeRow) => Number(b.primary) - Number(a.primary);
+
+/** Count both directions before promoting even the first party. One extra row detects a truncated range. */
+export async function checkRepointSize(store: EdgeStore, org: string, m: RepointInput, deals: number, otherReads: number) {
+  const limit = EDGES_PER_RECORD_MAX + 1;
+  const refuse = () => { throw new MergeError("Move some links or deals to the surviving record before merging."); };
+  const active = (rows: EdgeRow[]) => {
+    if (rows.length >= limit) refuse();
+    return rows.filter((row) => row.active);
+  };
+  const activities = new Set(m.activityIds);
+  let pairs = 0, singles = 0;
+  // Two stored links can show one company after a merge. Both still occupy index rows.
+  const stored = new Set<string>(), shown = new Set<string>();
+  const countCompanies = async (id: string) => {
+    const rows = await store.edgesFrom(org, CONTACT_ACCOUNT, id, limit);
+    if (rows.length >= limit) refuse();
+    if (id === m.survivorId) for (const row of rows) stored.add(row.originalToId ?? row.toId);
+    const links: Pick<EdgeRow, "toId" | "originalToId">[] = rows.filter(e => e.active).sort(mainFirst);
+    const seed = !rows.length && m.seeds.find(s => s.contactId === id);
+    if (seed) {
+      const originalToId = seed.accountId;
+      links.push({ originalToId, toId: store.companyOf ? await store.companyOf(org, originalToId) : originalToId });
+      singles++;
+    }
+    for (const e of links) {
+      if (shown.has(e.toId)) continue;
+      if (id !== m.survivorId) singles++;
+      stored.add(e.originalToId ?? e.toId);
+      shown.add(e.toId);
+    }
+    if (stored.size >= limit) refuse();
+  };
+  if (m.object === "contact") await countCompanies(m.survivorId);
+  for (const id of m.loserIds) {
+    if (m.object === "account") {
+      pairs += active(await store.edgesTo(org, ACCOUNT_PARENT, id, limit)).length;
+      singles += active(await store.edgesFrom(org, ACCOUNT_PARENT, id, limit)).length;
+    } else {
+      await countCompanies(id);
+      singles += active(await store.edgesTo(org, DEAL_CONTACT, id, limit)).length;
+    }
+    for (const e of active(await store.edgesTo(org, ACTIVITY_TARGET, id, limit))) activities.add(e.fromId);
+  }
+  singles += activities.size;
+  // Budget the two transactions separately. A pair reads two hot rows and owners plus its
+  // index ranges. Undo also checks peers and reads the deal rows that merge already has.
+  const merge = otherReads + 8 * pairs + 7 * singles + 3 * deals;
+  const undo = 8 * pairs + 5 * singles + 4 * deals;
+  const partyAndShardReads = 256 + 64 * (m.loserIds.length - 1);
+  if (2 * pairs + singles > MERGE_EDGES_MAX || partyAndShardReads + Math.max(merge, undo) > 4096) refuse();
+}
+
 /**
  * A person's company edge stays on its original company. Reads follow that company's merges, so undo
  * needs no compensating edges and cannot reverse later edits. The loser's parent becomes
@@ -190,18 +256,12 @@ export async function repointEdges(store: EdgeStore, ctx: EdgeContext, m: Repoin
   const w = new EdgeWriter(store, ctx);
   w.touched = new Map();
   await w.repoint(m);
-  if (w.touched.size > MERGE_EDGES_MAX) throw new Error(`a merge may change at most ${MERGE_EDGES_MAX} associations`);
-  const out: TouchedEdge[] = [];
-  for (const [streamId, before] of w.touched) {
-    const after = await w.stateOf(streamId);
-    out.push({ streamId, before, ...(after ? { after } : {}) });
-  }
-  return out;
+  return w.changes();
 }
 
 /** Undo repointEdges: each edge it wrote goes back to its state before, and edges it created are removed. */
-export async function restoreEdges(store: EdgeStore, ctx: EdgeContext, touched: readonly TouchedEdge[]): Promise<void> {
-  await new EdgeWriter(store, ctx).restore(touched);
+export async function restoreEdges(store: EdgeStore, ctx: EdgeContext, touched: readonly TouchedEdge[]): Promise<string[]> {
+  return new EdgeWriter(store, ctx).restore(touched);
 }
 
 /** A deal role set before edges (a `dealContacts` row, #225): who set it, when, and Canon's reason if accepted. */
@@ -235,6 +295,16 @@ const applied: EdgeResult = { status: "applied" };
  */
 const known = (all: readonly EdgeRow[], toId: string): EdgeRow | null | undefined =>
   all.find((e) => (e.originalToId ?? e.toId) === toId) ?? (all.length < EDGES_PER_RECORD_MAX ? null : undefined);
+/**
+ * Of a contact's edges, the one that stands for `toId`: after merges several can show the same company. An active one
+ * before a removed one, then the main one, then the one made to that company itself, so undoing a merge keeps it there.
+ */
+export function edgeShowing(all: readonly EdgeRow[], toId: string): EdgeRow | undefined {
+  const shown = all.filter((e) => e.toId === toId);
+  const active = shown.filter((e) => e.active);
+  const from = active.length ? active : shown;
+  return from.find((e) => e.primary) ?? from.find((e) => !e.originalToId) ?? from[0];
+}
 const unchanged: EdgeResult = { status: "unchanged" };
 
 class EdgeWriter {
@@ -254,27 +324,44 @@ class EdgeWriter {
   }
 
   private active(rows: readonly EdgeRow[]) {
+    if (this.touched && rows.length > EDGES_PER_RECORD_MAX) throw new MergeError("This record has too many links to merge safely.");
     return rows.filter((r) => r.active);
   }
 
   /** Each edge stream a merge touched, with its state before (null: the merge created it). Unset outside merges. */
   touched: Map<string, EdgeState | null> | null = null;
 
-  /** An edge stream's state now, from its hot row. */
-  async stateOf(streamId: string): Promise<EdgeState | null> {
-    return (await this.edgeAt(streamId)) ?? null;
+  async changes(): Promise<TouchedEdge[]> {
+    const out: TouchedEdge[] = [];
+    for (const [streamId, before] of this.touched ?? []) {
+      const after = await this.stateOf(streamId);
+      if (!after) throw new MergeError("A link changed during the merge.");
+      const { active, primary, link, decisions } = after;
+      out.push({ streamId, before, after: { active, primary, link, decisions } });
+    }
+    return out;
   }
 
-  /** An edge stream's edge now, from its hot row. */
-  private async edgeAt(streamId: string): Promise<(EdgeState & { association: AssociationName; fromId: string }) | null> {
+  private async stateOf(streamId: string, flagsOnly = false) {
     const state = await this.store.getHotRow(streamId);
-    const row = state && project(this.def, state);
-    const edge = row && edgeOf(row.values, row.deletedAt);
-    return edge ? { active: edge.active, primary: edge.primary, association: edge.association, fromId: edge.fromId } : null;
+    if (!state) return null;
+    const row = project(this.def, state);
+    const edge = edgeOf(row.values, row.deletedAt);
+    if (!edge) return null;
+    const names = edge.association === CONTACT_ACCOUNT ? ["primary"] : edge.association === DEAL_CONTACT ? ["label", "reason"] : [];
+    const fields = names.map((name) => ({ fieldId: this.def.byApiName.get(name)!.fieldId, fold: state.fields[name] ?? null }));
+    // A nested undo restores the same decisions at a later stream version.
+    const decisions = names.map((name) => row.meta[name]?.factId ?? "");
+    const link = flagsOnly ? null
+      : await this.linkOwner({ ...edge, streamId, createdAt: state.createdAt });
+    return { ...edge, fields, decisions, link };
   }
 
   /** Save one change to an edge stream and rewrite its index row from the stream's new state. */
   private async write(cmd: SaveCommand, source: Pick<SaveContext, "source" | "actor"> = this.ctx): Promise<EdgeRow> {
+    if (this.touched && this.touched.size >= MERGE_EDGES_MAX && (cmd.op === "create" || !this.touched.has(cmd.streamId))) {
+      throw new MergeError(`A merge can change at most ${MERGE_EDGES_MAX} links. Merge fewer records at a time.`);
+    }
     const saveCtx: SaveContext = { orgId: this.ctx.orgId, def: this.def, source: source.source, actor: source.actor, now: this.ctx.now };
     if (this.touched && cmd.op !== "create" && !this.touched.has(cmd.streamId)) this.touched.set(cmd.streamId, await this.stateOf(cmd.streamId));
     // Confirming a register or CRM primary is a new user decision even when the value stays the same.
@@ -288,18 +375,22 @@ class EdgeWriter {
     const edge = row && edgeOf(row.values, row.deletedAt);
     if (!state || !edge) throw new Error(`association stream ${r.streamId} has no edge`);
     const indexed: EdgeRow = { ...edge, streamId: r.streamId, createdAt: state.createdAt };
+    if (this.touched && (cmd.op === "create" || cmd.op === "delete" || cmd.op === "restore")) {
+      this.owners.set(r.streamId, await this.ownerBy(edge.association, source.source, this.ctx.now));
+    }
     await this.store.putEdge(this.ctx.orgId, indexed);
     return indexed;
   }
 
   /** Make (association, from, to) an active edge with `primary`, creating or re-adding its stream. */
-  private async ensure(association: AssociationName, fromId: string, toId: string, primary: boolean, source?: Pick<SaveContext, "source" | "actor">, known?: EdgeRow | null): Promise<EdgeRow> {
+  private async ensure(association: AssociationName, fromId: string, toId: string, primary: boolean, source?: Pick<SaveContext, "source" | "actor">, known?: EdgeRow | null, removedStays = true): Promise<EdgeRow> {
     const existing = known !== undefined ? known : await this.store.findEdge(this.ctx.orgId, association, fromId, toId);
     const flag = associationDef(association).primary ? { primary } : {};
     if (!existing) return this.write({ op: "create", values: { association, fromId, toId, ...flag } }, source);
     let row = existing;
+    if (removedStays && !row.active && this.touched && (await this.linkOwner(row))?.by === "canon") return row;
     if (!row.active) row = await this.write({ op: "restore", streamId: row.streamId }, source);
-    if (associationDef(association).primary && row.primary !== primary) row = await this.write({ op: "update", streamId: row.streamId, values: { primary } }, source);
+    if (associationDef(association).primary && !this.touched && row.primary !== primary) row = await this.write({ op: "update", streamId: row.streamId, values: { primary } }, source);
     return row;
   }
 
@@ -320,7 +411,43 @@ class EdgeWriter {
       source: { kind: "import", ref: `record:contact:${contactId}` }, actor: { kind: "integration", id: "register" },
     });
     // A seeded edge is what the contact already had (its register company), so a merge's undo keeps it as seeded.
-    this.touched?.set(seeded.streamId, { active: true, primary: true });
+    if (this.touched) this.touched.set(seeded.streamId, await this.stateOf(seeded.streamId));
+  }
+
+  // The source holds the original decision. The suffix keeps the change off the CRM outbox.
+  private carried(owner: LinkOwner) {
+    const source: EntrySource = owner?.by === "crm"
+      ? { kind: owner.provider, ref: `${owner.ref}${this.ctx.source.ref.match(/:(?:un)?merge:.+$/)?.[0] ?? ""}` }
+      : owner ? this.ctx.source : { kind: "import", ref: this.ctx.source.ref };
+    return { source, actor: this.ctx.actor };
+  }
+
+  // Replacing the fold preserves the original decision and date, even when a higher-ranked value
+  // already exists. Mark the source so projecting this change never queues a CRM write.
+  private async putFields(streamId: string, fields: RevertedField[], primary?: { factId: string; value: boolean }) {
+    const suffix = this.ctx.source.ref.match(/:(?:un)?merge:(.+)$/)!;
+    const marked = fields.map(({ fieldId, fold }) => ({
+      fieldId, fold: fold && { ...fold, candidates: fold.candidates.map((fact) => ({
+        ...fact, sourceRef: fact.sourceRef.split(/:(?:un)?merge:/)[0] + suffix[0],
+        ...(fact.factId === primary?.factId ? { value: primary.value } : {}),
+      })) },
+    }));
+    await this.write({ op: "revert", streamId, mergeId: suffix[1], fields: marked });
+  }
+
+  private async copyLink(edge: EdgeRow, fromId: string, toId: string, primary = false, removedStays = true) {
+    const source = await this.stateOf(edge.streamId);
+    if (!source) throw new MergeError("A link changed during the merge.");
+    const link = this.carried(source.link);
+    const existing = await this.store.findEdge(this.ctx.orgId, edge.association, fromId, toId);
+    if (existing?.active && (!primary || existing.primary)) return;
+    const row = edge.association === DEAL_CONTACT && !existing
+      ? await this.write({ op: "create", values: { association: DEAL_CONTACT, fromId, toId, label: edge.label, reason: edge.reason ?? null } }, link)
+      : await this.ensure(edge.association, fromId, toId, primary, link, existing, removedStays);
+    if (row.active && source.fields.length) {
+      const flag = edge.association === CONTACT_ACCOUNT ? { factId: source.decisions[0], value: primary } : undefined;
+      await this.putFields(row.streamId, source.fields, flag);
+    }
   }
 
   /**
@@ -329,92 +456,103 @@ class EdgeWriter {
    */
   async repoint(m: RepointInput): Promise<void> {
     const losers = new Set(m.loserIds);
-    for (const seed of m.seeds) await this.seedContactAccount(seed.contactId, seed.accountId);
     const s = m.survivorId;
     if (m.object === "account") {
       for (const loser of m.loserIds) {
         // The loser's parent becomes the survivor's, when the survivor has none and it would not loop.
-        const parent = this.active(await this.store.edgesFrom(this.ctx.orgId, ACCOUNT_PARENT, loser, EDGES_PER_RECORD_MAX))[0];
-        const survivorParent = this.active(await this.store.edgesFrom(this.ctx.orgId, ACCOUNT_PARENT, s, EDGES_PER_RECORD_MAX))[0];
+        const parent = this.active(await this.store.edgesFrom(this.ctx.orgId, ACCOUNT_PARENT, loser, EDGES_PER_RECORD_MAX + 1))[0];
+        const survivorParent = this.active(await this.store.edgesFrom(this.ctx.orgId, ACCOUNT_PARENT, s, EDGES_PER_RECORD_MAX + 1))[0];
         if (parent && !survivorParent && parent.toId !== s && !losers.has(parent.toId) && !(await this.isAncestor(s, parent.toId))) {
-          await this.ensure(ACCOUNT_PARENT, s, parent.toId, false);
+          await this.copyLink(parent, s, parent.toId);
         }
         // The loser's child companies move under the survivor.
-        for (const child of this.active(await this.store.edgesTo(this.ctx.orgId, ACCOUNT_PARENT, loser, EDGES_PER_RECORD_MAX))) {
+        for (const child of this.active(await this.store.edgesTo(this.ctx.orgId, ACCOUNT_PARENT, loser, EDGES_PER_RECORD_MAX + 1))) {
           if (child.fromId === s || losers.has(child.fromId) || (await this.isAncestor(child.fromId, s))) continue;
-          await this.write({ op: "delete", streamId: child.streamId });
-          await this.ensure(ACCOUNT_PARENT, child.fromId, s, false);
+          await this.write({ op: "delete", streamId: child.streamId }, this.carried(await this.linkOwner(child)));
+          // Moving the child from the survivor to this duplicate once removed its link here. It still needs a parent.
+          await this.copyLink(child, child.fromId, s, false, false);
         }
       }
     } else {
+      for (const seed of m.seeds) await this.seedContactAccount(seed.contactId, seed.accountId);
       for (const loser of m.loserIds) {
         // Companies: each of the loser's companies is the survivor's too; its primary only when the survivor has none.
-        for (const e of this.active(await this.store.edgesFrom(this.ctx.orgId, CONTACT_ACCOUNT, loser, EDGES_PER_RECORD_MAX))) {
-          const ours = this.active(await this.store.edgesFrom(this.ctx.orgId, CONTACT_ACCOUNT, s, EDGES_PER_RECORD_MAX));
+        const companies = this.active(await this.store.edgesFrom(this.ctx.orgId, CONTACT_ACCOUNT, loser, EDGES_PER_RECORD_MAX + 1));
+        // Two original companies can now show as one. Keep the main link when deduplicating.
+        for (const e of companies.sort(mainFirst)) {
+          const ours = this.active(await this.store.edgesFrom(this.ctx.orgId, CONTACT_ACCOUNT, s, EDGES_PER_RECORD_MAX + 1));
           if (ours.some((x) => x.toId === e.toId)) continue;
-          if (ours.length >= EDGES_PER_RECORD_MAX) break;
-          await this.ensure(CONTACT_ACCOUNT, s, e.originalToId ?? e.toId, e.primary && !ours.some((x) => x.primary));
+          await this.copyLink(e, s, e.originalToId ?? e.toId, e.primary && !ours.some((x) => x.primary));
         }
         // Deal roles: the survivor takes the loser's role on each deal it is not on yet. The loser's edge stays,
         // hidden while it is merged, so a single role (one economic buyer) is never held twice where anyone reads it.
-        for (const e of this.active(await this.store.edgesTo(this.ctx.orgId, DEAL_CONTACT, loser, EDGES_PER_RECORD_MAX))) {
-          const existing = await this.store.findEdge(this.ctx.orgId, DEAL_CONTACT, e.fromId, s);
-          if (existing?.active) continue;
-          const values = { label: e.label, reason: e.reason ?? null };
-          if (!existing) await this.write({ op: "create", values: { association: DEAL_CONTACT, fromId: e.fromId, toId: s, ...values } });
-          else {
-            await this.write({ op: "restore", streamId: existing.streamId });
-            await this.write({ op: "update", streamId: existing.streamId, values });
-          }
+        for (const e of this.active(await this.store.edgesTo(this.ctx.orgId, DEAL_CONTACT, loser, EDGES_PER_RECORD_MAX + 1))) {
+          await this.copyLink(e, e.fromId, s);
         }
       }
     }
     // Activities about a loser, by edge or by its lookup, are about the survivor too.
-    const activities = new Set(m.activityIds);
+    const activities = new Map<string, LinkOwner>(m.activityIds.map((id) => [id, null]));
     for (const loser of m.loserIds) {
-      for (const e of this.active(await this.store.edgesTo(this.ctx.orgId, ACTIVITY_TARGET, loser, EDGES_PER_RECORD_MAX))) activities.add(e.fromId);
+      for (const e of this.active(await this.store.edgesTo(this.ctx.orgId, ACTIVITY_TARGET, loser, EDGES_PER_RECORD_MAX + 1))) activities.set(e.fromId, await this.linkOwner(e));
     }
-    for (const activityId of activities) await this.ensure(ACTIVITY_TARGET, activityId, s, false);
+    for (const [activityId, owner] of activities) await this.ensure(ACTIVITY_TARGET, activityId, s, false, this.carried(owner));
   }
 
-  /** Put each edge a merge touched back as it was before (see restoreEdges): demotions and removals first, so a contact never shows two primaries. */
-  async restore(touched: readonly TouchedEdge[]): Promise<void> {
-    const target = (t: TouchedEdge): EdgeState => t.before ?? { active: false, primary: false };
-    const current = new Map(await Promise.all(touched.map(async (t) => [t.streamId, await this.edgeAt(t.streamId)] as const)));
-    const changed = (t: TouchedEdge) => {
-      const now = current.get(t.streamId);
-      return !t.after || !now || now.active !== t.after.active || now.primary !== t.after.primary;
-    };
-    // An edge changed since the merge keeps that change. A contact's companies go back together or not at all, so
-    // putting back one primary never leaves the contact with two (a company made primary since stays primary).
-    const keptContacts = new Set(touched.filter(changed).flatMap((t) => {
-      const now = current.get(t.streamId);
-      return now?.association === CONTACT_ACCOUNT ? [now.fromId] : [];
+  // Version 1 snapshots restore only flags, directly from hot rows.
+  async restore(touched: readonly TouchedEdge[]): Promise<string[]> {
+    const rows = await Promise.all(touched.map(async (t) => {
+      const after = t.after;
+      const legacy = !after?.decisions;
+      const now = await this.stateOf(t.streamId, legacy);
+      const same = now && after && now.active === after.active && now.primary === after.primary &&
+        (!after.decisions || (JSON.stringify(now.decisions) === JSON.stringify(after.decisions) && JSON.stringify(now.link) === JSON.stringify(after.link)));
+      const group = now && (now.association === CONTACT_ACCOUNT || now.association === ACCOUNT_PARENT)
+        ? now.association + ":" + now.fromId : undefined;
+      return { streamId: t.streamId, now, before: same ? t.before : undefined, legacy, group };
     }));
-    const restorable = touched.filter((t) => {
-      const now = current.get(t.streamId);
-      return !changed(t) && !(now?.association === CONTACT_ACCOUNT && keptContacts.has(now.fromId));
-    });
-    const ordered = [...restorable.filter((t) => !(target(t).active && target(t).primary)), ...restorable.filter((t) => target(t).active && target(t).primary)];
-    for (const t of ordered) {
-      const want = target(t);
-      const now = await this.stateOf(t.streamId);
-      if (!now) continue;
-      if (!want.active) {
-        if (now.primary) await this.write({ op: "update", streamId: t.streamId, values: { primary: false } });
-        if (now.active) await this.write({ op: "delete", streamId: t.streamId });
+    // A later choice of main company or parent holds the entire set together.
+    const held = new Set(rows.flatMap(({ group, before }) => group && before === undefined ? [group] : []));
+    const restoring = new Set(touched.map((t) => t.streamId));
+    for (const { now, group, before } of rows) {
+      if (!group || !now || !before?.active || held.has(group) || !(before.primary || now.association === ACCOUNT_PARENT)) continue;
+      const peers = await this.store.edgesFrom(this.ctx.orgId, now.association, now.fromId, EDGES_PER_RECORD_MAX + 1);
+      if (peers.length > EDGES_PER_RECORD_MAX || peers.some((e) => !restoring.has(e.streamId) && e.active && (e.primary || e.association === ACCOUNT_PARENT))) held.add(group);
+    }
+    const kept: string[] = [];
+    for (const { streamId, now, before, legacy, group } of rows.sort((a, b) => Number(!!a.before?.primary) - Number(!!b.before?.primary))) {
+      if (!now || before === undefined || (group && held.has(group))) {
+        kept.push(`link:${streamId}`);
         continue;
       }
-      if (!now.active) await this.write({ op: "restore", streamId: t.streamId });
-      if (now.primary !== want.primary) await this.write({ op: "update", streamId: t.streamId, values: { primary: want.primary } });
+      const link = legacy ? this.ctx : this.carried(before?.link ?? null);
+      if (before?.active && !now.active) await this.write({ op: "restore", streamId }, link);
+      if (now.active || before?.active) {
+        if (legacy) {
+          const primary = !!before?.active && before.primary;
+          if (now.primary !== primary) await this.write({ op: "update", streamId, values: { primary } });
+        } else if (before?.fields?.length) await this.putFields(streamId, before.fields);
+        else if (!before && now.association === CONTACT_ACCOUNT) {
+          // Even a new link being removed needs an unowned primary decision with a merge ref.
+          // The register uses that ref when a contact loses its last company.
+          await this.putFields(streamId, now.fields.map(({ fieldId }) => ({
+            fieldId, fold: {
+              candidates: [{ fieldId, value: false, factId: `${streamId}@${this.ctx.source.ref}`, sourceKind: "import",
+                sourceRef: this.ctx.source.ref, observedAt: 0, confidence: 1 }], pending: [], observed: [],
+            },
+          })));
+        }
+      }
+      if (!before?.active && now.active) await this.write({ op: "delete", streamId }, link);
     }
+    return kept;
   }
 
   /** `all`: the contact's edges, active or removed, when already read. */
   async link(contactId: string, accountId: string, primary: boolean, all?: EdgeRow[]): Promise<EdgeResult> {
     all ??= await this.store.edgesFrom(this.ctx.orgId, CONTACT_ACCOUNT, contactId, EDGES_PER_RECORD_MAX);
     const edges = this.active(all);
-    const current = edges.find((e) => e.toId === accountId && e.primary) ?? edges.find((e) => e.toId === accountId);
+    const current = edgeShowing(edges, accountId);
     if (current) return primary ? this.choosePrimary(edges, current) : this.result();
     if (edges.length >= EDGES_PER_RECORD_MAX) return { status: "invalid", message: `A contact can have at most ${EDGES_PER_RECORD_MAX} companies` };
     const makePrimary = primary || !edges.some((e) => e.primary);
@@ -447,7 +585,7 @@ class EdgeWriter {
 
   async makePrimary(contactId: string, accountId: string): Promise<EdgeResult> {
     const edges = this.active(await this.store.edgesFrom(this.ctx.orgId, CONTACT_ACCOUNT, contactId, EDGES_PER_RECORD_MAX));
-    const target = edges.find((e) => e.toId === accountId && e.primary) ?? edges.find((e) => e.toId === accountId);
+    const target = edgeShowing(edges, accountId);
     if (!target) return { status: "invalid", message: "That company is not linked to this contact" };
     return this.choosePrimary(edges, target);
   }
@@ -529,20 +667,20 @@ class EdgeWriter {
 
   /** Who a source is, as an owner: a CRM record, nobody (the register's seeded company), or Canon. */
   private async ownerBy(association: AssociationName, source: EntrySource, at: number): Promise<LinkOwner> {
-    if (CRM_PROVIDERS.has(source.kind)) return { by: "crm", provider: source.kind as CrmProvider, ref: source.ref };
+    if (CRM_PROVIDERS.has(source.kind)) return { by: "crm", provider: source.kind as CrmProvider, ref: source.ref.split(/:(?:un)?merge:/)[0] };
     if (source.kind === "import") return null;
-    const userId = source.kind === "user" && source.ref.startsWith("user:") ? source.ref.slice("user:".length) : null;
+    const userId = source.kind === "user" && source.ref.startsWith("user:") ? source.ref.slice("user:".length).split(/:(?:un)?merge:/)[0] : null;
     if (userId && (await this.store.legacyHubspotImport?.(this.ctx.orgId, association, userId, at))) return { by: "crm", provider: "hubspot", ref: "hubspot:legacy" };
     return { by: "canon" };
   }
 
-  /**
-   * Who decides whether an edge exists: the source of its latest create or restore when active, of its latest removal
-   * when not. One read back from the stream's latest entry to its latest lifecycle entry (or its first).
-   */
+  private readonly owners = new Map<string, LinkOwner>();
   private async linkOwner(edge: EdgeRow): Promise<LinkOwner> {
-    const entry = await this.store.lastEntry(edge.streamId, (e) => e.body.kind === "lifecycle" || e.version === 1);
-    return entry ? this.ownerBy(edge.association, entry.source, entry.observedAt) : null;
+    if (this.owners.has(edge.streamId)) return this.owners.get(edge.streamId)!;
+    const entry = await this.store.lastLifecycle(edge.streamId);
+    const owner = entry ? await this.ownerBy(edge.association, entry.source, entry.observedAt) : null;
+    if (this.touched) this.owners.set(edge.streamId, owner);
+    return owner;
   }
 
   /** Who decides a field on an edge (a contact's primary flag, a deal role): the source of the value it shows, from its hot row. */
@@ -590,12 +728,14 @@ class EdgeWriter {
    * have none, as on the record page.
    */
   private async crmLink(contactId: string, accountId: string, primary: boolean): Promise<EdgeResult> {
-    const all = await this.store.edgesFrom(this.ctx.orgId, CONTACT_ACCOUNT, contactId, EDGES_PER_RECORD_MAX);
+    const all = await this.store.edgesFrom(this.ctx.orgId, CONTACT_ACCOUNT, contactId, EDGES_PER_RECORD_MAX + 1);
+    if (all.length > EDGES_PER_RECORD_MAX) return { status: "invalid", message: "Too many company links to check past removals." };
     const edges = this.active(all);
     const at = this.claim({ association: CONTACT_ACCOUNT, fromId: contactId, toId: accountId });
     if (!edges.some((e) => e.toId === accountId)) {
-      const removed = all.find(e => e.toId === accountId) ?? await this.edgeIn(all, CONTACT_ACCOUNT, contactId, accountId);
-      if (removed && (await this.linkOwner(removed))?.by === "canon") {
+      // A removal on any original company still applies to the company shown today.
+      for (const removed of all) {
+        if (removed.toId !== accountId || (await this.linkOwner(removed))?.by !== "canon") continue;
         await this.disagree(at);
         return this.result();
       }
@@ -763,6 +903,7 @@ class EdgeWriter {
       current = up[0].toId;
       if (current === accountId) return true;
     }
+    if (this.touched) throw new MergeError("This company hierarchy is too deep to merge safely.");
     return true;
   }
 }

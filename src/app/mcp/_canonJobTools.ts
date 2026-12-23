@@ -14,7 +14,7 @@ import { z } from "zod/v4";
 import { api } from "../../../convex/_generated/api.js";
 import { withoutUnverifiedSums, type GroupsResponse } from "../../../convex/lib/objects/views.ts";
 import type { CanonTool, ToolRisk } from "./_canonTools.ts";
-import { allRejected, bulk, mayRefuse, orNothing, plan, ran, savedRows, type Refusal } from "./_outcome.ts";
+import { bulk, mayRefuse, orNothing, plan, ran, savedRows, type Refusal } from "./_outcome.ts";
 
 type Ref = FunctionReference<"query" | "mutation" | "action", "public">;
 type ConvexStep = { kind: "query" | "mutation" | "action"; ref: Ref; args: string; fixed?: Record<string, unknown>; result?: (value: unknown) => unknown; refused?: Refusal<never>; risk: ToolRisk };
@@ -86,7 +86,7 @@ const ICP_QUERY = "a query line (docs/icp-tree.md): space-separated key:value,va
 const VIEW_SPEC = "{ filter: [{ field, op, value? }] (canon_list_records' grammar), sort?: { field, dir }, columns: [field apiName], layout: \"table\" | \"board\", group?: { field, bucket? } (a table: a picklist, owner, lookup, yes/no field, or a date by bucket \"day\" | \"week\" | \"month\" | \"quarter\" | \"year\"; a board: a picklist, no bucket) }";
 const TAM_FILTER = "filter?: { segmentId?, status?, ownerId?, minFit?, q?, icpId?, industry?: string[], country?: string[], employeeMin?, employeeMax?, sizeBand?: string[], region?: string[], traits?: { <segmentKey>: string[] } }";
 
-const STAGED = "jobId, then fill_status. A person must approve results at /dashboard/imports/<jobId> before they expire in 14 days.";
+const STAGED = "jobId, then fill_status. Use approve_fill or review /dashboard/imports/<jobId> within 14 days.";
 const MARKET = "market: { industries, employeeBands, countries }, persona: { levels, departments, titles, countries? } (all string arrays)";
 const CSV = "object, storageId, mapping?: (field name|null)[] in column order, createCompanies?, kind?, allowUntargeted?, skipUnknownOwners?, stageMap?: { <CSV stage>: stage }";
 
@@ -97,12 +97,15 @@ export const canonJobTools: CanonTool[] = [
     start_research: a(api.prospectResearch.startResearch, '{ domain, name?, employees?, industry?, country?, source: "x", handle?, postUrl?, evidence? } -> { runId, status, shareUrl, accountId, deduplicated }', ran),
     research_status: q(api.prospectResearch.researchStatus, "{ runId } -> { runId, domain, status: running|ready|failed, events: [{ at, text }], shareUrl, accountId, error?, summary? }; workspace-scoped"),
   }),
-  groupTool("canon_admin", "Read-only workspace administration. Requires permissions.manage (admins). Sensitive audit payloads are omitted.", { feedback: q(api.agentFeedback.list, "{} -> latest 50 feedback reports in this workspace"), audit_log: q(api.adminAudit.list, "{ paginationOpts: { numItems: 1..50, cursor: string | null }, actorId?, operation?: exact operation, start?, end?: epoch milliseconds } -> { page, isDone, continueCursor }; pass continueCursor for the next page, even when filters leave page empty") }),
+  groupTool("canon_admin", "Changing workspace settings requires workspace.edit. Feedback and audit require permissions.manage.", {
+    update_settings: dangerous(m(api.organizations.updateSettings, "{ name?, industry?, domain?, fiscalYearStartMonth?: 1..12, defaultCurrency?: ISO code, currencyDecimals?: 0..4, timezone?, syncSchedule?: daily|weekly|monthly, hierarchySource?: salesforce|hubspot|csv|manual }")),
+    feedback: q(api.agentFeedback.list, "{} -> latest 50 feedback reports in this workspace"),
+    audit_log: q(api.adminAudit.list, "{ paginationOpts: { numItems: 1..50, cursor: string | null }, actorId?, operation?: exact operation, start?, end?: epoch milliseconds } -> { page, isDone, continueCursor }; pass continueCursor for the next page, even when filters leave page empty"),
+  }),
   groupTool(
     "canon_records",
     "Create up to 25 custom-object records, or change up to 25 ledger records per call. Create checks every row before saving and refuses the whole batch on an invalid row. Each record must be visible and writable by your role. Archive is soft delete; restore returns archived records. Unprocessed ids can be retried. Companies and people use canon_update_record and canon_delete_record instead.",
     {
-      // Parity audit alias: api.objects.createMany uses this scoped equivalent; CSV keeps per-row import behavior.
       create: a(api.objects.createManyScoped, "{ object: custom object apiName, rows: [{ <field apiName>: value }] } -> save results (max 25)", savedRows),
       update: { ...a(api.objects.bulkScoped, "{ object, streamIds: string[], values: { <field apiName>: value } }", bulk), fixed: { op: "update" } },
       archive: dangerous({ ...a(api.objects.bulkScoped, "{ object, streamIds: string[] }", bulk), fixed: { op: "delete" } }),
@@ -111,12 +114,71 @@ export const canonJobTools: CanonTool[] = [
   ),
   groupTool(
     "canon_integrations",
-    "CRM sync requires integrations.manage. Both syncs return after the first step. If continuing: true, counts are interim. Follow runId as _id in list_runs. On timeout check list_runs before retrying.",
+    "Requires integrations.manage. HubSpot and Salesforce syncs return after the first step. If continuing: true, counts are interim. Follow runId as _id in list_runs. On timeout check list_runs before retrying.",
     {
+      salesforce_metadata: dangerous(a(api.salesforceMetadata.importMetadata, "{} -> refresh Salesforce objects and fields", ({ failed, recordService }) =>
+        failed.length || recordService === "failed" ? `${failed.length} object descriptions failed, record definitions: ${recordService}` : null)),
+      salesforce_object: dangerous(m(api.salesforceMetadata.setObjectSyncEnabled, "{ apiName, enabled: boolean }")),
+      salesforce_preview: readAction(api.salesforceImport.preview, "{} -> object names and row counts"),
+      salesforce_import: dangerous(a(api.salesforceImport.start, "{ objects?: string[] } -> jobId, poll salesforce_status", ran)),
+      salesforce_status: q(api.salesforceImport.get, "{ jobId }"),
+      sync_calls: dangerous(a(api.callProviderActions.syncProvider, "{ provider: gong|chorus|fathom|avoma }", ran)),
+      sync_explee: dangerous(a(api.expleeActions.syncNow, "{} -> interested leads imported", ({ imported, already, skipped }) => skipped && !imported && !already ? `all ${skipped} leads were skipped` : null)),
+      update_settings: dangerous(m(api.integrations.updateSettings, "{ provider: hubspot|salesforce|gong|chorus|fathom|avoma|granola, schedule: manual|hourly|daily|weekly|monthly, fieldMappings?: { <object>: { <field>: provider field } } }")),
+      coverage: dangerous(a(api.enrichFreeFill.coverage, "{ runKey: fresh unique string } -> poll progress with runKey for HubSpot fill coverage")),
+      progress: q(api.enrichFreeFillRuns.progress, "{ runKey }"),
+      create_plan: dangerous(a(api.enrichFreeFill.createPlan, "{ includeEstimates: boolean } -> created|partial (patchPlanId), nothing_to_fill|incomplete, gaps", (result) =>
+        result.status === "incomplete" ? "company lookup incomplete, no plan created"
+          : result.status === "partial" ? `company lookup incomplete, partial plan ${result.patchPlanId} saved` : null)),
+      import_revenue: dangerous(a(api.stripeActions.importRevenue, "{} -> import Stripe revenue, then preview_bookings", ran)),
+      preview_bookings: readAction(api.stripeBookings.preview, "{} -> proposed Stripe deals for a person to approve"),
       sync_hubspot: a(api.hubspotActions.syncAll, "{ full?: boolean } -> counts and runId", ran),
       sync_salesforce: a(api.salesforceActions.syncAll, "{} -> counts and runId", ran),
       list_runs: q(api.integrations.listSyncRuns, '{ provider?: "salesforce" | "hubspot", limit?: number (max 50) }'),
       stop_sync: m(api.integrations.stopSync, '{ provider: "salesforce" | "hubspot", expectedRunIds: string[] } -> { stopped }: refuses if the in-flight run set changed', ran),
+    },
+  ),
+  groupTool(
+    "canon_event_agents",
+    "Event agents answer account AI fields.",
+    {
+      list: q(api.agentTurns.list),
+      turns: q(api.agentTurns.turns, "{ agentId } -> latest 25 turns"),
+      create: dangerous(m(api.agentTurns.create, "{ label, fieldSlugs: string[1..10], turnsPerDay: 1..500 } -> agentId", ran)),
+      archive: dangerous(m(api.agentTurns.archive, "{ agentId }")),
+      set_crm_trigger: dangerous(m(api.agentTurns.setCrmTrigger, "{ agentId, trigger: { event: deal.stage_changed, toStage? } | null }")),
+      set_routing: dangerous(m(api.agentTurns.setRouting, "{ agentId, audienceId: id|null, rule: { fieldSlug, op: equals|contains, value } | null }")),
+      set_slack: dangerous(m(api.agentTurns.setSlack, "{ agentId, mode: all|qualified|failures|null }")),
+      set_paused: dangerous(m(api.agents.setPaused, "{ agent: { agentId } | { fieldSlug }, paused: boolean }")),
+      test_run: dangerous(m(api.agentTurns.testRun, "{ agentId, payload: JSON string with domain } -> spends owner plan, follow turnId in turns { agentId }",
+        ({ status }) => status === "skipped" ? "test skipped, see turns for the reason" : null)),
+    },
+  ),
+  groupTool(
+    "canon_field_standards",
+    "Consolidate CRM columns. Poll get { id } for discovery, preview (run) and writes (history by runId).",
+    {
+      list: q(api.fieldConsolidations.list),
+      get: q(api.fieldConsolidations.get, "{ id }"),
+      create: m(api.fieldConsolidations.create, "{ concept } -> id, starts discovery"),
+      rediscover: m(api.fieldConsolidations.rediscover, "{ id, keywords: string[] }"),
+      rename: m(api.fieldConsolidations.rename, "{ id, concept }"),
+      remove: dangerous(m(api.fieldConsolidations.remove, "{ id }")),
+      define: m(api.fieldConsolidations.define, "{ id, from: column key, destinations: [{ column, mode: off|shadow|review }], sources: column keys[] }"),
+      set_destinations: m(api.fieldConsolidations.setDestinations, "{ id, destinations as define }"),
+      set_sources: m(api.fieldConsolidations.setSources, "{ id, sources: column keys[] }"),
+      set_map: m(api.fieldConsolidations.setMap, "{ id, entries: [{ from, to: string|null, origin: auto|ai|user, confidence: 0..1 }] }"),
+      set_scales: m(api.fieldConsolidations.setScales, "{ id, scales: [{ column, factor, origin: auto|user }] }"),
+      set_policy: m(api.fieldConsolidations.setPolicy, "{ id, policy: { mode: blanks|overwrite, protectedValues: string[], minConfidence, combine?: first|mean|median|min|max, tolerance? } }"),
+      suggest: dangerous(a(api.fieldConsolidationActions.suggest, "{ id, ai: boolean }", ({ added, ai, detail }) => {
+        if (ai !== "failed" && ai !== "no_llm") return null;
+        const why = detail || (ai === "no_llm" ? "no model connected" : "AI mapping failed");
+        return added ? `${why} (${added} mappings saved)` : why;
+      })),
+      preview: dangerous(a(api.fieldConsolidationActions.preview, "{ id } -> runId. Saves the standard’s values on matched Canon records and replaces the prior preview and CSV.")),
+      apply_run: dangerous(m(api.fieldConsolidations.applyRun, "{ id, runId } -> poll get with id for CRM writes")),
+      undo_run: dangerous(m(api.fieldConsolidations.undoRun, "{ id, runId }")),
+      create_undo_plan: a(api.fieldConsolidationActions.createUndoPlan, "{ id, patchPlanId } -> reversal patch plan", ran),
     },
   ),
   groupTool(
@@ -169,10 +231,19 @@ export const canonJobTools: CanonTool[] = [
       preview_market: dangerous(a(api.addRecords.previewMarket, `{ ${MARKET}, exclude?: { industries, countries, titles } } -> free provider sample, then start_market`, ran)),
       start_market: dangerous(a(api.addRecords.startMarket, `{ same as preview_market } -> ${STAGED}`, ran)),
       start_accounts: dangerous(a(api.addRecords.startAccounts, `{ text: company domains, persona, exclude? as in preview_market } -> ${STAGED}`, ran)),
+      set_seat_price: m(api.tamSettings.setSeatPrice, "{ seatPriceUsd: annual USD per employee up to 1000000, or null to reset }"),
+      provider_tests: q(api.providerTests.catalog, "{} -> paid sources, test allowance and recent tests"),
+      test_provider: dangerous(a(api.providerTests.run, "{ provider, market, persona as preview_market } -> spends test allowance, see testId in provider_tests", ({ error }) => error ? `${error}. Test recorded, check allowance before retrying` : null)),
       paid_sources: q(api.paidRuns.sources, "{} -> eligible providers, creditsPerRecord and minRunCapCredits"),
       start_paid: dangerous(a(api.paidRuns.start, `{ provider, ${MARKET}, capCredits: maximum to spend, confirmedCreditsPerRecord: price from paid_sources } -> ${STAGED} Charges for acceptable contacts returned by the source, even if never imported. Check recent_fills before retrying.`, ran)),
       recent_fills: q(api.addRecords.recentFills, "{} -> staged jobs with review state, status, detail and retryAt (epoch ms) if scheduled. Check before retrying."),
-      fill_status: q(api.staging.run, "{ jobId } -> review state and fill { status, detail, retryAt? (epoch ms), phases }. Check fill.status even when state is ready."),
+      fill_status: q(api.staging.run, "{ jobId } -> review state and fill { status, detail, retryAt? (epoch ms), phases }, latest approval { status, added, refused, detail } until retry. Check fill.status even when state is ready."),
+      sample_fill: q(api.staging.sample, "{ jobId, kind: account|contact, limit?, selection: { region?, industry?, sizeBand?, seniority?, department? (string arrays), existing?: new|existing } }"),
+      count_fill: readAction(api.staging.countSelection, "{ jobId, selection as sample_fill plus accountsWithContacts?: boolean, keywords?: { title?, company? } each { include?: string[], exclude?: string[] } } -> cells and sample"),
+      approve_fill: dangerous(m(api.staging.approve, "{ jobId, selection as count_fill, counted?: { accounts, contacts } } -> poll fill_status with original jobId", ran)),
+      discard_fill: dangerous(m(api.staging.discard, "{ jobId } -> purge staged rows, follow fill_status")),
+      direct_fill: q(api.addRecords.directFill, "{ jobId } -> direct population status"),
+      stop_fill: m(api.populateActions.stop, "{ jobId } -> follow fill_status (staged) or direct_fill with jobId", (result) => result?.stopped === false ? "nothing left to stop" : null),
       start_suggestions: dangerous(m(api.tamSuggestions.start, `{ ${TAM_FILTER.replace("filter?", "filter")} } -> runId, check list_suggestions before retrying (uses your plan)`, ran)),
       segments: q(api.tam.segments),
       jobs: q(api.tam.jobs),
@@ -200,7 +271,6 @@ export const canonJobTools: CanonTool[] = [
       answers: readAction(api.researchAgents.answersScoped, "{ slug, limit? }: the answers on records you can see"),
       contact_answers: readAction(api.researchAgents.contactAnswersScoped, "{ slugs: string[], recordIds: string[] }"),
       set_refresh: m(api.researchAgents.setRefresh, '{ slug, cadence: "weekly" | "monthly" | null }'),
-      set_auto_accept: m(api.researchAgents.setAutoAccept, "{ slug, minConfidence: number | null }"),
       remove: dangerous(m(api.researchAgents.remove, "{ slug }")),
     },
   ),
@@ -263,6 +333,9 @@ export const canonJobTools: CanonTool[] = [
     "canon_signals",
     "Buying signals (job-board hiring) and the heat score for top accounts, and signal watches: a yes-or-no question asked of each account weekly (an account AI field) with a rule that tasks the account's owner when the answer turns yes. watch_catalog lists the starters and what the workspace watches; watch makes one from a starter key or your own label and question (admins). A watch answers nothing until you run its field on the accounts to watch with canon_ai_fields \"run\", and its rule stays paused until a person resumes it on the Automations page.",
     {
+      backtest: readAction(api.signalBacktest.run, "{ windowDays?: 7..365 }"),
+      strong: q(api.signalBacktest.strong),
+      set_strong: m(api.signalBacktest.setStrong, "{ classes: string[] from backtest }"),
       check_first: readAction(api.signalWatches.checkFirst, "{ key, icpId? } -> scope count, weekly/monthly findings and credits, history/default basis and same-source overlap. No paid provider calls; overlap samples are labelled."),
       watch_catalog: q(api.signalWatches.catalog, "{} -> { templates: [{ key, label, question, task, group, watching: { slug, attribute, refresh } | null }], custom: [...], canInstall }"),
       watch: m(api.signalWatches.watch, "{ key } | { label, question (yes or no, about one company), task? (the owner's task when it turns yes) }, filter? (the accounts to watch, as canon_list_records filters accounts, e.g. { icpId } or { minFit: 70 }; with it the watch asks them within the hour and any new ones weekly) -> { slug, attribute, ruleId, next }", ran),
@@ -281,6 +354,7 @@ export const canonJobTools: CanonTool[] = [
       decide_facts: a(api.canonGate.decideScoped, '{ decisions: [{ factId, status: "accepted" | "rejected" }] }', ({ decided, skipped }) => (!decided && skipped ? `no fact was decided: ${skipped} were already decided or changed since` : null)),
       resolve_contested: a(api.canonGate.resolveContestedScoped, "{ factId } (makes that fact the field's value)", ran),
       decide_plan: dangerous(m(api.patchPlans.approve, '{ patchPlanId, decision: "approved" | "rejected", reason?, approvedOperationIds?: string[] }', ran)),
+      revoke_approval: m(api.patchPlans.revokeApproval, "{ patchPlanId, reason? }", ran),
       apply_plan: dangerous(a(api.patchPlanActions.apply, "{ patchPlanId } (an approved plan)", plan)),
     },
   ),
