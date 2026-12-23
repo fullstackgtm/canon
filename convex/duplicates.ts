@@ -7,10 +7,10 @@
  */
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
-import { action, internalMutation, internalQuery } from "./_generated/server";
+import { type ActionCtx, action, internalMutation, internalQuery } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { callerClient, requireCaller } from "./records";
+import { type ActionCaller, callerClient, requireCaller } from "./records";
 import { visibleIds } from "./lib/scopedRecordClient";
 import { accountNamesByList } from "./lib/recordClient";
 import { GROUP_IDS_MAX, pairKeys, type MatchReason } from "./lib/objects/duplicates";
@@ -41,17 +41,26 @@ export const dismissedPairs = internalQuery({
   },
 });
 
+export async function reviewGroups(ctx: ActionCtx, caller: ActionCaller, object: "account" | "contact") {
+  // Groups among the records the caller sees only (CP14), so a card never names a hidden one.
+  const client = callerClient(ctx, caller);
+  const { pairs } = await ctx.runQuery(internal.duplicates.dismissedPairs, { orgId: caller.orgId as Id<"organizations">, object });
+  const dismissed = new Set(pairs);
+  const { groups, total } = await client.listDuplicates(caller.orgId, object, Math.min(GROUPS_MAX, GROUPS_PAGE + dismissed.size));
+  const live = groups.filter((g) => pairKeys(g.members.map((m) => m.id)).some((k) => !dismissed.has(k)));
+  const exact = groups.length === total;
+  // A dismissed pair can remove at most one group, including a group beyond this page.
+  const count = exact ? live.length : Math.max(live.length, total - dismissed.size);
+  return { live, count, exact };
+}
+
 /** The groups worth reviewing: those with at least one pair nobody dismissed. */
 export const list = action({
   args: { object },
   handler: async (ctx, a): Promise<DuplicatesView> => {
     const caller = await requireCaller(ctx, { read: true });
-    // Groups among the records the caller sees only (CP14), so a card never names a hidden one.
     const client = callerClient(ctx, caller);
-    const { pairs } = await ctx.runQuery(internal.duplicates.dismissedPairs, { orgId: caller.orgId as Id<"organizations">, object: a.object });
-    const dismissed = new Set(pairs);
-    const { groups, total } = await client.listDuplicates(caller.orgId, a.object, Math.min(GROUPS_MAX, GROUPS_PAGE + dismissed.size));
-    const live = groups.filter((g) => pairKeys(g.members.map((m) => m.id)).some((k) => !dismissed.has(k)));
+    const { live, count, exact } = await reviewGroups(ctx, caller, a.object);
     const companies = a.object === "contact"
       ? await accountNamesByList(client, caller.orgId, live.flatMap((g) => g.members.flatMap((m) => (m.accountId ? [m.accountId] : []))))
       : {};
@@ -68,11 +77,9 @@ export const list = action({
       })),
       matches: g.matches,
     }));
-    const exact = groups.length === total;
-    // Past what one read takes, the count is a floor: the groups left are not checked against dismissals.
     const showSetting = a.object === "contact" && can(caller, "automations.manage") && mayAct(caller) && !caller.access.preview;
     const state = showSetting ? await ctx.runQuery(api.nightlyMerges.status, {}) : null;
-    return { ...(state ? { automaticMerges: state.enabled } : {}), cards, count: exact ? cards.length : cards.length + (total - groups.length), exact, canAct: mayAct(caller) };
+    return { ...(state ? { automaticMerges: state.enabled } : {}), cards, count, exact, canAct: mayAct(caller) };
   },
 });
 

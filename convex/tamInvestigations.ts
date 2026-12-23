@@ -122,10 +122,11 @@ export const start = mutation({
     return run._id;
   },
 });
+export const MAP_STOPPED = "Stopped by you. Companies already kept remain available for staged review.";
 export const stop = mutation({ args, handler: async (ctx, a) => {
   const run = await owned(ctx, a.investigationId);
   if (["done", "failed"].includes(run.status)) return null;
-  await finish(ctx, run, run.status === "planning" || run.status === "awaiting_start" ? "failed" : "done", "Stopped by you. Companies already kept remain available for staged review.");
+  await finish(ctx, run, run.status === "planning" || run.status === "awaiting_start" ? "failed" : "done", MAP_STOPPED);
   return null;
 } });
 

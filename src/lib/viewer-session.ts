@@ -17,6 +17,7 @@ const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   "companyWebFacts:cachedForAccount",
   "conversationView:forRecord",
   "csvImports:preview",
+  "dataHealth:read",
   "dealCommittee:forCompany",
   "dealCommittee:forDeal",
   "dealPlays:get",

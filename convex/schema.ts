@@ -4474,7 +4474,8 @@ export default defineSchema({
     icpId: v.optional(v.string()), status: v.union(v.literal("queued"), v.literal("running"), v.literal("done"), v.literal("failed")),
     people: v.array(keptPerson), notes: v.array(v.string()), sourceCounts: v.record(v.string(), v.number()), spentCredits: v.number(),
     createdAt: v.number(), completedAt: v.optional(v.number()),
-  }).index("by_orgId_and_accountId", ["orgId", "accountId"]),
+  }).index("by_jobId", ["jobId"])
+    .index("by_orgId_and_accountId", ["orgId", "accountId"]),
 
   marketSources: defineTable({ ...sourceFactsFields, seedHits: v.number(), firstSeenAt: v.number(), lastSeenAt: v.number() })
     .index("by_key", ["key"]).index("by_seedHits", ["seedHits"]),
@@ -5310,6 +5311,7 @@ export default defineSchema({
     undoneBy: v.optional(v.id("users")),
     undoneAt: v.optional(v.number()),
   })
+    .index("by_orgId_mergedAt", ["orgId", "mergedAt"])
     .index("by_orgId_automaticAt", ["orgId", "automaticAt"])
     .index("by_orgId_undoneAt_automaticAt", ["orgId", "undoneAt", "automaticAt"])
     .index("by_orgId_and_mergeId", ["orgId", "mergeId"])
@@ -6413,7 +6415,8 @@ export default defineSchema({
     })),
     // Running totals for jobs whose parts finish in parallel (e.g. sweep batches).
     counters: v.optional(v.record(v.string(), v.number())),
-  }).index("by_orgId_and_startedAt", ["orgId", "startedAt"])
+  }).index("by_orgId_kind_completedAt", ["orgId", "kind", "completedAt"])
+    .index("by_orgId_and_startedAt", ["orgId", "startedAt"])
     .index("by_status_origin_startedAt", ["status", "fillOrigin", "startedAt"])
     .index("by_retryAt", ["fillPlan.retryAt"])
     .index("by_org_kind_status_rule_startedAt", ["orgId", "kind", "status", "fillPlan.ruleId", "startedAt"])
@@ -6453,6 +6456,7 @@ export default defineSchema({
     claim: v.optional(v.object({ key: v.string(), until: v.number() })),
     dismissed: v.array(v.string()),
   })
+    .index("by_orgId_at", ["orgId", "at"])
     .index("by_orgId_contactId", ["orgId", "contactId"])
     .index("by_orgId_result_decision_at", ["orgId", "result.kind", "decision", "at"]),
 
