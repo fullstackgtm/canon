@@ -66,7 +66,7 @@ import { fillFromResearch } from "./offerings";
 import { changeAs, type EdgeChange } from "./associations";
 import { mergeAs, undoAs } from "./recordMerges";
 import { MERGE_RECORDS_MAX } from "./lib/canon/partyMerge";
-import { GROUP_IDS_MAX } from "./lib/objects/duplicates";
+import { GROUP_IDS_MAX, linkedinKey } from "./lib/objects/duplicates";
 import { replaceLines, amountFromLines, type InputLine } from "./dealLineItems";
 import { peopleCapCredits, readRun, startPeopleAs } from "./companyPeople";
 import { keptPerson } from "./lib/tam/companyPeopleValidator";
@@ -201,22 +201,32 @@ export const asState = (row: Doc<"recordRows">): FoldState => ({
   watermarks: fromStored<FoldState["watermarks"]>(row.watermarks ?? []),
 });
 
+type MergeRows = { orgId: Id<"organizations">; rows: Map<string, { state: FoldState; object: string }> };
+
 /** `reads.entries` counts ledger entries read, so a batch can stop before Convex's read limit. */
-export function readStore(ctx: QueryCtx, hotRowIds = new Map<string, Id<"recordRows">>(), reads = { entries: 0 }): ObjectReader {
+export function readStore(ctx: QueryCtx, hotRowIds = new Map<string, Id<"recordRows">>(), reads = { entries: 0 }, merge?: MergeRows): ObjectReader {
   return {
     async getStream(streamId) {
+      const cached = merge?.rows.get(streamId);
+      if (cached && merge) return { orgId: merge.orgId, object: cached.object };
       const entity = await ctx.db.get(streamId as Id<"canonEntities">);
       // Deal entities predate the registry and keep the `facts` ledger's name for them.
       return entity ? { orgId: entity.orgId, object: entity.entityType === "opportunity" ? "deal" : entity.entityType } : null;
     },
     async getHotRow(streamId) {
-      const entity = await ctx.db.get(streamId as Id<"canonEntities">);
-      if (!entity) return null;
+      const cached = merge?.rows.get(streamId);
+      if (cached) return cached.state;
+      const id = streamId as Id<"canonEntities">;
+      const orgId = merge?.orgId ?? (await ctx.db.get(id))?.orgId;
+      if (!orgId) return null;
       const row = await ctx.db.query("recordRows")
-        .withIndex("by_orgId_streamId", (q) => q.eq("orgId", entity.orgId).eq("streamId", entity._id))
+        .withIndex("by_orgId_streamId", (q) => q.eq("orgId", orgId).eq("streamId", id))
         .unique();
-      if (row) hotRowIds.set(streamId, row._id);
-      return row ? asState(row) : null;
+      if (!row) return null;
+      hotRowIds.set(streamId, row._id);
+      const state = asState(row);
+      merge?.rows.set(streamId, { state, object: row.object });
+      return state;
     },
     async readEntries(streamId, afterVersion, limit) {
       const rows = await ctx.db.query("ledgerEntries")
@@ -266,14 +276,16 @@ async function entryVia(ctx: MutationCtx, orgId: string, entry: LedgerEntry, cli
 
 type ArchiveMeta = Pick<Doc<"ledgerEntries">, "via" | "redactedAt">;
 export function convexObjectStore(ctx: MutationCtx, reads = { entries: 0 }, options: {
+  mergeOrgId?: Id<"organizations">;
   archiveMeta?: (streamId: string, version: number) => ArchiveMeta;
   cliTokenId?: Id<"cliTokens">;
 } = {}): ObjectStore {
+  const merge: MergeRows | undefined = options.mergeOrgId ? { orgId: options.mergeOrgId, rows: new Map() } : undefined;
   const hotRowIds = new Map<string, Id<"recordRows">>();
   const heads = new Map<number, { _id: Id<"ledgerShardHeads">; seq: number }>();
   const org = (id: string) => id as Id<"organizations">;
   return {
-    ...readStore(ctx, hotRowIds, reads),
+    ...readStore(ctx, hotRowIds, reads, merge),
     async createStream(orgId, object, label) {
       const id = await ctx.db.insert("canonEntities", {
         orgId: org(orgId), entityType: object, projectionTable: "recordRows", projectionId: "", createdAt: Date.now(),
@@ -336,6 +348,7 @@ export function convexObjectStore(ctx: MutationCtx, reads = { entries: 0 }, opti
         lastReadAt: now,
         ...(def.apiName === "lineItem" ? { parentStreamId: row.values.dealId as Id<"canonEntities"> } : {}),
       };
+      merge?.rows.set(state.streamId, { state, object: def.apiName });
       const existing = hotRowIds.get(state.streamId);
       if (existing) await ctx.db.replace(existing, doc);
       else hotRowIds.set(state.streamId, await ctx.db.insert("recordRows", doc));
@@ -845,6 +858,50 @@ export const writeFor = internalMutation({
       }
     }
     return result;
+  },
+});
+
+/** A job change transfers the profile only if both edits still apply and both resolve as intended. */
+export const transferJobProfile = internalMutation({
+  args: {
+    orgId: v.id("organizations"), userId: v.id("users"), ref: v.string(), callId: v.id("providerCalls"),
+    from: v.string(), to: v.string(), oldRow: registerRead, newRow: registerRead, profile: v.string(), note: v.string(),
+  },
+  returns: v.null(),
+  handler: async (ctx, a) => {
+    const { orgId, userId } = a;
+    const who = { orgId, userId, access: await memberAccess(ctx, orgId, userId) };
+    const key = linkedinKey(a.profile, "contact");
+    if (!key) throw new ConvexError("This contact needs a valid LinkedIn profile.");
+    const transfer = `job-transfer:${key}:${a.ref}`;
+    const old = await writeParty(ctx, who, "contact", {
+      object: "contact", id: a.from, values: { linkedinUrl: null }, idempotencyKey: transfer,
+    }, new Set(), { row: a.oldRow, expect: { linkedinUrl: a.profile } }, true);
+    if (old.status !== "applied") throw new ConvexError("The previous contact changed. The profile was not moved.");
+    const next = await writeParty(ctx, who, "contact", {
+      object: "contact", id: a.to, values: { linkedinUrl: a.profile, "custom.job_change": a.note }, idempotencyKey: `${a.ref}:joined`,
+    }, new Set(), { row: a.newRow, expect: { linkedinUrl: null }, found: { provider: "leadmagic", callId: a.callId } }, true);
+    const stores = partyStores(ctx);
+    if (next.status !== "applied" || old.streamId === next.streamId ||
+        (await standing(stores, orgId, "contact", old.streamId))?.values.linkedinUrl !== null ||
+        (await standing(stores, orgId, "contact", next.streamId))?.values.linkedinUrl !== a.profile) {
+      throw new ConvexError("The profile could not move. Both contacts kept their original profiles.");
+    }
+    // A later fill releases the clear. Retire earlier copies of this profile, or a higher-ranked
+    // CRM or import candidate would then win over the new profile.
+    const field = (await stores.objects.getHotRow(old.streamId))?.fields.linkedinUrl;
+    if (field) {
+      const candidates = field.candidates.filter((c) => typeof c.value !== "string" || linkedinKey(c.value, "contact") !== key);
+      if (candidates.length !== field.candidates.length) {
+        const def = await stores.defWith(orgId, "contact", {});
+        const fieldId = def.byApiName.get("linkedinUrl")!.fieldId;
+        const retired = await save(stores.objects, {
+          orgId, def, now: Date.now(), actor: { kind: "user", id: userId }, source: { kind: "import", ref: transfer },
+        }, { op: "revert", streamId: old.streamId, mergeId: transfer, fields: [{ fieldId, fold: { ...field, candidates } }] });
+        if (retired.status !== "applied") throw new ConvexError("The previous contact changed. The profile was not moved.");
+      }
+    }
+    return null;
   },
 });
 

@@ -86,7 +86,9 @@ export function FreeFillPanel() {
     try {
       const result = await createPlan({ includeEstimates });
       if (result.status === "nothing_to_fill") return void toast.info("Nothing left to fill. A recent change may already have filled these fields.");
+      if (result.status === "incomplete") return void toast.error("The company lookup was incomplete. No plan was created. Try again.");
       setPlanId(result.patchPlanId);
+      if (result.status === "partial") return void toast.info(`The lookup was incomplete. The partial plan has ${num(result.operations)} fills to review.`);
       toast.success(`Plan ready: ${num(result.operations)} fills to review${result.more ? "; run it again after approving for the next batch" : ""}.`);
     } catch (error) {
       toast.error(getErrorMessage(error));

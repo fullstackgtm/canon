@@ -16,8 +16,8 @@ import type { CanonTool } from "./_canonTools.ts";
 import { method } from "./_outcome.ts";
 
 /**
- * The dashboard function each method does the work of. The parity audit (scripts/fsgtm.ts interactionSurfaceAudit)
- * counts a dashboard write as reachable by an agent when a file here names it, and methodCoverGaps holds that count
+ * The dashboard function each method does the work of. The parity audit (scripts/interaction-audit.ts)
+ * counts a dashboard write as reachable by an agent when canon_call dispatches to objects.callScoped, and methodCoverGaps holds that count
  * honest for a function that acts on several objects.
  */
 export const METHOD_COVERS: Record<MethodKey, FunctionReference<"action" | "mutation">> = {

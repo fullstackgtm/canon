@@ -676,3 +676,34 @@ test("against a record service at 1.57.0 Find email on a person nobody worked is
   await assert.rejects(w.findEmail("con_new"), /Find email is paused/);
   assert.deepEqual([lookup.calls, mutations, service.edits], [[], [], []]);
 });
+
+test("a job transfer checks both live profiles and gives the URL to just the new contact", async () => {
+  const w = await world();
+  const from = "con_old", to = "con_new", profile = "https://linkedin.com/in/con_old";
+  await w.person(from, {}, false);
+  await editFixture(M["canon.ts"]!)(w.ctx, {
+    orgId: ORG, userId: ADMIN, object: "contact", recordId: from, patch: { title: "VP" }, idempotencyKey: "title",
+    snapshot: { id: from, fullName: from, updatedAt: 1, linkedinUrl: profile },
+  });
+  await w.person(to, {}, false);
+  await M["canon.ts"].ensureCustomFields.handler(w.ctx, { orgId: ORG, object: "contact", fields: [{ attribute: "custom.job_change", value: "Joined" }] });
+  const row = (id: string) => ({ snapshot: { id, fullName: id, updatedAt: 1 } });
+  const transfer = (value: string) => M["objects.ts"].transferJobProfile.handler(w.ctx, {
+    orgId: ORG, userId: ADMIN, ref: "job", callId: "providerCalls:job", from, to,
+    oldRow: row(from), newRow: row(to), profile: value, note: "Joined",
+  });
+  await assert.rejects(transfer("https://linkedin.com/in/mismatch"));
+  assert.equal((await w.hot(from)).values.linkedinUrl, profile);
+  await transfer(profile);
+  assert.equal((await w.hot(from)).values.linkedinUrl, null);
+  assert.equal((await w.hot(to)).values.linkedinUrl, profile);
+  const fill = (linkedinUrl: string) => M["objects.ts"].writeFor.handler(w.ctx, {
+    orgId: ORG, userId: ADMIN, object: "contact", id: from, admitted: [], values: { linkedinUrl }, idempotencyKey: "fill:" + linkedinUrl,
+    found: { provider: "leadmagic", callId: "providerCalls:fill" },
+  });
+  await fill("https://www.linkedin.com/in/con_old/?source=sync");
+  assert.equal((await w.hot(from)).values.linkedinUrl, null);
+  const replacement = "https://linkedin.com/in/different";
+  await fill(replacement);
+  assert.equal((await w.hot(from)).values.linkedinUrl, replacement);
+});

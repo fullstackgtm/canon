@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { defaultPicks, mergeParties, unmergeParties, type MergeStores, type MergeUndo } from "../convex/lib/canon/partyMerge.ts";
 import { ensureEntity, type FieldStateRow, type LedgerStore, type StoredFact } from "../convex/lib/canon/ledger.ts";
 import { accountExternalIds, contactExternalIds } from "../convex/lib/canon/identity.ts";
 import { writeParty, type PartyObject } from "../convex/lib/canon/partyLedger.ts";
-import { applyEdgeCommand, type EdgeRow } from "../convex/lib/objects/associations.ts";
+import { applyEdgeCommand, repointEdges, restoreEdges, type EdgeRow, type TouchedEdge } from "../convex/lib/objects/associations.ts";
 import { project, type FoldState } from "../convex/lib/objects/fold.ts";
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
-import { appendHistory, type StoredEntry } from "../convex/lib/objects/write.ts";
+import { appendHistory, save, type StoredEntry } from "../convex/lib/objects/write.ts";
 
 const ORG = "org1";
 
@@ -77,7 +79,11 @@ function memory() {
       else delete e.mergedInto;
     },
     async dealsOfCompany(_o, companyId) { return [...deals].filter(([, c]) => c === companyId).map(([d]) => d); },
-    async setDealCompany(dealId, from, to) { if (deals.get(dealId) === from) deals.set(dealId, to); },
+    async setDealCompany(dealId, from, to) {
+      if (deals.get(dealId) !== from) return null;
+      deals.set(dealId, to);
+      return `company:${dealId}`;
+    },
     async supersedeFact(factId) { facts.find((f) => f._id === factId)!.status = "superseded"; },
   };
   const range = (pick: (e: EdgeRow) => boolean, limit: number) => [...edges.values()].filter(pick).sort((a, b) => a.createdAt - b.createdAt).slice(0, limit);
@@ -87,7 +93,7 @@ function memory() {
     async edgesFrom(_o, association, fromId, limit) { return range((e) => e.association === association && e.fromId === fromId, limit); },
     async edgesTo(_o, association, toId, limit) { return range((e) => e.association === association && e.toId === toId, limit); },
     async putEdge(_o, row) { edges.set(row.streamId, row); },
-    async lastEntry(id, match) { return (await s.objects.readEntries(id, 0, 1000)).reverse().find(match) ?? null; },
+    async lastLifecycle(id) { return (await s.objects.readEntries(id, 0, 1000)).reverse().find((e) => e.body.kind === "lifecycle" || e.version === 1) ?? null; },
   };
   const account = resolveObjectDef(STANDARD_OBJECTS.account);
   /** What a person sees: each company's values and lifecycle, the active edges with their primary flags, the deals' companies. */
@@ -115,7 +121,7 @@ const merge = (m: ReturnType<typeof memory>, object: PartyObject = "account") =>
   activityIds: [],
 });
 
-test("a merge moves people, child companies, activities and deals to the survivor, and undo puts both companies back exactly", async () => {
+test("a company merge leaves person links alone, moves children, activities and deals, and undo puts both companies back exactly", async () => {
   const m = memory();
   // Before: con_1 works at acc_a (worked) and at acc_b as its primary; acc_child's parent is acc_b; a note is about acc_b.
   await applyEdgeCommand(m.s.edges, user(10), { op: "link", fromId: "con_1", toId: "acc_b" });
@@ -140,7 +146,6 @@ test("a merge moves people, child companies, activities and deals to the survivo
     "activity_target:note_1->acc_b",
     "contact_account:con_1->acc_a",
     "contact_account:con_1->acc_b*",
-    "contact_account:con_2->acc_b*",
   ]);
   assert.deepEqual(merged.deals, { deal_a: "acc_a", deal_b: "acc_a" });
   // The loser's values stay in the survivor's history, with their sources.
@@ -156,8 +161,7 @@ test("a merge moves people, child companies, activities and deals to the survivo
   assert.notEqual(project(resolveObjectDef(STANDARD_OBJECTS.account), (await m.s.objects.getHotRow(sa))!).meta.country.factId, null);
   assert.deepEqual(after.fieldState.find(([e]) => e === sa), before.fieldState.find(([e]) => e === sa));
   assert.deepEqual([after.records[1].values.name, after.records[1].values.domain, after.records[1].deletedAt], ["Acme Inc.", "acme.io", null]);
-  // Every edge is back as it was. con_2, never worked, keeps its register company as a seeded edge.
-  assert.deepEqual(after.edges, [...before.edges, "contact_account:con_2->acc_b*"].sort());
+  assert.deepEqual(after.edges, before.edges);
   assert.deepEqual(after.deals, before.deals);
 });
 
@@ -284,4 +288,141 @@ test("an integration acting as a user cannot take a merged alias", async () => {
   const streamId = undo.survivor.streamId;
   await writeParty(m.s, { orgId: ORG, object: "account", streamId, now: 1500, values: { domain: "acme.io" }, source: { kind: "user", userId: "u1", key: "module:run" } });
   assert.equal(m.view([streamId]).records[0].values.domain, "acme.com");
+});
+
+const crm = (now: number) => ({ orgId: ORG, now, source: { kind: "hubspot" as const, ref: "hubspot:42" }, actor: { kind: "integration" as const, id: "hubspot" } });
+const undoMerge = (m: ReturnType<typeof memory>, undo: MergeUndo) => unmergeParties(m.s, { orgId: ORG, userId: "u1", now: 2000, mergeId: "m1", undo });
+
+test("undo leaves an unowned field open even to a dated CRM snapshot", async () => {
+  const m = memory();
+  const undo = await merge(m);
+  await undoMerge(m, undo);
+  const streamId = undo.survivor.streamId;
+  await writeParty(m.s, { orgId: ORG, object: "account", streamId, now: 3000, values: { country: "canada" }, source: { kind: "hubspot", crmId: "42" }, validFromOf: { country: 1500 } });
+  assert.equal(m.view([streamId]).records[0].values.country, "canada");
+});
+
+test("an oversized link range stops the merge before promoting either company", async () => {
+  const m = memory();
+  for (let i = 0; i < 201; i++) await applyEdgeCommand(m.s.edges, user(i), { op: "target", activityId: `note_${i}`, toIds: ["acc_b"] });
+  const before = m.entities.size;
+  await assert.rejects(merge(m), { name: "MergeError" });
+  assert.equal(m.entities.size, before);
+});
+
+test("a fill cannot put a transferred LinkedIn profile back on the old job", async () => {
+  const m = memory();
+  const streamId = await ensureEntity(m.s.facts, { orgId: ORG, entityType: "contact", projectionTable: "recordContacts", projectionId: "con_old" });
+  const target = { orgId: ORG, object: "contact" as const, streamId };
+  const linkedinUrl = "https://linkedin.com/in/ada";
+  await writeParty(m.s, { ...target, now: 10, source: { kind: "hubspot", crmId: "123" }, values: { fullName: "Ada", linkedinUrl } });
+  await writeParty(m.s, { ...target, now: 20, source: { kind: "user", userId: "u1", key: "job-transfer:linkedin.com/in/ada:abc" }, values: { linkedinUrl: null } });
+  await writeParty(m.s, { ...target, now: 30, source: { kind: "enrichment", userId: "u1", lookup: { provider: "test", callId: "1" } }, values: { linkedinUrl } });
+  const profile = async () => project(resolveObjectDef(STANDARD_OBJECTS.contact), (await m.s.objects.getHotRow(streamId))!).values.linkedinUrl;
+  assert.equal(await profile(), null);
+  const other = "https://linkedin.com/in/grace";
+  await writeParty(m.s, { ...target, now: 40, source: { kind: "hubspot", crmId: "123" }, values: { linkedinUrl: other } });
+  assert.equal(await profile(), other);
+});
+
+test("an old snapshot restores the original field even after a thousand edits to other fields", async () => {
+  const m = memory();
+  const undo = await merge(m);
+  const def = resolveObjectDef(STANDARD_OBJECTS.account);
+  for (let i = 1; i <= 1001; i++) {
+    await save(m.s.objects, { ...user(1000 + i), def }, { op: "update", streamId: undo.survivor.streamId, values: { industry: "sector " + i } });
+  }
+  assert.ok((await m.s.objects.getHotRow(undo.survivor.streamId))!.version > 1000);
+  await undoMerge(m, { ...undo, version: 1 });
+  assert.equal(m.view([undo.survivor.streamId]).records[0].values.name, "Acme");
+});
+
+test("an old contact merge keeps the survivor's seeded company and drops the added one", async () => {
+  const m = memory();
+  const person = (id: string) => ({ recordId: id, snapshot: { id, fullName: id, updatedAt: 1 } });
+  const undo = await mergeParties(m.s, { orgId: ORG, object: "contact", userId: "u1", now: 1000, mergeId: "m1",
+    survivor: person("con_a"), losers: [person("con_b")], picks: {}, activityIds: [],
+    seeds: [{ contactId: "con_a", accountId: "acc_a" }, { contactId: "con_b", accountId: "acc_b" }],
+  });
+  const flags = (e: { active: boolean; primary: boolean }) => ({ active: e.active, primary: e.primary });
+  await undoMerge(m, { ...undo, version: 1, edges: undo.edges.map((e) => ({
+    streamId: e.streamId, before: e.before && flags(e.before), after: flags(e.after!),
+  })) });
+  assert.deepEqual(m.view([]).edges, ["contact_account:con_a->acc_a*", "contact_account:con_b->acc_b*"]);
+});
+
+test("undo keeps a child's newer parent without restoring a second one", async () => {
+  const m = memory();
+  m.s.edges.disagreements = { of: async () => [], put: async () => {}, remove: async () => {} };
+  const parent = (now: number, parentId: string) => applyEdgeCommand(m.s.edges, crm(now), { op: "setParent", accountId: "child", parentId });
+  await parent(10, "acc_b");
+  const undo = await merge(m);
+  await parent(1200, "acc_c");
+  const { kept } = await undoMerge(m, undo);
+  assert.deepEqual(m.view([]).edges.filter((e) => e.startsWith("account_parent")), ["account_parent:child->acc_c"]);
+  assert.equal(kept.length, 2);
+});
+
+test("undo removes a copied deal link without blanking its role", async () => {
+  const m = memory();
+  const person = (id: string) => ({ recordId: id, snapshot: { id, fullName: id, updatedAt: 1 } });
+  await applyEdgeCommand(m.s.edges, user(1), { op: "setRole", dealId: "d", contactId: "con_b", role: "involved", reason: "intro" });
+  const undo = await mergeParties(m.s, { orgId: ORG, object: "contact", userId: "u1", now: 1000, mergeId: "m1",
+    survivor: person("con_a"), losers: [person("con_b")], picks: {}, activityIds: [], seeds: [],
+  });
+  await undoMerge(m, undo);
+  const role = [...m.edges.values()].find(e => e.toId === "con_a");
+  assert.deepEqual([role?.active, role?.label, role?.reason], [false, "involved", "intro"]);
+});
+
+test("CRM and person edits, merges and out-of-order undos preserve a single main company and parent", async () => {
+  const action = gs.record({
+    op: gs.sampledFrom(["link", "unlink", "parent", "merge", "contact", "undo"] as const),
+    company: gs.sampledFrom(["a", "b", "c", "d"]),
+    other: gs.sampledFrom(["a", "b", "c", "d"]),
+    human: gs.booleans(),
+  });
+  await hegel.testAsync(async (tc) => {
+    const { s, edges } = memory();
+    s.edges.disagreements = { of: async () => [], put: async () => {}, remove: async () => {} };
+    const pending: Array<{ id: number; changes: TouchedEdge[] }> = [];
+    await applyEdgeCommand(s.edges, crm(1), { op: "link", fromId: "person", toId: "a" });
+    await applyEdgeCommand(s.edges, crm(2), { op: "setParent", accountId: "child", parentId: "a" });
+    await applyEdgeCommand(s.edges, crm(2), { op: "link", fromId: "other", toId: "b" });
+    let now = 2;
+    for (const { op, company, other, human } of tc.draw(gs.arrays(action, { minSize: 2, maxSize: 20 }))) {
+      const ctx = (human ? user : crm)(++now);
+      if (op === "contact" || (op === "merge" && company !== other)) {
+        const changes = await repointEdges(s.edges, { ...user(now), source: { kind: "user", ref: "user:u1:merge:" + now } },
+          op === "contact" ? { object: "contact", survivorId: "person", loserIds: ["other"], seeds: [], activityIds: [] }
+            : { object: "account", survivorId: other, loserIds: [company], seeds: [], activityIds: [] });
+        pending.push({ id: now, changes });
+      } else if (op === "undo" && pending.length) {
+        const [{ id, changes }] = pending.splice(company.charCodeAt(0) % pending.length, 1);
+        await restoreEdges(s.edges, { ...user(now), source: { kind: "user", ref: "user:u1:unmerge:" + id } }, changes);
+      } else if (op === "parent") {
+        await applyEdgeCommand(s.edges, ctx, { op: "setParent", accountId: "child", parentId: company === other ? null : company });
+      } else if (op === "link" || op === "unlink") {
+        await applyEdgeCommand(s.edges, ctx, { op, fromId: "person", toId: company, primary: true });
+      }
+      const unique = new Set<string>();
+      for (const e of edges.values()) if (e.active && (e.primary || e.association === "account_parent")) {
+        const key = e.association + ":" + e.fromId;
+        assert.ok(!unique.has(key), key);
+        unique.add(key);
+      }
+    }
+  }, { profile: "ci", testCases: Number(process.env.CANONCRM_HEGEL_CASES ?? 100), seed: 42 });
+});
+
+test("a child company moved from the survivor to its duplicate keeps a parent through merge and undo", async () => {
+  const m = memory();
+  await applyEdgeCommand(m.s.edges, user(10), { op: "setParent", accountId: "kid", parentId: "acc_a" });
+  await applyEdgeCommand(m.s.edges, user(11), { op: "setParent", accountId: "kid", parentId: "acc_b" });
+  const parents = () => m.view([]).edges.filter((e) => e.startsWith("account_parent"));
+  const before = parents();
+  const undo = await merge(m);
+  assert.deepEqual(parents(), ["account_parent:kid->acc_a"]);
+  await unmergeParties(m.s, { orgId: ORG, userId: "u1", now: 2_000, mergeId: "m1", undo });
+  assert.deepEqual(parents(), before);
 });

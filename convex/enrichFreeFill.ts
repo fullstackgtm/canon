@@ -234,7 +234,7 @@ export const coverage = action({
   handler: async (ctx, args): Promise<null> => {
     const user = await signedInManager(ctx);
     // The report names companies across the whole portal: only for callers who see every record.
-    await ctx.runQuery(internal.permissions.requireUnrestrictedPrincipal, { orgId: user.orgId, userId: user._id, what: "CRM coverage checks" });
+    await ctx.runQuery(internal.permissions.requireUnrestrictedCaller, { what: "CRM coverage checks" });
     const get = await hubspot(ctx, user.orgId);
     let total: number | undefined;
     try {
@@ -292,16 +292,19 @@ export const matchChunk = internalAction({
 export const createPlan = action({
   args: { includeEstimates: v.boolean() },
   handler: async (ctx, args): Promise<
-    ({ status: "created"; patchPlanId: Id<"patchPlans">; operations: number; more: boolean } | { status: "nothing_to_fill" }) & { ownedByCanonField: string[] }
+    ({ status: "created" | "partial"; patchPlanId: Id<"patchPlans">; operations: number; more: boolean }
+      | { status: "nothing_to_fill" } | { status: "incomplete" }) & { ownedByCanonField: string[]; gaps: Partial<Record<GapReason, number>> }
   > => {
     const user = await signedInManager(ctx);
-    await ctx.runQuery(internal.permissions.requireUnrestrictedPrincipal, { orgId: user.orgId, userId: user._id, what: "fill plans over the CRM" });
+    await ctx.runQuery(internal.permissions.requireUnrestrictedCaller, { what: "fill plans over the CRM" });
     const ownedByCanonField = await ctx.runQuery(internal.fieldConsolidations.ownedFields, { orgId: user.orgId });
     const owned = new Set(ownedByCanonField);
     const get = await hubspot(ctx, user.orgId);
     const options = await industryOptions(get);
     // Read and match a chunk at a time until the plan is full: a plan needs its first 500 fills, not the portal.
     const chosen: Fill[] = [];
+    const gapCounts: Partial<Record<GapReason, number>> = {};
+    let incomplete = false;
     const started = Date.now();
     let after: string | undefined;
     let read = 0;
@@ -313,10 +316,13 @@ export const createPlan = action({
         after = page.after;
       } while (after && companies.length < 500);
       read += companies.length;
-      const { matches, gaps } = await resolveMatches(ctx, user.orgId, companies, started + PLAN_READ_BUDGET_MS);
+      const { matches, gaps, complete } = await resolveMatches(ctx, user.orgId, companies, started + PLAN_READ_BUDGET_MS);
+      if (!complete) incomplete = true;
+      for (const reason of gaps.values()) gapCounts[reason] = (gapCounts[reason] ?? 0) + 1;
       chosen.push(...planFills(coverageReport(companies, matches, options, gaps).fills, { includeEstimates: args.includeEstimates, owned }));
     } while (after && chosen.length < PLAN_OPERATION_CAP && read < MAX_COMPANIES && Date.now() - started < PLAN_READ_BUDGET_MS);
-    if (!chosen.length) return { status: "nothing_to_fill", ownedByCanonField };
+    if (after && chosen.length < PLAN_OPERATION_CAP) incomplete = true;
+    if (!chosen.length) return { status: incomplete ? "incomplete" : "nothing_to_fill", ownedByCanonField, gaps: gapCounts };
     const stored = chosen.slice(0, PLAN_OPERATION_CAP);
     const plan = fillPlan(stored, new Date());
     const { patchPlanId } = await ctx.runMutation(internal.hygiene.persistRulePlan, {
@@ -328,6 +334,6 @@ export const createPlan = action({
       document: JSON.parse(JSON.stringify(plan)),
       foundOperationCount: stored.length,
     });
-    return { status: "created", patchPlanId, operations: stored.length, more: Boolean(after) || chosen.length > stored.length, ownedByCanonField };
+    return { status: incomplete ? "partial" : "created", patchPlanId, operations: stored.length, more: Boolean(after) || chosen.length > stored.length, ownedByCanonField, gaps: gapCounts };
   },
 });

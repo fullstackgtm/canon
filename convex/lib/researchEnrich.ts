@@ -9,7 +9,7 @@
 import type { ActionCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
-import { clientFor, editRecord } from "../records";
+import { clientFor, editRecord, registerRowOf, waitForProjector } from "../records";
 import { promoteContacts } from "./recordPromotion";
 import type { RecordClient } from "./recordClient";
 import type { Access } from "./access";
@@ -189,28 +189,32 @@ export async function checkJobChanges(
       }, "edit", { settle: true });
       const domain = jc.company ? await companyDomain({ name: jc.company, meta: { customer: caller.orgId, feature: "job_change" }, baseUrl: process.env.TREG_BASE_URL }).catch(() => null) : null;
       let movedTo: string | null = null;
-      if (domain && jc.company) {
-        const client = clientFor(ctx);
-        const company = await client.upsertAccounts(caller.orgId, { records: [{ domain, name: jc.company }], source: "job_change", idempotencyKey: `${ref}:account`, fill: "missing", keepExisting: true });
-        if (!company.ids[0] || ((company.created === 0 || company.redirected) && !await sees.get(caller.orgId, company.ids[0])))
-          return void departures.push({ id: p.id, name: p.fullName, left: p.company, note, movedTo });
-        // Added by name, then given the profile: an upsert by profile URL would land on the old contact's id, which is the URL's.
-        const added = await client.upsertContacts(caller.orgId, {
-          records: [{ fullName: p.fullName, accountDomain: domain, ...(jc.title ? { title: jc.title } : {}) }],
-          source: "job_change", idempotencyKey: `${ref}:contact`, fill: "missing", keepExisting: true,
-        });
-        const newId = added.ids[0];
-        if (newId && newId !== p.id && ((added.created !== 0 && !added.redirected) ||
-          (await sees.getContact(caller.orgId, newId))?.accountId === company.ids[0])) {
-          await editRecord(ctx, caller, {
-            object: "contact", id: newId, patch: { linkedinUrl: p.linkedinUrl, "custom.job_change": arrivalNote(p.company, jc) },
-            idempotencyKey: `${ref}:joined`, found: { provider: "leadmagic", callId },
-          }, "edit", { settle: true });
-          // Only once the new contact holds the profile does the old one give it up. Cleared as the person's own edit:
-          // a provider's value only fills a field, so it can't clear the row's.
-          await editRecord(ctx, caller, { object: "contact", id: p.id, patch: { linkedinUrl: null }, idempotencyKey: `${ref}:unlink` }, "edit", { settle: true });
-          movedTo = jc.company;
+      try {
+        if (domain && jc.company) {
+          const client = clientFor(ctx);
+          const company = await client.upsertAccounts(caller.orgId, { records: [{ domain, name: jc.company }], source: "job_change", idempotencyKey: `${ref}:account`, fill: "missing", keepExisting: true });
+          if (!company.ids[0] || ((company.created === 0 || company.redirected) && !await sees.get(caller.orgId, company.ids[0])))
+            return void departures.push({ id: p.id, name: p.fullName, left: p.company, note, movedTo });
+          // Added by name, then given the profile: an upsert by profile URL would land on the old contact's id, which is the URL's.
+          const added = await client.upsertContacts(caller.orgId, {
+            records: [{ fullName: p.fullName, accountDomain: domain, ...(jc.title ? { title: jc.title } : {}) }],
+            source: "job_change", idempotencyKey: `${ref}:contact`, fill: "missing", keepExisting: true,
+          });
+          const newId = added.ids[0];
+          if (newId && newId !== p.id && ((added.created !== 0 && !added.redirected) ||
+            (await sees.getContact(caller.orgId, newId))?.accountId === company.ids[0])) {
+            const [oldRow, newRow] = await Promise.all([p.id, newId].map((id) => registerRowOf(client, orgId, "contact", id)));
+            await ctx.runMutation(internal.objects.transferJobProfile, {
+              orgId, userId: caller.userId as Id<"users">, ref, callId, from: p.id, to: newId,
+              oldRow, newRow, profile: p.linkedinUrl, note: arrivalNote(p.company, jc),
+            });
+            movedTo = jc.company;
+            await waitForProjector(ctx, client, orgId);
+          }
         }
+      } catch {
+        // The paid result still reports a departure if either contact changed before the transfer.
+        console.warn("The job change was recorded. Check the new contact before retrying.");
       }
       departures.push({ id: p.id, name: p.fullName, left: p.company, note, movedTo });
     } catch (error) {

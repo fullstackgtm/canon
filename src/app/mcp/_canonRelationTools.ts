@@ -51,6 +51,8 @@ const automationsTool = groupTool(
   "canon_automations",
   "Automation rules (the Automations page). Admins, including an admin's agent, save drafts, publish, discard, pause, resume, remove and revert versions. Save defaults to draft; live: true publishes immediately. A draft changes nothing that runs. The person publishing is actsAs, including when their agent publishes. Check the document first. Webhook secrets and Slack channel mappings stay person-only. Publish, resume, revert, remove and save with live: true are dangerous until standing limits arrive. propose, approve and reject are old names for save-as-draft, publish and discard. Read historyPage and version for history. run_on_record is available to any member who can edit the record.",
   {
+    routing_rules: q(api.leadScoring.listRoutingRules, "{} -> imported lead routing rules"),
+    update_routing_rule: dangerous(m(api.leadScoring.updateRoutingRule, "{ ruleId, name?, method?: round_robin|weighted|territory_based|skill_based, assignees?: [{ userId, weight? }], criteria?, slaMinutes?, isActive? }")),
     list: q(api.automations.list, "{} -> [{ id, name, object, trigger, conditions, actions, status: active | paused, pausedReason, actsAs, version, lastRun, nextSlotAt }] | null (not an admin)"),
     get: q(api.automations.get, "{ id } -> { ...the rule, sentence, versions: [{ id, version, parent, spec, note, status: proposed | approved | rejected | superseded, author, via, stale, decidedBy, decidedAt, reason, sentence }] } | null"),
     check: q(api.automations.check, `{ ruleId? (to change that rule), ${AUTOMATION_DOC} } -> { ok: true, sentence, note? (reach limits or unmapped Slack channels; show it with the sentence) } | { ok: false, problem } (stores nothing)`),
@@ -98,6 +100,8 @@ const relationTools: CanonTool[] = [
     "canon_market_investigations",
     "Map an ICP's market from public directories, employer title phrases and USAspending when relevant. Admins or managers with full workspace visibility can plan, start, read and stop. Plan is free and returns a run id. Read its estimate and sources before start. Start reserves min(estimate, cap), spends free monthly credits first and charges one credit per kept company. Default cap is 500. Read reports live events, found/duplicate/rejected/kept counts and source URLs with verbatim quotes. A paused run continues only by calling start with a larger capCredits. Kept companies wait in staged review at /dashboard/imports/<jobId>; nothing enters the CRM before approval.",
     {
+      create_map: m(api.market.createMap, "{ name, category, competitors: [{ name, domain, urls?: string[] }], anchorDomain? } -> mapId"),
+      delete_map: dangerous(m(api.market.deleteMap, "{ mapId }")),
       maps: q(api.market.list, "{} -> competitor maps, use _id as mapId"),
       map: q(api.market.get, "{ mapId } -> check recent runs before retrying capture or classify"),
       capture: dangerous(a(api.marketActions.runCapture, "{ mapId } -> fetch competitor pages, then classify", ({ pages, failed }) => (pages && pages === failed ? `none of the ${pages} pages could be read` : null))),
@@ -130,6 +134,27 @@ const relationTools: CanonTool[] = [
     ),
     openWorldHint: true,
   },
+  groupTool(
+    "canon_account_hierarchy",
+    "Find related companies. A person decides each proposal.",
+    {
+      overview: q(api.accountHierarchy.overview, "{} -> latest scan and groups"),
+      group: q(api.accountHierarchy.group, "{ groupId } -> accounts, research and proposals"),
+      start_scan: m(api.accountHierarchy.startScan, "{ source?: canon|salesforce } -> scanId, poll overview"),
+      start_research: dangerous(m(api.accountHierarchy.startResearch, "{ groupId, groupName, rootAccountId } -> researchId, poll group with groupId")),
+    },
+  ),
+  groupTool(
+    "canon_deal_gaps",
+    "Find missing companies and people. Read proposals with for_deal.",
+    {
+      for_deal: q(api.dealGaps.forDeal, "{ streamId }"),
+      check_now: a(api.dealGapActions.checkNow, "{ streamId } -> proposal count", ran),
+      scan_mine: a(api.dealGapActions.scanMine, "{} -> check up to 100 of your open deals", ({ deals, failed, proposals }) =>
+        failed ? `${failed} of ${deals} checks failed, ${proposals} proposals recorded` : null),
+      search: dangerous(a(api.dealGapActions.search, "{ streamId, kind: account|contact } -> external search", ran)),
+    },
+  ),
   groupTool(
     "canon_deal_play",
     "A deal's play: the control plane for working a large account (docs/deal-plays.md). get returns the brief, its cited evidence, the decision window, the account map with each person's thread (untouched, waiting, replied, engaged, quiet), the outreach plan (steps a touch completed are marked) and the keeper's flags with a proposed step for each. Write research you did with add_items: give each fact a sourceUrl and a quote copied exactly from that page, and Canon marks it verified when the quote is there. Persona, angle, why-now and the alpha are hypotheses. A deal is named by its stream id; roles are set with canon_call (deal.setRole). Channels: linkedin, email, call, meeting, task, other. Item kinds: timeline, signal, competitor, risk, gap, discovery.",

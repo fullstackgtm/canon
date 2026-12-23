@@ -10,7 +10,7 @@ import { type MutationCtx, internalMutation, internalQuery, mutation, query, typ
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireCap } from "./lib";
-import { accessFor } from "./permissions";
+import { accessFor, requireUnrestricted } from "./permissions";
 import { narrowsReads } from "./lib/access";
 
 import { edgeStore } from "./associations";
@@ -82,6 +82,7 @@ export const start = mutation({
   args: { objects: objectsArg },
   handler: async (ctx, args): Promise<Id<"crmImports">> => {
     const user = await requireCap(ctx, "imports.run");
+    await requireUnrestricted(ctx, "the HubSpot import");
     const integration = await hubspotOf(ctx, user.orgId);
     if (!integration?.isActive) connectRequired("hubspot", "/dashboard/integrations/hubspot", "Connect HubSpot before continuing.");
     const objects = IMPORT_OBJECTS.filter((o) => args.objects.includes(o));
@@ -103,6 +104,7 @@ export const resume = mutation({
   args: { runId: v.id("crmImports") },
   handler: async (ctx, args) => {
     const user = await requireCap(ctx, "imports.run");
+    await requireUnrestricted(ctx, "the HubSpot import");
     const run = await ctx.db.get(args.runId);
     if (!run || run.orgId !== user.orgId) throw new ConvexError("Import not found");
     if (run.status === "completed" || (run.status === "running" && !isStale(run))) throw new ConvexError("This import is not stopped");

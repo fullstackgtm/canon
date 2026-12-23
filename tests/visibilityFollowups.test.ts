@@ -247,13 +247,80 @@ test("approving a staged fill as a narrowed manager writes no field onto a compa
       stagedRuns: [{ _id: "stagedRuns:r", jobId: "backgroundJobs:j", orgId: ORG, state: "approving", approval: { jobId: "backgroundJobs:a", selection: {}, accounts: 2, contacts: 0, byUserId: MORGAN } }],
       stagedRecords: [staged("northstar", "Northstar Data", true), staged("fresh", "Fresh Co", false)],
     }, rules);
-    const { ctx } = await as(db, MORGAN);
-    await fn("internal.staging.promote").handler(ctx, { jobId: "backgroundJobs:j", kind: "account", cursor: null, added: 0 });
+    const { ctx, mutations } = await as(db, MORGAN);
+    const jobId = "backgroundJobs:j";
+    await fn("internal.staging.promote").handler(ctx, { jobId, kind: "account", cursor: null, added: 3 });
+    if (rules) {
+      // The approver lost access between pages. Keep the failed job visible even though a retry is possible.
+      const stopped = mutations.find((m) => m.ref === "internal.staging.settleApproval")!;
+      await fn("internal.staging.settleApproval").handler(ctx, stopped.args);
+      const run = await fn("staging.run").handler(ctx, { jobId });
+      assert.equal(run.state, "ready");
+      assert.equal(run.canApprove, false);
+      assert.equal(run.approval.status, "failed");
+      assert.equal(run.approval.added, 3);
+      assert.match(run.approval.detail, /3 records.*only some records/);
+      await assert.rejects(fn("staging.approve").handler(ctx, { jobId, selection: {} }), /staged import/);
+    }
+    if (!rules) {
+      await fn("internal.staging.settleApproval").handler(ctx, { jobId, added: 1, refused: 1 });
+      const { approval } = await fn("staging.run").handler(ctx, { jobId });
+      assert.equal(approval.refused, 1);
+      assert.match(approval.detail, /1 record.*1 refused/);
+    }
     const page = await records.listRegister(ORG, "account", { limit: 10 });
     return page.rows.map((r) => [r.values.domain, r.values.industry ?? null]).sort();
   };
-  // Morgan sees only his own companies: Northstar (Jordan's) is not filled; the new company is added.
-  assert.deepEqual(await run(true), [["fresh.example", "Software"], ["northstar.example", null]]);
+  // A narrowed approver cannot promote even apparently new rows: the service can match on other keys.
+  assert.deepEqual(await run(true), [["northstar.example", null]]);
   // No rules: Northstar's missing industry is filled, as before.
   assert.deepEqual(await run(false), [["fresh.example", "Software"], ["northstar.example", "Software"]]);
+});
+
+test("staged approval rechecks the approver and both kinds before writing a contact's company", async () => {
+  const jobId = "backgroundJobs:j";
+  const selection = { accountsWithContacts: true };
+  const db = seed({
+    stagedRuns: [{ _id: "stagedRuns:r", jobId, orgId: ORG, state: "ready" }],
+    stagedCells: [{ _id: "stagedCells:c", jobId, cell: JSON.stringify(["contact", "NA", "Software", "small", false, null, null]), count: 1 }],
+    stagedRecords: [
+      { _id: "stagedRecords:a", jobId, source: "pdl", kind: "account", key: "new.example", domain: "new.example", name: "New", industry: "Software" },
+      { _id: "stagedRecords:c", jobId, source: "pdl", kind: "contact", key: "c", accountDomain: "new.example", fullName: "Sam", title: "VP" },
+    ],
+  });
+  const { ctx, mutations } = await as(db, MORGAN);
+  records = await workspace();
+  const rules = (rule: ObjectRule) => db.patch("rolePermissions:manager", { rules: [rule] });
+  const locked = (object: string, apiName: string): ObjectRule => ({ object, fields: [{ apiName, level: "readOnly" }] });
+  const approve = () => fn("staging.approve").handler(ctx, { jobId, selection });
+  await rules({ object: "account", edit: false });
+  await assert.rejects(approve(), /edit account/);
+  await rules(locked("contact", "title"));
+  await assert.rejects(approve(), /title is read-only/);
+  await rules(locked("contact", "email"));
+  await approve();
+  const promote = async () => {
+    mutations.length = 0;
+    await fn("internal.staging.promote").handler(ctx, { jobId, kind: "contact", cursor: null, added: 2 });
+    return mutations.find(m => m.ref === "internal.staging.settleApproval")!.args;
+  };
+  await rules(locked("contact", "title"));
+  assert.match(String((await promote()).error), /title is read-only/);
+  await rules(locked("account", "industry"));
+  assert.match(String((await promote()).error), /industry is read-only/);
+  await rules({ object: "contact", create: false });
+  assert.match(String((await promote()).error), /create contact/);
+  await db.patch(MORGAN, { role: "rep" });
+  assert.match(String((await promote()).error), /role can't do this/);
+  await db.patch(MORGAN, { role: "manager", isActive: false });
+  assert.match(String((await promote()).error), /role can't do this/);
+  assert.equal((await records.listRegister(ORG, "account", { limit: 10 })).rows.length, 2);
+  await db.patch(MORGAN, { role: "manager", isActive: true });
+  await rules(locked("contact", "email"));
+  records.upsertContacts = async () => ({ upserted: 0, ids: [], rejected: [{ index: 0, reason: "invalid" }] });
+  await fn("internal.staging.settleApproval").handler(ctx, await promote());
+  const { approval } = await fn("staging.run").handler(ctx, { jobId });
+  assert.equal(approval.added, 3);
+  assert.equal(approval.refused, 1);
+  assert.match(approval.detail, /3 records.*1 refused/);
 });

@@ -56,3 +56,20 @@ test("the in-memory record client lists the same groups with a total beyond the 
   assert.equal(groups.length, 1);
   assert.deepEqual(groups[0].matches.map((m) => m.value), ["acme"]);
 });
+
+test("only real LinkedIn pages identify a duplicate, regardless of locale, escaping or subpage", () => {
+  const groups = (object: "account" | "contact", a: string, b: string) => findDuplicates(object, [
+    { id: "a", name: "One", linkedinUrl: a }, { id: "b", name: "Two", linkedinUrl: b },
+  ]);
+  for (const junk of ["n/a", "linkedin.com", "linkedin.com/in/", "linkedin.com/in/%2F", "linkedin.com/company/example", "notlinkedin.com/in/test"]) {
+    assert.deepEqual(groups("contact", junk, junk), []);
+  }
+  assert.equal(groups("contact", "https://fr.linkedin.com/in/%C3%89ve/details?x", "linkedin.com/in/éve/").length, 1);
+  assert.equal(groups("account", "linkedin.com/school/ALPHA/about", "www.linkedin.com/school/alpha").length, 1);
+});
+
+test("legacy LinkedIn profiles with the same name and different paths are distinct", () => {
+  assert.deepEqual(findDuplicates("contact", ["11/222/333", "11/222/334"].map((path) => ({
+    id: path, name: "Sam Lee", linkedinUrl: "https://linkedin.com/pub/sam-lee/" + path,
+  }))), []);
+});

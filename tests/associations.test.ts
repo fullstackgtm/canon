@@ -33,7 +33,7 @@ function memoryStore() {
     async edgesFrom(_o, association, fromId, limit) { return range((e) => e.association === association && e.fromId === fromId, limit); },
     async edgesTo(_o, association, toId, limit) { return range((e) => e.association === association && e.toId === toId, limit); },
     async putEdge(_o, row) { edges.set(row.streamId, row); },
-    async lastEntry(id, match) { return entries.filter((e) => e.streamId === id).reverse().find(match) ?? null; },
+    async lastLifecycle(id) { return entries.filter((e) => e.streamId === id).reverse().find((e) => e.body.kind === "lifecycle" || e.version === 1) ?? null; },
   };
   const ctx = (): EdgeContext => ({ orgId: "org1", source: { kind: "user", ref: "user:u1" }, actor: { kind: "user", id: "u1" }, now: ++clock });
   const view = () => [...edges.values()].filter((e) => e.active).map((e) => `${e.association}:${e.fromId}->${e.toId}${e.primary ? "*" : ""}`).sort();

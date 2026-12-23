@@ -86,7 +86,9 @@ type Winner = { kind: string; at: number | null; actor: string; merged?: true };
 /** A source ref a merge or its undo wrote under (lib/canon/partyMerge.ts). */
 export const isMergeRef = (ref: string) => ref.includes(":merge:") || ref.includes(":unmerge:");
 
-function ownedValues(object: RegisterObject, def: ResolvedObjectDef, st: FoldState): {
+type RevertedFields = ReadonlyMap<string, FoldState["fields"][string] | null>;
+
+function ownedValues(object: RegisterObject, def: ResolvedObjectDef, st: FoldState, reverted?: RevertedFields): {
   values: Record<string, unknown>; byColumn: Map<string, unknown>; custom: Record<string, unknown> | null; deletedAt: number | null; winners: Map<string, Winner>;
 } {
   const spec = SPECS[object];
@@ -97,7 +99,7 @@ function ownedValues(object: RegisterObject, def: ResolvedObjectDef, st: FoldSta
     const kind = meta?.sourceKind ?? "ledger";
     // A person's fact names them in its source (`user:<userId>:…`); any other source acts as itself.
     const actor = fact && kind === "user" ? fact.sourceRef.split(":")[1] || "user" : kind;
-    return { kind, at: fact ? fact.validFrom ?? fact.observedAt : null, actor, ...(fact && isMergeRef(fact.sourceRef) ? { merged: true as const } : {}) };
+    return { kind, at: fact ? fact.validFrom ?? fact.observedAt : null, actor, ...(reverted?.get(fieldId) === (st.fields[fieldId] ?? null) || fact && isMergeRef(fact.sourceRef) ? { merged: true as const } : {}) };
   };
   const values: Record<string, unknown> = {};
   for (const [fieldId, value] of Object.entries(row.values)) {
@@ -175,8 +177,7 @@ export async function writeBackRegister(
   def: ResolvedObjectDef,
   states: readonly FoldState[],
   now: number,
-  /** Streams a merge's undo reverted (a `revert` entry): every column it changes goes out as op `merge`, never pushed to a CRM. */
-  reverted: ReadonlySet<string> = new Set(),
+  reverted: ReadonlyMap<string, RevertedFields> = new Map(),
 ): Promise<Map<string, string>> {
   const spec = SPECS[object];
   const written = new Map<string, string>();
@@ -188,7 +189,7 @@ export async function writeBackRegister(
   const domains: string[] = [];
   let settle = false;
   for (const st of states) {
-    const { values, byColumn, custom, deletedAt, winners } = ownedValues(object, def, st);
+    const { values, byColumn, custom, deletedAt, winners } = ownedValues(object, def, st, reverted.get(st.streamId));
     const kindOf = (column: string) => winners.get(column)?.kind ?? "ledger";
     const actorOf = (column: string) => winners.get(column)?.actor ?? "ledger";
     // Changed columns grouped by the source each value came from: each group's history and outbox row name it,
@@ -307,7 +308,7 @@ export async function writeBackRegister(
         }
         // A value a merge picked goes out as op `merge`, which no CRM sync pushes (a merge never writes to a CRM).
         for (const merged of [false, true]) {
-          const part = cols.filter((col) => (reverted.has(st.streamId) || Boolean(winners.get(col)?.merged)) === merged);
+          const part = cols.filter((col) => Boolean(winners.get(col)?.merged) === merged);
           if (part.length) await writeChanges(c, [{ object, id, values: Object.fromEntries(part.map((col) => [col, valueOf(col)])) }], merged ? "merge" : "edit", kind, now);
         }
       }

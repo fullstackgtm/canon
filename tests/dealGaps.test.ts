@@ -62,3 +62,21 @@ test("a deal's person with no work address is proposed under the company of thei
   // A deal with a company: its people join it on accept, nothing to prepare.
   assert.deepEqual(plan("acc_1").map((p) => [p.values.name, p.values.domain ?? null]), [["Dana Ruiz", "acpools.com"], ["Lindsey Kaiser", null], ["Lee Park", null]]);
 });
+
+test("viewing someone else's deal does not authorize checks or searches against their sources", async () => {
+  const { loadConvex } = await import("./convexHandlers.ts");
+  const gaps = loadConvex(["dealGapActions.ts"])["dealGapActions.ts"];
+  for (const [canEdit, rules] of [[false, {}], [true, { account: { visibility: "own" } }]] as const) {
+    const ctx = { runQuery: async (ref: unknown) => {
+      switch (String(ref)) {
+        case "internal.records.callerContext": return { orgId: "org", userId: "viewer", access: { rules } };
+        case "internal.dealCommittee.dealPeople": return { canEdit };
+        case "internal.dealGaps.dealOf": return { ownerId: "owner" };
+        default: assert.fail("must not read sources");
+      }
+    } };
+    for (const fn of [gaps.checkNow, gaps.search]) {
+      await assert.rejects(fn.handler(ctx, { streamId: "deal", kind: "contact" }), /edit access/);
+    }
+  }
+});

@@ -59,8 +59,19 @@ export function nameKey(name: string | null | undefined): string {
 
 const personKey = (name: string | null | undefined) => (name ?? "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
 
-export function linkedinKey(url: string | null | undefined): string {
-  return (url ?? "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^(www|[a-z]{2})\./, "").replace(/[?#].*$/, "").replace(/\/+$/, "");
+export function linkedinKey(url: string | null | undefined, object?: DuplicateObject): string {
+  const match = /^(?:https?:\/\/)?(?:(?:www|[a-z]{2}(?:-[a-z]{2})?)\.)?linkedin\.com\/(in|pub|company|school)\/([^?#]+)/i.exec((url ?? "").trim());
+  if (!match) return "";
+  const type = match[1].toLowerCase();
+  if (object && (type === "in" || type === "pub") !== (object === "contact")) return "";
+  try {
+    const path = match[2].replace(/\/+$/, "").split("/", type === "pub" ? undefined : 1)
+      .map((part) => decodeURIComponent(part).normalize("NFC").toLowerCase());
+    if (path.some((part) => !/^[\p{L}\p{M}\p{N}._-]+$/u.test(part) || !/[\p{L}\p{N}]/u.test(part))) return "";
+    return `linkedin.com/${type}/${path.join("/")}`;
+  } catch {
+    return "";
+  }
 }
 
 export { domainKey };
@@ -83,14 +94,14 @@ type Bucketer = { reason: MatchReason; keyOf: (r: DuplicateRow) => string | read
 
 const BUCKETERS: Record<DuplicateObject, Bucketer[]> = {
   account: [
-    { reason: "linkedin", keyOf: (r) => linkedinKey(r.linkedinUrl) },
+    { reason: "linkedin", keyOf: (r) => linkedinKey(r.linkedinUrl, "account") },
     { reason: "domain", keyOf: (r) => domainKey(r.domain) },
     { reason: "name", keyOf: (r) => nameKey(r.name) },
     { reason: "domain_family", keyOf: (r) => domainFamily(r.domain) },
   ],
   contact: [
     { reason: "email", keyOf: (r) => [...new Set([r.email, ...(r.otherEmails ?? [])].map(emailKey).filter(Boolean))] },
-    { reason: "linkedin", keyOf: (r) => linkedinKey(r.linkedinUrl) },
+    { reason: "linkedin", keyOf: (r) => linkedinKey(r.linkedinUrl, "contact") },
     { reason: "name_at_company", keyOf: (r) => (r.accountId && personKey(r.name).includes(" ") ? `${personKey(r.name)}@${r.accountId}` : "") },
   ],
 };

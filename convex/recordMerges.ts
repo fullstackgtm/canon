@@ -16,22 +16,27 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser } from "./lib";
 import { accessFor, sightJudge } from "./permissions";
 import { visibleIds } from "./lib/scopedRecordClient";
-import { identitySeed, partyStores, saveDealValues } from "./canon";
+import { FACTS_PER_ATTRIBUTE, dealDef, dealEntity, dealStores, identitySeed, partyStores } from "./canon";
 import { edgeStore, settleAfterCommit } from "./associations";
 import { mergedAway } from "./lib/mergedAway";
 import { callerClient, clientFor, contactSnapshotOf, handedOverFor, recordSnapshotOf, requireCaller, type ActionCaller } from "./records";
 import { lockedFields, may } from "./lib/access";
-import { foldAll, project, type LedgerEntry } from "./lib/objects/fold";
-import { StreamTooLongError, WRITE_FOLD_CAP } from "./lib/objects/write";
+import { foldAll, project } from "./lib/objects/fold";
+import { DEAL_ATTRIBUTES } from "./lib/canon/attributes";
+import { ensureDealStream } from "./lib/canon/dealLedger";
+import { isPersonFact, winningFact } from "./lib/canon/personHold";
+import { materialize, save, StreamTooLongError, WRITE_FOLD_CAP } from "./lib/objects/write";
 import { resolveObjectDef, STANDARD_OBJECTS, type OrgObjectExtension } from "./lib/objects/registry";
 import { fromStored } from "./lib/objects/validators";
+import { moveEnrollment } from "./lib/sequences/lifecycle";
+import { fieldClaimStore } from "./lib/fieldClaimStore";
 import { linkedActivities } from "./lib/activities";
-import { asState, registerStreamOf } from "./objects";
+import { asEntry, asState, registerStreamOf } from "./objects";
 import {
-  defaultPicks, MergeError, mergeableFields, mergeParties, MERGE_RECORDS_MAX, unmergeParties,
+  defaultPicks, encodeUndo, MergeError, mergeableFields, mergeParties, MERGE_RECORDS_MAX, unmergeParties,
   type MergeCell, type MergeStores, type MergeUndo,
 } from "./lib/canon/partyMerge";
-import { isRegisterKept } from "./lib/canon/partyLedger";
+import { isRegisterKept, standing } from "./lib/canon/partyLedger";
 import { isHandedOver } from "./lib/objects/registerKept";
 import type { RecordClient } from "./lib/recordClient";
 import type { AccountRow, ContactRow } from "./lib/recordContract";
@@ -39,7 +44,7 @@ import type { RegisterListRow } from "./lib/objects/listSpec";
 
 const object = v.union(v.literal("account"), v.literal("contact"));
 type PartyObject = "account" | "contact";
-/** People read per losing company, to seed the ones nobody has worked yet. */
+/** People checked for visibility per losing company. */
 const PEOPLE_PER_COMPANY = 200;
 
 const accountSnapshot = v.object({
@@ -53,26 +58,146 @@ const contactSnapshot = v.object({
 });
 const party = v.object({ recordId: v.string(), streamId: v.optional(v.string()), snapshot: v.optional(v.union(accountSnapshot, contactSnapshot)) });
 
-function mergeStores(ctx: MutationCtx): MergeStores {
+function boundedFacts(facts: MergeStores["facts"]): MergeStores["facts"] {
   return {
-    ...partyStores(ctx),
-    edges: edgeStore(ctx),
+    ...facts,
+    async factsFor(entityId, field) {
+      const rows = await facts.factsFor(entityId, field);
+      if (rows.length >= FACTS_PER_ATTRIBUTE) throw new MergeError("A field has too much history to merge safely.");
+      return rows;
+    },
+  };
+}
+
+async function existingDealStream(ctx: MutationCtx, deal: Doc<"deals">) {
+  const entity = await ctx.db.query("canonEntities").withIndex("by_orgId_projectionId", (q) =>
+    q.eq("orgId", deal.orgId).eq("projectionId", deal._id)).first();
+  return entity?.entityType === "opportunity" && !entity.mergedInto ? entity._id : null;
+}
+
+function mergeStores(ctx: MutationCtx, orgId: Id<"organizations">, undo?: Doc<"recordMerges">): MergeStores {
+  const edges = edgeStore(ctx, orgId);
+  const deals = dealStores(ctx, edges);
+  if (!undo) deals.facts = boundedFacts(deals.facts);
+  const rowsById = new Map<string, { row: Doc<"deals">; stream: Id<"canonEntities"> | null }>();
+  let initializationReads = 0;
+  let definition: ReturnType<typeof dealDef> | undefined;
+  const party = partyStores(ctx);
+  return {
+    ...party,
+    facts: undo ? party.facts : boundedFacts(party.facts),
+    objects: edges, edges, fieldClaims: fieldClaimStore(ctx, !undo),
     async setMergedInto(entityId, into) {
       await ctx.db.patch(entityId as Id<"canonEntities">, { mergedInto: into ? (into as Id<"canonEntities">) : undefined });
     },
+    get dealInitReads() { return initializationReads; },
     async dealsOfCompany(orgId, companyId) {
-      const rows = await ctx.db.query("deals").withIndex("by_orgId_companyId", (q) => q.eq("orgId", orgId as Id<"organizations">).eq("companyId", companyId)).take(200);
+      const rows = await ctx.db.query("deals").withIndex("by_orgId_companyId", (q) => q.eq("orgId", orgId as Id<"organizations">).eq("companyId", companyId)).take(201);
+      if (rowsById.size + rows.length <= 200) for (const row of rows) {
+        const stream = await existingDealStream(ctx, row);
+        // ensureDealStream reads every deal attribute plus company and owner. Allow for identity,
+        // mirror and ledger lookups too when this is the first write to an older deal.
+        if (!stream || !await edges.getHotRow(stream)) initializationReads += DEAL_ATTRIBUTES.length + 10;
+        rowsById.set(row._id, { row, stream });
+      }
       return rows.map((d) => d._id);
     },
-    async setDealCompany(dealId, from, to, userId) {
-      const deal = await ctx.db.get(dealId as Id<"deals">);
-      if (!deal || deal.companyId !== from) return;
-      await saveDealValues(ctx, deal, { kind: "user", userId }, { companyId: to });
+    async setDealCompany(dealId, from, to, change) {
+      const cached = rowsById.get(dealId);
+      const deal = cached?.row ?? await ctx.db.get(dealId as Id<"deals">);
+      if (!deal || deal.companyId !== from || deal.archivedAt !== undefined) {
+        if (change.undo) return null;
+        if (deal?.archivedAt !== undefined) throw new MergeError("Restore archived deals before merging these companies.");
+        throw new MergeError("A deal changed company. Try the merge again.");
+      }
+      definition ??= dealDef(ctx, orgId);
+      const stream = cached ? cached.stream : await existingDealStream(ctx, deal);
+      return moveDealCompany(deals, await definition, stream ?? await dealEntity(ctx, deal), deal, to, change, undo);
     },
     async supersedeFact(factId) {
       await ctx.db.patch(factId as Id<"facts">, { status: "superseded" });
     },
   };
+}
+
+// companyId is a ledger-only lookup. Retarget its winner without dating it ahead of a later CRM snapshot.
+// Keep the original observation so a repeated CRM snapshot still confirms the same value.
+async function moveDealCompany(
+  stores: ReturnType<typeof dealStores>, def: Awaited<ReturnType<typeof dealDef>>, streamId: string,
+  deal: Doc<"deals">, to: string, change: Parameters<MergeStores["setDealCompany"]>[3], legacy?: Doc<"recordMerges">,
+) {
+  const ref = `user:${change.userId}:${change.undo ? "unmerge" : "merge"}:${change.mergeId}`;
+  const orgId = deal.orgId;
+  const now = Date.now();
+  if (!change.undo && !await stores.objects.getHotRow(streamId)) {
+    const init = await ensureDealStream(stores, { orgId, streamId, def, now });
+    if (init.status === "deferred") throw new MergeError("A deal has too much history to move safely.");
+  }
+  const current = await materialize(stores.objects, streamId, WRITE_FOLD_CAP);
+  if (change.undo && (!current?.complete || current.state.lifecycle.status !== "active")) return null;
+  if (current && !current.complete) throw new MergeError("A deal has too much history to move safely.");
+  const state = current?.state;
+  let field = state?.fields.companyId;
+  // Old merges wrote the company as a user assertion in the merge transaction. Recover the preceding fold
+  // only when that exact assertion still wins. A later personal edit stays personal.
+  if (legacy && !change.expected) {
+    const last = winningFact(field?.candidates ?? []);
+    if (last?.sourceRef !== `user:${legacy.mergedBy}:${deal._id}` || last.observedAt !== legacy.mergedAt) return null;
+    const entries = await stores.objects.readEntries(streamId, 0, WRITE_FOLD_CAP + 1);
+    if (entries.length > WRITE_FOLD_CAP) return null;
+    const index = entries.findIndex((e) => e.observedAt === last.observedAt && e.source.ref === last.sourceRef);
+    if (index < 0) return null;
+    field = foldAll(entries.slice(0, index))?.fields.companyId;
+  }
+  const winner = winningFact(field?.candidates ?? []);
+  if (change.expected && winner?.factId !== change.expected && (!winner || isPersonFact(winner) || winner.value !== deal.companyId)) return null;
+  const fieldId = def.byApiName.get("companyId")!.fieldId;
+  const factId = winner?.factId ?? `${streamId}@${(state?.version ?? 0) + 1}#0`;
+  const fold = winner && field ? {
+    ...field, candidates: field.candidates.map((c) => c === winner ? { ...c, value: to } : c),
+  } : {
+    candidates: [{ factId, fieldId, value: to, sourceKind: "import" as const, sourceRef: ref, observedAt: 0, confidence: 1 }],
+    pending: [], observed: [],
+  };
+  const result = await save(stores.objects, {
+    orgId, def, now, actor: { kind: "user", id: change.userId }, source: { kind: "import", ref },
+  }, { op: "revert", streamId, mergeId: change.mergeId, fields: [{ fieldId, fold }] });
+  if (change.undo && result.status !== "applied") return null;
+  if (result.status !== "applied") throw new MergeError("A deal could not move. Restore archived deals before merging.");
+  await stores.patchRow(deal._id, { companyId: to, updatedAt: now });
+  return factId;
+}
+
+async function dismissed(ctx: QueryCtx, orgId: Id<"organizations">, object: PartyObject, left: string, right: string) {
+  const [a, b] = [left, right].sort();
+  return ctx.db.query("duplicateDismissals").withIndex("by_orgId_object_pair", (q) =>
+    q.eq("orgId", orgId).eq("object", object).eq("a", a).eq("b", b)).unique();
+}
+
+async function checkDismissals(ctx: MutationCtx, merge: MergeWrite) {
+  const groups: string[][] = [];
+  let reads = 0;
+  let total = merge.losers.length;
+  for (const p of [merge.survivor, ...merge.losers]) {
+    const stream = (p.streamId && ctx.db.normalizeId("canonEntities", p.streamId)) || await registerStreamOf(ctx, merge.orgId, merge.object, p.recordId);
+    const ids = [p.recordId];
+    const pending = stream ? [{ stream, depth: 1 }] : [];
+    for (const node of pending) {
+      const children = await ctx.db.query("recordMerges").withIndex("by_orgId_survivorStream_undoneAt", (q) =>
+        q.eq("orgId", merge.orgId).eq("survivorStream", node.stream).eq("undoneAt", undefined)).take(51);
+      for (const child of children.flatMap((m) => m.losers)) {
+        if (++total > 50 || node.depth >= 8) throw new MergeError("Undo an earlier merge before combining more records.");
+        ids.push(child.recordId);
+        pending.push({ stream: child.stream, depth: node.depth + 1 });
+      }
+    }
+    for (const group of groups) for (const left of group) for (const right of ids) {
+      reads++;
+      if (await dismissed(ctx, merge.orgId, merge.object, left, right)) throw new MergeError("These records were marked as separate.");
+    }
+    groups.push(ids);
+  }
+  return reads;
 }
 
 /** A failure the person can act on, as a ConvexError; anything else is a bug and stays one. */
@@ -96,6 +221,35 @@ export const mergeWriteArgs = v.object({
 });
 export type MergeWrite = Infer<typeof mergeWriteArgs>;
 
+type StoredUndo = MergeUndo & {
+  enrollment?: Awaited<ReturnType<typeof moveEnrollment>>;
+  steps?: Array<{ id: Id<"dealPlaySteps">; contactId: string }>;
+};
+
+async function moveContactWork(ctx: MutationCtx, a: MergeWrite, undo: StoredUndo) {
+  const ids = a.losers.map((l) => l.recordId);
+  const survivor = await standing(partyStores(ctx), a.orgId, "contact", undo.survivor.streamId);
+  undo.enrollment = await moveEnrollment(ctx, a.orgId, a.userId, ids, a.survivor.recordId, undefined, survivor?.values);
+  const steps: NonNullable<StoredUndo["steps"]> = [];
+  for (const contactId of ids) {
+    const cadences = await ctx.db.query("linkedinEnrollments").withIndex("by_orgId_and_contactId", (q) =>
+      q.eq("orgId", a.orgId).eq("contactId", contactId)).take(51);
+    if (cadences.length > 50 || cadences.some((r) => ["queued", "invited", "connected"].includes(r.state))) {
+      throw new MergeError("This person has active LinkedIn outreach or too much outreach history to merge safely.");
+    }
+    const rows = await ctx.db.query("dealPlaySteps").withIndex("by_orgId_and_contactId_and_state", (q) =>
+      q.eq("orgId", a.orgId).eq("contactId", contactId).eq("state", "planned")).take(101 - steps.length);
+    if (steps.length + rows.length > 100) throw new MergeError("A merge can move at most 100 planned deal steps.");
+    for (const row of rows) {
+      if (row.queuedAt !== undefined) throw new MergeError("A deal step is queued for this person. Finish it before merging.");
+      steps.push({ id: row._id, contactId });
+    }
+  }
+  // Leave the draft addressed to its original recipient. The sender hides mismatched drafts.
+  for (const step of steps) await ctx.db.patch(step.id, { contactId: a.survivor.recordId });
+  undo.steps = steps;
+}
+
 /** Write a merge in one transaction and keep its undo. */
 export const apply = internalMutation({
   args: mergeWriteArgs.fields,
@@ -117,17 +271,19 @@ export async function writeMerge(ctx: MutationCtx, a: MergeWrite): Promise<null>
       if (stream && (await ctx.db.get(stream))?.mergedInto) gone.push(p.recordId);
     }
     if (gone.length) throw new MergeError(`${gone[0]} was already merged into another record; reload and try again`);
+    const dismissalReads = await checkDismissals(ctx, a);
     const seed = (entityId: string) => identitySeed(ctx, entityId as Id<"canonEntities">);
     const withSeed = (p: typeof a.survivor) => ({ ...p, identitySeed: seed });
-    const undo = await mergeParties(mergeStores(ctx), {
+    const undo = await mergeParties(mergeStores(ctx, a.orgId), {
       orgId: a.orgId, object: a.object, userId: a.userId, now, mergeId: a.mergeId,
-      survivor: withSeed(a.survivor), losers: a.losers.map(withSeed), picks: a.picks, seeds: a.seeds, activityIds: a.activityIds,
+      dismissalReads, survivor: withSeed(a.survivor), losers: a.losers.map(withSeed), picks: a.picks, seeds: a.seeds, activityIds: a.activityIds,
       ...(a.handedOver !== undefined ? { handedOver: a.handedOver } : {}),
     });
+    if (a.object === "contact") await moveContactWork(ctx, a, undo);
     await ctx.db.insert("recordMerges", {
       orgId: a.orgId, mergeId: a.mergeId, object: a.object, survivorStream: undo.survivor.streamId as Id<"canonEntities">, survivorId: a.survivor.recordId,
       losers: undo.losers.map((l) => ({ stream: l.streamId as Id<"canonEntities">, recordId: l.recordId, title: l.title })),
-      undo: JSON.stringify(undo), mergedBy: a.userId, mergedAt: now,
+      undo: encodeUndo(undo), mergedBy: a.userId, mergedAt: now,
     });
     return null;
   });
@@ -145,7 +301,7 @@ export const survivorOf = internalQuery({
   },
 });
 
-/** Undo a merge in one transaction. Returns the fields that kept a change made after the merge. */
+/** Undo a merge in one transaction. Names the fields, links and work that could not be put back. */
 export const revert = internalMutation({
   args: { orgId: v.id("organizations"), userId: v.id("users"), mergeId: v.string() },
   returns: v.object({ kept: v.array(v.string()), object }),
@@ -156,8 +312,24 @@ export const revert = internalMutation({
     // Its survivor merged into another record since: that merge comes off first, or this one would restore records
     // around a survivor that is itself gone.
     if ((await ctx.db.get(merge.survivorStream))?.mergedInto) throw new MergeError(`${merge.survivorId} was merged into another record since; undo that merge first`);
-    const undo = JSON.parse(merge.undo) as MergeUndo;
-    const { kept } = await unmergeParties(mergeStores(ctx), { orgId: a.orgId, userId: a.userId, now: Date.now(), mergeId: a.mergeId, undo });
+    const undo = JSON.parse(merge.undo) as StoredUndo;
+    const enrollment = undo.enrollment && await moveEnrollment(ctx, a.orgId, a.userId, [merge.survivorId], undo.enrollment.contactId, undo.enrollment);
+    const { kept } = await unmergeParties(mergeStores(ctx, a.orgId, merge), { orgId: a.orgId, userId: a.userId, now: Date.now(), mergeId: a.mergeId, undo });
+    if (undo.enrollment && (!enrollment || enrollment.keptPaused)) {
+      kept.push(`enrollment:${undo.enrollment.id}`);
+    }
+    for (const step of undo.steps ?? []) {
+      const row = await ctx.db.get(step.id);
+      if (row?.orgId === a.orgId && row.contactId === merge.survivorId && row.state === "planned" && row.queuedAt === undefined) {
+        await ctx.db.patch(step.id, { contactId: step.contactId });
+      } else kept.push(`step:${step.id}`);
+    }
+    const ids = [merge.survivorId, ...merge.losers.map((l) => l.recordId)].sort();
+    for (const [i, left] of ids.entries()) for (const right of ids.slice(i + 1)) {
+      if (!await dismissed(ctx, a.orgId, merge.object, left, right)) {
+        await ctx.db.insert("duplicateDismissals", { orgId: a.orgId, object: merge.object, a: left, b: right, dismissedBy: a.userId, dismissedAt: Date.now() });
+      }
+    }
     await ctx.db.patch(merge._id, { undoneAt: Date.now(), undoneBy: a.userId });
     return { kept, object: merge.object };
   }),
@@ -198,8 +370,9 @@ export const streamCells = internalQuery({
       const entity = id ? await ctx.db.get(id) : null;
       if (!entity || entity.orgId !== a.orgId) continue;
       const hot = await ctx.db.query("recordRows").withIndex("by_orgId_streamId", (q) => q.eq("orgId", a.orgId).eq("streamId", entity._id)).unique();
-      const state = hot ? asState(hot) : foldAll((await ctx.db.query("ledgerEntries").withIndex("by_streamId_version", (q) => q.eq("streamId", entity._id)).take(WRITE_FOLD_CAP))
-        .map((e) => ({ streamId: e.streamId, version: e.version, observedAt: e.observedAt, source: e.source, actor: e.actor, body: fromStored<LedgerEntry["body"]>(e.body) })));
+      const entries = hot ? [] : await ctx.db.query("ledgerEntries").withIndex("by_streamId_version", (q) => q.eq("streamId", entity._id)).take(WRITE_FOLD_CAP + 1);
+      if (entries.length > WRITE_FOLD_CAP) throw new ConvexError("This record has too much history to preview safely.");
+      const state = hot ? asState(hot) : foldAll(entries.map(asEntry));
       if (!state) continue;
       const row = project(def, state);
       const cells: Record<string, MergeCell> = {};
@@ -302,12 +475,15 @@ export async function mergeAs(
   const rows = await liveRows(client, caller.orgId, a.object, ids);
   // The caller's client chose the rows; a stream starts from the whole row (lib/recordPromotion.ts).
   const parties = await Promise.all(rows.map((r) => partyOf(clientFor(ctx), caller.orgId, a.object, r)));
-  // The people whose company nobody has worked yet: their register company becomes their first edge.
+  // Check visibility before a company merge. Memberships follow the company without changing their original links.
   const people = a.object === "account"
     ? await Promise.all(a.loserIds.map((id) => client.listContacts(caller.orgId, { filter: { accountId: id }, limit: PEOPLE_PER_COMPANY }))) : [];
-  if (people.some((page) => page.rows.length >= PEOPLE_PER_COMPANY)) throw new ConvexError("Too many people to merge safely; reduce the losing company's people first");
-  const seeds = a.object === "account"
-    ? people.flatMap((page) => page.rows.map((c) => ({ contactId: c.id, accountId: c.viaAccountId ?? c.accountId })))
+  for (const [i, page] of people.entries()) {
+    const full = await clientFor(ctx).listContacts(caller.orgId, { filter: { accountId: a.loserIds[i] }, limit: 1 });
+    if (full.total > page.total) throw new ConvexError("This company has people you can't see. Ask an admin to merge it.");
+  }
+  if (people.some((page) => page.nextCursor || page.rows.length >= PEOPLE_PER_COMPANY || page.total > page.rows.length)) throw new ConvexError("Too many people to merge safely; reduce the losing company's people first");
+  const seeds = a.object === "account" ? []
     : rows.flatMap((r) => (r.accountId ? [{ contactId: r.id, accountId: r.viaAccountId ?? r.accountId }] : []));
   const lookups = await linkedActivities(client, caller.orgId, { field: a.object === "account" ? "accountId" : "contactId", id: a.loserIds });
   if (lookups.truncated) throw new ConvexError("Too many activities to merge safely; reduce the losing records’ activities first");
@@ -329,7 +505,11 @@ export const undo = action({
   handler: async (ctx, a): Promise<{ kept: string[] }> => undoAs(ctx, await requireCaller(ctx), a.mergeId),
 });
 
-/** Undo a merge as `caller`: an admin or manager who sees its survivor. It returns at commit; `settle` as mergeAs. */
+/**
+ * Undo a merge as `caller`: an admin or manager who sees its survivor. It returns at commit; `settle` as mergeAs.
+ * `kept` names what stays as it is because it changed since or can't be reached: a field by its api name, anything else as
+ * `link:<id>`, `deal:<id>`, `enrollment:<id>` or `step:<id>`.
+ */
 export async function undoAs(ctx: ActionCtx, caller: ActionCaller, mergeId: string, opts: { settle?: boolean } = {}): Promise<{ kept: string[] }> {
   if (!mayMerge(caller)) throw new ConvexError("Only admins and managers can undo a merge");
   if (caller.access.preview) throw new ConvexError(`You are viewing as ${caller.access.preview.asName}: changes are off until you exit the preview`);

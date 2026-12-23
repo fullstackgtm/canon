@@ -12,7 +12,7 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { principalClient, requireCaller } from "./records";
 import type { RecordClient } from "./lib/recordClient";
-import { may, type Access } from "./lib/access";
+import { isRestricted, may, type Access } from "./lib/access";
 import { peopleOfCompany, rowsById } from "./associations";
 import { coreName, GAP_PEOPLE_MAX, namesMatch, planGaps, sourceMatches, type GapProposal } from "./lib/deals/gaps";
 import { isOurSide, nameFromDomain, teamOf } from "./lib/calls/suggestions";
@@ -98,7 +98,10 @@ async function visibleDeal(ctx: ActionCtx, streamId: string) {
   const seen = await ctx.runQuery(internal.dealCommittee.dealPeople, { orgId, userId: caller.userId as Id<"users">, streamId, access: caller.access });
   const deal = seen ? await ctx.runQuery(internal.dealGaps.dealOf, { orgId, streamId }) : null;
   if (!seen || !deal) throw new ConvexError("Deal not found, or it is closed");
-  return { caller, orgId, deal, canEdit: seen.canEdit };
+  if (!seen.canEdit || (deal.ownerId !== caller.userId && isRestricted(caller.access))) {
+    throw new ConvexError("You need edit access to this deal and visibility into its proposals.");
+  }
+  return { caller, orgId, deal };
 }
 
 /** "Check again" on a deal page: look through the CRM and conversations now. */
@@ -113,7 +116,7 @@ export const checkNow = action({
 /** "Find missing companies and people": every open deal of the caller's with a gap, reported in the background tray. */
 export const scanMine = action({
   args: {},
-  handler: async (ctx): Promise<{ deals: number; proposals: number }> => {
+  handler: async (ctx): Promise<{ deals: number; proposals: number; failed: number }> => {
     const caller = await requireCaller(ctx);
     const orgId = caller.orgId as Id<"organizations">;
     const userId = caller.userId as Id<"users">;
@@ -122,10 +125,11 @@ export const scanMine = action({
     const jobId = await ctx.runMutation(internal.backgroundJobs.create, {
       orgId, userId, kind: "deal_gaps", title: "Finding deals' missing companies and people", href: "/dashboard/deals", phases: phase("processing", 0),
     });
-    let proposals = 0;
+    let proposals = 0, failed = 0;
     try {
       for (const [i, streamId] of deals.entries()) {
         proposals += await checkDeal(ctx, orgId, streamId).catch((cause) => {
+          failed++;
           console.log(`deal-gaps: ${streamId} failed (${cause instanceof Error ? cause.message.slice(0, 160) : "error"})`);
           return 0;
         });
@@ -136,7 +140,7 @@ export const scanMine = action({
       await ctx.runMutation(internal.backgroundJobs.update, { jobId, status: "failed", phases: phase("failed", 0), error: cause instanceof Error ? cause.message : "failed" });
       throw cause;
     }
-    return { deals: deals.length, proposals };
+    return { deals: deals.length, proposals, failed };
   },
 });
 
@@ -155,7 +159,7 @@ export const search = action({
     const name = coreName(deal.name);
     const proposals: GapProposal[] = [];
     if (args.kind === "account") {
-      if (deal.companyId) return { added: 0, message: "This deal has a company" };
+      if (deal.companyId) throw new ConvexError("This deal has a company");
       const domain = await companyDomain({ name, meta, baseUrl, timeoutMs: 20_000 });
       if (!domain) return { added: 0, message: `No company named “${name}” found. Add its website on the deal instead.` };
       const known = (await byField(principalClient(ctx, orgId, [deal.ownerAccess as Access]), orgId, "account", "domain", [domain])).get(domain);
@@ -166,7 +170,7 @@ export const search = action({
     } else {
       const domain = await ctx.runQuery(internal.dealGaps.companyDomainOf, { orgId, streamId: args.streamId })
         ?? (deal.companyId ? str((await rowsById(principalClient(ctx, orgId, [deal.ownerAccess as Access]), orgId, "account", [deal.companyId])).get(deal.companyId)?.values.domain) : null);
-      if (!domain) return { added: 0, message: "Find the deal's company first: people are searched at its website" };
+      if (!domain) throw new ConvexError("Find the deal's company first: people are searched at its website");
       const page = await peoplePage(ctx, { query: { company_url: { include: [domain], exclude: [] } }, meta, baseUrl, countryName: () => undefined });
       for (const p of page.people.slice(0, GAP_PEOPLE_MAX)) {
         if (!p.linkedinUrl) continue;

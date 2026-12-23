@@ -57,6 +57,7 @@ const READ_ACTIONS = new Set([
   "recipes:checkUpgrade", "recipes:previewInstall", "recipes:runEvals", "recordMerges:preview",
   "records:get", "reportPacing:run", "reports:run", "researchAgents:answersScoped",
   "researchAgents:contactAnswersScoped", "signalWatches:checkFirst", "signals:forAccountScoped", "signals:heatByDomainScoped", "stageHistory:run",
+  "salesforceImport:preview", "signalBacktest:run", "staging:countSelection", "stripeBookings:preview",
   "tam:facets", "targets:history", "workspaceRecipes:upstream",
 ]);
 

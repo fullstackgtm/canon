@@ -17,6 +17,7 @@ import {
   fold, foldAll, project, SNAPSHOT_SOURCES, watermarkOf, writeRule,
   type Assertion, type Decision, type EntryActor, type EntryBody, type EntrySource, type FoldState, type LedgerEntry, type MergedRecord, type ProjectedRow, type RevertedField, type WritePlan,
 } from "./fold.ts";
+import { linkedinKey } from "./duplicates.ts";
 import { sameValue } from "../canon/policy.ts";
 import { claimsUnique, coerce, PRIMARY_LISTS, ruleModeFor, type CoerceError, type FieldDef, type FieldValue, type ResolvedObjectDef } from "./registry.ts";
 
@@ -224,15 +225,27 @@ export async function save(store: ObjectStore, ctx: SaveContext, cmd: SaveComman
   // A snapshot time orders a source's snapshots of a record. A person's or an agent's validFrom dates a patch, not a snapshot.
   const snapshotAt = cmd.op === "update" && SNAPSHOT_SOURCES.includes(ctx.source.kind) ? cmd.validFrom : undefined;
   const watermark = watermarkOf(state, ctx.source);
+  // A job change retires just the transferred profile. A new profile can still fill the old job.
+  let hold = ctx;
+  if (ctx.def.apiName === "contact" && !isPersonFact({ sourceKind: ctx.source.kind, sourceRef: ctx.source.ref })) {
+    const profile = state.fields.linkedinUrl?.candidates.find((c) => c.sourceKind === "user" && c.value === null);
+    const transferred = profile?.sourceRef.split(":job-transfer:")[1]?.split(":")[0];
+    if (transferred) {
+      const incoming = assertions.find((a) => a.fieldId === "linkedinUrl")?.value;
+      const key = typeof incoming === "string" && linkedinKey(incoming, "contact");
+      if (key === transferred) assertions = assertions.filter((a) => a.fieldId !== "linkedinUrl");
+      else if (key) hold = { ...ctx, crmFollows: (group) => group === "linkedinUrl" || !!ctx.crmFollows?.(group) };
+    }
+  }
   // A field an admin set to always follow this CRM takes its value over a person's, dated now (refollow).
-  const follow = refollow(ctx, state, assertions);
+  const follow = refollow(hold, state, assertions);
   if (snapshotAt !== undefined && watermark !== undefined && watermark >= snapshotAt) {
     // The same snapshot again still takes a followed field a person changed since; an older one changes nothing.
     if (watermark !== snapshotAt || !follow.length) return unchanged;
     return append(store, ctx, state, { kind: "assert", status: writeRule(state, ctx.source, follow).status, assertions: follow, partial: true }, true, cmd.streamId);
   }
   // A CRM's value for a field a person holds is left out, reassert or not: appending it, even equal, would hand the field to the CRM.
-  const held = heldFields(holdWrite(ctx), assertions.map((a) => a.fieldId), foldWinner(state));
+  const held = heldFields(holdWrite(hold), assertions.map((a) => a.fieldId), foldWinner(state));
   if (held.length) assertions = assertions.filter((a) => !held.includes(a.fieldId));
   const holding = async (r: SaveResult): Promise<SaveResult> => {
     if (r.status !== "applied" && r.status !== "unchanged") return r;

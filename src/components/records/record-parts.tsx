@@ -89,8 +89,19 @@ function describeEntry(entry: HistoryEntry, fields: readonly FieldDescription[],
   }
 }
 
+/** What an undo left as it was, in words: its fields by label, and the links, deals and sequence work it names by id as counts. */
+function leftAsIs(kept: readonly string[], fields: readonly FieldDescription[]): string {
+  const counted: Array<[prefix: string, one: string, many: string]> = [["link:", "link to another record", "links to other records"], ["deal:", "deal", "deals"], ["enrollment:", "sequence", "sequences"], ["step:", "planned step", "planned steps"]];
+  const said = kept.filter((k) => !counted.some(([prefix]) => k.startsWith(prefix))).map((k) => fields.find((f) => f.apiName === k)?.label ?? k);
+  for (const [prefix, one, many] of counted) {
+    const n = kept.filter((k) => k.startsWith(prefix)).length;
+    if (n) said.push(`${n} ${n === 1 ? one : many}`);
+  }
+  return new Intl.ListFormat("en-US").format(said);
+}
+
 /** Undo on a merge's history entry, while the merge stands and the person may undo it. */
-function UndoMerge({ mergeId, onUndone }: { mergeId: string; onUndone?: (restored: Restored) => void }) {
+function UndoMerge({ mergeId, fields, onUndone }: { mergeId: string; fields: readonly FieldDescription[]; onUndone?: (restored: Restored) => void }) {
   const merge = useQuery(api.recordMerges.get, { mergeId });
   const session = useViewerSession();
   // Busy from the click until the merge reads as undone: the undo answers at commit, a moment before the page's live
@@ -105,7 +116,7 @@ function UndoMerge({ mergeId, onUndone }: { mergeId: string; onUndone?: (restore
       onClick={async () => {
         setBusy(true);
         await session.run((client) => client.action(api.recordMerges.undo, { mergeId }), (out) => {
-          void viewerToast(session).success(out.kept.length ? `Merge undone. Kept the later change to ${out.kept.join(", ")}.` : "Merge undone");
+          void viewerToast(session).success(out.kept.length ? `Merge undone, except for ${leftAsIs(out.kept, fields)}.` : "Merge undone");
           // The records it brought back, for a list under a quick view that held them off when the merge answered.
           onUndone?.({ object: merge.object, ids: merge.losers.map((l) => l.recordId) });
         }, (cause) => {
@@ -189,7 +200,7 @@ export function History({ streamId, fields, team, onUndone, scoped = false, refr
               <li key={e.version} className="border-b border-border pb-2 last:border-b-0">
                 {describeEntry(e, fields, titles, team).map((line, i) => <div key={i} className={line.startsWith("  ") ? "pl-4 record-meta" : undefined}>{line.trim()}</div>)}
                 {evidence && <p className="mt-1 whitespace-pre-line border-l-2 border-border pl-2 record-meta">{evidence}</p>}
-                {e.body.kind === "lifecycle" && e.body.op === "absorb" && e.body.mergeId && <UndoMerge mergeId={e.body.mergeId} onUndone={onUndone} />}
+                {e.body.kind === "lifecycle" && e.body.op === "absorb" && e.body.mergeId && <UndoMerge mergeId={e.body.mergeId} fields={fields} onUndone={onUndone} />}
                 <div className="record-meta">{who(e)}{e.actor.kind === "user" && e.source.kind !== "user" ? ` via ${SOURCE_LABEL[e.source.kind] ?? e.source.kind}` : ""} · {new Date(e.observedAt).toLocaleString()}{validAsOf(e)} · v{e.version}</div>
               </li>
             );

@@ -361,11 +361,12 @@ describe("one register of accounts and contacts", () => {
     assert.equal(bin.includes(gone), false);
 
     // The undo puts the survivor's import fact back: that change is the merge's too, not an edit to push.
+    ledger.set(w, "account", "s-keep", { name: "New name" }, 1199, { kind: "user", ref: "user:u1" });
     const fact = { factId: "s-keep@1#2", fieldId: "industry", value: "Retail", sourceKind: "import", sourceRef: `record:account:${keep}`, observedAt: 1000, confidence: 1 };
     ledger.append(w, "account", "s-keep", { kind: "revert", mergeId: "m1", fields: [{ fieldId: "industry", fold: { candidates: [fact], pending: [], observed: [] } }] } as never, 1200);
     assert.equal((await nudge(w)).status, 200);
     assert.equal((await sql(w, `SELECT industry FROM accounts WHERE id = '${keep}'`))[0].industry, "Retail");
-    assert.deepEqual(await outOf(keep), ["merge", "merge"]);
+    assert.deepEqual(await outOf(keep), ["merge", "edit", "merge"]);
 
     ledger.set(w, "account", "s-keep", { domain: "gone.example" }, 1250);
     ledger.set(w, "contact", "s-person", { fullName: "Pat Lee", email: "pat@unrelated.example" }, 1250);
@@ -375,6 +376,20 @@ describe("one register of accounts and contacts", () => {
     ledger.set(w, "association", "late-link", { association: "contact_account", fromId, toId: gone, primary: true }, 1260);
     assert.equal((await nudge(w)).status, 200);
     assert.deepEqual(await sql(w, `SELECT accountId FROM contacts WHERE id = '${fromId}'`), [{ accountId: keep }]);
+  });
+
+  it("sends a transferred LinkedIn clear as a person’s edit", async () => {
+    const w = "r-profile";
+    const [acc] = (await upsert(w, [{ domain: "company.example", name: "Co" }], "u1")).json.ids;
+    const linkedinUrl = "https://linkedin.com/in/sam-lee";
+    const [id] = (await ws(w).post("contacts/upsert", { records: [{ accountId: acc, fullName: "Sam Lee", linkedinUrl }], source: "pipe0", idempotencyKey: "p1" })).json.ids;
+    ledger.set(w, "contact", "sam", { fullName: "Sam Lee", linkedinUrl }, 1000, { kind: "import", ref: `record:contact:${id}` });
+    await nudge(w);
+    const clear = { factId: "sam@2#0", fieldId: "linkedinUrl", value: null, sourceKind: "user", sourceRef: "user:u1", observedAt: 1100, confidence: 1 };
+    ledger.set(w, "contact", "sam", { linkedinUrl: null }, 1100, { kind: "user", ref: "user:u1" });
+    ledger.append(w, "contact", "sam", { kind: "revert", mergeId: "job-transfer:sam", fields: [{ fieldId: "linkedinUrl", fold: { candidates: [clear], pending: [], observed: [] } }] } as never, 1100);
+    assert.equal((await nudge(w)).status, 200);
+    assert.equal((await changes(w)).filter((c) => c.id === id).at(-1)?.op, "edit");
   });
 
   it("links a CRM stream to the unworked TAM row with its domain, and inserts a row for a company only the CRM knows", async () => {

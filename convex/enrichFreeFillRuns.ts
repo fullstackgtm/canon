@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { internalMutation, internalQuery, query } from "./_generated/server";
+import { can } from "./lib/capabilities";
 import { unrestrictedUser } from "./permissions";
 import { mergeReports, type CoverageReport } from "./lib/enrich/freeFill";
 import { canonFieldOwners } from "./fieldConsolidations";
@@ -93,7 +94,7 @@ export const progress = query({
   handler: async (ctx, args) => {
     // The report names companies across the whole portal: re-checked on every read, so narrowed access hides it.
     const user = await unrestrictedUser(ctx);
-    if (!user) return null;
+    if (!user || !can(user, "integrations.manage")) return null;
     const run = await runOf(ctx, args.runKey);
     if (!run || run.userId !== user._id || run.orgId !== user.orgId) return null;
     const owners = await canonFieldOwners(ctx, user.orgId);

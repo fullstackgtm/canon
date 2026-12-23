@@ -513,8 +513,14 @@ export class Projector {
     };
     const contacts = new Set<string>();
     const touched = new Map<string, Map<string, FoldState>>();
-    // Streams a merge's undo reverted in this batch: what it puts back goes to the outbox as op `merge` (register.ts).
-    const reverted = new Set<string>();
+    // Fold preserves the field object until a subsequent edit replaces it, including within this page.
+    const reverted = new Map<string, Map<string, FoldState["fields"][string] | null>>();
+    const noteUndo = ({ streamId, body }: LedgerEntry) => {
+      if (body.kind !== "revert" || body.mergeId.startsWith("job-transfer:")) return;
+      const fields = reverted.get(streamId) ?? new Map();
+      for (const field of body.fields) fields.set(field.fieldId, field.fold);
+      reverted.set(streamId, fields);
+    };
     for (const e of entries) {
       mirror(e);
       // An object with no definition yet is only mirrored; its first build folds it from the mirror.
@@ -531,13 +537,13 @@ export class Projector {
           mirror(missing);
           st = fold(st, missing);
           if (association) collectContact(contacts, association.def, st);
-          if (missing.body.kind === "revert") reverted.add(missing.streamId);
+          noteUndo(missing);
         }
       }
       st = fold(st, e);
       if (association) collectContact(contacts, association.def, st);
       states.set(e.streamId, st);
-      if (e.body.kind === "revert") reverted.add(e.streamId);
+      noteUndo(e);
       const perObject = touched.get(e.object) ?? new Map<string, FoldState>();
       perObject.set(e.streamId, st);
       touched.set(e.object, perObject);

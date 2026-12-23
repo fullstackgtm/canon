@@ -52,7 +52,7 @@ import { afterDealWrite, projectedStage } from "./lib/agents/crmEvents";
 import { asState, convexObjectStore, readStore, recordLabel } from "./objects";
 
 /** Facts read per (entity, attribute) when resolving; the write rule keeps this small. */
-const FACTS_PER_ATTRIBUTE = 200;
+export const FACTS_PER_ATTRIBUTE = 200;
 
 function toStored(f: Doc<"facts">): StoredFact {
   return { ...f, _id: f._id, orgId: f.orgId, entityId: f.entityId };
@@ -213,7 +213,7 @@ function conversionBudgetFor(ctx: MutationCtx) {
   return budget;
 }
 
-function dealStores(ctx: MutationCtx, objects = convexObjectStore(ctx)): DealStores {
+export function dealStores(ctx: MutationCtx, objects = convexObjectStore(ctx)): DealStores {
   return {
     facts: convexLedgerStore(ctx),
     objects,
@@ -239,7 +239,7 @@ export async function readDealDef(ctx: QueryCtx, orgId: Id<"organizations">) {
  * as one of the org's stage options first: the CRM is the system of record
  * for its pipeline's stage names, so its values are never rejected.
  */
-async function dealDef(ctx: MutationCtx, orgId: Id<"organizations">, stage?: unknown): Promise<ResolvedObjectDef> {
+export async function dealDef(ctx: MutationCtx, orgId: Id<"organizations">, stage?: unknown): Promise<ResolvedObjectDef> {
   const { row, ext } = await readDealDef(ctx, orgId);
   const next = typeof stage === "string" && stage.trim() ? withPicklistOption(STANDARD_OBJECTS.deal, ext, "stage", stage) : null;
   if (next) {

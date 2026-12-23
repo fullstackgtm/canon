@@ -91,7 +91,7 @@ import { bridgedIcpsRead, ICPS_MODULE } from "../icpsInterface";
 import { MAX_ASSIGN } from "../../../services/record-service/src/territoryTree.ts";
 import { FACTS_PROPOSE, proposalArgsProblem, type MeetingLogArgs, type ProposalOperation, type ProposalRow as RecordRow } from "../../../modules/kernel/proposals.ts";
 import { readSequenceVariablePlan, requireVariableReview } from "../sequences/preflight";
-import { assertSq1ProjectionChange, assertSq1Copy, assertSq1PackageUpgrade, sq1ProjectionBindings } from "../sequences/bindings";
+import { assertSq1ProjectionChange, assertSq1Copy, assertSq1PackageUpgrade, sq1ProjectionBindings, type Sq1Projection } from "../sequences/bindings";
 
 export async function assertCollectionLimits(ctx: Pick<QueryCtx, "db">, orgId: Id<"organizations">, moduleId: string, m: ModuleManifest, adding?: string) {
   for (const [collection, c] of Object.entries(m.collections)) {
@@ -146,24 +146,35 @@ export async function sq1ProjectionDoc(ctx: QueryCtx | MutationCtx, orgId: Id<"o
   return ctx.db.query("moduleDocs").withIndex("by_orgId_moduleId_collection_key", (q) => q.eq("orgId", orgId).eq("moduleId", moduleId).eq("collection", collection).eq("key", key)).unique();
 }
 
-export async function projectSq1Lifecycle(ctx: MutationCtx, pkg: Doc<"modulePackages">, collection: string, key: string, actor: ModuleEvent["actor"], optional = false): Promise<void> {
+export async function projectSq1Lifecycle(ctx: MutationCtx, pkg: Doc<"modulePackages">, collection: string, key: string, actor: ModuleEvent["actor"], optional = false, move?: { previousKey: string; projection: Sq1Projection; commit: () => Promise<void> }): Promise<void | false> {
   return withModulePublication(ctx, async () => {
     const source = moduleSource(pkg);
-    const bindings = await sq1ProjectionBindings(ctx, { orgId: pkg.orgId, moduleId: pkg.moduleId, collection, key });
+    // Validate a proposed enrollment move before either record changes. Undo can then leave it paused.
+    const previousKey = move?.previousKey;
+    const bindings = move ? [move.projection] : await sq1ProjectionBindings(ctx, { orgId: pkg.orgId, moduleId: pkg.moduleId, collection, key });
     if (!bindings.length) throw new ConvexError("The sequence projection has no canonical binding.");
-    const row = await sq1ProjectionDoc(ctx, pkg.orgId, pkg.moduleId, collection, key);
-    if (!row) { if (optional) return; throw new ConvexError("The canonical sequence projection is missing."); }
+    if (previousKey && (collection !== "enrollments" || await sq1ProjectionDoc(ctx, pkg.orgId, pkg.moduleId, collection, key))) {
+      return false as const;
+    }
+    const row = await sq1ProjectionDoc(ctx, pkg.orgId, pkg.moduleId, collection, previousKey ?? key);
+    if (!row) { if (move) return false as const; if (optional) return; throw new ConvexError("The canonical sequence projection is missing."); }
     const manifest = manifestOf(pkg), c = manifest.collections[collection];
+    if (move && (!c || pkg.pending)) return false as const;
     if (!c || pkg.pending) throw new ConvexError("The canonical projection cannot change during a module upgrade.");
     const data = { ...row.data, ...Object.assign({}, ...bindings.map((p) => p.fields)) };
     for (const binding of bindings) for (const field of binding.absent) delete data[field];
     const problems = await fitProblems(c.schema, data, upgradeResolver(ctx, pkg, upgradeHeldRefs(c.schema, row.data)), new Map(), upgradeFiles(ctx, pkg));
+    if (move && problems.length) return false as const;
     if (problems.length) throw new ConvexError("The canonical sequence projection does not fit its installed schema.");
+    await move?.commit();
     const owner = c.owner && typeof data[c.owner] === "string" ? data[c.owner] as Id<"users"> : undefined;
-    await patchModuleDoc(writeCtx(ctx), source, row._id, { data, version: row.version + 1, ownerUserId: owner, ...slotColumns(c, (pkg.slots ?? defaultSlots(manifest))[collection] ?? {}, data, row.parentKey, row.gen ?? 0), updatedAt: Date.now() });
+    await patchModuleDoc(writeCtx(ctx), source, row._id, { key, data, version: row.version + 1, ownerUserId: owner, ...slotColumns(c, (pkg.slots ?? defaultSlots(manifest))[collection] ?? {}, data, row.parentKey, row.gen ?? 0), updatedAt: Date.now() });
     await ctx.db.insert("moduleEvents", { orgId: pkg.orgId, moduleId: pkg.moduleId, collection, key, actor, verb: "sq1.lifecycle", kind: "update", fields: [...new Set(bindings.flatMap((p) => Object.keys(p.fields)))], fromVersion: row.version, toVersion: row.version + 1, at: Date.now() });
     await providedCollectionChanged(ctx, pkg.orgId, manifest, collection, row.data, data);
-    if (projectedCollections(manifest).has(collection)) await markDirty(ctx, pkg.orgId, pkg.moduleId, manifest, REPORT_JOB, `${collection}|${key}`);
+    if (projectedCollections(manifest).has(collection)) {
+      if (previousKey) await markDirty(ctx, pkg.orgId, pkg.moduleId, manifest, REPORT_JOB, `${collection}|${previousKey}`);
+      await markDirty(ctx, pkg.orgId, pkg.moduleId, manifest, REPORT_JOB, `${collection}|${key}`);
+    }
   });
 }
 

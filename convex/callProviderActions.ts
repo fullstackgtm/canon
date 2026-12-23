@@ -2,6 +2,8 @@
 
 import { pinnedIntegrationFetch } from "./integrationHttp";
 import { integrationJson, integrationUrl } from "./lib/integrationUrl";
+import { agentClientOf } from "./lib";
+import { requireCaller } from "./records";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import { action, internalAction } from "./_generated/server";
@@ -41,11 +43,12 @@ type NormalizedProviderCall = {
 export const syncProvider = action({
   args: { provider: callProviderValidator },
   handler: async (ctx, args): Promise<{ calls: number; insights: number }> => {
-    const user = await ctx.runQuery(internal.users.currentUser, {});
-    if (!user) throw new ConvexError("User not found");
+    const user = await requireCaller(ctx);
     if (!can(user, "integrations.manage")) throw new ConvexError(refusal("integrations.manage"));
+    await ctx.runQuery(internal.permissions.requireUnrestrictedCaller, { what: "call sync" });
 
-    return syncProviderForOrg(ctx, user.orgId, args.provider, "manual");
+    if (args.provider === "granola" && await agentClientOf(ctx)) throw new ConvexError("Only a person can request an extra Granola sync.");
+    return syncProviderForOrg(ctx, user.orgId as Id<"organizations">, args.provider, "manual");
   },
 });
 

@@ -163,6 +163,12 @@ test("each write reads its own answer: what did nothing is refused with a reason
     // Every row already held the value: the plan did what it was asked.
     act("canon_review", "apply_plan", { status: "applied", providerResult: { applied: 0, skipped: 3, unchanged: 3, failed: 0 } }),
     act("canon_icp", "suggest", "suggestion_1"),
+    act("canon_integrations", "create_plan", { status: "nothing_to_fill" }),
+    act("canon_event_agents", "test_run", { turnId: "t", status: "queued" }),
+    act("canon_integrations", "sync_explee", { imported: 0, already: 2, skipped: 1 }),
+    act("canon_field_standards", "suggest", { added: 0, ai: "skipped" }),
+    act("canon_deal_gaps", "scan_mine", { deals: 2, proposals: 0, failed: 0 }),
+    act("canon_tam", "test_provider", { testId: "test" }),
     call({ status: "not_found", email: null }),
   ];
   assert.deepEqual(did, did.map(() => null));
@@ -172,8 +178,16 @@ test("each write reads its own answer: what did nothing is refused with a reason
     [refused("canon_upsert_accounts", {}, { upserted: 0, ids: [], rejected: [{ index: 0, reason: "bad domain" }] }), /no row applied: bad domain/],
     [act("canon_review", "apply_plan", { status: "applied", alreadyApplied: true, providerResult: { applied: 0, skipped: 3, unchanged: 0, failed: 0 } }), /no row applied/],
     [act("canon_review", "apply_plan", { status: "failed", error: "1 of 3 failed", providerResult: { applied: 2, skipped: 0, failed: 1 } }), /2 already applied/],
+    [act("canon_tam", "stop_fill", { stopped: false }), /nothing left to stop/],
+    [act("canon_integrations", "create_plan", { status: "incomplete" }), /incomplete/],
+    [act("canon_integrations", "create_plan", { status: "partial", patchPlanId: "plan1" }), /partial.*plan1/],
     // Answers that read as success until their tool said otherwise.
     [act("canon_icp", "suggest", null), /no suggestion started/],
+    [act("canon_event_agents", "test_run", { turnId: "t", status: "skipped" }), /skipped/],
+    [act("canon_integrations", "sync_explee", { imported: 0, already: 0, skipped: 3 }), /3 leads were skipped/],
+    [act("canon_field_standards", "suggest", { added: 2, ai: "failed", detail: "timed out" }), /timed out .*2 mappings saved/],
+    [act("canon_deal_gaps", "scan_mine", { deals: 2, proposals: 3, failed: 1 }), /1 of 2.*3 proposals recorded/],
+    [act("canon_tam", "test_provider", { testId: "test", error: "Source test failed" }), /Source test failed/],
     [act("canon_tam", "start_job", { jobId: null }), /not set up/],
     [act("canon_ai_fields", "run", { runId: null, refused: "No credits left" }), /No credits left/],
     [act("canon_deal_play", "regenerate_state", { started: false, connected: false }), /connect ChatGPT/],

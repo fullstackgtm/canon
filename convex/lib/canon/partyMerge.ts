@@ -20,8 +20,8 @@
  * Pure apart from the stores: it runs in a Convex mutation (convex/recordMerges.ts) and in tests.
  */
 import { foldAll, project, type FieldFold, type FoldState, type MergedRecord, type RevertedField } from "../objects/fold.ts";
-import { repointEdges, restoreEdges, type EdgeContext, type EdgeStore, type TouchedEdge } from "../objects/associations.ts";
-import { save, uniqueKeys, WRITE_FOLD_CAP, type SaveResult } from "../objects/write.ts";
+import { MergeError, checkRepointSize, repointEdges, restoreEdges, type EdgeContext, type EdgeStore, type TouchedEdge } from "../objects/associations.ts";
+import { materialize, save, uniqueKeys, WRITE_FOLD_CAP, type SaveResult } from "../objects/write.ts";
 import type { FieldValue, ResolvedObjectDef } from "../objects/registry.ts";
 import { isCheckVerdict, resolveAttribute } from "./policy.ts";
 import { handoverPendingMessage, isHandedOver } from "../objects/registerKept.ts";
@@ -37,8 +37,9 @@ export interface MergeStores extends PartyStores {
   setMergedInto(entityId: string, into: string | null): Promise<void>;
   /** The deals linked to a register company by their `companyId` field. */
   dealsOfCompany(orgId: string, companyId: string): Promise<string[]>;
-  /** Link a deal to another company, as this person's edit. `from` is checked first: a deal linked elsewhere since is left alone. */
-  setDealCompany(dealId: string, from: string, to: string, userId: string): Promise<void>;
+  readonly dealInitReads?: number;
+  /** Retarget a deal without changing who owns its company. `from` is checked first: a deal linked elsewhere since is left alone. */
+  setDealCompany(dealId: string, from: string, to: string, change: { userId: string; mergeId: string; undo?: true; expected?: string }): Promise<string | null>;
   /** Mark a `facts` row superseded, so it no longer resolves. */
   supersedeFact(factId: string): Promise<void>;
 }
@@ -65,11 +66,12 @@ export type MergeCommand = {
   handedOver?: boolean;
   /** Activities naming a loser in their `accountId` or `contactId` lookup. */
   activityIds: readonly string[];
+  dismissalReads?: number;
 };
 
 /** What an undo needs, stored with the merge (recordMerges.undo). */
 export type MergeUndo = {
-  version: 1;
+  version: 1 | 2;
   object: PartyObject;
   survivor: { recordId: string; streamId: string };
   losers: Array<{ recordId: string; streamId: string; title: string }>;
@@ -78,21 +80,27 @@ export type MergeUndo = {
   priorClaims?: string[];
   fields: Array<{ fieldId: string; before: FieldFold | null; after: FieldFold | null }>;
   edges: TouchedEdge[];
-  deals: Array<{ dealId: string; companyId: string }>;
+  deals: Array<{ dealId: string; companyId: string; factId?: string }>;
 };
 
-export class MergeError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "MergeError";
-  }
+export { MergeError };
+
+/** Leave room in the 1 MiB merge document for the other columns and undo metadata. */
+export function encodeUndo(undo: MergeUndo) {
+  const json = JSON.stringify(undo);
+  if (new TextEncoder().encode(json).length > 900_000) throw new MergeError("This merge is too large to undo safely. Merge fewer records at a time.");
+  return json;
 }
 
 const labelOf = (object: PartyObject) => (object === "account" ? "company" : "person");
 
 /** A record's fold state: its hot row, else a fold of its stream. */
 async function stateOf(s: PartyStores, streamId: string): Promise<FoldState | null> {
-  return (await s.objects.getHotRow(streamId)) ?? foldAll(await s.objects.readEntries(streamId, 0, WRITE_FOLD_CAP));
+  const hot = await s.objects.getHotRow(streamId);
+  if (hot) return hot;
+  const entries = await s.objects.readEntries(streamId, 0, WRITE_FOLD_CAP + 1);
+  if (entries.length > WRITE_FOLD_CAP) throw new MergeError("This record has too much history to merge safely.");
+  return foldAll(entries);
 }
 
 /** The fields a merge picks values for: every writable field except the unique ones (a domain or email stays the survivor's). */
@@ -144,6 +152,17 @@ export async function mergeParties(s: MergeStores, c: MergeCommand): Promise<Mer
   const ids = [c.survivor.recordId, ...c.losers.map((l) => l.recordId)];
   if (c.losers.length < 1 || ids.length > MERGE_RECORDS_MAX) throw new MergeError(`Merge 2 to ${MERGE_RECORDS_MAX} records at a time`);
   if (new Set(ids).size !== ids.length) throw new MergeError(`Pick each ${label} once`);
+
+  const deals: MergeUndo["deals"] = [];
+  if (c.object === "account") {
+    for (const { recordId: companyId } of c.losers) {
+      for (const dealId of await s.dealsOfCompany(c.orgId, companyId)) deals.push({ dealId, companyId });
+      if (deals.length > 200) throw new MergeError("A merge can move at most 200 deals. Move some deals first.");
+    }
+  }
+
+  const links = { object: c.object, survivorId: c.survivor.recordId, loserIds: ids.slice(1), seeds: c.seeds, activityIds: c.activityIds };
+  await checkRepointSize(s.edges, c.orgId, links, deals.length, (c.dismissalReads ?? 0) + (s.dealInitReads ?? 0));
 
   // 1. Every record onto the ledger: an unworked row is promoted from the row as it is now.
   const streams: string[] = [];
@@ -211,20 +230,15 @@ export async function mergeParties(s: MergeStores, c: MergeCommand): Promise<Mer
 
   // 4. Edges and deal links move to the survivor.
   const edgeCtx: EdgeContext = { orgId: c.orgId, source: ctx.source, actor, now: c.now };
-  const loserIds = c.losers.map((l) => l.recordId);
-  const edges = await repointEdges(s.edges, edgeCtx, { object: c.object, survivorId: c.survivor.recordId, loserIds, seeds: c.seeds, activityIds: c.activityIds });
-  const deals: MergeUndo["deals"] = [];
-  if (c.object === "account") {
-    for (const companyId of loserIds) {
-      for (const dealId of await s.dealsOfCompany(c.orgId, companyId)) {
-        await s.setDealCompany(dealId, companyId, c.survivor.recordId, c.userId);
-        deals.push({ dealId, companyId });
-      }
-    }
+  const edges = await repointEdges(s.edges, edgeCtx, links);
+  for (const d of deals) {
+    const factId = await s.setDealCompany(d.dealId, d.companyId, c.survivor.recordId, { userId: c.userId, mergeId: c.mergeId });
+    if (!factId) throw new MergeError("A deal changed company. Try the merge again.");
+    d.factId = factId;
   }
 
   return {
-    version: 1, object: c.object,
+    version: 2, object: c.object,
     survivor: { recordId: c.survivor.recordId, streamId: survivorStream },
     losers: loserStreams.map((streamId, i) => ({ recordId: c.losers[i].recordId, streamId, title: from[i].title })),
     priorClaims: uniqueKeys(def, project(def, after)),
@@ -235,7 +249,7 @@ export async function mergeParties(s: MergeStores, c: MergeCommand): Promise<Mer
 }
 
 /** JSON with sorted keys, so two copies of one fold compare equal whatever order a store kept their keys in. */
-export function stableJson(value: unknown): string {
+function stableJson(value: unknown): string {
   return JSON.stringify(value, (_key, v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v));
 }
 
@@ -257,22 +271,22 @@ export async function unmergeParties(
     await s.setMergedInto(loser.streamId, null);
   }
 
-  const now = await stateOf(s, u.survivor.streamId);
-  if (!now) throw new MergeError("The surviving record is missing");
+  const current = await materialize(s.objects, u.survivor.streamId, WRITE_FOLD_CAP);
+  const now = current?.complete && current.state.lifecycle.status === "active" ? current.state : null;
   // A field the survivor had no value for gets an accepted empty value back, not no fold at all: the register
   // leaves a field the ledger never resolved as the row has it, which would keep the merged-in value there.
   // A later value from any source still fills it (a newer value beats an older empty one).
   const cleared = (fieldId: string): FieldFold => ({
     candidates: [{
       factId: `${u.survivor.streamId}@unmerge:${a.mergeId}#${fieldId}`, fieldId: fieldId as RevertedField["fieldId"], value: null,
-      sourceKind: "user", sourceRef: ctx.source.ref, observedAt: a.now, confidence: 1,
+      sourceKind: "import", sourceRef: ctx.source.ref, observedAt: 0, confidence: 1,
     }],
     pending: [], observed: [],
   });
   const kept: string[] = [];
   const fields: RevertedField[] = [];
   for (const f of u.fields) {
-    if (stableJson(now.fields[f.fieldId] ?? null) !== stableJson(f.after)) kept.push(def.byFieldId.get(f.fieldId as never)?.apiName ?? f.fieldId);
+    if (!now || stableJson(now.fields[f.fieldId] ?? null) !== stableJson(f.after)) kept.push(def.byFieldId.get(f.fieldId as never)?.apiName ?? f.fieldId);
     else fields.push({ fieldId: f.fieldId as RevertedField["fieldId"], fold: f.before ?? cleared(f.fieldId) });
   }
   if (fields.length) {
@@ -287,7 +301,10 @@ export async function unmergeParties(
     }
   }
 
-  await restoreEdges(s.edges, { orgId: a.orgId, source: ctx.source, actor, now: a.now }, u.edges);
-  for (const d of u.deals) await s.setDealCompany(d.dealId, u.survivor.recordId, d.companyId, a.userId);
+  kept.push(...await restoreEdges(s.edges, { orgId: a.orgId, source: ctx.source, actor, now: a.now }, u.edges));
+  for (const d of u.deals) {
+    const restored = await s.setDealCompany(d.dealId, u.survivor.recordId, d.companyId, { userId: a.userId, mergeId: a.mergeId, undo: true, expected: d.factId });
+    if (restored === null) kept.push(`deal:${d.dealId}`);
+  }
   return { kept };
 }

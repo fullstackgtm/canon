@@ -24,7 +24,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { callerClient, requireCaller } from "./records";
 import { isRestricted, may, type Access } from "./lib/access";
 import { dealVisible, principalAccess, requireWriteAccess } from "./permissions";
-import { crmRolesOf, dealOfStream, mayEdit, type CrmRole } from "./dealCommittee";
+import { crmRolesOf, dealOfStream, mayEdit, membersOf, type CrmRole } from "./dealCommittee";
 import { peopleOfCompany, rowsById } from "./associations";
 import { activitiesForRecord } from "./activityTargets";
 import type { DealRole } from "./lib/objects/registry";
@@ -952,6 +952,16 @@ export const resumeKeeper = internalMutation({
 });
 
 /** Save drafts the keeper wrote, onto steps still planned whose draft no person has written. */
+export async function plannedPlayStep(ctx: QueryCtx, play: Doc<"dealPlays">, stepId: Id<"dealPlaySteps">, contactId: string) {
+  const step = await ctx.db.get(stepId);
+  if (!step || step.playId !== play._id || step.state !== "planned" || step.queuedAt !== undefined) return null;
+  if (step.contactId) return step.contactId === contactId ? step : null;
+  if (!step.role || step.role === "involved") return null;
+  const deal = await dealOfStream(ctx, play.orgId, play.streamId);
+  const members = deal && await membersOf(ctx, play.orgId, deal, play.streamId);
+  return members?.find((m) => m.role === step.role)?.contactId === contactId ? step : null;
+}
+
 export const saveDrafts = internalMutation({
   args: {
     orgId: v.id("organizations"), streamId: v.string(),
@@ -965,8 +975,8 @@ export const saveDrafts = internalMutation({
     if (!play) return 0;
     let saved = 0;
     for (const d of args.drafts) {
-      const step = await ctx.db.get(d.stepId);
-      if (!step || step.playId !== play._id || step.state !== "planned" || (step.draft?.by === "user" && step.draft.contactId === d.contactId)) continue;
+      const step = await plannedPlayStep(ctx, play, d.stepId, d.contactId);
+      if (!step || (step.draft?.by === "user" && step.draft.contactId === d.contactId)) continue;
       await ctx.db.patch(step._id, { draft: { body: clip(d.body), contactId: d.contactId, ...(d.subject ? { subject: clip(d.subject, SHORT_MAX) } : {}), by: "keeper", at: Date.now(), ...(d.review ? { review: d.review } : {}) } });
       saved++;
     }
@@ -1016,19 +1026,6 @@ export const playCadence = internalQuery({
   },
 });
 
-export const recordLinkedin = internalMutation({
-  args: { orgId: v.id("organizations"), streamId: v.string(), senderAccountId: v.id("linkedinAccounts"), cadenceId: v.id("linkedinCadences"), stepId: v.id("dealPlaySteps") },
-  handler: async (ctx, args) => {
-    const play = await playOf(ctx, args.orgId, args.streamId);
-    if (!play) return null;
-    const others = (play.linkedin ?? []).filter((l) => l.senderAccountId !== args.senderAccountId);
-    await ctx.db.patch(play._id, { linkedin: [...others, { senderAccountId: args.senderAccountId, cadenceId: args.cadenceId }] });
-    const step = await ctx.db.get(args.stepId);
-    if (step && step.playId === play._id) await ctx.db.patch(step._id, { queuedAt: Date.now() });
-    return null;
-  },
-});
-
 /**
  * Hand a LinkedIn step to the caller's LinkedIn sender: the person joins the play's cadence on that sender (an
  * invite, then the step's draft as a message; someone already connected gets the message straight away). The
@@ -1061,11 +1058,10 @@ export const queueLinkedin = action({
     // Every request, a reused cadence too: the caller must own the sender or be an admin, as the audience enroll checks.
     if (!(await ctx.runQuery(internal.linkedinCadences.enrollContext, { cadenceId }))) throw new ConvexError("Not authenticated");
     const out = await ctx.runMutation(internal.linkedinCadences.insertEnrollments, {
-      cadenceId, userId: caller.userId as Id<"users">, at: Date.now(),
+      cadenceId, userId: caller.userId as Id<"users">, at: Date.now(), playStep: { streamId: args.streamId, stepId: step.id },
       candidates: [{ contactId: person.contactId, contactName: person.name, linkedinUrl: person.linkedinUrl, publicIdentifier, vars: { fullName: person.name, [PLAY_MESSAGE_VAR]: step.draft.body } }],
     });
     if (!out.inserted) throw new ConvexError(`${person.name} is already in a LinkedIn cadence, or was already queued from this play`);
-    await ctx.runMutation(internal.dealPlays.recordLinkedin, { orgId, streamId: args.streamId, senderAccountId: args.senderAccountId, cadenceId, stepId: step.id });
     return { cadenceId };
   },
 });

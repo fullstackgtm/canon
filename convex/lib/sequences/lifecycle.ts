@@ -1,6 +1,7 @@
 import { ConvexError } from "convex/values";
 import type { Doc, Id } from "../../_generated/dataModel";
 import type { MutationCtx } from "../../_generated/server";
+import { mergedAwayEntity } from "../mergedAway";
 import { getCurrentUser } from "../../lib";
 import { accessFor, roleIn } from "../../permissions";
 import { canonicalJson } from "../../../modules/kernel/integrity.ts";
@@ -141,6 +142,63 @@ async function withdrawUnreserved(ctx: MutationCtx, requestId: Id<"outboxRequest
   }
 }
 
+/** Only a single live enrollment can follow a person. Frozen sends and completed history never change recipients. */
+export async function moveEnrollment(
+  ctx: MutationCtx, orgId: Id<"organizations">, userId: Id<"users">, from: string[], to: string,
+  undo?: { id: string; pause: number; priorPause?: number; stepKey: string; state: "active" | "paused" | "pending"; details?: Record<string, unknown> },
+  survivor?: Record<string, unknown>,
+) {
+  const cannotMove = (message: string) => undo ? undefined : refuse(message);
+  const live: Doc<"sequenceEnrollments">[] = [];
+  for (const contactId of [...from, to]) for (const state of LIVE) {
+    const rows = await ctx.db.query("sequenceEnrollments").withIndex("by_orgId_and_contactId_and_state", (q) =>
+      q.eq("orgId", orgId).eq("contactId", contactId).eq("state", state)).take(2);
+    live.push(...rows);
+    if (live.length > 1) return cannotMove("These people have separate live sequences. Finish one before merging.");
+  }
+  const current = live[0];
+  if (!current || current.contactId === to || current.state === "finished") return;
+  if (undo && (current._id !== undo.id || current.state !== "paused" || current.pausedByMerge !== undo.pause || current.currentStep.stepKey !== undo.stepKey)) return;
+  if (current.currentRequestId) return cannotMove("A sequence message is in progress. Pause the enrollment before merging.");
+  const pkg = await installedModule(ctx, orgId, current.moduleId);
+  const launch = await ctx.db.get(current.launchId);
+  if (!pkg || pkg.pending || !launch || launch.orgId !== orgId || launch.moduleId !== pkg.moduleId) {
+    return cannotMove("The sequence is unavailable. Finish this enrollment before merging.");
+  }
+  const identityKey = canonicalJson([pkg.moduleId, launch.moduleSequenceKey, to]);
+  if (await ctx.db.query("sequenceEnrollments").withIndex("by_orgId_and_identityKey", (q) => q.eq("orgId", orgId).eq("identityKey", identityKey)).first()) {
+    return cannotMove("This person has already been in that sequence.");
+  }
+  const key = `${launch.moduleSequenceKey}|${to}`;
+  if (!await roleIn(ctx, { _id: current.assignedRep }, orgId)) return cannotMove("Assign this sequence to an active rep before merging.");
+  const doc = await sq1ProjectionDoc(ctx, orgId, pkg.moduleId, "enrollments", current.moduleEnrollmentKey);
+  if (!doc) return cannotMove("The sequence enrollment is missing.");
+  const revision = current.revision + 1;
+  // A different email address needs human review before the next send.
+  const state = undo && launch.state === "active" ? undo.state : "paused";
+  // Only the merge that paused this enrollment can release it. Undoing a later move
+  // restores that pause, while a human decision or a resume clears it.
+  const pausedByMerge = undo ? undo.priorPause : revision;
+  const { moduleEnrollmentKey, contactId, pausedByMerge: priorPause, state: priorState } = current;
+  const projection = { ...changedProjection(current.projection, { contact: to, state }), key };
+  const names = ["contactName", "title", "email", "linkedinUrl"];
+  const details = pick(doc.data, names);
+  const recipient = undo?.details ?? (survivor && { ...survivor, contactName: survivor.fullName });
+  if (recipient) for (const name of names) {
+    const value = recipient[name];
+    projection.fields[name] = typeof value === "string" ? value : null;
+    projection.absent = projection.absent.filter((f) => f !== name);
+    if (typeof value !== "string") projection.absent.push(name);
+  }
+  const moved = await projectSq1Lifecycle(ctx, pkg, "enrollments", key, { kind: "user", userId }, false, {
+    previousKey: moduleEnrollmentKey, projection,
+    commit: () => ctx.db.patch(current._id, { identityKey, moduleEnrollmentKey: key, contactId: to, state, projection, revision, pausedByMerge }),
+  });
+  if (moved === false) return cannotMove("Resolve the sequence enrollment before merging.");
+  return { id: current._id, pause: revision, priorPause, stepKey: current.currentStep.stepKey, state: priorState, contactId, details,
+    keptPaused: !!undo && state !== undo.state };
+}
+
 export async function applySq1Lifecycle(ctx: MutationCtx, authority: Sq1TrustedContext, command: Sq1LifecycleCommand): Promise<{ id: Id<"sequenceLaunches"> | Id<"sequenceEnrollments"> | Id<"outboxRequests">; revision: number }> {
   const bound = await context(ctx, authority), { pkg, user } = bound;
   const actor = { kind: "user" as const, userId: user._id };
@@ -181,6 +239,7 @@ export async function applySq1Lifecycle(ctx: MutationCtx, authority: Sq1TrustedC
     const row = await bound.scope.peek("enrollments", command.enrollmentKey);
     if (!row || row.version !== command.expectedProjectionVersion || row.data.sequence !== launch.moduleSequenceKey || typeof row.data.contact !== "string" || !row.data.contact.startsWith("con_")
       || !bound.admitted.has(`people::${row.data.contact}`) || typeof row.data.rep !== "string" || !integer(row.data.stepIndex, 0, launch.approvedPlan.steps.length - 1)) return refuse("The enrollment changed or its actual contact has not been admitted as this caller.");
+    if (await mergedAwayEntity(ctx, pkg.orgId, "contact", row.data.contact)) return refuse("This person was merged. Reload the enrollment.");
     const rep = ctx.db.normalizeId("users", row.data.rep), member = rep ? await ctx.db.get(rep) : null;
     if (!member || !rep || !(await roleIn(ctx, member, pkg.orgId))) return refuse("The assigned rep is not an active workspace member.");
     const identityKey = canonicalJson([pkg.moduleId, launch.moduleSequenceKey, row.data.contact]);
@@ -249,7 +308,7 @@ export async function applySq1Lifecycle(ctx: MutationCtx, authority: Sq1TrustedC
   const revision = enrollment.revision + 1;
   await withdrawUnreserved(ctx, enrollment.currentRequestId);
   const fields = { state, ...(state === "finished" ? { finishReason: "manual" } : {}) };
-  await ctx.db.patch(enrollment._id, { state, revision, currentRequestId: undefined, projection: changedProjection(enrollment.projection, fields), ...(state === "finished" ? { finishReason: "manual", finishedAt: Date.now() } : {}) });
+  await ctx.db.patch(enrollment._id, { state, revision, pausedByMerge: undefined, currentRequestId: undefined, projection: changedProjection(enrollment.projection, fields), ...(state === "finished" ? { finishReason: "manual", finishedAt: Date.now() } : {}) });
   await projectSq1Lifecycle(ctx, pkg, enrollment.projection.collection, enrollment.projection.key, actor);
   if (state === "finished") {
     const tasks = await bound.scope.view("tasks.openForEnrollment", { sequence: launch.moduleSequenceKey, contact: enrollment.contactId });

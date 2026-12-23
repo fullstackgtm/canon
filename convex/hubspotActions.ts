@@ -414,6 +414,7 @@ export const syncAll = action({
   handler: async (ctx, args): Promise<SyncCounts & { runId: Id<"integrationSyncRuns"> }> => {
     const user = await requireCaller(ctx);
     if (!can(user, "integrations.manage")) throw new ConvexError(refusal("integrations.manage"));
+    await ctx.runQuery(internal.permissions.requireUnrestrictedCaller, { what: "HubSpot sync" });
 
     return syncAllForOrg(ctx, user.orgId as Id<"organizations">, "manual", args.full === true);
   },

@@ -908,6 +908,12 @@ test("a company list preflights capacity and can replay 200 links with a bounded
   const before = db.checkpoint();
   assert.match((await write(["acc_new"])).failed[0].message, /Too many/);
   assert.deepEqual(db.checkpoint(), before);
+  // A removed link whose company merged into another is that company's too: the row adds nothing.
+  await db.patch(db.rows("associations")[199]._id, { active: false });
+  const mergedInto = await db.insert("canonEntities", { orgId: "org", entityType: "account", projectionTable: "recordAccounts", projectionId: "acc_live" });
+  await db.insert("canonEntities", { orgId: "org", entityType: "account", projectionId: ids[199], mergedInto });
+  assert.equal((await write(["acc_live"])).failed.length, 0);
+  assert.equal(db.rows("associations").filter(e => e.active).length, 199);
 });
 
 test("even a wholly failed list import protects a primary on remapping", async () => {
@@ -1203,6 +1209,24 @@ test("a merged register company matters only when seeding or explicitly requeste
   assert.match((await write(prior.id)).failed[0].message, /merged/);
   assert.equal((await write(company.id)).failed.length, 0);
   assert.deepEqual(db.rows("associations").map(e => [e.toId, e.primary]), [["acc_current", true], [company.id, false]]);
+});
+
+test("a new main company replaces the old one after its company merged into another the person is at", async () => {
+  const { db, ctx } = workspace();
+  const contactStream = await db.insert("canonEntities", { orgId: "org", entityType: "contact" });
+  const write = (row: number, op: string, target: string) => csv.writeCompanyLinks.handler(ctx, { ...scope, sources, history, rows: [
+    { row, populated: "01", contactId: person.id, streamId: contactStream, accountStreams: {}, links: [{ field: "company", op, targets: [target] }] },
+  ] });
+  await write(2, "promote", "acc_old");
+  await write(3, "add", "acc_kept");
+  const mergedInto = await db.insert("canonEntities", { orgId: "org", entityType: "account", projectionTable: "recordAccounts", projectionId: "acc_kept" });
+  await db.insert("canonEntities", { orgId: "org", entityType: "account", projectionId: "acc_old", mergedInto });
+  const main = () => db.rows("associations").filter(e => e.primary).map(e => e.toId);
+  assert.equal((await write(4, "promote", company.id)).failed.length, 0);
+  assert.deepEqual(main(), [company.id]);
+  // The link made to the survivor itself, so it stays the main one when the merge is undone.
+  assert.equal((await write(5, "promote", "acc_kept")).failed.length, 0);
+  assert.deepEqual(main(), ["acc_kept"]);
 });
 
 test("Companies validates the original streams even when register IDs have no ledger lookup", async () => {

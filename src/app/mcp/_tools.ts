@@ -57,7 +57,11 @@ owner who is a member. Money is in cents, dates are YYYY-MM-DD,
 and picklist values are option values from canon_describe_object, not labels.
 Save workflow drafts with canon_automations, then publish them when requested.
 An admin or their agent can publish; a rule acts as the publishing person. Build views and reports with canon_views and
-canon_reports.
+canon_reports. Use canon_event_agents for triggers and test runs, canon_deal_gaps
+for missing companies and people, canon_account_hierarchy for corporate families,
+and canon_field_standards for CRM column mapping and previews. Review staged rows
+with canon_tam before requesting import. Event-agent changes, staged imports and
+applying field standards follow the usual dangerous-call approval policy.
 What a record can do beyond a field update (merge duplicates, link a person to
 a company, set a deal's roles, find people or a work email) is a method:
 canon_describe_object lists an object's methods and their arguments, and

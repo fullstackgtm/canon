@@ -4,7 +4,7 @@
  * and in "From your conversations". Accepting one (callSuggestions.create) creates the record when the CRM has none
  * and links it to the deal: the company as the deal's company, a person on the deal as Involved.
  */
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { currentMemberInOrg, getCurrentUser, memberInOrg } from "./lib";
@@ -57,10 +57,14 @@ export const dealOf = internalQuery({
 export const gapDealsOf = internalQuery({
   args: { orgId: v.id("organizations"), userId: v.id("users") },
   handler: async (ctx, args) => {
+    const user = await currentMemberInOrg(ctx, args.orgId);
+    if (!user || user._id !== args.userId) return [];
+    const access = await accessFor(ctx, user);
+    if (!may(access, "deal", "edit")) throw new ConvexError("Your role cannot edit deals");
     const deals = await ctx.db.query("deals").withIndex("by_orgId_and_primaryRepId", (q) => q.eq("orgId", args.orgId).eq("primaryRepId", args.userId)).take(500);
     const out: string[] = [];
     for (const d of deals) {
-      if (d.isClosed || d.archivedAt !== undefined) continue;
+      if (d.isClosed || d.archivedAt !== undefined || !dealVisible(access, d)) continue;
       const stream = await ctx.db.query("canonEntities").withIndex("by_orgId_projectionId", (q) => q.eq("orgId", args.orgId).eq("projectionId", d._id)).first();
       if (!stream) continue;
       const person = await ctx.db.query("associations")
@@ -168,7 +172,7 @@ export const forDeal = query({
     const legacy = edges.length ? null : await ctx.db.query("dealContacts").withIndex("by_dealId", (q) => q.eq("dealId", deal._id)).first();
     const hasPeople = edges.some((e) => e.active) || Boolean(legacy);
     // Proposals were read as the owner sees the CRM: shown to them, and to roles that see every record.
-    const shows = deal.primaryRepId === user._id || !isRestricted(access);
+    const shows = deal.primaryRepId === access.userId || !isRestricted(access);
     const rows = shows ? await ctx.db.query("callSuggestions").withIndex("by_orgId_and_dealId_and_status", (q) => q.eq("orgId", user.orgId).eq("dealId", args.streamId).eq("status", "pending")).take(SHOWN_MAX) : [];
     // A conversation that says the deal is won or lost: shown while the deal is open.
     const staged = deal.isClosed ? undefined : rows.find((s) => s.kind === "stage" && s.values.stage);
@@ -177,7 +181,7 @@ export const forDeal = query({
       id: s._id, kind: s.kind as "account" | "contact", values: s.values, evidence: s.evidence ?? null, via: s.via ?? null, existing: Boolean(s.matchId),
       ...(await evidenceLink(ctx, s)),
     })));
-    return { name: deal.name, hasCompany: Boolean(deal.companyId), hasPeople, canEdit: mayEdit(user, deal), canEditStage: can(user, "deals.write"), suggestions, stage };
+    return { name: deal.name, hasCompany: Boolean(deal.companyId), hasPeople, canEdit: shows && mayEdit(user, deal) && may(access, "deal", "edit"), canEditStage: can(user, "deals.write"), suggestions, stage };
   },
 });
 
