@@ -3,7 +3,7 @@
 import { useWorkspaceMoney } from "../records/money";
 import { useEffect, useRef, useState } from "react";
 import { targetLine, type Grain, type Period, type TargetShape } from "../../../modules/kernel/pacing";
-import { AXIS, GRID, SERIES } from "./report-chart";
+import { AXIS, GRID, labelRoom, SERIES } from "./report-chart";
 
 /** The Ledger palette report-chart.tsx validated; a series keeps its colour whatever its rank. */
 export { SERIES };
@@ -65,19 +65,25 @@ export function PacingChart({ series, shape, curve, perSeries, grain, today }: {
     return () => ro.disconnect();
   }, []);
   const h = 320;
-  const pad = { l: 56, r: series.length <= 4 && w > 520 ? 96 : 16, t: 12, b: 28 };
   const days = Math.max(1, ...series.map((s) => s.period.days));
   const crowded = perSeries && series.length > 4;
   const targets = series.map((s) => (s.target !== null && (perSeries ? !crowded : s.current) ? targetLine(s.target, s.period.days, shape, curve) : null));
   const top = Math.max(100, ...series.flatMap((s) => s.line.map((v) => v ?? 0)), ...targets.flatMap((t) => t ?? [])) * 1.06;
   const ticks = ticksFor(top);
   const yMax = ticks.at(-1)!;
+  const pad = { l: labelRoom(ticks.map(money), 48) + 8, r: series.length <= 4 && w > 520 ? 96 : 16, t: 12, b: 28 };
   const x = (d: number) => pad.l + (d / Math.max(1, days - 1)) * (w - pad.l - pad.r);
   const y = (v: number) => pad.t + (1 - v / yMax) * (h - pad.t - pad.b);
   const path = (vals: readonly (number | null)[]) => vals.map((v, i) => (v === null ? "" : `${i === 0 || vals[i - 1] === null ? "M" : "L"}${x(i).toFixed(1)},${y(v).toFixed(1)}`)).join("");
   const xTicks = grain === "month" ? [0, 7, 14, 21, 28] : grain === "quarter" ? [0, 30, 61] : [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
   const xLabel = (d: number, i: number) => (grain === "month" ? `Day ${d + 1}` : grain === "quarter" ? `Month ${i + 1}` : MONTHS[i]);
   const lone = series.length > 1 && !perSeries;
+  // The hovered day's values and targets, each in a column as wide as its longest.
+  const at = hover === null ? [] : series.map((s, i) => ({
+    value: s.line[hover] == null ? "-" : money(s.line[hover]!),
+    target: targets[i] ? `/ ${money(targets[i]![Math.min(hover, targets[i]!.length - 1)])}` : "",
+  }));
+  const valueRoom = labelRoom(at.map((a) => a.value), 56), targetRoom = labelRoom(at.map((a) => a.target), 64);
 
   return (
     <figure>
@@ -104,14 +110,14 @@ export function PacingChart({ series, shape, curve, perSeries, grain, today }: {
           {hover !== null && series.map((s) => s.line[hover] != null && <circle key={`c${s.id}`} cx={x(hover)} cy={y(s.line[hover]!)} r={4} fill={s.color} stroke="var(--card)" strokeWidth={2} />)}
         </svg>
         {hover !== null && (
-          <div className="pointer-events-none absolute top-2 z-10 min-w-52 border border-border bg-popover p-2 text-xs shadow-lg" style={{ left: Math.max(0, Math.min(x(hover) + 12, w - 240)) }}>
+          <div className="pointer-events-none absolute top-2 z-10 min-w-52 border border-border bg-popover p-2 text-xs shadow-lg" style={{ left: Math.max(0, Math.min(x(hover) + 12, w - (120 + valueRoom + targetRoom))) }}>
             <div className="mb-1 text-muted-foreground">Day {hover + 1} of the {grain}</div>
             {series.map((s, i) => (
               <div key={s.id} className="flex items-center gap-2 py-0.5">
                 <span className="h-2 w-2 shrink-0" style={{ background: s.color }} />
                 <span className="flex-1 truncate text-foreground">{s.label}</span>
-                <span className="tabular-nums text-foreground">{s.line[hover] == null ? "-" : money(s.line[hover]!)}</span>
-                {targets[i] && <span className="w-16 text-right tabular-nums text-muted-foreground">/ {money(targets[i]![Math.min(hover, targets[i]!.length - 1)])}</span>}
+                <span className="shrink-0 whitespace-nowrap text-right tabular-nums text-foreground" style={{ width: valueRoom }}>{at[i].value}</span>
+                {targets.some(Boolean) && <span className="shrink-0 whitespace-nowrap text-right tabular-nums text-muted-foreground" style={{ width: targetRoom }}>{at[i].target}</span>}
               </div>
             ))}
           </div>

@@ -178,9 +178,17 @@ export function targetFor(plan: Plan, p: Period, filter: { teams?: readonly stri
   return sumOf(rows.map((r) => sumOf(months.map((m) => r[m]))));
 }
 
-/** An amount as people type it: "1200000", "$1,200,000", "1.2M", "450k". Null when it is not one. */
-export function parseAmount(text: string): number | null {
-  const m = /^\$?([\d.,]+)([kKmM]?)$/.exec(text.replace(/\s/g, ""));
+/** What may stand before an amount in `currency` (a three-letter code), as a pattern: "$", the code, or a sign money in it shows with ("€", "CA$", "kr"). */
+function currencyPrefix(currency: string): string {
+  const shown = (currencyDisplay: "symbol" | "narrowSymbol") => new Intl.NumberFormat("en-US", { style: "currency", currency, currencyDisplay })
+    .formatToParts(0).find((p) => p.type === "currency")?.value;
+  const all = new Set(["$", currency, shown("symbol") ?? "$", shown("narrowSymbol") ?? "$"]);
+  return `(?:${[...all].map((p) => p.replace(/[.$]/g, "\\$&").replace(/\s+/g, "\\s*")).join("|")})`;
+}
+
+/** An amount as people type it: "1200000", "$1,200,000", "1.2M", "450k", or after the workspace's own prefix ("CHF 1.2M"). Null when it is not one. */
+export function parseAmount(text: string, currency = "USD"): number | null {
+  const m = new RegExp(`^${currencyPrefix(currency)}?([\\d.,]+)([km]?)$`, "i").exec(text.replace(/\s/g, ""));
   if (!m) return null;
   const n = Number(m[1].replace(/,/g, "")) * (m[2].toLowerCase() === "m" ? 1e6 : m[2].toLowerCase() === "k" ? 1e3 : 1);
   return Number.isFinite(n) ? Math.round(n) : null;
@@ -189,28 +197,35 @@ export function parseAmount(text: string): number | null {
 /**
  * Bottom-up numbers pasted from a spreadsheet: one row per rep or team, its name first and its amount last
  * ("Maya Chen<TAB>$1,200,000" or "Enterprise, 2.4M"), or a rep's four quarters (and an optional total) after the name. Names match case-insensitively, on the full name or a unique
- * first name. Returns the amounts by id and the rows it could not place.
+ * first name. A name may end like a currency ("Sales EUR 2M"), so the whole text before the number is tried first, and a line that starts with a longer name, here or in `others` (the teams, when reading reps), is left for it. Returns the amounts by id and the rows it could not place.
  */
-export function parseTargets(text: string, named: readonly { id: string; name: string }[]): { amounts: Record<string, number>; quarters: Record<string, number[]>; unmatched: string[] } {
+export function parseTargets(text: string, named: readonly { id: string; name: string }[], currency = "USD", others: readonly { name: string }[] = []): { amounts: Record<string, number>; quarters: Record<string, number[]>; unmatched: string[] } {
   const amounts: Record<string, number> = {};
   const quarters: Record<string, number[]> = {};
   const unmatched: string[] = [];
+  const prefixed = new RegExp(`^(.+?)[\\s,;:]+(${currencyPrefix(currency)}\\s*\\d[\\d.,]*\\s*[km]?)$`, "i");
+  const find = (text: string) => {
+    const name = text.toLowerCase();
+    const full = named.filter((n) => n.name.toLowerCase() === name);
+    const first = named.filter((n) => n.name.toLowerCase().split(" ")[0] === name);
+    return full.length === 1 ? full[0] : first.length === 1 ? first[0] : null;
+  };
   for (const line of text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
     // A spreadsheet row: the first cell names it and its last number is the amount (a Total column). Typed text:
     // a name, then an amount.
     const cells = line.split("\t").map((c) => c.trim()).filter(Boolean);
-    const pair = cells.length > 1 ? [cells[0], [...cells].reverse().find((c) => /\d/.test(c)) ?? ""]
-      : /^(.+?)\s*[,;:]?\s*(\$?\s*\d[\d.,]*\s*[kKmM]?)$/.exec(line)?.slice(1, 3) ?? ["", ""];
-    const amount = parseAmount(pair[1]);
-    if (!pair[0] || amount === null) { unmatched.push(line); continue; }
-    const name = pair[0].toLowerCase();
-    const full = named.filter((n) => n.name.toLowerCase() === name);
-    const first = named.filter((n) => n.name.toLowerCase().split(" ")[0] === name);
-    const hit = full.length === 1 ? full[0] : first.length === 1 ? first[0] : null;
-    if (!hit) { unmatched.push(line); continue; }
+    const pairs = cells.length > 1 ? [[cells[0], [...cells].reverse().find((c) => /\d/.test(c)) ?? ""]]
+      : [/^(.+?)\s*[,;:]?\s*(\$?\s*\d[\d.,]*\s*[kKmM]?)$/, prefixed].flatMap((re) => { const m = re.exec(line); return m ? [[m[1], m[2]]] : []; });
+    // A longer name that starts the line is the one meant ("Sales CHF", not a rep called Sales).
+    const longer = (name: string, hit: { name: string }) => [...named, ...others].some((o) => o !== hit && o.name.length > name.length
+      && line.toLowerCase().startsWith(o.name.toLowerCase()) && !/^(?:[\p{L}\d]|[.,]\d)/u.test(line.slice(o.name.length)));
+    const pair = pairs.find(([name]) => { const hit = find(name); return hit && !longer(name, hit); });
+    const hit = pair && find(pair[0]);
+    const amount = pair ? parseAmount(pair[1], currency) : null;
+    if (!hit || amount === null) { unmatched.push(line); continue; }
     amounts[hit.id] = amount;
     // Four or five amounts after the name are Q1 to Q4 (and a total): the rep's quarters, summing to their year.
-    const nums = cells.slice(1).map(parseAmount);
+    const nums = cells.slice(1).map((c) => parseAmount(c, currency));
     if ((nums.length === 4 || nums.length === 5) && nums.every((n) => n !== null)) {
       quarters[hit.id] = (nums as number[]).slice(0, 4);
       amounts[hit.id] = sumOf(quarters[hit.id]);

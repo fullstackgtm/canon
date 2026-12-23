@@ -8,6 +8,7 @@ import { accessFor, requireWriteAccess } from "./permissions";
 import { sha256 } from "./lib/modules/shares";
 import { viewAccessible } from "./lib/reports/viewAccess";
 import { present } from "./lib/reports/present";
+import { currencyCode } from "../modules/kernel/text";
 
 const visibility = v.union(v.literal("workspace"), v.literal("public"));
 const snapshot = { title: v.string(), headers: v.array(v.string()), rows: v.array(v.array(v.string())), total: v.array(v.string()), truncated: v.boolean() };
@@ -29,7 +30,7 @@ export const buildContext = internalQuery({
   handler: async (ctx, a) => {
     const { report, view } = await context(ctx, a.reportId, a.viewId);
     const org = await ctx.db.get(report.orgId);
-    return { report, version: view?.version ?? 0, currency: org?.defaultCurrency || "USD" };
+    return { report, version: view?.version ?? 0, currency: currencyCode(org?.defaultCurrency) };
   },
 });
 export const publish = internalMutation({

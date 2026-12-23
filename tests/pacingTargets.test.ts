@@ -81,6 +81,13 @@ test("targets: pasted bottom-up rows match by full or first name", () => {
   const { amounts, quarters, unmatched } = parseTargets("Maya Chen\t$300,000\t$1,200,000\nsam, 1.5M\nNobody 5k\nheader row", named);
   assert.deepEqual(amounts, { maya: 1_200_000, sam: 1_500_000 });
   assert.deepEqual(unmatched, ["Nobody 5k", "header row"]);
+  // The workspace's own prefix reads as the same amount; a name that ends in a currency code stays whole.
+  const chf = parseTargets("Maya Chen\tCHF\u00a01,200,000\nsam, CHF 1.5M\nSales CHF 2M", [...named, { id: "sales", name: "Sales CHF" }], "CHF");
+  assert.deepEqual(chf, { amounts: { maya: 1_200_000, sam: 1_500_000, sales: 2_000_000 }, quarters: {}, unmatched: [] });
+  // Reps are read before teams: a rep called Sales does not take the team's row.
+  assert.deepEqual(parseTargets("Sales CHF 2M", [{ id: "rep", name: "Sales Smith" }], "CHF", [{ name: "Sales CHF" }]), { amounts: {}, quarters: {}, unmatched: ["Sales CHF 2M"] });
+  assert.deepEqual(parseTargets("Sales CA$ 2M", [{ id: "rep", name: "Sales Smith" }], "CAD", [{ name: "Sales CA$" }]).amounts, {});
+  assert.deepEqual(parseTargets("sam CA$5k", named, "CAD").amounts, { sam: 5_000 });
   // Quarterly columns (and a total) set the rep's quarters; the plan's months follow them.
   const q = parseTargets("Maya Chen\t100k\t200k\t300k\t400k\t1M", named);
   assert.deepEqual(q.quarters, { maya: [100_000, 200_000, 300_000, 400_000] });

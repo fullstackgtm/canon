@@ -200,6 +200,7 @@ function Bars({ p, shape, onPick }: { p: Presented; shape: Shape; onPick?: Chart
   const totals = shape.categories.map((_, i) => shape.series.reduce((s, x) => s + Math.max(0, x.values[i] ?? 0), 0));
   const max = niceMax(Math.max(0, ...totals));
   const { labels } = useContext(LookCtx);
+  const room = labelRoom(totals.map((t) => p.formatCompact(0, t)), 64);
   return (
     <div ref={box} className="relative flex flex-col" onPointerLeave={clear}>
       <Legend series={shape.series} shape="rect" split={p.keyLabels.length > 1 && p.additive} />
@@ -233,7 +234,7 @@ function Bars({ p, shape, onPick }: { p: Presented; shape: Shape; onPick?: Chart
                     );
                   })}
                 </div>
-                {labels !== false && <span className="w-16 shrink-0 text-foreground">{p.formatCompact(0, totals[i])}</span>}
+                {labels !== false && <span className="shrink-0 text-foreground" style={{ width: room }}>{p.formatCompact(0, totals[i])}</span>}
               </div>
             </div>
           );
@@ -243,6 +244,9 @@ function Bars({ p, shape, onPick }: { p: Presented; shape: Shape; onPick?: Chart
     </div>
   );
 }
+
+/** Room for the widest of a chart's value labels (11 or 12px), at least `min`: "CHF 1.25M" needs more than "$1.25M". */
+export const labelRoom = (labels: readonly string[], min: number) => Math.max(min, ...labels.map((l) => l.length * 7.5));
 
 const H = 240;
 const PAD = { l: 52, r: 16, t: 12, b: 28 };
@@ -256,14 +260,15 @@ function Lines({ p, shape, onPick }: { p: Presented; shape: Shape; onPick?: Char
   const n = shape.categories.length;
   const ticks = ticksFor(Math.max(0, ...shape.series.flatMap((s) => s.values.map((v) => v ?? 0))), p.whole);
   const max = ticks.at(-1)!;
-  const x = (i: number) => PAD.l + (n <= 1 ? (W - PAD.l - PAD.r) / 2 : (i * (W - PAD.l - PAD.r)) / (n - 1));
+  const L = labelRoom(ticks.map((t) => p.formatCompact(0, t)), PAD.l - 8) + 8;
+  const x = (i: number) => L + (n <= 1 ? (W - L - PAD.r) / 2 : (i * (W - L - PAD.r)) / (n - 1));
   const y = (v: number) => PAD.t + (1 - v / max) * (H - PAD.t - PAD.b);
   const every = Math.max(1, Math.ceil(n / Math.max(2, Math.floor(W / 90))));
   // The bucket under the pointer, read from the event itself, so a tap with no hover first still lands on one.
   const indexAt = (e: React.MouseEvent<SVGRectElement>) => {
     const r = e.currentTarget.ownerSVGElement!.getBoundingClientRect();
     const px = ((e.clientX - r.left) / r.width) * W;
-    return Math.max(0, Math.min(n - 1, Math.round(n <= 1 ? 0 : ((px - PAD.l) / (W - PAD.l - PAD.r)) * (n - 1))));
+    return Math.max(0, Math.min(n - 1, Math.round(n <= 1 ? 0 : ((px - L) / (W - L - PAD.r)) * (n - 1))));
   };
   const move = (e: React.PointerEvent<SVGRectElement>) => {
     const i = indexAt(e);
@@ -277,8 +282,8 @@ function Lines({ p, shape, onPick }: { p: Presented; shape: Shape; onPick?: Char
       <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} className="block max-w-full" role="img" aria-label={`${p.measureLabels[0]} by ${p.keyLabels[0]}`}>
         {ticks.map((t) => (
           <g key={t}>
-            {(grid || t === 0) && <line x1={PAD.l} x2={W - PAD.r} y1={y(t)} y2={y(t)} stroke={GRID} strokeWidth={1} />}
-            <text x={PAD.l - 8} y={y(t)} dy="0.32em" textAnchor="end" fontSize={11} fill={AXIS}>{p.formatCompact(0, t)}</text>
+            {(grid || t === 0) && <line x1={L} x2={W - PAD.r} y1={y(t)} y2={y(t)} stroke={GRID} strokeWidth={1} />}
+            <text x={L - 8} y={y(t)} dy="0.32em" textAnchor="end" fontSize={11} fill={AXIS}>{p.formatCompact(0, t)}</text>
           </g>
         ))}
         {shape.categories.map((c, i) => (i % every === 0 || i === n - 1 ? <text key={i} x={x(i)} y={H - 8} textAnchor={n > 1 && i === 0 ? "start" : n > 1 && i === n - 1 ? "end" : "middle"} fontSize={11} fill={AXIS}>{c.replace(/^Week of /, "")}</text> : null))}
@@ -293,7 +298,7 @@ function Lines({ p, shape, onPick }: { p: Presented; shape: Shape; onPick?: Char
             </g>
           );
         })}
-        <rect x={PAD.l} y={PAD.t} width={W - PAD.l - PAD.r} height={H - PAD.t - PAD.b} fill="transparent" className={onPick ? "cursor-pointer" : undefined} onPointerMove={move} onPointerLeave={() => { setHover(null); clear(); }}
+        <rect x={L} y={PAD.t} width={W - L - PAD.r} height={H - PAD.t - PAD.b} fill="transparent" className={onPick ? "cursor-pointer" : undefined} onPointerMove={move} onPointerLeave={() => { setHover(null); clear(); }}
           onClick={onPick ? (e) => onPick({ x: shape.keys[indexAt(e)], series: "" }) : undefined} />
       </svg>
       </div>
@@ -379,10 +384,8 @@ function Cartesian({ p, shape, stacked, onPick }: { p: Presented; shape: Shape; 
   const CH = height ?? CHART_H;
   const { ref, width: W0 } = useWidth(640);
   const right = shape.series.some((x) => x.axis === "right");
-  const W = W0, PADR = right ? 56 : CPAD.r;
+  const W = W0;
   const n = shape.categories.length;
-  const band = (W - CPAD.l - PADR) / Math.max(1, n);
-  const cx = (i: number) => CPAD.l + band * (i + 0.5);
   const side = (axis: "left" | "right") => shape.series.filter((x) => (x.axis ?? "left") === axis);
   // An axis's top: the tallest column stack (or column), line or area stack on it.
   const topOf = (axis: "left" | "right") => {
@@ -395,6 +398,10 @@ function Cartesian({ p, shape, stacked, onPick }: { p: Presented; shape: Shape; 
   const leftTicks = axisTicks(topOf("left"), p.whole), rightTicks = right ? axisTicks(topOf("right"), false) : [];
   const yOf = (axis: "left" | "right") => { const max = (axis === "left" ? leftTicks : rightTicks).at(-1) || 1; return (v: number) => CPAD.t + (1 - v / max) * (CH - CPAD.t - CPAD.b); };
   const fmtAxis = (axis: "left" | "right", v: number) => { const s0 = side(axis)[0]; return p.formatCompact(s0?.measure ?? 0, v); };
+  const room = (axis: "left" | "right", ticks: number[]) => labelRoom(ticks.map((t) => fmtAxis(axis, t)), CPAD.l - 8) + 8;
+  const L = room("left", leftTicks), PADR = right ? room("right", rightTicks) : CPAD.r;
+  const band = (W - L - PADR) / Math.max(1, n);
+  const cx = (i: number) => L + band * (i + 0.5);
   const bars = shape.series.filter((x) => x.type === "bar");
   const barW = Math.min(maxBar ?? Infinity, stacked || bars.length < 2 ? band * 0.6 : (band * 0.8) / bars.length);
   const every = Math.max(1, Math.ceil(n / Math.max(2, Math.floor(W / 80))));
@@ -422,8 +429,8 @@ function Cartesian({ p, shape, stacked, onPick }: { p: Presented; shape: Shape; 
         <svg viewBox={`0 0 ${W} ${CH}`} width={W} height={CH} className="block max-w-full" role="img" aria-label={`${shape.series.map((x) => x.label).join(", ")} by ${p.keyLabels[0]}`} onPointerLeave={clear}>
           {leftTicks.map((t) => (
             <g key={`l${t}`}>
-              {(grid || t === 0) && <line x1={CPAD.l} x2={W - PADR} y1={yOf("left")(t)} y2={yOf("left")(t)} stroke={GRID} strokeWidth={1} />}
-              <text x={CPAD.l - 8} y={yOf("left")(t)} dy="0.32em" textAnchor="end" fontSize={11} fill={AXIS}>{fmtAxis("left", t)}</text>
+              {(grid || t === 0) && <line x1={L} x2={W - PADR} y1={yOf("left")(t)} y2={yOf("left")(t)} stroke={GRID} strokeWidth={1} />}
+              <text x={L - 8} y={yOf("left")(t)} dy="0.32em" textAnchor="end" fontSize={11} fill={AXIS}>{fmtAxis("left", t)}</text>
             </g>
           ))}
           {rightTicks.map((t) => <text key={`r${t}`} x={W - PADR + 8} y={yOf("right")(t)} dy="0.32em" textAnchor="start" fontSize={11} fill={AXIS} data-axis="right">{fmtAxis("right", t)}</text>)}
@@ -508,9 +515,10 @@ export function WaterfallChart({ w, format, compact, onPick, label }: {
   const lo = ticks[0], hi = ticks.at(-1)!;
   const y = (v: number) => WPAD.t + (1 - (v - lo) / (hi - lo || 1)) * (CH - WPAD.t - WPAD.b);
   const n = w.bars.length;
-  const band = (W - WPAD.l - WPAD.r) / Math.max(1, n);
+  const L = labelRoom(ticks.map(compact), WPAD.l - 8) + 8;
+  const band = (W - L - WPAD.r) / Math.max(1, n);
   const barW = Math.min(64, band * 0.62);
-  const cx = (i: number) => WPAD.l + band * (i + 0.5);
+  const cx = (i: number) => L + band * (i + 0.5);
   const chars = Math.max(4, Math.floor(band / 6.2));
   const signed = (b: WaterfallBar) => (b.kind === "total" ? compact(b.value) : `${b.value > 0 ? "+" : "−"}${compact(Math.abs(b.value))}`);
   const color = (b: WaterfallBar) => WF[b.kind];
@@ -520,8 +528,8 @@ export function WaterfallChart({ w, format, compact, onPick, label }: {
         <svg viewBox={`0 0 ${W} ${CH}`} width={W} height={CH} className="block max-w-full" role="img" aria-label={label} data-chart="waterfall">
           {ticks.map((t) => (
             <g key={t}>
-              <line x1={WPAD.l} x2={W - WPAD.r} y1={y(t)} y2={y(t)} stroke={GRID} strokeWidth={t === 0 ? 1.5 : 1} />
-              <text x={WPAD.l - 8} y={y(t)} dy="0.32em" textAnchor="end" fontSize={11} fill={AXIS}>{compact(t)}</text>
+              <line x1={L} x2={W - WPAD.r} y1={y(t)} y2={y(t)} stroke={GRID} strokeWidth={t === 0 ? 1.5 : 1} />
+              <text x={L - 8} y={y(t)} dy="0.32em" textAnchor="end" fontSize={11} fill={AXIS}>{compact(t)}</text>
             </g>
           ))}
           {w.bars.slice(0, -1).map((b, i) => (

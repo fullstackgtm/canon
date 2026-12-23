@@ -66,6 +66,7 @@ function render(available: boolean, mailboxGrants = false, role = "admin", email
     "./workspace-form": { fiscalYearLabel: () => "FY26", fiscalQuarterLabel: () => "Q4" },
     "@/components/reports/pacing-chart": {},
     "../../../../modules/kernel/pacing": {},
+    "../../../../modules/kernel/text": {},
     "../../../../modules/kernel/outbound": { OUTBOX_STATES: [] },
   };
   stubs["@/lib/use-optional-query"] = { useOptionalQuery: (stubs["convex/react"] as { useQuery: unknown }).useQuery };
