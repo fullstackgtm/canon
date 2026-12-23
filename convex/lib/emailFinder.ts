@@ -50,6 +50,30 @@ export function emailGuesses(fullName: string, domain: string, known?: string) {
   return patterns.map((pattern) => ({ pattern, email: `${local[pattern]}@${host}` }));
 }
 
+export async function verifyAddress(opts: {
+  token: string; meta: TregMeta; baseUrl?: string; fetchImpl?: typeof fetch; timeoutMs: number;
+  beforeCall?: (step: EmailStep, email?: string) => Promise<void>;
+  receipt: (endpoint: string, receipt: TregReceipt) => Promise<void>;
+}, email: string, catchAll: boolean): Promise<VerifiedEmail & { pending?: boolean }> {
+  if (!paidCallsAllowed()) return { email: null, emailStatus: "not_checked", provider: "treg:millionverifier" };
+  const endpoint = catchAll ? "bounceban.people.email.verify" : "millionverifier.people.email.verify";
+  await opts.beforeCall?.("verify", email);
+  const res = await tregCall({ ...opts, endpoint, query: catchAll ? { email } : { email, timeout: "5" }, timeoutMs: opts.timeoutMs, maxCostUsd: catchAll ? CATCH_ALL_COST_USD : VERIFY_COST_USD, onResponse: (r) => opts.receipt(endpoint, r) });
+  if (res.status !== 200) throw new Error("Email verification unavailable.");
+  const body = res.body as { result?: string; status?: string; is_accept_all?: boolean };
+  let emailStatus: VerifiedEmail["emailStatus"] = "not_checked";
+  if (catchAll) {
+    if (body?.status === "success") {
+      if (body.result === "deliverable") emailStatus = "valid";
+      else if (body.result === "undeliverable") emailStatus = "invalid";
+      else if (body.result === "catch_all" || (body.result === "risky" && body.is_accept_all === true)) emailStatus = "catch_all";
+    }
+  } else if (body?.result === "catch_all" || body?.is_accept_all === true) emailStatus = "catch_all";
+  else if (body?.result === "ok") emailStatus = "valid";
+  else if (body?.result === "invalid" || body?.result === "disposable") emailStatus = "invalid";
+  return { ...(catchAll && body?.status === "verifying" ? { pending: true } : {}), email: emailStatus === "valid" ? email : null, emailStatus, provider: catchAll ? "treg:bounceban" : "treg:millionverifier", ...(res.callId ? { callId: res.callId } : {}) };
+}
+
 /**
  * Both on-demand email and company people use this waterfall:
  * 1. a domain with a learned pattern verifies that one guess (cheaper than any finder);
@@ -76,24 +100,19 @@ export async function findVerifiedWorkEmail(opts: {
     return Math.min(20_000, remaining);
   };
   let pending = false;
-  const verifyWith = async (email: string, catchAll: boolean): Promise<VerifiedEmail> => {
-    const endpoint = catchAll ? "bounceban.people.email.verify" : "millionverifier.people.email.verify";
-    await opts.beforeCall?.("verify", email);
-    const res = await tregCall({ ...opts, endpoint, query: catchAll ? { email } : { email, timeout: "5" }, timeoutMs: timeout(), maxCostUsd: catchAll ? CATCH_ALL_COST_USD : VERIFY_COST_USD, onResponse: (r) => opts.receipt(endpoint, r) });
-    if (res.status !== 200) throw new Error("Email verification unavailable.");
-    const body = res.body as { result?: string; status?: string; is_accept_all?: boolean };
-    if (catchAll && body.status === "verifying") pending = true;
-    const valid = catchAll ? body.status === "success" && body.result === "deliverable" : body.result === "ok";
-    return { email: valid ? email : null, emailStatus: valid ? "valid" : body.result === "catch_all" || body.is_accept_all || (catchAll && body.status === "verifying") ? "catch_all" : "invalid", provider: catchAll ? "treg:bounceban" : "treg:millionverifier", ...(res.callId ? { callId: res.callId } : {}) };
-  };
   // Each address is verified at most once per lookup: a finder that returns the guess already checked reuses its verdict.
   const verdicts = new Map<string, VerifiedEmail>();
   let catchAll = false;
   const check = async (email: string, knownCatchAll = false): Promise<VerifiedEmail> => {
     const prior = verdicts.get(email);
     if (prior) return prior;
-    let result: VerifiedEmail = knownCatchAll ? { email: null, emailStatus: "catch_all", provider: "treg:hunter" } : await verifyWith(email, false);
-    if (result.emailStatus === "catch_all") { catchAll = true; result = await verifyWith(email, true); }
+    let result: VerifiedEmail = knownCatchAll ? { email: null, emailStatus: "catch_all", provider: "treg:hunter" } : await verifyAddress({ ...opts, timeoutMs: timeout() }, email, false);
+    if (result.emailStatus === "catch_all") {
+      catchAll = true;
+      const resolved = await verifyAddress({ ...opts, timeoutMs: timeout() }, email, true);
+      pending ||= !!resolved.pending;
+      result = resolved;
+    }
     verdicts.set(email, result);
     return result;
   };

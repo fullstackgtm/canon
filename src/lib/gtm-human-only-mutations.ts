@@ -4,6 +4,7 @@
  * Legacy registry entries do not establish hosted coverage.
  */
 export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
+  "api.sequenceVariables.verifyEmail": "a person approves the cost of checking imported addresses in launch review",
   "api.cliAuth.changeAccess": "only the person who paired an agent can change its access",
   "api.cliAuth.createToken": "only a person can grant a new credential",
   "api.agents.setOwner": "the owner can change the agent and pays for its turns, so only a person transfers control",

@@ -1,3 +1,5 @@
+import { chargeHeldCredits } from "./credits";
+import { CREDIT_RATES, MICRO } from "./lib/creditPacks";
 /**
  * The object layer's Convex API (docs/cp0-object-layer.md) for the objects
  * the ledger serves so far: lead, task, note, call, meeting, offering and product. Every save goes
@@ -44,7 +46,7 @@ import { listFilter } from "../modules/kernel/reportValidators";
 import { fromStored, toStored } from "./lib/objects/validators";
 import { checkRecordEditIn, orgOwnership, partyStores, partySyncHasBudget, registerStream, saveDealLifecycle, saveRecordEditIn, saveRecordLifecycleIn, survivorOf } from "./canon";
 import { findRecordStream, lookupDenied, isLedgerEditField, isRegisterKept, isStandardEditField, ledgerEditValues, ledgerOwnerRow, standing, type RecordPatch, type RegisterRead } from "./lib/canon/partyLedger";
-import { ID } from "./lib/canon/identity";
+import { ID, normalizeEmail } from "./lib/canon/identity";
 import { mergedAway, mergedAwayEntity, mergedAwayMessage } from "./lib/mergedAway";
 import { markOnboardingStep } from "./onboarding";
 import { createDealAsUser, saveDealEdit } from "./deals";
@@ -2647,5 +2649,37 @@ export const wakeHeldWrites = internalMutation({
     await ctx.db.insert("partyMirrorDrains", { orgId, scheduledAt: Date.now() });
     await ctx.scheduler.runAfter(0, internal.canon.drainPartyMirror, { orgId });
     return null;
+  },
+});
+
+/** An import must not acquire a different person's identity through an email alias. */
+export async function verificationIdentityMatches(ctx: QueryCtx, orgId: Id<"organizations">, contactId: string, email: string) {
+  const owner = await ctx.db.query("canonExternalIds").withIndex("by_orgId_provider_externalId", q =>
+    q.eq("orgId", orgId).eq("provider", ID.email).eq("externalId", normalizeEmail(email))).first();
+  return !owner || owner.entityId === await registerStreamOf(ctx, orgId, "contact", contactId);
+}
+
+// Version zero promotes a register-only import. A status without its matching address must never land.
+export const saveVerifiedAddress = internalMutation({
+  args: {
+    orgId: v.id("organizations"), contactId: v.string(), row: registerRead, email: v.string(), previous: v.union(v.null(), v.string()),
+    expectedVersion: v.number(), status: v.union(v.literal("valid"), v.literal("invalid"), v.literal("catch_all")),
+    found: v.object({ provider: v.string(), callId: v.id("providerCalls") }), holdRef: v.string(),
+  },
+  handler: async (ctx, a) => {
+    const user = await requireUser(ctx);
+    if (!await verificationIdentityMatches(ctx, user.orgId, a.contactId, a.email)) throw new ConvexError("Contact identity changed. No credit charged.");
+    const held = await ctx.db.query("creditLedger").withIndex("by_ref", q => q.eq("ref", a.holdRef)).unique();
+    if (user.orgId !== a.orgId || !held?.pending || held.orgId !== a.orgId) throw new ConvexError("Email verification expired.");
+    const access = await requireWriteAccess(ctx, user);
+    const result = await writeParty(ctx, { orgId: user.orgId, userId: user._id, access, personal: true }, "contact", {
+      object: "contact", id: a.contactId, values: { emailStatus: a.status }, expectedVersion: a.expectedVersion, idempotencyKey: a.holdRef,
+    }, new Set(), { row: a.row, found: a.found, handedOver: true, expect: { email: a.email, emailStatus: a.previous } }, true);
+    const saved = result.status === "applied" && await view(ctx, user.orgId, result.streamId as Id<"canonEntities">, GET_FOLD_CAP, new Map(), true);
+    if (!saved || !saved.complete || typeof saved.values.email !== "string" || saved.values.email.trim() !== a.email.trim() || saved.values.emailStatus !== a.status) {
+      throw new ConvexError("Contact changed or verification could not be saved. No credit charged.");
+    }
+    await chargeHeldCredits(ctx, { holdRef: a.holdRef, ref: `verified:${held._id}`, amountMicro: CREDIT_RATES.emailVerification * MICRO,
+      note: "Sequence email verification", releaseRemainder: true });
   },
 });

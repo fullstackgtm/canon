@@ -105,7 +105,9 @@ const SEED_ENTRY_POINTS: Record<string, string[]> = {
   "internal.objects.lifecycleFor": ["convex/records.ts"],
   // A job transfer reads both complete contact rows with clientFor before either can be promoted.
   "internal.objects.transferJobProfile": ["convex/lib/researchEnrich.ts"],
-  "registerRowOf(": ["convex/lib/researchEnrich.ts", "convex/objects.ts", "convex/records.ts"],
+  // A sequence checks access with callerClient, then reads the whole row with clientFor before saving.
+  "internal.objects.saveVerifiedAddress": ["convex/sequenceVariables.ts"],
+  "registerRowOf(": ["convex/lib/researchEnrich.ts", "convex/objects.ts", "convex/records.ts", "convex/sequenceVariables.ts"],
   "registerReadOf(": ["convex/records.ts"],
   // A merge's unworked rows (partyOf): clientFor, for rows the caller's client listed.
   "internal.recordMerges.apply": ["convex/recordMerges.ts"],

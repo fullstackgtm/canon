@@ -1014,7 +1014,7 @@ export type FindEmailOutcome =
  * of `fields`, or the person was archived or merged on the ledger since the register row was read, since the write
  * would refuse it after the provider charged. The write's own refusal stays as the backstop for a race.
  */
-async function lookupPreflight(ctx: ActionCtx, contact: { id: string; stream?: string }, fields: string[], principal?: LookupPrincipal) {
+export async function lookupPreflight(ctx: ActionCtx, contact: { id: string; stream?: string }, fields: string[], principal?: LookupPrincipal) {
   const live = await ctx.runQuery(internal.objects.lookupTarget, { id: contact.id, ...(contact.stream ? { stream: contact.stream } : {}), fields, ...(principal ? { principal } : {}) });
   if (live.status === "unreadable") throw new ConvexError("This person's history is too long to check before a lookup; nothing was looked up.");
   if (live.status !== "active") throw new ConvexError(`This person was ${live.status === "deleted" ? "archived" : live.status}; nothing was looked up.`);

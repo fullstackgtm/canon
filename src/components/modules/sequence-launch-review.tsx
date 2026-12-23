@@ -1,8 +1,9 @@
 "use client";
 
 import { useViewerSession } from "@/components/shell/viewer-session";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { SequencePreflight } from "../../../convex/lib/sequences/preflight";
+import { CREDIT_RATES } from "../../../convex/lib/creditPacks";
 import { api } from "../../../convex/_generated/api";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { getErrorMessage } from "@/lib/utils";
@@ -12,6 +13,9 @@ export function SequenceLaunchReview({ module, docKey: sequenceKey, onClose, onA
   const session = useViewerSession();
   const [review, setReview] = useState<SequencePreflight | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
+  const stop = useRef(false);
+  const [progress, setProgress] = useState("");
+  const [summary, setSummary] = useState("");
   useEffect(() => {
     let live = true;
     void session.run(
@@ -19,8 +23,30 @@ export function SequenceLaunchReview({ module, docKey: sequenceKey, onClose, onA
       (result) => { if (live) setReview(result); },
       (cause) => { if (live) setError(getErrorMessage(cause)); },
     );
-    return () => { live = false; };
+    return () => { stop.current = true; live = false; };
   }, [session, module, sequenceKey]);
+  async function verify() {
+    if (!review || busy || !session.isActive()) return;
+    const targets = review.unchecked;
+    stop.current = false;
+    setBusy(true); setError(null); setSummary("");
+    let completed = 0, syncing = 0;
+    try {
+      await session.run(async client => {
+        for (const [index, target] of targets.entries()) {
+          if (stop.current || !session.isActive()) break;
+          setProgress(`Checking ${index + 1} of ${targets.length}`);
+          const result = await client.action(api.sequenceVariables.verifyEmail, { module, key: sequenceKey, ...target });
+          if (result === "saved_syncing") syncing++;
+          if (result !== "pending" && result !== "changed") completed++;
+        }
+      }, () => {}, cause => { setError(getErrorMessage(cause)); });
+      await session.run(client => client.action(api.sequenceVariables.review, { module, key: sequenceKey }), result => {
+        setReview(result);
+        setSummary(`${completed} of ${targets.length} checks completed. ${syncing ? "Some saved checks are still syncing. Reopen review shortly." : `${result.unchecked.length} still unchecked.`}`);
+      }, cause => { setError(getErrorMessage(cause)); });
+    } finally { setProgress(""); setBusy(false); }
+  }
   async function run(exclude?: SequencePreflight["failures"][number]) {
     if (busy || !session.isActive()) return;
     setBusy(true); setError(null);
@@ -45,6 +71,12 @@ export function SequenceLaunchReview({ module, docKey: sequenceKey, onClose, onA
     <p className="text-sm text-muted-foreground">Review the values recipients will see before approving this sequence. Only emails with Canon status valid can receive email steps.</p>
     {!review ? <p>Checking recipients...</p> : <>
       <p className="text-sm">{review.recipients} recipients. Samples for the first {review.samples.length} recipients, across every active template and selected sender.</p>
+      {summary && <p role="status">{summary}</p>}
+      {!!review.unchecked?.length && <section className="space-y-2 border border-border p-3 text-sm">
+        <p>Check {review.unchecked.length} unchecked {review.unchecked.length === 1 ? "address" : "addresses"} at {CREDIT_RATES.emailVerification} credit per completed check, including invalid and catch-all results. Pending or failed checks are free. Only valid addresses can receive email.</p>
+        {progress ? <><p role="status">{progress}</p><button className={button} onClick={() => { stop.current = true; }}>Stop after this check</button></>
+          : <button className={button} disabled={busy} onClick={() => void verify()}>Verify emails · up to {review.unchecked.length * CREDIT_RATES.emailVerification} {review.unchecked.length === 1 ? "credit" : "credits"}</button>}
+      </section>}
       <div className="space-y-3" data-testid="sequence-variable-samples">{review.samples.map((sample) => <section key={sample.key} className="border border-border p-3">
         <h3 className="font-medium">{sample.name}</h3>
         {sample.messages.map((message, i) => <div key={i} className="mt-2 space-y-2 text-sm">
