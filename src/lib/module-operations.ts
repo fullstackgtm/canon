@@ -1,6 +1,7 @@
 import type { FunctionReturnType } from "convex/server";
 import { ConvexError } from "convex/values";
 import { api } from "../../convex/_generated/api.js";
+import { decodeCsv } from "../../convex/lib/objects/csvImport.ts";
 import type { CsvImportShape } from "../../modules/kernel/csvImport.ts";
 import { runModuleOp } from "./module-op.ts";
 import { matchCsvColumns, readCsvFile, type CsvFile, type CsvMapping, type CsvRead } from "./moduleCsvImport.ts";
@@ -55,11 +56,11 @@ export function saveModuleReport(session: ViewerSession, draft: ReportDraft, pub
 }
 
 export function readModuleCsv(
-  session: ViewerSession, shape: CsvImportShape, picked: Pick<File, "name" | "text">,
+  session: ViewerSession, shape: CsvImportShape, picked: Pick<File, "name" | "arrayBuffer">,
   publish: Deliver<{ name: string; file: CsvFile; mapping: CsvMapping }>, onError: Deliver<unknown>,
 ) {
   return session.run(async (client) => {
-    const file = readCsvFile(await client.step(() => picked.text()));
+    const file = readCsvFile(decodeCsv(await client.step(() => picked.arrayBuffer())));
     return { name: picked.name, file, mapping: matchCsvColumns(shape, file.header) };
   }, publish, onError);
 }

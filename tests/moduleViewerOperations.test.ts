@@ -110,16 +110,25 @@ const csv = {
 };
 const batchCall = (from: number, end: number) => ["modules:call", { module: csv.module, call: csv.call, args: { rows: csv.rows.slice(from, end) } }];
 
+test("module CSV rows preserve Windows-1252 punctuation and UTF-8 names", async () => {
+  for (const [value, expected] of [[Uint8Array.of(0x93, 0xe9, 0x94), "“é”"], ["東京", "東京"]] as const) {
+    const v = viewer();
+    const file = new File(["Title\n", value], "visits.csv");
+    await readModuleCsv(v.session, { ...csv, label: "Visits", columns: [] }, file, (result) => v.publish(result.file.rows), v.publish);
+    assert.deepEqual(v.events, [[[expected]]]);
+  }
+});
+
 test("a CSV selection and each of 51 ordered rows stay with the session that started the import", async () => {
-  const file = deferred<string>();
+  const file = deferred<ArrayBuffer>();
   const gate = deferred();
   const old = viewer(gate.read);
-  const read = readModuleCsv(old.session, { ...csv, label: "Visits", columns: [] }, { name: "A", text: file.read }, old.publish, old.publish);
+  const read = readModuleCsv(old.session, { ...csv, label: "Visits", columns: [] }, { name: "A", arrayBuffer: file.read }, old.publish, old.publish);
   const run = createModuleImport(old.session, csv, old.publish);
   const pending = run();
   await Promise.all([file.started, gate.started]);
   old.revoke();
-  file.resolve("Title\nA");
+  file.resolve(new TextEncoder().encode("Title\nA").buffer);
   gate.resolve({});
   assert.deepEqual(await Promise.all([read, pending]), ["cancelled", "cancelled"]);
   assert.deepEqual([old.calls, old.events], [[batchCall(0, 25)], []]);

@@ -227,6 +227,10 @@ export function CsvImportDialog({ object, label, kind, start, onStarted, onClose
           </div>
         )}
 
+        {(at === 2 || at === 3) && result?.encodingWarning && (
+          <p role="status" className="text-sm">{result.encodingWarning}</p>
+        )}
+
         {at === 2 && result && (
           <>
             <table className="w-full text-xs">

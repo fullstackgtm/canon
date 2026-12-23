@@ -19,7 +19,7 @@ const person = { id: "con_lee", values: { fullName: "Lee", email: "lee@north.tes
 const lock = (object: string, apiName: string): ObjectRule => ({ object, fields: [{ apiName, level: "readOnly" }] });
 type Row = { id: string; values: Record<string, string>; additionalEmails?: string[]; stream: string | null; updatedAt: number; accountId?: string; fieldUpdatedAt?: Record<string, number> };
 
-function workspace(rules: ObjectRule[] = [], file = "") {
+function workspace(rules: ObjectRule[] = [], file: BlobPart = "") {
   const register: Record<string, Row[]> = { account: [company, prior], contact: [person] };
   const db = memoryDb({
     users: [
@@ -77,6 +77,21 @@ function workspace(rules: ObjectRule[] = [], file = "") {
   const close = () => csv.closeAbandoned.handler(ctx, closing);
   return { db, ctx, preview, run, register, close };
 }
+
+test("CSV preview reports whole-file Windows-1252 fallback without treating it as a row problem", async () => {
+  const excel = new Blob(["Email,Jos", Uint8Array.of(0xe9), " O", Uint8Array.of(0x92), "Neil\na@example.com,A"]);
+  const legacy = await workspace([], excel).preview("contact");
+  assert.equal(legacy.header[1], "José O’Neil");
+  assert.equal(legacy.counts.create, 1);
+
+  const utf8 = "Email,Name\na@example.com,José";
+  const joined = new Blob([utf8, "\nb@example.com,O", Uint8Array.of(0x92), "Neil"]);
+  const mixed = await workspace([], joined).preview("contact");
+  assert.match(mixed.encodingWarning, /Windows-1252/);
+  assert.equal(mixed.counts.create, 2);
+  assert.equal(mixed.problems.length, 0);
+  assert.equal((await workspace([], utf8).preview("contact")).encodingWarning, undefined);
+});
 
 test("a planned company create that resolves to a ledger record requires edit before claiming the file identity", async () => {
   const { db, ctx } = workspace();

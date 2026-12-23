@@ -37,7 +37,7 @@ import { referenceErrors } from "./lib/recordReferences";
 import { mergedAwayMessage } from "./lib/mergedAway";
 import { resubmitUnprocessed, syncPartyBatch, type PartyObject, type PartyValues, type RecordAccountSnapshot, type RecordContactSnapshot } from "./lib/canon/partyLedger";
 import {
-  autoMap, cellDomain, classify, classifyDeals, companyCells, dealCreateInput, decodeCsv, importColumns, importIdOf, importKeys, IMPORT_ROWS_MAX, matchCompanies,
+  autoMap, cellDomain, classify, classifyDeals, companyCells, dealCreateInput, decodeCsvWithEncoding, importColumns, importIdOf, importKeys, IMPORT_ROWS_MAX, matchCompanies,
   importRowIdentity, memberNamed, ownerCells, parseCsv, personEmails, readRows, splitList, summarize, writeImportRow,
   type CompanyInstruction, type CompanyLink, type ReadRow, type DealMatch, type DealOutcome, type ImportMapping, type ImportMatch, type ImportPreview,
   type ImportWrite, type RegisterCompany, type RowOutcome,
@@ -653,7 +653,7 @@ async function companyHistory(ctx: ActionCtx, client: RecordClient, ws: Id<"orga
   }
 }
 
-type PlanBase = { columns: Column[]; header: string[]; mapping: ImportMapping; importId: string };
+type PlanBase = { encoding: ReturnType<typeof decodeCsvWithEncoding>["encoding"]; columns: Column[]; header: string[]; mapping: ImportMapping; importId: string };
 type Plan = PlanBase & (
   | { object: PartyObject; def: ResolvedObjectDef; outcomes: RowOutcome[]; legacyContacts: Set<string>; companyStreams: Map<string, string>; history: LinkHistory; populated: Map<number, string> }
   | { object: "deal"; contactStreams: Map<string, string>; companyStreams: Map<string, string>; def: ResolvedObjectDef; outcomes: DealOutcome[]; unavailable: string[]; pipelines: readonly Pipeline[]; invitations: Map<string, OwnerRequest> }
@@ -714,7 +714,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
   const owner = await ctx.runQuery(internal.csvImports.uploadOwner, { storageId: a.storageId });
   const blob = owner === a.orgId ? await ctx.storage.get(a.storageId) : null;
   if (!blob) throw new ConvexError("The uploaded file is gone; upload it again");
-  const text = decodeCsv(await blob.arrayBuffer());
+  const { text, encoding } = decodeCsvWithEncoding(await blob.arrayBuffer());
   const records = parseCsv(text);
   if (records.length < 2) throw new ConvexError("The file needs a header row and at least one row");
   if (records.length - 1 > IMPORT_ROWS_MAX) throw new ConvexError(`Import at most ${IMPORT_ROWS_MAX.toLocaleString("en-US")} rows at a time`);
@@ -754,7 +754,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
     const outcomes = classifyRecords(read, defs, {
       members: new Map(members.matches.map((m) => [m.ref, m.userId])), companies: matchCompanies(keys.companies, companyRows, false), people: people.ids, deals, again,
     }, { allowUntargeted: a.allowUntargeted ?? false });
-    return { columns, header, mapping, importId, object: "records", name: target.object, outcomes };
+    return { encoding, columns, header, mapping, importId, object: "records", name: target.object, outcomes };
   }
 
   const def = await defOf(ctx, a.orgId, a.object);
@@ -874,7 +874,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
       }
     }
   }
-  const base = { columns, header, mapping, importId, def, companyStreams };
+  const base = { encoding, columns, header, mapping, importId, def, companyStreams };
   if (target.kind === "deal") {
     const refs = ownerCells(read);
     const [deals, people, owners] = await Promise.all([
@@ -1006,9 +1006,12 @@ export const preview = action({
     object: objectArg, storageId: v.id("_storage"), mapping: v.optional(mappingArg), createCompanies: v.optional(v.boolean()),
     kind: v.optional(v.string()), allowUntargeted: v.optional(v.boolean()), skipUnknownOwners: v.optional(v.boolean()), stageMap: v.optional(v.record(v.string(), v.string())),
   },
-  handler: async (ctx, args): Promise<ImportPreview & { newOwners: string[]; header: string[]; mapping: ImportMapping; fields: Column[] }> => {
+  handler: async (ctx, args): Promise<ImportPreview & { encodingWarning?: string; newOwners: string[]; header: string[]; mapping: ImportMapping; fields: Column[] }> => {
     const plan = await planImport(ctx, args);
-    return { ...summarize(plan.outcomes), newOwners: newOwnerEmails(plan), header: plan.header, mapping: plan.mapping, fields: plan.columns };
+    const encodingWarning = plan.encoding === "windows-1252"
+      ? "Canon read this file as Windows-1252. Check accented names and symbols before importing. If you combined exports, save each as CSV UTF-8 before joining them."
+      : undefined;
+    return { ...summarize(plan.outcomes), encodingWarning, newOwners: newOwnerEmails(plan), header: plan.header, mapping: plan.mapping, fields: plan.columns };
   },
 });
 
