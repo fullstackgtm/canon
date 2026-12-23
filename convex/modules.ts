@@ -59,7 +59,7 @@ import type { FactsProposeArgs } from "../modules/kernel/facts.ts";
 import { gateFacts, type FactProposalReceipt } from "./lib/modules/factProposals";
 import { admitProposalTargets } from "./canonGate";
 import { CANON_LABELS, CANON_READS, NAV_SLOTS, MAX_EXPORT_ROWS, MAX_PAGE_ROWS, MIN_AGGREGATE_OWNERS, MODULE_FILE, MODULE_MAX_BYTES, MODULE_STORED_MAX_BYTES, landingFor, matchPage, peopleFilterForms, moduleSlug, pagesOf, panelPath, pdfPagePath, parseModuleManifest, peopleExportProblems, type PeopleListAction, type PeopleFilterForm, type ActionRef, type Binding, type FormExpr, type ModuleManifest, type Node, type ObjectValidator, type PageDecl, type PageExpr, type Role, type NavIcon } from "../modules/kernel/manifest.ts";
-import { dealBadges, fillPath, moneyDecimals, renderText, rowWhenHolds, toCsv, valueAt, type Doc as TextDoc } from "../modules/kernel/text.ts";
+import { currencyCode, dealBadges, fillPath, moneyDecimals, renderText, rowWhenHolds, toCsv, valueAt, type Doc as TextDoc } from "../modules/kernel/text.ts";
 import { base64, xlsx, type CellKind } from "../modules/kernel/xlsx.ts";
 import { joinDocs, pdf, type PdfDoc } from "../modules/kernel/pdf.ts";
 import { blockedId, printDoc, timelineHides, type PrintView } from "../modules/kernel/document.ts";
@@ -1377,7 +1377,7 @@ export const page = query({
       module: { id: m.id, slug: scope.slug, title: m.title, nav: navOf(m) }, dashboards: dashboardPage(m, scope.role)?.path ?? null, role: scope.role, userId: scope.userId, orgId: scope.orgId as string, tabs,
       // In an admin's "view as" preview: why every write on the page shows disabled (the server refuses them anyway).
       preview: scope.preview === null ? null : `Viewing as ${scope.preview}: actions are off`,
-      currency: org?.defaultCurrency ?? "USD", decimals: moneyDecimals(org?.currencyDecimals), members: (await workspaceMembers(ctx, scope.orgId)).map((u) => ({ id: u.id as string, name: u.name, role: baseRole(u.role, bases) })),
+      currency: currencyCode(org?.defaultCurrency), decimals: moneyDecimals(org?.currencyDecimals), members: (await workspaceMembers(ctx, scope.orgId)).map((u) => ({ id: u.id as string, name: u.name, role: baseRole(u.role, bases) })),
       // Members who have left the workspace: a member picker lists them under Inactive (a plan's past reps).
       inactive: (await ctx.db.query("users").withIndex("by_orgId", (q) => q.eq("orgId", scope.orgId)).take(500)).filter((u) => !u.isActive && !u.isHidden).map((u) => ({ id: u._id as string, name: u.name })),
       // The month the workspace's fiscal year starts in: a stepper over this fiscal year, FY labels, fiscal month columns.

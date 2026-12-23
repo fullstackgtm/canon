@@ -12,6 +12,7 @@ import { areaOf, settingsDef, visibleTabs, type SettingsAreaKey, type SettingsKe
 import { fiscalQuarterLabel, fiscalYearLabel } from "./workspace-form";
 import { money } from "@/components/reports/pacing-chart";
 import { fiscalYearName } from "../../../../modules/kernel/pacing";
+import { currencyCode } from "../../../../modules/kernel/text";
 
 const num = (n: number) => Math.round(n).toLocaleString("en-US");
 const plural = (n: number, one: string) => `${num(n)} ${one}${n === 1 ? "" : "s"}`;
@@ -86,7 +87,7 @@ export function useSettingsSummaries(viewer: SettingsViewer): Record<SettingsAre
             ["Fiscal year", `${fiscalYearLabel(org.fiscalYearStartMonth)} ${fiscalQuarterLabel(org.fiscalYearStartMonth)}`],
             ["Currency", org.defaultCurrency],
             ["Timezone", org.timezone.replace(/_/g, " ")],
-            ...(viewer.needed("targets") && targets ? [[`${fiscalYearName(targets.year, targets.fyStart)} target`, targets.plan ? money(targets.plan.total, org.defaultCurrency) : "Not set"] as SettingsFact] : []),
+            ...(viewer.needed("targets") && targets ? [[`${fiscalYearName(targets.year, targets.fyStart)} target`, targets.plan ? money(targets.plan.total, currencyCode(org.defaultCurrency)) : "Not set"] as SettingsFact] : []),
           ],
         }
       : { facts: [] },

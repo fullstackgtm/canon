@@ -20,6 +20,7 @@ import { useUrlState } from "@/lib/url-state";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { FilterBar, isComplete } from "../records/filter-bar";
 import type { TeamMember } from "../records/fields";
+import { useWorkspaceMoney } from "../records/money";
 import { usePacingMoney, PacingChart, SERIES, type ChartSeries } from "./pacing-chart";
 
 type Pacing = PacingResult;
@@ -97,6 +98,7 @@ export function PacingView(props: ExplorerProps) {
 
 export function PacingExplorer({ plans, roster, meId, meRole, sources, run }: ExplorerProps & { sources: readonly ExplorerSource[]; run: (client: ViewerClient, args: PacingArgs & { measure: string }) => Promise<PacingResult> }) {
   const money = usePacingMoney();
+  const { currency } = useWorkspaceMoney();
   const session = useViewerSession();
   const [url, setUrl] = useUrlState({ m: "booked", g: "quarter", c: "3", s: "", tm: "plan", ts: "historical", pc: "" });
   const source = sources.find((s) => s.id === url.m) ?? sources[0];
@@ -169,7 +171,7 @@ export function PacingExplorer({ plans, roster, meId, meRole, sources, run }: Ex
   };
 
   // Targets: the plan's, for the teams and reps in view, times coverage for pipeline, scaled for filters it does not plan.
-  const fixedCents = (parseAmount(fixed) ?? 0) * 100;
+  const fixedCents = (parseAmount(fixed, currency) ?? 0) * 100;
   const targetOf = (p: Period, cut: { teams?: string[]; reps?: string[] } | null, scale: number | null): number | null => {
     if (url.tm === "none" || (url.tm === "plan" && !cut)) return null;
     if (url.tm === "fixed") return fixedCents > 0 ? fixedCents : null;
@@ -308,7 +310,7 @@ function Breakdown({ title, rows, onPick }: { title: string; rows: { id: string;
         {rows.map(({ id, name, got, target, pace }) => {
           const ahead = pace === null || got >= pace;
           return (
-            <button key={id} type="button" onClick={() => onPick(id)} className="grid w-full grid-cols-[minmax(0,9rem)_5.5rem_1fr] items-center gap-3 px-2 py-2.5 text-left hover:bg-muted/40 md:grid-cols-[minmax(0,11rem)_6rem_1fr_14rem] md:gap-4">
+            <button key={id} type="button" onClick={() => onPick(id)} className="grid w-full grid-cols-[minmax(0,9rem)_6.5rem_1fr] items-center gap-3 px-2 py-2.5 text-left hover:bg-muted/40 md:grid-cols-[minmax(0,11rem)_7rem_1fr_14rem] md:gap-4">
               <span className="truncate text-sm text-foreground">{name}</span>
               <span className="text-right font-display text-lg tabular-nums">{money(got)}</span>
               <span className="relative h-3 bg-muted-foreground/15">

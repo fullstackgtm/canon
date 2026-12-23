@@ -10,19 +10,21 @@ import { LoadingRows, ViewFrame } from "@/components/dashboard";
 import { SettingsTabs } from "./settings-ui";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { usePacingMoney } from "@/components/reports/pacing-chart";
+import { useWorkspaceMoney } from "@/components/records/money";
 import { fiscalYearName } from "../../../../modules/kernel/pacing";
 import type { Roster } from "../../../../convex/targets";
 
 const CALENDAR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 type History = { months: number[]; reps: Record<string, number>; truncated: boolean };
 
-/** An amount typed in major currency units ("1.2M", "$450,000"), shown and stored in cents. */
+/** An amount typed in major currency units ("1.2M", "$450,000", "CHF 450k"), shown and stored in cents. */
 function AmountCell({ value, locked, onSet, onUnlock, big, readOnly }: { value: number; locked: boolean; onSet: (cents: number) => void; onUnlock: () => void; big?: boolean; readOnly?: boolean }) {
   const money = usePacingMoney();
+  const { currency } = useWorkspaceMoney();
   const [text, setText] = useState<string | null>(null);
   if (readOnly) return <span className={cn("tabular-nums", big && "font-display text-2xl")}>{money(value)}</span>;
   const commit = () => {
-    const n = text === null ? null : parseAmount(text);
+    const n = text === null ? null : parseAmount(text, currency);
     if (n !== null && n * 100 !== value) onSet(n * 100);
     setText(null);
   };
@@ -31,7 +33,7 @@ function AmountCell({ value, locked, onSet, onUnlock, big, readOnly }: { value: 
       <input
         aria-label="Amount" value={text ?? money(value)} onFocus={() => setText(String(Math.round(value / 100)))} onChange={(e) => setText(e.target.value)}
         onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
-        className={cn("w-24 border bg-transparent px-1.5 py-0.5 text-right tabular-nums outline-none focus:border-foreground", locked ? "border-foreground/50" : "border-transparent hover:border-border", big && "w-36 font-display text-2xl")}
+        className={cn("w-28 border bg-transparent px-1.5 py-0.5 text-right tabular-nums outline-none focus:border-foreground", locked ? "border-foreground/50" : "border-transparent hover:border-border", big && "w-48 font-display text-2xl")}
       />
       {!big && (
         <button type="button" aria-label={locked ? "Unlock: let it rebalance" : "Lock this amount"} title={locked ? "Locked: click to let it rebalance" : "Lock this amount"} onClick={locked ? onUnlock : () => onSet(value)} className={cn("p-0.5", locked ? "text-foreground" : "text-muted-foreground/40 hover:text-muted-foreground")}>
@@ -60,6 +62,7 @@ const defaults = (year: number, last: number): PlanChoices => ({
 
 export function TargetsEditor({ year, fyStart, saved, roster, canEdit, onDone }: { year: number; fyStart: number; saved: PlanChoices | null; roster: Roster; canEdit: boolean; onDone: () => void }) {
   const money = usePacingMoney();
+  const { currency } = useWorkspaceMoney();
   // The fiscal year's months in order: its first is the month it starts in.
   const monthNames = CALENDAR.map((_, i) => CALENDAR[(i + fyStart - 1) % 12]);
   const name = (fy: number) => fiscalYearName(fy, fyStart);
@@ -234,10 +237,10 @@ export function TargetsEditor({ year, fyStart, saved, roster, canEdit, onDone }:
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <div className="space-y-2">
             <div className="text-sm text-foreground">Paste numbers you already have</div>
-            <textarea value={paste} onChange={(e) => setPaste(e.target.value)} rows={4} placeholder={"Copy rows from a spreadsheet: a name, then an amount, or four quarters and a total.\nMaya Chen\t$1,100,000\nJordan Patel\t200k\t250k\t300k\t350k\t1.1M\nEnterprise, 2.2M"} className="w-full border border-border bg-background p-2 font-mono text-xs outline-none focus:border-foreground/50" />
+            <textarea value={paste} onChange={(e) => setPaste(e.target.value)} rows={4} placeholder={`Copy rows from a spreadsheet: a name, then an amount, or four quarters and a total.\nMaya Chen\t${money(1_100_000_00)}\nJordan Patel\t200k\t250k\t300k\t350k\t1.1M\nEnterprise, 2.2M`} className="w-full border border-border bg-background p-2 font-mono text-xs outline-none focus:border-foreground/50" />
             <button type="button" disabled={!paste.trim()} onClick={() => {
-              const reps = parseTargets(paste, roster.reps);
-              const teams = parseTargets(reps.unmatched.join("\n"), roster.teams);
+              const reps = parseTargets(paste, roster.reps, currency, roster.teams);
+              const teams = parseTargets(reps.unmatched.join("\n"), roster.teams, currency);
               const cents = (r: Record<string, number>) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v * 100]));
               const quarters = Object.fromEntries(Object.entries(reps.quarters).map(([k, q]) => [k, q.map((v) => v * 100)]));
               set((c) => ({

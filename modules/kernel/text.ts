@@ -165,6 +165,12 @@ const zone = (d: { day: boolean }, scope: Pick<TextScope, "timeZone">) => (!d.da
 /** A workspace's currency decimal places as money shows with them: 0 to 4, else 2. */
 export const moneyDecimals = (n: unknown): number => (typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= 4 ? n : 2);
 
+/** A workspace's currency code as Intl takes it: three letters, else USD (as formatMoney falls back). Settings stores only valid codes; older rows may not. */
+export function currencyCode(code: unknown): string {
+  const text = typeof code === "string" ? code.trim().toUpperCase() : "";
+  return /^[A-Z]{3}$/.test(text) ? text : "USD";
+}
+
 /** Minor units (cents) as money in `currency`, with `decimals` places when given. */
 export function formatMoney(cents: number, currency: string, decimals?: number): string {
   const places = decimals === undefined ? {} : { minimumFractionDigits: decimals, maximumFractionDigits: decimals };
