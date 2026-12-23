@@ -8,6 +8,7 @@
  * mutation (convex/objects.ts) and in unit tests (an in-memory store).
  * Everything runs inside one transaction.
  */
+import { validCreationTime } from "../crmCreatedAt.ts";
 import { fnv1a32 } from "../../../engine/src/portable/hash.ts";
 import type { Decider } from "../canon/decider.ts";
 import { AGENT_SOURCES } from "../canon/gate.ts";
@@ -700,6 +701,19 @@ function coerceAndGate(
       ...(evidence !== undefined ? { evidence } : {}),
     };
   });
+}
+
+export async function confirmDealCreation(store: ObjectStore, ctx: Pick<SaveContext, "orgId" | "def" | "now">, streamId: string, createdAt: number) {
+  if (ctx.def.apiName !== "deal" || !validCreationTime(createdAt)) return false;
+  const state = (await store.getHotRow(streamId)) ?? (await foldStream(store, streamId));
+  if (!state) return true;
+  if (state.lifecycle.status === "erased" || state.lifecycle.status === "merged") return false;
+  if (state.createdAt === createdAt) return true;
+  const result = await append(store, {
+    ...ctx, source: { kind: "import", ref: "canon:deal-created" }, actor: { kind: "integration", id: "canon" },
+  }, state, { kind: "confirm", fieldIds: [], createdAt }, true, streamId);
+  if (result.status !== "applied") throw new Error("Could not confirm deal creation time");
+  return true;
 }
 
 async function append(

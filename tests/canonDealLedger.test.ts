@@ -184,13 +184,14 @@ test("a user edit lands as one ledger entry, is mirrored as a fact, and patches 
 
 test("archiving a deal deletes its stream and stamps the row; a sync can't edit it until it is restored", async () => {
   const m = memory();
-  const d = await newDeal(m);
+  const d = await newDeal(m, "deal1", { ...DEAL, crmProvider: "hubspot", rawData: { createdAt: 500 } });
   const archive = (op: "delete" | "restore", now: number) => writeDealLifecycle(m.stores, { orgId: ORG, def, dealId: d.dealId, streamId: d.streamId, op, by: { userId: "u1" }, now });
   const stale = await writeDealLifecycle(m.stores, { orgId: ORG, def, dealId: d.dealId, streamId: d.streamId, op: "delete", by: { userId: "u1" }, now: 900, expectedVersion: 99 });
   assert.equal(stale.status, "conflict", "a page that saw an older version doesn't archive over a newer change");
   assert.equal(m.rows.get("deal1")?.archivedAt, undefined);
   assert.equal((await archive("delete", 1000)).status, "applied");
   assert.equal(m.rows.get("deal1")?.archivedAt, 1000);
+  assert.equal(m.hotRows.get(d.streamId)?.state.createdAt, 500);
   assert.equal((await sync(m, d, { amount: 1 }, "2026-01-01T00:00:00Z", 1500)).result.status, "invalid", "an archived deal takes no edits");
   assert.equal(m.rows.get("deal1")?.amount, 500000);
   assert.equal((await archive("restore", 2000)).status, "applied");
@@ -354,7 +355,7 @@ test("the projection never clears a required column, and does clear an optional 
       actor: { kind: "integration", id: "backfill" }, confidence: 1, observedAt: 1000, lastConfirmedAt: 1000, status: "accepted",
     });
   }
-  await ensureDealStream(m.stores, { orgId: ORG, def, streamId: d.streamId, now: 2000 });
+  await ensureDealStream(m.stores, { dealId: d.dealId, orgId: ORG, def, streamId: d.streamId, now: 2000 });
   const patch = await projectDealRow(m.stores, { def, dealId: "deal1", streamId: d.streamId });
   assert.deepEqual(patch, { amount: undefined });
   assert.equal(m.rows.get("deal1")?.name, "Acme renewal");
@@ -374,7 +375,7 @@ test("agent proposals stay proposals until the gate decides; decisions reach the
     observedAt: 2000, patchPlanId: "plan1", observations: [{ attribute: "closeDate", value: "2027-01-15", evidence: "email" }],
   });
   for (const factId of [r.factIds.nextStep, r2.factIds.closeDate]) {
-    const mirrored = await mirrorProposal(m.stores, { orgId: ORG, def, fact: (await m.factStore.getFact(factId))! });
+    const mirrored = await mirrorProposal(m.stores, { dealId: "deal1", orgId: ORG, def, fact: (await m.factStore.getFact(factId))! });
     assert.equal("status" in mirrored && mirrored.status, "proposed");
   }
   assert.equal(m.proposals.size, 2);
@@ -401,7 +402,7 @@ test("a decision finds its mirrored proposal even when the mirror trimmed the va
     orgId: ORG, entityId: d.streamId, sourceKind: "agent_run", sourceRefBase: "agent_run:a1:deal1", actor: { kind: "agent", id: "a1" },
     observedAt: 2000, observations: [{ attribute: "nextStep", value: "  Book a pricing call  ", evidence: "call notes" }],
   });
-  await mirrorProposal(m.stores, { orgId: ORG, def, fact: (await m.factStore.getFact(r.factIds.nextStep))! });
+  await mirrorProposal(m.stores, { dealId: "deal1", orgId: ORG, def, fact: (await m.factStore.getFact(r.factIds.nextStep))! });
   const out = await decideFacts(m.factStore, { orgId: ORG, decider: { kind: "user", userId: "u9" }, at: 3000, decisions: [{ factId: r.factIds.nextStep, status: "rejected" }] });
   await mirrorDecisions(m.stores, { orgId: ORG, def, dealId: "deal1", streamId: d.streamId, decided: out.decided, decider: { kind: "user", userId: "u9" }, at: 3000 });
   assert.equal(m.proposals.size, 0, "the rejected proposal left the queue");
@@ -418,7 +419,7 @@ test("accepting a proposal the gate normalized leaves the row, canonFieldState a
     orgId: ORG, entityId: d.streamId, sourceKind: "agent_run", sourceRefBase: "agent_run:a1:deal1", actor: { kind: "agent", id: "a1" },
     observedAt: 2000, observations: [{ attribute: "nextStep", value: normalized.values[0].value as string, evidence: "call notes" }],
   });
-  await mirrorProposal(m.stores, { orgId: ORG, def, fact: (await m.factStore.getFact(r.factIds.nextStep))! });
+  await mirrorProposal(m.stores, { dealId: "deal1", orgId: ORG, def, fact: (await m.factStore.getFact(r.factIds.nextStep))! });
   const out = await decideFacts(m.factStore, { orgId: ORG, decider: { kind: "user", userId: "u9" }, at: 3000, decisions: [{ factId: r.factIds.nextStep, status: "accepted" }] });
   await mirrorDecisions(m.stores, { orgId: ORG, def, dealId: "deal1", streamId: d.streamId, decided: out.decided, decider: { kind: "user", userId: "u9" }, at: 3000 });
   assert.equal(m.rows.get("deal1")?.nextStep, "Book a pricing call");
@@ -432,7 +433,7 @@ async function propose(m: Memory, d: { streamId: string }, value: string, eviden
     observedAt, observations: [{ attribute: "nextStep", value, evidence }],
   });
   const fact = (await m.factStore.getFact(r.factIds.nextStep))!;
-  await mirrorProposal(m.stores, { orgId: ORG, def, fact });
+  await mirrorProposal(m.stores, { dealId: "deal1", orgId: ORG, def, fact });
   return fact._id;
 }
 
@@ -504,7 +505,7 @@ test("the ledger refuses an agent value for a field the agent does not own", asy
     _id: "forged", orgId: ORG, entityType: "opportunity", entityId: d.streamId, attribute: "amount", value: 1, sourceKind: "agent_run",
     sourceRef: "agent_run:a1:deal1:amount", actor: { kind: "agent", id: "a1" }, confidence: 1, observedAt: 2000, lastConfirmedAt: 2000, status: "proposed",
   };
-  assert.deepEqual(await mirrorProposal(m.stores, { orgId: ORG, def, fact }), { status: "invalid", errors: [{ field: "amount", message: "agent_run may not write amount" }] });
+  assert.deepEqual(await mirrorProposal(m.stores, { dealId: "deal1", orgId: ORG, def, fact }), { status: "invalid", errors: [{ field: "amount", message: "agent_run may not write amount" }] });
   assert.equal(m.rows.get("deal1")?.amount, 500000);
 });
 
@@ -632,7 +633,7 @@ test("backfill equivalence: for 60 synthetic deals (fixed seed), the converted p
         await decideFacts(m.factStore, { orgId: ORG, decisions, decider: pick([{ kind: "user", userId: "u1" }, { kind: "rule", rule: "auto_accept+jev" }] as const), at: t });
       }
     }
-    const init = await ensureDealStream(m.stores, { orgId: ORG, def, streamId: d.streamId, now: t });
+    const init = await ensureDealStream(m.stores, { dealId: d.dealId, orgId: ORG, def, streamId: d.streamId, now: t });
     const projected = m.hotRows.get(d.streamId)!.row;
     const states = fieldStates(m, d.streamId);
     assert.deepEqual(compareDeal(def, m.rows.get(d.dealId)!, projected, states).mismatches.filter((x) => x.against === "fieldState"), [], `deal${n} (${init.status})`);
@@ -642,7 +643,7 @@ test("backfill equivalence: for 60 synthetic deals (fixed seed), the converted p
   }
   assert.ok(contested > 20, `the run exercised contested fields (${contested})`);
   const before = m.entries.length;
-  const again = await ensureDealStream(m.stores, { orgId: ORG, def, streamId: m.entities[0]._id, now: t });
+  const again = await ensureDealStream(m.stores, { dealId: m.entities[0].projectionId, orgId: ORG, def, streamId: m.entities[0]._id, now: t });
   assert.deepEqual([again.status, m.entries.length], ["existing", before], "a converted stream is left alone");
 });
 

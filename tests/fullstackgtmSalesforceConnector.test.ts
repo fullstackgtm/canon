@@ -187,6 +187,7 @@ test("salesforce connector maps a canonical snapshot with cursor pagination", as
   );
   assert.ok(oppCall);
   const oppSoql = decodeURIComponent(new URL(oppCall.url).searchParams.get("q") ?? "");
+  assert.match(oppSoql, /CreatedDate/);
   assert.match(oppSoql, /ForecastCategory/);
   assert.match(oppSoql, /LastActivityDate/);
 });

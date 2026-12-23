@@ -1,3 +1,4 @@
+import { crmCreatedAt } from "./crmCreatedAt.ts";
 /**
  * Signal backtest (docs/signal-backtest.md): how often each signal class showed up before won deals versus lost
  * ones. Pure, so the rules below are tested directly (tests/signalBacktest.test.ts).
@@ -144,13 +145,7 @@ export function backtest(deals: BacktestDeal[], sightings: BacktestSighting[], w
 
 /** When a synced deal opened: the CRM's own created date, else when Canon created the row. */
 export function dealOpenedAt(rawData: unknown, createdAt: number): number {
-  const raw = (rawData ?? {}) as Record<string, any>;
-  const candidates = [raw.CreatedDate, raw.createdate, raw.properties?.createdate, raw.createdAt];
-  for (const value of candidates) {
-    const t = typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : NaN;
-    if (Number.isFinite(t) && t > 0) return t;
-  }
-  return createdAt;
+  return crmCreatedAt(rawData) ?? createdAt;
 }
 
 /** The strong triggers before a workspace decides: hiring for sales, the usual budget-is-moving sign. */

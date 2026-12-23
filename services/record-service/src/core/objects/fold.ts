@@ -39,7 +39,8 @@ export type EntryBody =
   | { kind: "assert"; status: "accepted" | "proposed"; assertions: readonly Assertion[]; createdAt?: number; partial?: true }
   /** Carries a full copy of each decided fact, so folding never looks anything up. */
   | { kind: "decide"; decisions: readonly Decision[] }
-  | { kind: "lifecycle"; op: "create" | "delete" | "restore" | "erase" }
+  | { kind: "lifecycle"; op: "create"; createdAt?: number }
+  | { kind: "lifecycle"; op: "delete" | "restore" | "erase" }
   | { kind: "lifecycle"; op: "merge"; into: string }
   /**
    * A merge's survivor took these records in (CP15a, lib/canon/partyMerge.ts): their values, each with the
@@ -47,7 +48,7 @@ export type EntryBody =
    */
   | { kind: "lifecycle"; op: "absorb"; mergeId: string; from: readonly MergedRecord[] }
   /** `validFrom` is the source snapshot's time, recorded even when no value changed. */
-  | { kind: "confirm"; fieldIds: readonly FieldId[]; validFrom?: number }
+  | { kind: "confirm"; fieldIds: readonly FieldId[]; validFrom?: number; createdAt?: number }
   /**
    * The undo of a merge on its survivor: each field's fold as it was before the merge (null: it had none).
    * It carries the folds, so folding never looks anything up.
@@ -159,7 +160,9 @@ export function fold(state: FoldState | null, entry: LedgerEntry): FoldState {
   const expected = (state?.version ?? 0) + 1;
   if (entry.version !== expected) throw new GapError(entry.streamId, expected, entry.version);
 
-  const createdAt = entry.body.kind === "assert" && entry.body.createdAt !== undefined ? entry.body.createdAt : entry.observedAt;
+  const opening = entry.body;
+  const createdAt = opening.kind === "assert" || (opening.kind === "lifecycle" && opening.op === "create")
+    ? opening.createdAt ?? entry.observedAt : entry.observedAt;
   const base: FoldState = state ?? {
     streamId: entry.streamId, version: 0, createdAt, updatedAt: entry.observedAt, lifecycle: { status: "active" }, fields: {}, watermarks: [],
   };
@@ -232,6 +235,12 @@ function applyBody(state: FoldState, entry: LedgerEntry): FoldState {
     case "lifecycle":
       return { ...state, ...lifecycleChange(state, body, entry.observedAt) };
     case "confirm":
+      if (body.createdAt !== undefined && Number.isSafeInteger(body.createdAt) && body.createdAt > 0 &&
+          !body.fieldIds.length && entry.source.kind === "import" && entry.source.ref === "canon:deal-created" &&
+          entry.actor.kind === "integration" && entry.actor.id === "canon" &&
+          state.lifecycle.status !== "erased" && state.lifecycle.status !== "merged") {
+        return { ...state, createdAt: body.createdAt };
+      }
       return state;
     case "revert": {
       if (state.lifecycle.status === "erased") return state;

@@ -216,12 +216,12 @@ export const partyRefs = internalQuery({
 });
 
 /** A deal stream's custom field values, from its hot row (deals keep one). */
-async function customOf(ctx: { db: any }, orgId: Id<"organizations">, streamId: Id<"canonEntities">): Promise<Record<string, unknown>> {
+async function dealProjection(ctx: QueryCtx, orgId: Id<"organizations">, streamId: Id<"canonEntities">) {
   const row = await ctx.db.query("recordRows").withIndex("by_orgId_streamId", (q: any) => q.eq("orgId", orgId).eq("streamId", streamId)).unique();
-  if (!row) return {};
-  const def = await loadDef(ctx as never, orgId, "deal");
+  if (!row) return { custom: {}, streamCreatedAt: null };
+  const def = await loadDef(ctx, orgId, "deal");
   const projected = project(def, asState(row));
-  return Object.fromEntries(Object.entries(projected.values).filter(([k]) => k.startsWith("custom.")));
+  return { streamCreatedAt: row.createdAt, custom: Object.fromEntries(Object.entries(projected.values).filter(([k]) => k.startsWith("custom."))) };
 }
 
 /** The deals rows and streams of these HubSpot deal ids, with what the spot check compares. */
@@ -241,7 +241,7 @@ export const dealRefs = internalQuery({
       deal: {
         streamId: stream?._id ?? null, name: deal.name, amount: deal.amount ?? null, stage: deal.stage ?? null, closeDate: deal.closeDate,
         ownerId: deal.primaryRepId ?? null, company: account?.crmId ?? null, createdAt: deal.createdAt, isClosed: deal.isClosed, isWon: deal.isWon, people,
-        custom: stream ? await customOf(ctx, args.orgId, stream._id) : {},
+        ...(stream ? await dealProjection(ctx, args.orgId, stream._id) : { custom: {}, streamCreatedAt: null }),
       },
     };
   })),

@@ -47,7 +47,7 @@ export function columnsOf(def: ObjectDef): Column[] {
 
 /** What decides a table's shape and contents. A registry change that leaves it equal needs no rebuild (picklist options, labels). */
 export function signatureOf(def: ObjectDef): string {
-  return JSON.stringify([def.titleFieldId, columnsOf(def).map((c) => [c.fieldId, c.type])]);
+  return JSON.stringify([...(def.apiName === "deal" ? ["crm-created-at"] : []), def.titleFieldId, columnsOf(def).map((c) => [c.fieldId, c.type])]);
 }
 
 export const rowTable = (object: string, build: number) => `p_${object}__b${build}`;

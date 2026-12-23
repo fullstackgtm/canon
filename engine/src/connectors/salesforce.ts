@@ -275,7 +275,9 @@ export function createSalesforceConnector(
     );
     // Opportunities always carry SystemModstamp: the app's fact ledger uses it
     // as the valid time of synced deal values (docs/canoncrm-spec.md).
-    if (objectType === "deals" && !fields.includes("SystemModstamp")) fields.push("SystemModstamp");
+    if (objectType === "deals") {
+      for (const field of ["SystemModstamp", "CreatedDate"]) if (!fields.includes(field)) fields.push(field);
+    }
     return fields.map(soqlField).join(", ");
   }
 

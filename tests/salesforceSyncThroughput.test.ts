@@ -52,3 +52,72 @@ test("full sync stamps unchanged Salesforce deals without ledger writes and drop
   assert.equal(page.totals.deals, 1);
   assert.deepEqual(structuredClone(db.rows("ledgerEntries")), before);
 });
+
+test("CRM creation dates reach the deal page and repair old streams once without moving Last modified", async () => {
+  const modules = loadConvex(["salesforce.ts", "hubspot.ts", "canon.ts", "salesforceImportCanon.ts"]);
+  const db = memoryDb({});
+  const ctx = { db, scheduler: { runAfter: async () => {} } };
+  const iso = "2021-02-03T04:05:06.000Z";
+  const createdAt = Date.parse(iso);
+  const deal = { name: "West", closeDate: "2026-12-01", dealType: "new_business", revenueType: "one_time", isClosed: false, isWon: false };
+  for (const provider of ["salesforce", "hubspot"]) {
+    const crm = modules[provider + ".ts"];
+    const source = provider === "salesforce" ? { rawData: { CreatedDate: iso } } : { rawData: { createdAt: iso }, createdAt };
+    const args = { orgId: "org", instanceUrl: "https://sf.test", deals: [{ ...deal, crmId: provider, ...source }] };
+    await crm.prepareDeals.handler(ctx, args);
+    await crm.upsertDeals.handler(ctx, args);
+  }
+  assert.deepEqual(db.rows("deals").map(d => d.createdAt), [createdAt, createdAt]);
+  assert.deepEqual(db.rows("recordRows").map(d => d.createdAt), [createdAt, createdAt]);
+  for (const row of db.rows("recordRows")) await db.patch(row._id, { createdAt: row.updatedAt });
+  await modules["salesforceImportCanon.ts"].upsertDeals.handler(ctx, {
+    orgId: "org", instanceUrl: "https://sf.test", deals: [{
+      ...deal, sfId: "history", currency: "USD", stage: "prospecting", forecastCategory: "pipeline", probability: 0.2,
+      createdAt, history: [{ at: createdAt + 1000, values: { amount: 100 } }],
+    }],
+  });
+  assert.equal(db.rows("recordRows")[2].createdAt, createdAt);
+  const updated = db.rows("recordRows").map(r => r.updatedAt);
+  const count = db.rows("ledgerEntries").length;
+  const repair = modules["canon.ts"].restoreDealCreationDates;
+  await db.insert("deals", { orgId: "org", crmProvider: "hubspot", crmId: "legacy", createdAt: 99, rawData: { properties: { createdate: String(createdAt) } } });
+  await db.insert("deals", { orgId: "org", crmProvider: "salesforce", crmId: "missing", createdAt: 99, lastSyncAt: 99 });
+  await repair.handler(ctx, {});
+  assert.equal(db.rows("deals").find(d => d.crmId === "legacy")?.createdAt, createdAt);
+  const progress = db.rows("dealCreationMigration")[0];
+  assert.equal(progress.missingDate, 1);
+  await db.patch(progress._id, { complete: false, cursor: null });
+  await repair.handler(ctx, {});
+  assert.equal(db.rows("dealCreationMigration")[0].complete, false);
+  await db.patch(progress._id, { updatedAt: 0 });
+  await repair.handler(ctx, { cursor: "obsolete" });
+  assert.equal(db.rows("dealCreationMigration")[0].complete, false);
+  await repair.handler(ctx, {});
+  assert.deepEqual(db.rows("recordRows").map(d => d.createdAt), [createdAt, createdAt, createdAt]);
+  assert.deepEqual(db.rows("recordRows").map(d => d.updatedAt), updated);
+  assert.equal(db.rows("ledgerEntries").length, count + 2);
+});
+
+test("Salesforce reimport retains creation evidence and the repair rejects an old import timestamp", async () => {
+  const modules = loadConvex(["salesforceImportCanon.ts", "canon.ts"]);
+  const db = memoryDb({});
+  const ctx = { db, scheduler: { runAfter: async () => {} } };
+  const deal = {
+    sfId: "006west", name: "West", closeDate: "2026-12-01", dealType: "new_business", revenueType: "one_time",
+    isClosed: false, isWon: false, currency: "USD", stage: "prospecting", forecastCategory: "pipeline", probability: 0.2,
+  };
+  const args = { orgId: "org", instanceUrl: "https://sf.test" };
+  const sync = modules["salesforceImportCanon.ts"].upsertDeals;
+  await sync.handler(ctx, { ...args, deals: [deal] });
+  const row = db.rows("deals")[0];
+  const createdAt = Date.parse("2021-02-03T04:05:06Z");
+  await db.patch(row._id, { rawData: { other: "keep" } });
+  await sync.handler(ctx, { ...args, deals: [{ ...deal, createdAt }] });
+  assert.equal(db.rows("recordRows")[0].createdAt, createdAt);
+  assert.equal(JSON.stringify(db.rows("deals")[0].rawData), JSON.stringify({ other: "keep", CreatedDate: createdAt }));
+  await db.insert("sfImportJobs", { orgId: "org", startedAt: 100 });
+  await db.patch(row._id, { rawData: undefined, createdAt: 101, lastSyncAt: 200, updatedAt: 201 });
+  await modules["canon.ts"].restoreDealCreationDates.handler(ctx, {});
+  assert.equal(db.rows("dealCreationMigration")[0].missingDate, 1);
+  assert.equal(db.rows("recordRows")[0].createdAt, createdAt);
+});

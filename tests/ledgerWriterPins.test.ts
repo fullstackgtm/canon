@@ -278,7 +278,7 @@ test("a deal and a company written to facts only hold a person's value against a
   await w.db.patch("users:admin", { clerkUserId: "ada" });
   ctx.auth.getUserIdentity = async () => ({ issuer: "https://service.test", subject: "ada", azp: "oauth" });
   const init = await ensureDealStream({ ...stores(), objects: objects.convexObjectStore(ctx), conversionBudget: { remaining: 100 } },
-    { orgId: "org", def, streamId, now: TickingDate.now() });
+    { dealId, orgId: "org", def, streamId, now: TickingDate.now() });
   assert.equal(init.status, "converted");
   const entries = w.db.rows("ledgerEntries");
   assert.ok(entries.some(e => (e.actor as { id: string }).id === "users:admin"));
