@@ -6,6 +6,7 @@ export function actionLabel(key: string) {
   if (key === "canon_call.contact_merge") return "Merge contacts";
   if (key === "canon_call.deal_replace_line_items") return "Replace deal line items";
   if (key === "canon_delete_record") return "Archive or restore a record";
+  if (key === "canon_records.archive") return "Archive or restore records";
   if (key === "canon_automations.save") return "Save and publish a live automation";
   if (key === "canon_call.manual_rule") return "Run a manual rule";
   const label = words(key.replace(/^canon_call\./, "").replace(".", " · "));
@@ -21,7 +22,8 @@ function display(value: unknown): string {
 export function ApprovalReview({ call }: { call: { tool: string; action?: string; args: Record<string, unknown> } }) {
   const { tool, action, args } = call;
   const key = action ? `${tool}.${action}` : tool;
-  const label = tool === "canon_delete_record" ? args.restore === true ? "Restore record" : "Archive record" : actionLabel(key);
+  const label = tool === "canon_delete_record" ? args.restore === true ? "Restore record" : "Archive record"
+    : key === "canon_records.archive" ? "Archive records" : key === "canon_records.restore" ? "Restore records" : actionLabel(key);
   const fields = Object.entries(args).filter(([name]) => !["args", "action", "idempotencyKey"].includes(name));
   if (args.args && typeof args.args === "object") fields.push(...Object.entries(args.args));
   const target = (name: string) => /^(object|id|ids|key|module|slug)$|Ids?$/.test(name);
@@ -34,6 +36,7 @@ export function ApprovalReview({ call }: { call: { tool: string; action?: string
       case "canon_call.contact_merge": return `Keep ${display(args.id)} and remove the duplicates listed as loser ids.`;
       case "canon_call.deal_replace_line_items": return "Archive every existing line omitted from the replacement list.";
       case "canon_records.archive": return "Remove these records from active lists and search.";
+      case "canon_records.restore": return "Return these records to active lists and search.";
       case "canon_automations.publish":
       case "canon_automations.save": return "Make this rule live so it can run automatically.";
     }

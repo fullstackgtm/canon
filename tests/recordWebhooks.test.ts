@@ -289,4 +289,9 @@ test("a company a CRM brought first goes out under its register id, waiting for 
   await db.patch(retry.deliveryId, { nextAttemptAt: 0 });
   await rw.deliver.handler(ctx, retry);
   assert.deepEqual([sent, waits], [["acc_known", "acc_acme"], 1]);
+  // An automation rule's call goes out as the rule wrote it, whatever the record service says.
+  down = true;
+  await db.patch(retry.deliveryId, { status: "pending", nextAttemptAt: 0, deliveryKey: "automation:run:0" });
+  await rw.deliver.handler(ctx, retry);
+  assert.equal(sent.at(-1), "canonEntities:acme");
 });

@@ -169,7 +169,7 @@ const relationTools: CanonTool[] = [
       set_person: a(api.dealPlays.setPerson, "{ streamId, contactId, reportsTo?: contactId, persona?, angle?, confidence?: \"high\" | \"medium\" | \"low\" } (\"\" clears)"),
       save_step: a(api.dealPlays.saveStep, "{ streamId, stepId? (omit to add), title, channel, contactId? | role?, ownerUserId?, dueOn?: \"YYYY-MM-DD\", state?: \"planned\" | \"done\" | \"skipped\" }"),
       remove_step: dangerous(a(api.dealPlays.removeStep, "{ streamId, stepId }")),
-      set_draft: a(api.dealPlays.setDraft, "{ streamId, stepId, contactId (who it is for), subject?, body } (the message for a step; \"\" body clears)"),
+      set_draft: a(api.dealPlays.setDraft, "{ streamId, stepId, contactId (who it is for), subject?, body, at? } (the message for a step; \"\" body clears the one with this contactId, or with this at when you pass the message's at. A step's aside lists messages people wrote to somebody it is no longer for)"),
       draft_step: a(api.dealPlayKeeper.draftStep, "{ streamId, stepId } (Canon drafts the step's message on your ChatGPT plan) -> { subject?, body }", ran),
       first_touches: a(api.dealPlayKeeper.firstTouches, "{ streamId, contactIds: [contactId] } (Find the way in: puts each person on the deal, gives them a first-touch step and drafts it on your ChatGPT plan; at most 5; never sends) -> { drafted, error }", drafting("the people are on the deal with a first-touch step each")),
       rank_prospects: a(api.dealPlays.rankProspects, "{ streamId } -> { keys: [\"c:contactId\"], note } (the deal's ICP buyers ranked best fit first by Jev; a saved ranking is reused until the buyers, evidence or brief change)", ranked),

@@ -36,6 +36,7 @@ const INTERNAL: Record<string, string> = {
   "convex/ledgerFeed.ts": "the record service's projector, which writes back only REGISTER_COLUMNS",
   "convex/canon.ts": "whether a stream has entries, and its head version",
   "convex/canonEntities.ts": "whether a stream has started",
+  "convex/lib/automaticMergeFacts.ts": "check who worked on a duplicate",
   "convex/recordMerges.ts": "a merge's fold of each record",
   "convex/associations.ts": "an edge's last entry",
   "convex/hubspotImport.ts": "an imported engagement's fold",

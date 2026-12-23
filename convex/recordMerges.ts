@@ -144,7 +144,7 @@ async function moveDealCompany(
   // only when that exact assertion still wins. A later personal edit stays personal.
   if (legacy && !change.expected) {
     const last = winningFact(field?.candidates ?? []);
-    if (last?.sourceRef !== `user:${legacy.mergedBy}:${deal._id}` || last.observedAt !== legacy.mergedAt) return null;
+    if (!legacy.mergedBy || last?.sourceRef !== `user:${legacy.mergedBy}:${deal._id}` || last.observedAt !== legacy.mergedAt) return null;
     const entries = await stores.objects.readEntries(streamId, 0, WRITE_FOLD_CAP + 1);
     if (entries.length > WRITE_FOLD_CAP) return null;
     const index = entries.findIndex((e) => e.observedAt === last.observedAt && e.source.ref === last.sourceRef);
@@ -176,7 +176,9 @@ async function dismissed(ctx: QueryCtx, orgId: Id<"organizations">, object: Part
     q.eq("orgId", orgId).eq("object", object).eq("a", a).eq("b", b)).unique();
 }
 
-async function checkDismissals(ctx: MutationCtx, merge: MergeWrite) {
+export class DismissedPair extends MergeError {}
+
+export async function checkDismissals(ctx: QueryCtx, merge: Pick<MergeWrite, "orgId" | "object" | "survivor" | "losers">) {
   const groups: string[][] = [];
   let reads = 0;
   let total = merge.losers.length;
@@ -195,7 +197,7 @@ async function checkDismissals(ctx: MutationCtx, merge: MergeWrite) {
     }
     for (const group of groups) for (const left of group) for (const right of ids) {
       reads++;
-      if (await dismissed(ctx, merge.orgId, merge.object, left, right)) throw new MergeError("These records were marked as separate.");
+      if (await dismissed(ctx, merge.orgId, merge.object, left, right)) throw new DismissedPair("These records were marked as separate.");
     }
     groups.push(ids);
   }
@@ -260,7 +262,7 @@ export const apply = internalMutation({
 });
 
 /** A merge in the caller's transaction, so another write can commit with it (an approved account hierarchy merge). */
-export async function writeMerge(ctx: MutationCtx, a: MergeWrite): Promise<null> {
+export async function writeMerge(ctx: MutationCtx, a: MergeWrite | (Omit<MergeWrite, "userId"> & { automatic: NonNullable<Doc<"recordMerges">["automatic"]> })): Promise<null> {
   return asMergeError(async () => {
     const now = Date.now();
     if (await mergeOf(ctx, a.orgId, a.mergeId)) throw new MergeError("This merge was already made");
@@ -277,15 +279,15 @@ export async function writeMerge(ctx: MutationCtx, a: MergeWrite): Promise<null>
     const seed = (entityId: string) => identitySeed(ctx, entityId as Id<"canonEntities">);
     const withSeed = (p: typeof a.survivor) => ({ ...p, identitySeed: seed });
     const undo = await mergeParties(mergeStores(ctx, a.orgId), {
-      orgId: a.orgId, object: a.object, userId: a.userId, now, mergeId: a.mergeId,
+      orgId: a.orgId, object: a.object, userId: "automatic" in a ? null : a.userId, now, mergeId: a.mergeId,
       dismissalReads, survivor: withSeed(a.survivor), losers: a.losers.map(withSeed), picks: a.picks, seeds: a.seeds, activityIds: a.activityIds,
       ...(a.handedOver !== undefined ? { handedOver: a.handedOver } : {}),
     });
-    if (a.object === "contact") await moveContactWork(ctx, a, undo);
+    if (!("automatic" in a) && a.object === "contact") await moveContactWork(ctx, a, undo);
     await ctx.db.insert("recordMerges", {
       orgId: a.orgId, mergeId: a.mergeId, object: a.object, survivorStream: undo.survivor.streamId as Id<"canonEntities">, survivorId: a.survivor.recordId,
       losers: undo.losers.map((l) => ({ stream: l.streamId as Id<"canonEntities">, recordId: l.recordId, title: l.title })),
-      undo: encodeUndo(undo), mergedBy: a.userId, mergedAt: now,
+      undo: encodeUndo(undo), mergedAt: now, ...("automatic" in a ? { automatic: a.automatic, automaticAt: now } : { mergedBy: a.userId }),
     });
     return null;
   });
@@ -553,7 +555,7 @@ export const get = query({
     if (!sightJudge(ctx, [await accessFor(ctx, user)]).record(merge.object, merge.survivorId)) return null;
     return {
       object: merge.object, survivorId: merge.survivorId, losers: merge.losers.map((l) => ({ recordId: l.recordId, title: l.title })),
-      mergedAt: merge.mergedAt, undoneAt: merge.undoneAt ?? null, mayUndo: mayMerge(user),
+      mergedAt: merge.mergedAt, automatic: merge.automatic && { rule: merge.automatic.rule }, undoneAt: merge.undoneAt ?? null, mayUndo: mayMerge(user),
     };
   },
 });

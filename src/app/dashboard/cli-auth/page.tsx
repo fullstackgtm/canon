@@ -194,9 +194,7 @@ function CliAuthForm() {
     try {
       const response = await approve({
         requestId: pairing.requestId, userCode: normalizedCode, decision,
-        ...(decision === "approved" && choices.access === "readOnly" && { access: choices.access }),
-        ...(decision === "approved" && choices.approvals === "automatic" && { approvals: choices.approvals }),
-        ...(decision === "approved" && choices.renews && { renews: true }),
+        ...(decision === "approved" && choices),
       });
       setResult(response);
     } catch (error) {
@@ -230,8 +228,7 @@ function CliAuthForm() {
         <div className="flex items-center gap-2 rounded-lg border border-border bg-background p-4 text-sm">
           <ShieldCheck className="h-5 w-5 shrink-0 text-primary" />
           <p>Paired with {result.orgName ?? "your organization"}.{" "}
-            {result.approvals === "automatic" ? "Saved “Run without asking”." : result.approvals === "ask" ? "Saved “Ask me”." :
-              "This agent follows the workspace rule. You can change it in the paired agents list."}{" "}
+            {choices.access === "readOnly" ? "This agent can only read." : result.approvals === "automatic" ? "Saved “Run without asking”." : "Saved “Ask me”."}{" "}
             Return to your device. If you used the Canon CLI, check the account with <code>canon whoami</code>.
           </p>
         </div>

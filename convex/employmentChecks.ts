@@ -6,9 +6,11 @@ import { companyDomain } from "./lib/workspaceDomain";
 import { PARENT_DEPTH_MAX } from "./lib/objects/associations";
 import { currentParent, displayedCompanies, registerCompanyId, rowsById } from "./associations";
 import { mergedAwayEntity } from "./lib/mergedAway";
+import { STANDARD_OBJECTS, resolveObjectDef } from "./lib/objects/registry";
+import { uniqueClaimProvider } from "./lib/objects/write";
 import { canSeeRecord, hiddenFields, mayUpsertPeople, mayWriteField, type Access } from "./lib/access";
 import { active, blocked } from "./nightlyEmails";
-import { domainLabel, employerDomain, personProfile, type EmploymentResult } from "./lib/employment";
+import { domainLabel, employerDomain, personProfile, sourceDomain, type EmploymentResult } from "./lib/employment";
 import { splitFullName } from "./lib/emailFinder";
 import { callerClient, callerOf, clientFor, handedOverFor, requireCaller, waitForProjector, type ActionCaller } from "./records";
 import { registerIdOf, transferJobProfileIn } from "./objects";
@@ -146,6 +148,15 @@ async function topCompany(ctx: QueryCtx, orgId: OrgId, id: string) {
   return null;
 }
 
+const DOMAIN_CLAIM = uniqueClaimProvider(resolveObjectDef(STANDARD_OBJECTS.account), "domain");
+
+/** Whether a company in Canon has claimed this address where the register lists none: it was merged into another, or its
+ * sync is still under way. A claim ends when the company's website changes. */
+async function addressTaken(ctx: QueryCtx, orgId: OrgId, domain: string) {
+  return await ctx.db.query("canonExternalIds").withIndex("by_orgId_provider_externalId", q =>
+    q.eq("orgId", orgId).eq("provider", DOMAIN_CLAIM).eq("externalId", domain)).first() !== null;
+}
+
 async function review(ctx: QueryCtx, orgId: OrgId, row: Register, access: Access, check: Check, found: Lookup) {
   const target = await eligible(ctx, orgId, row, access, check.result);
   if (!target?.result || !sameTarget(check, target)) return null;
@@ -155,10 +166,10 @@ async function review(ctx: QueryCtx, orgId: OrgId, row: Register, access: Access
   const dest = found.match;
   const unclear = { ...target, result: { kind: "unclear" as const }, destinationId: null };
   if (dest === "ambiguous") return unclear;
-  if (dest === "new") return { ...target, result, destinationId: null };
+  if (dest === "new") return await addressTaken(ctx, orgId, result.domain) ? null : { ...target, result, destinationId: null };
   const account = await active(ctx, orgId, "account", dest.id, dest.stream, true);
   if (!account || !canSeeRecord(access, "account", true, account.ownerId ?? dest.owner ?? null) ||
-      (account.domain ?? found.domain) !== result.domain || await mergedAwayEntity(ctx, orgId, "account", dest.id)) return null;
+      sourceDomain(account.domain ?? found.domain) !== result.domain || await mergedAwayEntity(ctx, orgId, "account", dest.id)) return null;
   const company = String(account.name ?? dest.name);
   if (!company.trim()) return null;
   const [from, to] = await Promise.all([topCompany(ctx, orgId, target.accountId), topCompany(ctx, orgId, dest.id)]);

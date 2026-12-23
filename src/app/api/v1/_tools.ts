@@ -81,12 +81,7 @@ function parseCall(name: string, raw: unknown) {
   if (name === "canon_call") {
     const method = callableMethodOf(String(args.object), String(args.method));
     if (parseModuleObject(String(args.object))) {
-      const ref = parseModuleMethod(String(args.method));
-      if (!ref) throw validation("method", "Use a module operation or transition.");
-      if (ref.kind === "transition") {
-        if (args.id === undefined) throw validation("id", "A transition requires a record id.");
-        if (args.expectedVersion === undefined) throw validation("expectedVersion", "A transition requires the record's version.");
-      } else if (args.reason !== undefined) throw validation("reason", "Only a transition takes a reason.");
+      if (!parseModuleMethod(String(args.method))) throw validation("method", "Use a module operation or transition.");
       if (args.ids !== undefined || args.idempotencyKey !== undefined) throw validation(args.ids ? "ids" : "idempotencyKey", "A module method takes a single id and no idempotencyKey.");
     } else if (!method) {
       throw validation("method", `${args.object} has no method ${args.method}. Call canon_describe_object for the list.`);
@@ -129,7 +124,17 @@ export async function prepareCall(request: Request, name: string) {
 
 async function checkMethod(client: V1Client, args: Record<string, unknown>, undoResolved = false) {
   const object = String(args.object);
-  if (parseModuleObject(object)) return;
+  if (parseModuleObject(object)) {
+    // What callModuleMethod refuses for any record (convex/lib/objects/moduleObjects.ts), before a person is asked.
+    const method = (await client.query(api.moduleObjects.describe, { object }))?.methods.find((m) => m.name === args.method);
+    if (!method) throw new V1Error("not_found", `No method ${String(args.method)} on ${object}`);
+    if (!method.allowed) throw new V1Error("forbidden", method.reason ? `This sign-in cannot run ${object}.${method.name}: ${method.reason}` : `Your role cannot run ${object}.${method.name}`);
+    if (method.target === "object") {
+      if (args.id !== undefined) throw validation("id", `${method.label} makes a record, so it takes no id.`);
+    } else if (args.id === undefined) throw validation("id", `${method.label} runs on one record: pass its id.`);
+    else if (args.expectedVersion === undefined) throw validation("expectedVersion", "Pass the version you read as expectedVersion.");
+    return;
+  }
   const def = await client.query(api.objects.describe, { object });
   if (!def) throw new V1Error("unknown_object", `No record object named ${object}`);
   const method = def.methods.find(m => m.name === args.method);

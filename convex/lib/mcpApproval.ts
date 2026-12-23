@@ -27,7 +27,8 @@ type ActionKey = [tool: string, action?: string];
  * method that does a retired tool's action (retiredTools.ts) is held by that action's old key, and by the key of every
  * method that does the same action: account.merge and contact.merge are one action for approvals, as their old
  * tool's merge was. A method whose declaration names a kept tool's key (heldAs: canon_delete_record) is held wherever that
- * tool is; a hold on the method does not hold the rest of that tool. Null for an action no other key holds.
+ * tool is; a hold on the method does not hold the rest of that tool. Archiving and restoring records are one action,
+ * canon_records.archive, for one record or many. Null for an action no other key holds.
  */
 function actionKeys(tool: string, action?: string): { old: ActionKey; alias?: ActionKey; methods: string[] } | null {
   const manual: [string, string] = ["canon_automations", "run_on_record"];
@@ -40,7 +41,7 @@ function actionKeys(tool: string, action?: string): { old: ActionKey; alias?: Ac
   const method = tool === CALL_TOOL && action ? methodOfAction(action) : null;
   const heldAs = method?.decl.heldAs;
   const methods = heldAs ? allMethods().filter(m => m.decl.heldAs === heldAs).map(methodAction) : [];
-  if (heldAs === "canon_delete_record" || tool === "canon_delete_record" || (tool === "canon_records" && action === "archive")) {
+  if (heldAs === "canon_delete_record" || tool === "canon_delete_record" || (tool === "canon_records" && (action === "archive" || action === "restore"))) {
     return { old: ["canon_records", "archive"], alias: ["canon_delete_record"], methods };
   }
   if (heldAs) {

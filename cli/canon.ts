@@ -26,6 +26,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { OAuthClientInformationMixed, OAuthClientMetadata, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
+import { cleanLabel } from "../convex/lib/agents/label.ts";
 import { exportWorkspace, httpTransport, readArchive, tarFileSink, verifyWorkspace, type LedgerPositionReport, type SectionCheck } from "./workspaceArchive.ts";
 import { httpImportTransport, ImportRefusedError, importWorkspace, printImportReport, type ImportReport } from "./workspaceImport.ts";
 
@@ -217,15 +218,16 @@ type Pairing = { deviceCode: string; userCode: string; verificationUrl: string; 
  * wait while a signed-in member approves it, then `check` the token and only then let it replace the sign-in stored before.
  * The token is never printed.
  */
-export async function pairDevice(base: string, io: { check?: (token: string) => Promise<void>; fetchImpl?: typeof fetch; open?: (url: string) => void; wait?: (ms: number) => Promise<void>; log?: (line: string) => void } = {}): Promise<void> {
-  const { check, fetchImpl = fetch, open = openBrowser, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = console.error } = io;
+export async function pairDevice(base: string, io: { name?: string; check?: (token: string) => Promise<void>; fetchImpl?: typeof fetch; open?: (url: string) => void; wait?: (ms: number) => Promise<void>; log?: (line: string) => void } = {}): Promise<void> {
+  const { name, check, fetchImpl = fetch, open = openBrowser, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = console.error } = io;
   const post = async <T>(path: string, body: Record<string, unknown>): Promise<T> => {
     const response = await fetchImpl(`${requestBase(base)}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
       .catch((error: unknown) => { throw connectionError(new URL(base), error); });
     if (!response.ok) throw new CliError(`${base}${path} answered HTTP ${response.status}.`, EXIT.unreachable);
     return (await response.json()) as T;
   };
-  const requesterLabel = `canon CLI on ${hostname()}`.slice(0, 120);
+  // As the server stores it, so the approver compares the same words.
+  const requesterLabel = cleanLabel(`${name ? `${name}, ` : ""}canon CLI on ${hostname()}`);
   const pairing = await post<Pairing>("/api/cli/auth/start", { requesterLabel });
   const verificationUrl = browserUrl(pairing.verificationUrl);
   const publicUrl = new URL(base);
@@ -394,7 +396,7 @@ async function confirmHeld(connection: Connection, id: string, waitSeconds: numb
       if (row.isError) return report(row);
       const { status, mode } = (row.structuredContent ?? {}) as { status?: string; mode?: string };
       if (status === "approved" || (status === "pending" && mode === "agent")) return report(await approvals("confirm"));
-      if (status !== "pending") throw new CliError(`This call was ${status}; nothing more will run.`, EXIT.failed);
+      if (status !== "pending") throw new CliError(status === "executed" ? "This approval was already used, so nothing more will run. Check the record before you ask again." : `This call was ${status}; nothing more will run.`, EXIT.failed);
       const left = deadline - Date.now();
       if (left <= 0) throw new CliError(`Still waiting for approval. Approve it at ${connection.base}/dashboard/settings/approvals, then run this again (--wait <seconds> waits).`, EXIT.held);
       await new Promise((resolve) => setTimeout(resolve, Math.min(POLL_MS, left)));
@@ -593,11 +595,12 @@ Reconnect your client and call canon_whoami. Check the member, role and workspac
 
 const USAGE = `canon ${VERSION} — Canon from the command line (talks to <url>/mcp)
 
-  canon login [--device|--browser] [--url <url>]   sign in through a browser on this machine (OAuth)
+  canon login [--device|--browser] [--name <text>] [--url <url>]   sign in through a browser on this machine (OAuth)
                                        --device prints a link and a code to approve in any browser instead, and
                                        stores a token for scripts and the REST API; used by itself when this
                                        machine has no browser (--browser overrides), or
-                                       Canon is self-hosted
+                                       Canon is self-hosted. --name says which agent this is, to the person
+                                       approving and in each record's history
                                        Choose read only or read and write, approval and expiry when pairing.
                                        Renewal on use extends the 90 days up to one year. Only active admins
                                        can skip approval. Individual action rules still apply.
@@ -655,7 +658,7 @@ type Takes = { words: number; options?: string[] };
 const COMMANDS = new Map<string, Takes>([
   ["help", { words: 1 }],
   ["version", { words: 0 }],
-  ["login", { words: 0, options: ["--device", "--browser"] }],
+  ["login", { words: 0, options: ["--device", "--browser", "--name"] }],
   ["mcp-config", { words: 0, options: ["--show-token"] }],
   ["logout", { words: 0 }],
   ["whoami", { words: 0 }],
@@ -763,10 +766,14 @@ export async function main(argv = process.argv.slice(2)) {
       if (flags.has("--device") && flags.has("--browser")) throw usage("Choose --device or --browser, not both.");
       const oauth = !flags.has("--device") && await offersOAuth(requestBase(base));
       const paired = !oauth || (!flags.has("--browser") && noLocalBrowser());
+      const name = flags.has("--name") ? cleanLabel(flags.get("--name")!) : undefined;
+      if (name !== undefined && !paired) throw usage("--name names a paired agent. Add --device.");
+      // Leaves a full host name in the 120 characters the approver sees. The server replaces a label with Canon's own prefix.
+      if (name !== undefined && (!name || name.length > 40 || /^canon-cli:/i.test(name))) throw usage('--name takes 1 to 40 characters and cannot start with "canon-cli:".');
       if (paired && oauth) console.error("No browser on this machine, so this pairs it. A member who can manage API tokens must approve; run canon login --browser to sign in with OAuth instead.");
       // Check the sign-in just made, not another credential a command would prefer.
       const check = async (token: string | null) => (await connect(connection, { interactive: !paired, token })).close();
-      if (paired) await pairDevice(base, { check });
+      if (paired) await pairDevice(base, { name, check });
       else await check(null);
       // A paired token wins over OAuth in every command, so an earlier one would hide this sign-in.
       if (!paired) {

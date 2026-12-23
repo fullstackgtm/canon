@@ -305,6 +305,7 @@ export const upsertFromClerk = internalMutation({
       createdAt: now,
       updatedAt: now,
     });
+    await ctx.db.insert("automaticMergeSettings", { orgId, state: { enabled: true, ready: true } });
     await seedEnablements(ctx, orgId, now);
     await seedDefaultModules(ctx, orgId);
     return orgId;

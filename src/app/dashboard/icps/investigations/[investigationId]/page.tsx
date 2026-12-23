@@ -23,7 +23,7 @@ export default function MarketInvestigationPage() {
     <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border border-border p-4">
       <div><p className="font-medium capitalize" aria-live="polite">{run.status.replaceAll("_", " ")}</p><p className="mt-1 text-sm text-muted-foreground">Estimated {run.estimateCredits} credits · Spent {run.spentCredits} of {run.capCredits} credit cap</p></div>
       {!finished && <button disabled={busy} onClick={() => void act(() => stop({ investigationId: run._id }))} className="border border-border px-3 py-2 text-sm disabled:opacity-50">Stop investigation</button>}
-      {finished && <Link href={`/dashboard/imports/${run.jobId}`} className="bg-primary px-4 py-2 text-sm text-primary-foreground">Review {run.counts.kept} companies</Link>}
+      {finished && run.counts.kept > 0 && <Link href={`/dashboard/imports/${run.jobId}`} className="bg-primary px-4 py-2 text-sm text-primary-foreground">Review {run.counts.kept} companies</Link>}
     </div>
     <dl className="my-4 grid grid-cols-2 gap-3 sm:grid-cols-4">{(["found", "duplicates", "rejected", "kept"] as const).map((key) => <div className="border border-border p-4" key={key}><dt className="text-xs capitalize text-muted-foreground">{key}</dt><dd className="mt-1 font-display text-2xl">{run.counts[key]}</dd></div>)}</dl>
     {error && <p role="alert" className="mb-3 text-sm text-destructive">{error}</p>}

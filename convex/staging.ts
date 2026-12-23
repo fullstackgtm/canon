@@ -23,6 +23,8 @@ import { importWriteError, requireImportAccess } from "./lib/csvImportAccess";
 import { clientFor } from "./records";
 import type { RecordClient } from "./lib/recordClient";
 import type { AccountInput, ContactInput } from "./lib/recordContract";
+import { linkedinKey } from "./lib/objects/duplicates";
+import { companyRootDomain } from "./lib/tam/siteExtract";
 import { batchKey, normDomain } from "./lib/peopleSources";
 import {
   NONE, accountDims, cellFromKey, cellKey, contactDims, contactKey, hasKeywords, keywordsPass, needsCount, selects, totalsOf,
@@ -31,6 +33,7 @@ import {
 
 /** How long an unapproved run is kept. */
 export const STAGED_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const REVIEW_TTL_MS = 90 * 86_400_000;
 /** Records one approval step reads (and writes, at most). */
 const PROMOTE_PAGE = 500;
 /** Records one discard step deletes. */
@@ -190,18 +193,21 @@ export async function stagePage(ctx: ActionCtx, ws: string, jobId: Id<"backgroun
     accounts: accounts.map((a) => ({ ...a, domain: normDomain(a.domain), existing: found.has(`a:${normDomain(a.domain)}`) })),
     contacts: contacts.map((c) => ({ ...c, existing: found.has(contactKey(c)) })),
   };
-  if (newOnly) {
-    rows.contacts = rows.contacts.filter(c => !c.existing);
-    const parents = new Set(rows.contacts.map(c => normDomain(c.accountDomain ?? "")));
-    rows.accounts = rows.accounts.filter(a => !a.existing || parents.has(a.domain));
+  const kept = new Set<string>();
+  // Keep each daily slice with its parents so the mutation can drop a company with its last person.
+  const parents = new Set(rows.contacts.map(c => normDomain(c.accountDomain ?? "")));
+  const standalone = newOnly ? rows.accounts.filter(a => !parents.has(a.domain)) : rows.accounts;
+  for (let i = 0; i < Math.max(standalone.length, rows.contacts.length); i += 200) {
+    const contacts = rows.contacts.slice(i, i + 200);
+    const accounts = standalone.slice(i, i + 200);
+    if (newOnly) {
+      const domains = new Set(contacts.map(c => normDomain(c.accountDomain ?? "")));
+      accounts.push(...rows.accounts.filter(a => domains.has(a.domain)));
+    }
+    const domains = await withRetry(() => ctx.runMutation(internal.staging.addBatch, { jobId, fillAttempt, source, accounts, contacts }));
+    for (const domain of domains ?? []) kept.add(domain);
   }
-  // One mutation per slice keeps each well inside a transaction's limits.
-  for (let i = 0; i < Math.max(rows.accounts.length, rows.contacts.length); i += 200) {
-    await withRetry(() => ctx.runMutation(internal.staging.addBatch, {
-      jobId, fillAttempt, source, accounts: rows.accounts.slice(i, i + 200), contacts: rows.contacts.slice(i, i + 200),
-    }));
-  }
-  return rows.accounts;
+  return rows.accounts.filter(a => kept.has(a.domain));
 }
 
 /** Every page of a fill touches the same cells, so concurrent tasks conflict; a mutation that failed never committed. */
@@ -226,6 +232,46 @@ const stagedContact = v.object({
   linkedinUrl: v.optional(v.string()), existing: v.boolean(),
 });
 
+function reviewKeys(c: Pick<Row, "email" | "linkedinUrl" | "accountDomain" | "fullName">) {
+  const keys = [];
+  if (c.email?.trim()) keys.push(contactKey({ email: c.email, fullName: "" }));
+  if (c.linkedinUrl?.trim()) keys.push(contactKey({ linkedinUrl: linkedinKey(c.linkedinUrl, "contact") || c.linkedinUrl, fullName: "" }));
+  if (!keys.length) keys.push(contactKey({ accountDomain: c.accountDomain, fullName: c.fullName ?? "" }));
+  return keys;
+}
+
+function reviewed(ctx: QueryCtx, run: Doc<"stagedRuns">, key: string) {
+  return ctx.db.query("reviewedPeople").withIndex("by_orgId_and_icpKey_and_key", q =>
+    q.eq("orgId", run.orgId).eq("icpKey", run.icpKey!).eq("key", key)).unique();
+}
+
+async function newMatches(ctx: MutationCtx, run: Doc<"stagedRuns">, batch: { accounts: typeof stagedAccount.type[]; contacts: typeof stagedContact.type[] }) {
+  const contacts = [];
+  const parents = new Set<string>();
+  const skippedByReview = new Set<string>();
+  let passedOver = 0;
+  for (const c of batch.contacts) {
+    const domain = normDomain(c.accountDomain ?? "");
+    if (c.existing) continue;
+    const hits = [];
+    if (run.icpKey) for (const key of reviewKeys(c)) {
+      const hit = await reviewed(ctx, run, key);
+      if (hit && hit.until > Date.now()) hits.push(hit);
+    }
+    if (hits.length) {
+      skippedByReview.add(domain);
+      // A retry or another buyer search can return the same person on another page.
+      if (!hits.some(h => h.countedIn === run._creationTime)) passedOver++;
+      for (const hit of hits) if (hit.countedIn !== run._creationTime) await ctx.db.patch(hit._id, { countedIn: run._creationTime });
+      continue;
+    }
+    contacts.push(c);
+    parents.add(domain);
+  }
+  if (passedOver) await ctx.db.patch(run._id, { passedOver: (run.passedOver ?? 0) + passedOver });
+  return { accounts: batch.accounts.filter(a => parents.has(a.domain) || (!a.existing && !skippedByReview.has(a.domain))), contacts };
+}
+
 /**
  * Add records to a run. A record the run already holds counts once: an
  * account gains only the fields it lacked (moving to its new cell if that
@@ -241,8 +287,9 @@ export async function addStagedBatch(ctx: MutationCtx, a: { jobId: Id<"backgroun
   const run = await ctx.db.query("stagedRuns").withIndex("by_jobId", (q) => q.eq("jobId", a.jobId)).unique();
   if (run?.state !== "collecting") return null;
   if (!await currentAttempt(ctx, a)) return null;
+  const batch = run.newRows ? await newMatches(ctx, run, a) : a;
   let accounts = 0, contacts = 0;
-  for (const acc of a.accounts) {
+  for (const acc of batch.accounts) {
     const prior = await ctx.db.query("stagedRecords").withIndex("by_jobId_and_kind_and_key", (q) => q.eq("jobId", a.jobId).eq("kind", "account").eq("key", acc.domain)).unique();
     const fields = {
       name: prior && !(prior.nameGuessed && !acc.nameGuessed) ? prior.name! : acc.name,
@@ -278,7 +325,7 @@ export async function addStagedBatch(ctx: MutationCtx, a: { jobId: Id<"backgroun
       }
     }
   }
-  for (const c of a.contacts) {
+  for (const c of batch.contacts) {
     const key = contactKey(c);
     const prior = await ctx.db.query("stagedRecords").withIndex("by_jobId_and_kind_and_key", (q) => q.eq("jobId", a.jobId).eq("kind", "contact").eq("key", key)).unique();
     if (prior) continue;
@@ -299,7 +346,7 @@ export async function addStagedBatch(ctx: MutationCtx, a: { jobId: Id<"backgroun
   if (run.newRows && (accounts || contacts)) {
     await ctx.db.patch(run._id, { newRows: { accounts: run.newRows.accounts + accounts, contacts: run.newRows.contacts + contacts } });
   }
-  return null;
+  return batch.accounts.map(a => a.domain);
 }
 
 /** The object without its undefined fields (Convex rejects explicit undefined in a document). */
@@ -414,6 +461,7 @@ export const run = query({
       canApprove: isManager(user) && !access.preview && !narrowsReads(access),
       knowsExisting: knows,
       newOnly: knows && !!run.newRows,
+      passedOver: run.passedOver,
       emptySummary: knows && run.newRows && !run.newRows.accounts && !run.newRows.contacts ? run.summary : undefined,
       fill: job ? { ...fillStatus(job), detail: run.summary ?? job.detail ?? null, phases: job.phases } : null,
       approval: run.approval
@@ -547,10 +595,10 @@ export const approve = mutation({
   },
   handler: async (ctx, a): Promise<{ approvalJobId: Id<"backgroundJobs"> }> => {
     const { user, run } = await managedRun(ctx, a.jobId);
-    if (run.state !== "ready") throw new ConvexError(run.state === "collecting" ? "The fill is still running. Approve once it finishes." : "This run was already approved or discarded.");
-    if (run.expiresAt <= Date.now()) throw new ConvexError("Run not found");
     // Upserts also match by LinkedIn and name. Checking just the staged domain and email cannot protect hidden matches.
     const { access } = await requireImportAccess(ctx, { orgId: run.orgId, userId: user._id }, "a staged import");
+    if (run.state !== "ready") throw new ConvexError(run.state === "collecting" ? "The fill is still running. Approve once it finishes." : "This run was already approved or discarded.");
+    if (run.expiresAt <= Date.now()) throw new ConvexError("Run not found");
     const selection = a.selection;
     const { cells, truncated } = await readCells(ctx, a.jobId);
     const totals = totalsOf(cells, selection as Selection);
@@ -572,6 +620,7 @@ export const approve = mutation({
       approval: { jobId: approvalJobId, selection, accounts: totals.accounts, contacts: totals.contacts, byUserId: user._id },
     });
     await ctx.scheduler.runAfter(0, internal.staging.promote, { jobId: a.jobId, kind: "account", cursor: null, added: 0 });
+    await rememberReview(ctx, run);
     return { approvalJobId };
   },
 });
@@ -588,10 +637,47 @@ export const discard = mutation({
     if (run.state === "collecting") {
       if (job?.status === "processing") await ctx.db.patch(a.jobId, { counters: { ...(job.counters ?? {}), stopped: 1, stoppedByUser: 1 } });
     }
-    await ctx.db.patch(run._id, { state: "discarding" });
+    const saving = await rememberReview(ctx, run);
+    await ctx.db.patch(run._id, { state: saving ? "discarded" : "discarding" });
     if (job?.fillKey || job?.fillPlan) await cancelRetry(ctx, job);
-    await ctx.scheduler.runAfter(0, internal.staging.purge, { jobId: a.jobId });
+    // The last page purges immediately. Keep the original deletion deadline if a page is lost.
+    if (saving) await ctx.scheduler.runAt(run.expiresAt, internal.staging.purge, { jobId: a.jobId });
+    else await ctx.scheduler.runAfter(0, internal.staging.purge, { jobId: a.jobId });
     return null;
+  },
+});
+
+async function rememberReview(ctx: MutationCtx, run: Doc<"stagedRuns">) {
+  if (!run.newRows || !run.icpKey || run.expiresAt <= Date.now()) return false;
+  await ctx.scheduler.runAfter(0, internal.staging.rememberPage, { id: run._id, cursor: null, until: Date.now() + REVIEW_TTL_MS });
+  return true;
+}
+
+export const rememberPage = internalMutation({
+  args: { id: v.id("stagedRuns"), cursor: v.union(v.string(), v.null()), until: v.number() },
+  handler: async (ctx, { id, cursor, until }) => {
+    const run = await ctx.db.get(id);
+    if (!run?.icpKey) return;
+    const { orgId, icpKey } = run;
+    const org = await ctx.db.get(orgId);
+    if (org && !org.clerkDeletedAt) {
+      const page = await ctx.db.query("stagedRecords").withIndex("by_jobId_and_kind_and_key", q =>
+        q.eq("jobId", run.jobId).eq("kind", "contact")).paginate({ numItems: 200, cursor });
+      for (const c of page.page) {
+        const domain = companyRootDomain(c.accountDomain!) ?? c.accountDomain!;
+        if (await ctx.db.query("webPeopleSuppressions").withIndex("by_domain_and_nameKey", q => q.eq("domain", domain)).first()) continue;
+        for (const key of reviewKeys(c)) {
+          const prior = await reviewed(ctx, run, key);
+          if (!prior) await ctx.db.insert("reviewedPeople", { orgId, icpKey, key, until, domain });
+          else if (prior.until < until) await ctx.db.patch(prior._id, { until, domain });
+        }
+      }
+      if (!page.isDone) {
+        await ctx.scheduler.runAfter(0, internal.staging.rememberPage, { id, cursor: page.continueCursor, until });
+        return;
+      }
+    }
+    if (run.state === "discarded") await ctx.scheduler.runAfter(0, internal.staging.purge, { jobId: run.jobId });
   },
 });
 
@@ -829,11 +915,20 @@ export const purge = internalMutation({
   },
 });
 
+async function expireReviewPage(ctx: MutationCtx) {
+  const keys = await ctx.db.query("reviewedPeople").withIndex("by_until", q => q.lte("until", Date.now())).take(PURGE_PAGE);
+  for (const key of keys) await ctx.db.delete(key._id);
+  if (keys.length === PURGE_PAGE) await ctx.scheduler.runAfter(0, internal.staging.expireReviewedPeople, {});
+}
+
+export const expireReviewedPeople = internalMutation({ args: {}, handler: expireReviewPage });
+
 /** Drop runs nobody approved in time, and the staged copies of approved ones (cron). */
 export const expire = internalMutation({
   args: {},
   handler: async (ctx) => {
     const now = Date.now();
+    await expireReviewPage(ctx);
     // Finish each job in its own transaction. The next sweep picks up any backlog.
     for (const origin of ["icp", "people", "accounts"] as const) {
       const stale = await ctx.db.query("backgroundJobs").withIndex("by_status_origin_startedAt", q =>

@@ -134,6 +134,9 @@ export const erasePerson = internalMutation({
     const staff = (facts?.staff ?? []).filter((person) => webPersonNameKey(person.fullName) !== nameKey);
     const removed = (facts?.staff?.length ?? 0) - staff.length;
     if (facts) await ctx.db.patch(facts._id, { staff });
+    const keys = await ctx.db.query("reviewedPeople").withIndex("by_domain", q => q.eq("domain", domain)).take(400);
+    for (const key of keys) await ctx.db.delete(key._id);
+    if (keys.length === 400) await ctx.scheduler.runAfter(0, internal.companyWebFacts.erasePerson, { domain, fullName, reason });
     return { domain, removed };
   },
 });

@@ -122,7 +122,7 @@ test("describe lists each object's methods, allowed by the caller's role", async
   w.as("users:admin");
   assert.deepEqual(await allowed("deal"), { setRole: true, removeRole: true, logActivity: true, regenerateState: true, roles: true, replaceLineItems: true, applyLineItemsAmount: true, activities: true });
   assert.deepEqual(await allowed("contact"), {
-    logActivity: true, related: true, duplicates: true, previewMerge: true, dismissDuplicates: true, linkAccount: true, unlinkAccount: true, makePrimaryAccount: true, merge: true, undoMerge: true, activities: true, findEmail: true, findPhone: true,
+    setAutomaticMerges: true, logActivity: true, related: true, duplicates: true, previewMerge: true, dismissDuplicates: true, linkAccount: true, unlinkAccount: true, makePrimaryAccount: true, merge: true, undoMerge: true, activities: true, findEmail: true, findPhone: true,
   });
   assert.deepEqual(await allowed("account"), { logActivity: true, findPeople: true, findPeopleStatus: true, related: true, dealRoles: true, duplicates: true, previewMerge: true, dismissDuplicates: true, setParent: true, merge: true, undoMerge: true, activities: true });
   assert.deepEqual(await allowed("lead"), { logActivity: true, activities: true });

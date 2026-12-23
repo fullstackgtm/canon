@@ -242,7 +242,7 @@ export const IMPORT_TABLES: Readonly<Record<string, ImportSpec>> = {
   },
   dealPlayItems: { kind: "rows", prose: ["text", "quote", "person"], dependsOn: RECORDS },
   dealPlayPeople: { kind: "rows", prose: ["persona", "angle", "capability"], dependsOn: RECORDS },
-  dealPlaySteps: { kind: "rows", arrive: ARRIVALS.dealPlaySteps, prose: ["title", "draft.subject", "draft.body", "draft.review"], dependsOn: RECORDS },
+  dealPlaySteps: { kind: "rows", arrive: ARRIVALS.dealPlaySteps, prose: ["title", "draft.subject", "draft.body", "draft.review", "aside.subject", "aside.body"], dependsOn: RECORDS },
 
   // LinkedIn cadences and enrollments need their sender, a dialer call its session, a feed item its connector link and
   // an email send its mailbox: none of these moves, so each row is left out and counted. What they did is on each

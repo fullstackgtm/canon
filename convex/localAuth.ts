@@ -83,6 +83,7 @@ export const register = mutation({
         clerkOrgId: "local", name: args.workspaceName || "My workspace", slug: "local",
         fiscalYearStartMonth: 1, defaultCurrency: "USD", timezone: "UTC", planTier: "free", createdAt: now, updatedAt: now,
       });
+      await ctx.db.insert("automaticMergeSettings", { orgId, state: { enabled: true, ready: true } });
       await seedEnablements(ctx, orgId, now);
       await seedDefaultModules(ctx, orgId);
       userId = await ctx.db.insert("users", {

@@ -149,7 +149,11 @@ test("erases a normalized person and prevents in-flight and later writes from re
     { fullName: "José O'Neil", url: "https://acme.com/team", quote: "José O'Neil works here." },
     { fullName: "Jane Doe", url: "https://acme.com/team", quote: "Jane Doe works here." },
   ] };
+  await db.insert("reviewedPeople", { domain: "acme.com", key: "n:acme.com:jose" });
+  await db.insert("reviewedPeople", { domain: "acme.com", key: "l:linkedin.com/in/jose" });
+  await db.insert("reviewedPeople", { domain: "other.com", key: "n:other.com:jose" });
   await handlers.erasePerson.handler({ db }, { domain: "https://www.acme.com/team", fullName: "  JOSE O NEIL ", reason: "Deletion request" });
+  assert.deepEqual(db.rows("reviewedPeople").map(r => r.domain), ["other.com"]);
   await handlers.finish.handler({ db }, { facts, startedAt: 1 });
   const stored = () => JSON.parse(JSON.stringify(db.rows("companyWebFacts")[0].staff));
   assert.deepEqual(stored(), [{ fullName: "Jane Doe", url: "https://acme.com/team", quote: "Jane Doe works here." }]);

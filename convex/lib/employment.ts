@@ -35,7 +35,8 @@ export function employerDomain(raw: unknown) {
   } catch { return null; }
 }
 
-function sourceDomain(raw: unknown) {
+/** The address of a website that is a company's own: a path or a subdomain can belong to another company. */
+export function sourceDomain(raw: unknown) {
   const address = text(raw).toLowerCase().replace(/^https?:\/\//, "").replace(/\/$/, "");
   const domain = employerDomain(address);
   return domain && (address === domain || address === "www." + domain) ? domain : null;

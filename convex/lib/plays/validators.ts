@@ -14,3 +14,8 @@ export const draftReviewValidator = v.object({
   relevant: v.boolean(), pointOfView: v.optional(v.boolean()), surprising: v.optional(v.boolean()), wouldReply: v.boolean(), note: v.optional(v.string()),
   termConcessions: v.optional(v.array(v.object({ key: v.string(), label: v.string(), severity: v.union(v.literal("high"), v.literal("medium"), v.literal("low")) }))),
 });
+
+export const playDraft = v.object({
+  subject: v.optional(v.string()), body: v.string(), contactId: v.optional(v.string()), by: v.union(v.literal("keeper"), v.literal("user")), at: v.number(),
+  review: v.optional(draftReviewValidator),
+});

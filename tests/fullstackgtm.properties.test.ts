@@ -1,3 +1,4 @@
+import { automaticMerge } from "../convex/lib/objects/automaticMerge.ts";
 import { readEmployment } from "../convex/lib/employment.ts";
 import { readWorkspace, workspaceAudit, workspaceHealth, workspacePlan } from "../convex/lib/workspaceAudit.ts";
 import { builtinAuditRules } from "../engine/src/rules.ts";
@@ -1010,6 +1011,29 @@ test("an offering refresh writes a price only when the cited capture contains it
     const findings = verifiedPricing(response, captures);
     const patch = websiteRefreshPatch({}, findings, tc.draw(gs.booleans()));
     assert.deepEqual(patch.values, exact === (cited === 0) ? { startingPrice: price } : {});
+  }, settings);
+});
+
+test("automatic merges are independent of order, preserve worked records and never join different profiles", () => {
+  hegel.test(tc => {
+    const size = tc.draw(gs.integers({ minValue: 2, maxValue: 9 }));
+    const rows = Array.from({ length: size }, (_, i) => ({
+      id: String(i), company: "one", updatedAt: 1, born: tc.draw(gs.integers({ minValue: 1, maxValue: 3 })),
+      values: { fullName: "Anna Diaz", email: "anna.diaz@example.org",
+        linkedinUrl: tc.draw(gs.sampledFrom(["", "linkedin.com/in/anna-diaz", "linkedin.com/in/anna-two"])) },
+    }));
+    const worked = rows.filter(() => tc.draw(gs.booleans())).map(r => r.id);
+    const facts = { now: 86_400_001, size, worked, left: [], dismissed: false };
+    const decision = automaticMerge(rows, facts);
+    const offset = tc.draw(gs.integers({ minValue: 0, maxValue: size - 1 }));
+    assert.deepEqual(automaticMerge([...rows.slice(offset), ...rows.slice(0, offset)].reverse(), facts), decision);
+    const profiles = new Set(rows.map(r => r.values.linkedinUrl).filter(Boolean));
+    if (profiles.size > 1 || worked.length > 1) assert.ok("reason" in decision);
+    if (!profiles.size && worked.length <= 1) assert.ok("survivorId" in decision);
+    if ("loserIds" in decision) {
+      assert.equal(decision.loserIds.length, size - 1);
+      assert.ok(decision.loserIds.every(id => !worked.includes(id)));
+    }
   }, settings);
 });
 

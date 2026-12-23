@@ -34,6 +34,27 @@ describe("duplicate candidates over the register", () => {
     assert.deepEqual(accounts.groups[0].members.map((m: { name: string }) => m.name), ["Northwind Traders Inc", "Northwind Traders, LLC"].sort());
     const people = (await ws.post("register/contact/duplicates", { limit: 10 })).json;
     assert.deepEqual(people.groups[0].matches, [{ reason: "linkedin", value: "linkedin.com/in/dana" }]);
+
+    const automatic = async (ids?: string[]) => (await ws.post("register/contact/duplicates", { automatic: { mode: "scan", ids } })).json;
+    const scan = await automatic();
+    const ids = scan.groups[0].rows.map((r: { id: string }) => r.id);
+    await ctx.app.registry.with("d1", w => w.write(async c => {
+      await c.run("INSERT INTO custom_records (id, object, fields, fieldUpdatedAt, source, updatedAt) VALUES ('one', 'visit', $fields, '{}', 'import', 1)",
+        { fields: JSON.stringify({ guests: [ids[0], ids[1] + "extra"] }) });
+    }));
+    assert.deepEqual((await automatic(ids)).groups[0].linked, [ids[0]]);
+    await ctx.app.registry.with("d1", w => w.write(async c => {
+      await c.run("UPDATE contacts SET stream = 'stream_b' WHERE id = $id", { id: ids[1] });
+      await c.run("UPDATE custom_records SET fields = $fields", { fields: JSON.stringify({ stream_b: true }) });
+    }));
+    assert.deepEqual((await automatic(ids)).groups[0].linked, [ids[1]]);
+    await ctx.app.registry.with("d1", w => w.write(async c => {
+      await c.run("UPDATE custom_records SET fields = '{}'");
+      await c.run("UPDATE contacts SET custom = $custom WHERE id = $id", { custom: JSON.stringify({ coworker: ids[1] }), id: ids[0] });
+    }));
+    assert.deepEqual((await automatic(ids)).groups[0].linked, [ids[1]]);
+    await ctx.app.registry.with("d1", w => w.write(async c => { await c.run("UPDATE contacts SET linkedinUrl = NULL"); }));
+    assert.deepEqual((await automatic(ids)).groups, []);
   });
 });
 
