@@ -11,7 +11,8 @@ import { REGIONS, SIZE_BANDS, TRAIT_KEY_RE } from "./core/kernel/dimensions.ts";
 import { isFilterGroupId } from "./core/objects/listSpec.ts";
 import type { AggregateResponse } from "./core/objects/reportSpec.ts";
 
-export const CONTRACT_VERSION = "1.66.0"; // Account and contact upserts opt into merge redirects and return original and landed ids in accepted order.
+export const CONTRACT_VERSION = "1.67.0"; // register/{account,contact}/ids names the row of each ledger stream, archived and merged ones included.
+// 1.66.0: Account and contact upserts opt into merge redirects and return original and landed ids in accepted order.
 // 1.65.0: contacts/list takes `levels`: every match counted by the seniority its title names.
 // 1.64.0: Atomic create-only account upserts.
 // 1.62.0: Projection and register aggregate batches share a snapshot.
@@ -785,6 +786,8 @@ export const ProjectionListBody = z.object({
   scope: OwnerScopeBody.optional(),
 }).strict();
 export type ProjectionListBody = z.infer<typeof ProjectionListBody>;
+/** Ledger streams to name the register row of (1.67.0). */
+export const RegisterIdsBody = z.strictObject({ streams: z.array(z.string().min(1).max(128)).min(1).max(500) });
 export const ListBatchItemBody = z.strictObject({
   kind: z.enum(["projection", "register"]), object: z.string().min(1), body: ProjectionListBody,
 });

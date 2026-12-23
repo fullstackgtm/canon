@@ -124,6 +124,8 @@ export type RecordClient = {
   searchObjects(ws: string, req: SearchRequest): Promise<SearchResponse>;
   /** The same list request over the register (service 1.9.0): every account or contact, worked or not, by its record-service id. */
   listRegister(ws: string, object: RegisterObject, req: ListRequest): Promise<RegisterListResponse>;
+  /** The register id of each ledger stream's row, archived and merged ones included; a stream with no row yet is left out. For the bare client: the caller judges who may see each one. */
+  registerIds(ws: string, object: RegisterObject, streams: readonly string[], signal?: AbortSignal): Promise<Map<string, string>>;
   /** A report over one object's live records (service 1.27.0): the list's filters, up to two group keys, up to four measures. Throws ListRequestError on a request it cannot serve. */
   aggregate(ws: string, object: string, req: ActivityAggregateRequest): Promise<AggregateResponse>;
   /** Reports in request order. Service 1.62.0 shares a snapshot per 20 reports. */
@@ -767,6 +769,11 @@ export function createFakeRecordClient(opts: {
       const page = listRowsInMemory(def, lowered, { ...req, ...(filter ? { filter } : {}) }, throughAll({}), companies) as RegisterListResponse;
       return { ...page, rows: page.rows.map((r) => Object.hasOwn(r.values, email) ? { ...r, values: { ...r.values, [email]: byId.get(r.id)?.values[email] ?? r.values[email] } } : r) };
     },
+    async registerIds(ws, object, streams) {
+      const wanted = new Set(streams);
+      const rows: Array<{ id: string; stream?: string | null }> = object === "account" ? await store.allAccounts(ws) : await store.allContacts(ws);
+      return new Map(rows.flatMap((r) => (r.stream && wanted.has(r.stream) ? [[r.stream, r.id] as const] : [])));
+    },
     async moduleSync(_ws, body) {
       if (body.projection) throw new Error("The fake record client does not implement projection receipts.");
       return { at: now(), upserted: body.upserts.length, deleted: body.deletes.length };
@@ -1099,6 +1106,13 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
     searchObjects: (ws, req) => projection<SearchResponse>("/p/search", ws, req),
     listRegister: async (ws, object, req) => {
       return projection<RegisterListResponse>(`/register/${object}/list`, ws, await listBody(req));
+    },
+    registerIds: async (ws, object, streams, signal) => {
+      if (!streams.length) return new Map();
+      if (!atLeastVersion(await contractVersion(), "1.67.0")) throw new Error("Finding a record's id needs record service 1.67.0 or newer.");
+      const pages = await Promise.all(Array.from({ length: Math.ceil(streams.length / 500) }, (_, i) =>
+        call<{ ids: Record<string, string> }>(`${w(ws)}/register/${object}/ids`, ws, { streams: streams.slice(i * 500, (i + 1) * 500) }, false, signal)));
+      return new Map(pages.flatMap((page) => Object.entries(page!.ids)));
     },
     moduleSync: async (ws, { module, ...body }) => (await call<ModuleSyncResponse>(`${w(ws)}/modules/${encodeURIComponent(module)}/sync`, ws, body))!,
     // A field's label (up to 200 characters in a manifest) names it for people; the service reads at most 80 of it.

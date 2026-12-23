@@ -266,6 +266,14 @@ export async function listRegister(w: Workspace, object: RegisterObject, req: Li
   return w.snapshot(async (c) => registerIn(await listContext(c), object, req));
 }
 
+/** The register id of each stream's row, whatever became of the record (1.67.0). A stream with no row yet is left out. */
+export async function registerIds(w: Workspace, object: RegisterObject, streams: readonly string[]): Promise<{ ids: Record<string, string> }> {
+  const sql = new Sql();
+  const wanted = streams.map((stream) => sql.param(stream)).join(", ");
+  const rows = await w.read((c) => all(c, `SELECT stream, id FROM ${object === "account" ? "accounts" : "contacts"} WHERE stream IN (${wanted})`, sql.params));
+  return { ids: Object.fromEntries(rows.map((r) => [String(r.stream), String(r.id)])) };
+}
+
 async function registerIn({ c, builds, through }: ListContext, object: RegisterObject, req: ListRequest): Promise<RegisterListResponse> {
   // The workspace's definition, as the projector last stored it from Convex, so its custom fields list too (1.22.0).
   const def = registerListDef(object, builds.get(object)?.def ?? resolveObjectDef(STANDARD_OBJECTS[object]));

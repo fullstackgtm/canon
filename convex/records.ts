@@ -852,11 +852,25 @@ export async function registerRowOf(client: RecordClient, orgId: string, object:
 }
 
 /** Wait until the record service's projector has written the ledger back to the register, so a list read next shows it. */
-export async function waitForProjector(ctx: ActionCtx, client: Pick<RecordClient, "mode" | "nudgeProjector">, orgId: string): Promise<void> {
+export async function waitForProjector(ctx: ActionCtx, client: Pick<RecordClient, "mode" | "nudgeProjector">, orgId: string, signal?: AbortSignal): Promise<void> {
   if (client.mode !== "http") return;
   const heads = await ctx.runQuery(internal.ledgerFeed.shardHeadsOf, { orgId: orgId as Id<"organizations"> });
-  await client.nudgeProjector(orgId, heads, process.env.CONVEX_SITE_URL, { wait: true });
+  await client.nudgeProjector(orgId, heads, process.env.CONVEX_SITE_URL, { wait: true, signal });
 }
+
+/** The register id of a company or person on its ledger stream, waiting for the record service to make or match its row; null when it has none. Throws while the service can't say, or after `timeoutMs`. */
+export const idOfStream = internalAction({
+  args: { orgId: v.string(), object: v.union(v.literal("account"), v.literal("contact")), stream: v.string(), timeoutMs: v.number() },
+  handler: async (ctx, { orgId, object, stream, timeoutMs }): Promise<string | null> => {
+    const client = clientFor(ctx);
+    const signal = AbortSignal.timeout(timeoutMs);
+    const find = async () => (await client.registerIds(orgId, object, [stream], signal)).get(stream) ?? null;
+    const id = await find();
+    if (id) return id;
+    await waitForProjector(ctx, client, orgId, signal);
+    return find();
+  },
+});
 
 /**
  * The rest of an edit whose record's history is too large to convert in one transaction (objects.ts writeParty

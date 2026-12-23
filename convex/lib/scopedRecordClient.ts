@@ -26,7 +26,6 @@ import { LIST_LIMIT_MAX, type CompanyPredicate, type ListRequest, type OwnerScop
 import { accountCriterionFields, personCriterionFields } from "./icpCriteria.ts";
 import type { AccountsFilter } from "./recordContract.ts";
 import { atLeastVersion, type RecordClient } from "./recordClient.ts";
-import { sha256Hex } from "./webCrypto.ts";
 
 /** The contract whose legacy account and contact lists honour a visibility scope; an older service would ignore it. */
 const SCOPE_CONTRACT = "1.29.0";
@@ -83,34 +82,6 @@ export async function visibleValues(client: RecordClient, ws: string, object: "a
 /** Which of `domains` name a company `client` sees (lowercased): signals and heat are keyed by a company's domain. */
 export const visibleDomains = (client: RecordClient, ws: string, domains: readonly string[]) => visibleValues(client, ws, "account", "domain", domains);
 
-/** A company or person known by its stream alone, with the domains or emails it holds. */
-export type StreamRef = { object: "account" | "contact"; stream: string; keys: string[] };
-
-/**
- * The register ids of streams Convex knows none for: a CRM brought the record first, and the projector made or matched
- * its row, which names the stream. The row is found by the domain or email it was matched on, else by the id the service
- * gives a row that has neither (services/record-service/src/register.ts idFor), live or archived. A stream not projected
- * yet is left out. For the bare client: who may see the record is judged before.
- */
-export async function registerIdsOfStreams(client: RecordClient, ws: string, refs: readonly StreamRef[]): Promise<Map<string, string>> {
-  const found = new Map<string, string>();
-  for (const object of ["account", "contact"] as const) {
-    for (const field of [object === "account" ? "domain" : "email", "id"]) {
-      for (const deleted of [false, true]) {
-        const missing = refs.filter((r) => r.object === object && !found.has(r.stream));
-        const values = [...new Set(field === "id"
-          ? await Promise.all(missing.map(async (r) => `${object === "account" ? "acc" : "con"}_s_${(await sha256Hex(r.stream)).slice(0, 20)}`))
-          : missing.flatMap((r) => r.keys))];
-        for (let i = 0; i < values.length; i += LIST_LIMIT_MAX) {
-          const page = await client.listRegister(ws, object, { fields: [], skipCount: true, filter: [{ field, op: "in", value: values.slice(i, i + LIST_LIMIT_MAX) }], limit: LIST_LIMIT_MAX, ...(deleted ? { deleted } : {}) });
-          for (const row of page.rows) if (row.stream) found.set(row.stream, row.id);
-        }
-      }
-    }
-  }
-  return found;
-}
-
 /** A company or person a Convex query could not judge (permissions.ts sightJudge): its record-service id, or a company's domain. */
 export type Pending = { object: "account" | "contact"; recordId: string } | { object: "account"; domain: string } | { object: "contact"; email: string };
 
@@ -123,23 +94,27 @@ export type Pending = { object: "account" | "contact"; recordId: string } | { ob
  */
 export async function admitThenRead<T>(client: RecordClient, ws: string, read: (admitted: string[]) => Promise<{ pending: readonly Pending[]; value: T }>): Promise<T> {
   const first = await read([]);
-  if (!first.pending.length) return first.value;
-  const ids = (object: "account" | "contact") => first.pending.flatMap((p) => ("recordId" in p && p.object === object ? [p.recordId] : []));
-  const domains = first.pending.flatMap((p) => ("domain" in p ? [p.domain] : []));
-  const emails = first.pending.flatMap((p) => ("email" in p ? [p.email] : []));
-  const admitted = [
+  return first.pending.length ? (await read(await admittedOf(client, ws, first.pending))).value : first.value;
+}
+
+/** The keys of the `pending` companies and people `client` sees. */
+export async function admittedOf(client: RecordClient, ws: string, pending: readonly Pending[]): Promise<string[]> {
+  const ids = (object: "account" | "contact") => pending.flatMap((p) => ("recordId" in p && p.object === object ? [p.recordId] : []));
+  const domains = pending.flatMap((p) => ("domain" in p ? [p.domain] : []));
+  const emails = pending.flatMap((p) => ("email" in p ? [p.email] : []));
+  return [
     ...await visibleIds(client, ws, "account", ids("account")), ...await visibleIds(client, ws, "contact", ids("contact")),
     ...(domains.length ? await visibleDomains(client, ws, domains) : []),
     ...(emails.length ? await visibleValues(client, ws, "contact", "email", emails) : []),
   ];
-  return (await read(admitted)).value;
 }
 
 export function scopedRecordClient(base: RecordClient, accesses: readonly Access[], dealScope: () => Promise<OwnerScope | null>, definitions: () => Promise<readonly ObjectDef[]> = async () => []): RecordClient {
   if (!accesses.length) throw new ConvexError("A scoped read needs at least one principal");
   const matchInbound: RecordClient["matchInbound"] = async () => { throw new ConvexError("Inbound matching runs only as Canon."); };
   const csvCompanyContacts: RecordClient["csvCompanyContacts"] = async () => { throw new ConvexError("Only a CSV import can read previous Company links."); };
-  if (!accesses.some(isRestricted)) return { ...base, matchInbound, csvCompanyContacts };
+  const registerIds: RecordClient["registerIds"] = async () => { throw new ConvexError("Naming a stream's record runs only as Canon."); };
+  if (!accesses.some(isRestricted)) return { ...base, matchInbound, csvCompanyContacts, registerIds };
   let dealIds: Promise<OwnerScope | null> | undefined;
   const scopeOf = (object: string): Promise<OwnerScope | null> => {
     if (object === "lineItem") return scopeOf("deal").then((parent) => {
@@ -336,7 +311,7 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
         .map((h) => (h.detail ? { ...h, detail: Object.fromEntries(Object.entries(h.detail).filter(([k]) => !hidden(h.object).has(k))) } : h));
       return { ...found, hits };
     },
-    matchInbound, csvCompanyContacts,
+    matchInbound, csvCompanyContacts, registerIds,
     async listDuplicates(ws, object, limit) {
       await loadHidden();
       const found = await base.listDuplicates(ws, object, limit, await legacyScope(base, accesses, object));

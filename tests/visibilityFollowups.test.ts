@@ -311,7 +311,8 @@ test("staged approval rechecks the approver and both kinds before writing a cont
   const selection = { accountsWithContacts: true };
   const db = seed({
     stagedRuns: [{ _id: "stagedRuns:r", jobId, orgId: ORG, state: "ready" }],
-    stagedCells: [{ _id: "stagedCells:c", jobId, cell: JSON.stringify(["contact", "NA", "Software", "small", false, null, null]), count: 1 }],
+    stagedCells: ["account", "contact"].map(kind => ({ _id: `stagedCells:${kind}`, jobId,
+      cell: JSON.stringify([kind, "NA", "Software", "small", false, null, null]), count: 1 })),
     stagedRecords: [
       { _id: "stagedRecords:a", jobId, source: "pdl", kind: "account", key: "new.example", domain: "new.example", name: "New", industry: "Software" },
       { _id: "stagedRecords:c", jobId, source: "pdl", kind: "contact", key: "c", accountDomain: "new.example", fullName: "Sam", title: "VP" },
@@ -322,6 +323,14 @@ test("staged approval rechecks the approver and both kinds before writing a cont
   const rules = (rule: ObjectRule) => db.patch("rolePermissions:manager", { rules: [rule] });
   const locked = (object: string, apiName: string): ObjectRule => ({ object, fields: [{ apiName, level: "readOnly" }] });
   const approve = () => fn("staging.approve").handler(ctx, { jobId, selection });
+  await rules({ object: "contact", create: false });
+  const byTitle = (title: string) => fn("staging.approve").handler(ctx, {
+    jobId, selection: { keywords: { title: { include: [title] } } }, counted: { accounts: 1, contacts: 0 },
+  });
+  await assert.rejects(byTitle("VP"), /create contact/); // A caller's count cannot hide a selected contact.
+  const before = db.checkpoint();
+  await byTitle("Engineer"); // Only the company survives.
+  db.rollback(before);
   await rules({ object: "account", edit: false });
   await assert.rejects(approve(), /edit account/);
   await rules(locked("contact", "title"));
@@ -352,4 +361,45 @@ test("staged approval rechecks the approver and both kinds before writing a cont
   assert.equal(approval.added, 3);
   assert.equal(approval.refused, 1);
   assert.match(approval.detail, /3 records.*1 refused/);
+});
+
+test("a staged approval returns to review when a page still cannot be read after retries", async () => {
+  const jobId = "backgroundJobs:j";
+  const db = seed({
+    backgroundJobs: [{ _id: "backgroundJobs:a", orgId: ORG, status: "processing", phases: [{ key: "add" }] }],
+    stagedRuns: [{ _id: "stagedRuns:r", jobId, orgId: ORG, state: "approving",
+      approval: { jobId: "backgroundJobs:a", selection: {}, accounts: 1, contacts: 501, byUserId: MORGAN } }],
+  }, false);
+  const { ctx } = await as(db, MORGAN);
+  await fn("internal.staging.promote").handler({
+    ...ctx,
+    runQuery: async () => { throw new Error("InvalidCursor"); },
+    runMutation: (ref: unknown, args: unknown) => fn(String(ref)).handler(ctx, args),
+  }, { jobId, kind: "contact", cursor: "invalid", added: 501, attempt: 4 });
+  const run = await fn("staging.run").handler(ctx, { jobId });
+  assert.equal(run.state, "ready");
+  assert.equal(run.approval.status, "failed");
+  assert.equal(run.approval.added, 501);
+});
+
+test("a preview blocks a new staged approval but does not suspend an admitted one", async () => {
+  const jobId = "backgroundJobs:j";
+  const admin = "users:riley";
+  const db = seed({
+    stagedRuns: [{ _id: "stagedRuns:r", jobId, orgId: ORG, state: "ready" }],
+    stagedCells: [{ _id: "stagedCells:a", jobId, cell: JSON.stringify(["account", "NA", "Software", "small", false, null, null]), count: 1 }],
+    stagedRecords: [{ _id: "stagedRecords:a", jobId, source: "pdl", kind: "account", key: "new.example", domain: "new.example", name: "New", industry: "Software" }],
+  });
+  records = await workspace();
+  const { ctx } = await as(db, admin);
+  const preview = () => db.insert("accessPreviews", { orgId: ORG, userId: admin, asUserId: AVERY, expiresAt: Date.now() + 60000 });
+  const approve = () => fn("staging.approve").handler(ctx, { jobId, selection: {} });
+  const id = await preview();
+  await assert.rejects(approve(), /preview/);
+  await db.delete(id);
+  await approve();
+  await preview();
+  await fn("internal.staging.promote").handler(ctx, { jobId, kind: "account", cursor: null, added: 0 });
+  const page = await records.listRegister(ORG, "account", { limit: 10 });
+  assert.ok(page.rows.some(r => r.values.domain === "new.example"));
 });

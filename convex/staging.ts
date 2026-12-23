@@ -17,7 +17,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireUser } from "./lib";
 import { accessFor } from "./permissions";
-import { lockedFields, narrowsReads, scopeFor, seesEveryRecord, type Access } from "./lib/access";
+import { lockedFields, mayUpsertPeople, narrowsReads, scopeFor, seesEveryRecord, type Access } from "./lib/access";
 import { importWriteError, requireImportAccess } from "./lib/csvImportAccess";
 import { clientFor } from "./records";
 import type { RecordClient } from "./lib/recordClient";
@@ -455,8 +455,9 @@ export const approve = mutation({
     // Upserts also match by LinkedIn and name. Checking just the staged domain and email cannot protect hidden matches.
     const { access } = await requireImportAccess(ctx, { orgId: run.orgId, userId: user._id }, "a staged import");
     const selection = a.selection;
-    const totals = totalsOf((await readCells(ctx, a.jobId)).cells, selection as Selection);
-    await checkSelection(ctx, access, a.jobId, selection, totals);
+    const { cells, truncated } = await readCells(ctx, a.jobId);
+    const totals = totalsOf(cells, selection as Selection);
+    await checkSelection(ctx, access, a.jobId, selection, truncated || totals.contacts > 0);
     // Keywords and accountsWithContacts only narrow the selection: the page's count, never more than the cells allow.
     if (needsCount(selection as Selection) && a.counted) {
       totals.accounts = Math.min(totals.accounts, a.counted.accounts);
@@ -547,14 +548,21 @@ function selected(rows: Row[], companies: Row[], selection: Selection) {
     || keywordsPass(r.kind, r, r.kind === "account" ? r : byDomain.get(r.accountDomain), selection.keywords!)));
 }
 
-async function checkSelection(ctx: QueryCtx, access: Access, jobId: Id<"backgroundJobs">, selection: Selection, totals: { accounts: number; contacts: number }) {
-  // The common case needs only the cells. Never trust the caller's optional counts for authorization.
-  if (totals.accounts || totals.contacts) checkUpsert(access, "account", []);
-  if (totals.contacts) checkUpsert(access, "contact", []);
-  if (!lockedFields(access, "account").length && !lockedFields(access, "contact").length) return;
+async function checkSelection(ctx: QueryCtx, access: Access, jobId: Id<"backgroundJobs">, selection: Selection, possibleContacts: boolean) {
+  // Every kept contact needs its company. Only the server's untruncated cells can rule
+  // out contacts without checking the rows. A keyword filter can eliminate the last one.
+  checkUpsert(access, "account", []);
+  if (possibleContacts && !hasKeywords(selection.keywords)) checkUpsert(access, "contact", []);
+  const checkContacts = possibleContacts && (!mayUpsertPeople(access) || lockedFields(access, "contact").length > 0);
+  const checkCompanies = lockedFields(access, "account").length > 0;
+  if (!checkContacts && !checkCompanies) return;
 
   // Cells don't describe optional fields. Bound the admission read and fail closed when we cannot verify all of them.
-  const rows = await ctx.db.query("stagedRecords").withIndex("by_jobId_and_kind_and_key", q => q.eq("jobId", jobId)).take(FIELD_CHECK_MAX + 1);
+  const contactsOnly = !checkCompanies && !selection.keywords?.company;
+  const rows = await ctx.db.query("stagedRecords").withIndex("by_jobId_and_kind_and_key", q => {
+    const run = q.eq("jobId", jobId);
+    return contactsOnly ? run.eq("kind", "contact") : run;
+  }).take(FIELD_CHECK_MAX + 1);
   if (rows.length > FIELD_CHECK_MAX) throw new ConvexError("This run is too large to verify your field permissions. Ask an admin to approve it.");
   const companies = rows.filter(r => r.kind === "account");
   const kept = selected(rows, companies, selection);
@@ -596,21 +604,24 @@ async function writePage(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">
 
 export const approverAccess = internalQuery({
   args: { orgId: v.id("organizations"), userId: v.id("users") },
-  handler: async (ctx, a) => (await requireImportAccess(ctx, a, "a staged import")).access,
+  handler: async (ctx, a) => (await requireImportAccess(ctx, a, "a staged import", "principal")).access,
 });
 
 export const promote = internalAction({
   args: { jobId: v.id("backgroundJobs"), kind: v.union(v.literal("account"), v.literal("contact")), cursor: v.union(v.string(), v.null()), ...receiptArgs, attempt: v.optional(v.number()) },
   handler: async (ctx, a) => {
-    const { run, rows, next } = await ctx.runQuery(internal.staging.promotePage, { jobId: a.jobId, kind: a.kind, cursor: a.cursor });
-    if (!run?.approval || run.state !== "approving") return null;
-    const selection = run.approval.selection as Selection;
-    if (a.kind === "account" && selection.accountsWithContacts) {
-      await ctx.scheduler.runAfter(0, internal.staging.promote, { ...a, kind: "contact", cursor: null });
-      return null;
-    }
+    let next: string | null;
     const receipt = { added: a.added, refused: a.refused ?? 0 };
     try {
+      const page = await ctx.runQuery(internal.staging.promotePage, { jobId: a.jobId, kind: a.kind, cursor: a.cursor });
+      const { run, rows } = page;
+      next = page.next;
+      if (!run?.approval || run.state !== "approving") return null;
+      const selection = run.approval.selection as Selection;
+      if (a.kind === "account" && selection.accountsWithContacts) {
+        await ctx.scheduler.runAfter(0, internal.staging.promote, { ...a, kind: "contact", cursor: null });
+        return null;
+      }
       const companies = a.kind === "contact" && rows.length
         ? await ctx.runQuery(internal.staging.stagedAccounts, { jobId: a.jobId, domains: [...new Set(rows.map(r => r.accountDomain!))] })
         : [];

@@ -509,6 +509,9 @@ describe("one register of accounts and contacts", () => {
     assert.equal((await nudge(w)).status, 200);
     const accounts = await sql(w, `SELECT stream, domain FROM accounts WHERE stream IN ('s-blank', 's-sf') ORDER BY stream`);
     assert.deepEqual(accounts.map((r) => [r.stream, r.domain]), [["s-blank", ""], ["s-sf", ""]]);
+    // A stream names its row whatever key it lost or never had; an unknown one is left out (1.67.0).
+    assert.deepEqual((await ws(w).post("register/account/ids", { streams: ["s-sf", "s-sf2", "s-nobody"] })).json, { ids: { "s-sf": acc, "s-sf2": tam } });
+    assert.deepEqual((await ws(w).post("register/contact/ids", { streams: ["s-nora"] })).json, { ids: { "s-nora": con } });
   });
 
   it("leaves the row's value for a field the stream never asserted", async () => {
@@ -634,6 +637,7 @@ describe("one register of accounts and contacts", () => {
     assert.deepEqual(await names(), ["Kept"]);
     assert.equal((await ws(w).post("segments/count", { filter: {} })).json.total, 1);
     assert.equal((await ws(w).post("accounts/facets", { groupBy: "industry" })).json.total, 1);
+    assert.deepEqual((await ws(w).post("register/account/ids", { streams: ["s-gone"] })).json, { ids: { "s-gone": id } });
 
     ledger.append(w, "account", "s-gone", { kind: "lifecycle", op: "restore" }, 1200);
     assert.equal((await nudge(w)).status, 200);
