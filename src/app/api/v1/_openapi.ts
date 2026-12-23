@@ -295,7 +295,7 @@ export function buildOpenApi(objects: readonly DescribedObject[], opts: { server
     },
     servers: [{ url: opts.server }],
     security: [{ bearer: [] }],
-    tags: [...readable.map((d) => ({ name: d.pluralLabel })), { name: "Relationships" }, { name: "Jobs" }, { name: "Workspace" }],
+    tags: [...readable.map((d) => ({ name: d.pluralLabel })), { name: "Relationships" }, { name: "Changes" }, { name: "Jobs" }, { name: "Workspace" }],
     paths,
     components: {
       schemas: { ...Object.assign({}, ...readable.map(objectSchemas)), Error: fromZod(ErrorBody) },

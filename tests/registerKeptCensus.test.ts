@@ -21,11 +21,13 @@ const ROOT = join(import.meta.dirname, "..");
 const OUTWARD: Record<string, string> = {
   "convex/objects.ts": "objects.history, a record's history",
   "convex/recordWebhooks.ts": "record webhooks, through lib/recordWebhooks.ts eventOf",
+  "convex/recordChanges.ts": "the change feed, through lib/recordWebhooks.ts eventOf",
   "convex/automations.ts": "automation triggers and replays, through lib/automations.ts mayTrigger and triggerFires",
   "convex/moduleJobs.ts": "module watches (readFeed)",
 };
 const RULE_IN: Record<string, string> = {
   "convex/recordWebhooks.ts": "convex/lib/recordWebhooks.ts",
+  "convex/recordChanges.ts": "convex/lib/recordWebhooks.ts",
   "convex/automations.ts": "convex/lib/automations.ts",
 };
 

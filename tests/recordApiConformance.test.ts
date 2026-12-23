@@ -35,7 +35,7 @@ const PROJECT: OrgObjectExtension & { apiName: string } = {
 };
 
 let user = ADMIN;
-const FILES = ["ledgerFeed.ts", "objects.ts", "automations.ts", "records.ts", "deals.ts", "customObjects.ts", "permissions.ts", "canon.ts", "activityTargets.ts", "apiIdempotency.ts", "onboarding.ts", "leadConversion.ts", "callSuggestions.ts", "companyPeople.ts", "associations.ts", "recordMerges.ts", "moduleActivities.ts", "dealLineItems.ts", "marketActions.ts", "offerings.ts"];
+const FILES = ["ledgerFeed.ts", "objects.ts", "automations.ts", "records.ts", "deals.ts", "customObjects.ts", "permissions.ts", "canon.ts", "activityTargets.ts", "apiIdempotency.ts", "onboarding.ts", "leadConversion.ts", "callSuggestions.ts", "companyPeople.ts", "associations.ts", "recordMerges.ts", "moduleActivities.ts", "dealLineItems.ts", "marketActions.ts", "offerings.ts", "recordChanges.ts"];
 const websitePriceQuote = "USD 49 per month";
 let websitePlanConnected = false;
 const M = loadConvex(FILES, {
@@ -290,6 +290,12 @@ test("every described operation answers as the document says, through the real r
   await call(both, "get", "/records/lead", { query: [["deleted", "true"]] });
   await call(both, "post", `/records/lead/${leadId}/restore`);
   assert.equal((await call(both, "get", "/records/lead/kNotARecord")).status, 404);
+
+  // What changed: the lead's own events, and no more once they are read.
+  const changes = (await call(both, "get", "/changes", { query: [["from", "start"], ["objects", "lead"], ["limit", "200"]] })).body as { data: Array<{ id: string; event: string }>; cursor: string; hasMore: boolean };
+  assert.deepEqual(changes.data.filter((c) => c.id === leadId).map((c) => c.event), ["record.created", "record.updated", "record.deleted", "record.restored"]);
+  assert.deepEqual((await call(both, "get", "/changes", { query: [["cursor", changes.cursor]] })).body, { data: [], cursor: changes.cursor, hasMore: false });
+  assert.equal((await call(both, "get", "/changes", { query: [["cursor", "nonsense"]] })).status, 400);
 
   // The workspace's own object, in the live document only.
   const project = await call([live], "post", "/records/custom_project", { body: { values: { "custom.name": "Rollout", "custom.budget": 120000, "custom.phase": "plan" } } });
