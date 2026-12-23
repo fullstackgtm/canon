@@ -79,20 +79,17 @@ test("CRM creation dates reach the deal page and repair old streams once without
   assert.equal(db.rows("recordRows")[2].createdAt, createdAt);
   const updated = db.rows("recordRows").map(r => r.updatedAt);
   const count = db.rows("ledgerEntries").length;
-  const repair = modules["canon.ts"].restoreDealCreationDates;
+  const repair = modules["canon.ts"].restoreDealCreationDates, start = { cursor: null };
   await db.insert("deals", { orgId: "org", crmProvider: "hubspot", crmId: "legacy", createdAt: 99, rawData: { properties: { createdate: String(createdAt) } } });
   await db.insert("deals", { orgId: "org", crmProvider: "salesforce", crmId: "missing", createdAt: 99, lastSyncAt: 99 });
-  await repair.handler(ctx, {});
+  await repair.handler(ctx, start);
   assert.equal(db.rows("deals").find(d => d.crmId === "legacy")?.createdAt, createdAt);
   const progress = db.rows("dealCreationMigration")[0];
   assert.equal(progress.missingDate, 1);
-  await db.patch(progress._id, { complete: false, cursor: null });
-  await repair.handler(ctx, {});
-  assert.equal(db.rows("dealCreationMigration")[0].complete, false);
-  await db.patch(progress._id, { updatedAt: 0 });
+  await db.patch(progress._id, { complete: false, scanned: false, cursor: null });
   await repair.handler(ctx, { cursor: "obsolete" });
   assert.equal(db.rows("dealCreationMigration")[0].complete, false);
-  await repair.handler(ctx, {});
+  await repair.handler(ctx, start);
   assert.deepEqual(db.rows("recordRows").map(d => d.createdAt), [createdAt, createdAt, createdAt]);
   assert.deepEqual(db.rows("recordRows").map(d => d.updatedAt), updated);
   assert.equal(db.rows("ledgerEntries").length, count + 2);
@@ -117,9 +114,68 @@ test("Salesforce reimport retains creation evidence and the repair rejects an ol
   assert.equal(JSON.stringify(db.rows("deals")[0].rawData), JSON.stringify({ other: "keep", CreatedDate: createdAt }));
   await db.insert("sfImportJobs", { orgId: "org", startedAt: 100 });
   await db.patch(row._id, { rawData: undefined, createdAt: 101, lastSyncAt: 200, updatedAt: 201 });
-  await modules["canon.ts"].restoreDealCreationDates.handler(ctx, {});
+  await modules["canon.ts"].restoreDealCreationDates.handler(ctx, { cursor: null });
   assert.equal(db.rows("dealCreationMigration")[0].missingDate, 1);
   assert.equal(db.rows("recordRows")[0].createdAt, createdAt);
+});
+
+test("a deal whose creation date can't be repaired holds up no other, and the repair completes only once it is repaired", async () => {
+  const canon = loadConvex(["canon.ts"])["canon.ts"];
+  const createdAt = Date.parse("2021-02-03T04:05:06Z");
+  const db = memoryDb({});
+  const crm = (crmId: string) => db.insert("deals", { orgId: "org", crmProvider: "hubspot", crmId, createdAt: 99, rawData: { createdAt } });
+  const near = await crm("near"), cold = await crm("cold");
+  for (let i = 0; i < 25; i++) await crm(`far${i}`);
+  const streamId = await db.insert("canonEntities", { orgId: "org", entityType: "opportunity", projectionTable: "deals", projectionId: cold });
+  // No hot row and more entries than one write may fold.
+  for (let version = 1; version <= 1001; version++) {
+    await db.insert("ledgerEntries", {
+      orgId: "org", streamId, version, observedAt: 99, object: "deal", shard: 0, seq: version, source: { kind: "import", ref: "x" },
+      actor: { kind: "integration", id: "x" }, body: version === 1 ? { kind: "lifecycle", op: "create" } : { kind: "confirm", fieldIds: [] },
+    });
+  }
+  const jobs: { name: string; args: any }[] = [];
+  const call = (ref: unknown) => canon[String(ref).split(".").at(-1)!];
+  const write = { db, scheduler: { runAfter: async (_ms: number, ref: unknown, args: unknown) => { jobs.push({ name: String(ref), args }); } } };
+  const ctx = {
+    runQuery: async (ref: unknown, args: unknown) => call(ref).handler({ db }, args),
+    runMutation: async (ref: unknown, args: unknown) => {
+      const before = db.checkpoint(), queued = jobs.length;
+      try { return await call(ref).handler(write, args); } catch (e) { db.rollback(before); jobs.length = queued; throw e; }
+    },
+  };
+  let reports = 0;
+  const run = async () => {
+    await canon.repairDealCreationDates.handler(ctx, {});
+    for (let job = jobs.shift(); job; job = jobs.shift()) {
+      if (job.name === "internal.appErrors.notify") reports++;
+      if (job.name === "internal.canon.repairDealCreationDates") await call(job.name).handler(ctx, job.args);
+    }
+  };
+  const date = async (id: string) => (await db.get(id))?.createdAt;
+  const state = () => db.rows("dealCreationMigration")[0];
+  await run();
+  assert.deepEqual(db.rows("deals").filter(d => d.createdAt !== createdAt).map(d => d.crmId), ["cold"], "every other deal is repaired, on its page and after it");
+  assert.equal(await date(near), createdAt);
+  assert.deepEqual([state().scanned, state().complete, reports], [true, false, 1]);
+  const stall = () => db.rows("dealCreationStalls")[0] as any;
+  assert.equal(stall().dealId, cold);
+  const wait = () => stall().retryAt - Date.now();
+  const firstWait = wait();
+  await run();
+  assert.equal(stall().attempts, 1, "not due yet");
+  await db.patch(stall()._id, { retryAt: 0 });
+  await run();
+  assert.equal(stall().attempts, 2);
+  assert.ok(wait() > firstWait);
+  assert.equal(state().complete, false);
+  // Short enough to fold again.
+  await db.delete(db.rows("ledgerEntries").at(-1)!._id);
+  await db.patch(stall()._id, { retryAt: 0 });
+  await run();
+  assert.equal(await date(cold), createdAt);
+  assert.equal(db.rows("recordRows")[0].createdAt, createdAt);
+  assert.deepEqual([db.rows("dealCreationStalls").length, state().complete, state().missingDate], [0, true, 0]);
 });
 
 test("only a successful full Salesforce sync archives confirmed deletions on the original connection", async () => {

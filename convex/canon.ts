@@ -20,6 +20,7 @@
  * - dealAsOf: replays a deal's facts through the policy at a point in time.
  */
 import { importedDealCreatedAt, validCreationTime } from "./lib/crmCreatedAt";
+import { errorFacts } from "./lib/errorText";
 import { NOT_WRITTEN } from "./lib/syncUnchanged";
 import { confirmDealCreation } from "./lib/objects/write";
 import type { AutomationMark } from "./lib/automations";
@@ -407,46 +408,194 @@ export const backfillDeals = internalMutation({
 /** Facts one backfill transaction converts before it hands the rest of its page to the next run (see CONVERSION_FACT_BUDGET). */
 const BACKFILL_FACT_BUDGET = CONVERSION_FACT_BUDGET;
 
+/** Deals one step of the creation date walk repairs, and stalled deals one cron tick tries again. */
+const CREATION_PAGE = 20, CREATION_RETRIES = 200;
+const CREATION_RETRY_MS = 15 * 60_000;
+
+/** Give one imported deal its CRM creation time, on its stream and its row. True when no stored date says what that is. */
+async function restoreDealCreation(ctx: MutationCtx, deal: Doc<"deals">): Promise<boolean> {
+  if (!deal.crmId || deal.origin || deal.copyOf || deal.lastSyncAt === NOT_WRITTEN ||
+      (deal.crmProvider !== "hubspot" && deal.crmProvider !== "salesforce")) return false;
+  let createdAt = importedDealCreatedAt(deal);
+  if (createdAt === undefined && deal.crmProvider === "salesforce" && deal.rawData === undefined && validCreationTime(deal.createdAt)) {
+    const firstImport = await ctx.db.query("sfImportJobs").withIndex("by_orgId_and_startedAt", q => q.eq("orgId", deal.orgId)).first();
+    const imported = await ctx.db.query("sfImportIds").withIndex("by_orgId_and_sfId", q => q.eq("orgId", deal.orgId).eq("sfId", deal.crmId!)).first();
+    if (imported?.object === "Opportunity" && firstImport && deal.createdAt < firstImport.startedAt && firstImport.startedAt <= deal._creationTime) {
+      createdAt = deal.createdAt;
+    }
+  }
+  if (createdAt === undefined) return true;
+  const entity = await ctx.db.query("canonEntities").withIndex("by_orgId_projectionId", q => q.eq("orgId", deal.orgId).eq("projectionId", deal._id)).first();
+  if (entity) {
+    if (entity.projectionTable !== "deals") return false;
+    const eligible = await confirmDealCreation(convexObjectStore(ctx), {
+      orgId: deal.orgId, def: await dealDef(ctx, deal.orgId), now: Date.now(),
+    }, entity._id, createdAt);
+    if (!eligible) return false;
+  }
+  if (deal.createdAt !== createdAt || deal.rawData === undefined) {
+    await ctx.db.patch(deal._id, { createdAt, ...(deal.rawData === undefined ? { rawData: { CreatedDate: createdAt } } : {}) });
+  }
+  return false;
+}
+
+/** The walk's row, and whether the walk still stands at `cursor`: a step run twice, or late, moves nothing. */
+async function creationWalk(ctx: QueryCtx, cursor: string | null) {
+  const progress = await ctx.db.query("dealCreationMigration").unique();
+  return { progress, here: !progress?.complete && !progress?.scanned && (progress?.cursor ?? null) === cursor };
+}
+
+const creationPage = (ctx: QueryCtx, cursor: string | null, numItems: number) =>
+  ctx.db.query("deals").paginate({ cursor, numItems, maximumBytesRead: 2_000_000 });
+
+/** Move the walk past a page whose every deal is repaired or has a stall row, and schedule its next step. Complete only with no stall left. */
+async function advanceCreationWalk(
+  ctx: MutationCtx, progress: Doc<"dealCreationMigration"> | null,
+  page: { continueCursor: string; isDone: boolean }, missing: number, single?: number,
+) {
+  const complete = page.isDone && !(await ctx.db.query("dealCreationStalls").first());
+  const next = { cursor: page.continueCursor, scanned: page.isDone, complete, missingDate: (progress?.missingDate ?? 0) + missing, updatedAt: Date.now() };
+  if (progress) await ctx.db.patch(progress._id, next);
+  else await ctx.db.insert("dealCreationMigration", next);
+  if (complete) console.log("Deals awaiting a CRM creation date", next.missingDate);
+  if (page.isDone) return;
+  const left = (single ?? 1) - 1;
+  await ctx.scheduler.runAfter(left ? 0 : 1000, internal.canon.repairDealCreationDates, { cursor: page.continueCursor, ...(left ? { single: left } : {}) });
+}
+
+const creationStep = { cursor: v.union(v.string(), v.null()), single: v.optional(v.number()) };
+
+/** One step of the walk in one transaction: a page of deals, or one deal while `single` counts down a page that failed. */
 export const restoreDealCreationDates = internalMutation({
-  args: { cursor: v.optional(v.string()) },
-  handler: async (ctx, args) => {
-    const progress = await ctx.db.query("dealCreationMigration").unique();
-    if (progress?.complete) return;
-    if (args.cursor !== undefined) {
-      if (args.cursor !== progress?.cursor) return;
-    } else if (progress && Date.now() - progress.updatedAt < 60_000) return;
-    const page = await ctx.db.query("deals").paginate({ cursor: progress?.cursor ?? null, numItems: 20, maximumBytesRead: 2_000_000 });
+  args: creationStep,
+  returns: v.null(),
+  handler: async (ctx, { cursor, single }) => {
+    const { progress, here } = await creationWalk(ctx, cursor);
+    if (!here) return null;
+    const page = await creationPage(ctx, cursor, single ? 1 : CREATION_PAGE);
+    let missing = 0;
+    for (const deal of page.page) if (await restoreDealCreation(ctx, deal)) missing++;
+    await advanceCreationWalk(ctx, progress, page, missing, single);
+    return null;
+  },
+});
+
+/** Record the one deal at the cursor as stalled and let the walk go on without it. */
+export const stallDealCreation = internalMutation({
+  args: { ...creationStep, reason: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { cursor, single, reason }) => {
+    const { progress, here } = await creationWalk(ctx, cursor);
+    if (!here) return null;
+    const page = await creationPage(ctx, cursor, 1);
+    const first = !(await ctx.db.query("dealCreationStalls").first());
     const now = Date.now();
-    let missingDate = progress?.missingDate ?? 0;
     for (const deal of page.page) {
-      if (!deal.crmId || deal.origin || deal.copyOf || deal.lastSyncAt === NOT_WRITTEN ||
-          (deal.crmProvider !== "hubspot" && deal.crmProvider !== "salesforce")) continue;
-      let createdAt = importedDealCreatedAt(deal);
-      if (createdAt === undefined && deal.crmProvider === "salesforce" && deal.rawData === undefined && validCreationTime(deal.createdAt)) {
-        const firstImport = await ctx.db.query("sfImportJobs").withIndex("by_orgId_and_startedAt", q => q.eq("orgId", deal.orgId)).first();
-        const imported = await ctx.db.query("sfImportIds").withIndex("by_orgId_and_sfId", q => q.eq("orgId", deal.orgId).eq("sfId", deal.crmId!)).first();
-        if (imported?.object === "Opportunity" && firstImport && deal.createdAt < firstImport.startedAt && firstImport.startedAt <= deal._creationTime) {
-          createdAt = deal.createdAt;
+      console.error("Deal creation date not repaired", deal._id, reason);
+      await ctx.db.insert("dealCreationStalls", { dealId: deal._id, reason, attempts: 1, firstFailedAt: now, retryAt: now + CREATION_RETRY_MS });
+    }
+    if (first && page.page.length) {
+      await ctx.scheduler.runAfter(0, internal.appErrors.notify, {
+        path: "background job: CRM deal creation dates", count: 1,
+        message: `A deal could not be repaired (${reason}). It is retried, and the dealCreationStalls table lists every such deal.`,
+      });
+    }
+    await advanceCreationWalk(ctx, progress, page, 0, single);
+    return null;
+  },
+});
+
+/** What the cron has to do: the cursor of a walk that stopped (absent while one runs or is over), and the stalled deals due again. */
+export const dealCreationWork = internalQuery({
+  args: {},
+  returns: v.object({ cursor: v.optional(v.union(v.string(), v.null())), due: v.array(v.object({ id: v.id("dealCreationStalls"), attempts: v.number() })) }),
+  handler: async (ctx) => {
+    const progress = await ctx.db.query("dealCreationMigration").unique();
+    const now = Date.now();
+    const stopped = !progress || (!progress.complete && !progress.scanned && now - progress.updatedAt >= 60_000);
+    const due = await ctx.db.query("dealCreationStalls").withIndex("by_retryAt", q => q.lte("retryAt", now)).take(CREATION_RETRIES);
+    return { ...(stopped ? { cursor: progress?.cursor ?? null } : {}), due: due.map(s => ({ id: s._id, attempts: s.attempts })) };
+  },
+});
+
+/** Repair a stalled deal and drop its row in one transaction. The last row to go after the walk completes the repair. */
+export const retryDealCreation = internalMutation({
+  args: { id: v.id("dealCreationStalls") },
+  returns: v.null(),
+  handler: async (ctx, { id }) => {
+    const stall = await ctx.db.get(id);
+    if (!stall) return null;
+    const deal = await ctx.db.get(stall.dealId);
+    const missing = deal ? await restoreDealCreation(ctx, deal) : false;
+    await ctx.db.delete(id);
+    const progress = await ctx.db.query("dealCreationMigration").unique();
+    const complete = !!progress?.scanned && !(await ctx.db.query("dealCreationStalls").first());
+    if (progress && (missing || complete)) {
+      const missingDate = progress.missingDate + (missing ? 1 : 0);
+      await ctx.db.patch(progress._id, { missingDate, complete });
+      if (complete) console.log("Deals awaiting a CRM creation date", missingDate);
+    }
+    return null;
+  },
+});
+
+/** Put a stalled deal's next try off, up to a day. Only the attempt that failed does: the row may be gone or tried again since. */
+export const postponeDealCreation = internalMutation({
+  args: { id: v.id("dealCreationStalls"), attempts: v.number(), reason: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { id, attempts, reason }) => {
+    const stall = await ctx.db.get(id);
+    if (!stall || stall.attempts !== attempts) return null;
+    console.error("Deal creation date still not repaired", stall.dealId, reason, `after ${attempts + 1} tries`);
+    await ctx.db.patch(id, { reason, attempts: attempts + 1, retryAt: Date.now() + Math.min(CREATION_RETRY_MS * 2 ** attempts, 86_400_000) });
+    return null;
+  },
+});
+
+/** Why a repair failed, in words safe to keep: an error's class does not survive the call from an action, and its text can quote a record. */
+function creationFailure(e: unknown): string {
+  const message = e instanceof Error ? e.message : String(e);
+  return /has no hot row and more than/.test(message) ? "history too long to read without its current values" : errorFacts({ message }).message;
+}
+
+/**
+ * Restore imported deals' CRM creation dates. With a `cursor` it takes the walk's next step. A page that fails is walked
+ * again one deal at a time, so one deal that always fails is set aside in `dealCreationStalls` and holds up no other.
+ * The cron passes nothing: that restarts a walk that stopped and tries stalled deals again.
+ */
+export const repairDealCreationDates = internalAction({
+  args: { cursor: v.optional(v.union(v.string(), v.null())), single: v.optional(v.number()) },
+  returns: v.null(),
+  handler: async (ctx, args): Promise<null> => {
+    const work: { cursor?: string | null; due: { id: Id<"dealCreationStalls">; attempts: number }[] } =
+      args.cursor === undefined ? await ctx.runQuery(internal.canon.dealCreationWork, {}) : { cursor: args.cursor, due: [] };
+    const { cursor } = work;
+    if (cursor !== undefined) {
+      let single = args.single;
+      if (!single) {
+        try {
+          await ctx.runMutation(internal.canon.restoreDealCreationDates, { cursor });
+        } catch (e) {
+          console.error("Deal creation dates: a page failed, so its deals go one at a time", e);
+          single = CREATION_PAGE;
         }
       }
-      if (createdAt === undefined) { missingDate++; continue; }
-      const entity = await ctx.db.query("canonEntities").withIndex("by_orgId_projectionId", q => q.eq("orgId", deal.orgId).eq("projectionId", deal._id)).first();
-      if (entity) {
-        if (entity.projectionTable !== "deals") continue;
-        const eligible = await confirmDealCreation(convexObjectStore(ctx), {
-          orgId: deal.orgId, def: await dealDef(ctx, deal.orgId), now,
-        }, entity._id, createdAt);
-        if (!eligible) continue;
-      }
-      if (deal.createdAt !== createdAt || deal.rawData === undefined) {
-        await ctx.db.patch(deal._id, { createdAt, ...(deal.rawData === undefined ? { rawData: { CreatedDate: createdAt } } : {}) });
+      if (single) {
+        try {
+          await ctx.runMutation(internal.canon.restoreDealCreationDates, { cursor, single });
+        } catch (e) {
+          await ctx.runMutation(internal.canon.stallDealCreation, { cursor, single, reason: creationFailure(e) });
+        }
       }
     }
-    const next = { cursor: page.continueCursor, complete: page.isDone, missingDate, updatedAt: now };
-    if (progress) await ctx.db.patch(progress._id, next);
-    else await ctx.db.insert("dealCreationMigration", next);
-    if (!page.isDone) await ctx.scheduler.runAfter(1000, internal.canon.restoreDealCreationDates, { cursor: page.continueCursor });
-    else console.log("Deals awaiting a CRM creation date", missingDate);
+    for (const { id, attempts } of work.due) {
+      try {
+        await ctx.runMutation(internal.canon.retryDealCreation, { id });
+      } catch (e) {
+        await ctx.runMutation(internal.canon.postponeDealCreation, { id, attempts, reason: creationFailure(e) });
+      }
+    }
+    return null;
   },
 });
 

@@ -3,7 +3,7 @@ import { internal } from "./_generated/api";
 
 const crons = cronJobs();
 
-crons.interval("restore CRM deal creation dates", { minutes: 15 }, internal.canon.restoreDealCreationDates, {});
+crons.interval("restore CRM deal creation dates", { minutes: 15 }, internal.canon.repairDealCreationDates, {});
 
 crons.cron("merge exact duplicate people", "0 0 * * *", internal.nightlyMerges.sweep, {});
 crons.cron("check current employers", "0 0 * * *", internal.nightlyPeople.sweep, {});
