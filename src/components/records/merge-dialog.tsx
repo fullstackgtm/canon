@@ -7,6 +7,7 @@ import { useQuery } from "convex/react";
 import { GitMerge, Search } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { MergePreview } from "../../../convex/recordMerges";
+import { uniqueIdentityProvider } from "../../../convex/lib/canon/identity";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { RecordActionControl } from "@/components/ui/record-action-control";
 import { viewerToast } from "@/lib/viewer-toast";
@@ -120,7 +121,7 @@ export function MergeDialog({ object, ids, onClose, onMerged }: { object: PartyO
                     <tr key={f.apiName} className="border-b border-border last:border-b-0">
                       <th scope="row" className="p-2 text-left align-top text-xs font-medium text-muted-foreground">
                         {f.label}
-                        {f.fixed && <span className="mt-0.5 block normal-case tracking-normal text-[10px]">Stays the kept record&apos;s; the others point to it</span>}
+                        {f.fixed && <span className="mt-0.5 block normal-case tracking-normal text-[10px]">Stays the kept record&apos;s{uniqueIdentityProvider(object, f.apiName) && "; the others point to it"}</span>}
                       </th>
                       {data.records.map((r) => {
                         const cell = r.cells[f.apiName];
