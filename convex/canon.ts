@@ -19,6 +19,9 @@
  * - backfillDeals: records every existing deal's values as an `import`.
  * - dealAsOf: replays a deal's facts through the policy at a point in time.
  */
+import { importedDealCreatedAt, validCreationTime } from "./lib/crmCreatedAt";
+import { NOT_WRITTEN } from "./lib/syncUnchanged";
+import { confirmDealCreation } from "./lib/objects/write";
 import type { AutomationMark } from "./lib/automations";
 import { wakesHeld } from "./lib/heldWakes";
 import { ConvexError, v } from "convex/values";
@@ -404,6 +407,49 @@ export const backfillDeals = internalMutation({
 /** Facts one backfill transaction converts before it hands the rest of its page to the next run (see CONVERSION_FACT_BUDGET). */
 const BACKFILL_FACT_BUDGET = CONVERSION_FACT_BUDGET;
 
+export const restoreDealCreationDates = internalMutation({
+  args: { cursor: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const progress = await ctx.db.query("dealCreationMigration").unique();
+    if (progress?.complete) return;
+    if (args.cursor !== undefined) {
+      if (args.cursor !== progress?.cursor) return;
+    } else if (progress && Date.now() - progress.updatedAt < 60_000) return;
+    const page = await ctx.db.query("deals").paginate({ cursor: progress?.cursor ?? null, numItems: 20, maximumBytesRead: 2_000_000 });
+    const now = Date.now();
+    let missingDate = progress?.missingDate ?? 0;
+    for (const deal of page.page) {
+      if (!deal.crmId || deal.origin || deal.copyOf || deal.lastSyncAt === NOT_WRITTEN ||
+          (deal.crmProvider !== "hubspot" && deal.crmProvider !== "salesforce")) continue;
+      let createdAt = importedDealCreatedAt(deal);
+      if (createdAt === undefined && deal.crmProvider === "salesforce" && deal.rawData === undefined && validCreationTime(deal.createdAt)) {
+        const firstImport = await ctx.db.query("sfImportJobs").withIndex("by_orgId_and_startedAt", q => q.eq("orgId", deal.orgId)).first();
+        const imported = await ctx.db.query("sfImportIds").withIndex("by_orgId_and_sfId", q => q.eq("orgId", deal.orgId).eq("sfId", deal.crmId!)).first();
+        if (imported?.object === "Opportunity" && firstImport && deal.createdAt < firstImport.startedAt && firstImport.startedAt <= deal._creationTime) {
+          createdAt = deal.createdAt;
+        }
+      }
+      if (createdAt === undefined) { missingDate++; continue; }
+      const entity = await ctx.db.query("canonEntities").withIndex("by_orgId_projectionId", q => q.eq("orgId", deal.orgId).eq("projectionId", deal._id)).first();
+      if (entity) {
+        if (entity.projectionTable !== "deals") continue;
+        const eligible = await confirmDealCreation(convexObjectStore(ctx), {
+          orgId: deal.orgId, def: await dealDef(ctx, deal.orgId), now,
+        }, entity._id, createdAt);
+        if (!eligible) continue;
+      }
+      if (deal.createdAt !== createdAt || deal.rawData === undefined) {
+        await ctx.db.patch(deal._id, { createdAt, ...(deal.rawData === undefined ? { rawData: { CreatedDate: createdAt } } : {}) });
+      }
+    }
+    const next = { cursor: page.continueCursor, complete: page.isDone, missingDate, updatedAt: now };
+    if (progress) await ctx.db.patch(progress._id, next);
+    else await ctx.db.insert("dealCreationMigration", next);
+    if (!page.isDone) await ctx.scheduler.runAfter(1000, internal.canon.restoreDealCreationDates, { cursor: page.continueCursor });
+    else console.log("Deals awaiting a CRM creation date", missingDate);
+  },
+});
+
 const ledgerTotals = v.object({ deals: v.number(), converted: v.number(), created: v.number(), existing: v.number(), factsRead: v.number() });
 type LedgerTotals = typeof ledgerTotals.type;
 
@@ -429,7 +475,7 @@ export const backfillDealLedger = internalMutation({
       }
       let def = defs.get(deal.orgId);
       if (!def) defs.set(deal.orgId, (def = await dealDef(ctx, deal.orgId)));
-      const init = await ensureDealStream(dealStores(ctx), { orgId: deal.orgId, def, streamId: await dealEntity(ctx, deal), now: Date.now() });
+      const init = await ensureDealStream(dealStores(ctx), { orgId: deal.orgId, def, streamId: await dealEntity(ctx, deal), dealId: deal._id, row: deal, now: Date.now() });
       if (init.status === "deferred") {
         await ctx.scheduler.runAfter(0, internal.canon.backfillDealLedger, { cursor: args.cursor ?? null, batchSize, totals });
         return { ...totals, done: false };
@@ -1151,7 +1197,7 @@ export async function mirrorGateProposal(ctx: MutationCtx, factId: string, owner
   if (entity.projectionTable === "deals") {
     const target = await dealOfEntity(ctx, fact.entityId);
     if (!target) return null;
-    return mirrorProposal(dealStores(ctx, objects), { orgId: target.deal.orgId, def: await dealDef(ctx, target.deal.orgId), fact, ownership });
+    return mirrorProposal(dealStores(ctx, objects), { dealId: target.deal._id, orgId: target.deal.orgId, def: await dealDef(ctx, target.deal.orgId), fact, ownership });
   }
   if (!isPartyEntity(entity)) return null;
   return mirrorPartyProposal(partyStores(ctx, undefined, objects), { orgId: entity.orgId, object: entity.entityType, fact, ownership }, () => identitySeed(ctx, entity._id));

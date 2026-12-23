@@ -36,10 +36,27 @@ import { matchingIcps, type Condition } from "../modules/kernel/automation.ts";
 import { partsOf } from "../src/lib/moduleAuthoring.ts";
 import { resolveProvider } from "../modules/kernel/interfaces.ts";
 
+import { fold, type LedgerEntry } from "../convex/lib/objects/fold.ts";
+
 const settings = { profile: "ci", testCases: Number(process.env.CANONCRM_HEGEL_CASES ?? 150), seed: 42 };
 const label = gs.text({ alphabet: "abcdefghijklmnopqrstuvwxyz", minSize: 1, maxSize: 12 });
 const amount = gs.integers({ minValue: 0, maxValue: 100_000 });
 const policy = defaultPolicy("2026-05-03");
+
+test("confirming a CRM creation date only changes Created and the stream version", () => {
+  hegel.test(tc => {
+    const createdAt = tc.draw(gs.integers({ minValue: 1, maxValue: 1000000 }));
+    const entry: LedgerEntry = {
+      streamId: "deal", version: 1, observedAt: 2000000, actor: { kind: "integration", id: "canon" },
+      source: { kind: "import", ref: "canon:deal-created" }, body: { kind: "lifecycle", op: "create" },
+    };
+    const before = fold(null, entry);
+    const correction: LedgerEntry = { ...entry, version: 2, observedAt: 3000000, body: { kind: "confirm", fieldIds: [], createdAt } };
+    const after = fold(before, correction);
+    assert.deepEqual(after, { ...before, version: 2, createdAt });
+    assert.deepEqual(fold(after, { ...correction, version: 3 }), { ...after, version: 3 });
+  }, settings);
+});
 
 test("patch plan values accept only printable Convex keys through depth eight", () => {
   hegel.test((tc) => {

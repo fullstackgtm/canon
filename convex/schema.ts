@@ -1965,6 +1965,10 @@ export default defineSchema({
 
   // ── Deals ────────────────────────────────────────────────────
 
+  dealCreationMigration: defineTable({
+    cursor: v.union(v.string(), v.null()), complete: v.boolean(), missingDate: v.number(), updatedAt: v.number(),
+  }),
+
   deals: defineTable({
     orgId: v.id("organizations"),
     name: v.string(),

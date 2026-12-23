@@ -16,6 +16,7 @@ import { crmAccountEntity, crmContactEntity, crmFollowsKey, dealEntity, partySyn
 import { crmDealValues } from "./lib/canon/dealLedger";
 import { shardOf } from "./lib/objects/write";
 import { syncPartyBatch } from "./lib/canon/partyLedger";
+import { crmCreatedAt } from "./lib/crmCreatedAt";
 import { NOT_WRITTEN, SYNC_STAMP_MS, syncFingerprint, unchangedRow } from "./lib/syncUnchanged";
 import { decryptFromStorage, encryptForStorage } from "./lib/tokenHelpers";
 
@@ -562,7 +563,9 @@ function dealSyncValues(deal: Infer<typeof syncDealRow>) {
  * person can hold is in dealSyncValues instead, and so is the owner (saveDealValues' `ownerId`).
  */
 function dealSyncValue(deal: Infer<typeof syncDealRow>, accountId: Id<"crmAccounts"> | undefined, instanceUrl: string, now: number) {
+  const createdAt = crmCreatedAt(deal.rawData, "salesforce");
   return {
+    ...(createdAt !== undefined ? { createdAt } : {}),
     revenueType: deal.revenueType,
     accountId,
     crmProvider: PROVIDER,
@@ -845,8 +848,8 @@ export const prepareDeals = internalMutation({
         .withIndex("by_orgId_crmId", (q) => q.eq("orgId", args.orgId).eq("crmId", deal.crmId))
         .first();
       const row = existing ?? (await ctx.db.get(await ctx.db.insert("deals", {
-        orgId: args.orgId, crmId: deal.crmId, ...dealSyncValue(deal, deal.accountId ?? (await accountOf(deal.accountCrmId)), args.instanceUrl, now), ...dealSyncValues(deal), currency: deal.currency ?? "USD",
-        lastSyncAt: NOT_WRITTEN, archivedAt: now, createdAt: now,
+        orgId: args.orgId, crmId: deal.crmId, createdAt: now, ...dealSyncValue(deal, deal.accountId ?? (await accountOf(deal.accountCrmId)), args.instanceUrl, now), ...dealSyncValues(deal), currency: deal.currency ?? "USD",
+        lastSyncAt: NOT_WRITTEN, archivedAt: now,
       })));
       const entityId = row && (await dealEntity(ctx, row, { kind: "salesforce", crmId: deal.crmId }));
       shards.push({ crmId: deal.crmId, shard: entityId ? shardOf(entityId) : null });
@@ -902,7 +905,7 @@ export const upsertDeals = internalMutation({
       // leaves those a person set as they are (lib/canon/personHold.ts), and the sync's own columns ride along. A deal
       // prepareDeals made goes live with its first write.
       const prepared = existing?.lastSyncAt === NOT_WRITTEN;
-      const row = existing ?? (await ctx.db.get(await ctx.db.insert("deals", { orgId: args.orgId, crmId: deal.crmId, ...value, ...dealSyncValues(deal), currency: deal.currency ?? "USD", createdAt: now, syncHash })));
+      const row = existing ?? (await ctx.db.get(await ctx.db.insert("deals", { orgId: args.orgId, crmId: deal.crmId, createdAt: now, ...value, ...dealSyncValues(deal), currency: deal.currency ?? "USD", syncHash })));
       if (!existing || prepared) results.created++;
       else results.updated++;
       // The `facts` mirror follows from its queue, off this transaction (convex/canon.ts queuePartyMirror).

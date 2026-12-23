@@ -251,7 +251,7 @@ export const upsertDeals = internalMutation({
         const dealId = await ctx.db.insert("deals", {
           orgId: args.orgId, crmId: d.sfId, name: d.name, amount: d.amount, currency: d.currency, closeDate: d.closeDate, dealType: d.dealType,
           stage: d.stage, forecastCategory: d.forecastCategory, probability: d.probability, isClosed: d.isClosed, isWon: d.isWon,
-          crmOwnerId: d.ownerSfId, ...columns, createdAt: d.createdAt ?? now, updatedAt: now,
+          crmOwnerId: d.ownerSfId, ...columns, rawData: d.createdAt ? { CreatedDate: d.createdAt } : {}, createdAt: d.createdAt ?? now, updatedAt: now,
         });
         deal = await ctx.db.get(dealId);
       }
@@ -267,7 +267,7 @@ export const upsertDeals = internalMutation({
       };
       if (!existing) await history(true);
       const saved = await saveDealValues(ctx, deal, source, values, {
-        now, deferMirror: args.hold || undefined, ...(existing || d.history?.length ? {} : { creates: true as const }), ...(existing ? { columns: { ...columns, ...(prepared ? { archivedAt: undefined } : {}) } } : {}),
+        now, deferMirror: args.hold || undefined, ...(existing || d.history?.length ? {} : { creates: true as const }), ...(existing ? { columns: { ...columns, ...(d.createdAt ? { rawData: { ...existing.rawData, CreatedDate: d.createdAt } } : {}), ...(prepared ? { archivedAt: undefined } : {}) } } : {}),
       });
       if (existing) await history(false);
       if (saved.result.status === "invalid") {
@@ -307,6 +307,7 @@ export const dealsForSpotCheck = internalQuery({
           name: deal.name, amount: deal.amount ?? null, currency: deal.currency, closeDate: deal.closeDate, stageLabel: placed?.stage.label ?? deal.stage ?? null,
           pipeline: placed?.pipeline.name ?? null, probability: deal.probability ?? null, forecastCategory: deal.forecastCategory ?? null, isClosed: deal.isClosed,
           isWon: deal.isWon, ownerEmail: owner?.email ?? null, crmOwnerId: deal.crmOwnerId ?? null, companyId: deal.companyId ?? null, createdAt: deal.createdAt,
+          streamCreatedAt: stream ? (await ctx.db.query("recordRows").withIndex("by_orgId_streamId", q => q.eq("orgId", args.orgId).eq("streamId", stream._id)).unique())?.createdAt ?? null : null,
         },
         roles: edges.filter((e) => e.active).map((e) => ({ contactId: e.toId, label: e.label ?? null })),
         ...(stream ? await dealLedgerView(ctx, args.orgId, stream._id, sfId, pipelines) : { custom: {}, stageHistory: [] }),

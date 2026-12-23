@@ -85,6 +85,7 @@ export const step = internalMutation({
         if (folds >= STEP_FOLDS) { cut ??= shard; more = true; break; }
         seq = e.seq;
         if (e.object !== "deal" || e.redactedAt !== undefined) continue;
+        if (e.body.kind === "confirm" && e.body.createdAt !== undefined) continue;
         const entity = await ctx.db.get(e.streamId);
         const dealId = entity?.projectionTable === "deals" ? ctx.db.normalizeId("deals", entity.projectionId) : null;
         if (!dealId) continue;

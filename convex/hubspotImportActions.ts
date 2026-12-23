@@ -15,7 +15,7 @@ import { accessTokenForOrg } from "./hubspotActions";
 import { fixtureFetch } from "./lib/hubspotFixture";
 import { clientFor } from "./records";
 import { chunk } from "./lib/collections";
-import { mirrorAccount, mirrorContact, mirrorDeal, hubspotTime } from "./lib/hubspotMirror";
+import { mirrorAccount, mirrorContact, mirrorDeal } from "./lib/hubspotMirror";
 import {
   CONTACT_IMPORT_PROPERTIES, CUSTOM_OBJECTS, ENGAGEMENTS, HISTORY_FIELDS, customSpecs, customValues, historyFacts, ENGAGEMENT_PROPERTIES, PHASE_RESULT, attachmentIds, attachmentText, engagementOf, SPOT_POOL, SPOT_SAMPLE, compareRecord, companiesOf, contactExtras, dealRoleOf, lanesFor, matchOwners, nextPhase, sampleOf, stageOf, stageOutcomeOf,
   type CustomField, type Engagement, type ImportObject, type PartyOrDeal, type Mismatch, type OwnerMatch, type Phase, type SpotValue,
@@ -832,10 +832,10 @@ export const spotCheck = action({
         id: d.crmId!, name: d.name,
         expected: {
           name: m.name, amount: m.amount ?? null, stage: m.stage ?? null, closeDate: m.closeDate, ownerId: owner(d.ownerId), company: d.accountId ?? null,
-          createdAt: hubspotTime((d.raw as { createdAt?: string }).createdAt) ?? null, isClosed: m.isClosed, isWon: m.isWon, people: expectedPeople,
+          createdAt: m.createdAt ?? null, streamCreatedAt: m.createdAt ?? null, isClosed: m.isClosed, isWon: m.isWon, people: expectedPeople,
           ...customExpected("deal", (d.raw as { properties: Record<string, string | null> }).properties),
         },
-        actual: row ? { name: row.name, amount: row.amount, stage: row.stage, closeDate: row.closeDate, ownerId: row.ownerId, company: row.company, createdAt: row.createdAt, isClosed: row.isClosed, isWon: row.isWon, people: row.people, ...customActual("deal", row.custom) } : null,
+        actual: row ? { name: row.name, amount: row.amount, stage: row.stage, closeDate: row.closeDate, ownerId: row.ownerId, company: row.company, createdAt: row.createdAt, streamCreatedAt: row.streamCreatedAt, isClosed: row.isClosed, isWon: row.isWon, people: row.people, ...customActual("deal", row.custom) } : null,
       };
     }));
     if (run.objects.includes("engagements")) {

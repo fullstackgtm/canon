@@ -132,7 +132,7 @@ async function moveDealCompany(
   const orgId = deal.orgId;
   const now = Date.now();
   if (!change.undo && !await stores.objects.getHotRow(streamId)) {
-    const init = await ensureDealStream(stores, { orgId, streamId, def, now });
+    const init = await ensureDealStream(stores, { dealId: deal._id, row: deal, orgId, streamId, def, now });
     if (init.status === "deferred") throw new MergeError("A deal has too much history to move safely.");
   }
   const current = await materialize(stores.objects, streamId, WRITE_FOLD_CAP);

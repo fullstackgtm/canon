@@ -5,6 +5,7 @@
  *
  * Pure: no database access, no Node-only imports.
  */
+import { crmCreatedAt } from "./crmCreatedAt.ts";
 import type { CanonicalAccount, CanonicalContact, CanonicalDeal } from "../../engine/src/types.ts";
 
 /** The canonical model carries amounts in major units; the app stores cents. */
@@ -84,6 +85,6 @@ export function mirrorDeal<U extends string, A extends string>(deal: CanonicalDe
     isWon,
     closedAt: isClosed && Number.isFinite(closeTime) ? closeTime : undefined,
     rawData: deal.raw,
-    createdAt: hubspotTime((deal.raw as { createdAt?: unknown } | undefined)?.createdAt),
+    createdAt: crmCreatedAt(deal.raw, "hubspot"),
   };
 }

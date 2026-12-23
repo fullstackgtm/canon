@@ -14,6 +14,7 @@
  * Written against LedgerStore and ObjectStore so it runs in Convex
  * (convex/canon.ts) and in unit tests. Everything runs in one transaction.
  */
+import { importedDealCreatedAt, validCreationTime } from "../crmCreatedAt.ts";
 import { DEAL_ATTRIBUTES, type DealAttribute } from "./attributes.ts";
 import type { OwnershipOverride } from "./gate.ts";
 import type { Decider } from "./decider.ts";
@@ -22,7 +23,7 @@ import { resolveAttribute, sameValue, type FactValue, type FieldState, type Reso
 import { appendWrite, compareFieldStates, decideInStream, ensureStream, mirrorProposalToStream, type FieldStateLike, type StreamInit, type StreamStores } from "./streamLedger.ts";
 import { project, type EntrySource, type FoldState, type ProjectedRow } from "../objects/fold.ts";
 import type { FieldValue, ResolvedObjectDef } from "../objects/registry.ts";
-import { save, type SaveResult } from "../objects/write.ts";
+import { confirmDealCreation, save, type SaveResult } from "../objects/write.ts";
 import { automationRefPrefix, type AutomationMark } from "../automations.ts";
 import { groupFields, groupOf, isPersonFact, winningFact } from "./personHold.ts";
 
@@ -98,8 +99,14 @@ const rowValue = (row: DealRow | null, attribute: string): FieldValue => {
 };
 
 /** Give a deal's stream its history before its first ledger write (see ensureStream), including a company link a deferred write left in `facts`. */
-export function ensureDealStream(s: DealStores, a: { orgId: string; def: ResolvedObjectDef; streamId: string; now: number; proposalId?: string; creator?: { source: EntrySource; actor: FactActor } }): Promise<StreamInit> {
-  return ensureStream(s, { ...a, attributes: DEAL_ROW_FIELDS });
+export async function ensureDealStream(s: DealStores, a: { dealId: string; row?: DealRow | null; createdAt?: number; orgId: string; def: ResolvedObjectDef; streamId: string; now: number; proposalId?: string; creator?: { source: EntrySource; actor: FactActor } }): Promise<StreamInit> {
+  const row = a.row === undefined ? await s.getRow(a.dealId) : a.row;
+  const createdAt = a.createdAt ?? importedDealCreatedAt(row);
+  const init = await ensureStream(s, { ...a, createdAt, attributes: DEAL_ROW_FIELDS });
+  if (a.createdAt !== undefined && (init.status === "existing" || init.status === "converted")) {
+    await confirmDealCreation(s.objects, a, a.streamId, a.createdAt);
+  }
+  return init;
 }
 
 /**
@@ -111,7 +118,7 @@ export async function writeDealLifecycle(
   s: DealStores,
   a: { orgId: string; def: ResolvedObjectDef; dealId: string; streamId: string; op: "delete" | "restore"; by: { userId: string } | { provider: "hubspot"; crmId: string }; now: number; expectedVersion?: number },
 ): Promise<SaveResult> {
-  const init = await ensureDealStream(s, { orgId: a.orgId, def: a.def, streamId: a.streamId, now: a.now });
+  const init = await ensureDealStream(s, { dealId: a.dealId, orgId: a.orgId, def: a.def, streamId: a.streamId, now: a.now });
   if (init.status === "deferred") return { status: "invalid", errors: [{ field: "streamId", message: "This deal's history is still being converted. Try again in a minute." }] };
   const result = await save(s.objects, {
     orgId: a.orgId, def: a.def, now: a.now,
@@ -238,7 +245,13 @@ export async function crmGroupValues<V extends Readonly<Record<string, unknown>>
 export async function writeDeal(s: DealStores, w: DealWrite): Promise<DealWriteResult> {
   const row = await s.getRow(w.dealId);
   const { source, actor, validFrom } = ledgerSource(w.source, w.dealId, row);
-  const init = await ensureDealStream(s, { orgId: w.orgId, def: w.def, streamId: w.streamId, now: w.now, ...(w.creates ? { creator: { source, actor } } : {}) });
+  const createdAt = w.columns?.createdAt;
+  if ((row?.origin || row?.copyOf) && w.columns?.createdAt !== undefined) w = { ...w, columns: { ...w.columns, createdAt: row.createdAt } };
+  const init = await ensureDealStream(s, {
+    dealId: w.dealId, row, orgId: w.orgId, def: w.def, streamId: w.streamId, now: w.now,
+    ...(validCreationTime(createdAt) && !row?.origin && !row?.copyOf ? { createdAt } : {}),
+    ...(w.creates ? { creator: { source, actor } } : {}),
+  });
   if (init.status === "deferred") return writeDealFactsOnly(s, w, row, source, actor, validFrom);
 
   // A deal a CRM import created holds its owner on the row only. Before an owner change, its stream takes that owner
@@ -344,9 +357,9 @@ async function writeDealFactsOnly(
 /** Mirror an agent proposal about a deal into its stream (see mirrorProposalToStream). */
 export async function mirrorProposal(
   s: DealStores,
-  a: { orgId: string; def: ResolvedObjectDef; fact: StoredFact; ownership?: readonly OwnershipOverride[] },
+  a: { dealId: string; orgId: string; def: ResolvedObjectDef; fact: StoredFact; ownership?: readonly OwnershipOverride[] },
 ): Promise<SaveResult | StreamInit> {
-  const init = await ensureDealStream(s, { orgId: a.orgId, def: a.def, streamId: a.fact.entityId, now: a.fact.observedAt, proposalId: a.fact._id });
+  const init = await ensureDealStream(s, { dealId: a.dealId, orgId: a.orgId, def: a.def, streamId: a.fact.entityId, now: a.fact.observedAt, proposalId: a.fact._id });
   return mirrorProposalToStream(s, { ...a, entityType: "opportunity" }, init);
 }
 
@@ -358,7 +371,7 @@ export async function mirrorDecisions(
   s: DealStores,
   a: { orgId: string; def: ResolvedObjectDef; dealId: string; streamId: string; decided: readonly StoredFact[]; decider: Decider; at: number },
 ): Promise<Record<string, unknown>> {
-  const init = await ensureDealStream(s, { orgId: a.orgId, def: a.def, streamId: a.streamId, now: a.at });
+  const init = await ensureDealStream(s, { dealId: a.dealId, orgId: a.orgId, def: a.def, streamId: a.streamId, now: a.at });
   if (init.status === "deferred") {
     // No stream yet: patch the row from the facts' resolution, as before the ledger.
     const attributes = [...new Set(a.decided.map((f) => f.attribute))];

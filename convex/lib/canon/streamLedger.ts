@@ -20,6 +20,7 @@ import type { FactActor, LedgerStore, StoredFact } from "./ledger.ts";
 import { AUTO_ACCEPT, resolveAttribute, sameValue, type FactValue, type FieldState, type Resolution } from "./policy.ts";
 import { factIdOf, type Decision, type EntryActor, type EntrySource, type Fact, type FoldState, type LedgerEntry, type ProjectedRow } from "../objects/fold.ts";
 import { coerce, ruleModeFor, type CoerceError, type FieldValue, type ResolvedObjectDef } from "../objects/registry.ts";
+import { validCreationTime } from "../crmCreatedAt.ts";
 import { appendHistory, checkUnique, save, type ObjectStore, type SaveResult } from "../objects/write.ts";
 import type { FieldClaimStore } from "./personHold.ts";
 
@@ -140,6 +141,7 @@ export async function ensureStream(
   s: StreamStores,
   a: Omit<StreamTarget, "entityType" | "def"> & {
     now: number;
+    createdAt?: number;
     def: ResolvedObjectDef | ((facts: readonly StoredFact[]) => Promise<ResolvedObjectDef>);
     maxFacts?: number;
     /** The proposal written just before conversion, the sole live fact among the copied entries. */
@@ -171,6 +173,10 @@ export async function ensureStream(
   const entries: LedgerEntry[] = facts.length
     ? factsToEntries(a.streamId, facts, 1, copies, proposal)
     : [{ streamId: a.streamId, version: 1, observedAt: a.now, ...(a.creator ?? { source: { kind: "import", ref: "canon:stream" }, actor: { kind: "integration", id: "canon" } }), body: { kind: "lifecycle", op: "create" } }];
+  const opening = entries[0]?.body;
+  if (validCreationTime(a.createdAt) && (opening?.kind === "assert" || (opening?.kind === "lifecycle" && opening.op === "create"))) {
+    opening.createdAt = a.createdAt;
+  }
   const def = typeof a.def === "function" ? await a.def(facts) : a.def;
   const liveVersion = !facts.length && a.creator ? 1 : proposal?.version;
   await appendHistory(s.objects, { orgId: a.orgId, def, now: a.now }, a.streamId, entries, liveVersion);
