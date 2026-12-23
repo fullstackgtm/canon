@@ -133,11 +133,12 @@ export type SaveCommand =
   /**
    * A merge (CP15a, lib/canon/partyMerge.ts): a record is merged into its survivor, or restored from that
    * (`unmerge`); the survivor records the records it took in (`absorb`) and, on undo, its fields as they were before (`revert`).
+   * `archived` lets a revert change an archived record too, which stays archived.
    */
   | { op: "merge"; streamId: string; into: string; expectedVersion?: number }
   | { op: "unmerge"; streamId: string; priorClaims?: string[]; expectedVersion?: number }
   | { op: "absorb"; streamId: string; mergeId: string; from: readonly MergedRecord[]; expectedVersion?: number }
-  | { op: "revert"; streamId: string; mergeId: string; fields: readonly RevertedField[]; expectedVersion?: number };
+  | { op: "revert"; streamId: string; mergeId: string; fields: readonly RevertedField[]; expectedVersion?: number; archived?: true };
 
 export type SaveResult =
   /** `held`: fields a person holds that a CRM's write left as they are (lib/canon/personHold.ts); the rest of the write landed. */
@@ -194,7 +195,7 @@ export async function save(store: ObjectStore, ctx: SaveContext, cmd: SaveComman
       if (conflict) return conflict;
       return append(store, ctx, state, { kind: "lifecycle", op: "restore" }, true, cmd.streamId);
     }
-    if (status !== "active") return invalid("streamId", `${ctx.def.label} is ${status}`);
+    if (status !== "active" && !(cmd.op === "revert" && cmd.archived && status === "deleted")) return invalid("streamId", `${ctx.def.label} is ${status}`);
     if (cmd.op === "merge") {
       if (cmd.into === cmd.streamId) return invalid("into", "A record cannot be merged into itself");
       return append(store, ctx, state, { kind: "lifecycle", op: "merge", into: cmd.into }, true, cmd.streamId);

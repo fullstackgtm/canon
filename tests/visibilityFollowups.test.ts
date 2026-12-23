@@ -117,6 +117,35 @@ test("a company's history: a rep reads only their own company's, through the act
   assert.equal((await fn("objects.history").handler(open.ctx, { streamId: "canonEntities:northstar", paginationOpts: page })).page.length, 2);
 });
 
+test("a hidden field's past values leave a company's history whatever kind of entry holds them", async () => {
+  records = await workspace();
+  // One edit gives every field it sets the same quotes, so a visible field's quote can state the hidden value.
+  const evidence = "Atlas makes secret things";
+  const fact = (fieldId: string, value: string) => ({ factId: `f:${fieldId}`, fieldId, value, sourceKind: "agent", sourceRef: "a", observedAt: 1, confidence: 0.9, evidence });
+  const bodies = [
+    { kind: "assert", status: "accepted", assertions: [{ fieldId: "industry", value: "secret", evidence }, { fieldId: "name", value: "Atlas", evidence }, { fieldId: "country", value: "US", evidence: "Based in Austin" }] },
+    { kind: "decide", decisions: [{ fact: fact("industry", "secret"), status: "rejected" }, { fact: fact("name", "Atlas Inc"), status: "accepted" }] },
+    { kind: "decide", decisions: [{ fact: fact("industry", "secret"), status: "accepted" }] },
+    { kind: "lifecycle", op: "absorb", mergeId: "m1", from: [{ streamId: "s", recordId: "r", title: "Atlas LLC", values: [{ fieldId: "industry", value: "secret", sourceKind: null }, { fieldId: "name", value: "Atlas LLC", sourceKind: null }] }] },
+    { kind: "revert", mergeId: "m1", fields: [{ fieldId: "industry", fold: { candidates: [fact("industry", "secret")], pending: [], observed: [] } }, { fieldId: "name", fold: { candidates: [fact("name", "Atlas")], pending: [fact("name", "Atlas Co")], observed: [{ sourceKind: "agent", sourceRef: "a", value: "Atlas", evidence }] } }] },
+    // A decision on a visible field alone copies the quotes of the edit that proposed both.
+    { kind: "decide", decisions: [{ fact: fact("name", "Atlas"), status: "accepted" }] },
+    { kind: "confirm", fieldIds: ["industry", "name"] },
+  ];
+  const history = {
+    ledgerEntries: bodies.map((body, i) => ({ ...entry("atlas", i + 1), object: "account", body })),
+    rolePermissions: [{ _id: "rolePermissions:rep", orgId: ORG, role: "rep", rules: [{ object: "account", fields: [{ apiName: "industry", level: "hidden" }] }] }],
+  };
+  const read = async (userId: string) => (await fn("objects.history").handler((await as(seed(history, true), userId)).ctx, { streamId: "canonEntities:atlas", paginationOpts: page })).page as Array<{ version: number }>;
+  const rep = await read(AVERY);
+  assert.doesNotMatch(JSON.stringify(rep), /secret|industry/);
+  for (const kept of ["Atlas Inc", "Atlas LLC", "Atlas Co"]) assert.ok(JSON.stringify(rep).includes(kept), kept);
+  assert.deepEqual(rep.map((e) => e.version).sort(), [1, 2, 4, 5, 6, 7]);
+  const admin = await read("users:riley");
+  assert.equal(admin.length, 7);
+  assert.match(JSON.stringify(admin), /Based in Austin/);
+});
+
 test("contact column filters and sorting respect ownership and cannot probe a hidden title", async () => {
   const rep = accessOf({ userId: AVERY, role: "rep", rules: [{ ...ownOnly[1], fields: [{ apiName: "title", level: "hidden" }] }] });
   const client = scopedRecordClient(await workspace(), [rep], async () => null);

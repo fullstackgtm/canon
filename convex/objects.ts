@@ -34,7 +34,7 @@ import { DEAL_READ_ONLY, describeObject, EDITABLE_OBJECTS, isGenericObject, LEAD
 import { activityReportDef } from "./lib/objects/reportSpec";
 import { ACTIVITY_OBJECT, isCustomObjectName } from "../modules/kernel/reportLanguage";
 import type { EntryBody, FoldState, LedgerEntry } from "./lib/objects/fold";
-import { handoverPendingMessage, isHandedOver, outwardBody } from "./lib/objects/registerKept";
+import { bodyWithoutHidden, handoverPendingMessage, isHandedOver, outwardBody } from "./lib/objects/registerKept";
 import { project, titleOf } from "./lib/objects/fold";
 import { CUSTOM_FIELD_API_NAME, indexObjectDef, isLedgerObjectName, plainObjectDef, STANDARD_OBJECTS, type DealRole, type ResolvedObjectDef } from "./lib/objects/registry";
 import { archivedObjectNames, loadOrgObject } from "./lib/objects/orgDefs";
@@ -1970,14 +1970,6 @@ export const describe = query({
   },
 });
 
-/** A ledger entry's body without hidden fields: assertions about them dropped; null when nothing is left to show. */
-function withoutHiddenEntry(body: Record<string, unknown>, hidden: ReadonlySet<string>): Record<string, unknown> | null {
-  if (typeof body.fieldId === "string" && hidden.has(body.fieldId)) return null;
-  if (!Array.isArray(body.assertions)) return body;
-  const assertions = (body.assertions as Array<{ fieldId?: string }>).filter((a) => !a.fieldId || !hidden.has(a.fieldId));
-  return assertions.length || !(body.assertions as unknown[]).length ? { ...body, assertions } : null;
-}
-
 /** One record: its hot row, else folded from its stream and marked `hot: false`. */
 export const get = query({
   args: { streamId: v.id("canonEntities") },
@@ -2354,7 +2346,7 @@ async function historyAs(ctx: QueryCtx, user: Doc<"users">, args: { streamId: Id
   const access = await accessFor(ctx, user);
   const judge = sightJudge(ctx, [access], admitted);
   if (!(await judge.entity(entity))) return { pending: judge.pending, value: EMPTY_HISTORY };
-  // A hidden field's past values leave the history too (CP14): its assertions are dropped, and an entry about it alone.
+  // A hidden field's past values leave the history too (CP14), whatever kind of entry holds them, with an entry about it alone and every quote.
   const hidden = new Set(hiddenFields(access, entity.entityType === "opportunity" ? "deal" : entity.entityType));
   const page = await ctx.db.query("ledgerEntries")
     .withIndex("by_streamId_version", (q) => q.eq("streamId", args.streamId))
@@ -2367,7 +2359,7 @@ async function historyAs(ctx: QueryCtx, user: Doc<"users">, args: { streamId: Id
       page: page.page.flatMap((e) => {
         const stored = fromStored<EntryBody>(e.body);
         const outward = outwardBody(e.object, stored, e.source);
-        const body = outward && hidden.size ? withoutHiddenEntry(outward as Record<string, unknown>, hidden) : outward;
+        const body = outward && hidden.size ? bodyWithoutHidden(outward, hidden) : outward;
         if (!body) return [];
         return [{ version: e.version, observedAt: e.observedAt, source: e.source, actor: e.actor, ...(e.via ? { via: e.via } : {}), body: body === stored ? e.body : toStored(body), shard: e.shard, seq: e.seq }];
       }),

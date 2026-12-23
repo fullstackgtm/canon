@@ -49,23 +49,50 @@ export const isRegisterCopy = (source: Pick<EntrySource, "kind" | "ref">): boole
 
 /**
  * An entry's body as a workspace sees it: null for a copy from the register, else without its changes to
- * register-kept fields, and null when those were all it changed. A body with no field changes (a lifecycle entry, an
+ * register-kept fields, and null when those were all it changed. A body with no field changes (a create or delete, an
  * empty assert) passes through.
  */
 export function outwardBody(object: string, body: EntryBody, source: Pick<EntrySource, "kind" | "ref">): EntryBody | null {
   if (isRegisterCopy(source)) return null;
   if (!REGISTER_KEPT[object]?.length) return body;
-  if (body.kind === "assert") {
-    const assertions = body.assertions.filter((a) => !isRegisterKept(object, a.fieldId));
-    return assertions.length === body.assertions.length ? body : assertions.length ? { ...body, assertions } : null;
+  return withoutFields(body, (field) => isRegisterKept(object, field));
+}
+
+/** A body without what it says of the fields `drop` names, in any kind of entry; null when it said nothing else. A merge or its undo still happened, so its entry stays. */
+function withoutFields(body: EntryBody, drop: (fieldId: string) => boolean): EntryBody | null {
+  switch (body.kind) {
+    case "assert": {
+      const assertions = body.assertions.filter((a) => !drop(a.fieldId));
+      if (assertions.length === body.assertions.length) return body;
+      return assertions.length ? { ...body, assertions } : null;
+    }
+    case "decide": {
+      const decisions = body.decisions.filter((d) => !drop(d.fact.fieldId));
+      if (decisions.length === body.decisions.length) return body;
+      return decisions.length ? { ...body, decisions } : null;
+    }
+    case "confirm": {
+      const fieldIds = body.fieldIds.filter((f) => !drop(f));
+      return fieldIds.length === body.fieldIds.length ? body : fieldIds.length ? { ...body, fieldIds } : null;
+    }
+    case "revert": return { ...body, fields: body.fields.filter((f) => !drop(f.fieldId)) };
+    case "lifecycle": return body.op === "absorb" ? { ...body, from: body.from.map((r) => ({ ...r, values: r.values.filter((x) => !drop(x.fieldId)) })) } : body;
   }
-  if (body.kind === "decide") {
-    const decisions = body.decisions.filter((d) => !isRegisterKept(object, d.fact.fieldId));
-    return decisions.length === body.decisions.length ? body : decisions.length ? { ...body, decisions } : null;
+}
+
+const withoutQuote = <T extends { evidence?: string }>(fact: T): T => ({ ...fact, evidence: undefined });
+
+/**
+ * An entry's body for someone who may not see `hidden` fields of the record: nothing about those fields, and no
+ * quotes. One edit gives every field it sets the same quotes, and a later decision or a merge's undo copies them
+ * alone, so a quote on a field they do see can state a hidden field's value and nothing in the entry says so.
+ */
+export function bodyWithoutHidden(body: EntryBody, hidden: ReadonlySet<string>): EntryBody | null {
+  const seen = withoutFields(body, (field) => hidden.has(field));
+  switch (seen?.kind) {
+    case "assert": return { ...seen, assertions: seen.assertions.map(withoutQuote) };
+    case "decide": return { ...seen, decisions: seen.decisions.map((d) => ({ ...d, fact: withoutQuote(d.fact) })) };
+    case "revert": return { ...seen, fields: seen.fields.map((f) => ({ ...f, fold: f.fold && { candidates: f.fold.candidates.map(withoutQuote), pending: f.fold.pending.map(withoutQuote), observed: f.fold.observed.map(withoutQuote) } })) };
+    default: return seen ?? null;
   }
-  if (body.kind === "confirm") {
-    const fieldIds = body.fieldIds.filter((f) => !isRegisterKept(object, f));
-    return fieldIds.length === body.fieldIds.length ? body : fieldIds.length ? { ...body, fieldIds } : null;
-  }
-  return body;
 }

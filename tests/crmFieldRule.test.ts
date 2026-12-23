@@ -604,13 +604,13 @@ async function mergedDeal() {
   return { w, merge };
 }
 
-test("undo leaves an archived deal alone and reports it", async () => {
+test("undo takes a deal archived since the merge back to its company", async () => {
   const { w, merge } = await mergedDeal();
   const id = (await w.deal())._id;
   await w.db.patch(id, { archivedAt: Date.now() });
   const { kept } = await files["recordMerges.ts"].revert.handler(w.ctx(), merge);
-  assert.equal((await w.deal()).companyId, "acc_a");
-  assert.ok(kept.some((item: string) => item.includes(id)));
+  assert.equal((await w.deal()).companyId, "acc_b");
+  assert.equal(kept.length, 0);
 });
 
 test("Salesforce can move its deal after a company merge", async () => {
